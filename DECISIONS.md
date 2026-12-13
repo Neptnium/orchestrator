@@ -5751,3 +5751,5034 @@ Times are Europe/Paris, 2026-12-12.
   orchestrator tool authorization rules. The redaction description now covers
   known values and credential formats. The wording can be reverted independently
   of the rebase.
+
+### 2026-12-12 15:04 CET — Stale Fable sessions closed
+
+- Context: the owner asked whether orchestrator-35, 39, 40 and 58 (idle on
+  Fable for three hours) were fine. They, and orchestrator-44, were stopped
+  by the Fable usage limit at about 11:45; their work went to Codex or Opus
+  takeovers (62, 63, 64, 65, 68). Two of their pull requests are merged
+  (#37, #47), the others are owned by the takeovers.
+- Check before closing: uncommitted changes of 35, 39 and 44 had been
+  saved as patches in /tmp/orch-run/handover/ at the takeover; 40 and 58
+  were clean; 44's unpushed commits were replayed and pushed by 65.
+- Choice: the five sessions are ended (`ao session kill`).
+
+### 2026-12-12 15:30 CET — Workers read review threads themselves after each review
+
+- Context: twice today a worker received only part of a review's inline
+  comments (live browser #63: four findings never addressed until I sent
+  them; settings modal #65: one of five), probably because their sessions
+  were switched or taken over after the comments were routed.
+- Choice: the shared rules now require each worker to list the unresolved
+  threads on GitHub itself after every review and answer all of them;
+  sent to every worker with an open PR. I also check the open thread count
+  before any merge (already part of the merge steps).
+
+### 2026-12-12 15:58 CET — Live browser (#63): third review round started by hand
+
+- Context: the autopilot counted three rounds for #63, but the first was
+  counted twice (a Claude Opus and a Codex review ran on the same head,
+  bfb1fd0); the real rounds are bfb1fd0 (4 findings) and f631c2f (3).
+- Choice: one more round by Codex on 78a79a0, the third and last; after it
+  I decide. The pull request is held in the autopilot meanwhile.
+
+### 2026-12-12 16:05 CET — Live browser (#63): decision after three review rounds
+
+- Context: Codex reviewed the runner, server and image side of the live
+  browser three times (4, 3, 3 findings); all real, about recovery after a
+  runner restart, redaction of navigation fields, screencast cleanup and
+  navigation deadlines. The last three concern deadlines only (cold
+  start, Back/Forward, Reload) and the first explains the red CI on the
+  hosted runner's real Chromium.
+- Choice: fixed test-first with CI green, the orchestrator reads the diff,
+  trial with the e2e and the browser steps, merge without a fourth round.
+- TO REVIEW FIRST (already noted): Chromium runs with --no-sandbox inside
+  the sandbox; see ARCHITECTURE.md in the PR.
+- How to revert: `git revert` of the squash commit.
+
+### 2026-12-12 16:06 CET — Known limitations F19 and F12 started; F15 left for the report
+
+- Context: all protocol pull requests of the plan are merged, so the last
+  known limitations no longer wait on a serialized protocol track; a
+  builder slot freed at 16:05 (#68 merged). Final verification starts by
+  20:30.
+- Choice: F19 (status as a projection of the log) and F12 (receipts and
+  delivery) on Codex, one pull request each, protocol + server + runner as
+  needed, test first. F15 (recovery when a runner's state file or volume is
+  lost) is not started: it needs a recovery protocol that cannot be
+  designed, reviewed and merged before 20:30; it stays in "Known
+  limitations" and the report.
+- Risk: F12 touches delivery paths that many merged features use; its
+  trial runs the e2e and the browser steps, and it is not merged if it is
+  not approved by 20:00.
+
+### 2026-12-12 16:11 CET — #71 review round 2: changes requested
+
+#71 round 2 changes requested (environment fetch retries without backoff).
+Forwarded with the thread file; also asked for the small optional startCue fix
+(reject/resend on storage failure) and a documented note on background processes
+holding the step pipe open. Why: both are cheap and avoid a stuck command or a
+confusing timeout.
+
+### 2026-12-12 16:14 CET — Merge order: #64 before #62
+
+Merge order: #64 (S1, approved round 3, green) goes before #62 even though #62
+is also approved. Why: #64 is ready now while #62's rebased head is still
+gating; merging it creates mechanical conflicts for #62 (README, compose), #63
+(README, runner-gateway.ts) and #69 (.env.example, compose), which their workers
+rebase after the merge.
+
+### 2026-12-12 16:19 CET — #62 rebased head range-diffed and still treated as approved
+
+#62 rebased head 946a315 checked against approved 51bf7a8 with git range-diff:
+commits 1,2,4,5 identical; 3,6,7 differ only in rebase context and a reflowed
+doc comment; new commit 946a315 adds 2 test lines (pull-request snapshot during
+bounded replay). Treated as still approved, no new review round. It needs one
+more rebase after #64 (README, compose); I will range-diff again before its
+trial.
+
+### 2026-12-12 16:28 CET — #69 after review round 3: one required fix, two optional
+
+#69 after review round 3 (1 P2: BlobLimitError surfaces as retryable internal
+500): required fix plus optional 1 (run stuck in 'starting' blocks later firings
+until restart, a liveness bug) and optional 3 (docs wording). Receipt pruning
+(about 35k rows per automation per year) left as a known limit. No further
+review round; I read the fix diff before the trial.
+
+### 2026-12-12 16:28 CET — Migration merge order enforced (Kysely refuses unordered migrations)
+
+Migration merge order is enforced: Kysely's Migrator on main runs with default
+options (no allowUnorderedMigrations), so a lower-numbered migration merged
+after a higher one would fail startup on databases that ran the higher one.
+Order: 0014 #62, 0015 #70, 0016 #69. If a later-numbered PR is ready first, it
+is renumbered at merge time instead of merging out of order.
+
+### 2026-12-12 16:28 CET — #63 rebase over #64: browser frames under the inbound frame budget
+
+#63 rebase over #64: asked the worker to check that browser frames (binary
+screencast) go through #64's new inbound frame budget, which #64 listed as not
+verified.
+
+### 2026-12-12 16:29 CET — #65 after review round 3: both findings fixed, no further round
+
+#65 after review round 3 (2 P2: Cues opens a second SSE over the orchestrator
+chat; a failed background refresh drops Environment/Cues drafts): both fixed by
+the worker, no further review round; I read the diff before a --ui trial. #65
+merges after #70 so main never ships settings UI calling routes that do not
+exist yet.
+
+### 2026-12-12 16:51 CET — #62 rebased over #64 and accepted without another round
+
+#62 rebased over #64 at 6cc38bf: range-diff vs 946a315 shows README/compose
+context only, plus c928f18 (test) and 6cc38bf (one line: publish sandbox.ended
+when a history-exhausted sandbox is scheduled for cleanup, so #64's runner-link
+closing also applies). Read and accepted without another review round; trial
+--e2e started.
+
+### 2026-12-12 16:51 CET — #71 approved in round 3; optional startCue fix read by the orchestrator
+
+#71 approved in round 3 (b948000); held so the optional startCue fix (2c39b4e)
+does not trigger a 4th round: I read it myself. Merge order: #71 may merge
+before #70, because project-environment.ts treats the server's default Nest
+'Cannot POST <path>' 404 as an empty environment, so a server without #70's
+route keeps sessions running.
+
+### 2026-12-12 16:55 CET — Finished review sessions X8 and X9 left as they are
+
+X8 (orchestrator-57, UI review) and X9 (orchestrator-68, security review) are
+finished one-shot review sessions, idle since about 11:48 and 12:50 CET; their
+reports were split into X10-X12 and S1-S4, all merged or merging. Left as they
+are (no kill: a finished report is not a reason to end a session).
+
+### 2026-12-12 16:55 CET — Deferred security findings: SEC-07 started as S5, SEC-08 and SEC-09 not started
+
+Deferred security findings with time left before the 20:15 code cut-off: SEC-07
+(one user's sandbox rewrites every user's model catalog) spawned as S5 on Codex
+(orchestrator-80): small, server-only, isolated. SEC-08 (attachment retention
+and quotas) and SEC-09 (notification, receipt, usage and timestamp caps) are NOT
+started: SEC-08 overlaps the blob-store code of the open #69 and needs a
+retention job; SEC-09 overlaps X7's notification wiring (#74) and event ingest.
+Both go to the report as known security gaps with the review's smallest fixes.
+
+### 2026-12-12 16:56 CET — #63 (K1 live browser) accepted after review round 3
+
+#63 (K1 live browser) after round 3, decided by me: read the round-3 fix 254ff7e
+(shared deadline for Back/Forward, reload confirmed only by the loader its own
+reload started, Page.stopLoading on timeout, cold start 14 s within the 15 s
+RPC) and the #64 rebase of the relay (binary browser frames relayed at once to
+viewers with buffer space, never retained; each frame capped by the gateway's
+maxPayload MAX_FRAME_BYTES). 0 open threads. Accepted; trial with --ui after #62
+merges.
+
+### 2026-12-12 17:00 CET — #72 gate failure in reviews.test.ts:215 not attributed to the PR
+
+#72 (F12) gate failed once on apps/runner/test/reviews.test.ts:215 ("gives the
+agent the pull request diff, also when main moved on and the pull request is
+long", HEAD left at main's sha instead of the PR head, 12.7 s under load 15-20).
+8/8 passes on the branch and 8/8 on clean main d19cc512: not attributable to the
+PR. Worker allowed one gate rerun.
+
+### 2026-12-12 17:05 CET — Gate: integration slot pool raised from 2 to 3
+
+gate.sh: integration slot pool raised from 2 to 3 (atomic replace). Why: load
+about 8 on 14 cores / 48 GB, while several gates waited 20+ min for an
+integration slot (#65 since 16:44) with the code cut-off at 20:15. Short pool
+stays at 2; revert if load passes about 20 or a timing test fails.
+
+### 2026-12-12 17:08 CET — Finished sessions archived at the owner's request
+
+Owner asked (17:05) to put finished sessions in the archived state: ao session
+kill (restorable with ao session restore) on every idle worker whose PRs are all
+merged, plus the finished review sessions X8 (orchestrator-57) and X9
+(orchestrator-68) and orchestrator-71 (#62 merged). A first attempt at 17:02 was
+stopped by the owner before it ran; this one follows their explicit request.
+
+### 2026-12-12 17:08 CET — #71 optional fix accepted; archive run
+
+#71 optional fix 2c39b4e (reject a command cue whose start cannot be recorded, 3
+lines in session-runtime.ts plus a test) read from the worker's worktree and
+accepted without a 4th review round; trial --e2e as soon as it is pushed with
+its gate passed. Archive run: 41 sessions archived, the others on the list were
+already terminated; 9 active workers remain.
+
+### 2026-12-12 17:09 CET — Gate: integration pool back to 2 slots
+
+gate.sh: integration pool back to 2 slots (atomic replace). Why: 5-minute load
+30 (1-minute 22) after #62's merge started five rebased gates at once, above the
+20 threshold set at 17:06. Gates that already hold int-3 finish normally.
+
+### 2026-12-12 17:17 CET — Two Opus workers spawned: R1 (review checkout race) and S6 (SEC-08)
+
+Owner (17:10): about 10% of the weekly Claude quota left, reset in about 1h45,
+allowed Opus workers in fast mode for a boost. Spawned two focused Opus 5.5
+xhigh workers (under the 97% rule): R1 (orchestrator-81) investigates the
+intermittent review-checkout failure (reviews.test.ts:215, HEAD on main instead
+of the PR head) and fixes it if it is a product race; S6 (orchestrator-82) the
+smallest SEC-08 fix (per-user attachment quota, pending row before blob with
+orphan sweep, retention of unreferenced attachments; not the blob-store budget,
+which #69 is changing). Only two, because Opus reviews of the Codex PRs draw on
+the same quota. Fast mode could not be enabled: ao spawn and ao session switch
+have no speed option, and '/fast' sent with ao send arrives as plain text; the
+workers run at normal speed (labels corrected).
+
+### 2026-12-12 17:17 CET — Not started with the extra capacity: SEC-09, F15, Q2
+
+Not started with the extra capacity: SEC-09 (waits for #74, same notification
+code), F15 (protocol change, too large for the time left), Q2 agent accounts
+page (depends on #70 and is too large).
+
+### 2026-12-12 17:18 CET — #74 round 1: the brief's archived-session rule was wrong and is withdrawn
+
+#74 round 1: the reviewer found that raise() drops notifications for archived
+sessions, which my X7 brief had asked for; docs/protocol.md says archiving does
+not stop a session and needs_input already reached archived sessions. My brief
+was wrong: instruction withdrawn, worker told to keep notifying archived (not
+deleted) sessions and fix the tests.
+
+### 2026-12-12 17:18 CET — #65 round-3 fix accepted; merge order relative to #70 relaxed
+
+#65 round-3 fix 88295cb read and accepted (editors and drafts stay mounted on a
+refetch error with the error shown above; Cues follows liveProjectId so it
+reuses the open stream). Merge order relaxed: the settings tabs show 'This
+server does not support ... yet' on a missing route (isLoadingError +
+isMissingRoute), so #65 may merge before #70 if #70 is not ready when #65's turn
+comes; #70 first otherwise.
+
+### 2026-12-12 17:21 CET — #63 rebased over #62 with unchanged code
+
+#63 rebased over #62 at 591bfb8: range-diff vs 254ff7e shows only README context
+in the relay commit; code identical to the head I read. Trial --ui right after
+#71's trial merges.
+
+### 2026-12-12 17:22 CET — Merge order of #71, #65 and #63 after a conflict
+
+premerge: #63 conflicts with #71 (runner.ts, session-runtime.ts). Order: #71
+(trial running), then #65 trialled alone with --ui while #63 rebases onto #71,
+then #63 --ui.
+
+### 2026-12-12 17:26 CET — Migration numbers fixed by merge order: #75, #70, #69
+
+Migration numbers fixed by merge order: #75 (SEC-07, approved round 1) 0015, #70
+0016, #69 0017. Why: #75 is small and approved and will be ready before #70;
+assigning now avoids a second rename. #75 held in the autopilot; its rebased
+head will be range-diffed against the approved f111775.
+
+### 2026-12-12 17:27 CET — #63 hosted CI red on the real-Chromium cold start
+
+#63 hosted CI red on 591bfb8: real-Chromium cold-start test (22 s, status error)
+and its dependent; same code passed hosted CI on 254ff7e. Sent to the worker as
+the PR's to fix (deterministic on slow hosts), combined with the rebase over
+#71.
+
+### 2026-12-12 17:30 CET — #71 merged; #65 trialled ahead of #70
+
+#71 merged (99903b7). #65 trial --ui started now, ahead of #70 (still rebasing
+its round-2 fixes, round 3 pending): applying the 17:19 rule that #65 may go
+first because its tabs handle the missing routes. #63 and #72 asked to rebase
+over #71.
+
+### 2026-12-12 17:41 CET — Gate: third integration slot re-added; #70 migration rename
+
+gate.sh: third integration slot re-added (atomic replace); load 12, four gates
+queued for integration (#70 18+ min). Same revert rule (load above about 20).
+#70 told to rename 0015->0016, push with lease at once so CI starts, and re-gate
+the renamed head.
+
+### 2026-12-12 17:47 CET — Final migration numbers by predicted merge order
+
+Final migration numbers (predicted merge order): #75 0015, #73 0016 (F19: round
+1 found only the temporary 0090 name), #70 0017 (round 3 still pending after two
+rounds with findings), #69 0018 (after #70), #76 later. Why: Kysely rejects
+unordered migrations; #73 is likely ready before #70. #71's worker confirmed
+cleanup and was archived; #65 merged at 17:45 (d685373).
+
+### 2026-12-12 17:48 CET — Gate: integration pool raised from 3 to 4 slots
+
+gate.sh: integration pool 3 -> 4 slots (atomic replace). Load 5.7 with three
+integration runs in progress and about ten gates alive, several queued 20+ min;
+integration runs are I/O-bound. Revert rule unchanged (load above about 20).
+
+### 2026-12-12 17:52 CET — #76 (SEC-08): retention of used attachments made opt-in
+
+#76 (S6, SEC-08) ready: asked to make the retention of attachments that prompts
+used opt-in (default 0 = keep while the session/user exists) instead of 168 h by
+default, since deleting files shown in old session history was not in the brief;
+final migration 0019.
+
+### 2026-12-12 17:54 CET — #74 gate failure from the git-maintenance race; retry allowed
+
+#74 gate failed in apps/runner/test/reviews.test.ts (ENOTEMPTY removing a seed
+repo's .git/objects), 8/8 branch and 8/8 main in isolation: same root cause R1
+found (git detached auto-maintenance racing fetches and removal; fix in #77).
+Retry authorized; push now so CI starts.
+
+### 2026-12-12 17:54 CET — Merge priority: #77 right after #75
+
+Merge priority: #77 (R1, runner-only, maintenance.auto=false) goes right after
+#75 once approved, because the git-maintenance race it fixes hits other PRs'
+gates (#72 16:50, #74 17:55). No migration, so it does not affect the migration
+order.
+
+### 2026-12-12 17:57 CET — #63 rebased over #71 and accepted
+
+#63 rebased over #71 at 583155f: read the merged session-runtime detach (browser
+sessionClosing, cue abort and wait, project Cleanup script, environment cleared,
+session.detached last) and the agent env (project environment + git tool env);
+new commit 583155f is test-only (DevTools startup allowance in the Chromium
+fixture). Accepted; trial --ui started while hosted CI reruns.
+
+### 2026-12-12 18:00 CET — #70 review round 3 started by hand
+
+#70 round 3 started manually on a9322592 (Codex): the dashboard's thread count
+was stale (2) while GitHub shows 0 open, which blocks the autopilot. The coming
+migration rename to 0017 will be read by me, not reviewed again.
+
+### 2026-12-12 18:02 CET — Faster merging: stacked speculative trials, batch trials and X13
+
+Owner asked to speed up merging (18:02). Changes: (1) stacked speculative trials
+in parallel: while trial A runs in /tmp/orch-run/trial-wt, run trial-batch A+B
+in the orchestrator worktree; after A merges, B merges if the tested tree equals
+main+B; (2) batch trials for PRs approved together that do not conflict. Trials
+are never skipped and red CI never merges. (3) X13 spawned on Codex:
+apps/server/test/pull-requests.int.test.ts:1428 (rate-limit backoff, from #49)
+fails about 5/8 on clean main d6853736 (reported by orchestrator-78), which
+would block the final verification of main.
+
+### 2026-12-12 18:03 CET — #70 after review round 3: stop-job fix required
+
+#70 after review round 3 (1 P2: stop job keeps waiting for detach after the
+session fails on its history budget during cleanup; with ORCH_MAX_SANDBOXES=1
+teardown waits up to 15 min): fix required with a test, in the same push as the
+0017 rename; no further review round; held in the autopilot; I read the diff
+before the trial.
+
+### 2026-12-12 18:06 CET — #77 approved in round 1; stacked trial with #63
+
+#77 (R1) approved round 1 (Codex) at 9b0cee3, gate+e2e PASS, CI green. Stacked
+trial started in parallel: trial-batch --e2e 63:583155f 77:9b0cee3 (orchestrator
+worktree) while #63's own --ui trial runs in trial-wt. If #63 merges, #77 merges
+on the batch result after the tree check.
+
+### 2026-12-12 18:07 CET — orchestrator-54 (M2) archived
+
+orchestrator-54 (M2, #65 merged 17:45) archived after it confirmed cleanup, at
+the owner's request.
+
+### 2026-12-12 18:11 CET — Correction: a second trial worktree for parallel stacked trials
+
+Correction: trial-batch.sh used the same worktree and lock as trial-merge.sh, so
+the 18:08 'parallel' batch was only queued; stopped it. Added a second trial
+worktree /tmp/orch-run/trial-wt2 (own lock /tmp/orch-run/trial-wt2.lock and own
+gate slot slot-trial2.lock; scripts replaced atomically). Stacked trial started
+there: --e2e 63:583155f 77:9b0cee3 75:bda235d (#75 rebased head range-diffed
+against approved f111775: rebase context plus a rename-only commit, accepted).
+
+### 2026-12-12 18:14 CET — #70 gate failure from the review-checkout race; retry on the final head
+
+#70 gate failed on the runner review-checkout race again (0/8 branch, 0/8 main
+in isolation): retry authorized, on the final head only (0017 rename + rebase
+over #63).
+
+### 2026-12-12 18:16 CET — #76 round-1 fixes accepted; the quota counts only unused uploads
+
+#76 round-1 fixes at 8fdbb45 (opt-in TTL for used attachments, 0019, compose
+passthrough, temp files removed via a per-attachment prefix, 409 for a pending
+attachment). Accepted the worker's decision that the per-user quota counts only
+unused uploads (otherwise kept used files would make it a lifetime cap with no
+delete route). Asked to confirm old-layout attachments (key without /data) still
+work after upgrade.
+
+### 2026-12-12 18:17 CET — Code freeze moved from 20:15 to 20:45
+
+Code freeze moved from 20:15 to 20:45 (owner asked why 20:15): the REPORT will
+be drafted from the logs from about 19:30 in parallel with the last merges,
+which takes about 30 min off the tail (final gate on main, e2e x3, e2e:ui,
+renders, REPORT PR, cleanup, secret scan; run ends 22:20). Gives #72 and #76
+more time. Final verification of main starts as soon as the last code PR merges,
+at the latest 20:50.
+
+### 2026-12-12 18:17 CET — orchestrator-65 (K1) archived
+
+orchestrator-65 (K1, #63 merged 18:13) archived after it confirmed cleanup.
+
+### 2026-12-12 18:18 CET — Attachment delivery to the runner is missing on main; A1 spawned
+
+Found while checking #76: the protocol's attachment delivery (runner download
+route GET /api/runner/sessions/:id/attachments/:attachmentId, prompt.attachments
+capability) is not implemented on main, so the server refuses every prompt with
+attachments (users can upload, the agent never gets them). Spawned A1 on Codex
+(orchestrator-84 expected) with a strict time box: PR by 19:30, else report;
+builds on #76's storage layout.
+
+### 2026-12-12 18:19 CET — Review round 2 of #76 and #74: four fixes required
+
+Round 2: #76 (2 P2: retained attachment bytes unbounded per user -> separate
+per-user retained-bytes cap; reference marks must commit with the prompt command
+in one transaction) and #74 (2 P2: worker_waiting still excludes archived
+sessions -> drop, consistent with the withdrawn brief line; ci_failed raised
+while checks pending loses the fixing text -> gate on !pending, two-check test).
+All four fixes required.
+
+### 2026-12-12 18:19 CET — Code freeze moved from 20:45 to 21:15
+
+Owner offered to delay the code freeze (18:25). Code freeze moved to 21:15 (from
+20:45): the freeze only protects the final verification + REPORT + cleanup tail
+(about 1h15-1h45); with the owner's offer the run may end about 22:45-23:00
+instead of 22:20. Final verification starts as soon as the queue is empty, at
+the latest 21:20; REPORT drafted in parallel. Gives A1 (attachment delivery),
+#72 and #76 room to finish.
+
+### 2026-12-12 18:20 CET — #73 approved in round 2; rebases after #75
+
+#73 approved round 2 (72b1c77); conflicts with #75 on database.ts, so it rebases
+after #75 merges; held in the autopilot; range-diff then trial.
+
+### 2026-12-12 18:21 CET — #78 (X13) approved in round 1; stacked trial with #77 and #75
+
+#78 (X13) approved round 1 (Opus) at de36dd1, test-only; held; stacked trial in
+trial-wt: --e2e 77:9b0cee3 75:bda235d 78:de36dd1 on main 91a31d9, in parallel
+with the trial-wt2 stack (63+77+75).
+
+### 2026-12-12 18:23 CET — #76 round-2 fixes: one per-user total byte cap for attachments
+
+#76 round-2 fixes (head 051ee9c): accepted the worker's cap design
+ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES (all of a user's attachment bytes, used +
+drafts, default 2 GiB, checked at upload under the user lock; draft quota 200
+files / 1 GiB unchanged; used files never deleted to make room) instead of my
+'retained 1 GiB' suggestion: at upload a retained-only cap equals a total cap,
+and 1 GiB would make the draft byte quota redundant. Round 3 (last) follows
+automatically.
+
+### 2026-12-12 18:26 CET — orchestrator-81 (R1) archived
+
+orchestrator-81 (R1, #77 merged 18:26) archived after it confirmed cleanup.
+
+### 2026-12-12 18:34 CET — Hard code freeze dropped; no new feature work
+
+Owner (18:31): fine for the run to end later if that lets it finish. Hard code
+freeze dropped: code PRs keep merging while they converge; final verification
+(gate on main, e2e x3, e2e:ui, renders, REPORT, cleanup, secret scan) starts
+once every open code PR is merged or deliberately left out (review rounds
+exhausted with a non-trivial remaining issue, or repeated red trials), each
+left-out PR recorded with its reason. The REPORT draft still starts in parallel.
+No new feature work is started from now on, except fixes needed to make main
+pass.
+
+### 2026-12-12 18:34 CET — #76 after review round 3: per-user attachment count cap required
+
+#76 after review round 3 (1 P2: empty used attachments escape both byte caps,
+unbounded count on the blob volume): decided fix = total per-user count cap
+(default about 10000) with the rebase over #75 in one push; no further round;
+held; I read the diff before the trial.
+
+### 2026-12-12 18:35 CET — S7 (SEC-09) spawned on Opus
+
+Owner (18:36): Claude quota resets at 19:00, use Claude more. Spawned S7
+(SEC-09, the last open security finding) on Opus: timestamp clamp and usage cap
+first from main, notification caps after #74 merges. After 19:00: REPORT draft,
+log batch 6 docs PR and renders refresh on Opus. Not started: F15 and Q2
+(multi-hour, protocol change / real credentials; listed as next steps in the
+report). Fast mode remains unavailable through ao.
+
+### 2026-12-12 18:37 CET — #74 approved in round 3; trial started
+
+#74 approved round 3 (Opus) at ef17fc7; held; no conflict with main; trial --e2e
+started in trial-wt. #73 will stack on it in trial-wt2 once rebased. S7 told:
+notification parts after #74 merges.
+
+### 2026-12-12 18:38 CET — #72 gate failure in browser.int.test.ts:544; retry allowed
+
+#72 gate failed on apps/server/test/browser.int.test.ts:544 (screencast timeout,
+from #63 merged 18:13); 8/8 branch and 8/8 main in isolation: retry authorized.
+WATCH for the final verification of main: if it fails in a gate on main, assign
+a deflake. #70 told again: migration 0017, not 0016.
+
+### 2026-12-12 18:43 CET — #73 rebased over #75; stacked trial with #74
+
+#73 rebased over #75 at 882a381: range-diff vs approved 72b1c77 shows only the
+new 0015 context in database.ts; accepted. Stacked trial in trial-wt2: --ui
+74:ef17fc7 73:882a381 (F19 touches web), in parallel with #74's own --e2e trial
+in trial-wt.
+
+### 2026-12-12 18:48 CET — #80 (S7, SEC-09) open as a draft with migration 0020
+
+#80 (S7, SEC-09 parts 1-2) open as draft: final migration 0020; asked to verify
+the runner's behaviour when a batch with future ts is refused (no resend loop,
+clear terminal state, or clamp if the protocol allows).
+
+### 2026-12-12 18:50 CET — #76 round-3 fix accepted; trial stack with #70 and #69
+
+#76 round-3 fix 9e21e43 read and accepted (total per-user count cap
+ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT=10000 in the same query and lock as the
+byte caps; red test first). Migration 0019 must follow #70 (0017) and #69
+(0018): no renumbering; #70 + #69 + #76 will be trialled as one stack (--e2e)
+once #70 and #69 are ready.
+
+### 2026-12-12 18:50 CET — #70 pushed again with migration 0016; explicit rename request
+
+#70 pushed 9f99559 still with 0016-settings despite three corrections (messages
+crossed); sent an explicit rename instruction asking for an acknowledgement.
+
+### 2026-12-12 18:54 CET — #79 (A1, attachment delivery) review round 1: required fix
+
+#79 (A1) round 1: required fix = embed attachments only under
+per-file/per-prompt budgets (images <= 5 MB), resource_link above; docs note
+taken; re-download per prompt and partial dir after a crash listed as known
+limits.
+
+### 2026-12-12 18:55 CET — #69 changes since review round 3 accepted
+
+#69 changes since round-3 head 559f2ac read and accepted: 246968c
+(BlobLimitError -> final limit_reached), ed60c32 (a 'starting' run whose launch
+job is gone is failed with session_not_created, unblocking later firings and
+manual runs; run lock prevents racing an in-flight launch), 1482ada (rebase
+leftover field removed), b3e3dc0 (0018 rename), 651a3f6 (owner-scoped model
+validation test). Ready for the #70 + #69 + #76 stack once #70 has 0017.
+
+### 2026-12-12 19:00 CET — #70 interrupted to resend the migration rename
+
+#70 head b9be146 still registers 0016-settings; the worker received the explicit
+rename request at 18:50 but kept on its own plan. Interrupted its turn (ao
+session interrupt) to resend the rename as a fresh instruction once it reads
+idle.
+
+### 2026-12-12 19:03 CET — #72 (F12) approved in round 2; rebase over #73 requested
+
+#72 (F12) approved round 2 (Opus) at ac17f9e; held; rebase over #73 requested;
+range-diff then trial.
+
+### 2026-12-12 14:48 CET — PR #61 (project settings, automations and artifacts protocol): worker decisions
+
+1. **2026-12-12 09:30 CET — Where environment values travel.** Context: the
+   brief offered "at container creation or in the attach command". Options:
+   container environment at creation; a field of `session.attach`; an HTTP
+   runner route like git credentials. Choice: the HTTP route
+   (`runnerEnvironmentPath`), fetched at each session start. Reason:
+   `session.attach` is stored in `runner_commands` and resent, frames are
+   buffered and can be logged, container environment is visible through
+   `docker inspect` and fixed for the sandbox's life. Revert: add an optional
+   `environment` to `session.attach` and drop the route.
+2. **2026-12-12 09:30 CET — Every environment value is write-only.** Context:
+   the Environment mockup shows one value in clear and a "Secret" badge on
+   another; the brief forbids any value in a browser-bound schema. Options: a
+   `secret` flag with readable plain values; all write-only. Choice: all
+   write-only and all registered for redaction; the list item is a strict
+   object. Revert: add `secret: boolean` and an optional `value` for plain
+   variables.
+3. **2026-12-12 09:35 CET — Scripts reach the runner in `session.attach`.**
+   Options: in the attach command, or fetched. Choice: attach (`scripts`,
+   enabled steps with resolved titles). Reason: not secret, small (20 steps ×
+   4,000 chars at most), and a snapshot keeps a session's setup and cleanup
+   fixed. Revert: an HTTP route like the environment's.
+4. **2026-12-12 09:35 CET — A failed Setup step stops the launch.** Context: the
+   mockup says "A failed step stops launch." Choice: fatal `agent.error`
+   `setup_failed`, the agent never starts, no `session.ready` (status
+   `provisioning`, activity `failed`), prompts end with `driver_unavailable`,
+   exactly as a driver that could not start. Cleanup is best effort (every step
+   runs). An interrupted step runs again. Revert: let the agent start after a
+   failed setup with a non-fatal error.
+5. **2026-12-12 09:40 CET — One event pair for every script run.** Options:
+   separate events for setup/cleanup and command cues; one pair with an
+   `origin`. Choice: `script.started` / `script.finished`, `origin` `setup` /
+   `cleanup` / `cue`, output handled like `tool.result`. Reason: one timeline
+   block, one runner path. Revert: give the `cue` origin events of its own.
+6. **2026-12-12 09:40 CET — Command cues get a runner command.** Context: no
+   existing path runs a user's shell command. Choice: `session.run_script` /
+   `session.stop_script` behind `scripts`, one command cue at a time per
+   session; the server reads the command from the cue row, so the browser cannot
+   send arbitrary shell text. Prompt cues reuse `session.prompt` unchanged,
+   without a source ("sent as your message"). Revert: drop the two commands and
+   the `cue` origin.
+7. **2026-12-12 09:45 CET — Inheritance without changing the create schemas.**
+   Context: `CreateSessionRequestSchema` and `EnsureOrchestratorRequestSchema`
+   fill defaults, so "absent" is lost after parsing. Options: make their fields
+   optional (changes server and web types); read the raw body. Choice:
+   `chosenAgentFields(body, parsed)` (generalises the existing
+   `choseApprovalMode`) and `resolveSessionAgent`; a model inherits only with
+   its driver, an effort only with its model. P4's `create_worker`: a null
+   driver, model or effort now resolves against the project's worker agent.
+   Revert: make the request fields optional.
+8. **2026-12-12 09:45 CET — The catalog check trusts only reported model
+   lists.** Choice: `unknown_model` only when `modelsSource` is `reported`,
+   static lists may be incomplete; no model name in the protocol. Revert: check
+   static lists too.
+9. **2026-12-12 09:50 CET — Cron subset matched to pg-boss's cron-parser
+   5.10.7.** Choice: five numeric fields with `*`, `*/n`, `n`, `a-b`, `a-b/n`,
+   lists without a repeated value (cron-parser refuses `1-5,3` and `0,7`), no
+   names, macros or seconds, never-running expressions refused, runs at least 15
+   minutes apart. Checked with a scratch script over 20,000 random expressions:
+   every accepted one is accepted by cron-parser with identical fields. Next-run
+   times come from the scheduler (`previewSchedule`), not from a
+   re-implementation, so daylight-saving behaviour stays pg-boss's. Revert:
+   widen the subset after checking it against cron-parser again.
+10. **2026-12-12 09:50 CET — Automation runs never overlap and keep their
+    session.** Choice: a run is skipped while the previous one is `starting` or
+    `running`; the session stays after the run; the outcome is folded from the
+    prompt's turn. Revert: allow overlap, or stop the session when a run ends.
+11. **2026-12-12 09:50 CET — Artifacts: upload first, then an event.** Choice:
+    the runner uploads the bytes over HTTP (`requestId` idempotent, SHA-256
+    checked), then writes `artifact.created`; the server refuses the event when
+    the id is not the session's or size or digest differ. Downloads are always
+    `attachment`, with `nosniff` and `CSP: sandbox`. Revert: register through an
+    event carrying a blob reference.
+12. **2026-12-12 09:55 CET — Not modelled from the mockups.** "Project folder"
+    (a sandbox has no folder of the user's machine), "Workers request a built-in
+    review" (no worker review tool; auto review covers it), project deletion,
+    and a notification for a failed automation run (a new notification type
+    breaks older clients' parsing). Follow-ups below. Revert: add them in a
+    later protocol PR.
+13. **2026-12-12 10:35 CET — Minimal server edit on the newer base.** Context:
+    on `main`, `toProject` returned the raw settings column, which no longer
+    type-checks against `Project`. Options: leave the build red; change the
+    mapper. Choice: `toProject` parses settings with their defaults and sends
+    `defaultBranchAuto: false` until M1 adds a column; the column is typed as
+    the stored shape (`ProjectSettingsInput`). The live mapper supplies read
+    defaults while M1 implements writes. Decision 16 describes how PATCH handles
+    these fields. Revert: drop the two mapper lines once M1 replaces them.
+14. **2026-12-12 10:00 CET — An automation run stays valid without its
+    session.** Found in self-review: the run consistency check required a
+    session for `running`, `succeeded` and `turn_failed` runs, but `sessionId`
+    becomes null when the session is deleted. Fixed with a failing test first.
+    Revert: none intended.
+
+15. **2026-12-12 12:50 CET — Rebase onto `main` after #37.** Conflicts only
+    where both sides add entries: the capability list (`redaction.stream` from
+    #37, then this PR's four), the capability rules paragraph, the "Planned
+    routes" table (main's list plus this PR's rows), and the server schema's
+    imports. Nothing of #37's "Worker start" rules or redaction changes is
+    altered. Revert: none intended.
+
+16. **2026-12-12 13:29 CET — Reject unsupported project patches.** The protocol
+    accepts `settings` and `defaultBranchAuto` before the server can persist
+    them. Keeping the DTO and rejecting either field at the controller prevents
+    successful responses for partial or empty writes. Remove the guard when M1
+    persists both fields.
+17. **2026-12-12 13:29 CET — Validate runner references before appending a
+    batch.** The gateway can parse artifact and script events as soon as the
+    protocol lands. Reject the entire batch early to keep unverified references
+    out of the log. O1 replaces the artifact guard with ownership and metadata
+    validation. The script blob key guard stays in place when M1 adds
+    server-side offloading.
+18. **2026-12-12 13:29 CET — Scan unquoted values for comments before
+    trimming.** Retaining the raw value for comment detection preserves the
+    distinction between an empty assignment followed by a comment and a literal
+    leading hash. Reverting the scan order would reintroduce the import bug.
+19. **2026-12-12 13:29 CET — Use the raw weekday field for wildcard detection.**
+    Expanded values lose the distinction between `*` and an explicit range
+    spanning all weekdays. Match cron-parser by treating only `*` as
+    unrestricted in the accepted subset. Reverting to array length would reject
+    schedules pg-boss can run.
+
+20. **2026-12-12 13:51 CET — Parse nested project defaults for each project.**
+    Zod's shallow object defaults reused role objects and script lists. Parse
+    empty nested inputs with `prefault` so each output gets fresh values while
+    the stored shape remains compatible. If `prefault` is replaced, use a parse
+    callback that also allocates fresh nested values.
+21. **2026-12-12 13:51 CET — Preserve the original script and cue source.**
+    Trimming changed shell syntax such as an escaped trailing space. Check for
+    blank text without transforming it. A body-only cue PATCH has no kind at
+    parse time, so cue parsing preserves whitespace for every kind. Revert only
+    with a parser that preserves command source across both request and runner
+    messages.
+22. **2026-12-12 13:51 CET — Enforce the minimum interval at run admission.**
+    Wall-clock cron validation cannot enforce elapsed time across a clock change
+    or queue delay. Keep the cron precheck and require O1 to reserve each
+    scheduled or manual start atomically with the overlap and elapsed checks.
+    Record skipped admissions distinctly for O2. To replace the guard, an
+    alternative must preserve the elapsed minimum across time-zone transitions
+    and queue delay.
+
+23. **2026-12-12 14:10 CET — Rebase the approved series onto current main.**
+    Main moved the two orchestrator endpoints from planned routes into the live
+    API section. Keep those live entries, keep both Browser rows, and add every
+    P5 planned route once. The range-diff against the approved `dcc70f3c` head
+    shows this table resolution as the only patch difference. Rebase against a
+    different base only if the merge target moves again.
+
+### 2026-12-12 14:48 CET — PR #55 (orchestrator home and chat): worker decisions
+
+All on 2026-12-12 (Europe/Paris).
+
+1. **10:24 — How the timeline draws the orchestrator's blocks.** Context: the
+   session timeline had no extension point. Options: teach
+   `fold.ts`/`TimelineRow` the orchestrator's events; a side-effect registry; a
+   `chatBlocks` shell contribution typed with protocol types only. Choice:
+   `chatBlocks`. Reason: the orchestrator code stays in its folder, the session
+   feature asks blocks without knowing them, and it works like the other
+   contribution lists. Revert: drop the key and its four call sites
+   (`TimelineRow`, `ToolCallLine`, `SessionPage`, `buildRegistry`); orchestrator
+   prompts then show as the user's bubbles again.
+2. **10:26 — The chat is the session page inside `/projects/:id/orchestrator`.**
+   Options: redirect to `/sessions/:id`; render the session page at the
+   orchestrator's address. Choice: render it there. Reason: the entry points
+   keep one address, the project's row stays selected and the page holds the
+   project stream. Revert: replace `<SessionPage>` in `OrchestratorPage` with a
+   `navigate({ to: '/sessions/$sessionId', replace: true })`.
+3. **10:28 — Two SSE connections on the orchestrator's chat (superseded by
+   decision 23).** Context: `apps/web/README.md` keeps one stream per tab; the
+   protocol and the brief want the spawned rows live from the project stream.
+   Options: poll the project's sessions every 5 s; follow the project stream.
+   Choice: the stream, only on the orchestrator's chat (its session stream plus
+   the project's, shared with the sidebar). Revert:
+   `useScopeSessions(projectId, false, …)` in `SpawnedAgents` (polled, 5 s
+   late).
+4. **10:30 — When the home shows.** Context: the brief says "when the session
+   has no turn yet"; the home DTO only says whether a session exists, and
+   reading its events would open another stream. Choice: the home while
+   `session` is null; a first prompt that fails after the session was created
+   keeps the home (sending again reaches that session); after a reload such a
+   session shows its empty chat with its composer. Revert: n/a (a field in the
+   DTO would make it exact).
+5. **10:31 — The home's default agent.** Options: `fake` (the protocol's and the
+   New task dialog's default); the first driver the server can run. Choice: the
+   first available driver other than `fake`, `fake` only when alone; model,
+   effort null; approval `approve_for_me`. Reason: an orchestrator on the
+   scripted driver does nothing, and the project settings that would choose it
+   are out of scope. Revert: `defaultSelection` returns `{ driver: 'fake', … }`.
+6. **10:33 — The top-bar link.** SPEC says an icon button on session pages,
+   V2WorkerInfo.html shows the "Orchestrator" text button: followed the mockups
+   (text button on the project's pages and sessions, the tree icon alone in the
+   active look on the orchestrator's own page, as both orchestrator mockups). A
+   link, not a button (it navigates). Not on phones (the mobile mockups have
+   none; the drawer's row has it).
+7. **10:35 — Recognising the orchestrator's tool calls.** Context: the Claude
+   Code driver records `name` = the ACP kind, and an MCP tool's title is its raw
+   name; the protocol gives no label. Choice: match the title (then the name) on
+   the protocol's `ORCHESTRATOR_TOOL_OPS` with a server prefix (`__`, `: `,
+   `.`), and label them in the web. Revert: remove `useToolLabel` from the block
+   (the title shows again).
+8. **10:36 — What a spawned row shows.** The brief lists an agent badge and the
+   branch; SPEC and both mockups draw the glyph, the title and the state.
+   Followed the mockups; the agent and the branch are in the row's tooltip.
+   Revert: add them to `SpawnedRow`.
+9. **10:37 — A spawn block starts expanded and stays visible when its turn
+   folds** (it is not a "step"): it is the orchestrator's main output and its
+   rows are live.
+10. **10:38 — Glyphs of a row** come from `spawnedWorkerStatus` (label, tone, in
+    progress): spinner while in progress, message icon for "Needs your input",
+    the check circle for success, an 8px dot for the other states waiting on
+    someone, a cross for failures, the idle circle otherwise ("Archived",
+    "Removed"), as V2Conversation.html draws them.
+11. **10:40 — An orchestrator session's tab** carries the orchestrator badge and
+    is titled "Orchestrator" (`SESSION_ROLE_LABELS`), as the mockup's tab; the
+    fixtures give the session no title (the sample-content test forbids the
+    product name, which is the same word).
+12. **10:41 — Fixtures stay out of the shared cctf-2 stream.** Options: add the
+    orchestrator session to the shared samples; feature-local sessions served by
+    the mock API (as the composer's). Choice: feature-local. Reason: stream keys
+    are unique, and the shared stream is every feature's sidebar. Consequence:
+    the chat screenshot has no violet dot; the tests cover it with a stream that
+    lists the orchestrator.
+13. **10:42 — Where the top-bar dot reads from.** The stream only on pages that
+    hold it, the list the sidebar polls on session pages. Found by the board's
+    test: polling on a project page filled the board's fallback list and hid
+    "This project does not exist".
+14. **10:43 — Folding a long message**: 4 lines on desktop, 3 on phones (the
+    mockups), measured (`scrollHeight`), with "Show more" only when the text
+    overflows; the author leads the first paragraph (`AgentText`'s new `lead`).
+15. **12:50 — A worker whose start failed** (#37's final "Worker start" rules,
+    after my stacking base): the server fails the worker session and sends its
+    parent a `worker_waiting` notice with reason `failed`. No new view was
+    needed: the row reads `spawnedWorkerStatus` ("Failed", red cross) and the
+    notice is the waiting line ("… failed"). Added to the fixtures and the
+    tests. Revert: n/a.
+16. **13:25 — A first prompt with files waits for the new session's runner**
+    (review r4898466703). Context: the server takes attachments only once the
+    sandbox's runner announced `prompt.attachments` (409 before), and the
+    session the home just created has no runner yet. Options: retry the POST on
+    409; wait for the runner via the session's stream; poll
+    `GET /api/sessions/:id`. Choice: poll (250 ms doubling to 2 s, at most 3
+    minutes) until the session is past `provisioning` with
+    `sandbox.runnerConnected`, only for a prompt with files, with a status line,
+    stopped when the home is left. Reason: a 409 also means "this runner cannot
+    take files", which a retry would hide; the stream would be a second one for
+    a few seconds. A text-only prompt is posted at once (the server queues it).
+    Revert: drop the `wait` stage in `OrchestratorHome` (cold starts with files
+    then answer 409).
+17. **13:30 — Edits during the first send** (review r4898466710). Options: lock
+    the draft until the send resolves; carry later edits over to the chat
+    composer. Choice: lock (text, files and their chips, suggestions, settings)
+    and give it back with the focus on failure. Reason: the chat's composer
+    belongs to the session page, which has no way to receive a draft; the lock
+    lasts the time of two requests (or of the runner wait for files). Revert:
+    drop `disabled={sending}` in `OrchestratorHome`.
+18. **13:30 — The home in step with its session** (reviews r4898466714,
+    r4898466717). The home is drawn from its loaded data whatever a refresh
+    does; it stays up while it holds an unsent draft even when a refresh names a
+    session; and the page reads the home again when the project stream shows the
+    orchestrator terminal or no longer lists it (archived, deleted, or beyond
+    the stream's 500 newest, where one extra read is harmless). Revert: the
+    `draftHeld` state and the `ended` effect in `OrchestratorPage`.
+19. **13:30 — One lookup per absence of a spawned worker** (review r4898466721):
+    the cached `GET /api/sessions/:id` answer is removed whenever the stream
+    lists the worker again. Revert: the effect in `SpawnedRow`.
+20. **13:46 — Never send the first prompt under settings the composer does not
+    show** (review r4898529620). Context: `POST /api/projects/:id/orchestrator`
+    returns an existing session as it is. Options: apply the composer's settings
+    to it (`POST /api/sessions/:id/config`, refused with 409 until its runner
+    started); send anyway; stop and show the session's settings. Choice: compare
+    driver, model, effort and approval mode with what was asked; on a difference
+    send nothing, keep the draft, put the session's settings in the composer and
+    say so; sending again accepts them (they can be changed in the chat).
+    Revert: the `settings` stage in `OrchestratorHome`.
+21. **13:52 — Waits and reads bounded by what the user sees** (reviews
+    r4898529634, r4898529638, r4898529640, r4898529646). The runner wait cancels
+    its check in flight when the home is left or at the deadline, and ignores an
+    answer that arrives after either (`apiJson` gained an optional abort signal:
+    a shared file, backward compatible); a successful send cancels a home read
+    still in flight before publishing the session; the page also watches the
+    open orchestrator session's own status (its chat's stream), not only the
+    project stream, which lists the newest sessions only; the spawned block
+    (mounted while folded) resets a worker's lookup when the stream lists it
+    again, and a lookup no row shows is dropped (`gcTime: 0`). Revert: each is
+    one change in `wait-for-runner.ts`, `OrchestratorHome`, `OrchestratorPage`,
+    `SpawnedAgents`/`queries.ts`.
+
+22. **14:15 — Recheck settings after runner readiness** (review r4898595921).
+    Another tab can change the session while the first prompt waits to send its
+    files. The readiness response already includes the current settings, so the
+    home compares them there and uses the existing draft-preserving
+    confirmation. A separate GET would add a round trip for the same check. To
+    revert, remove the settings comparison after `waitForRunner`.
+23. **14:15 — One chat EventSource per tab** (review r4898595924, supersedes
+    decision 3). Two streams per chat can fill the browser’s HTTP/1.1
+    connections with three tabs open. The chat keeps its session stream and
+    shares the sidebar’s five-second scoped poll for project data. The page also
+    polls the home if the session falls outside that list so deletion remains
+    detectable. Multiplexing the project and session streams would require
+    changing the server endpoints. To revert, restore the project-stream
+    subscribers in the orchestrator chat and sidebar and remove the home
+    fallback interval.
+
+24. **14:38 — Rebase onto the merged backend.** The final review fixes
+    originally ran against an older base. Replay the PR commits on `8f6d7b81`
+    and keep the shared DTOs and routes. A separate compatibility change would
+    duplicate contracts the frontend and backend already share. The range-diff
+    identifies the matching commits on the previous PR head (`26e41da`) if the
+    rebase needs to be undone.
+
+### 2026-12-12 15:28 CET — PR #66 (Automations and Artifacts pages): worker decisions
+
+1. **2026-12-12 11:04 CET.** The navigation reference shows global entry points
+   and no project picker design. Considered project routes linked from each
+   project and dedicated sidebar destinations with a picker. Chose global
+   destinations scoped by a project picker, with the first active project as the
+   default. This keeps the mockup's entry positions and supports archived
+   projects. To change it, pass scope in the routes and use the sidebar's
+   project context.
+2. **2026-12-12 11:06 CET.** The artifact language distinguishes saved outputs
+   from workspace Files. Considered a section inside Files and an independent
+   tab. Chose the existing side-panel extension with an Artifacts tab so the
+   workspace tree and saved files have independent actions. To change it, move
+   the scoped list into an existing panel and remove the tab registration.
+3. **2026-12-12 11:08 CET.** Schedule timings and cron text have different
+   sources. Considered using browser-computed preview times and using the
+   protocol with server preview. Chose client validation and wording from
+   protocol-parsed fields, and authoritative timestamps from the server. To
+   change the wording, update the formatter using the protocol's parsed fields.
+4. **2026-12-12 11:10 CET.** The project worker driver is an inheritable choice,
+   so named driver overrides and project defaults have different lifetimes.
+   Considered copying the current driver into every new automation and sending
+   an empty agent choice for the default. Chose inheritance so future project
+   changes apply automatically. Editing with the same driver preserves stored
+   choices. An explicit driver change discards model and effort tied to the old
+   driver. To change it, send the resolved driver explicitly on creation.
+5. **2026-12-12 11:17 CET.** The artifact list endpoint filters by project and
+   session. Considered filtering only loaded pages and reading successive
+   metadata pages during filename search. Chose the latter to find older
+   matching files. The query stays paged for ordinary browsing, and clearing the
+   search stops requesting later pages. When the API gains a name filter, send
+   the term with the query and let the server page matches.
+
+6. **2026-12-12 11:21 CET.** The full gate caught the shell test’s fixed list of
+   side-panel labels. Considered extending the fixed list and deriving the order
+   from the test’s registered tabs. Chose the latter to test each registered
+   switch and its order when features are added. The test still checks the
+   example tab’s exact accessible badge label and toolbar behavior. To revert
+   it, restore the fixed list with every installed tab.
+
+7. **2026-12-12 14:50 CET.** The merged #61 contract separates wall-clock
+   schedule fires from admitted run starts. Considered disabling Run now in the
+   browser during the cooldown and handling the server’s conflict. Chose server
+   feedback because the latest history row may be a skip and the UI has no
+   authoritative last-admitted timestamp. The cron description also accounts for
+   the literal wildcard rule. If the API drops the cooldown contract, remove the
+   reason and error mappings. The preview always displays scheduler timestamps.
+
+### 2026-12-12 15:42 CET — PR #49 (GitHub pull request sync): worker decisions
+
+All on 2026-12-12, Europe/Paris. Nobody could be asked.
+
+1. **09:32, pull request creation is left to D2.** Context: the protocol PR's
+   table assigns `POST …/pull-request` and `pull_request.requested` to "GitHub
+   sync"; the brief assigns them to the parallel PR and the D2 brief says so
+   too. Options: implement both here; implement neither. Choice: neither, plus
+   `link()`. Reason: two PRs opening pull requests would collide. Revert:
+   nothing to revert.
+2. **09:33, one row per session, lists as `jsonb`, a separate table for
+   actions.** Options: child tables for commits, checks and reviews; `jsonb`
+   columns. Choice: `jsonb`, bounded by the DTO's limits. Reason: each sync
+   replaces them whole, they are read whole, and one row keeps the copy and the
+   board's inputs atomic. Revert: a migration that splits them.
+3. **09:34, ETags are stored and decide the write; they are not sent after a
+   restart.** Context: "sync bookkeeping (ETags…)" and "conditional requests".
+   The git host client already revalidates every `GET` from an in-memory cache
+   holding the answers. Options: (a) leave ETags there only; (b) also store them
+   and use them to tell that the copy is current; (c) send stored ETags as
+   `If-None-Match` after a restart. Choice: (b), through an optional
+   `onValidator` on the provider's calls. Reason: (c) needs the answer a 304
+   does not carry, so every read operation would have to return "not modified"
+   and the copy would have to be rebuilt from Postgres per part, pagination
+   included, for a saving of six requests per pull request per restart. Revert:
+   drop `onValidator` and compare the copy by content (`sameCopy` already does
+   when ETags are missing).
+4. **09:35, a dispatcher pass plus one job per session.** Options: a pg-boss
+   cron (one minute granularity); self-rescheduling jobs (a chain that breaks
+   loses a pull request); rows with a due time and a pass that claims them.
+   Choice: the last. Reason: Postgres says what is due after any crash, and a
+   claim with a lease cannot be lost or doubled. The pass is a timer like the
+   sandbox monitor. Revert: none wanted.
+5. **09:36, the git host says where a repository lives.** Context: a session's
+   URL may name another forge with the same owner and name. Options: a new
+   `ORCH_` variable for the web host; derive it from the API URL; ask the host.
+   Choice: the first read calls `getRepository` and compares the host of its
+   answer with the session's URL. Reason: no configuration, works for github.com
+   and Enterprise Server, costs one request per session. Revert: replace
+   `onSameHost` by a configured host.
+6. **09:37, a pull request whose page is not `https` is not linked.** Reason:
+   `SessionSummary.pullRequest.url` cannot carry it; a made-up URL would be
+   worse. It is recorded as a sync error. Revert: relax the protocol's schema.
+7. **09:38, discovery takes open pull requests only, the newest.** Reason: the
+   protocol says "an open pull request"; a branch name can be reused by a later
+   session, and a merged pull request of an earlier one must not be linked to
+   it. When the linked one is closed or merged and a sync is asked for, the
+   branch is searched again (see decision 28). Revert: `state: 'all'` in
+   `readHost`.
+8. **09:39, then 10:33: the toggles are not stored by this PR.** First choice:
+   four boolean columns, defaults at creation, `PATCH` handled here. At 10:33
+   the orchestrator decided that #42 owns the storage (`sessions.automation`
+   jsonb), the defaults and the `PATCH`, and merges first. Done: all of that
+   removed; `automationOf(session)` is the one place that reads the column; the
+   migration adds it with `ADD COLUMN IF NOT EXISTS` and #42's definition,
+   marked for deletion. Revert: nothing here.
+9. **09:40, toggles are evaluated at each reading, each action once per key.**
+   Context: "when checks go from running to failed". Options: act on the
+   transition only; act on the state, once per head. Choice: the state. Reason:
+   a transition missed (server down, toggle off at that moment) would never be
+   acted on, and switching the toggle on with a red pull request is expected to
+   fix it. Revert: compare with the previous `checks_state` in
+   `decideAutomation`.
+10. **09:41, the CI prompt waits until no check runs.** Reason: it names every
+    failure, and the three attempts are not spent on partial pictures. Cost: a
+    check that never ends holds the prompt. Revert: drop `!pr.checks.pending`.
+11. **09:41, conflicts are fixed under the CI toggle**, as the protocol's
+    decision 11 says, with their own source and counter.
+12. **09:42, review comments: all of them, and reviews that ask for changes.**
+    See "Protocol gaps", 2. Revert: filter in `reviewItemsOf`.
+13. **09:43, "Archive on merge" does not archive a stopped session.** Context:
+    the brief says each action "never fires for a stopped or archived session".
+    Options: apply it to prompts only (a stopped session cannot take one
+    anyway); apply it literally. Choice: literally. Consequence worth knowing: a
+    user who stops a session to free its sandbox and merges later keeps it in
+    the sidebar. Revert: remove `!stopped` in `decideAutomation` (one line, one
+    test).
+14. **09:44, `autoFixInProgress` is projected from the log on the bus signal,
+    not inside the ingest.** Options: a hook in `EventLogService` (exact, but a
+    shared hot path that three parallel PRs touch); re-read on `session.events`,
+    and at every pass. Choice: the second, only for sessions with a fix in
+    flight. Cost: the card lags the event by a quarter of a second; a lost
+    signal by up to 5 s. Revert: call `projectAutoFix` from the ingest.
+15. **09:46, `GET …/pull-request`: 501 without a git host, 404 without a pull
+    request.** Reason: the brief asks for "not configured", and the panel can
+    tell the two apart. The ownership check comes first.
+16. **09:47, webhook: 5 MB, JSON only, matched by number, head commit or
+    branch.** Reason: the body must be read to check it, so its size is what an
+    unsigned request can cost; GitHub's cap is 25 MB but the events read here
+    are small. A delivery too large is refused and polling covers it. Revert:
+    `GITHUB_WEBHOOK_MAX_BYTES`.
+17. **09:52, the `pull-request` frame is sent on connect, on its signal, and
+    checked every 10 s on servers that have a git host**, and only when it
+    differs from the last one sent.
+18. **09:55, one clock.** Every stored time and every due time comes from
+    Postgres `now()`, never from the process.
+19. **10:02, an App without `Checks` or `Commit statuses` permission.** Found
+    while writing the test: the failure is a 422 on the token request, not
+    a 403. That part is left out (checks read `none`), logged, and asked again
+    after 30 minutes instead of at every sync, which would spend an App request
+    each time. Only a refused permission is tolerated; another 422 fails the
+    sync.
+20. **10:09, a request that arrives during a read is not lost** (found
+    re-reading the code): a webhook delivery or a toggle change that lands while
+    GitHub is being read makes the row due again, also when that reading found
+    the pull request closed. A test fails without it.
+21. **10:21 and 10:50, rebased onto `main`** (first at `161a9b9`: #21, #28, #31,
+    #34, #36; then at `b568742`: #40, #43, #46). Conflicts in `schema.ts`,
+    `database.ts`, `app.module.ts`, `server.ts`, `apps/server/README.md`,
+    `docs/protocol.md`: both sides kept. `projects-migration.int.test.ts`:
+    `main`'s version taken. Before the second rebase the local commits (nothing
+    was pushed) were regrouped into three, so each shared file is resolved once.
+22. **10:26, finished sync jobs are removed after an hour.** The queue's default
+    keeps them a week; a pull request with running checks is read four times a
+    minute.
+23. **10:29, capability gates in the runner gateway.** The server checks the
+    runner's capabilities when it stores a prompt, but a runner can be replaced
+    by an older one before it takes it. The gateway now refuses to deliver, as
+    it does for attachments. A test fails without it. The condition is written
+    as #42 writes it (`reviews` implies `prompt.source`), so the two merge by
+    taking #42's block.
+24. **10:37, a toggle change is noticed by the dispatcher, not announced by the
+    session API.** Context: with the `PATCH` in another PR, how does a toggle
+    that was just switched on act at once, also on a merged pull request that is
+    no longer read? Options: a call from the `PATCH` into the sync (an edit of
+    #42's code at the final rebase, and one more thing to remember for any later
+    writer); a bus signal; let the dispatcher compare. Choice: each row
+    remembers the toggles a sync was last asked for (`automation_seen`); a pass
+    makes due every row whose session's toggles differ, in one statement.
+    Reason: no coupling, works whoever writes the column, each change is noticed
+    once. Cost: up to 5 s. Revert: drop `noticeToggles` and call `requestSync`
+    from the `PATCH`.
+25. **10:43, an activity route after all.** First choice (09:45): none, since
+    the protocol says the section needs no route. The orchestrator's message
+    lists "PR detail and activity routes" as this PR's. Choice:
+    `GET /api/sessions/:id/activity`, the protocol's own function over the
+    stored events, reading only the event types the section uses. Revert: delete
+    `session-activity.service.ts` and the route.
+26. **10:40, pull request changes: one function, one call site.** Asked by the
+    orchestrator for #42. `pullRequestChanges` detects them against the locked
+    row; the copy is written before `announce` is called, so a listener reads
+    the pull request as it is; `link()` goes through the same two functions and
+    returns what to run after the commit.
+27. **Text from GitHub in prompts.** Check output and review comments are
+    written by people outside the product. They are redacted for known secrets,
+    cut, and introduced to the agent as data; that reduces, and does not remove,
+    what a hostile comment can do. Review comments reach the agent only with the
+    toggle on.
+28. **11:06, a merged pull request does not end the search (review comment on
+    `pull-request-sync.service.ts`).** Context: the reviewer pointed out that
+    with "Archive on merge" off a worker can go on, on the same branch, and get
+    a second pull request; its opening webhook matched the session and asked for
+    a sync, but only a `closed` row made the sync search the branch, so the
+    merged pull request was reread and the new one never linked. Real. Options:
+    search on every sync of a merged row; search only when a webhook names the
+    branch. Choice: search whenever the linked pull request is no longer open
+    (one conditional request per such sync, and those only happen when something
+    asks). Reproduced first: the reviewer's scenario timed out waiting for the
+    second pull request. Now it is linked, shown on the board, and prompted for
+    its failing checks; a merged pull request without a successor stays linked.
+    Revert: none wanted.
+29. **11:12, a superseded reading acts on nothing (review comment on
+    `pull-request-sync.service.ts`).** Context: `getPullRequest` reads failing
+    head A; a push to passing head B is announced by a webhook while the other
+    calls are in flight; the row already had the newer request, and the sync
+    still stored and recorded a CI fix for A before it looked at the request
+    time. Real: a prompt cannot be taken back, and the worker would be told to
+    fix a branch that is green. Options: drop the whole reading; store the copy
+    and skip every automatic action (link command, prompts, archive). Choice:
+    the second; the reading is a true observation, only acting on it is unsafe,
+    and the row is read again at once. Reproduced first: the reviewer's sequence
+    stored a prompt for A. Revert: none wanted.
+30. **11:13, the rate-limit deadline is a column (review comment on
+    `pull-requests.service.ts`).** Context: after a rate limit, the row's future
+    `next_sync_at` was the only backoff that survived a restart, and a signed
+    delivery overwrote it with `now()`; the restarted client has no memory of
+    the limit, so GitHub was asked before its reset. Real (reproduced: one
+    request reached the fake host). Choice: `pull_requests.not_before`, set when
+    a read is refused for a rate limit and cleared by the next read that is
+    answered; `requestSync`, the toggle notice, the end of a fix and the sync's
+    own "read again" all use `greatest(now(), not_before)` and still record the
+    request. Known limit: the deadline is per row; after a restart each other
+    pull request of the same installation learns the limit from one refused
+    request of its own. Revert: drop the column and the `greatest`.
+31. **11:14, automatic commands wait for a runner that can take them (review
+    comment on `runner-gateway.ts`).** Context: my gateway gate rejected a
+    prompt with a source, or the link command, for a runner that had come back
+    without the capability; the projection then ended the fix, but the action
+    record had already consumed the failing head or the comment, so the next
+    capable runner never got it. Real: my own test asserted that loss. Options:
+    release the action records on a pre-delivery refusal (the gateway and a
+    runner's own rejection look the same in `runner_commands`, and a wrong guess
+    loops); defer. Choice: defer. The command is neither sent nor settled and
+    waits in the outbox; the fix stays "on its way", so nothing else is sent
+    meanwhile, and nothing is lost. Cost: it can be delivered late, like any
+    prompt stored while a runner is away. Reproduced first: both commands were
+    `rejected`; now the next capable runner gets each once. Revert: settle them
+    as rejected again.
+32. **11:18, rebased a third time**, after #35 (notifications), #39, #44 and #48
+    landed and GitHub would have reported a conflict (`app.module.ts`,
+    `database.ts`, `server.ts`: both sides kept). Pushed with
+    `--force-with-lease`. The notifications backend is now on `main`; raising
+    `ci_failed` and `pr_opened` stays a follow-up.
+
+33. **11:55, terminal transition discovery.** Round two reproduced a merge
+    delivery and a successor opening that both reach a single queued read.
+    Options were another host lookup inside that read or one immediately due
+    pass. The follow-up pass reuses branch discovery, preserves the terminal
+    observation, and then stops if there is no successor. Revert by removing the
+    immediate schedule on open-to-terminal transitions.
+34. **11:55, poll on pending checks even when the aggregate is failing.** A
+    quiet PR with failed and running checks reproduced a five-minute wait. The
+    scheduler now consumes the full pending-check flag while the board keeps
+    displaying the combined state. Revert by switching the scheduler back to the
+    aggregate.
+35. **11:55, retire stale prompts before their first delivery reservation.** A
+    capable replacement runner received an old CI fix after the new head was
+    stored. Options were rejecting any pending command on change or fencing
+    retirement against delivery. The gateway now persists its first reservation,
+    and sync retires an obsolete pending prompt and releases its deduplication
+    records only if that reservation has never occurred. This keeps
+    acknowledgement and replay semantics for already reserved commands. Revert
+    the retirement and reservation together.
+36. **12:10, rebase and wire the review backend.** Rebased on `195be076` with
+    notifications (#35), reviews (#42), and the Info panel (#45). The review
+    backend owns settings. Sync uses the same creation-lock order as manual
+    review and defers review effects from superseded snapshots until a fresh
+    read. Completed built-in reviews use a local validator so a new verdict
+    changes the PR copy without a host ETag change. The orchestrator assigned
+    migration `0012-pull-requests`, after #47. To revert the integration,
+    restore the default review adapter and remove the lifecycle hook and
+    combined projection together.
+
+37. **12:27, preserved the gated head after a disjoint main update.** PR #51
+    landed while the gate ran. It changed only web files, with no path overlap
+    with #49. I kept the verified head for the final review. The merge trial
+    verifies the combined tree.
+
+38. **12:44, rebase after #47 merged.** Main at `b475a8ad` added credentials and
+    PR creation at the same service, controller and test paths. Options included
+    one combined service or retaining each lifecycle in its own service. I kept
+    creation and sync separate and linked their writes in one transaction.
+    Migration 0012 adopts existing links from 0011, and creation
+    acknowledgements keep their existing downgrade handling while sync-generated
+    links wait for a capable runner. To revert the handoff, remove the snapshot
+    write and backfill together and restore the original creation paths.
+
+39. **12:55, rebase after #37 and #54.** Main at `a7877a2b` changed the
+    planned-routes table and added two prompt-source variants. I kept the new
+    routes in that table, moved the implemented PR detail route into the live
+    API table, and reused `isAutoFixSource` to keep GitHub automation fencing
+    scoped to automatic fixes. This preserves the existing dispatch path for
+    other prompt sources. Reverting the compatibility change requires reverting
+    the protocol additions as well.
+
+40. **13:05, kept the gated head after #50 landed.** The new runner
+    implementation merged during the gate. A Git three-way merge check against
+    `cd9973eb` reported no conflicts. The gate identifies the tested SHA and the
+    merge trial covers the combined tree.
+
+41. **13:30, adopt the creation table in place and consolidate the endpoints.**
+    The queued integration guidance called for one pull request service, one
+    controller and one link table. I considered copying and removing the legacy
+    table or extending it in place. The migration renames and extends the
+    existing table, which preserves its rows, key and cascade. Creation keeps
+    its per-request admission and reply behavior, while sync and creation share
+    the link, lock order and stored snapshot. The orchestrator reassigned the
+    migration to 0013 after #58. Migration down restores 0011’s link table
+    shape. Reverting the service consolidation requires restoring the
+    corresponding DI and route wiring.
+
+42. **13:42, publish against current main with the migration dependency
+    recorded.** PR #58 was still open at the push. I used the verified rebase
+    and recorded that #58 must merge first. A merge of #58 may require another
+    rebase because it touches shared server files.
+
+43. **14:04, integrate merged #58 after the unification review.** Rebased the
+    approved `e49a67ca` series onto `08d3dafb` with #58 and #56. The hand
+    resolution kept both sets of providers and schema entries, ordered
+    migrations 0012 and 0013, preserved #58’s orchestrator dispatch ahead of
+    #49’s review and automatic-fix cases, and kept the live routes in the
+    protocol reference. The PR sources, migration and three integration files
+    are byte-for-byte identical to the approved head. Before this rebase, the
+    combined tree had conflicts in those five shared files.
+
+44. **14:17, keep the orchestrator's session lock after joining PR summaries.**
+    The first post-rebase gate failed in both orchestrator integration suites.
+    PostgreSQL rejects an unqualified `FOR SHARE` on a query with an optional PR
+    row. I considered a separate query and a table-qualified lock.
+    `FOR SHARE OF sessions` keeps the existing authorization lock and reads the
+    summary in the same statement. Reverting the scoped lock requires removing
+    the outer join from that locking query.
+
+45. **14:31, retain the tested head after #59 landed.** The gate ran against the
+    #58 rebase. I considered rebasing again and retaining the exact gated head.
+    A three-way merge check against `dfa68a11` succeeded, so I retained the
+    gated head for the merge trial to verify the combined tree. A later rebase
+    would require a new gate.
+
+46. **14:38, rebase after #60 made the PR conflict.** GitHub reported a
+    conflict, and a three-way merge identified `ARCHITECTURE.md`. I kept main’s
+    precise redaction rules and the PR’s webhook notes. The rebase preserves the
+    other ten patches and applies the documentation patch against the revised
+    text. Reverting the documentation resolution requires recording the webhook
+    behavior elsewhere.
+
+47. **14:51, resolve the rebase after #61 and #55 landed.** GitHub reported
+    conflicts as `96de1344` was pushed. I kept #61’s `ProjectSettingsInput`
+    database type and project notes, kept the PR endpoints in the live route
+    list, and removed the duplicate planned PR detail row. The unified PR schema
+    and migration stay intact. The patch can be rebased again by preserving both
+    the project settings type and the merged route list.
+
+48. **15:13, retain the tested tree after #67 landed.** The newest main commit
+    `ee112626` changes the shared decision and progress logs. I kept the tested
+    head after the three-way merge check and GitHub both confirmed it merges
+    cleanly. A later rebase would require rerunning the gate.
+
+### 2026-12-12 16:05 CET — PR #68 (runner artifacts and automation prompts): worker decisions
+
+- 2026-12-12 15:01 CET (Europe/Paris). Server compatibility. Considered gating
+  on an attach field or letting the upload route answer. Used the route's result
+  because no artifact negotiation field exists. Gate the command on an explicit
+  marker if a future protocol adds one.
+- 2026-12-12 15:02 CET (Europe/Paris). Retry integrity. Considered rereading the
+  path, retaining the file in memory, or using a disk snapshot. Chose an
+  unlinked file to preserve identical bytes across attempts with bounded memory.
+  Replace the snapshot implementation if another bounded immutable source
+  becomes available.
+- 2026-12-12 15:02 CET (Europe/Paris). Overlapping commands. Considered queuing
+  requests or returning a busy response. Chose a busy response to bound both
+  staging and upload work and give the caller a clear retry path. A bounded
+  cancellable queue can replace the admission check.
+- 2026-12-12 15:02 CET (Europe/Paris). Runner restart. Considered journaling
+  pending uploads or applying the ordinary tool and event lifecycle. Used the
+  existing lifecycle because the protocol makes the server row authoritative and
+  the sandbox terminates interrupted turns. A persistent upload queue would
+  require saving pending requests and snapshots across process restarts.
+- 2026-12-12 15:34 CET (Europe/Paris). Prefixed server URLs. Considered making
+  the route relative to a normalized directory URL or appending it to the
+  configured base. Chose appending to match the Git credential broker and
+  preserve the proxy mount. Revert the join and its regression test together if
+  the protocol switches to an absolute upload URL.
+
+### 2026-12-12 16:27 CET — PR #64 (gateway frame budget and runner link closing): worker decisions
+
+- **2026-12-12 13:52 CET. Pause or close at the budget.** Options: close with
+  `protocol_error`, after which the runner reconnects and resends, so an honest
+  runner on a slow database would loop; or pause and resume, so the backlog
+  backs up through TCP into a runner that already throttles on its write buffer.
+  Chose pausing: it bounds memory without punishing slowness. Revert: call
+  `closeWithError` instead of `pause` in `throttle`.
+- **2026-12-12 13:53 CET. Hold strings, not buffers.** A text frame from `ws`
+  can be a view into a larger socket chunk or an 8 KiB pool slab, so keeping it
+  as a `Buffer` could keep more memory alive than its counted size. Frames are
+  decoded at receipt as before and counted in UTF-8 bytes (at most twice that on
+  the heap). Revert: keep the `Buffer` in `HeldFrame` and decode in the queued
+  task.
+- **2026-12-12 13:54 CET. The server-wide limit pauses every runner.** The
+  alternative was pausing only the runner whose frame crossed it, which lets
+  each other runner add a frame. Pausing all gives a tighter bound. The total
+  default (128 MiB) is above `ORCH_MAX_SANDBOXES` (5) times 16 MiB, so with the
+  defaults one runner never pauses the others. Revert: pause only `connection`
+  in `throttle`.
+- **2026-12-12 13:55 CET. A paused runner is not counted as dead.** The server
+  stops reading, so its pongs wait in the socket. The options were terminating
+  it after 45 s, which means reconnect churn during a long stall, or exempting
+  it and restarting its clock at resume. Chose the exemption: a paused runner
+  holds at most its budget. Revert: drop the `paused` check in `pingAll`.
+- **2026-12-12 13:56 CET. Defaults.** 16 MiB per connection (the review's
+  suggestion, two maximal frames), 1024 frames, 128 MiB and 16384 frames per
+  server. Revert: change the zod defaults and the documented values.
+- **2026-12-12 14:04 CET. How the gateway learns a sandbox ended.** Options:
+  `SandboxesService` calls the gateway directly, which is circular because the
+  gateway depends on it; a periodic sweep only, up to 15 s late; or a bus signal
+  plus the sweep plus a check at `hello`. Chose all three. The signal is
+  immediate on one instance, the sweep covers lost signals and other instances,
+  and `hello` covers the window between the token check and registration (that
+  check is now #58's). Revert: remove the `sandbox.ended` subscription and
+  publications and `revalidate` (leave #58's `hello` check).
+- **2026-12-12 14:05 CET. Error code `unauthorized`.** The alternative was a new
+  code (`sandbox_ended`). The runner handles every code the same way (logs,
+  reconnects), and its reconnect then gets 401. The existing code says what is
+  true, that the token no longer authenticates, with nothing to add to the
+  protocol. Revert: change the code string.
+- **2026-12-12 14:06 CET. `workspace_unavailable` for an ended session.** The
+  alternative was `runner_unavailable` (503), which the web app explains as "No
+  runner connected. Files appear when it reconnects", false for an ended
+  session. 409 `workspace_unavailable` ("detached from it") fits, and the review
+  suggested it. Revert: remove the check in `WorkspaceController.request`.
+- **2026-12-12 14:07 CET. The existing stop test.** Its late-event check needs
+  the stopped sandbox's connection, which is now closed. It now asserts the
+  stronger guarantee: closed, and a reconnect refused. Ingest still answers
+  `session.closed` for a terminal session, and the ownership tests cover it for
+  another sandbox's session.
+- **2026-12-12 14:35 CET. #58's orchestrator test.** It asked tool requests of
+  an ended orchestrator over its runner connection. Options: keep that
+  connection open for orchestrator requests (which undoes SEC-15 for exactly the
+  sessions whose tools act on other sessions), or test the server's refusal
+  without the connection. Chose the latter. The test expects the close, then
+  sends the same requests to `OrchestratorToolsService.handle` and expects the
+  same answers. Revert: restore the `lead.ask` loop, which needs the connection
+  open again.
+- **2026-12-12 14:40 CET. Merge, not rebase, after the push.** `main` gained #59
+  and #60 once the branch was pushed. Merged `origin/main` into the branch
+  instead of rebasing, to avoid a force-push. Revert: not applicable; this only
+  shapes the branch history.
+- **2026-12-12 15:05 CET. Handshakes and the budget (review).** Options: charge
+  a `hello` but release it when its socket is retired, which is wrong because
+  its handler still holds the frame; cap replacements per sandbox, a new limit
+  to tune; or not read a replacement until the writes it would wait for settle,
+  with one wake-up per sandbox for the current socket, as the reviewer
+  suggested. Chose the last: nothing is read that could not be handled, and
+  replacing the socket again adds no waiter. A legitimate runner's handshake
+  takes no longer, since its `hello` waited for those writes already. It also
+  stopped reading a new connection while the server-wide budget was spent; the
+  next decision replaced that. Revert: remove `gate`, `writesSettled` and the
+  gate check in `onConnection`.
+- **2026-12-12 15:16 CET. A reserve for runners with no backlog (review).**
+  Pausing every runner at a spent total made a healthy runner's stop miss its
+  deadline and record possible loss. Options: exempt some message types (needs
+  parsing before counting), or let a connection that holds nothing always be
+  read, one frame at a time, as the reviewer suggested. Chose the reserve: the
+  total then bounds memory up to one extra frame per connected runner, and a
+  sandbox's stalled ingest no longer slows anybody else's stop or handshake. It
+  replaces the rule from the previous entry that kept new connections unread
+  under a spent total. Revert: drop the `hold.frames === 0` clause in
+  `InboundBudget.allows` and pause every connection in `throttle`.
+- **2026-12-12 15:52 CET. What a replacement waits for (review).** A `hello`
+  whose command delivery waited on a locked row was not a tracked write, so
+  replacements entered the same wait, each holding a database connection.
+  Options: track only the delivery (`dispatchPrompt`, `settle`), which fixes the
+  reported path and leaves the next one open; or track all a retired connection
+  was still handling (its queue) as the sandbox's work in progress. Chose the
+  queue: it covers every handler, and a new `hello` waited for that connection's
+  ingests already. Revert: drop the `trackWrite` call in `retire`.
+
+### 2026-12-12 17:05 CET — PR #62 (bounded session history): worker decisions
+
+- 2026-12-12 13:06 CET. For REST and SSE reads, considered sending a single
+  oversized event or advancing with a marker. Chose a 4 MiB ceiling and a marker
+  at the original seq and timestamp so readers can keep advancing within a
+  bounded page. The setting can lower the ceiling, and reverting the page code
+  restores count-only reads.
+- 2026-12-12 13:08 CET. For quota accounting, considered repeated aggregate
+  queries or stored event sizes and a locked session counter. Chose the counter
+  with a 64 MiB default to avoid rescanning history on ingest. Operators can
+  tune the budget, and the migration's down path removes the derived fields. The
+  upgrade rewrites the event table to backfill its stored size column.
+- 2026-12-12 13:14 CET. For quota exhaustion, considered rolling back the whole
+  batch or persisting its fitting prefix. Chose the prefix and a server-owned
+  failure marker to preserve history already accepted by the transaction. The
+  existing session-close response stops the runner's affected runtime while
+  keeping its connection available for other sessions. Reverting the quota
+  enforcement removes this termination path.
+- 2026-12-12 13:17 CET. Rebased onto `e2913be5` before the complete gate. The
+  change since the baseline is confined to the web composer. The baseline and
+  pre-rebase commits remain identifiable in the run log.
+
+- 2026-12-12 13:40 CET. Review identified that failure closed the runner session
+  and left a container occupying a slot. Considered updating the sandbox from
+  ingest or enqueuing a stop check. Chose the durable stop job to retain the
+  sandbox-first lifecycle lock order, and reused the monitor to retry removal.
+  Reverting the follow-up drops this cleanup intent.
+
+- 2026-12-12 14:03 CET. Rebased onto `08d3dafb` after GitHub reported a merge
+  conflict. The conflict resolutions retained the project-orchestrator
+  documentation and migration registration alongside the history limits. The
+  previous verified head is `9d0ef2d`.
+
+- 2026-12-12 14:40 CET. Rebased onto `8f6d7b81` after the sandbox authentication
+  change conflicted with the history-budget wording. Kept both descriptions. The
+  prior verified head is `51bf7a8b`.
+
+- 2026-12-12 16:05 CET. Rebased onto `49bb8d40` for GitHub pull request sync.
+  Resolved the stream documentation by combining the pull-request snapshot
+  description with the byte-bounded replay description. Kept both behaviors in
+  the replay loop and kept migration `0013-pull-requests` before
+  `0014-history-budget`. The previous verified head is `15ff41fc`.
+
+- 2026-12-12 16:31 CET. Rebased onto `d19cc512` for the runner-frame bounds.
+  Kept both sets of limits in the server README and Compose. Reused the
+  sandbox-end signal after a budget-retirement transaction so the gateway closes
+  the runner link when the whole sandbox ends. The prior verified head is
+  `946a3150`.
+
+### 2026-12-12 17:30 CET — PR #71 (project scripts, environment and command cues in the runner): worker decisions
+
+- 2026-12-12 15:03 CET — Older-server compatibility. Considered treating any 404
+  as an empty environment or requiring the new endpoint on every server. Chose
+  to accept only Nest's missing-route response for attaches without scripts so
+  an M1 authorization or lookup failure still blocks startup. Remove this
+  fallback when older servers leave the compatibility window.
+- 2026-12-12 15:06 CET — Recovery. Considered a separate execution journal or
+  checkpointing script events. Chose the existing event log and checkpoint,
+  which keep Setup progress aligned with the timeline and avoid persisting
+  output in recovery metadata. Reverting would require a replacement durable
+  source of script progress.
+- 2026-12-12 15:07 CET — Output ordering. Considered combining two captured
+  pipes or merging the file descriptors before the shell exec. Chose the merge
+  so stderr and stdout keep write order and the actual shell receives the
+  original command as a single unchanged argument. Separate pipes would
+  reintroduce read-order interleaving.
+- 2026-12-12 15:08 CET — Interrupted Cleanup. The protocol's outcome description
+  suggests rerunning interrupted steps, while the Cleanup section says a crash
+  runs no Cleanup. Chose to close the open event on reload and finish the detach
+  without executing scripts. Resuming Cleanup would require coordinating the
+  remaining budget with the server.
+- 2026-12-12 15:14 CET — Legacy runtime state. Kept the default workspace
+  fallback for attached records without a stored work directory. Removing the
+  fallback would require a migration or rejecting those records.
+- 2026-12-12 15:20 CET — Driver-owned variables. Considered making project
+  values override existing driver controls. Kept the controls' precedence so
+  Codex continues to use its prepared home and Git retains its unattended
+  defaults. Changing precedence would require reviewing those driver invariants.
+
+- 2026-12-12 15:55 CET — Script environment after review. Considered passing the
+  sandbox environment directly or sharing the existing agent filter. Chose the
+  shared filter so Setup, Cleanup and cues inherit sandbox settings such as HOME
+  and PATH while credentials and runner internals remain excluded. Project
+  variables overlay those defaults. Reverting the shared filter would require
+  restoring equivalent filtering for both callers.
+- 2026-12-12 16:07 CET — Rebased after GitHub reported a conflict with the
+  artifact runner change. Preserved both capability sets and gave the fake
+  environment route the same path-prefix handling as the existing fake routes.
+  Reverting that route change would break the artifact test's proxy-prefix
+  fixture.
+- 2026-12-12 16:24 CET — Environment startup retries after review. Considered
+  gating the HTTP fetch on WebSocket connection or applying a bounded backoff to
+  the HTTP attempts. Chose abortable retry waits so a short outage can recover
+  while HTTP startup retains its independent deadlines. Removing the waits would
+  restore immediate retry exhaustion on transport errors.
+- 2026-12-12 16:46 CET — Cue start persistence after review. Considered
+  reconnecting to request a resend or rejecting the cue explicitly. Chose
+  rejection because the shell has not started and the user can retry after
+  recovery without an unrelated reconnect. Switching to automatic resend would
+  require coordinating it with the reloaded session's readiness.
+
+### 2026-12-12 17:45 CET — PR #65 (project settings modal): worker decisions
+
+1. **2026-12-12 10:20 CET — Where the open modal lives.** Context: a tab must be
+   linkable and survive a reload, over the page behind. Options: a route per tab
+   (`/projects/:id/settings/:tab`); search parameters on whatever page is open.
+   Choice: `?settings=<projectId>&settingsTab=<tab>` read by a dialog host
+   (`settings-url.ts`, `SettingsHost`). Reason: the page behind stays the user's
+   page (the mockups draw the app behind), and no shared router file changes.
+   Revert: replace the host with a shell route and drop the parameters.
+2. **2026-12-12 10:20 CET — History.** Options: replace on every change; push on
+   every change; push on open only. Choice: opening pushes an entry, switching
+   tabs replaces it, closing goes back to the entry before (or drops the
+   parameters when the page was loaded with them). Reason: Back closes the
+   modal, and a tab switch does not fill the history. Revert: `SettingsHost`'s
+   `close` and the open request's navigation.
+3. **2026-12-12 10:25 CET — Entry points and a new extension point.** Context:
+   the project row's menu is hard-coded in the projects feature; the mockups'
+   gear is in the sidebar footer. Options: import the settings feature from
+   `ProjectItem`; a contributed menu entry. Choice: the smallest extension
+   point, `projectMenuItems` (`{ id, label, icon, onSelect(projectId) }`),
+   rendered between "New task" and "Archive project"; the gear is a
+   `sidebarFooter` entry that opens the current page's project (the project
+   route, or the session's project) and is hidden on pages of no project.
+   Reason: features stay independent (the README's rule). Revert: drop the
+   extension point and the footer entry.
+4. **2026-12-12 10:30 CET — Built from the overlay pieces, not `Modal`.**
+   Context: `ui/Modal` puts the title above everything; the mockup puts it in
+   the right column beside the navigation. Options: change the shared primitive;
+   compose `ModalSurface`, `Portal`, `focus.ts`, `useDismiss`, `useFocusReturn`
+   in the feature. Choice: compose, mirroring `Modal`'s behaviour (trap, Escape,
+   focus back, body scroll lock). Revert: give `Modal` a layout slot and use it.
+5. **2026-12-12 10:30 CET — Unsaved changes.** Options: confirm on close only;
+   block every navigation that drops an editor. Choice: editors register pending
+   edits (`useUnsavedChanges`); `useBlocker` asks "Discard unsaved changes?" for
+   closing, another tab, Back, a link behind and (natively) a reload. Scripts
+   keeps both phases' drafts while switching Setup/Cleanup. Escape inside an
+   open editor cancels that editor only. Revert: remove the blocker; editors
+   keep working without it.
+6. **2026-12-12 10:35 CET — How each tab saves.** Following the mockups: General
+   (pencils, toggle) and Agents (dropdowns) save each change at once,
+   optimistically, rolling back on an error; Scripts saves with the footer's
+   "Save changes"; Environment and Cues save per form. Revert: per tab.
+7. **2026-12-12 10:40 CET — Compatibility with the original P5 draft.** Context:
+   the stacking base accepted `settings` and `defaultBranchAuto` without writing
+   them. Options: trust a 200; compare the answer with the change. Choice:
+   compare (`changeApplied`), show the server's copy and "This server does not
+   save this setting yet.". Reason: "degrade cleanly", and no false "saved".
+   Revert: drop the check in `useProjectPatch`.
+8. **2026-12-12 10:45 CET — Effort in the Agents tab.** Context: the brief asks
+   for effort per role; the mockup shows only agent and model. Choice: a third
+   dropdown in the Agent row ("High effort", "Default effort"), wrapping under
+   the label on phones. The model dropdown says "Default model" for `null` and
+   its "Default" entry names the default model. Revert: remove the third
+   `Picker`.
+9. **2026-12-12 10:45 CET — Agent problems.** Choice: the catalog check
+   (`checkAgentSettings`) marks a stored agent the catalog refuses; the server's
+   422 problems replace it until the next choice. Unavailable drivers are
+   disabled with the reason. Revert: show only the server's problems.
+10. **2026-12-12 10:50 CET — Keeping environment values out of everything.**
+    Context: TanStack keeps a mutation's variables in its cache. Options:
+    `useMutation` with the value as variables; a plain async call. Choice: a
+    plain call from the form; the value leaves the form's state as soon as it is
+    sent (the user retypes it after a refusal); the pasted text likewise. The
+    value field is a multi-line textarea in clear while typing (PEM keys fit),
+    never prefilled, with no reveal control. Revert: none intended.
+11. **2026-12-12 10:50 CET — Every value masked.** Context: the mockup shows one
+    value in clear and a "Secret" badge. Choice: P5 Decision 2 makes every value
+    write-only, so every set value is masked, unset ones say "Not set", and each
+    row shows when it was saved. Revert: with the protocol's revert of
+    Decision 2.
+12. **2026-12-12 10:55 CET — Running a cue from the settings.** Context: the
+    mockup has a play button per cue, but running needs a session. Choice: the
+    button opens a menu of the project's sessions that can receive it (not
+    archived; provisioning, ready, running or waiting for permission), and sends
+    the cue to the chosen one; every `CueApiError` code has its sentence.
+    Revert: hide the play button.
+13. **2026-12-12 11:00 CET — Sample settings in the shared project.** Context:
+    the projects feature's fixtures own `GET /api/projects/:id`, and mock routes
+    cannot be overridden per scenario. Options: override the route (duplicate
+    route, order-dependent); give the shared `cctf-2` the mockups' settings.
+    Choice: the shared sample; tests that need other settings use a stateful
+    stand-in (`server.ts`) through `renderApp`'s `respond`. Superseded by
+    Decision 25 after the shared fixture changed the default agent shown by
+    Automations.
+14. **2026-12-12 11:00 CET — Icons the SPEC list lacks.** The mockups draw a
+    pencil, a bot (Agents) and, for reordering, a grip is needed. Options: add
+    them to `ui/Icon`; local icons. Choice: `SettingsIcon` in the feature, same
+    stroke rules. Reason: no shared file change while other web features run in
+    parallel. Revert: move the three shapes into `ui/Icon`.
+15. **2026-12-12 11:05 CET — Copy that names what the product does.** Scripts:
+    "/bin/sh in the session's sandbox" (the runner runs `/bin/sh -c`), the
+    protocol's path variable descriptions, the phase totals; Cues: "sandbox" not
+    "terminal"; Environment: what the variables reach. Revert: the strings in
+    the tabs.
+16. **2026-12-12 11:10 CET — Phones.** No phone mockup exists. Choice: a
+    full-screen page, the navigation first (no tab parameter), a back button on
+    a tab, focus following between the two screens, 40–44px targets. Revert:
+    drop the `mobile:` classes and the nav-first screen.
+
+17. **2026-12-12 14:50 CET — Preserve Scripts and Cues text.** The final P5
+    contract counts and stores the original command and Cue body. Use exact
+    values in change detection, validation, and requests. Trimming before
+    comparison or serialization would drop whitespace-only edits and could alter
+    shell behavior. To revert, restore the former UI normalization alongside a
+    protocol revision.
+18. **2026-12-12 14:50 CET — Unsupported settings writes.** P5 now returns 400
+    for settings writes until M1 arrives. Reuse the existing request error and
+    rollback path for the server’s message, and keep the response check for
+    older deployments. A separate capability probe would require an API
+    contract. To remove the compatibility check once older servers are retired,
+    remove `changeApplied` from the mutation.
+19. **2026-12-12 14:51 CET — Rebased PR branch.** The previous stacked ref was
+    already pushed. Open the PR from a new branch in the session namespace to
+    avoid replacing that ref. To use the original branch name would require a
+    coordinated ref update.
+
+20. **2026-12-12 15:17 CET — Queue settings writes per project.** The review
+    reproduced out-of-order renames and stale optimistic rollback. Options were
+    to block all saves while any row saves or to queue saves by project through
+    TanStack Query. Use mutation scope and keep optimistic writes and rollback
+    inside the mutation function, where they run in order. Disable repeated
+    edits for a pending agent role because every picker submits the full role.
+    To switch to a project-wide block, replace the queue and per-role guard with
+    a shared pending check at the submission points.
+
+21. **2026-12-12 15:35 CET — Preserve Scripts drafts during a save.** The review
+    showed that success discarded newer edits in the same phase. Clear only the
+    submitted phase snapshots still present at success. To remove the snapshot
+    check, disable step editing while the save is pending. That option
+    interrupts editing during the request.
+22. **2026-12-12 15:35 CET — Keep one form open per resource tab.** The review
+    found that switching Cue and Environment row editors dropped a draft outside
+    the URL guard. Disable competing row editors while any form is open, as the
+    toolbar already does. To remove the disabled actions, add a confirmation
+    before replacing a changed draft.
+23. **2026-12-12 15:35 CET — Use the rejected Agent choices in 422 messages.**
+    Keep returned problems with the attempted settings. Saving the previous role
+    in the cache still restores the controls. To remove the captured choice,
+    extend the error response with the values needed for each field message.
+24. **2026-12-12 15:35 CET — Share the live sessions source with Cues.** The
+    existing session hook shares the board stream and polls as a fallback, so an
+    open picker sees new sessions. To replace the shared hook, keep polling
+    enabled while Cues is open. The update would arrive on the next refresh.
+
+25. **2026-12-12 16:00 CET — Make the populated settings project opt-in.** After
+    #66 merged, its Automations test expected the shared project’s default Fake
+    agent. M2’s global fixture had changed it to Claude Code. Options were to
+    change the Automations test’s input or isolate the settings data at its
+    source. Restore the shared defaults and let each scenario override the
+    project in REST and streams. Replacing the explicit option would require
+    another way for Settings to seed both protocols consistently.
+
+26. **2026-12-12 16:12 CET — Keep queued Agent roles guarded across tab
+    mounts.** Read pending mutations by project and role from the query client.
+    Instance-local state forgot queued saves when the page remounted. An
+    alternative is to keep the Agents tab mounted, which retains unrelated UI
+    state too.
+27. **2026-12-12 16:12 CET — Lock submitting forms.** Cue and Environment
+    editors disable their inputs and consume Escape during submission. Leaving
+    editing enabled would require separate identities for submitted data and a
+    new draft.
+28. **2026-12-12 16:12 CET — Record General on the desktop URL.** Specify the
+    tab when opening on desktop and normalize an implicit General link with
+    replace. This keeps the same editor through a viewport change. Keeping
+    implicit tabs would require latching the active tab separately from the URL.
+29. **2026-12-12 16:12 CET — Limit live Cue targets to the background project.**
+    Match the active route before subscribing, poll other scopes, and skip
+    loading without cues. A passive hub API would also share existing
+    connections, at the cost of a new feature-wide subscription API.
+
+30. **2026-12-12 16:42 CET — Share the sidebar’s project stream selection.**
+    Reuse the Orchestrator-chat exclusion in Cues so a chat keeps its single
+    session stream while targets come from the REST query. To replace the shared
+    selection with a passive hub lookup, preserve the polling fallback and the
+    single-connection limit.
+31. **2026-12-12 16:42 CET — Keep cached lists and drafts on failed refreshes.**
+    Render the refresh error and Retry alongside the cached Cue or Environment
+    editor. Moving the drafts to the tab owner could preserve text too, but
+    would still remove the active editor while a refresh fails.
+
+### 2026-12-12 18:13 CET — PR #63 (live browser in the sandbox): worker decisions
+
+Times are on 2026-12-12 in Europe/Paris. Inherited decisions and measurements
+are from the previous worker's handover.
+
+1. **09:30 — Image.** Use Debian's signed, pinned headless package instead
+   of full desktop Chromium or another distributor. This supports both
+   image architectures and retains Debian's update path. Revert by changing
+   the package and executable pin together.
+2. **09:35 — Process isolation.** Docker's default profile and capabilities
+   prevented Chromium's sandbox from starting in the prior worker's probes.
+   Additional capabilities or wider seccomp worked. Enable the flag in the
+   image and document the resulting renderer access. Remove the flag when a
+   compatible provider profile is available.
+3. **09:42 — Headless dependency.** A lower-version placeholder satisfies
+   the unused `x11-utils` dependency and preserves apt consistency. The
+   alternative full dependency chain increased the image to 1.27 GB. Remove
+   the placeholder stanza to install the full chain.
+4. **09:50 — Browser lifetime.** Use loopback DevTools for requests and hold
+   the debug pipe for parent death. A port alone left the browser running
+   after a killed runner. Remove the pipe flag and its descriptors only if a
+   different process lifetime mechanism replaces it.
+5. **10:00 — Frame defaults.** Use 1280 × 800, quality 70, then progressively
+   lower quality and scale for oversize pictures. A single fixed smaller
+   viewport would reduce fidelity on every page. Adjust the frame ladder
+   and viewport constants to retune.
+6. **10:10 — Fake driver.** Keep the browsing flow opt-in through `browse`
+   so regular fake turns preserve their event sequence. Remove the
+   `browse` dispatch to restore only the original script.
+7. **10:15 — Navigation reports.** Wait 150 ms for the first title update,
+   then coalesce to one event per second. Match a user navigation by loader
+   ID when Chromium supplies one. A back/forward with no history entry
+   succeeds without moving the page. The initial empty tab stays outside
+   the reported history. Change the reporting and history policy in
+   `session-browser.ts` to revert.
+8. **10:20 — Profiles.** Remove profiles on close and clear leftovers on
+   runner startup after a crash. Retaining them would replay the previous
+   Chromium state. Revert in `browser-manager.ts` and `launcher.ts`.
+9. **10:25 — Transient CDP errors.** Retry screencast start while a viewer
+   watches, and retry page state reads up to five times. Chromium sometimes
+   rejects these during navigation. Change the retry constants to revert.
+10. **10:35 — Relay.** Reuse the runner WebSocket and gate frames by its
+    writer identity and stream ID. A separate connection would need
+    independent authentication and instance routing. Use the same origin
+    rule as mutating session routes. The relay can be removed at the
+    gateway hooks.
+11. **10:40 — Reconnection.** Keep existing viewers attached while their
+    runner reconnects and send a fresh ready message when it accepts a
+    replacement stream. A newly connected viewer without a runner gets
+    `runner_unavailable`. Revert in the relay's readiness handlers.
+12. **10:45 — Network.** Use the sandbox's network policy. A browser-only
+    host filter would leave the agent shell with different reach. Document
+    tested isolation and the unfiltered host and metadata paths. A provider
+    network policy would change this boundary.
+13. **10:55 — Availability.** Announce `browser` only with a Chromium binary
+    available, and close idle browsers after ten minutes without a viewer.
+    Change binary discovery or the idle setting to revert.
+14. **11:57 — Stack.** The inherited K1 commits already started at the
+    fetched #37 head, which predates merged #38. Merge the initial current
+    main into the local #37 base and replay only K1. This preserves both
+    verified ancestors and makes the final rebase a replay of K1 alone.
+15. **12:00 — Shared tool socket.** Add a browser variant to #38's tool
+    request schema and reuse its environment, client and server. This
+    replaces the inherited browser-only socket and its implicit session
+    fallback. Keep the existing browser executable and preserve the bounded
+    screenshot response. Revert by restoring the original browser
+    transport from the first inherited commit.
+16. **12:01 — Frame acknowledgements.** Keep the saved patch's bounded
+    backpressure behavior and discard pending frames when their tab or
+    browser closes. An immediate acknowledgement can outrun the runner,
+    and withholding several acknowledgements can stall Chromium. Revert the
+    frame completion callback and its CDP use together.
+17. **12:03 — Driver instructions.** Use the pinned Codex
+    `developerInstructions` field and the ACP append capability. This avoids
+    changing the user's repository or asking the agent to discover the
+    executable. Revert the driver handshake fields and the runner's instruction
+    wiring to restore the prior discovery behavior.
+    [Pinned Codex thread-start schema](https://github.com/openai/codex/blob/rust-v0.176.0/codex-rs/app-server-protocol/schema/json/v2/ThreadStartParams.json)
+18. **12:24 — Later protocol head.** #37 advanced to `7e1e9a73` while the
+    UI gate ran. Its browser schema and message contract stayed the same.
+    Keep the verified stack for the handoff and replay K1 on the merged
+    protocol once authorized. Rebase the K1 range onto the new protocol
+    head if the stack needs to move before that.
+19. **12:53 — Rebase onto merged #37.** Replay only the K1 commits from
+    `64eff568` onto main at `a7877a2`. Preserve the Git credential section
+    from #47 and add the browser boundary alongside it. The final protocol
+    has the same browser schema. Revert K1 as a unit without reverting #37
+    or #47.
+20. **13:06 — Preserve #50 on the shared socket.** Main advanced to `cd9973eb`
+    while the first main-based UI gate waited for Docker. Git reported conflicts
+    in the runner dispatch and tool schema. Stop the queued gate and replay K1
+    on the new base. Keep separate request variants for review and browser
+    commands, and exercise both on one socket. Reverting K1 leaves the reviewer
+    dispatch and schema in place.
+    [Reviewer runner change](https://github.com/Neptnium/orchestrator/pull/50)
+21. **13:33 — Main advanced with #52.** The composer changes touch web files
+    and a merge preview with main at `e2913be5` was clean. Keep the same
+    K1 head under the UI gate. Rebase when a later main change conflicts.
+    [Composer changes](https://github.com/Neptnium/orchestrator/pull/52)
+22. **13:51 — Preserve #57 on the shared socket.** Main advanced to `fc93a631`
+    with a conflicting tool client and schema. Preserve orchestrator capability
+    and role checks, permission-progress timeouts, and disconnect handling. Keep
+    the browser request and response size limit alongside them. Reverting K1
+    leaves #57's command path in place.
+    [Orchestrator runner commands](https://github.com/Neptnium/orchestrator/pull/57)
+23. **13:53 — Chromium fixture startup in hosted CI.** The installed
+    browser aborted during startup and all 12 affected tests failed. Use
+    the existing `ORCH_TEST_BROWSER_NO_SANDBOX` switch for the hosted unit
+    step, matching the Docker e2e's Chromium mode. This keeps the browser
+    fixtures running and leaves the runtime configuration separate. Revert
+    by removing the step environment variable.
+24. **14:05 — Integrate the server and Browser panel merges.** Main advanced to
+    `08d3dafb` and GitHub reported conflicts. Keep both controllers and both
+    gateway request paths. Preserve the orchestrator and browser API scenarios
+    and run the complete UI gate again because their script changed in the
+    rebase. Remove the K1 relay and scenario to revert its portion of the
+    resolution.
+    [Server orchestrator changes](https://github.com/Neptnium/orchestrator/pull/58)
+
+25. **14:40 — Recover browser state across runner restarts.** Keep one
+    browser-open flag in the recovery summary and compaction checkpoint.
+    When an attached session recovers, record `browser.closed` with
+    reason `crashed` if its former Chromium was open. This follows the
+    event log and works after compaction. Revert the checkpoint field and
+    startup event together.
+26. **14:40 — Redact before enforcing length limits.** Apply the existing
+    runner redactor to complete navigation fields, as for frames. A
+    credential crossing either length limit now gets replaced as a whole.
+    The ordering is covered by a test with a token spanning each limit.
+27. **14:40 — Deliver cleanup without waiting for a response.** Send a stop
+    for the exact stream as soon as the last viewer leaves, including a
+    start still awaiting an answer. Clean up a timed-out start carrying
+    the same ID. This preserves the existing cap for requests awaiting
+    responses. Revert the cleanup send and restore the old watch handling
+    together.
+28. **14:40 — Reuse screencast retry on quality changes.** Route the
+    lower-quality restart through the regular cast function. Chromium can
+    refuse the first attempt during a page swap, and the same retry now
+    recovers. Revert the shared restart mode together with its caller.
+29. **14:42 — Rebase over the security merges.** Preserve main's Docker
+    peer authentication, credential exposure and redaction guidance, then
+    update the Chromium notes to distinguish prior observations from the
+    current settings. Rerun the API e2e for the browser lifecycle and
+    network checks.
+    [HTTP security changes](https://github.com/Neptnium/orchestrator/pull/59)
+    [Sandbox hardening](https://github.com/Neptnium/orchestrator/pull/60)
+
+30. **15:14 — Bound cold navigation.** Share the runner's 10 s budget
+    across opening Chromium and issuing the navigation. A launch that
+    finishes after the deadline can leave a blank browser ready for the
+    next command. Extending the server wait would leave the command
+    budget open beyond the protocol limit. Revert the shared deadline
+    in the user navigation path.
+31. **15:14 — Retry viewer starts during runner attachment.** Return the
+    existing `runner_unavailable` error when an active browser manager
+    is waiting for session attachment. The merged viewer already retries
+    this code. Revert by restoring the single `browser_unavailable`
+    response in the missing-session path.
+32. **15:14 — Confirm the history entry.** Check Chromium's current
+    history entry ID on the committing tab before reporting success for
+    Back or Forward. History can contain a URL more than once, so a URL
+    comparison would accept the wrong entry. Revert the entry check and
+    its caller together.
+33. **15:28 — Test the production navigation budget.** Use the runner's
+    default 10 s deadline in the real Chromium suite. Its old 2.5 s test
+    override was sized for a warm page and expired during startup. The
+    fake suite keeps its short deadline for deterministic expiry tests.
+    Restore the test timing override to revert this fixture change.
+
+34. **15:45 — Preserve the webhook and browser security sections.** Main
+    advanced to `49bb8d40` with an overlap in `ARCHITECTURE.md`. Rebase K1
+    and keep both sections. The rebased browser runtime and e2e script
+    match the preceding e2e run. Reverting K1 leaves the webhook guidance
+    and implementation in place.
+    [GitHub sync and webhook](https://github.com/Neptnium/orchestrator/pull/49)
+
+35. **16:03 — Allow hosted Chromium to start in the real-browser fixture.**
+    Hosted startup exceeded 10 s and left the next history test without
+    its first entry. Give the real-browser fixture 30 s so it can check
+    navigation and history under CI load. Keep the 10 s production
+    deadline and the fake-CDP timeout regression. Revert by removing the
+    fixture override.
+
+36. **16:08 — Allow more time for cold navigation within the RPC.** Give
+    the browser startup and user command a shared 14 s ceiling, one second
+    below the server deadline. A page can use at most 10 s of that budget.
+    Extending the server timeout would change the protocol, while keeping
+    the warm limit for startup affected a working browser under CI load.
+    Revert the separate cold setting to restore the previous shared 10 s.
+37. **16:08 — Use one deadline for Back and Forward.** Start it before
+    the history query and pass the remaining time through the command
+    and confirmation. Send a timeout stop at the deadline without waiting
+    for its acknowledgement. Revert the runner history timeout and
+    restore the original independent CDP timeouts to reverse the change.
+38. **16:08 — Match Reload by Chromium's loader ID.** Observe the main frame's
+    reload start and require that loader to commit. A fragment change or another
+    document with the same URL can otherwise count as success. Revert both the
+    event handler and the loader check together.
+    [Chromium Page protocol](https://raw.githubusercontent.com/ChromeDevTools/devtools-protocol/master/pdl/domains/Page.pdl)
+39. **16:11 — Preserve #68 on the shared socket.** Rebase onto
+    `29fcbaf1` and keep the artifact and browser runner initialization,
+    request variants and dispatch. Reverting K1 leaves the artifact
+    command and automation prompt handling in place.
+    [Artifact runner changes](https://github.com/Neptnium/orchestrator/pull/68)
+
+40. **16:36 — Preserve gateway ingress budgeting and browser relay.**
+    Rebase onto `d19cc512`. The gateway still queues and budgets text
+    messages and retires ended runners. Valid browser frames relay
+    immediately to viewers whose send buffers have space. Queueing
+    browser frames would add latency and another buffer. Reverting the
+    browser branch leaves the text budget and runner retirement in
+    place.
+    [Runner gateway hardening](https://github.com/Neptnium/orchestrator/pull/64)
+
+41. **17:08 — Keep the bounded SSE and browser viewer documentation.** Main
+    advanced to `7f6ed617` and GitHub reported a conflict in the server README.
+    Preserve #62's updated SSE section and the browser viewer section. The
+    runner, browser relay, sandbox image and e2e files match the API-gated head.
+    Run the plain gate after the rebase. Reverting K1 leaves the bounded replay
+    text and implementation in place.
+    [Session history and ingestion limits](https://github.com/Neptnium/orchestrator/pull/62)
+
+42. **17:28 — Account for the launcher deadline in the hosted fixture.**
+    CI exceeded the fixture's inherited 20 s wait for the DevTools
+    endpoint. Raising the command budget alone cannot give the process
+    more time to start. Give the fixture launcher 45 s and its cold
+    command 55 s, within the fake server's 60 s wait. Production values
+    remain 20 s for the launcher, 14 s for a cold user command and 10 s
+    for a warm command. Revert both fixture values together.
+
+43. **17:42 — Combine project scripts with browser lifecycle hooks.**
+    Rebase onto `99903b76`, preserving the project environment and
+    setup and cleanup scripts alongside the browser instructions,
+    shared socket and shutdown hook. Keep the runner's shared tool
+    environment precedence. Run the full API gate because the
+    combined lifecycle participates in session attach and stop.
+    Reverting K1 leaves the project script and environment paths
+    in place.
+    [Runner project scripts](https://github.com/Neptnium/orchestrator/pull/71)
+
+### 2026-12-12 18:26 CET — PR #77 (no git auto-maintenance from runner commands): worker decisions
+
+- **2026-12-12 17:45 CET: where to turn off auto-maintenance.** Context: the
+  runner's own fetches leave a detached `git maintenance` running in the clone.
+  Options: (a) `maintenance.auto=false` in `RUNNER_GIT_CONFIG`, for every runner
+  git command; (b) `--no-auto-maintenance` on the review checkout's fetches
+  only; (c) `maintenance.autoDetach=false`, so maintenance runs in the
+  foreground; (d) retry a fetch that fails with this message. Choice: (a).
+  Reason: the same overlap can hit any runner git command that follows a runner
+  fetch (worker branch fetches, push detection), and one setting covers today's
+  and future call sites. (b) needs every fetch call site to remember it. (c)
+  makes fetches wait for repacks in short-lived sandbox clones. (d) papers over
+  the race. Revert: remove the `['maintenance.auto', 'false']` entry.
+- **2026-12-12 17:45 CET: how to show the cause deterministically.** Context:
+  the runner-level reproduction depends on load. Options: a timing reproduction
+  in the test (flaky by nature), or observing the cause directly. Choice: the
+  new test observes, through git's trace2 output, that the checkout starts no
+  maintenance process. That holds on every run, whatever the load. Revert:
+  delete `review-checkout.test.ts`.
+- **2026-12-12 17:45 CET: scope.** The ineffective `--deepen` (follow-up 1) is a
+  separate change to the checkout's fetch strategy, so it is left out of this
+  PR.
+
+### 2026-12-12 18:27 CET — PR #75 (model catalogs per owner): worker decisions
+
+- 2026-12-12 16:58 CET. The legacy catalog has no source session or ingestion
+  time. We considered dropping all rows or attributing each row using retained
+  events. The migration keeps a row only when the full catalog and driver match
+  a retained report from exactly one owner. It drops unmatched and ambiguous
+  rows, so those users fall back to the static list until the next report. The
+  down migration restores the legacy table shape empty to avoid exposing private
+  catalogs through the old global reader.
+- 2026-12-12 16:58 CET. The same table provides model labels to the built-in
+  review projection. We considered changing the composer route alone or applying
+  the owner filter to both readers. Both readers now scope the lookup to the
+  relevant owner so the review summary cannot disclose another account's labels.
+  Reverting the fix takes a server and schema rollback together.
+
+### 2026-12-12 18:36 CET — PR #78 (deterministic pull request rate-limit test): worker decisions
+
+- 2026-12-12 18:06 CET. Considered changing product backoff, coordinating the
+  dispatcher, and changing the simulated expiry. Chose SQL `now()` in the
+  fixture because the dispatcher uses Postgres to decide what is due and the
+  skew reproduction fails at recovery. The rate-limit duration and persisted
+  deadline checks still exercise the product computation. Revert this commit to
+  restore the previous fixture.
+- 2026-12-12 18:06 CET. Considered keeping the PR-only request count and
+  rewriting `next_sync_at` before the pre-reset passes. Chose to check all
+  endpoints against the same count and use the persisted schedule directly so
+  the test observes the unmodified backoff across restart. Revert the
+  request-count and pre-reset setup hunks to restore the previous assertions.
+
+### 2026-12-12 18:52 CET — PR #74 (notification producers): worker decisions
+
+- 2026-12-12 16:20 CET · The PR sync handoff suggested the generic link hook.
+  The protocol limits `pr_opened` to product-created PRs, so this uses the
+  successful create response in the link transaction. Revert by removing that
+  raise from the opening path.
+- 2026-12-12 16:20 CET · The prior review port ran in the durable effects job. A
+  notification from that job would commit separately from the review result, so
+  the review projection now raises it during event ingest and locks the worker
+  before the reviewer and run. Revert by moving the raise back to the effects
+  job and removing the submission lock.
+- 2026-12-12 16:20 CET · An aggregate check state can be failing while another
+  check runs, and superseded reads can already have stored that state. Use the
+  durable receipt to distinguish repeat observations of a failing head,
+  including when a superseded sync has already stored the failing aggregate.
+  Revert by removing the raise from the confirmed sync path.
+- 2026-12-12 16:20 CET · The worker's permission notification already commits at
+  event ingest. The orchestrator prompt looks up that notification and links to
+  it.
+
+- 2026-12-12 16:42 CET · The local integration slots were occupied. Opened the
+  PR as a draft so GitHub CI could start in parallel, and kept the
+  ready-for-review step gated on local e2e. The draft state can be restored if
+  the local gate needs another run.
+- 2026-12-12 16:44 CET · GitHub reported a conflict with main after the draft
+  opened. Rebasing onto runner-gateway commit `d19cc512` required keeping both
+  imports in the orchestrator test. The notification patch is otherwise
+  unchanged. The previous head was still queued for Postgres, so the complete
+  gate with e2e restarted on the rebased head. The previous patch is available
+  at `7a8563f1`.
+
+- 2026-12-12 17:12 CET · Rebased on request onto `7f6ed617` (the session history
+  budget change). Git applied the patch cleanly. The notification projection
+  still runs after a successful event insert, inside the ingest transaction. The
+  prior head `81227169` records the original e2e run.
+
+- 2026-12-12 17:31 CET · Review found that the original brief's archive
+  exclusion conflicted with the notification protocol. The Orchestrator withdrew
+  that exclusion. Removed the archive predicate from the recipient lookup so
+  running archived sessions can still raise notifications. The lookup requires
+  an existing session. Restoring the predicate would suppress those alerts
+  again.
+
+- 2026-12-12 18:20 CET · Review found that archive checks suppressed
+  worker-waiting prompts while the sessions were still running. Removed both
+  checks so the existing status, capability, and queue rules govern prompts for
+  every running session. The regression archives both the worker and
+  orchestrator before raising a permission wait.
+- 2026-12-12 18:20 CET · Review found a failing aggregate could arrive while
+  another check ran. Wait for the complete check set so the sync can queue the
+  fix before writing the immutable notification text. Removing the pending-check
+  gate would restore the early alert and could consume its receipt before the
+  fix prompt.
+
+### 2026-12-12 19:01 CET — PR #73 (session status and activity from event history): worker decisions
+
+- **2026-12-12 16:16 CET**: To record stopping without competing for the
+  runner's sequence, considered a new runner start-of-stop event and the
+  existing final detach. Reused the final detach and kept the command as the
+  durable pending intent. This works unchanged with older runners. Revert by
+  restoring the direct stop projection and its prior reconciliation guards.
+- **2026-12-12 16:17 CET**: Considered making the fatal diagnostic itself
+  terminal. Used the existing detach handshake and a server-written failure
+  reason so the current turn's completion and queued prompt cancellations can
+  run before the terminal event. Revert by removing fatal-triggered cleanup and
+  keeping the old diagnostic behavior. The additive failure reason must stay
+  readable once stored.
+- **2026-12-12 16:19 CET**: Considered storing a second table of open
+  permissions. The live path reconstructs the open set from the current turn's
+  committed prefix when needed, and replay tracks the same identities in memory.
+  The migration repairs affected rows without altering the log or adding schema.
+  Revert by restoring the old type-only transition; the historical repair does
+  not rewrite events.
+- **2026-12-12 16:31 CET**: GitHub reported a conflict after #64 merged. Rebased
+  and kept its sandbox-ended signal for both stop outcomes. The signal still
+  causes the gateway to re-read the sandbox state before disconnecting. The
+  rebased standalone test commit reproduced all four regressions.
+- **2026-12-12 17:14 CET**: GitHub reported a second conflict after #62 merged.
+  Kept its terminal history-budget event and sandbox cleanup paths. The ordinary
+  and fatal detach paths acquire the session row lock before cleanup so
+  ingestion cannot change the terminal outcome while removal is in progress.
+  Both migrations remain registered, with each test checking its projection
+  after the appropriate migration.
+- **2026-12-12 17:50 CET**: Round 1 identified that a deployed temporary `0090`
+  would prevent later sequential migrations. Orchestrator assigned F19 `0016`,
+  after #75 (`0015`) and before #70 (`0017`) and #69 (`0018`). The filename,
+  import and registry key agree. If the merge order changes before deployment,
+  coordinate the numbers again. Keep the assigned key after deployment.
+
+- **2026-12-12 17:58 CET**: CI on the merge with #71 timed out waiting for a
+  turn after a fatal Setup failure. Rebased and updated that test to model the
+  server detach after restart. It still checks that only the first Setup step
+  runs, cues are refused and the driver never becomes ready. It now also checks
+  that no turn starts and the queued prompt is cancelled. Revert together with
+  the F19 fatal-runner queue behavior.
+
+### 2026-12-12 19:04 CET — L6 spawned on Opus after the Claude quota reset
+
+Claude quota reset at 19:00: spawned L6 on Opus: log batch 6 (snapshot
+/tmp/orch-run/log/batch6, markers added at 19:03) and the REPORT draft in one
+docs PR, phase 2 (batch6b + final verification results) after the last code
+merge.
+
+### 2026-12-12 19:05 CET — GitHub Actions stopped starting jobs (billing): merges paused
+
+BLOCKER: GitHub Actions stopped starting jobs at about 19:01 CET ('recent
+account payments have failed or your spending limit needs to be increased'), on
+main and every branch. main is not branch-protected, so merges are technically
+possible, but the run's rule is 'never merge red': merges paused; local gates
+and trials continue. Needs the owner (billing) or an explicit owner decision to
+accept the local trial (full gate incl. integration + e2e, a superset of the CI
+job) as the merge check until billing is fixed. orchestrator-78 (F19) archived
+after cleanup.
+
+### 2026-12-12 19:15 CET — Autopilot: a switch for the CI outage
+
+autopilot: CI-outage switch added (atomic replace): while
+/tmp/orch-run/ci-outage exists, hosted-CI failures (CI-RED, ci_failed session
+status) do not wake the orchestrator; reviews and held/approved events still do.
+Marker created; remove it when Actions runs again.
+
+### 2026-12-12 19:16 CET — #76 rebased over #73 and accepted
+
+#76 rebased over #73 at bc5a95b: range-diff vs accepted 9e21e43 shows only
+context (no changed lines in its commits); accepted; waits for #70 and #69
+(migration order).
+
+### 2026-12-12 19:16 CET — #72 rebased over #73: detach check on the enqueue transaction
+
+#72 rebased over #73 at 5c0046e: range-diff vs approved ac17f9e changes one
+hunk: F19's findDetach check now runs on the enqueue transaction (tx) instead of
+this.db, so the stopping check and the command insert see the same state.
+Accepted; trial --e2e started (local; merge waits for the CI decision).
+
+### 2026-12-12 19:21 CET — #79 review round 2: file extensions from the media type
+
+#79 round 2: required fix = linked attachment files get an extension from
+mediaType (Read picks image/PDF handling by extension); per-session inline total
+listed as a known limit.
+
+### 2026-12-12 19:28 CET — #70 post-round-3 commits accepted; migrations of #76 and #69 swapped
+
+#70 post-round-3 commits read and accepted: 16dd6ae (detach wait ends when the
+session is terminal, gone or moved, so a queued teardown can run) and 94a97c0
+(cues honour F19's pending detach and return session_closed). #69 conflicts with
+#70 (5 files): migration numbers swapped: #76 -> 0018 (goes right after #70),
+#69 -> 0019 (rebases after #70 merges). #70 trial --e2e started in trial-wt2.
+
+### 2026-12-12 19:28 CET — #81 held until phase 2
+
+#81 (L6 draft: log batch 6 + REPORT) held in the autopilot until phase 2 (final
+numbers); it gets its review then.
+
+### 2026-12-12 19:30 CET — #80 (SEC-09) review round 1: three findings sent
+
+#80 (SEC-09) round 1: 3 P2 sent (keep one unread needs_input alive while another
+request is pending; prune push subscriptions above the cap before fan-out; keep
+ci_failed receipts out of the session cascade).
+
+### 2026-12-12 19:41 CET — Owner made the repository public; CI re-run; secret scan
+
+Owner made the repository PUBLIC (19:40) so GitHub Actions runs again (free
+minutes for public repositories). This lifts the brief's 'the repo stays
+private' rule by the owner's own decision; recorded for the report. Actions:
+outage marker removed; failed CI re-run on #72, #70, #69, #76, #79, #80 and
+main. Secret scan of every pushed ref moved forward: no
+GitHub/Anthropic/OpenAI/AWS/Slack token patterns, no CLAUDE_CODE_OAUTH_TOKEN
+value, no .env (other than .env.example), .pem, .key or credential file ever
+committed; the only 'PRIVATE KEY' match is the placeholder example in
+docs/github.md ('MIIE...'). PR descriptions and review threads are now public
+too (no secrets were posted there by rule).
+
+### 2026-12-12 19:41 CET — #76 migration rename read; #76 and #69 rebase after #70
+
+#76 rename to 0018 (d5f9511) read: rename-only. #76 conflicts with #70
+(database.ts, server.ts): no stack possible; #76 and #69 both rebase after #70
+merges (0018 then 0019).
+
+### 2026-12-12 19:43 CET — #70 trial passed; #70 merges before #72
+
+#70 trial PASS (batch 94a97c0 on 5d2b8a3). #72 conflicts with #70
+(docs/protocol.md): #70 merges first (head of the 70 -> 76 -> 69 -> 80 chain),
+#72 rebases after it.
+
+### 2026-12-12 19:49 CET — #79 (A1) approved in round 3; stacked trial with #70
+
+#79 (A1) approved round 3 (Opus) at 206f2d5; held; no conflict with #70; stacked
+trial --ui 70:94a97c0 79:206f2d5 in trial-wt2 (fake driver touched).
+
+### 2026-12-12 20:00 CET — #80 review round 2: one finding, sent with the rebase
+
+#80 round 2: 1 P2 (auto-approved request raises a fresh alert and push while the
+user already read the pending one) sent with the rebase over #70.
+
+### 2026-12-12 20:00 CET — orchestrator-53 (M1) archived
+
+orchestrator-53 (M1, #70 merged 19:57) archived after it confirmed cleanup.
+
+### 2026-12-12 20:02 CET — Stacked trial of #70 and #79 failed; #70 merged on its own trial
+
+Stacked trial 70+79 FAILED (deterministic): #70's environment.int.test.ts route
+walker has no parameter values for #79's new
+/api/runner/sessions/:sessionId/attachments/:attachmentId route. #70 merged on
+its own trial; #79 must rebase onto main and fix the walker, then a new trial.
+
+### 2026-12-12 20:02 CET — #76 rebased over #70 and accepted; trial started
+
+#76 rebased over #70 at c401ee1: read and accepted c401ee1 (F19's findDetach
+re-check inside the attachment prompt transaction: 409, no use mark, no command;
+red test c73d813 first) and f9b97fc (test helper respects the 10/min login
+limit). Trial --e2e started in trial-wt.
+
+### 2026-12-12 20:16 CET — #72 rebased over #70 and accepted; stacked trial with #76
+
+#72 rebased over #70 at 1fb680a: range-diff vs approved 5c0046e: protocol.md
+table context plus one adaptation (the new #70 command cue returns
+mayBeCancelledOnStop: true, F12's CommandAccepted contract); accepted. Stacked
+trial --e2e 76:c401ee1 72:1fb680a in trial-wt2.
+
+### 2026-12-12 20:17 CET — Stacked trial of #76 and #72 failed at typecheck
+
+Stacked trial 76+72 FAILED at typecheck (combination): #76's attachment prompt
+path returns { commandId } without F12's required mayBeCancelledOnStop. #76
+merges first on its own trial; #72 rebases after it and sets the flag.
+
+### 2026-12-12 20:19 CET — #76 merged; #79 trial started
+
+#76 merged (adc06e1). #79 trial --ui started on the new main (its 3378acc commit
+adds the runner attachment route to #70's environment sweep, 2 test lines;
+accepted). #72 told to rebase and set mayBeCancelledOnStop on #76's attachment
+prompt path.
+
+### 2026-12-12 20:21 CET — Owner: no new Codex workers; new workers on Claude Opus
+
+Owner (20:20): Codex usage near 60% of the day: no new Codex workers; active
+Codex workers (orchestrator-55 #69, -79 #72, -84 #79, -83 done) finish; new
+workers on Claude (Opus). Remaining Codex reviews kept to the minimum the
+cross-review rule requires: #80 round 3 and #81 (both Claude-written).
+orchestrator-83 (X13, #78 merged) to be archived.
+
+### 2026-12-12 20:21 CET — orchestrator-83 (X13) archived
+
+orchestrator-83 (X13, #78 merged 18:36) archived; its agent had already exited
+without a 'clean' reply: any leftover orch.managed test resource is covered by
+the final cleanup.
+
+### 2026-12-12 20:28 CET — orchestrator-82 (S6) archived
+
+orchestrator-82 (S6, #76 merged 20:19) archived; its agent had exited; leftover
+orch.managed resources are covered by the final cleanup.
+
+### 2026-12-12 20:36 CET — #79: a cosmetic refactor dropped, the running trial kept
+
+#79: worker prepared e3211c6 (typed ready state / blob-key helpers after #76).
+Checked 3378acc: already filters state = ready (coalesce, works with #76's
+column) and reads <prefix>/data first; behaviour correct. Kept the running
+trial; refactor dropped as cosmetic.
+
+### 2026-12-12 20:37 CET — #79 merged: attachment delivery on main
+
+#79 merged (a618c00): A1 attachment delivery on main.
+
+### 2026-12-12 20:38 CET — #80 after review round 3: two fixes required
+
+#80 after review round 3 (2 P2: migration kept the newest unread alert instead
+of the oldest anchor; per-resolution unbounded history scan under the session
+lock): both fixes required, no further round, held; I read the diff before the
+trial.
+
+### 2026-12-12 20:50 CET — #72 rebased on #76 and accepted; orchestrator-84 archived
+
+#72 at 9917af5 (rebased on adc06e1): new commits 92acb1f (test) and 9917af5
+(mayBeCancelledOnStop on #76's attachment prompt path, one line). Accepted;
+trial --e2e on main a618c00. orchestrator-84 (A1, #79 merged 20:37) archived
+(agent exited).
+
+### 2026-12-12 20:59 CET — #69 rebased over #70, #76 and #79 and accepted
+
+#69 rebased over #70/#76/#79 at ec9756e (migration 0019): range-diff vs accepted
+651a3f6: the feature commit now reuses #70's readDriverCatalog and
+sessions.create agent resolution instead of its own copies; new tests 7b89cd2
+(project settings on automated workers) and ec9756e (#70 environment audit
+covers automation/artifact routes). Accepted. Stacked trial --e2e 72:9917af5
+69:ec9756e in trial-wt2.
+
+### 2026-12-12 21:00 CET — #80 round-3 fixes accepted
+
+#80 round-3 fixes read and accepted: 108695e (0020 keeps the OLDEST unread
+needs_input; red test first) and 6784aea (alerts store request_seq, backfilled
+once in 0020; coverage decided with one indexed read and the batch's folded open
+requests, no history scan) plus d648dd8 (batch and end-to-end migration tests).
+Next: stack 72+69+80 once trial-wt is free.
+
+### 2026-12-12 21:06 CET — #72 merged: known limitation F12 fixed
+
+#72 merged (513a4ad): known limitation F12 fixed. #69 merges next on the 72+69
+stacked trial (running).
+
+### 2026-12-12 21:16 CET — #69 merged: backlog O complete
+
+#69 merged (486b31f) on the 72+69 stacked trial: backlog O complete. #80 (last
+code PR) asked to rebase.
+
+### 2026-12-12 21:17 CET — Pre-check of the final verification on main 486b31f
+
+Pre-check while #80 rebases: gate --ui on main 486b31f in trial-wt (dry run of
+the final verification; the official one runs on the final main).
+
+### 2026-12-12 21:25 CET — orchestrator-55 (O1) and orchestrator-79 (F12) archived
+
+orchestrator-55 (O1, #69) and orchestrator-79 (F12, #72) archived after
+confirming cleanup.
+
+### 2026-12-12 21:26 CET — #80 rebased over #69 and accepted; last code trial
+
+#80 rebased over #69 at 03fe880: range-diff vs accepted d648dd8 shows only
+rebase context in 5 commits, no changed lines. Accepted; trial --e2e in
+trial-wt2 (last code PR).
+
+### 2026-12-12 21:35 CET — Pre-check: gate passed on main 486b31f
+
+Pre-check: GATE PASS on main 486b31f (install, lint, typecheck, unit, build,
+docs, integration, e2e + browser steps). Main is green before #80.
+
+### 2026-12-12 21:43 CET — #80 merged as the last code PR; final verification started
+
+#80 merged (bb15c98): last code PR. Final main = bb15c98. Final verification
+started: gate --ui in trial-wt; e2e x3 in a row in trial-wt2 (stops at the first
+failure); R2 renders refresh spawned on Opus. Only #81 (docs) remains open.
+
+### 2026-12-12 21:43 CET — orchestrator-85 (S7) archived; known orphans for the final cleanup
+
+orchestrator-85 (S7, #80) archived after cleanup. Known orphans for the final
+cleanup: orch-test-pg-81749, orch-test-pg-16954 (orch.managed=test). The
+orch-e2e-bb52fc32b8fc67a5-* stack and orch-sbx-28878ff7-* belong to the running
+final verification.
+
+### 2026-12-12 21:48 CET — SEC-01: owner's decision, accepted risk, and the credential/token pass
+
+- Owner decision (verbatim intent): agent credentials stay in the sandbox for
+  now and the agent keeps passwordless sudo. Removing sudo would not hide the
+  agent credential from the agent, because the CLI and the commands it runs
+  share one user. ACCEPTED RISK, threat model: single owner, manual permission
+  mode, same exposure as running the CLI on the owner's machine.
+- What changes in this pass: (1) credential delivery: the runner fetches the
+  agent credential from the server when it starts the agent, over its
+  authenticated connection, and passes it only to the agent process; never in
+  the container environment, never on disk, never logged, never inherited by git
+  or any other child; behind one small server interface with a single
+  fetch-on-demand implementation (server still reads the Claude token from its
+  own environment; no credential store, no settings page). (2) runner tokens
+  carry scopes (send events, read the agent credential, get git access), each
+  route checks its scope; tokens are bound to a sandbox generation stored in
+  Postgres; stop/delete/replace invalidates older tokens immediately, even on an
+  open connection; this closes F10. (3) tests: no credential in docker inspect,
+  child environments, logs or events; old-generation token rejected on every
+  route; no credential without the scope.
+- Spawned on Claude (Opus, owner asked to save Codex): S8 runner token scopes +
+  generation + F10 (orchestrator-88), S9 credential delivery (orchestrator-89).
+  Reviews stay cross-model (Codex), as the run's rule requires, because this is
+  security code.
+- Planned next (ARCHITECTURE.md, by L6, not built in this pass): git access
+  through short-lived single-repository tokens issued by the server, repository
+  taken from the session, never from the sandbox; a server-side model gateway
+  (the sandbox gets a short-lived session token and the server adds the real
+  credential; API keys first; for subscription logins, verify in the vendors'
+  documentation and terms that it is allowed and works before building it);
+  restricted network egress from sandboxes; the gateway and the egress
+  restriction are required before any autonomous permission mode on untrusted
+  repositories and before multiple users.
+- The final verification started at 21:43 on bb15c98 becomes a pre-check; the
+  official one runs again after this pass merges.
+
+### 2026-12-12 21:47 CET — Owner: continue with the fixes; QW1 to QW3 spawned
+
+Owner: 'then continue with the rest of the fixes'. Spawned on Opus the
+follow-ups that do not overlap S8/S9: QW1 (F19 follow-ups: driver_failed banner,
+Stop while a stop is pending, reviewer failureReason with pending detach), QW2
+(review checkout --deepen), QW3 (ci_failed key stable across repository rename,
+automation_firings pruning). Deferred until S8/S9 merge (same files): attachment
+follow-ups (per-session inline budget, no re-download per prompt, DELETE route,
+attachments store budget) and the server-side browser frame-rate cap.
+
+### 2026-12-12 21:49 CET — Pre-check: e2e passed three times in a row on bb15c98
+
+Pre-check on bb15c98 (before the SEC-01 pass): scripts/e2e.sh 3/3 in a row PASS
+(119 s, 117 s, 118 s; 21:43-21:49). The official repeat runs on the final main
+after S8/S9 and the follow-ups merge.
+
+### 2026-12-12 22:01 CET — Pre-check: full gate passed on bb15c98
+
+Pre-check on bb15c98: GATE PASS e2e=yes ui=yes (full gate incl. integration, e2e
+and browser smoke test). Together with e2e 3/3 in a row, bb15c98 meets the
+'done' checks; the official verification is repeated on the final main after the
+SEC-01 pass and follow-ups.
+
+### 2026-12-12 22:12 CET — Owner: permanent orchestrator session, GitHub and GitLab, run continues overnight
+
+Owner (22:10): (a) the product's orchestrator is a permanent session linked to a
+project, one per person, clearable to start a fresh chat. Today's protocol: one
+live, non-archived orchestrator session per project and user, an ordinary
+session otherwise, no permanent identity, no 'clear'. Recorded; NOT implemented
+tonight: the owner will send a change list, and this depends on choices (workers
+across a clear, history kept, board display). (b) Git integration: GitHub and
+GitLab; GitHub one-click 'like Dokploy'. Research (sources in the G0 brief):
+GitHub App Manifest flow (post manifest, redirect with code, POST
+/app-manifests/{code}/conversions within 1 h, store app id/PEM/webhook secret,
+then install); GitLab: OAuth application (id + secret, scopes api read_user
+read_repository, callback), gitlab.com and self-managed. Plan: G0 protocol +
+docs first (spawned on Opus), then G1 server GitHub manifest, G2 server GitLab
+provider, G3 web, in parallel. (c) The owner sleeps; the run continues
+overnight. Cross-reviews stay on Codex; if Codex hits its limit, reviews switch
+to Opus and that is recorded.
+
+### 2026-12-12 22:14 CET — Owner: a source control provider interface
+
+Owner (22:15): use a source control provider interface, not only git, so other
+providers or VCS can be added later. Sent to G0 (orchestrator-94) at its start:
+generic provider kinds with an explicit vcs attribute (git today) and declared
+capabilities; GitHostProvider becomes the git-based shape; runner workspace
+operations named per VCS, git-only for now.
+
+### 2026-12-12 22:16 CET — Renders gallery refreshed (R2)
+
+Renders gallery refreshed in place
+(artifacts/orchestrator-1/renders/index.html): 27 screens on main bb15c98 by R2
+(orchestrator-87, read-only, own stack orch-r2shots on port 18291, fully
+removed): the 15 morning screens, 5 settings tabs, live browser, orchestrator
+chat and home, Automations and Artifacts (no mockup). Morning version kept in
+/tmp/orch-run/renders-old. R2 archived.
+
+### 2026-12-12 22:22 CET — Owner: agent accounts page (Q2) like Claude's login; Anthropic's terms checked
+
+Owner (22:25): the future agent accounts page (Q2) must work like the
+Orchestrator app's Claude login: either paste a token, or sign in with Claude
+through Claude's real login page. Research (official pages, fetched live):
+code.claude.com/docs/en/legal-and-compliance.md: third-party developers may not
+offer Claude.ai login in their own applications, may not route requests through
+Free/Pro/Max/Ultra credentials on behalf of users, and may not collect, store or
+intermediate Claude.ai credentials or session tokens (sign-in must complete
+through Anthropic's own flow); allowed: an end user signing in to the UNMODIFIED
+Claude Code binary with their own subscription, including where a platform hosts
+Claude Code (platforms need the Commercial Terms, must not remove built-in auth
+methods, and each end user uses their own credential); customer-provisioned API
+keys and Bedrock/Vertex/Foundry credentials are allowed.
+code.claude.com/docs/en/authentication.md: /login opens Anthropic's browser flow
+with a paste-a-code fallback; claude setup-token runs the same flow and prints a
+one-year token for CLAUDE_CODE_OAUTH_TOKEN. Q2 requirements recorded: (1) 'Sign
+in with Claude' = drive the unmodified CLI's own login in a per-user credential
+volume, show Anthropic's page, relay the code, never read the resulting
+credentials; (2) 'Paste a token or key' = Anthropic API key (allowed) or the
+user's own setup-token (acceptable for a single self-hosting owner, a grey area
+with several users). Not built in this pass (owner's SEC-01 message excludes a
+credential store and settings page); in the REPORT as the next step.
+
+### 2026-12-12 22:30 CET — #85 (S9) review round 1: the credential encrypted per request
+
+#85 (S9) round 1: decided (1) per-request end-to-end encryption of the
+credential (runner ephemeral X25519 + HKDF-SHA256 + AES-256-GCM, node:crypto)
+against passive observers on the sandbox network; the rest of the runner channel
+stays clear text on the internal network (TLS for it to Planned next); pre-#60
+sandboxes must be recreated after upgrade (docs); (2) fetch and register the
+credential for redaction before Setup runs.
+
+### 2026-12-12 22:35 CET — #84 (QW2) merged
+
+#84 (QW2) merged (f778835). R1 follow-up 'first fetch could ask for main too'
+noted in #84 for later.
+
+### 2026-12-12 22:35 CET — orchestrator-91 (QW2) archived
+
+orchestrator-91 (QW2, #84) archived after cleanup.
+
+### 2026-12-12 22:38 CET — #86 (S8): migration 0021 and the status of F10
+
+#86 (S8): final migration 0021-runner-token-scopes. F10 status per S8:
+old-generation tokens refused everywhere; two live connections of the SAME
+generation on different server instances remain (F10 line rewritten
+accordingly). Per-frame generation read cost under heavy load not measured.
+
+### 2026-12-12 22:53 CET — #82 (QW1) review round 2: a review run fails only on a definitive event
+
+#82 (QW1) round 2: part 3 decided: a review run is finalized as failed only on a
+definitive event (reviewer detached, forced stop, sandbox ended, after ingestion
+drained or fenced); the pending detach only sets the reason.
+
+### 2026-12-12 23:07 CET — #83 (QW3) merged
+
+#83 (QW3) merged (78f2ff5).
+
+### 2026-12-12 23:10 CET — #87 (G0) review round 1: GitLab push only under provider-enforced confinement
+
+#87 (G0) round 1: 4 findings; P1 decided: GitLab push only under a verified
+provider-enforced confinement to the session repository (otherwise push
+unavailable on that connection, with a status reason); plus token revocation at
+expiry, per-repository App choice, GitLab checks from the MR head pipeline.
+
+### 2026-12-12 23:13 CET — #85 (S9) review round 2 decisions
+
+#85 (S9) round 2 decided: (1) refuse credential delivery while a running sandbox
+lacks the capability-drop label (new containers labelled at creation), upgrade
+notes stop legacy sandboxes BEFORE the upgraded server starts; (2) refuse
+issuance once a detach is queued; (3) runner capability agent_credential.fetch
+required for claude-code sessions, clear rebuild error, agents image rebuild as
+an upgrade prerequisite.
+
+### 2026-12-12 23:14 CET — #85: a per-sandbox key pair replaces the label guard
+
+#85 decision (1) of round 2 changed: per-sandbox key pair created at
+provisioning (private key delivered like the runner token, public key stored,
+migration 0022-agent-credential-keys), credential sealed to it; resists an
+active MITM, so the label guard is not needed. Decisions (2) and (3) unchanged.
+
+### 2026-12-12 23:17 CET — orchestrator-92 (QW3) archived
+
+orchestrator-92 (QW3, #83) archived after cleanup.
+
+### 2026-12-12 23:29 CET — #86 (S8) after review round 3: ingest lock fix required
+
+#86 (S8) after review round 3 (1 P2: ingest locks a named session by id alone
+before the ownership check): fix required (id AND sandbox_id before FOR UPDATE),
+no further round, held; I read the diff before the trial.
+
+### 2026-12-12 23:38 CET — #82 (QW1) merged
+
+#82 (QW1) merged (d27e4fe).
+
+### 2026-12-12 23:38 CET — orchestrator-90 (QW1) archived
+
+orchestrator-90 (QW1, #82) archived after cleanup.
+
+### 2026-12-12 23:41 CET — #85 (S9) after review round 3: two fixes required
+
+#85 (S9) after review round 3 (2 P2: stale-image refusal killed legacy
+containers whose attach is replayed; docs overclaimed protection against active
+peers): both fixes required, no further round, held; then rebase on S8 + scope
+check, read by me.
+
+### 2026-12-12 23:41 CET — #85 CI red: the redaction test races a state-file rename
+
+#85 CI red on db00d95: S9's new redaction test scans the runner dir while
+state.json.tmp is renamed (ENOENT); test helper fix added to the round-3 push.
+
+### 2026-12-12 23:49 CET — #86 (S8) round-3 fix accepted; trial started
+
+#86 (S8) round-3 fix read and accepted: 2dbfaa6 (ingest locks only a session of
+the sender's sandbox: id AND sandbox_id before FOR UPDATE) + be6b70e (forced
+stop test). Trial --e2e started. After it merges, #85 and #87 rebase (expected).
+
+### 2026-12-13 00:06 CET — #85 (S9) round-3 fixes accepted
+
+#85 (S9) round-3 fixes e293f40 read and accepted: stale-image refusal only for
+sandboxes provisioned with a credential key (older containers keep their
+environment delivery); filesContaining skips files that vanish (ENOENT) during
+the scan; docs scope the seal to the credential response and require draining
+legacy sandboxes before the upgraded server serves that network. Next: rebase on
+#86 + agent_credential scope check, read by me, then trial.
+
+### 2026-12-13 00:07 CET — #86 (S8) merged
+
+#86 (S8) merged (b3fae84). S9 asked to rebase and add the agent_credential scope
+check (+ tests); G0 to rebase (index.ts).
+
+### 2026-12-13 00:14 CET — B1 spawned for two issues the renders showed
+
+Spawned B1 (Opus) to investigate the two issues R2 saw: orchestrator home pill
+shows Codex instead of the project's orchestrator agent; Approve-for-me cancels
+the fake orchestrator's create_worker at once. Attachment follow-ups and the
+browser frame cap wait for S9 (#85) to merge (runner drivers and gateway).
+
+### 2026-12-13 00:17 CET — orchestrator-88 (S8) archived
+
+orchestrator-88 (S8, #86) archived after cleanup.
+
+### 2026-12-13 00:28 CET — #85 (S9) rebased on #86 with the scope check; trial started
+
+#85 (S9) rebased on #86 at 07dc716: commits squashed into ebea6e3 (content equal
+to the accepted e293f40 except rebase context in the server README table) +
+07dc716 (agent_credential scope via SandboxesService.authorizeRunner,
+token_superseded and insufficient_scope refusals, tests). Accepted; trial --e2e
+started.
+
+### 2026-12-13 00:28 CET — #87 (G0) after review round 3: two fixes required
+
+#87 (G0) after review round 3 (2 P2: repository-wide push refusal cache must not
+include token-specific failures; ambiguous GitLab 404 on revocation must stay
+pending): both fixes required, no further round, held; I read the diff before
+the trial.
+
+### 2026-12-13 00:31 CET — #85 hosted CI red on the real-Chromium cold start
+
+#85 hosted CI red on 07dc716: apps/runner/test/browser-real.test.ts
+real-Chromium cold start took 36 s on the hosted runner (then dependent browser
+cases failed); S9 does not touch the browser; failed job re-run once. Same
+cold-start fragility #63 worked around (fixture 22 s budget): candidate for a
+deflake if it recurs on main.
+
+### 2026-12-13 00:48 CET — #87 (G0) round-3 fixes accepted
+
+#87 (G0) round-3 fixes read and accepted: f3289a4 (only repository-wide push
+refusals cached: forbidden/not_found; validation is per request) and 94c25b8 (a
+sandbox token revocation settles only when GitLab confirms the token absent or
+inactive; ambiguous 404 stays pending). Tests in source-control.test.ts.
+
+### 2026-12-13 00:51 CET — #85 (S9) merged: SEC-01 pass complete
+
+#85 (S9) merged (09bb0fe): SEC-01 pass complete (S8 #86 + S9 #85). G0 asked to
+rebase. Next: deferred follow-ups (attachments, browser frame cap) can start
+now.
+
+### 2026-12-13 00:52 CET — orchestrator-89 (S9) archived; QW4 and QW5 spawned
+
+orchestrator-89 (S9) archived after cleanup. Spawned the deferred follow-ups on
+Opus: QW4 (attachments: per-session inline budget in the Claude driver, reuse
+verified downloads, atomic staging, DELETE /api/attachments/:id) and QW5
+(server-side frame and byte rate cap per live browser stream).
+
+### 2026-12-13 00:57 CET — #88 (B1) review round 1: the home sends only changed fields
+
+#88 (B1) round 1: decided that the orchestrator home sends only user-changed
+fields in EnsureOrchestratorRequest; the server resolves the rest from project
+settings at creation (no stale approval mode, no second SSE).
+
+### 2026-12-13 01:08 CET — #87 (G0) rebased over #85 and accepted
+
+#87 (G0) rebased over #85 at 2b057b1: range-diff vs accepted 94c25b8 changes
+only the index.ts header comment. Accepted; trial --e2e started.
+
+### 2026-12-13 01:15 CET — #88 (B1): the project stream instead of changed fields, accepted
+
+#88 (B1): the worker fixed the stale approval mode by having the orchestrator
+home follow the project stream (the reviewer's suggestion) instead of my 'send
+only changed fields'; the chat route still keeps one connection. Accepted as
+meeting the requirement; round 2 review will check it.
+
+### 2026-12-13 01:17 CET — #88 (B1) approved in round 2; stacked trial with #87
+
+#88 (B1) approved round 2 at 4da057d; held; stacked trial --ui 87:2b057b1
+88:4da057d in trial-wt2, in parallel with #87's own --e2e trial in trial-wt.
+
+### 2026-12-13 01:26 CET — #87 (G0) merged; G1, G2 and G3 spawned
+
+#87 (G0) merged (b9de46a). Spawned G1 (GitHub manifest server), G2 (GitLab
+server), G3 (web admin page) on Opus.
+
+### 2026-12-13 01:27 CET — orchestrator-94 (G0) archived
+
+orchestrator-94 (G0, #87) archived after cleanup.
+
+### 2026-12-13 01:28 CET — #88: a commit pushed after approval read and accepted
+
+#88: the worker pushed ecf032f after approval (my original decision:
+EnsureOrchestratorRequest carries only user-changed fields; project stream
+removed). Read and accepted in place of the approved 4da057d; stale stacked
+trial stopped; new trial --ui on ecf032f.
+
+### 2026-12-13 01:32 CET — GitHub manifest form served by the server under its own CSP
+
+Contract gap (found by G3): the SPA CSP form-action 'self' blocks posting the
+GitHub manifest from the page. Decided option (a): G1 serves GET
+/api/source-control/github/manifest/form?state=... that auto-submits the stored
+manifest under its own CSP (form-action = the connection's GitHub base URL,
+nonce'd script, default-src 'none'); G3 navigates there; docs updated by G1.
+Works for GHES; the app's CSP stays strict elsewhere.
+
+### 2026-12-13 01:45 CET — #89 (QW5) approved in round 2; stacked trial with #88
+
+#89 (QW5) approved round 2 at e582d73; held; stacked trial --ui 88:ecf032f
+89:e582d73 in trial-wt2 (parallel with #88's own --ui trial in trial-wt).
+
+### 2026-12-13 01:48 CET — #88 (B1) merged; G1 merges before G2
+
+#88 (B1) merged (94debfa). G1 shares its foundation commit (store, sealed
+secrets, registry) with G2, which cherry-picks it: G1 should merge first.
+
+### 2026-12-13 01:54 CET — orchestrator-95 (B1) archived; #90 (QW4) approved
+
+orchestrator-95 (B1, #88) archived (nothing left running). #90 (QW4) approved
+round 2 at fe704c4; held.
+
+### 2026-12-13 01:54 CET — Stacked trial of #89 and #90
+
+Stacked trial --ui 89:e582d73 90:fe704c4 in trial-wt (on main 94debfa), in
+parallel with the 88+89 stack in trial-wt2 (which still validates #89 since #88
+is merged).
+
+### 2026-12-13 01:57 CET — #91 (G3) held until it uses the form route
+
+#91 (G3) opened still posting the manifest from the SPA; decision (a) resent;
+held in the autopilot until it navigates to G1's form route (no review on the
+old approach).
+
+### 2026-12-13 01:58 CET — #91 (G3) released for review
+
+#91 (G3) already navigates to G1's form route at 3fea27e: released from hold for
+review; merges after G1.
+
+### 2026-12-13 02:05 CET — #89 (QW5) merged
+
+#89 (QW5) merged (f27596b). #90 merges on the 89+90 stacked trial (running).
+
+### 2026-12-13 02:06 CET — orchestrator-97 (QW5) archived
+
+orchestrator-97 (QW5, #89) archived after cleanup.
+
+### 2026-12-13 02:07 CET — Recurring real-Chromium cold-start timeout on hosted CI; X14 spawned
+
+browser-real.test.ts cold-start timeout on hosted CI again (#91 at 02:00, after
+#85 at 00:30): recurring, would also hit main's CI. #91's failed job re-run;
+spawned X14 (Opus) to make the real-Chromium tests reliable on slow hosted
+runners without weakening them or changing product timeouts.
+
+### 2026-12-13 02:14 CET — #90 (QW4) merged: all follow-up fixes merged
+
+#90 (QW4) merged (64e949a): all follow-up fixes merged (QW1-QW5).
+
+### 2026-12-13 02:20 CET — orchestrator-96 (QW4) archived
+
+orchestrator-96 (QW4, #90) archived (nothing left running).
+
+### 2026-12-13 02:28 CET — #92 (G2) gate failure in agent-credential.test.ts; one retry allowed
+
+#92 (G2) opened; its gate failed in S9's
+apps/runner/test/agent-credential.test.ts (cue started timeout, 11 s) though G2
+is server-only: 8+8 check and one retry allowed; watch this test as a possible
+new flake (candidate for X14-style deflake if it recurs).
+
+### 2026-12-13 02:34 CET — agent-credential.test.ts added to X14's scope
+
+S9's agent-credential.test.ts 'hands it to the agent at every start...' failed
+twice under gate load (G2) with an 11 s cue wait, passes 8/8 alone and in the
+full suite: added to X14's scope (runner test reliability).
+
+### 2026-12-13 02:39 CET — #92 (G2) held until G1 (#94) merges
+
+#92 (G2) held in the autopilot until G1 (#94) merges and G2 rebases (it carries
+G1's foundation commits; reviewing now would duplicate G1's review). G1 opened
+#94, X14 opened #93.
+
+### 2026-12-13 02:53 CET — Migration numbers for G1 and G2
+
+Migration numbers: G1 (#94) 0023-source-control-connections,
+0024-source-control-github-manifests; G2 (#92) from 0025 after its rebase.
+
+### 2026-12-13 02:58 CET — #92 (G2) ready but held until #94 merges
+
+#92 (G2) ready at a39a55e (gate e2e PASS) but held until #94 merges; then rebase
+(drop G1's commits), 0025-gitlab, plain gate, review. Verdict on the OAuth/PAT
+risk recorded for the report.
+
+### 2026-12-13 02:58 CET — Another real-Chromium flake (missing-host DNS) added to X14
+
+Another hosted-CI flake in browser-real.test.ts (missing-host DNS slower than
+the 3 s page timeout), seen on #91: added to X14 (#93).
+
+### 2026-12-13 03:03 CET — #91 (G3) after review round 3: fix required
+
+#91 (G3) after review round 3 (1 P2: Remove enabled during the same connection's
+GitLab authorization): fix required, no further round, held; I read the diff;
+merges after G1.
+
+### 2026-12-13 03:06 CET — #91 (G3) round-3 fix accepted
+
+#91 (G3) round-3 fix 333cd73 read and accepted (one 'authorizing' flag disables
+Authorize, Check now and Remove while the row's or the form's GitLab
+authorization is pending or the browser is leaving; test added). Merges after G1
+(#94).
+
+### 2026-12-13 03:28 CET — #93 (X14) approved in round 2; the credential test split off
+
+#93 (X14) approved at e155dd2 (round 2; browser-real cold start + missing-host
+DNS deadline). The agent-credential.test.ts cue-wait deflake is not in it: split
+into a separate X14b PR from the same worker so the approved head does not move;
+#93 trial (plain gate, tests + CI only) started.
+
+### 2026-12-13 03:45 CET — #93 (X14): a commit pushed after approval read and accepted
+
+#93 (X14): the worker pushed d3132e3 after approval (it was mid-turn when told
+not to): agent-credential restart cue resent on 'Session is not ready' and
+matched by command id, 60 s loaded-machine waits; CI-only 20 s navigation
+deadline for the missing-host DNS check; afterAll guards. Read and accepted in
+place of e155dd2 (tests only, checks not weakened); X14b dropped. The e155dd2
+trial (PASS) is superseded: re-trial on d3132e3, merge after hosted CI on it is
+green (only CI exercises the slow-start path).
+
+### 2026-12-13 03:52 CET — #94 (G1) review round 3: legacy rows fixed in its own migration
+
+#94 (G1) round 3 (088de70, last): one P2, legacy 'unsupported' rows with
+next_sync_at NULL (written by the previous release on a cross-host match) never
+reach the new backoff. Decision: valid; fix as a one-time UPDATE in G1's own
+unmerged migration making those rows due now, with a migration test; I read the
+fix myself (no round 4), then --e2e trial and merge, then G3 (#91), then G2
+(#92) rebase.
+
+### 2026-12-13 03:58 CET — #93 (X14) merged
+
+#93 (X14) merged at d3132e3 as d87cd3d (trial PASS tree e358951 = merge-tree,
+hosted CI green incl. the slow-start path, 0 threads).
+
+### 2026-12-13 04:03 CET — #94 (G1) round-3 fix accepted; trial started
+
+#94 (G1) round-3 fix 1a71e5e (28d106c + 1a71e5e) read and accepted (my decision
+after round 3): migration 0023 makes legacy 'unsupported' rows with the exact
+previous-release message and next_sync_at NULL due once; wakeUnserved and its
+UPDATE also match next_sync_at IS NULL; migration test + int test added. Message
+string verified equal to main's. --e2e trial started in parallel with the
+worker's plain gate.
+
+### 2026-12-13 04:06 CET — #92 (G2): rebase plan onto G1's frozen head
+
+#92 (G2): told to rebase locally onto G1's frozen head 1a71e5e now (own commits
+only, migration 0025-gitlab, plain gate), push only after G1's squash-merge via
+'rebase --onto origin/main 1a71e5e'. Stacked trial main + #94 + #91 (--ui)
+started in trial-wt2 in parallel with #94's --e2e trial (load 1.9).
+
+### 2026-12-13 04:18 CET — #94 (G1) merged
+
+#94 (G1) merged at 1a71e5e as d04b59a (trial --e2e PASS, tree 3f3dbce =
+merge-tree, CI green, 0 threads). Next: G3 (#91) from the stacked trial, G2
+(#92) push after 'rebase --onto origin/main 1a71e5e'.
+
+### 2026-12-13 04:22 CET — #91 (G3) merged
+
+#91 (G3) merged at 333cd73 as be1bf63 (stacked trial --ui PASS, tree 4d35f25 =
+merge-tree onto d04b59a, CI green, 0 threads).
+
+### 2026-12-13 04:31 CET — #92 (G2) rebased onto main and released for review
+
+#92 (G2) rebased with 'rebase --onto origin/main 1a71e5e' onto d04b59a at
+a6ded15 (13 G2 commits, migration 0025-gitlab, plain gate PASS); new since
+710364b: recordIssued inside G1's settle transaction (FOR SHARE), token issued
+during connection removal revoked at once. Unheld for its Codex review (round
+1).
+
+### 2026-12-13 04:40 CET — #92 (G2) review round 1: one P1 and four P2 findings
+
+#92 (G2) review round 1 (Codex, a6ded15): 1 P1 (DB pool exhaustion in OAuth
+token lookup) + 4 P2 (rotation lock, session recheck at settle, cross-instance
+rotation scope, failed bot-token cleanup retry); forwarded with the thread file.
+
+### 2026-12-12 19:57 CET — PR #70 (project settings on the server, M1): worker decisions
+
+1. **2026-12-12 10:20 CET: where a session's scripts are frozen.** Context:
+   scripts are sent "frozen at session creation", only to runners with
+   `scripts`, and the stop needs the cleanup's limits. Options: a
+   `sessions.scripts` column; the stored `session.attach` command (kept until
+   the session is deleted). Choice: the stored attach command; the gateway
+   removes `scripts` from the frame for a runner without the capability, and
+   `cleanupAllowanceMs` reads it back. Reason: one frozen copy, no schema change
+   to the shared `sessions` table. Revert: add a column and read it in
+   `cleanupAllowanceMs`.
+2. **2026-12-12 10:25 CET: a runner that lacks `scripts` or `environment` for a
+   session that needs them.** Options: leave the attach undelivered (the session
+   stays `provisioning` forever); attach without them (the agent starts without
+   its setup or variables, which the protocol forbids); fail it. Choice: fail
+   the sandbox and its session with `session.failed` (`provision_failed`,
+   message naming the capability) and remove the container, as a provisioning
+   failure does. Reason: visible and final, and a new sandbox always runs a
+   capable runner. Revert: `attachRefusal` returns null and the gateway sends
+   the attach.
+3. **2026-12-12 10:25 CET: Cleanup-only projects on a runner without
+   `scripts`.** The protocol only forbids attaching a session with Setup steps.
+   Choice: attach without `scripts` (the cleanup does not run, and the stop does
+   not wait for it). Revert: refuse in `attachRefusal` when `cleanup` is not
+   empty.
+4. **2026-12-12 10:30 CET: the longer stop.** The detach deadline grows by
+   `cleanupTimeLimitMs` only when the runner announced `scripts`; the
+   `sandbox.stop` job gets `300 s + the cleanup` as its expiry so its claim does
+   not expire while it waits. Revert: drop the two additions.
+5. **2026-12-12 10:35 CET: the key and the scheme.** `ORCH_ENVIRONMENT_KEY`
+   (base64 of 32 bytes), HKDF-derived AES-256-GCM key, random nonce, project and
+   name as AAD, key id stored; rotation with `ORCH_ENVIRONMENT_PREVIOUS_KEYS`
+   and a re-seal at start. Options considered: the key used directly; a
+   passphrase with a KDF; no rotation support. Reason: authenticated encryption
+   with row binding, a key that can be replaced without losing data, and no slow
+   KDF on a random key. Revert: values must be re-entered after any scheme
+   change (the envelope has a version byte for a future one).
+6. **2026-12-12 10:35 CET: no key configured.** Options: refuse to start; refuse
+   every environment route; refuse only non-empty values. Choice: the server
+   starts and works; non-empty values get a plain 409 naming the variable; empty
+   variables, lists and deletes work. Reason: an installation without the
+   feature keeps running (as without a GitHub App). Revert: refuse in
+   `config.ts`.
+7. **2026-12-12 10:40 CET: how long values stay registered for redaction.**
+   Options: permanent; expiring. Choice: permanent for the life of the process,
+   registered after the ownership and limit checks and before the write. Reason:
+   a running session keeps the values it started with, even after a replacement;
+   registering only accepted values keeps a refused request from adding strings
+   to the shared redactor. Revert: `addExpiring` with a retention.
+8. **2026-12-12 10:40 CET: the runner route and `stopping` sessions.** Only a
+   terminal session answers `session_closed`; a `stopping` one still gets its
+   values (a runner restarted during the cleanup needs them). Revert: treat
+   `stopping` as closed.
+9. **2026-12-12 10:45 CET: malformed JSON bodies.** Express answered them with
+   the `JSON.parse` message (which quotes part of the body) and logged it.
+   Choice: a fixed message per status for every route, and a 2 MB limit on the
+   environment routes (a 32 KiB value escaped in JSON, or a whole import, passes
+   Express's 100 KB default). Revert: `server.ts` uses `express.json()` again.
+10. **2026-12-12 10:50 CET: a prompt cue's source.** The brief says "with its
+    source"; the protocol says "no source: the prompt path, unchanged". Choice:
+    the protocol (it shows as the user's message). Revert: add a `source` once
+    the protocol defines a cue source.
+11. **2026-12-12 10:50 CET: cue refusals.** Order: `session_closed` (both
+    kinds), then for a command cue `session_not_ready` (status `provisioning`),
+    `unsupported`, `script_running`. A `session.run_script` sent but not yet
+    started counts as running (the check holds the session row lock). The stop
+    route answers plain 409s. Revert: reorder in `CuesService.run`.
+12. **2026-12-12 10:55 CET: "auto" default branch.** Read the remote before the
+    creation transaction (no lock held during the HTTPS request), only for
+    workers; an unreachable remote keeps the branch;
+    `PATCH { defaultBranchAuto: true }` reads it at once. Existing projects keep
+    `false`. Revert: drop `refreshDefaultBranch`.
+13. **2026-12-12 10:55 CET: what a project session writes.** The resolved model
+    and effort when not null, and the approval mode always (a project role names
+    one); a session without project writes what it chose, exactly as before.
+    Revert: `sessionAgentFields`.
+14. **2026-12-12 10:55 CET: roles that get the scripts.** Every session of a
+    project (the protocol and the mockup do not restrict by role). Revert:
+    filter by role in `prepareSession`.
+15. **2026-12-12 11:00 CET: no e2e step.** The brief adds one only if the fake
+    driver can show it without the runner side; it cannot (no runner runs
+    scripts or fetches the environment). The e2e is unchanged; the server side
+    is covered by the integration tests with the scripted runner. Revert: n/a.
+16. **2026-12-12 11:00 CET: variable names.** Case-sensitive (POSIX), listed in
+    byte order (`collate "C"`), reserved names compared without case (protocol).
+    Revert: n/a.
+
+17. **Session creation after #61 (2026-12-12 15:05 CET).** Orchestrator tools
+    and reviews now use transaction-aware session creation. I considered
+    resolving defaults in each caller and sharing resolution under the project
+    lock. I chose shared resolution so one agent determines persistence and
+    provisioning. The worker checks the resolved driver and image before
+    provisioning. A review locks the settings used in its run record. To revert,
+    restore the previous agent choices at the call sites.
+18. **Runner references after #61 (2026-12-12 15:05 CET).** #61 added guards
+    ahead of the upload endpoints. I considered validating references from their
+    key shape and retaining the guard until an upload record exists. I kept the
+    guard and used the existing server-owned write path for long inline script
+    output. The write path ties each blob to its session. To revert, remove the
+    script-output handling.
+19. **Runner environment authentication (2026-12-12 15:05 CET).** Runner
+    authentication on main binds the token to the sandbox's network address. I
+    considered retaining the endpoint's original token check and using the
+    shared authenticator with the direct TCP peer. I chose the shared
+    authenticator so both HTTP credential endpoints use the same sandbox
+    boundary. The project environment feature and its endpoint can be reverted
+    together.
+
+20. **Rebase after #49 (2026-12-12 15:43 CET).** Pull-request synchronization
+    and project settings add entries to the same server and database
+    registration lists. I combined the lists so both sets of routes, tables, and
+    migrations load together. The protocol docs retain the newly active
+    pull-request and activity routes. Reverting the M1 commit restores those
+    lists to the state on main.
+
+21. **Acknowledged cue commands (2026-12-12 16:07 CET).** The acknowledgement
+    can arrive ahead of the start event. Reserving the slot through
+    acknowledgement uses the existing command and event state. Releasing it at
+    acknowledgement reproduced a second accepted cue. Reverting the review fix
+    restores the pending-only reservation.
+22. **Project PATCH body size (2026-12-12 16:07 CET).** The Express default
+    rejected legal settings payloads. I considered a separate settings bound and
+    reusing the environment route limit. I chose the shared 2 MiB parser for the
+    project PATCH because both full script lists fit even with JSON escaping.
+    Reverting the change restores the default limit.
+23. **Stop concurrency (2026-12-12 16:07 CET).** The single stop worker
+    serialized unrelated cleanup waits. I considered one worker per sandbox slot
+    and a bounded pool. I chose up to five workers per server, limited by its
+    configured sandbox capacity, to bound queue polling. Each stop still takes
+    the existing sandbox lock for lifecycle changes. Reverting the first-round
+    fix restores one worker. Decision 24 supersedes the five-worker cap.
+
+24. **Stop capacity (2026-12-12 16:39 CET).** The five-worker cap could still
+    delay a detached sandbox at larger deployment limits. I considered
+    finalizing detached sessions outside the wait and matching the worker pool
+    to the configured active sandbox count. I used the configured count to
+    retain the existing stop-job lifecycle and per-sandbox lock. Reverting the
+    round-two change restores the five-worker cap.
+25. **Environment registration (2026-12-12 16:39 CET).** Both write routes
+    registered values before rejecting a missing key. I considered validating
+    the key at both entry points and registering after the shared validation. I
+    moved registration into the shared write path after the key check and before
+    sealing. Reverting the change restores registration in each caller.
+
+26. **History budget and runner closure (2026-12-12 17:15 CET).** The new base
+    rejects over-budget events and closes a runner socket when its sandbox
+    stops. I extended rejected-output cleanup to script blobs through the
+    existing output predicate. The regression test reproduced the orphaned blob
+    before the fix. The forced-stop test now leaves the runner silent and checks
+    the same terminal status and history marker. The tool-result cases still
+    exercise the base behavior. Reverting the M1 change removes the
+    script-output case.
+
+27. **Terminal sessions during cleanup (2026-12-12 18:05 CET).** History
+    ingestion can fail a stopping session and queue terminal teardown. I
+    considered a separate event signal and checking status alongside the detach
+    marker. A single query checks both in each poll and releases the worker once
+    the session leaves stopping. The failure job then releases the sandbox under
+    its existing lock. Reverting the fix restores the detach-only wait.
+
+28. **The orchestrator integration fixture (2026-12-12 18:32 CET).** The suite's
+    1,000-slot override also starts 1,000 stop-queue workers. The standard
+    100-slot test configuration runs out of slots because the suite retains
+    sessions between cases. I chose 200 slots to cover the suite and reduce idle
+    database polling. Restoring the override brings back the old fixture. The
+    six-slot and single-slot regression tests keep their explicit limits.
+
+29. **Browser and catalog rebase (2026-12-12 18:35 CET).** Main already shipped
+    `0015-model-catalog-per-user`. The settings migration was moved after it so
+    databases migrated on main could apply it in order. I kept browser
+    registration and reused one per-user catalog lookup for the drivers endpoint
+    and project PATCH. The regression test reproduces another owner's catalog
+    incorrectly causing a 422 before the scope check. Reverting the M1 commits
+    restores the registrations and migration list on main.
+
+30. **Settings migration order (2026-12-12 19:01 CET).** F19 owns
+    `0016-f19-session-projection`. The settings migration moves to
+    `0017-settings` so Kysely can apply it next on existing databases. Reverting
+    the numbering requires choosing a later available migration number if the
+    target database has already applied F19.
+
+31. **F19 stop and status projection (2026-12-12 19:25 CET).** A detach command
+    can be queued before the projected status is `stopping`. I kept F19's
+    durable stop and fatal-driver handling and moved the settings cleanup
+    allowance into the shared command path. One poll reads the detach marker and
+    terminal status together, so a failed session releases its stop worker
+    without shortening a live session's cleanup. Cue routes use the same
+    pending-detach check. Reverting the F19 adaptations would restore the older
+    status-based cue check and remove the shared cleanup allowance.
+
+### 2026-12-12 20:19 CET — PR #76 (attachment quota and retention, SEC-08): worker decisions
+
+All on 2026-12-12, Europe/Paris.
+
+1. **17:20, revised 17:55, what the quota counts.**
+   - Context: the quota must bound what one user can hold. At 17:20 it counted
+     every held row, with used ones expiring after 7 days. At 17:55 the
+     orchestrator made that expiry opt-in (decision 8).
+   - Options: keep counting every held row; count only uploads no prompt has
+     used yet.
+   - Choice: only unused uploads (`referenced_at is null`).
+   - Reason: with used attachments kept forever, counting them makes 200 files a
+     lifetime cap with no way out (there is no delete route). The cost: storage
+     through prompts is bounded only by the opt-in TTL (see part 3, "What is
+     left").
+   - Revert: remove `.where('referenced_at', 'is', null)` in `assertQuota`, but
+     only together with a used-attachment expiry.
+2. **17:20, error for a full quota.**
+   - Context: the protocol has no attachment upload codes, and
+     `packages/protocol` is out of scope.
+   - Options: 413; 429; a bare 409; 409 with the artifact upload's
+     `limit_reached` body.
+   - Choice: 409 `limit_reached`, typed as `ArtifactUploadError`.
+   - Reason: it is the protocol's existing final "limit reached" code and
+     status, and the web app shows its message.
+   - Revert: change `quotaError` in the controller.
+3. **17:20, superseded 17:55, retention of used attachments (not in the
+   brief).** At 17:20: `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`, default 7 days
+   after the last use. Superseded by decision 8: off by default.
+4. **17:20, how blobs are deleted.**
+   - Context: rows go away through the sweep, retention, a failed upload and the
+     user cascade.
+   - Options: enqueue in application code at each delete (misses the cascade);
+     list the blob store (no list operation; #69 owns that file); an
+     `after delete` trigger into `blob_deletions`.
+   - Choice: the trigger.
+   - Reason: atomic with the row deletion, covers the cascade, and reuses the
+     durable `BlobCleanupService` queue.
+   - Revert: drop the trigger in the migration and enqueue in code.
+5. **17:20, defaults.**
+   - Choice: 200 files and 1 GiB per user (a prompt carries at most 10 × 25
+     MiB = 250 MiB; the store is 8 GiB); unused uploads kept 6 hours; used ones
+     kept (TTL 0, decision 8); pending rows 10 minutes (a constant: a live
+     upload already has its bytes in memory); job every 5 minutes.
+   - Revert: change the defaults in `config.ts` and `.env.example`.
+6. **17:25, marking use before queueing the prompt.**
+   - Options: mark use before or after `send`.
+   - Choice: before.
+   - Reason: the update serializes with the retention delete (row lock), so a
+     queued prompt never names an attachment the job is deleting. A send that
+     then fails leaves the attachment marked used, so it is kept like any used
+     one.
+   - Revert: move the update after `send`.
+7. **17:27, backfill.**
+   - Choice: existing rows become `ready` and count as uploaded at migration
+     time; those a `session.prompt` command names count as used at migration
+     time.
+   - Reason: no upload time was recorded, and they must not vanish at the first
+     sweep.
+8. **17:55, used attachments kept by default, and the final migration number
+   (orchestrator's request).**
+   - Context: deleting used attachments 7 days after their last use would
+     silently remove files shown in old session history, which the brief did not
+     ask for.
+   - Options: a 7-day default; opt-in.
+   - Choice: `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` defaults to 0 (keep while
+     the owner exists); a positive value deletes used ones that long after their
+     last use. The migration is renamed `0019-attachments-retention`.
+   - Revert: change the default in `config.ts`, `.env.example` and
+     `docker-compose.yml`.
+9. **18:00, one commit for the round.**
+   - Context: the orchestrator asked for the opt-in TTL, the migration number,
+     the review fixes and the pending-attachment 409 in one commit; `2e0a3032`
+     and then `29a436c4` were already pushed.
+   - Choice: amended them into `8fdbb450` and pushed with `--force-with-lease`
+     to this branch only.
+10. **18:00, temporary files of interrupted writes.**
+    - Context: review thread on interrupted uploads; `local-disk-blob-store.ts`
+      must not change (#69).
+    - Options: queue each temporary name (unknown: a random UUID chosen inside
+      `put`); list the directory (no list operation); one directory per
+      attachment.
+    - Choice: one directory per attachment (`…/<id>/data`).
+    - Reason: the existing recursive `deletePrefix` then covers the temporary
+      file, with no store change.
+    - Revert: make `attachmentBlobKey` return `attachmentBlobPrefix`.
+11. **18:20, bound used attachments per user (review round 2).**
+    - Context: used ones leave the draft quota and are kept by default, so one
+      user's retained bytes were unbounded in the shared store.
+    - Options: count used ones in the draft quota again (lifetime lock-out at
+      200 files, rejected in decision 1); refuse prompts above a cap (blocks
+      work in progress); a separate total byte cap at upload.
+    - Choice: `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`, default 2 GiB, checked at
+      upload; used ones are never deleted to make room.
+    - Reason: bounds each user's share of the store and keeps history intact;
+      the draft quota is unchanged.
+    - Revert: raise the setting very high.
+12. **18:25, one push for round 2.** As the orchestrator asked, the flat-key
+    test (`6b77c904`) waited for round 2's result. Round 2's fixes are separate
+    commits (red test, then fix) pushed as fast-forwards, with no history
+    rewrite.
+13. **18:40, bound the number of attachments per user (review round 3, the
+    orchestrator's ruling).**
+    - Context: empty files used in prompts escaped the draft count and both byte
+      caps but each takes a directory and a file.
+    - Options: charge a minimum size per attachment in the byte cap; a total
+      count cap.
+    - Choice: `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`, default 10000, checked
+      with the byte caps.
+    - Revert: raise the setting very high.
+14. **18:45, rebase and one push for round 3.** Rebased onto `origin/main`
+    (`4bb9f030`, which includes #75's migration `0015` and #78), resolving the
+    `database.ts` conflict by keeping both migrations; this migration stays
+    `0019`. Pushed once with `--force-with-lease` pinned to the reviewed head
+    `051ee9c1`. The rebase changed every commit SHA: see the map under
+    Verification.
+15. **19:05, rebase after #73 and #74 (GitHub reported a conflict).** Rebased
+    onto `origin/main` `5d2b8a3b`; `database.ts` keeps `0015`, `0016` and this
+    `0019`. Pushed with `--force-with-lease` pinned to `9e21e43b`.
+16. **19:20, migration renumbered `0018` (orchestrator's request).** #69 can
+    only rebase after #70 merges, so #76 merges right after #70 and takes
+    `0018`; #69 becomes `0019`. One commit (`d5f9511c`) renames the file, the
+    import and key in `database.ts`, and the test and comment references.
+17. **20:05, rebase after #70, and the stop re-check (the orchestrator's go
+    after #70 merged).**
+    - Context: #70 conflicted in `database.ts` and `server.ts`. Re-reading the
+      merged code showed #73's late `findDetach` re-check in `send()`, which the
+      attachment path (its own transaction since round 2) skipped.
+    - Options: route the attachment path back through `send()` (loses the atomic
+      marks); re-check inside the transaction.
+    - Choice: re-check inside the transaction, with the same 409 "Session is
+      stopping".
+    - Revert: remove the `findDetach` check at the top of the prompt
+      transaction.
+
+### 2026-12-12 20:37 CET — PR #79 (attachment delivery to agents): worker decisions
+
+- 2026-12-12 18:22 CET. Storage compatibility. Considered depending directly on
+  #76 and supporting both schema versions during review. Chose a compatibility
+  read for readiness before #76 lands, with nested blob lookup first and flat
+  fallback. Switch the readiness query and the integration fixture to #76’s
+  typed schema after the rebase. Revert the route change to remove this
+  compatibility read.
+- 2026-12-12 18:23 CET. Stream integrity. Considered pre-reading the entire blob
+  and checking only on the runner. Chose one streaming server pass that
+  withholds the final chunk and an independent runner check. This bounds the
+  server’s memory while identifying corrupted storage. Revert the server stream
+  wrapper to remove that check.
+- 2026-12-12 18:24 CET. Driver delivery. Considered embedding every file through
+  ACP and passing local references. Chose embedded ACP images and supported
+  resources, ACP links for other types, and named paths plus `localImage` inputs
+  for Codex. The pinned ACP adapter skips embedded binary formats such as ZIP.
+  Session-owned storage keeps local references readable for later turns. Revert
+  the individual driver mapping or the runner’s attachment staging to remove it.
+- 2026-12-12 18:25 CET. Capability negotiation. Considered advertising from
+  every runner and limiting it to the built-in registry. Chose the built-in
+  registry because a replacement driver factory can attach drivers that lack
+  file support. Revert the capability line to disable attachment delivery
+  negotiation.
+
+- 2026-12-12 18:48 CET. Final HTTP errors. Tests reproduced retries after a
+  broken 401, 404, or 410 body. Chose to discard error bodies without letting
+  cleanup failures change the retry decision. Revert
+  `fix(runner): honor final attachment download statuses` to restore the
+  previous behavior.
+
+- 2026-12-12 19:03 CET. Claude inline budgets. Review reproduced unbounded
+  base64 and text embedding. Considered embedding every supported file or
+  linking files that exceeded an inline budget. Chose non-text limits of 3 MiB
+  per file and 12 MiB across all inline files, with 32 KiB per text file and 64
+  KiB of text total. This reserves provider request and context capacity and
+  gives larger files a readable ACP path. Revert
+  `fix(runner): bound inline Claude prompt attachments` to restore the prior
+  mapping.
+
+- 2026-12-12 19:31 CET. Staged file extensions. Review found that Claude links
+  pointed to extensionless images and PDFs. Considered reusing a checked
+  display-name suffix or assigning a fixed suffix from the media type. Chose the
+  fixed suffix so image and PDF readers can identify the file while the staged
+  name stays independent of the upload name. Revert
+  `fix(runner): preserve attachment media extensions` to remove those suffixes.
+
+- 2026-12-12 20:04 CET. Browser environment sweep after #70. Considered
+  filtering the runner route and supplying its parameters in the sweep. Added a
+  session fixture and a valid attachment UUID so the cookie-only sweep still
+  exercises every API GET route and checks response bodies for both environment
+  values. Revert `test(server): include runner attachments in environment sweep`
+  to remove the fixtures.
+
+### 2026-12-12 21:06 CET — PR #72 (command receipts and delivery, F12): worker decisions
+
+- 2026-12-12 16:15 CET. For receipt retention, considered a fixed cache, an
+  outbox watermark and explicit settlement. Chose sandbox-scoped settlement
+  confirmations and bounded reconnect queries so commands can settle out of
+  order without schema changes. To revert, roll back both sides of the
+  negotiated exchange. Existing stored events and outbox rows remain valid.
+- 2026-12-12 16:17 CET. For overdue acknowledgements, considered same-socket
+  resend and reconnect. Chose reconnect with a deadline for capable runners to
+  reuse their existing resend path and avoid queued duplicate frames on a slow
+  socket. To revert, disable deadline-driven reconnects and keep polling.
+- 2026-12-12 16:18 CET. For the input/Stop race, considered draining accepted
+  input before Stop and retaining bounded Stop with an explicit cancellation
+  notice. Chose the latter so Stop can still interrupt work and complete when
+  the runner is offline. To change it, define and implement a drain policy and
+  update the advertised cancellation behavior.
+- 2026-12-12 16:46 CET. GitHub reported a conflict after #64 merged. Rebased
+  onto `d19cc512` and kept both the sandbox-end subscription and the command
+  poll timer in the gateway lifecycle. The two behaviors can be reverted
+  independently.
+- 2026-12-12 17:06 CET. Orchestrator classified the initial review checkout
+  failure as pre-existing after the branch and clean-main repeat comparison.
+  Authorized one plain gate rerun on the same head. If that assertion recurs,
+  stop and report the gate log.
+- 2026-12-12 17:36 CET. GitHub reported another conflict after #62 and #71
+  merged. Rebased onto `99903b76`, preserving `scripts`, `environment` and
+  `command.receipts` in the runner advertisement and its exact test assertion.
+  These capabilities are negotiated independently.
+- 2026-12-12 17:56 CET. The review found that an overdue acknowledgement could
+  cause repeated reconnects while a single session reloads, interrupting other
+  sessions on the shared socket. Replaced the deadline disconnect with a
+  same-socket retry and deferred retries behind queued input. To revert this
+  behavior independently, disable same-socket retries and retain periodic
+  polling.
+- 2026-12-12 18:17 CET. GitHub reported a conflict after #63 and #65 merged.
+  Rebased onto `91a31d98`, preserving the Chromium lifecycle checkpoint
+  alongside F12 command receipt persistence. The gate includes the sandbox-image
+  scenario because the new base changes the browser runtime and that scenario.
+- 2026-12-12 18:45 CET. Orchestrator classified the intermittent screencast
+  timeout as pre-existing after the branch and clean-main repeat comparison and
+  authorized one plain gate rerun on the same head. If that failure recurs, stop
+  and report the gate log.
+- 2026-12-12 19:04 CET. GitHub reported a conflict after #73 merged. Rebased
+  onto `5d2b8a3b`. F19 represents Stop through its detach command before
+  projected status changes, so F12 now reads that intent under the session lock
+  before enqueueing input. The gate exercises Stop and restart on the rebased
+  head.
+- 2026-12-12 20:13 CET. Rebased onto `44151898` after #70 merged. Kept project
+  settings under the implemented routes and the task-stop and review-delivery
+  `CommandAccepted` descriptions. The new script-stop caller supplies the shared
+  cancellation notice required by its existing response type.
+- 2026-12-12 20:47 CET. Rebased onto `adc06e15` after #76 merged. The attachment
+  prompt path retains its transaction for the reference marks and returns the
+  same cancellation notice as a plain prompt. An assertion on the raw API
+  response verifies that the notice appears on the wire.
+- 2026-12-12 21:19 CET. Rebased onto `a618c00e` after #79 merged. The F12 commit
+  series is unchanged by the rebase. Attachment prompts retain the cancellation
+  notice, and the runner download route is covered by workspace type checking
+  and integration tests.
+
+### 2026-12-12 21:16 CET — PR #69 (automations and artifacts on the server, O1): worker decisions
+
+- 2026-12-12 10:32 CET. Scheduled runs need restart-safe reservation and launch.
+  Considered one long worker and two durable jobs. Chose separate reservation
+  and launch transactions so the firing exists before creation and the session
+  and prompt commit only once. To revert, combine them in one transaction at the
+  cost of the recoverable intermediate reservation.
+- 2026-12-12 10:38 CET. History pruning and idempotence have different
+  lifetimes. Considered retaining the firing identity on the visible run alone.
+  Chose compact firing receipts keyed by automation and UTC minute so delayed
+  deliveries remain idempotent after pruning. An older active run is hidden from
+  the history and retained until it finishes so it can still prevent an overlap.
+  To revert, use the run history as the deduplication window.
+- 2026-12-12 10:40 CET. Older runners cannot parse the new prompt source.
+  Considered refusing delivery and stripping the source at the gateway. Chose to
+  deliver the prompt without a source when the capability is absent so the
+  scheduled work still runs. To revert, reject delivery on runners that lack the
+  capability.
+- 2026-12-12 10:45 CET. Artifact validation precedes publishing metadata.
+  Considered buffering bytes or streaming them into the BlobStore. Chose atomic
+  streaming under the advertised byte budget, with F21 deletion intents for
+  interrupted and removed uploads. To revert, restore the previous BlobStore API
+  and replace the artifact writer with a bounded buffered adapter.
+- 2026-12-12 10:46 CET. Upload IO can outlast an event-ingest transaction.
+  Considered locking the session for the entire transfer. Initially chose a
+  per-session upload lock and a short session lock at publication. Review found
+  that the upload lock still held a database connection. The follow-up below
+  replaces it.
+
+- 2026-12-12 14:53 CET. Admission cooldown must survive skipped runs, history
+  pruning and restarts. Considered reading the most recent admitted history row
+  or storing the timestamp on the automation. Chose the automation row so the
+  overlap and time checks can share its transaction lock. To revert, remove the
+  persisted timestamp and the elapsed-time check together.
+
+- 2026-12-12 15:29 CET. Review found that slow request bodies held the shared
+  blob mutation queue and consumed pooled database connections. Considered
+  buffering bytes, maintaining transfer locks, and reserving disk space before
+  streaming. Chose byte reservations with unique staging files and a
+  publication-only session row lock. To revert, move transfers back into the
+  queue and upload transaction, which reintroduces the blocking behavior.
+- 2026-12-12 15:29 CET. Review found that a valid delayed artifact event was
+  refused after user deletion. Considered a separate deleted-ID table and a
+  deletion timestamp on the verified upload. Chose a timestamp to retain
+  ownership, integrity, and idempotent request IDs on the same row. To revert,
+  replace retained upload metadata with a separate durable record.
+
+- 2026-12-12 16:05 CET. Comparing millisecond pickup times skipped on-time
+  15-minute firings. Considered a blanket tolerance and comparing UTC minutes
+  for consecutive scheduled runs. Chose UTC minute precision for actual
+  admission times of scheduled pairs. The server persists the last admitted
+  trigger alongside its timestamp, preserving exact elapsed time for manual runs
+  and rejecting genuinely late pickups. To revert, compare exact times for every
+  pair and remove the trigger column.
+- 2026-12-12 16:05 CET. Rechecking an unchanged agent prevented pausing and
+  renaming after catalog drift. Considered validating on each edit or only upon
+  new agent choices and enabling. Chose the latter to keep pause and rename
+  available. To revert, validate on every edit.
+
+- 2026-12-12 16:28 CET. Blob quota refusals were mapped to a retryable 500.
+  Considered 413 for a configured size limit and 409 for a storage quota. Chose
+  the existing final `limit_reached` response for BlobStore object, session, and
+  store limits. The protocol's 100 MiB request cap keeps its 413 response. To
+  revert, restore the generic storage error mapping.
+
+- 2026-12-12 16:44 CET. Review found that a terminal launch job could leave the
+  reservation in starting until restart. Considered requeuing it from admission
+  or failing it once no work is pending. Chose to mark it failed under the
+  admission lock and keep its last admitted start for the cooldown. To revert,
+  restore the original overlap check and recover missing jobs only at startup.
+
+- 2026-12-12 17:20 CET (Europe/Paris). When #62 merged while the previous head
+  ran CI, O1 and the history-budget change both touched the migration registry,
+  job types, Compose settings, and ingest rejection result. Keeping only one set
+  would drop working behavior. Retained both migration entries, automation jobs,
+  the history-budget stop reason, and the respective limits. Reused the single
+  ingest rejection field for both checks. Revert by dropping the O1 commits on
+  top of #62.
+
+- 2026-12-12 18:21 CET (Europe/Paris). Assigned `0018-automations-artifacts` to
+  follow the three earlier migrations. Renaming the file and registry key
+  preserves Kysely migration order. Keeping the former number would collide with
+  #73. The migration SQL is unchanged. Before merge, reverse the rename and
+  registry edits together if the merge order changes.
+
+- 2026-12-12 18:36 CET (Europe/Paris). When #75 moved reported model catalogs to
+  per-user rows, automation validation needed the same owner boundary as
+  `/api/drivers`. Kept a shared lookup that takes the authenticated owner. An
+  independent lookup or a global catalog could diverge from the driver list.
+  Reverse by removing the O1 validation path and using the existing
+  owner-filtered driver listing.
+
+- 2026-12-12 19:11 CET (Europe/Paris). When #73 landed, its event projection,
+  permission tracking, and sandbox stop reasons shared code with O1. Kept F19’s
+  ingestion imports and stop payload alongside artifact verification and
+  automation jobs, and registered `0018` after `0016`. Keeping either
+  implementation alone would drop existing behavior. Revert by dropping the O1
+  patches on top of F19.
+
+- 2026-12-12 20:00 CET (Europe/Paris). When #70 landed, rebased O1 on the shared
+  worker creation path and owner-scoped driver lookup, kept schedule
+  synchronization inside the project update transaction, and assigned `0019`
+  after #76. Keeping O1’s earlier copies would duplicate agent resolution and
+  omit worker settings. The migration SQL is unchanged. Before merge, reverse
+  the file and registry rename together if the merge order changes. Reverting
+  the worker integration also requires reverting the dependency on the shared
+  creation path.
+
+- 2026-12-12 20:30 CET (Europe/Paris). When #76 merged during the #70 gate, its
+  migration entry and retention startup shared lines with O1. Preserved
+  `0018-attachments-retention` before `0019-automations-artifacts` and started
+  both retention and automation workers. Choosing one side would omit a
+  scheduled job or migration. Revert by dropping the O1 patches on top of #76.
+
+- 2026-12-12 20:44 CET (Europe/Paris). When #79 merged during the #76 gate, its
+  runner attachment controller registration conflicted with O1’s two controller
+  registrations. Kept all registrations so each normal route stays reachable.
+  Revert by dropping the O1 patches on top of #79.
+
+### 2026-12-12 21:42 CET — PR #80 (caps on what a sandbox makes the server store, SEC-09): worker decisions
+
+- **2026-12-12 18:05 CET, revised 18:55 CET. A future `ts` fails the session
+  (history-budget path); not clamped, not just refused.**
+  - Context: the brief allows refusing or clamping "as the protocol allows".
+  - Options: (a) clamp to the server's time; (b) clamp to now + skew; (c) refuse
+    the batch with a connection-level `protocol_error`, storing nothing; (d)
+    fail the session as the history budget does.
+  - First choice: (c). The orchestrator's review pointed out that the runner
+    resends a refused batch at every reconnection (its backoff resets at
+    `welcome`, about every 0.25–0.5 s), which wedges the session. Revised
+    choice: (d).
+  - Reason: (d) is what the protocol already documents for a batch the server
+    will not take (`error protocol_error` + `session.closed`, socket kept for
+    other sessions). The runner drops the session and its buffer, and the
+    session ends `failed` with the reason recorded. (a) and (b) contradict "`ts`
+    is stored as `created_at`" and resend rule 2: an identical resend of a
+    clamped event would be a `seq_conflict`.
+  - Cost: a runner whose clock really is more than 5 minutes ahead loses the
+    session. In Compose the sandboxes share the host kernel clock with the
+    server, so that only happens to a sandbox writing its own `ts`.
+  - Revert: drop the `Date.parse(event.ts) > latest` branch in
+    `ingestRunnerEvents`, the `clock_skew` reason and the setting.
+- **2026-12-12 18:10 CET. `ORCH_RUNNER_CLOCK_SKEW_SECONDS` default 300, minimum
+  1, checked only on new events (seq above the stored one).** 5 minutes covers a
+  development server running outside Docker Desktop's VM. Duplicates are skipped
+  before the check, as in the history-budget path. Revert: change the default.
+- **2026-12-12 18:15 CET. A repair migration with a fixed 5-minute allowance.**
+  Without it, a reading planted in 2099 before this fix stays pinned forever.
+  Migrations have no configuration, so they use the default allowance. Usage
+  rows are deleted (the next reading recreates them), and `last_activity_at`
+  becomes `now()`. Revert: drop the corresponding statements in the migration
+  before it is applied anywhere.
+- **2026-12-12 18:35 CET. The usage cap keeps the newest N by
+  `(reported_at, seq, session_id)`, default 10, trimmed in the ingest
+  transaction.**
+  - Options: refuse new labels beyond N (a sandbox could then lock a new honest
+    account out for good) or keep the newest (the brief's wording).
+  - Choice: keep the newest. Existing rows over the limit are trimmed lazily at
+    the next reading, with no migration, because the limit is a setting.
+  - Revert: remove the `delete` in `projectUsageReports`.
+- **2026-12-12 19:00 CET. One unread `needs_input` per session by not raising,
+  rather than by updating the row.**
+  - Options: (a) move the unread row's key to the newest request; (b) leave the
+    row as it is and add nothing.
+  - Choice: (b). With (a), an `approval_mode` resolution of the newest request
+    would delete the row while an earlier request still waits. (b) also writes
+    no receipt, so the same request re-sent after the row was read raises again.
+  - The orchestrator lookup falls back to the unread row.
+  - Revert: remove the `unread` check in `NotificationsService.insert` and the
+    fallback in `needsInputNotificationId`.
+- **2026-12-12 19:35 CET. Overlapping permission requests keep the session alert
+  (review of #80).**
+  - Options: (a) move the alert's key to a remaining open request; (b) leave the
+    alert as it is while the session still needs input.
+  - Choice: (b), using the projection F19 already computes for the resolved
+    event (activity `needs_input` while another request is open). It needs no
+    query or key bookkeeping, and the orchestrator lookup already falls back to
+    the unread alert.
+  - Cost: if the alert's own request was answered automatically, then the last
+    one also automatically, the alert ends read instead of deleted.
+  - Revert: drop the `projection.activity === 'needs_input'` early return and
+    the `clearSessionPermissions` fallback in `projectSessionEvent`.
+- **2026-12-12 20:40 CET. Alert coverage from a stored anchor and the batch's
+  open requests (review round 3).**
+  - Options: (a) an expression index on the request identity in
+    `session_events`; (b) store the anchor on the alert and reuse the open
+    requests ingest already folds.
+  - Choice: (b). It adds no index on the append-only log, reads no history under
+    the session lock, and keeps the protocol's `trackSessionPermissions` (which
+    I may not edit) as the source of truth. The map of seqs only follows it.
+  - Revert: drop `request_seq` and the `open` map, and go back to the round-2
+    query.
+- **2026-12-12 20:05 CET. The unread alert stands for the requests made since
+  the one that raised it (review round 2).**
+  - Options: (a) track which requests each alert covers in a column; (b) derive
+    it from the log.
+  - Choice: (b). A request at or after the alert's raising request, still
+    unanswered at the resolution, keeps it unread. It costs one query, only on a
+    resolution that leaves the session needing input.
+  - Revert: return to the round-1 rule (keep while the activity is
+    `needs_input`) by dropping `alertCoversOpenRequest`.
+- **2026-12-12 19:45 CET. `ci_failed` receipts stay out of the session cascade
+  (review of #80).** Pull request sync can find the same pull request from
+  another session on its branch and dedupes by repository, PR and head;
+  cascading the receipt would re-send an alert for an unchanged head. Those
+  receipts are bounded by real CI runs, not by what a sandbox sends, so leaving
+  them unbounded is outside SEC-09. Revert: set `session_id` for every type in
+  `insert` and drop the `<> 'ci_failed'` filter from the backfill.
+- **2026-12-12 19:45 CET. Notifications prune subscriptions above the cap before
+  pushing (review of #80).** Pruning happens at the moment the count matters
+  (one job per row), under the user lock that registration also takes, with the
+  registration ordering. Pruning in the migration alone would not cover a
+  lowered setting. Revert: remove the `prunePushSubscriptions` call in
+  `NotificationsService.insert`.
+- **2026-12-12 19:00 CET. Receipts are deleted with their session
+  (`on delete cascade` on a new `session_id` column), not with the pruning.**
+  The pruning keeps 500 visible rows, and receipts exist precisely so that a
+  cleared or pruned notification does not come back. Once the session is gone,
+  `raise` returns null anyway, so its receipts serve nothing. Older receipts
+  whose session cannot be known stay. Revert: drop the column; the migration's
+  `down` does it.
+- **2026-12-12 19:00 CET. Push subscriptions: drop the oldest beyond 10 rather
+  than refuse.** The protocol documents only 201 (and 409 for another user's
+  endpoint); dropping keeps that contract. A browser that registers again keeps
+  its row and its `createdAt`. The order is by registration (`created_at`, then
+  id), and the subscription just registered is always kept. Revert: remove the
+  `delete` in `PushService.subscribe`.
+
+### 2026-12-12 22:35 CET — PR #84 (review merge base found by deepening, QW2): worker decisions
+
+- **2026-12-12 21:45 CET: how to make the default branch part of the request.**
+  Context: an up-to-date remote-tracking refspec is not asked for, and a git ≥
+  2.54 server deepens only what is asked for. Options: (a) add
+  `refs/heads/<default>` without a destination next to the tracking refspec; (b)
+  ask for main's commit by id (the local `origin/<default>`), which stops
+  following the remote's main; (c) `git ls-remote` first, then ask by id, which
+  adds a network round trip per step; (d) `--shallow-exclude=<default>`, which
+  leaves the merge base itself out of the clone. Choice: (a). Reason: one extra
+  refspec, no extra round trip, and `origin/<default>` keeps following the
+  remote. Packet traces show a `want` for main's tip with it, from git 2.39.5
+  and 2.54 clients. Revert: drop `branch` from `refspecs` in
+  `deepenToMergeBase`.
+- **2026-12-12 21:45 CET: keep `--deepen` instead of an absolute, growing
+  `--depth`.** Context: the two server generations compute `--deepen`
+  differently. Options: keep `--deepen`; switch to `--depth=100, 150, …`
+  (absolute from each want, the same on every server version). Choice: keep
+  `--deepen`. Reason: once both sides are asked for, it converges under both
+  semantics (checked with git 2.39.5 and 2.54 on both ends). It also keeps the
+  existing step constants. An absolute depth needs main asked for just the same,
+  and it cuts a deeper history the clone already has at every step. Revert: not
+  applicable (no change made).
+- **2026-12-12 21:50 CET: where the test lives.** Context: the brief asks for a
+  long pull request whose merge base is deeper than the first fetch, and proof
+  that deepening found it. Options: the runner-level `test/reviews.test.ts`
+  (HTTPS git host), or the unit test of `checkoutReviewCommit` (`file://`
+  origin). Choice: the unit test. Reason: it can see every git process the
+  checkout starts (trace2), it is deterministic and fast, and its fixture can
+  put history below the merge base. Only then does "the clone is still shallow"
+  prove `--unshallow` was not needed. The existing runner-level long pull
+  request test has the root commit as its merge base, so its clone ends complete
+  either way; it is unchanged and still passes. Revert: delete the new test.
+- **2026-12-12 21:50 CET: scope.** The first fetch
+  (`--depth=50 origin <commit>`) is unchanged; see the follow-ups.
+
+### 2026-12-12 23:07 CET — PR #83 (stable ci_failed key and firing receipt pruning, QW3): worker decisions
+
+- **2026-12-12 21:55 CET: what makes the `ci_failed` key stable.**
+  - Context: the brief suggested "the pull request's own id or its stored URL as
+    first recorded". Neither was stored. Every call requests an installation
+    token by repository name. `GitHubInstallationTokens.issue` refuses a token
+    whose repository name differs from the one requested, and GitHub may refuse
+    the former name outright. Either way, a row that still holds the old name
+    cannot read anything after a rename, so the single-session `storeLink` path
+    never gets to notify a second time. The duplicate that can happen is across
+    sessions. A head notified under the old name is read again, after the
+    rename, by a session whose row was created or checked under the new name.
+  - Options:
+    - (a) A new column holding each row's first-recorded URL (migration). This
+      does not fix the cross-session case, because each session records its own
+      URL.
+    - (b) GitHub's repository id. Needs a column and an extra repository read on
+      the link path.
+    - (c) GitHub's pull request `id`. Already in every pull request answer the
+      sync reads, so no migration and no extra call.
+  - Choice: (c).
+  - Reason: exact across sessions, renames and transfers, at the smallest
+    change.
+  - Revert: restore
+    `pullRequestNotificationKey(host, read.repository, number, head)` in
+    `PullRequestSyncService.storeFound` and drop `PullRequest.id`.
+- **2026-12-12 21:55 CET: receipts stored by servers before this change.**
+  - Context: changing the key orphans existing `ci_failed` receipts (#74 merged
+    at 18:52 CET today). After an upgrade, a head that is still failing would be
+    notified again.
+  - Options: accept one duplicate per failing head at upgrade; migrate the
+    receipts (impossible, because the pull request id was never stored); or
+    treat a receipt under the former key as a match.
+  - Choice: `formerDedupeKeys`, one indexed primary-key lookup per raise.
+  - Reason: dedupe across a restart onto the new version. The former key only
+    ever suppresses a notification, never adds one.
+  - Revert: drop `formerDedupeKeys` from the sync call. The option can be
+    removed once no deployment holds pre-upgrade receipts for open failing
+    heads.
+- **2026-12-12 22:29 CET: legacy match must still record the stable receipt
+  (review round 1).**
+  - Context: a legacy `ci_failed` receipt suppressed the notification without
+    writing the stable receipt. After a later rename, another session built the
+    legacy key under the new name, found neither receipt and notified again.
+  - Options: upsert the stable receipt inside the legacy branch; or insert the
+    stable receipt first and then check the legacy keys.
+  - Choice: insert first, then check, in the same transaction.
+  - Reason: one code path, and the stable receipt is always written.
+  - Revert: move the former-key check back before the receipt insert
+    (reintroduces the bug).
+- **2026-12-12 22:00 CET: firing receipt horizon.**
+  - Context: a receipt is read only by `reserve`'s
+    `insert … on conflict do nothing`, to reject a second delivery of the same
+    UTC minute. Admission (overlap, cooldown) reads
+    `automations.last_admitted_*` and `automation_runs`, never a receipt.
+    pg-boss 12.41 (`node_modules/pg-boss/dist/plans.js`) keeps a queued job
+    until `keep_until = start_after + retention_seconds`. That is 14 days by
+    default, and `JobsService` does not override it. A retry moves `keep_until`
+    by its backoff (2 to 32 s, five retries, 30 s expiry each), so a few minutes
+    at most.
+  - Options: 14 days plus a small margin; 30 days; read the queue's retention at
+    run time.
+  - Choice: a constant 30 days, more than twice the retention.
+  - Reason: simple and generous, and the Postgres test fails if the
+    `automation.run` queue's real `retention_seconds` ever exceeds half the
+    horizon.
+  - Revert: change `AUTOMATION_FIRING_RETENTION_DAYS`.
+- **2026-12-12 22:00 CET: where the pruning runs and its bound.**
+  - Options: prune inside `reserve`, per automation (a disabled automation would
+    never be pruned); piggyback on `notifications.retain`; or a dedicated
+    scheduled job, like `attachments.retain`.
+  - Choice: a dedicated hourly `automations.retain` job registered by
+    `AutomationRunsService.start`. It deletes at most 10,000 rows per run, in
+    batches of 1,000. No index on `scheduled_for`, so no migration: the table
+    holds at most about 2,880 rows per automation once pruned, and each run is
+    one sequential scan.
+  - Revert: remove the queue, the schedule and the worker. pg-boss keeps the
+    schedule row until `unschedule('automations.retain')`.
+
+### 2026-12-12 23:37 CET — PR #82 (F19 follow-ups, QW1): worker decisions
+
+- **2026-12-12 21:40 CET, where the pending stop lives.** `SessionDetail` has no
+  pending-stop field, and the brief forbids protocol changes. Options: a
+  module-level store, a flag in the query cache, or the mutation cache read with
+  `useMutationState`. I chose the mutation cache, the same pattern as
+  `usePendingArchives`. It is scoped to the `QueryClient`, so tests are
+  isolated. The mutation uses `gcTime: Infinity`. Cleanup scripts run before
+  `session.detached` and can hold the detach past the default 5 minutes, and the
+  Info panel that sent the stop can unmount meanwhile. A settled stop is
+  harmless once the status has moved on, because a session never goes back to a
+  live status. To revert, remove `mutationKey`, `gcTime` and `useStopRequested`,
+  and pass `status` straight through again.
+- **2026-12-12 21:45 CET, when the pending state ends.** The brief says "until
+  the session's status changes". I chose "until the status is `stopping` or
+  terminal" instead of "any change". A detach aborts the running turn, which
+  moves `running` to `ready` before `session.detached`. Clearing on that change
+  would re-enable the composer while the server still answers 409. To revert,
+  compare with the status at click time in `useStopRequested`.
+- **2026-12-12 21:50 CET, how the composer and task strip follow it.** Both
+  render only in `SessionPage`, so the page computes one controls status and
+  passes it to them. The components do not call the hook themselves. The task
+  strip keeps its existing `stopping` behaviour and hides the per-task Stop
+  buttons instead of showing them disabled. To revert, pass `status` again in
+  `SessionPage`.
+- **2026-12-12 21:52 CET, Stop's busy state.** I followed the repository pattern
+  (`ConfirmDialog`'s pending label): disabled, label `Stopping…`, `aria-busy`. I
+  applied it to a `stopping` status too, which before showed `Stop` disabled
+  with a `Stopping…` description. The UI smoke test finds the button by its
+  accessible name `Stop session`, which comes from the row label and does not
+  change. To revert, restore the `Stop` label and the `Stopping…` description.
+- **2026-12-12 21:20 CET, banner wording.** Lower-case and plain, in the style
+  of the other reasons ("the sandbox could not be created"). The detail line
+  already carries the agent's error, so the title only gives the cause. To
+  revert, delete the entry; the banner then shows the raw code again.
+- **2026-12-12 23:10 CET, the stop request chooses the reason text (orchestrator
+  decision after round 2).** The run is finalized only on a definitive state, as
+  on `main`. The pending-detach intent only chooses the failure text in
+  `failureReason`: `REVIEWER_STOPPED_REASON` when a stop was requested,
+  "unavailable" otherwise, for example for a deleted reviewer. The constant is
+  exported from `review-projection.ts`, so recovery and the projection say the
+  same thing. To revert, return "unavailable" unconditionally.
+- **2026-12-12 22:59 CET, review round 2: no finalization before the runner is
+  fenced (supersedes the two server entries below).** The reviewer showed that
+  at the detach deadline a failed `provider.stop` leaves the sandbox `stopping`
+  and retries. The runner can still deliver a buffered `review.submitted` then,
+  so failing at the deadline also lost it. Options: find another earlier point,
+  or finalize only when ingestion has drained (`session.detached`) or been
+  fenced (the forced-stop events, written only after `provider.stop` and
+  `remove` succeed). Before either, the server cannot know whether the runner
+  holds a submission. `main` already ends the run on both, so I restored the
+  base `review-reconciler.ts`, `commands.service.ts` and `sandboxes.service.ts`,
+  and kept the tests. The brief's item 3 is therefore not implemented as a
+  behaviour change. Its premise (a pending detach should fail the run sooner)
+  trades a few seconds for lost reviews, which F19's reviewer had already called
+  "a delay, not a wrong outcome". To revert, re-apply `bd9b8eec`; the
+  retry-window tests then fail.
+- **2026-12-12 22:25 CET, review round 1: wait for the drain (superseded).** The
+  reviewer showed that failing the run as soon as a detach was requested can
+  lose a `review.submitted` the runner recorded before the stop but delivered
+  late; the projection only updates active runs. Options: revert to failing only
+  after `session.detached`, or wait until the detach deadline. I chose the
+  deadline. Before it, the existing drain delivers any earlier submission; after
+  it, cleanup itself gives up on the runner's events (`forced_stop`). So the
+  reconciler no longer depends on the cleanup job to end the run. The deadline
+  formula moved from `waitForDetach` into `CommandsService.detachDeadline` so
+  that both use one rule. To revert, drop `missedDetach` and the scan's `EXISTS`
+  clause.
+- **2026-12-12 21:05 CET, the reconciler scan (superseded).** Changing
+  `failureReason` alone has no effect for a reviewer that still projects
+  `running`: the scan only schedules `recover` for non-live reviewers. I added a
+  detach `EXISTS` to the scan's active-run branch. Failing the run early is
+  consistent with the runner: `detach()` aborts the running turn, so the
+  reviewer cannot finish its review after the request. To revert, remove the
+  `EXISTS` clause and the `findDetach` check.
+
+### 2026-12-13 00:06 CET — PR #86 (runner token scopes and sandbox generations, S8): worker decisions
+
+- **2026-12-12 21:55 CET — where scopes and generation live.**
+  - Context: the brief asks to store them server-side with the token hash.
+  - Options: columns on `sandboxes` (one token, overwritten on each
+    provisioning); a `runner_tokens` table.
+  - Choice: the table, keeping the tokens of earlier generations until the
+    sandbox is deleted.
+  - Reason: a superseded token is then told apart from an unknown one
+    (`token_superseded` instead of `unauthorized`), and a sandbox can hold
+    several tokens later (one per scope).
+  - Revert: run migration `down`, which puts the latest token back on
+    `sandboxes.runner_token_hash`.
+- **2026-12-12 21:58 CET — the scope of the environment, attachment and artifact
+  routes.**
+  - Context: the brief lists three scopes, and these routes serve a session's
+    own data to its runner.
+  - Options: new scopes per route; `events`.
+  - Choice: `events`.
+  - Reason: the scope list stays as specified, and these routes are part of
+    running the session the WebSocket carries. A `git`-only or
+    `agent_credential`-only token cannot read them.
+  - Revert: add a scope name in `RUNNER_TOKEN_SCOPES` and change the route's
+    `authorizeRunner(…, scope)`.
+- **2026-12-12 22:00 CET — when the generation moves.**
+  - Context: "stopping, deleting or replacing".
+  - Choice: on each successful provisioning and in the same update that ends the
+    sandbox (stopped, crashed, failed). Deletion deletes the row and its tokens.
+  - Rejected: moving it on the stop request, because the runner must still send
+    `session.detached` and acknowledge the detach.
+  - Crash and failure count as an end, like SEC-15.
+  - Revert: remove `nextGeneration()` from those updates.
+- **2026-12-12 22:02 CET — refusal codes.**
+  - Choice: two new codes shared by every runner route and the WebSocket,
+    `token_superseded` (401) and `insufficient_scope` (403), prepended to each
+    route's codes. The upgrade answers with a `RunnerAuthError` JSON body
+    instead of an empty 401.
+  - Compatibility: older runners treat an unknown code as a plain refusal.
+  - Revert: map both to `unauthorized` in `authorizeRunner`.
+- **2026-12-12 22:03 CET — check order.**
+  - Choice: token → generation → sandbox status → peer address → scope.
+  - Reason: the generation comes before the address because an earlier
+    generation's container is gone, so the address check would hide the reason.
+    The scope comes last, after the caller is identified.
+  - Revert: reorder `authorizeRunner`.
+- **2026-12-12 22:05 CET — "immediately" on an open connection.**
+  - Options: the bus signal plus the 15 s liveness pass only (per instance, not
+    immediate across instances); a read per frame.
+  - Choice: one primary-key read per text frame, plus the check under the lock
+    in event and ack writes.
+  - Binary browser frames are relayed without a read; they stop when the
+    connection is closed.
+  - Revert: remove the check at the top of `handleMessage`.
+- **2026-12-12 22:10 CET — lock modes.**
+  - First version: `FOR SHARE` in the writers. It made liveness updates queue
+    behind a stalled ingest and exhausted the pool (SEC-02 test).
+  - Choice: writers take `FOR KEY SHARE`; the transactions that can end a
+    sandbox take `FOR UPDATE` as their first lock. Provisioning and
+    failed-sandbox cleanup keep `FOR NO KEY UPDATE`: no token holds while a
+    sandbox is provisioning, and prompts stored meanwhile must not wait for
+    Docker.
+  - Revert: `lock()` strength and `checkRunnerGrant`.
+  - **Superseded at 22:45 CET**, after review: `FOR UPDATE` on the sandbox
+    conflicts with the `FOR KEY SHARE` that every `runner_commands` insert takes
+    through its foreign key. A transaction that locked a session and then stored
+    a command (a command cue, and possibly others among the 18 `enqueue`
+    callers) deadlocked with a crash being recorded on that session.
+  - Options considered: take `FOR KEY SHARE` on the sandbox before the session
+    in each such caller (the reviewer's suggestion); or move the fence to rows
+    nothing else locks.
+  - Choice: the `runner_tokens` rows. Writers and sends lock their token rows
+    `FOR SHARE`; the transactions that end or delete a sandbox lock them
+    `FOR UPDATE` right after the sandbox row, which is back to
+    `FOR NO KEY UPDATE`, and before any session.
+  - Reason: it fixes every caller at once and leaves the sandbox row's locks as
+    they were on `main`.
+  - Revert: `checkRunnerGrant`, `lockRunnerTokens`,
+    `SandboxesService.lockForEnd`.
+- **2026-12-12 22:12 CET — no command to a superseded connection.** Command
+  delivery checks the grant before reading the outbox, because commands carry
+  prompts. Revert: remove the check in `deliverCommands`.
+- **2026-12-12 22:45 CET — fenced sends (review thread 2).**
+  - Context: a delivery could read the outbox, then another instance end the
+    sandbox, then this one send.
+  - Choice: each command is sent inside a short transaction that holds its token
+    rows `FOR SHARE` from the check through the synchronous send (`sendFenced`).
+    The review prompt path takes the same lock inside `dispatchPrompt`, before
+    its session lock.
+  - Rejected: one transaction around the whole delivery loop, which would hold a
+    pool connection across the loop's other queries.
+  - Revert: send directly in `deliverCommands` and pass `sandboxId` to
+    `dispatchPrompt`.
+- **2026-12-12 23:15 CET — a submission locks its worker before its token
+  (review round 2).**
+  - Context: a `review.submitted` batch waited for the worker's session row
+    (another sandbox) while holding the reviewer's token lock. A forced stop of
+    the reviewer then waited for a busy worker.
+  - Choice, as the reviewer suggested: `lockSubmissionWorker` first, then the
+    token lock and the grant check, then any write.
+  - Revert: move the grant check back above `lockSubmissionWorker` in
+    `ingestRunnerEvents`.
+- **2026-12-12 23:40 CET — an ingest locks only a session of its own sandbox
+  (review round 3).**
+  - Context: the session lock filtered by id alone, so a runner naming another
+    sandbox's session waited on that row while holding its token lock.
+  - Choice, as suggested: filter on `id` and the sender's `sandbox_id` before
+    `FOR UPDATE`.
+  - Revert: drop the `sandboxId` argument of `lockSession` in
+    `ingestRunnerEvents`.
+- **2026-12-12 22:14 CET — the generation stays server-side.** Not added to
+  `SandboxSummary`, since the UI has no use for it. Revert: add an optional
+  field with a schema default.
+- **2026-12-12 22:15 CET — the remaining F10 left as a follow-up.**
+  - Options: also add a per-connection writer epoch in Postgres.
+  - Choice: not in this PR (one task, one scope). The known-limitations line now
+    says exactly what remains.
+
+### 2026-12-13 00:51 CET — PR #85 (agent credential delivered to the agent only, S9): worker decisions
+
+1. **2026-12-12 22:09 CET. Shape of the answer.** Context: the route must allow
+   a later model gateway without driver changes. Options: a typed credential
+   (`{ kind: 'claude_oauth_token', token }`), or environment variables. Choice:
+   a list of variables whose names are limited to `AGENT_CREDENTIAL_ENV_NAMES`
+   (a subset of `SECRET_ENV_NAMES`). Reason: drivers just apply what they
+   receive, so a gateway (for example `ANTHROPIC_BASE_URL` plus a short-lived
+   `ANTHROPIC_AUTH_TOKEN`) only changes the server's provider and adds a name to
+   the protocol list; the allowlist keeps the server from setting
+   `PATH`/`LD_PRELOAD`-like variables, and every allowed name is already
+   stripped from other children and reserved for projects. Revert: change the
+   response schema and the two drivers' spawn lines.
+2. **2026-12-12 22:09 CET. Who asks.** Options: each driver fetches, or
+   `SessionRuntime.startAgent` fetches for every driver. Choice: the runtime,
+   for every driver, just before building the driver. Reason: drivers stay
+   unaware of the route; the server decides who needs what (empty answer for
+   codex and fake); one extra request per agent start. Revert: skip the fetch
+   when the session's driver is not `claude-code`.
+3. **2026-12-12 22:09 CET. Missing credential.** Options: 503 (looks
+   retryable), 409. Choice: `not_configured` 409, not retried; the runner
+   reports `agent_credential_missing` with the server's message, other refusals
+   `agent_credential_unavailable`. Reason: same status as the refused session
+   creation without the token; a clear, distinct reason in the failed session.
+   Revert: map codes differently in `fetchAgentCredential`.
+4. **2026-12-12 22:09 CET. Retries and deadline.** 10 s per attempt, 3 attempts
+   (1 s, 2 s apart), only `internal` or code-less answers retried, all within
+   the existing agent startup deadline; reaching the deadline is
+   `agent_credential_unavailable`. Reason: never a hang, no new setting. Revert:
+   constants in `agent-credential.ts`.
+5. **2026-12-12 22:09 CET. Server older than the route.** Options: fail the
+   session, or start the agent without credential. Choice: Nest's default 404
+   means "no credential", like the environment route. Reason: fake and codex
+   sessions keep working on version skew; a claude-code session then fails at
+   Claude Code's own authentication. Revert: remove the `isMissingRoute` branch.
+6. **2026-12-12 22:09 CET. Token in the runner's own environment.** The Claude
+   driver no longer keeps `CLAUDE_CODE_OAUTH_TOKEN` from the runner's
+   environment (a sandbox created by an older server still has one): only the
+   server's answer counts. Codex keeps its existing
+   `OPENAI_API_KEY`/`CODEX_API_KEY` passthrough (unchanged, out of scope).
+   Revert: restore the `keep` argument.
+7. **2026-12-12 22:09 CET. Value length.** At least `MIN_SECRET_LENGTH` (8)
+   characters, so every served value can be redacted; the server checks its own
+   answer and refuses with `internal` otherwise. Revert: drop the `min` in the
+   schema.
+8. **2026-12-12 22:09 CET. Spawn-environment test.** A fake `claude-agent-acp`
+   on `PATH` cannot run: `test/setup.ts` (F24) turns every agent CLI spawn into
+   a missing path. I kept that guard and record the environment given to
+   `AgentProcess` through a module mock in a separate test file instead. Revert:
+   delete `agent-spawn-env.test.ts`.
+9. **2026-12-12 22:09 CET. e2e.** The e2e server now has a generated dummy token
+   and uses the default image as agents image, so claude-code is "available" in
+   the e2e stack; no agent CLI exists in that image, so nothing real ever runs.
+   Reason: the only way to run a real `docker inspect` on a claude-code sandbox
+   and exercise the route over the real sandbox network. Revert: drop step 10
+   and the `e2e.sh` lines.
+10. **2026-12-12 22:09 CET. S8 not merged.** The route uses the runner token and
+    sandbox address check like the other runner routes; the scope check is added
+    after S8 merges (per the brief). Done after S8 merged (see "After S8
+    merged").
+11. **2026-12-12 23:05 CET. Encrypt delivery on the plain runner channel (review
+    thread 1; design set by the orchestrator).** Options: TLS for the whole
+    runner channel; sealing to a key pair made per container, its public half on
+    the sandbox row (I implemented this one first: it also resists active
+    tampering, but needs a migration and a key in the container environment); or
+    sealing to a key pair the runner makes per request. Choice, per the
+    orchestrator: per request, with only `node:crypto`. Reason: it works in the
+    default deployment with no migration, no stored key and no new environment
+    variable, and it stops passive observers. Active tampering needs raw
+    sockets, which recreated sandboxes don't have. The rest of the channel stays
+    clear text, and TLS is in "Planned next". Revert: answer the variables in
+    clear and drop `publicKey` from the request.
+12. **2026-12-12 23:05 CET. Fetch before Setup (review thread 2).** Options:
+    refuse to issue the credential while Setup runs, or fetch and register it
+    before Setup. Choice: fetch it right before Setup, within the agent startup
+    deadline, and keep it in memory until the driver starts. Reason: the value
+    is registered before any sandbox output is captured, whatever path Setup
+    used to obtain it, and the server needs no new state. Revert: move
+    `prepareAgentCredential` back into `startAgent`.
+13. **2026-12-12 23:55 CET. Authenticate the recipient key (review round 2,
+    thread 1; orchestrator decision).** This supersedes decision 11. Options: a
+    label guard (refuse while unlabelled legacy sandboxes run), or sealing to a
+    per-sandbox key whose public half the server stores. The orchestrator chose
+    the per-sandbox key because it resists active tampering. The per-request key
+    added nothing on top, so it is dropped. Cost: migration
+    `0022-agent-credential-keys` and one more value in the container
+    environment, the same exposure class as the runner token. Revert: go back to
+    `63763ab4`'s per-request seal.
+14. **2026-12-12 23:55 CET. Refuse once a detach is queued (round 2, thread
+    2).** `findDetach` is the durable stop intent; it is checked alongside
+    `stopping` and terminal statuses. Revert: drop the check in `forRunner`.
+15. **2026-12-12 23:55 CET. Refuse stale runners (round 2, thread 3;
+    orchestrator decision).** A new capability, `agent_credential.fetch`, is
+    checked when the server delivers `session.attach` for `claude-code`, reusing
+    `failUnsupported`. Only attaches are refused, so sessions already running
+    from before the upgrade keep working. A session created by an old server
+    whose attach was still pending at upgrade time is refused too; the upgrade
+    notes cover it. Revert: drop the check in the gateway.
+16. **2026-12-13 00:00 CET. Stale-runner refusal limited to keyed sandboxes
+    (round 3, thread 1; orchestrator decision).** The presence of
+    `agent_credential_key` on the authenticated sandbox row tells this server's
+    sandboxes (no token in the environment) from the previous server's (token in
+    the environment, old runner). Revert: drop the key check in the gateway.
+17. **2026-12-13 00:00 CET. Claim scoped, legacy drain required (round 3, thread
+    2; orchestrator decision).** The seal covers the credential response only.
+    The unauthenticated control channel is the remaining path for an active
+    peer, so the docs require stopping pre-#60 sandboxes before the upgraded
+    server starts. Revert: docs only.
+18. **2026-12-13 00:30 CET. Squash before the rebase onto S8.** Options: rebase
+    the four commits one by one (each rewrote the same README row and protocol
+    index, so the same conflicts four times) or squash them first. Choice:
+    squash, keeping the scope check as its own commit for review. Revert: the
+    earlier commits remain in the PR's push history.
+
+### 2026-12-13 01:26 CET — PR #87 (source control providers, G0): worker decisions
+
+Each entry: context, options considered, choice, reason, and how to revert.
+
+1. **2026-12-12 22:15 CET — Who is an admin.**
+   - Context: no role exists; one account.
+   - Options: a role column now; "every account"; the first account.
+   - Choice: the first account (setup or `ORCH_ADMIN_EMAIL`) is the admin,
+     `Me.admin` says so, and other accounts get 403 `admin_required`.
+   - Reason: matches ARCHITECTURE's "single admin" and is ready for invitations.
+   - Revert: drop `Me.admin` and the code.
+2. **22:20 CET — `Me.admin` and `Project.sourceControl` are optional, not
+   defaulted.**
+   - Context: the compatibility rule asks for defaults, but a default makes the
+     field required in the TS output type. That breaks the server's `toProject`
+     and `AuthService` literals in a protocol-only PR.
+   - Options: a default (breaks typecheck); leave them out (G3 cannot compile
+     against them); optional.
+   - Choice: optional; absent means "older server".
+   - Revert: switch to defaults once G1 sets them.
+3. **22:00 CET — `GIT_HOSTS` gains `gitlab` and is now the provider list
+   (`PullRequestDetail.host`).**
+   - Options: a separate enum.
+   - Choice: one list.
+   - Reason: a GitLab merge request needs `host: gitlab`; only a server with a
+     GitLab connection sends one, and the web app ships with its server.
+   - Revert: remove the value.
+4. **21:55 CET — Manifest permissions without Actions and Workflows.**
+   - Choice: leave both out.
+   - Reason: nothing in the server asks for them, and a sandbox token carries
+     `contents` only, so workflow pushes were never possible.
+   - Revert: add them to `GITHUB_APP_PERMISSIONS` and the schema literals.
+5. **21:55 CET — A webhook path per connection (`/api/webhooks/github/:id`),
+   active only on an `https` public origin.**
+   - Options: one path that tries every secret; select by the App-id header.
+   - Reason: each App has its own secret, and the path selects it. GitHub cannot
+     reach a plain-http local server, so the server polls there.
+6. **22:00 CET — The connection id is reserved at start, and the callback goes
+   straight to the installation page.**
+   - The reserved id is used in `setup_url` and in the webhook URL.
+   - The setup query is never trusted: installations are re-read with the JWT.
+   - Reason: GitHub warns that `installation_id` is spoofable, and `state`
+     pass-through on the install page is undocumented.
+7. **22:05 CET — Base URLs are origins only: `https` with a domain name, or
+   `http` to loopback for tests.**
+   - Options: allow a path (a GitLab relative URL root).
+   - Reason: the host alone then selects a connection.
+   - Revert: add path-prefix matching.
+8. **22:05 CET — Admin-supplied base URLs are not limited to public addresses.**
+   - Reason: a self-managed GitLab or GHES is often private; this is admin
+     configuration, like the env variables.
+9. **22:10 CET, revised by decision 31 — Matching order.**
+   - An App installed nowhere is still listed (last), so the error is
+     `repository_unavailable`, not `not_configured`.
+   - A provider this version does not know never serves.
+10. **22:10 CET — `ORCH_GIT_HOST=none` now only means "no App from the
+    environment".**
+    - `ORCH_GITHUB_HOST` only sets that App's host.
+    - Reason: the fallback must not disable connections made in the app.
+11. **22:10 CET — One GitLab connection per base URL; several GitHub Apps per
+    base URL.**
+    - Reason: a GitLab user's reach is not enumerated, while GitHub
+      installations name their accounts.
+12. **21:50 CET — GitLab scopes: `api` only** (Dokploy asks for
+    `api read_user read_repository`).
+    - Reason: `read_user` and `read_repository` are subsets of `api` for API
+      use, and the server never uses this token for git.
+    - Revert: extend `GITLAB_OAUTH_SCOPES`.
+13. **22:15 CET, revised by decisions 28 to 30 — GitLab sandbox credentials:**
+    deploy tokens for fetch; a one-hour announced lifetime; revocation at that
+    expiry; a date backstop. Push: decisions 28 and 29.
+14. **22:15 CET — Secrets are sealed with `ORCH_ENVIRONMENT_KEY` through their
+    own HKDF info (`source-control-secrets-v1`), with the connection id and
+    field as AAD.**
+    - Reason: the task asks to reuse the environment encryption, and the
+      separate info gives domain separation.
+15. **22:20 CET — GitLab is polled: its connections declare no `webhooks`.**
+    - Reason: project hooks need a Maintainer per project, and group hooks need
+      Premium.
+16. **22:20 CET, revised by decision 32 — GitLab check mapping.**
+    - `allow_failure` failures are `neutral`.
+    - A blocking manual job is `queued`.
+    - An unknown status counts as a failure.
+17. **22:20 CET — Unknown `detailed_merge_status` values read as `blocked`.**
+18. **22:25 CET — UI words per provider (`changeRequestTerms`, generic fallback
+    "change request"); the API keeps "pull request".**
+19. **22:25 CET — Deleting a connection does not uninstall or delete anything at
+    the provider.**
+    - GitLab tokens are revoked best effort.
+20. **22:35 CET — Plain gate, not `--e2e`.**
+    - Reason: the brief says "gate.sh (plain) on the complete head", and nothing
+      the e2e runs changes. The orchestrator's merge trial runs the e2e.
+21. **22:45 CET — One line of a server test changes despite "protocol and docs
+    only".**
+    - Context: the first gate failed at
+      `apps/server/src/pull-requests/pull-requests.test.ts:143`, which used
+      `gitlab` as its example of an unknown host.
+    - Options: not widening `GIT_HOSTS` here; changing the example.
+    - Choice: `bitbucket`, which keeps the test's intent.
+22. **22:50 CET — The owner's source control design: naming.**
+    - Applied as `/api/source-control/...`, with generic routes under
+      `/connections` and provider flows under `/<provider>/`.
+    - The settings page is `/settings/source-control`.
+    - Schemas are named `SourceControl*`; GitHub- and GitLab-specific schemas
+      keep their provider names.
+    - Options: `/api/scm/...` (an abbreviation the UI would not use);
+      `/api/vcs/...` (a VCS is not a provider).
+    - Revert: rename the constants (one module).
+23. **22:50 CET — A generic, closed `status` with open reasons.**
+    - Choice: `connected`, `action_required`, `error`, with reasons
+      `install_required`, `install_requested`, `authorization_required`,
+      `credentials_rejected`, `authorization_revoked`, `key_unavailable`,
+      `host_unavailable`.
+    - This replaces the provider-specific statuses (`pending_install`,
+      `pending_authorization`).
+    - Reason: a client always knows the three states, whatever the provider; a
+      new provider adds reasons, which parse.
+24. **22:50 CET — Lenient names in responses, strict details for known
+    providers, dropped details for unknown ones.**
+    - Options: closed enums (a new provider breaks every client); fully lenient
+      objects (a leaked secret would be silently accepted for known providers
+      too).
+    - The union refuses a known provider's name with lenient details, so a known
+      provider cannot hide behind the lenient member.
+25. **22:50 CET — Wrap `GitHostProvider` now, rename it later.**
+    - Options: rename to `GitSourceControlProvider` now.
+    - Reason: G1 and G2 both touch that file in parallel; a rename would make
+      them conflict for no behaviour.
+    - The registry and wrapper are G1's.
+26. **22:50 CET — No `vcs` field on `session.attach` and no new runner
+    capability now; only the naming rule.**
+    - Reason: additive later, and nobody would send or read it today.
+27. **22:50 CET — `listBranches` is not added to the capability `branches`.**
+    - Reason: no caller lists branches yet; `getBranch` covers today's use.
+28. **23:15 CET, superseded by decision 29 — Review (P1): no GitLab push
+    credential until GitLab can confine one.**
+    - Context: a project access token's bot is an internal user that can clone
+      every Internal project of the instance, so `write_repository` reaches
+      beyond the session's repository. The runner's check does not change what
+      the token can reach.
+    - Options considered:
+      - **(a)** Project access tokens as specified. Unsafe.
+      - **(b)** Project access tokens created by an External connected user.
+        GitLab does not document that such bots are External.
+      - **(c)** An admin connection that marks each bot External and checks it
+        before handing the token out. It needs a GitLab admin token stored on
+        the server.
+      - **(d)** Per-session read-write deploy keys over SSH. Confined by GitLab,
+        but they need SSH in the runner and a new credential shape.
+      - **(e)** Push unavailable on GitLab.
+    - Choice: (e) now, with (d) specified as the path to push.
+    - Implementation: the capability `repository_credentials` splits into
+      `repository_fetch` and `repository_push`; GitLab declares only fetch;
+      `grantableRepositoryAccess` caps a credential's access by the connection's
+      capabilities.
+    - Revert: add `repository_push` to GitLab's profile once a confined
+      credential exists.
+29. **23:25 CET — Review round 1 (orchestrator): GitLab push under a verified,
+    provider-enforced confinement, else unavailable with a reason.**
+    - Context: the orchestrator asked for push wherever a confinement can be
+      verified at connection time, reported as a capability, with a clear reason
+      elsewhere.
+    - Choice: `no_internal_visibility` on gitlab.com, and `external_bot` as an
+      opt-in needing an administrator's authorization with `admin_mode`. The
+      External flag is verified per token before hand-out.
+    - Elsewhere: the limitation `push_not_confined` or `admin_required`, and
+      workers fetch only.
+    - Options rejected:
+      - **Bots of External creators:** that they are External is undocumented.
+      - **Checking for Internal projects:** whether an instance has none is a
+        point-in-time observation, not enforcement.
+      - **Deploy keys:** they need SSH, so they are a follow-up.
+    - Revert: drop a confinement from `GITLAB_PUSH_CONFINEMENTS`.
+30. **23:25 CET — Review (P2): every sandbox token is revoked at its advertised
+    `expiresAt`** (a job in the issuance transaction).
+    - A push request after that revocation creates a fresh token; one before it
+      rotates the session's token.
+    - Reason: a session that pushes once and stays open must not keep a valid
+      token until the date.
+31. **23:25 CET — Review (P2): ranking by coverage of the repository itself,
+    with a fallback to the next same-host connection on GitHub's "not
+    installed".**
+    - The server keeps each installation's selected repositories, up to 1,000;
+      beyond that, coverage is `account`.
+    - Options: fallback only, without stored selections. That costs a failing
+      lookup on every use of a repository a new App does not include.
+    - No fallback on other errors: an outage never silently switches Apps.
+32. **23:25 CET — Review (P2): GitLab checks from the merge request's head
+    pipeline only.**
+    - From 17.9: statuses filtered by `pipeline_id`. Before: the pipeline's jobs
+      and trigger jobs, without external statuses, which cannot be scoped there.
+    - The version comes from `GET /version` at each check (`details.version`).
+33. **23:25 CET — A generic `limitations` field on connections and
+    `Project.sourceControl`.**
+    - It holds a capability of the provider the connection does not declare, a
+      reason (`push_not_confined`, `admin_required`, `webhook_secret_missing`)
+      and a message.
+    - Reason: "a clear status reason" for push without turning a working
+      connection's status into an error.
+34. **23:45 CET, refined by decision 37 — Review round 2 (P2): a refused push
+    credential falls back to read access, remembered per repository.**
+    - Context: gitlab.com declares push, but a Free namespace has no project
+      access tokens. A worker asks `push` even to clone, so a refusal left it
+      with no credential.
+    - Choice:
+      - A refusal-class failure (`forbidden`, `not_found`, `validation`) answers
+        the same request with a read credential.
+      - The refusal is recorded per connection and repository for an hour, so
+        later push requests get read access directly and the project shows
+        `push_refused`.
+      - It applies to every provider.
+    - Options rejected:
+      - **Predicting the tier per namespace:** not available to a non-owner, and
+        GitLab's refusal is the authority.
+      - **Falling back on any error:** an outage would silently downgrade.
+    - Revert: answer `forbidden` again (drop the fallback).
+35. **23:50 CET — Review round 2 (P2): removing a connection keeps its
+    authorization until its sandbox tokens are settled.**
+    - Choice: `DELETE` takes the connection out of use at once (no issuance,
+      ranking, sync or listing). Its sealed authorization stays for cleanup
+      only, until every outstanding token is confirmed revoked or past the
+      provider's own expiry.
+    - The revocation jobs retry with backoff (30 s doubling to 15 min).
+    - The cleanup job then revokes the GitLab grant and deletes the secrets. A
+      failing grant revocation is retried for a day, then logged.
+    - GitHub tokens cannot be revoked by id, so their rows wait for the token's
+      hour.
+    - Options rejected:
+      - **Revoking every token synchronously in the `DELETE`:** a slow or
+        failing GitLab would block or half-do the removal.
+      - **Deleting at once:** the review's finding.
+36. **23:50 CET — Review round 2 (P2): checks are looked up by pull request, not
+    by commit.**
+    - `PullRequestChecksSource` is reported by `getPullRequest`. For GitLab it
+      is the head pipeline's project, id and own commit, so merged-results
+      pipelines are covered.
+    - It is passed to a new provider operation, `listPullRequestChecks`, which
+      the pull request sync calls with the pull request it just read.
+    - `listCheckRuns` and `getCombinedStatus` remain GitHub's implementation
+      details.
+    - The type is in the protocol because G1 (the sync) and G2 (the GitLab
+      provider) implement the two sides in parallel.
+37. **00:25 CET (2026-12-13) — Review round 3 (P2): only repository-wide
+    refusals are recorded.**
+    - Context: GitLab answers 400 (`validation`) when a trial namespace already
+      holds its one project access token. Decision 34 recorded that for the
+      whole repository, which blocked every worker, the token's holder included.
+    - Choice: `pushCredentialFailureScope`.
+      - `repository` (`forbidden`, `not_found`): read fallback, and recorded for
+        the repository.
+      - `request` (`validation`): read fallback for that request, nothing
+        recorded.
+      - null (outages, `unauthorized`): no fallback.
+      - An External flag that does not stick is request-scoped and triggers a
+        connection check.
+    - Revert: record `request` failures again.
+38. **00:30 CET (2026-12-13) — Review round 3 (P2): a 404 settles a token
+    revocation only when it identifies the token as missing.**
+    - Context: GitLab answers `404 Project Not Found` when the connection's user
+      lost the project, before it looks the token up, and the token may still
+      work.
+    - Choice: `sandboxTokenRevocationState`. A revocation is settled on a 2xx,
+      on a 404 confirmed by a lookup (the project answers, and the token is
+      absent or inactive), or once the token's provider expiry passes. Otherwise
+      it stays pending, and a removed connection keeps its grant.
+    - Options rejected:
+      - **Parsing GitLab's 404 message:** its wording is not a documented
+        contract.
+      - **Treating every 404 as pending:** a deleted project would then hold the
+        grant until the date. The expiry bound covers that case anyway, but a
+        confirmed absence settles sooner.
+
+### 2026-12-13 01:48 CET — PR #88 (orchestrator home agent and fake orchestrator approval, B1): worker decisions
+
+- **2026-12-13 00:05 (Europe/Paris): where the home gets its agent.** Context:
+  the composer must show the project's orchestrator agent, but the project is
+  read separately from the home. Options: (a) the home sends no agent fields
+  unless the user picks some, and the server resolves the role's agent; (b) the
+  home shows the role's agent and sends it explicitly; (c) the home reads the
+  project itself, or the page waits for both reads. Choice: (b), with the page
+  waiting for both reads and passing the agent. Reason: the session runs with
+  exactly what the composer shows, the existing mismatch flow (`verifySettings`)
+  stays as it is, and the home never mounts with a guessed agent. It follows
+  settings changes until the user picks something. Revert: revert `65a29cca`.
+- **2026-12-13 00:59: stale settings on the home (review round 1, first
+  answer).** I subscribed the home to the project stream (`4da057d6`). It was
+  superseded at 01:20 by the orchestrator's decision below; the subscription is
+  removed.
+- **2026-12-13 01:20: send only the fields the user changed (decided by the
+  orchestrator for PRRT_kwDOWOyWxM7DXO6L).** Context: the home must never post a
+  stale agent or approval mode. Choice (orchestrator): omit the unchanged fields
+  so the server resolves them at creation; optionally re-read the project on
+  focus; no second SSE on the chat route. My implementation choices: (a) the
+  picker counts as one choice (driver, model and effort sent together once the
+  user changed any of them), because a lone model sent with the role's driver
+  could pair a model with another driver if the settings changed meanwhile; (b)
+  keep `verifySettings` for every field, so a prompt never goes out under
+  settings the user did not see, even when the project's current settings are
+  more permissive than what was shown; (c) rely on the existing focus refetch of
+  the project query rather than a new poll. Revert: revert `ecf032fd` (then the
+  home sends all fields explicitly again, as in `87d403da`).
+- **2026-12-13 00:10: home loaded but project read failed.** Options: show the
+  home with a fallback agent, or an error with Retry. Choice: the error with
+  Retry. Reason: a fallback would send a different agent than the project's.
+  Revert: part of `65a29cca`.
+- **2026-12-13 00:30: issue 2, not a bug as described, but fix the 2-minute
+  cancel.** Context: no immediate cancel on `origin/main`, in the real stack or
+  in the runner. The only automatic cancel is the fake driver's 120 s git
+  deadline applied to orchestrator commands. Options: (a) report "not a bug"
+  only; (b) remove that deadline for orchestrator commands; (c) give them a
+  longer deadline. Choice: (b). Reason: the command already bounds itself except
+  while a user decides, and a deadline there cancels the approval behind the
+  user's back. The fake driver's own permission requests also wait without
+  limit. Revert: revert `87d403da`.
+- **2026-12-13 00:30: how to test it without a 2-minute test.** Choice: make the
+  git deadline a test-only constructor parameter of `FakeAgentDriver`, which
+  already takes a test-only `usage`, and test with a 200 ms deadline and a
+  `create_worker` stub that answers after 1 s. Reason: the test fails on the old
+  behaviour (`['completed', 'failed']`) and passes now. Revert: part of
+  `87d403da`.
+
+### 2026-12-13 02:04 CET — PR #89 (live browser frame rate cap, QW5): worker decisions
+
+1. **2026-12-13 00:55 CET. Algorithm.** Context: the cap has to drop the excess,
+   never queue it, and leave a normal screencast smooth even when frames arrive
+   bunched by the network. Options: fixed one-second window counter; minimum
+   interval between frames (the runner's own rule); token bucket. Choice: two
+   token buckets (frames, bytes) with one second of burst each. Reason: a fixed
+   window lets 2× the cap through across a window boundary. A minimum interval
+   drops legitimate frames that arrive bunched by the network. A token bucket
+   gives a hard bound (`limit × (1 + t)`) and absorbs jitter. Revert: replace
+   `FrameRateLimiter.admit` with another rule; callers only see
+   `admit(bytes, now) → boolean`.
+2. **2026-12-13 00:55 CET. Defaults 20 frames/s and 8 MiB/s.** Context: they
+   must keep a normal screencast smooth. The runner sends at most
+   `MAX_BROWSER_FRAME_RATE` = 10 frames/s of at most 540,676 bytes each, so
+   about 5.2 MiB/s at worst. Options: exactly the runner's limits; 2× / ~1.5×
+   headroom; much higher. Choice: 2× the frame rate and 8 MiB/s (≈1.55× the
+   runner's worst case). Reason: the runner's legitimate maximum, even bunched,
+   never meets the cap (the unit and integration tests check this), while a
+   flood is bounded to 8 MiB/s per stream instead of the link speed. Revert:
+   change `DEFAULT_RELAY_*` in `frame-rate-limiter.ts` and the two lines in
+   `.env.example` / `docker-compose.yml`, or set the env vars.
+3. **2026-12-13 00:55 CET. Scope of one "stream".** Context: the server picks a
+   new `streamId` at every start, for example after a runner reconnects.
+   Options: a fresh allowance per stream id; one per watched session (the
+   `Watch`, alive while the session has viewers). Choice: per watched session,
+   kept across the stream ids started for it. Reason: a runner that reconnects
+   must not get a fresh one-second burst each time. Revert: create the limiter
+   in `BrowserRelay.start` instead of when the `Watch` is created.
+4. **2026-12-13 00:55 CET. Dropped frames are not kept as `latest`.** Options:
+   keep a dropped frame as the latest picture for viewers who join later (no
+   network cost), or drop it fully. Choice: drop fully. Reason: "dropped" then
+   means one thing, and viewers only ever receive frames that passed the cap. A
+   normal stream never meets the cap anyway. Revert: move `watch.latest = data`
+   before the `admit` check.
+5. **2026-12-13 00:55 CET. Only frames that pass the checks count.** Context:
+   the session and stream are only known after `decodeBrowserFrame`. Options:
+   count every binary frame per connection before decoding; count per stream
+   after the checks. Choice: per stream after the checks, as the brief says.
+   Reason: invalid or foreign frames already cost no relay work, just a decode
+   of at most 16 KiB of metadata. A per-connection pre-decode cap is listed as a
+   follow-up. Revert: n/a.
+6. **2026-12-13 00:55 CET. Log interval as a constant (10 s), not a setting.**
+   Reason: the brief asks for settings for the cap only. The log is diagnostic,
+   and one line per 10 s per stream is cheap. Revert: turn
+   `DROPPED_FRAMES_LOG_MS` into a setting.
+7. **2026-12-13 01:00 CET. Existing integration tests run with raised caps; the
+   new ones restart the server.** Context: `browser.int.test.ts` "does not let a
+   slow viewer delay a fast one" sends 60 × 300 KiB frames at ~66 frames/s on
+   purpose, faster than a runner may, to fill a stalled socket. Options: change
+   that test; raise the caps for the file's server and test the cap on a
+   restarted server (the pattern of `resource-limits.int.test.ts`); a new file
+   duplicating the viewer helpers. Choice: the file's server gets
+   `ORCH_BROWSER_RELAY_MAX_*` raised out of the way (the old behavior exactly).
+   The `frame rate cap` describe restarts the server on the same database with
+   the **defaults**, and `byte cap` restarts it with a byte cap of 2 × the
+   largest frame. Reason: no existing test is weakened, the defaults are tested
+   end to end, and the byte flood is deterministic. With the defaults the byte
+   cap binds only by a thin margin within a burst, so a test there would depend
+   on timing. Revert: drop the overrides and the two describes.
+
+8. **2026-12-13 01:28 CET. Charge the kept startup picture when it is shown
+   (review thread on `onFrame`).** Context: the first version charged a picture
+   that overtook the `screencast_start` answer when it arrived, but showed it
+   only when the runner answered, and the runner chooses when. With a 1 frame/s
+   cap, a runner could wait for the allowance to refill and then answer, and the
+   viewer got the kept picture plus the next frame in one burst. Options: charge
+   it on arrival and again at release; charge only at release. Choice: charge at
+   release only. While a stream starts, frames only replace the kept picture,
+   which is not relayed then. Reason: the cap is about what is relayed. Charging
+   twice would hide the first picture at low caps, and frames that are not
+   relayed cost a decode, like the frames that fail the checks (decision 5). A
+   released picture that doesn't fit is dropped and not kept. The replay of
+   `latest` to a viewer who joins a running stream stays uncharged: the user
+   triggers it, not the runner. Revert: move the `admit` call in `onFrame` back
+   above the starting branch, and remove it from `start()`.
+
+### 2026-12-13 02:14 CET — PR #90 (attachment follow-ups, QW4): worker decisions
+
+All on 2026-12-13, Europe/Paris.
+
+1. **00:56, size of the per-session inline total.**
+   - Context: inline files are resent with every request of the conversation;
+     the brief asks for a session total.
+   - Options: larger than one prompt (for example 32 MiB, fine for the
+     first-party API's 128 MB but above Bedrock's 20 MB and the 30–32 MB of the
+     other platforms); equal to the per-prompt budget; smaller.
+   - Choice: equal to the per-prompt budget, 12 MiB (16 MiB of base64).
+   - Reason: the worst request already accepted for one prompt stays the worst
+     for the whole conversation, under the smallest documented request limit (20
+     MB) with room for text.
+   - Revert: change `MAX_INLINE_SESSION_BYTES`.
+2. **00:57, a per-session count of image and PDF blocks (beyond the brief).**
+   - Context: above 20 image (and, on some platforms, document) blocks in one
+     request, history included, the API applies a stricter dimension limit to
+     every image, so an older image that was fine can fail every later request.
+   - Options: ignore; cap at 20 per session; apply the stricter limit to every
+     image.
+   - Choice: at most 20 inline image or PDF blocks per session; later ones are
+     linked.
+   - Reason: same history problem as the byte total, one counter. Images Claude
+     Code itself adds (tool results) are not visible to the runner (see "Not
+     verified").
+   - Revert: remove the `visuals` check in `promptBlocks`.
+3. **00:58, the per-image size limit.** The brief says "keep the 5 MB image
+   limit". The per-file inline limit stays 3 MiB: its base64 (4 MiB) is under
+   the 5 MB per-image limit of Bedrock, the smallest documented (the first-party
+   API allows 10 MB). Not raised. Revert: n/a.
+4. **00:58, images whose dimensions cannot be read are linked.**
+   - Options: embed them as before; link them.
+   - Choice: link, also when the header does not match the media type.
+   - Reason: the brief's "otherwise link them", and an image the API cannot
+     decode would stay in the conversation and fail every later request. Reading
+     the header costs nothing: the driver already reads the file to embed it.
+     The driver tests' fake images became real PNG headers.
+   - Revert: treat `readImageSize(...) === null` as embeddable in
+     `promptBlocks`.
+5. **00:59, when the session budget is charged.** When the prompt blocks are
+   built, before the request, even if the turn is cancelled before it is sent.
+   Conservative: the budget can only be under-used. Revert: charge after
+   `session/prompt` returns.
+6. **01:00, staging layout and reuse check.**
+   - Options: per-prompt directories plus links to earlier copies; one directory
+     per session trusting the file name; one directory per session re-hashing
+     the file before reuse.
+   - Choice: `attachments/<id><ext>` per session, re-hashed (size, then SHA-256)
+     before each reuse.
+   - Reason: agents receive the path (Claude `resource_link`, Codex file path)
+     and may edit it; hashing at most 250 MiB locally is cheap next to a
+     download, and a mismatch is downloaded again.
+   - Revert: restore the `mkdtemp` per prompt in `prepare`.
+7. **01:00, the staged bound and what goes first.**
+   - Options: refuse a prompt above the bound (blocks the user); no eviction
+     (unbounded); evict least recently used files the prompt does not name.
+   - Choice: LRU eviction (mtime, refreshed on reuse) to
+     `MAX_STAGED_ATTACHMENT_BYTES` = 2 × `MAX_PROMPT_ATTACHMENT_BYTES` = 500
+     MiB, in `packages/protocol` beside the other runner download limits. A
+     prompt's own files are never evicted (a prompt is at most 250 MiB).
+   - Reason: bounded volume use without refusing work. Cost: an earlier turn's
+     link to an evicted file no longer resolves for that conversation.
+   - Revert: raise the constant, or skip `makeRoom`.
+8. **01:01, a failed prompt keeps the files it completed.** Before, the whole
+   per-prompt directory was removed. They are verified, counted in the bound,
+   and a retry reuses them. Revert: delete the batch's completed paths in the
+   `catch` of `prepare`.
+9. **01:02, the start-up cleanup also removes the older `attachments-*`
+   directories.** A partial one cannot be told from a complete one, and after a
+   restart both drivers start a new conversation (Claude `session/new`, Codex
+   `thread/start`), so nothing refers to them. Complete files of the new layout
+   stay, for reuse. Revert: drop the `LEGACY_DIR_PREFIX` loop in
+   `removeStaleAttachments`.
+10. **01:04, delete semantics and error codes.**
+    - Options: delete any attachment and let the runner get `not_found`; refuse
+      once named (409); protocol-level soft delete.
+    - Choice: refuse once named (`in_use`, 409), allow pending and unnamed ready
+      rows. A pending row deleted mid-upload makes that upload fail with 500 and
+      store nothing (the existing "row vanished" path). A malformed id answers
+      404 `not_found` rather than 400, so every error of the route is an
+      `AttachmentDeleteError`. Dedicated protocol codes rather than reusing the
+      artifact upload error (#76's note).
+    - Reason: a named attachment is part of the session history and a queued
+      prompt may still need its bytes.
+    - Revert: drop `where referenced_at is null` (and the 409).
+11. **01:05, composer wiring (beyond the server route).** The brief names the
+    composer for verification; without a caller the route would be unused.
+    Removing an uploaded draft file sends the DELETE and ignores its errors
+    (retention deletes the file 6 hours later anyway). A file removed while
+    uploading is aborted, not deleted: it has no id yet. Revert: remove the
+    `discard` call in `use-attachment-drafts.ts`.
+
+12. **01:33, locking the files of a pending prompt (review round 1).**
+    - Context: the session composer keeps its chips editable while a prompt is
+      sent, and removing one now deletes it on the server.
+    - Options: refuse in the hook's `remove` (the hook does not know which
+      prompt is pending); lock the whole chip list while sending, like the "New
+      task" composer (the reviewer asked to keep new files editable); lock the
+      pending prompt's draft keys in `SessionComposer`.
+    - Choice: per-key lock from `send.variables.draftKeys` while
+      `send.isPending`: Remove disabled through `AttachmentChips`' new `locked`
+      prop, and ignored by the handler.
+    - Revert: drop `locked` and the guard in `SessionComposer`.
+13. **01:34, an unreadable staged file is a cache miss (review round 1).** Any
+    error while hashing or touching a staged file, other than an abort, deletes
+    it and downloads it again; a failure to delete it still fails the turn.
+    Revert: remove the `try` in `reuseVerified`.
+
+### 2026-12-13 03:58 CET — PR #93 (real-Chromium tests on hosted CI, X14): worker decisions
+
+1. **2026-12-13 02:15 — Where to absorb the slow first start.**
+   - Options considered:
+     - raise the product's handshake or start timeouts (out of scope, product
+       code);
+     - only raise the fixture budgets (they can't reach the runner's fixed 5 s
+       handshake);
+     - make the tests independent of the first one;
+     - warm Chromium up before the tests.
+   - Choice: a warm-up before the first test, plus a readiness wait in the
+     fixture launcher on CI only.
+   - Reason: the evidence above shows a one-time cost per machine. The warm-up
+     pays it outside any test, under its own budget. The readiness wait is a
+     safety net if a later start also stalls.
+   - Revert: remove `warmUp`, `devToolsReady`, the file-level hook, the
+     `slowStart` branch of the launcher, and the `ci.yml` line.
+2. **02:15 — The tests still build on the first one.**
+   - Options considered:
+     - rewrite the `started`-count and history assertions relative to each
+       test's start;
+     - give each test its own session.
+   - Rejected:
+     - Relative counts would miss a browser that crashed and restarted between
+       two tests (for example during the screencast tests). That weakens what
+       the tests check.
+     - A session per test would add a cold start to every test and change what
+       the first test checks.
+   - Choice: the slow start now happens in the warm-up, before any test, so it
+     cannot cascade. If Chromium really fails, the warm-up fails the file with
+     one clear message.
+   - Revert: n/a.
+3. **02:15 — An explicit CI flag rather than `CI=true`.** Same pattern as
+   `ORCH_TEST_BROWSER_NO_SANDBOX` from PR #63. The flag is visible in `ci.yml`.
+   Local runs and the merge gate keep the usual budgets, and setting the flag
+   reproduces the CI behavior locally. Revert: drop the `ci.yml` line; the
+   budgets fall back to the local values.
+4. **02:15 — The warm-up runs everywhere; the readiness probe runs only with the
+   flag.** The warm-up costs about 0.5 s locally and also helps a loaded local
+   gate. Without the flag, the runner's own 5 s handshake still meets a freshly
+   started browser exactly as before, so local runs exercise the product path
+   unchanged. Revert: register the hook only when `slowStart` is set.
+5. **02:31 — A gate failure in `agent-credential.test.ts`, a file this PR does
+   not touch.**
+   - Context: the first gate run failed there ("Timed out waiting for cue
+     started").
+   - That one file run 8 times on this branch: 8/8 passed. On a clean
+     `origin/main` (`64e949a2`): 7/8, with the same test and the same error at
+     about 11.2 s.
+   - Choice: the flake already exists on `main`, so I re-ran the gate as the
+     rules allow. This PR leaves that test alone; see Follow-ups.
+   - It failed again in the first gate on `e155dd23` (same test, same error),
+     and I re-ran that gate too. This PR changes only `browser-real.test.ts`
+     (one more short Chromium start, and a 15 s ping inside that file's own
+     harness).
+6. **03:00 — Review finding 1 (the readiness wait could outlast the cold
+   navigation).**
+   - Reproduced on `70dd5581`: every start delayed 40 s, handshake held 16 s.
+     The first test failed with "The browser did not open in time", and the
+     history test followed.
+   - Choice: derive the cold navigation, the fake server's wait and the test
+     timeout from the launch and readiness budgets. The local values stay the
+     same.
+   - The reproduction also showed that the fake server sent no pings: the runner
+     dropped a connection silent for 45 s, and with it the navigation's answer.
+     Choice: ping every 15 s like the server's gateway, rather than raising the
+     runner's dead-connection timeout in the harness, so the fixture behaves
+     like production.
+   - Revert: restore the literal 45 s / 55 s / 60 s / 120 s and
+     `Harness.create()`.
+7. **03:00 — Review finding 2 (a failed warm-up threw in the suites'
+   teardown).**
+   - Choice: the reviewer's suggestion, one file-level hook. When it fails,
+     Vitest runs none of the suites. This replaces my first fix (`70dd5581`:
+     early returns in two `afterAll` hooks) and removes the memoized per-suite
+     hooks.
+   - Revert: per-suite `beforeAll(() => warmUp(…))` hooks.
+8. **03:40 — The agent-credential flake is a race, not slowness.**
+   - Context: in the gate failure the test took 11.4 s. Everything before the
+     cue took about 1.4 s, then the 10 s wait for "cue started" ran out.
+   - Options considered: raise the wait (it would never end: the rejected cue
+     never runs); wait for a readiness event (a restart emits none:
+     `restartAttached` calls `enableModelReports()` without an event); send the
+     cue again while the runner answers "Session is not ready".
+   - Choice: send it again, and bound the waits by 60 s, so a loaded machine
+     only makes the test slower.
+   - Revert: restore the single `sendCommand(cue(…))` and the default waits.
+9. **03:55 — The missing-host check keeps a real name lookup.**
+   - Options considered: a name Chromium rejects without any lookup, or a longer
+     navigation budget on CI.
+   - I tried a 64-character label (one more than DNS allows). Debian's Chromium
+     156 (the sandbox image) fails it in 14 ms with `ERR_NAME_NOT_RESOLVED`,
+     even with a resolver that never answers. Google Chrome 159 rejects the same
+     URL with `ERR_INVALID_URL`. The result depends on the browser version, and
+     accepting both errors would weaken the check.
+   - Choice: keep `no-such-host.invalid` (`ERR_NAME_NOT_RESOLVED` on every
+     version) and give navigations 20 s with the CI flag. A resolver that never
+     answers takes about 10 s (measured below). Locally the budget stays at 2.5
+     s, so `/hang` fails fast.
+   - Revert: `navigationTimeoutMs: 2500` and the default fake-server wait.
+10. **03:55 — Teardown with unset state.** As the orchestrator asked: the two
+    `afterAll` hooks copy `h`, `pages` and `bundles` into an object with
+    optional fields and clean up only what exists. That keeps the lint rule
+    against unnecessary conditions satisfied without widening every use. Revert:
+    the direct `h.cleanup()` calls.
+
+### 2026-12-13 04:18 CET — PR #94 (one-click GitHub App and source control connections, G1): worker decisions
+
+Times are Europe/Paris, 2026-12-13.
+
+1. **00:55 — The shared foundation is built here, in two generic commits, and
+   cherry-picked verbatim by G2 (GitLab).**
+   - Context: G1 and G2 need the same store and registry.
+   - Options: each builds its own; G2 writes it.
+   - Choice: G1 builds F1 (`82a45352`) and F2 (`01e14aa9`); neither is amended.
+     Whichever PR merges first, the other drops them at rebase.
+   - Revert: n/a.
+2. **01:00 — Schema shape agreed with G2.**
+   - Generic tables keyed by provider. `reach jsonb` (null: reaches what its
+     user can) and `vcs` are added to G2's proposal.
+   - No foreign key on `connection_id` of issuances and push refusals: the
+     environment's connection has no row.
+   - Revert: drop the migration.
+3. **01:05 — A second key derived inside `parseEnvironmentKey` (HKDF info
+   `source-control-secrets-v1`), and seal/open by purpose.**
+   - Options: a new key variable; the environment-values key itself.
+   - Reason: the contract asks for reuse of `ORCH_ENVIRONMENT_KEY` with domain
+     separation.
+   - Revert: remove `sourceControlKey`.
+4. **01:10 — `SourceControlProvider` exposes nullable operation groups per
+   capability.**
+   - Options: the raw `GitHostProvider` plus `has()`.
+   - Reason: an operation a connection does not declare cannot be called by
+     mistake.
+5. **01:15 — The client cache is keyed by connection id and `updated_at`.**
+   `updated_at` changes only with configuration or secrets; checks write
+   `checked_at` and status. So the token and ETag caches survive hourly checks.
+6. **01:20 — The fallback signal is `GitHostError.notInstalled`.** It is set
+   only for GitHub's 404 on `GET /repos/{o}/{r}/installation`; any other failure
+   never switches connections.
+7. **01:30 — The environment's App is a kit-provided connection whose last check
+   is kept in server memory.**
+   - Context: the contract says it has no row.
+   - Until its first check its reach is unknown (null), so it ranks as before
+     connections existed.
+   - The periodic scan treats it as checked at start, so no automatic GitHub
+     call happens in the first hour. Integration tests count GitHub requests in
+     short windows, and a background check could make them flaky.
+   - Options: a row for it; a check at start.
+   - Revert: call `check(ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID)` at start.
+8. **01:35 — The GitHub kit reuses the existing `GIT_HOST_PROVIDER` instance as
+   the environment App's client.** One token cache. `GIT_HOST_PROVIDER` now only
+   means "the `ORCH_GITHUB_*` App's client".
+9. **01:45 — The credential route ranks connections before its transaction.**
+   - Context: a burst test deadlocked the pool of 10: each request held a
+     transaction connection while asking the pool for another.
+   - A session's repository URL never changes; the transaction checks it is
+     still the one ranked.
+10. **01:50 — The sync gates by host, as credentials and opening always did.**
+    - Before, it read any `https://HOST/OWNER/NAME` and compared GitHub's
+      answer.
+    - A repository no connection serves keeps the sync's existing result,
+      `unsupported` (not read). Such rows are made due again when a connection's
+      `updated_at` passes their `sync_error_at`, and once at server start.
+    - `pull-requests.int.test.ts` and `pull-requests-wiring.int.test.ts` now set
+      `ORCH_GITHUB_HOST: 'github.example'`, the host of their repositories, like
+      the credential and opening tests. Without it their App's host was the
+      fake's `127.0.0.1:port`. Setup only; no assertion changed.
+    - Revert: map `not_configured` to an error state instead.
+11. **01:55 — `GET …/pull-request` 501 wording.** The old message ("No git host
+    is configured on this server") when the server has no connection at all. "No
+    source control connection serves this session's repository" when connections
+    exist but none serves it.
+12. **02:00 — `Me.admin` is the first account by (`created_at`, `id`), computed
+    per request in the login lookup.**
+13. **02:05 — `Project.sourceControl` is set on the project REST answers
+    (create, list, get, update), not yet in the project stream.** The stream
+    compares project frames; follow-up.
+14. **02:05 — The session stream's safety poll re-reads the pull request on
+    every safety tick.** Connections now come and go at runtime.
+15. **02:10 — Removal and cleanup.**
+    - `DELETE` marks `removed_at`, deletes open flows and queues
+      `source_control.cleanup` at the latest outstanding token expiry; a scan
+      runs every 15 min.
+    - Outstanding means: issued, not settled,
+      `coalesce(provider_expires_at, token_expires_at) > now()`. That is a
+      superset of G2's proposal, so GitHub tokens also wait for their hour, as
+      the contract says.
+    - A failing `revokeGrant` is retried for a day.
+16. **02:10 — The GitLab token revocation hook calls
+    (`SANDBOX_TOKEN_REVOCATIONS`) are left to G2.** Their types live in G2's
+    unmerged commits. G2 adds the 3 calls on top of F2 (issue wrap, settle,
+    removal).
+17. **02:20 — Manifest form page** (orchestrator decision, option a).
+    - `GET /api/source-control/github/manifest/form?state=`: served once, to the
+      admin who started the flow.
+    - Its own CSP:
+      `default-src 'none'; script-src 'nonce-…'; form-action <base URL>; base-uri 'none'; frame-ancestors 'none'`,
+      `no-store`, `Referrer-Policy: no-referrer`.
+    - The manifest lives in a GitHub-only table, in a separate migration, so the
+      shared foundation migration stays untouched.
+    - The state stays valid for the callback.
+18. **02:25 — Browser routes (form, callback, setup) take no login guard and
+    read the login themselves.** A browser coming from GitHub always gets a 303
+    to the settings page, never JSON.
+19. **02:25 — Callback details.**
+    - The state is consumed first; a malformed code then ends the flow with
+      `conversion_failed`.
+    - The installation page is GitHub's `html_url` only when it is on the flow's
+      base URL, else built from the slug.
+    - The stored connection is `checked_at = now()`: the conversion answer is
+      GitHub's current state.
+20. **02:25 — Setup details.** An unknown connection goes to the settings page
+    without a query. Without an admin login: `error=admin_required` and nothing
+    is read. `setup_action=request` sets `install_requested`, kept by the check
+    while nothing is installed.
+21. **02:25 — Selected repositories are listed with an installation-wide token
+    limited to `metadata: read`.** Never cached, never handed out, registered
+    for redaction. Up to 1,000 repositories; beyond, the selection is unknown
+    (`account` coverage).
+22. **02:25 — `GET options` lists only the providers this server has a kit
+    for.** GitLab appears with G2's kit.
+23. **02:25 — A malformed connection id answers 404 `not_found`, not 400.**
+24. **02:25 — The fake GitHub's `addRepository` now joins every installation of
+    the owner (it joined the first).** Identical with one App.
+25. **03:00 — Review (P2): the manifest conversion code is treated as a
+    credential until GitHub consumes it.**
+    - Context: a network failure leaves the code valid, and the conversion's
+      error message named the request path, code included, which the callback
+      logged.
+    - Choice: fixed at the source, `GitHubAppClient.convertManifest`. The code
+      is registered for redaction for its hour before the call, and every
+      failure is rethrown with `{code}` in its place.
+    - Options: dropping the message from the callback's log only (other callers
+      would still see it).
+    - Revert: drop the catch in `convertManifest`.
+26. **03:20 — Review (P2): the callback counts the connection limit again under
+    the connections lock.** Over the limit it stores nothing and redirects with
+    `error=internal` (no `limit_reached` among the callback errors); the log
+    names the App to delete on GitHub.
+    - Options: reserve capacity at start. Rejected: abandoned flows would block
+      the last slot for an hour.
+27. **03:25 — Review (P2): a token issued for a connection removed meanwhile is
+    recorded, never handed out.**
+    - The issued token's settle shares-locks the serving connection row.
+    - A `pending` request counts as outstanding for an hour
+      (`PENDING_ISSUANCE_MS`). Before, the cleanup queued at removal could
+      delete the connection and its secrets while the provider was still
+      issuing.
+    - `docs/protocol.md`, "Removing a connection", is corrected to say so.
+    - Revert: drop the lock and the pending clause.
+28. **03:30, revised 03:50 and 04:05 — Review (P2, two rounds; orchestrator
+    decision): no timing of transactions or locks can leave a pull request
+    unsynced.**
+    - Round 1 added a one-minute margin between a connection's `updated_at` and
+      the row's result. Round 2 showed it still depends on the age of the
+      connection's transaction.
+    - Now two independent mechanisms (`e27ace5d`, `088de709`):
+      1. **Bounded backoff:** a repository no connection served is looked at
+         again after 1 min, doubling up to 1 h (`unservedRetryMs`). No provider
+         is asked; only the connections are read.
+      2. **Matching:** every dispatcher pass ranks those rows (up to 500)
+         against the connections visible now, the environment's App included. It
+         makes due at once those whose head follows `change_requests`.
+    - The sync records why a row is `unsupported`. A repository the host places
+      elsewhere keeps no next read.
+    - The unserved assertion of the existing "repository elsewhere" test expects
+      the bounded look instead of `next_sync_at: null`. `docs/protocol.md` (the
+      `not_configured` table) says so.
+    - Options: a timestamp captured before the read (same flaw).
+29. **04:25, extended 04:40 — Review (P2, round 3; orchestrator decision): rows
+    an earlier release stored `unsupported` with no next read are
+    re-evaluated.**
+    - Context: the release before connections stored a repository found on
+      another host with the same message and `next_sync_at` null. Neither the
+      wake-up nor the dispatcher reached it.
+    - Choice: migration `0023` makes them due once (`1a71e5e3`), so they enter
+      the new path: read through a serving connection, or the backed-off look.
+    - The wake-up also takes rows with that message and a null `next_sync_at`
+      (`28d106cd`), for rows an older server writes during a rolling upgrade.
+      This release always gives an unserved row a next look, so only legacy rows
+      match.
+
+### 2026-12-13 04:22 CET — PR #91 (source control settings page, G3): worker decisions
+
+- **2026-12-13 01:05 (Europe/Paris), where the page lives.** No admin or
+  instance settings existed. Options: a tab of the project settings modal (wrong
+  scope), a modal over any page, or a page at the contract's
+  `/settings/source-control`. Chose the page, drawn like the settings modal
+  (sections nav + section): the browser callbacks 303 to that path, and the nav
+  leaves room for later instance settings. Revert: delete
+  `features/source-control/` and its fixtures.
+- **01:10, entry point.** Options: a sidebar nav item (nav items cannot be
+  hidden per user), a second gear in the footer (ambiguous next to the project
+  gear on project pages), a menu on the account (changes "Log out"). Chose a
+  footer link "Instance settings" with a sliders icon (feature-local icon,
+  Lucide `settings-2`, as `SettingsIcon` does), shown only for
+  `Me.admin === true`; the shell documents the footer for "account, phone,
+  settings". Revert: drop the `sidebarFooter` entry in `register.ts`.
+- **01:12, who sees what.** `Me.admin` absent = not an admin (protocol) → no
+  entry; the page at its URL still asks the server and shows "does not manage …
+  yet" (404 without a source control code, or 501) or "only an admin" (403).
+  With `admin === false` the page sends no source control request. Revert:
+  `InstanceSettingsLink.tsx`, `SourceControlContent`.
+- **01:15, GitHub manifest POST** (superseded at 01:55). First version: the
+  hidden form posted from the SPA, a guard that `postUrl` is on the chosen
+  GitHub, and a `securitypolicyviolation` (`form-action`) message; that is how
+  the CSP gap was found and reported.
+- **01:55, GitHub step through G1's form page (orchestrator decision, option
+  a).** Options: (a) a server page that auto-submits the stored manifest under
+  its own CSP, (b) widen the SPA's `form-action` to `'self' https://github.com`
+  (no GHES). The orchestrator chose (a). The page now navigates
+  (`location.assign`) to
+  `/api/source-control/github/manifest/form?state=<state>` after the start; the
+  in-app form POST and its CSP handling are removed (dead code). Kept: the guard
+  that `postUrl` is on the chosen GitHub (the server's page posts there), the
+  refused-start messages, the `?error=` messages on return, and the back-forward
+  cache reset. Path built locally until it is in `@app/protocol`. Revert:
+  `GitHubConnectForm.tsx` and `gitHubManifestFormUrl` in `api.ts` (commit
+  `3fea27e9`).
+- **01:18, GitLab authorization** goes through `location.assign` only after
+  checking `authorizeUrl`'s origin is the connection's base URL; same guard for
+  the row's "Authorize on GitLab". Revert: `isOnService` calls.
+- **01:20, owner choice as native radio buttons** (fieldset + legend) rather
+  than the tab-semantics `SegmentedControl`: it is a form value, and arrow keys
+  must not move focus elsewhere.
+- **01:22, GitHub address field included** (default github.com): the contract
+  supports GitHub Enterprise Server and it costs one field. Revert: drop the
+  field; `baseUrl` defaults server-side.
+- **01:25, callback message stays until dismissed** (close button replaces the
+  URL without the query); a reload shows it again. Alternative: clear the query
+  on arrival (a navigation on mount, and the message lost on reload). Revert:
+  `FlowMessage`.
+- **01:45, no auto-scroll to the highlighted connection**: it pushed the
+  (focused) message out of view in the screenshots; the message names the
+  connection and the row is highlighted.
+- **01:49, the route's search validator returns every key** (`undefined` when
+  unknown): TanStack Router lays a route's validated search over its parents'
+  raw search, so `?error=bogus` came back as an empty alert. Found by a test;
+  fixed in `validateSourceControlSearch`.
+- **01:30, sample account `admin: true`**: the target state (the only account is
+  the admin); tests for non-admins and old servers override `/api/auth/me`.
+- **01:55, smoke test accepts both server states** (before and after G1/G2), and
+  uses the footer link only when it exists.
+
+- **02:20–02:35, review round 1 (3 findings on `3fea27e9`, all real, each
+  reproduced by a test first).** (1) A check's answer only updates a row still
+  listed (`update`); only a registration appends (`add`). (2) While a row's
+  GitLab authorization is pending or the browser is leaving, its Check now and
+  Authorize are disabled; an action resets only the other's finished error. (3)
+  The connect forms' plain requests relay a 401 to the app's login recovery
+  (`useLoginRecovery`: a mutation that only rethrows the error, so the mutation
+  cache's handler from `createAppQueryClient` clears the cache and opens
+  `/login?redirect=…`). Options for (3): duplicate the redirect logic in the
+  feature, export it from `router.ts` (app-level change), or put the request in
+  a mutation (the secret would sit in the cache). Chose the relay: one handler,
+  and the secret never becomes mutation variables. Revert: commits `c4608ba3`,
+  `8d7d50cd`.
+
+- **02:45–03:00, review round 2 (2 findings on `8d7d50cd`, both real, each
+  reproduced by a test first).** (4) A change the server confirmed (check,
+  registration, removal) is applied after cancelling the connection list reads
+  in flight, then the list is read again (`applyToList`): an older read
+  answering late can no longer undo it. Alternatives: version the list by hand,
+  or ignore reads started before a mutation; cancelling and refetching uses the
+  query client as designed. To test it, a mock route's `update` now also gets
+  the request and current state (additive change to
+  `test/fixtures/v2/contracts.ts` and `mock-api.ts`), so the mock remembers
+  removals. (5) The GitLab form reports the connection it is authorizing
+  (`onAuthorizing`), and that row's Authorize and Check now wait until the
+  browser leaves or the form gives up. Revert: commit `a71afcff`.
+
+- **03:05–03:15, review round 3 (1 finding on `a71afcff`, real, reproduced by
+  tests first).** (6) A row's Remove was enabled while its GitLab authorization
+  (the row's own, or the connect form's handoff) was pending or the browser was
+  leaving: a removal would drop the OAuth state the browser was about to use.
+  The row now has one `authorizing` state that disables Check now, Authorize and
+  Remove. Revert: commit `333cd73e`.
+
+### 2026-12-13 04:47 CET — L6 (#81) phase 2a started
+
+L6 (#81) phase 2a started from /tmp/orch-run/log/batch6b (decisions after the
+19:03 marker to 04:44, 18 PRs #70..#91, report-notes additions, ARCHITECTURE
+'Planned next' edits: owner's SEC-01 items, Q2 login model, built items removed,
+permanent orchestrator session). Phase 2b (batch6c: #92 + final verification)
+after G2 merges. Log times of 03:45-04:44 corrected to match GitHub merge times.
+
+### 2026-12-13 04:55 CET — L6 (#81) phase 2a done; Planned next checked
+
+L6 (#81) phase 2a done at a503a52 (126 headings, 18 rows, 12 placeholders). Spot
+check of ARCHITECTURE 'Planned next': correct; L6 rightly kept 'Event-triggered
+automations' (my brief said #69 built them, but AUTOMATION_RUN_TRIGGERS is only
+schedule + manual). Waiting for batch6c.
+
+### 2026-12-13 05:18 CET — Pre-check of the final verification on main be1bf63
+
+Pre-check while G2 (#92) is in review: gate --ui on main be1bf63 (G1 + G3
+merged) in trial-wt, a dry run of the final verification; the official one runs
+on the final main after #92 and #81.
+
+### 2026-12-13 05:23 CET — #92 (G2) review round 2: three findings
+
+#92 (G2) round 2 (903e1de): 3 P2 (credential deadline on the advisory lock wait,
+rotated-before-settlement credential withheld, OAuth grant arriving after
+removal revoked); forwarded. Round 3 is the last.
+
+### 2026-12-13 05:36 CET — Pre-check: gate passed on main be1bf63
+
+Pre-check on main be1bf63: GATE PASS e2e=yes ui=yes (install, lint, typecheck,
+unit, build, docs, integration 776 s, e2e + browser 232 s). e2e 3x in a row
+started on the same tree under /tmp/orch-e2e.lock (one lock held across the
+three runs).
+
+### 2026-12-13 05:43 CET — Pre-check: e2e passed three times in a row on be1bf63
+
+Pre-check on main be1bf63: scripts/e2e.sh 3/3 in a row PASS (117 s, 115 s, 118
+s; 05:36-05:43). With the gate --ui pass, be1bf63 meets the 'done' checks; the
+official verification repeats on the final main after #92 and #81.
+
+### 2026-12-13 05:50 CET — #92 (G2) review round 3: minimal fixes decided
+
+#92 (G2) round 3 (cf06284, last): 2 P2 races (settlement vs an in-flight GitLab
+rotation can return an already-rotated token: push fails and retries, no leak;
+OAuth refresh vs final cleanup can leave the replacement grant live on GitLab,
+unstored). Decision: minimal fixes reusing existing locks (session token lock
+for final settlement; connection row lock for cleanup read+revoke and refresh),
+one test each; I read the fix, no round 4; fallback if a redesign is needed:
+record as known limitations. Findings per round 5 -> 3 -> 2.
+
+### 2026-12-13 06:00 CET — #92 (G2) round-3 fix accepted; trial started
+
+#92 (G2) round-3 fix 5bfe500 read and accepted (my decision after round 3):
+push-credential settlement runs under the session token lock (withSessionLock, 5
+s deadline; on timeout the token is recorded failed and revoked at once,
+transient answer); revokeGrant reads, revokes and deletes the pair under the
+connection row FOR UPDATE, the same lock the refresh holds (refresh re-reads
+under it and finds no grant after cleanup). Tests added. --e2e trial started in
+parallel with the worker's plain gate.
+
+### 2026-12-13 06:12 CET — #92 (G2): a deviation accepted for the grant refresh
+
+#92 (G2) deviation accepted: the refresh path does not refuse a removed row,
+because the spec keeps and refreshes the grant for the revocation jobs of the
+connection's outstanding sandbox tokens; deleting the pair under the row lock
+already prevents any refresh after the final revocation. Worker gate PASS on
+5bfe500; my --e2e trial running.
+
+### 2026-12-13 06:19 CET — #92 (G2) merged; official final verification started
+
+#92 (G2) merged at 5bfe500 as 9e05924 (trial --e2e PASS, tree 8a46481 =
+merge-tree, CI green, 0 threads). Last code PR of the run. Official final
+verification started on main 9e05924: gate --ui, then scripts/e2e.sh 3x in a row
+under /tmp/orch-e2e.lock; then L6 phase 2b (batch6c), #81 review and merge, and
+a confirming re-run on the final main.
+
+### 2026-12-13 06:20 CET — orchestrator-99 (G2) archived; orphaned test containers listed
+
+orchestrator-99 (G2) archived after cleanup. Orphaned test containers to remove
+in the final cleanup (vitest pids gone): orch-test-pg-28998, orch-test-pg-78857,
+orch-test-pg-81749, orch-test-pg-16954.
+
+### 2026-12-13 06:39 CET — Final verification: gate passed on 9e05924; secret scan clean
+
+Official verification on main 9e05924: GATE PASS e2e=yes ui=yes (full gate incl.
+integration, e2e and browser smoke test); e2e 3x in a row running. Secret scan
+of 9e05924 (GitHub/GitLab/Anthropic/AWS/Slack token patterns, private-key
+headers, tracked .env files): clean; 4 matches, all fixtures or placeholders
+(docs/github.md 'MIIE...' placeholder, a header-only test string, a random-line
+test value, a truncated 2-line sample PEM in source-control-secrets.test.ts);
+only deploy/compose/.env.example is tracked.
+
+### 2026-12-13 06:45 CET — Final verification: e2e passed three times in a row on 9e05924
+
+Official final verification on main 9e05924 (all code merged): GATE PASS e2e=yes
+ui=yes (install, lint 35 s, typecheck, unit tests 75 s, build, docs, integration
+815 s, e2e + browser smoke test 232 s; 06:19-06:38), then scripts/e2e.sh 3/3 in
+a row PASS (118 s, 119 s, 119 s; 06:39-06:45). GitHub CI on 9e05924 green.
+
+### 2026-12-13 06:47 CET — Docker cleanup of the orphaned test containers
+
+Docker cleanup: removed the 4 orphaned orch.managed=test containers
+(orch-test-pg-28998, -78857, -81749, -16954) with their anonymous volumes; no
+orch.managed test container, volume or network left. The remaining volumes
+(orchestrator_pgdata and 3 orch-sbx-*-data) carry orch.instance=orchestrator,
+the owner's running instance: untouched.
+
+### 2026-12-13 06:18 CET — PR #92 (GitLab server, G2): worker decisions
+
+1. **2026-12-13 01:42 CET, revised 04:00 CET — One shared store, G1's. Rebased
+   onto G1's accepted head, G1's commits dropped.**
+   - Context: G1 and G2 both need connection rows, sealed secrets and states,
+     and were started at the same time.
+   - Options:
+     - two stores;
+     - wait for G1 to merge;
+     - agree on a shape and share one commit.
+   - Choice: I proposed the shape to G1 (`orchestrator-98`) and G1 built it.
+   - While both PRs were open, this branch carried G1's commits unchanged. It is
+     now rebased onto G1's accepted head, without them.
+   - Reason: no duplicate tables, and a rebase drops the duplicate commit.
+   - Revert: rebase onto main after G1 merges (automatic).
+2. **01:48 CET, revised 02:40 CET — Consumers (credential route, sync, opening,
+   generic routes) are G1's; this PR adds the GitLab side, a hook, and the
+   hook's three calls on top of G1's code.**
+   - Options:
+     - move the credential route here too (G1 rewrote the same function);
+     - have G1 call the hook. G1 declined: its PR cannot depend on types that
+       exist only in this one.
+   - Choice: G1's two commits are carried unchanged, and the calls are added in
+     a commit of this PR (`324efbb4`).
+   - Revert: drop that commit.
+3. **01:38 CET — The open risk: try, and treat GitLab's refusal as a refusal for
+   the project.**
+   - Context: the docs say the project access token endpoint wants a personal
+     access token.
+   - Options:
+     - never declare push for OAuth connections;
+     - try, and fall back.
+   - Choice: try, as the contracts define. A 401 that survives a refresh, while
+     `GET /user` still works with the same token, counts as `forbidden`.
+   - Reason: the docs do not forbid OAuth; GitLab's API usually treats OAuth
+     tokens like personal tokens; a wrong guess costs one refused request per
+     project per hour.
+   - Revert: drop `repository_push` from GitLab in `gitLabCapabilities`.
+4. **01:50 CET — OAuth tokens stored as three secrets (`access_token`,
+   `refresh_token`, `oauth_grant`), registered as expiring values.**
+   - Context:
+     - G1's secrets service registers values permanently, and a grant is
+       replaced every two hours;
+     - a single JSON blob would register the blob, not the tokens, at start;
+     - a background refresh has no request to derive the redirect URI from.
+   - Choice: separate secrets; the redirect URI stored with the grant; tokens
+     written and opened by `GitLabConnections` with `secrets.addExpiring`.
+   - Revert: use `SourceControlSecrets.put` and `get`.
+5. **01:50 CET — The access token is cached in memory per connection.**
+   - It is a rebuildable cache: a restart costs one read.
+   - A 401 drops it and refreshes under the row lock only when the stored token
+     is the rejected one.
+6. **01:51 CET, revised 02:40 CET — Admin check on the GitLab routes: G1's
+   `requireAdmin` (`Me.admin`).**
+   - A first-account fallback was dropped once G1's `AuthService` set
+     `Me.admin`.
+   - The callback consumes the state only for an admin's login.
+7. **01:56 CET — Ending a session revokes its tokens on the `session.changed`
+   signal.**
+   - Options: a call in `EventLogService.advance` (core, invasive); a sweep job.
+   - Choice: the signal, then Postgres says whether the session ended. A lost
+     signal only delays the revocation to each token's scheduled one (at most an
+     hour).
+   - Revert: call `revokeOutstanding` from the session's terminal transition.
+8. **01:56 CET — A session's push issuances, rotations and revocations share an
+   advisory lock.**
+   - Reason: two concurrent rotations of the same token make GitLab revoke the
+     family.
+   - Cost: a pooled connection held during the GitLab call, at most 25 s.
+9. **02:00 CET — GitLab reviews without a time are dated when the sync first
+   sees them in their state (`withFirstSeenTimes`).**
+   - Context: `decidingReviews` drops reviews without `submittedAt`, so a GitLab
+     "requested changes" never counted.
+   - The spec says: "else when the server first saw the approval".
+   - Revert: pass `null` as the third argument of `toPullRequestCopy`.
+10. **01:45 CET — `listCheckRuns` on GitLab refuses (`validation`).** Checks
+    belong to a merge request's head pipeline; reading a commit's statuses at
+    large is what the contract forbids. `getCombinedStatus` answers an empty
+    `pending` status, as specified.
+11. **02:01 CET — Not in this PR: GitLab patterns in
+    `scripts/check-staged-secrets.sh`.** The brief is "server only". It is a
+    follow-up.
+12. **02:38 CET — `issueExclusive` wraps every write credential, GitHub's too.**
+
+- It costs one advisory lock and one query per push request; for GitHub it
+  finds no token to rotate.
+- Revert: wrap only connections whose provider revokes by id.
+
+13. **02:38 CET — The end-to-end credential test points the session row's
+    `repo_url` at `https://<fake host>/acme/widgets.git` directly.**
+
+- The API takes public repository URLs only, and the protocol's
+  `repositoryKey` takes `https` only. The fake GitLab serves `http` on a
+  loopback port.
+- The registry matches the host and port, and the connection calls the fake's
+  `http` base URL.
+
+14. **02:35 CET — G1's foundation commit fixed the issuance column list too,
+    with a different comment.** G1's version is kept; my commit for it
+    (`57633a52`) is gone from the branch.
+15. **03:00 CET — An intermittent failure in my rotation test was a bug in the
+    test (`710364bd`).**
+
+- `Promise.all` answers in array order, not in the order the two serialized
+  issuances ran.
+- The test now takes the order from the tokens themselves. The run counts
+  before and after are in Verification.
+
+16. **04:00 CET — A token GitLab issued while its connection was being removed
+    is revoked at once.**
+
+- G1's `settle` takes `FOR SHARE` on the connection row and answers false
+  when the removal committed first. The token is then never handed out, but
+  GitLab issued it.
+- `recordIssued` gets `revokeNow` and enqueues the revocation immediately,
+  instead of at the token's announced expiry.
+- Covered by an end-to-end test that delays GitLab's answer and removes the
+  connection meanwhile. Without `revokeNow` it times out.
+
+17. **04:50 CET — Review (P1): bound the sandbox token transactions so their own
+    reads never starve the pool.**
+
+- Context: `issueExclusive` and the revocation worker hold a pooled
+  connection (the session's advisory lock) while GitLab answers. Inside, a
+  cold OAuth grant read or a refresh checks out another connection. Ten at
+  once held the whole pool of 10, each waiting forever; a test reproduced it.
+- Options:
+  - a lease table instead of the advisory lock, so no connection is held;
+  - passing the transaction into the provider's token source, which would not
+    cover a refresh's own row lock;
+  - bounding the holders before they check out a connection.
+- Choice: a process-wide semaphore of 3 slots (`SANDBOX_TOKEN_LOCK_HOLDERS`),
+  shared by issuances and revocations and taken before the transaction.
+  - Waiters hold no connection.
+  - An issuance's wait shares the credential route's deadline and fails with
+    `timeout` (`host_unavailable`).
+- Revert: drop the `Slots` wrapper in `gitlab-token-revocations.service.ts`.
+
+18. **04:55 CET — Review (P2): a token is recorded under the session's lock,
+    before the next issuance.**
+
+- `issueExclusive` records the new token and settles the rotated row inside
+  its locked transaction. Before, settlement came after the lock and an
+  overlapping push could rotate the replaced token again, which revokes the
+  family.
+- `rotatable()` takes the newest recorded token by GitLab's token id,
+  whatever the row's outcome.
+
+19. **04:55 CET — Review (P2): settlement share-locks the session row.** A token
+    GitLab issued while the session ended is withheld (`session_closed`) and
+    revoked at once (`revokeIssuedNow`).
+20. **04:55 CET — Review (P2): the rotated issuance is settled by its row id**,
+    not by GitLab's numbers, which another GitLab instance can share.
+21. **04:55 CET — Review (P2): a push token whose bot was not confirmed
+    External, and whose revocation failed, is recorded and revoked at once.**
+
+- The provider throws `UnsettledTokenError`, which carries the token.
+- `issueExclusive` records it on a row of its own (outcome `failed`) and
+  enqueues its revocation.
+- A removal's cleanup waits for any recorded, unsettled provider token.
+
+22. **05:25 CET — Review round 2 (P2): one deadline bounds the push issuance's
+    wait for the session's lock too.**
+
+- `lock_timeout` is set to the time left before `pg_advisory_xact_lock`.
+  Postgres's `55P03` maps to `timeout`.
+- `issueExclusive` takes a `deadline` in place of a signal. The route spends
+  what is left of it on GitLab's answer.
+
+23. **05:25 CET — Review round 2 (P2): settlement locks the issuance's own
+    row.** A token a newer request of the session rotated before it was handed
+    out is withheld with a transient `host_unavailable`. The runner's broker
+    treats every refusal alike and asks again at the next git operation.
+24. **05:25 CET — Review round 2 (P2): the OAuth code is exchanged inside a
+    transaction holding the live connection row (`FOR UPDATE`).**
+
+- A removal either commits first (no code is exchanged) or waits until the
+  grant is stored, and its cleanup revokes it. No grant exists without a copy
+  the server can revoke.
+- Cost: that row is held during GitLab's answer, at most its 15 s timeout,
+  once per authorization.
+
+25. **05:55 CET — Review round 3 (P2): a push credential is settled under the
+    session's token lock (`withSessionLock`), taken before the row locks.**
+
+- A rotation in flight (from GitLab's call to its bookkeeping) commits first.
+  Settlement then sees the old row settled and withholds the token.
+- It uses the same slots and deadline as an issuance. If the lock is not free
+  within 5 s, the request is recorded failed and its token revoked at once
+  (`busy`).
+- Settlement moved to a module function (`settleIssuance`) so a test drives
+  it directly.
+
+26. **05:55 CET — Review round 3 (P2): `revokeGrant` holds the connection row
+    `FOR UPDATE`**, the refresh's lock. It revokes the current pair and deletes
+    the stored pair before releasing the lock, so a refresh in flight finishes
+    first and a later one finds no grant.
+
+- The refresh path keeps accepting a removed row: the spec ("Removing a
+  connection") keeps the grant, and refreshes it, for the revocations of the
+  connection's outstanding sandbox tokens. Refusing it would stop those
+  revocations once the access token expires.
+- Deleting the pair under the lock gives the same guarantee: no refresh can
+  follow the final revocation.

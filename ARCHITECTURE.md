@@ -686,6 +686,16 @@ session and eight requests waiting per runner connection.
 - The fake driver drives the browser in the tests. The Codex and Claude Code
   handshakes are tested with scripted servers. Claude Code receives the
   instructions when its adapter advertises support for appending them.
+- Attachments share the blob store's global budget
+  (`ORCH_BLOB_MAX_STORE_BYTES`) with large tool outputs. The per-user caps
+  bound each user, but several users together can still fill the store;
+  large tool outputs are then kept as their preview only.
+- GitLab sandboxes get a push credential only where the server can verify
+  that GitLab confines it to one repository; elsewhere workers fetch only.
+  Whether GitLab accepts an OAuth token on its project access token
+  endpoints is undocumented and was never checked on a real GitLab, so
+  GitLab workers may only fetch until it is (docs/gitlab.md, "Not covered
+  yet").
 
 Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
@@ -701,8 +711,20 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
 - Invitations for other accounts (the first admin comes from the first-run
   setup page, or from the environment).
-- "Agent accounts" settings page: paste a Claude token, start a Codex
-  device-code login; credentials encrypted at rest, one set per user.
+- "Agent accounts" settings page, one set of credentials per user. Claude:
+  paste a token (an Anthropic API key, or the user's own `claude setup-token`
+  token, acceptable for a single self-hosting owner and a grey area with
+  several users), or sign in with Claude by running the unmodified Claude
+  Code binary's own login inside the sandbox, on a per-user credential
+  volume, through Claude's real login page; the app relays the code and never
+  reads the resulting credentials. Under Anthropic's terms, the app never
+  offers a Claude.ai login of its own and never stores or relays Claude.ai
+  session tokens; API keys are allowed. Codex: device-code login. Stored keys
+  and tokens are encrypted at rest (owner's decision, 2026-12-12 22:25).
+- The orchestrator as a permanent session per project and per person, which
+  its owner can clear to start a fresh conversation. Today it is an ordinary
+  session, one live per project and user (owner, 2026-12-12; recorded, not
+  built).
 - Several sessions per sandbox, one session using several sandboxes, stopping
   idle sandboxes with restart on demand.
 - Custom sandbox image per project.
@@ -720,7 +742,16 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
   the agent credential is encrypted on the sandbox network; the runner
   token, events, git credentials and environment values travel in clear on
   the internal Docker network.
-- Scheduled and event-triggered automations (pg-boss cron), session handoff,
-  dev-server preview, team features (audit log, budgets,
-  policies), Redis EventBus for several server instances, S3 BlobStore,
-  Kubernetes SandboxProvider, web push notifications.
+- Git access through short-lived, single-repository tokens issued by the
+  server, the repository taken from the session, never from the sandbox.
+- A server-side model gateway, so agent credentials leave the sandbox: the
+  sandbox gets a short-lived session token and the server adds the real
+  credential. API keys first; for subscription logins, check in the vendors'
+  documentation and terms that it is allowed and works before building it.
+- Restricted network egress for sandboxes.
+- The model gateway and restricted egress are prerequisites before any
+  autonomous permission mode on untrusted repositories and before several
+  users (owner's SEC-01 decision, 2026-12-12 21:48).
+- Event-triggered automations, session handoff, dev-server preview, team
+  features (audit log, budgets, policies), Redis EventBus for several server
+  instances, S3 BlobStore, Kubernetes SandboxProvider.
