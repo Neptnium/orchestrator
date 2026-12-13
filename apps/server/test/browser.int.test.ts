@@ -36,6 +36,7 @@ import {
   vi,
 } from 'vitest';
 import WebSocket from 'ws';
+import { AuthService } from '../src/auth/auth.service.js';
 import { hashPassword } from '../src/auth/password.js';
 import { BrowserRelay } from '../src/browser/browser-relay.service.js';
 import {
@@ -432,6 +433,35 @@ describe('browser commands', () => {
 });
 
 describe('viewer stream', () => {
+  it('relays frames while routine viewer authorization is still pending', async () => {
+    await runner.connect([], ['browser']);
+    const viewer = await open();
+    const streamId = await acceptStream();
+    await waitFor(() => viewer.ready[0], 'ready');
+
+    const auth = server.app.get(AuthService);
+    const lookUp = auth.userForToken.bind(auth);
+    let releasePoll = (): void => undefined;
+    const paused = new Promise<void>((resolve) => {
+      releasePoll = resolve;
+    });
+    const poll = vi.spyOn(auth, 'userForToken').mockImplementationOnce(async (token) => {
+      await paused;
+      return lookUp(token);
+    });
+    try {
+      await waitFor(() => (poll.mock.calls.length === 0 ? undefined : true), 'a login poll');
+      const picture = frame(streamId, 1);
+      sendFrame(picture);
+      expect(await waitFor(() => viewer.frames[0], 'frame during login poll', 750)).toEqual(
+        Buffer.from(picture),
+      );
+    } finally {
+      releasePoll();
+      poll.mockRestore();
+    }
+  });
+
   it('accepts the owner from its own origin only', async () => {
     await runner.connect([], ['browser']);
     const anonymous = new Viewer(session.id, { cookie: '' });

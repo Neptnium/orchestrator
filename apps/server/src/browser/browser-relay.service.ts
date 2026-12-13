@@ -75,6 +75,8 @@ interface Viewer {
   alive: boolean;
   /** True while a login check is in progress. */
   checking: boolean;
+  /** Stops frames until a signaled project access change has been checked. */
+  accessPaused: boolean;
   /** An access signal landed during an earlier authorization read. */
   checkAgain?: boolean;
 }
@@ -178,9 +180,11 @@ export class BrowserRelay implements OnModuleDestroy {
     });
     this.unsubscribeAccess = bus.subscribe('project.access_changed', ({ projectId }) => {
       for (const watch of this.watches.values()) {
+        if (watch.projectId === null) continue;
         if (projectId !== null && watch.projectId !== undefined && watch.projectId !== projectId)
           continue;
         for (const viewer of watch.viewers) {
+          viewer.accessPaused = true;
           if (viewer.checking) viewer.checkAgain = true;
           else this.checkViewer(watch, viewer);
         }
@@ -429,7 +433,7 @@ export class BrowserRelay implements OnModuleDestroy {
    * @param token - Login cookie the stream was opened with.
    */
   private attach(socket: WebSocket, session: WatchedSession, token: string): void {
-    const viewer: Viewer = { socket, token, alive: true, checking: false };
+    const viewer: Viewer = { socket, token, alive: true, checking: false, accessPaused: false };
     socket.on('error', () => undefined);
     socket.on('pong', () => {
       viewer.alive = true;
@@ -578,7 +582,7 @@ export class BrowserRelay implements OnModuleDestroy {
    */
   private frame(viewer: Viewer, data: Uint8Array): void {
     const { socket } = viewer;
-    if (viewer.checking || socket.readyState !== socket.OPEN) return;
+    if (viewer.accessPaused || socket.readyState !== socket.OPEN) return;
     // The stream's rate was capped in `onFrame`: only this socket's buffer decides.
     if (!canSendBrowserFrame(socket.bufferedAmount, Infinity)) {
       this.dropped('viewer_busy');
@@ -676,7 +680,10 @@ export class BrowserRelay implements OnModuleDestroy {
       .then((valid) => {
         if (!valid) viewer.socket.close(1008, 'login session ended');
         else if (viewer.checkAgain && watch.viewers.has(viewer)) this.checkViewer(watch, viewer);
-        else viewer.checking = false;
+        else {
+          viewer.checking = false;
+          viewer.accessPaused = false;
+        }
       });
   }
 
