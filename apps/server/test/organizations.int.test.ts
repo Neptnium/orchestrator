@@ -552,7 +552,9 @@ it('keeps permanent orchestrator conversations and archives private within a sha
     sessionId: second.session?.id,
   });
   expect(replacement.session?.id).not.toBe(second.session?.id);
-  expect(await api.json('GET', `${path}/archive`)).toMatchObject([{ sessionId: second.session?.id }]);
+  expect(await api.json('GET', `${path}/archive`)).toMatchObject([
+    { sessionId: second.session?.id },
+  ]);
   expect(await owner.json('GET', `${path}/archive`)).toEqual([]);
   expect(await owner.json('GET', path)).toMatchObject({ session: { id: first.session?.id } });
 });
@@ -588,23 +590,37 @@ it('lets organization admins read only their organization’s audit events and p
   const unrelated = await org();
   const admin = await member('admin', target.id);
   const viewer = await member('viewer', target.id);
-  const createProject = (organizationId: string) => owner.json<Project>('POST', '/api/projects', {
-    name: 'Audited project',
-    repoUrl: 'https://example.test/team/repo',
-    organizationId,
-  });
+  const createProject = (organizationId: string) =>
+    owner.json<Project>('POST', '/api/projects', {
+      name: 'Audited project',
+      repoUrl: 'https://example.test/team/repo',
+      organizationId,
+    });
   const project = await createProject(target.id);
   const foreign = await createProject(unrelated.id);
   const path = `/api/projects/${project.id}`;
-  for (const suffix of ['/issue-tracker', '/notifications/chat', '/sandbox-registry/ghcr.io', '/webhooks']) {
+  for (const suffix of [
+    '/issue-tracker',
+    '/notifications/chat',
+    '/sandbox-registry/ghcr.io',
+    '/webhooks',
+  ]) {
     await error(viewer.api.request('GET', `${path}${suffix}`), 403, 'role_required');
   }
   const { events } = await admin.api.json<AuditEventPage>('GET', '/api/audit/events');
-  expect(events).toEqual(expect.arrayContaining([
-    expect.objectContaining({ action: 'project.create', organizationId: target.id, target: { kind: 'project', id: project.id } }),
-  ]));
+  expect(events).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        action: 'project.create',
+        organizationId: target.id,
+        target: { kind: 'project', id: project.id },
+      }),
+    ]),
+  );
   expect(events.some((event) => event.target.id === foreign.id)).toBe(false);
-  expect((await admin.api.request('GET', `/api/audit/events?organizationId=${unrelated.id}`)).status).toBe(403);
+  expect(
+    (await admin.api.request('GET', `/api/audit/events?organizationId=${unrelated.id}`)).status,
+  ).toBe(403);
   expect((await viewer.api.request('GET', '/api/audit/events')).status).toBe(403);
 });
 
