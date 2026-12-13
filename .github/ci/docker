@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Redis and MinIO fixtures use /data. Keep it in memory so an interrupted
+# test can leave at most a container, and tag that container for shard cleanup.
+if [[ ${1:-} == run ]]; then
+  shift
+  set -- run --label "orch.ci-job=${ORCH_CI_JOB:?}" --mount type=tmpfs,destination=/data "$@"
+fi
+
+exec "${ORCH_CI_DOCKER:?}" "$@"

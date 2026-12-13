@@ -19,13 +19,20 @@ concurrency:
 jobs:
   changes:
     name: Changed files
-    runs-on: ubuntu-latest
+    # An override selects the private runner pool. Fork PRs stay off that pool.
+    if: &runner-allowed >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      vars.CI_RUNS_ON == ''
+    runs-on: &ci-runner ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          clean: true
+          persist-credentials: false
           # A pull request checks out its merge commit: this also fetches its
           # first parent, the base branch.
           fetch-depth: 2
@@ -44,15 +51,17 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          work=$(mktemp -d "$RUNNER_TEMP/changes.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
           # Without renames, a moved file lists its old path too, as removed.
-          git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          git diff --name-only --no-renames HEAD^1 HEAD > "$work/changed"
           # Removed (D) or changed in type (T, such as a file replaced by a symlink).
-          git diff --name-only --no-renames --diff-filter=DT HEAD^1 HEAD > "$RUNNER_TEMP/removed"
-          cat "$RUNNER_TEMP/changed"
-          if [ -s "$RUNNER_TEMP/changed" ] &&
-            ! grep -vqE '\.md$|^docs/' "$RUNNER_TEMP/changed" &&
-            ! grep -qx 'docs/docker.md' "$RUNNER_TEMP/changed" &&
-            ! grep -q '^docs/design/v2/preview/' "$RUNNER_TEMP/removed" &&
+          git diff --name-only --no-renames --diff-filter=DT HEAD^1 HEAD > "$work/removed"
+          cat "$work/changed"
+          if [ -s "$work/changed" ] &&
+            ! grep -vqE '\.md$|^docs/' "$work/changed" &&
+            ! grep -qx 'docs/docker.md' "$work/changed" &&
+            ! grep -q '^docs/design/v2/preview/' "$work/removed" &&
             ! find docs/design/v2/preview -type l 2> /dev/null | grep -q .; then
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
@@ -61,14 +70,18 @@ jobs:
 
   lint:
     name: Lint and docs
-    runs-on: ubuntu-latest
+    if: *runner-allowed
+    runs-on: *ci-runner
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: &clean-checkout
+          clean: true
+          persist-credentials: false
       - name: Lint and render Helm chart
         run: |
-          if command -v helm >/dev/null; then
-            helm_version=v4.3.1
+          helm_version=v4.3.1
+          if [[ $(helm version --template '{{.Version}}' 2>/dev/null) != "$helm_version" ]]; then
             archive="helm-${helm_version}-linux-amd64.tar.gz"
             work=$(mktemp -d)
             trap 'rm -rf -- "$work"' EXIT
@@ -95,11 +108,16 @@ jobs:
   unit:
     name: Typecheck, unit tests, build
     needs: changes
-    if: needs.changes.outputs.code != 'false'
-    runs-on: ubuntu-latest
+    if: &code-runner-allowed >-
+      needs.changes.outputs.code != 'false' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      vars.CI_RUNS_ON == '')
+    runs-on: *ci-runner
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: *clean-checkout
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -107,6 +125,19 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - name: Require Chromium for the real-browser tests
+        run: |
+          browser=$(node --input-type=module <<'JS'
+          import { findBrowserExecutable } from './apps/runner/src/browser/config.ts';
+          const browser = findBrowserExecutable(null);
+          if (browser === null) process.exit(1);
+          console.log(browser);
+          JS
+          ) || {
+            echo "::error::Install Chromium or Chrome on the runner. See docs/ci.md."
+            exit 1
+          }
+          printf 'ORCH_TEST_BROWSER=%s\n' "$browser" >> "$GITHUB_ENV"
       - run: pnpm test
         env:
           # Run the headless Chromium fixtures with the same flag as the Docker e2e.
@@ -122,8 +153,8 @@ jobs:
   integration-1:
     name: Integration tests (1/3)
     needs: changes
-    if: needs.changes.outputs.code != 'false'
-    runs-on: ubuntu-latest
+    if: *code-runner-allowed
+    runs-on: *ci-runner
     timeout-minutes: 20
     services: &integration-services
       postgres:
@@ -132,14 +163,18 @@ jobs:
           POSTGRES_USER: orch
           POSTGRES_PASSWORD: orch
           POSTGRES_DB: orch_test
-        ports: ['5432:5432']
+        ports: ['127.0.0.1::5432']
+        # Actions gives the service and its network unique names and registers
+        # an always-run teardown. A tmpfs replaces the image's anonymous volume.
         options: >-
-          --health-cmd "pg_isready -U orch" --health-interval 2s --health-timeout 5s --health-retries 20
+          --label orch.managed=test --mount type=tmpfs,destination=/var/lib/postgresql/data
+          --health-cmd "pg_isready -h 127.0.0.1 -U orch -d orch_test"
+          --health-interval 2s --health-timeout 5s --health-retries 20
     env:
-      ORCH_TEST_DATABASE_URL: postgres://orch:orch@localhost:5432/orch_test
       ORCH_TEST_SHARD: 1/3
     steps: &integration-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: *clean-checkout
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -149,32 +184,54 @@ jobs:
       # Some integration tests run the compiled server (apps/server/dist).
       - run: pnpm build
       # Vitest splits the test files (not the tests) into equal counts.
-      - run: pnpm test:integration --shard="$ORCH_TEST_SHARD"
+      - name: Run integration shard
         env:
+          ORCH_TEST_DATABASE_URL: postgres://orch:orch@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/orch_test
+          ORCH_CI_JOB: ${{ job.services.postgres.id }}
           # Docker-based tests (sandbox provider) are local only, see CONTRIBUTING.md.
           ORCH_SKIP_DOCKER_TESTS: '1'
+        run: |
+          ORCH_CI_DOCKER=$(command -v docker)
+          export ORCH_CI_DOCKER
+          PATH="$GITHUB_WORKSPACE/.github/ci:$PATH" pnpm test:integration --shard="$ORCH_TEST_SHARD"
+      - name: Remove this shard's remaining Docker fixtures
+        if: ${{ always() && job.services.postgres.id != '' }}
+        env:
+          ORCH_CI_JOB: ${{ job.services.postgres.id }}
+        run: |
+          fixtures() {
+            docker container ls --all --quiet --no-trunc \
+              --filter 'label=orch.managed=test' --filter "label=orch.ci-job=$ORCH_CI_JOB"
+          }
+          containers=$(fixtures)
+          if [[ -n $containers ]]; then
+            mapfile -t ids <<< "$containers"
+            if ! docker container rm --force "${ids[@]}"; then
+              # A fixture started with --rm can exit during cleanup.
+              containers=$(fixtures)
+              [[ -z $containers ]]
+            fi
+          fi
 
   integration-2:
     name: Integration tests (2/3)
     needs: changes
-    if: needs.changes.outputs.code != 'false'
-    runs-on: ubuntu-latest
+    if: *code-runner-allowed
+    runs-on: *ci-runner
     timeout-minutes: 20
     services: *integration-services
     env:
-      ORCH_TEST_DATABASE_URL: postgres://orch:orch@localhost:5432/orch_test
       ORCH_TEST_SHARD: 2/3
     steps: *integration-steps
 
   integration-3:
     name: Integration tests (3/3)
     needs: changes
-    if: needs.changes.outputs.code != 'false'
-    runs-on: ubuntu-latest
+    if: *code-runner-allowed
+    runs-on: *ci-runner
     timeout-minutes: 20
     services: *integration-services
     env:
-      ORCH_TEST_DATABASE_URL: postgres://orch:orch@localhost:5432/orch_test
       ORCH_TEST_SHARD: 3/3
     steps: *integration-steps
 
@@ -184,7 +241,9 @@ jobs:
     # instead of being skipped (a skipped job counts as passed for a required
     # status check).
     if: always()
-    runs-on: ubuntu-latest
+    # A fork blocked above gets a failing gate on a hosted runner. This job
+    # reads only dependency results and never checks out PR code.
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
       # A job may be skipped only because `changes` found documentation only.
