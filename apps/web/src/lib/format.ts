@@ -109,6 +109,7 @@ const TERMINAL_REASONS: Record<string, string> = {
   user: 'stopped by you',
   deleted: 'session deleted',
   shutdown: 'server shut down',
+  agent_account_revoked: 'access to the agent account was revoked',
   container_exited: 'the sandbox container exited',
   oom_killed: 'the sandbox ran out of memory',
   container_missing: 'the sandbox container disappeared',
