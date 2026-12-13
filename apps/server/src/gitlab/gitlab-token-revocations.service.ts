@@ -121,7 +121,8 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
    * Records a provider token and schedules its revocation.
    *
    * @param tx - The transaction that marks the issuance row issued.
-   * @param input - The row, the credential, and the token it was asked to rotate.
+   * @param input - The row, the credential, the token it was asked to
+   *   rotate, and whether to revoke it at once.
    */
   async recordIssued(
     tx: Tx,
@@ -129,6 +130,7 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
       issuanceId: string;
       credential: RepositoryCredential;
       rotated: ProviderTokenRef | null;
+      revokeNow?: boolean;
     },
   ): Promise<void> {
     const token = input.credential.providerToken;
@@ -146,7 +148,7 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
     await this.jobs.send(
       'sandbox_token.revoke',
       { issuanceId: input.issuanceId },
-      { db: tx, startAfter: input.credential.expiresAt },
+      input.revokeNow === true ? { db: tx } : { db: tx, startAfter: input.credential.expiresAt },
     );
     if (input.credential.rotated === true && input.rotated !== null) {
       // The rotation revoked the previous token at once (GitLab answered it).

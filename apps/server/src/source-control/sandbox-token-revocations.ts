@@ -47,7 +47,10 @@ export interface SandboxTokenRevocations {
    * revoked it). Nothing for a credential without a provider token.
    *
    * @param tx - The transaction that marks the row issued.
-   * @param input - The row, the credential, and the token it was asked to rotate.
+   * @param input - The row, the credential, the token it was asked to
+   *   rotate, and `revokeNow`: revoke it at once instead of at its expiry
+   *   (its connection was removed while it was issued, so it is never handed
+   *   out).
    */
   recordIssued(
     tx: Tx,
@@ -55,6 +58,7 @@ export interface SandboxTokenRevocations {
       issuanceId: string;
       credential: RepositoryCredential;
       rotated: ProviderTokenRef | null;
+      revokeNow?: boolean;
     },
   ): Promise<void>;
 

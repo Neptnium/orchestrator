@@ -17,8 +17,16 @@ import { sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
-import { GitHostError, type RepositoryCredential } from '../git-host/git-host-provider.js';
+import {
+  GitHostError,
+  type ProviderTokenRef,
+  type RepositoryCredential,
+} from '../git-host/git-host-provider.js';
 import { isPushRefused, recordPushRefusal } from '../source-control/push-refusals.js';
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
 import {
   SourceControlRegistry,
   type SourceControlServing,
@@ -123,6 +131,8 @@ export function refusalOfGitHostError(error: unknown): GitCredentialRefusal {
 interface PreparedIssuance {
   /** Id of the row written in `git_credential_issuances`. */
   issuanceId: string;
+  /** The session the credential is for. */
+  sessionId: string;
   /** Repository of the session row, as the first serving connection names it. */
   repository: { owner: string; name: string };
   /** Access to the repository's content `decideGitCredential` allowed. */
@@ -135,6 +145,8 @@ interface PreparedIssuance {
 interface IssuedCredential {
   credential: RepositoryCredential;
   access: 'read' | 'write';
+  /** The session's token the provider was asked to rotate, or null. */
+  rotated: ProviderTokenRef | null;
 }
 
 /**
@@ -167,9 +179,12 @@ interface IssuedCredential {
  *   `[redacted]`, until a day after it expires; a server that restarts has
  *   lost it, and then redacts the token by its format, see `SecretFormat`.)
  *
- * Ending a session ends issuance at once (`session_closed`). The tokens it
- * already received are not revoked: nothing records which tokens a session
- * received. They stop working when they expire (an hour on GitHub).
+ * Ending a session ends issuance at once (`session_closed`). A token the
+ * provider can revoke by id (GitLab's) is recorded by its id, never its
+ * value, and revoked at its announced expiry, when the session ends and when
+ * its connection is removed (`SandboxTokenRevocations`). A GitHub token
+ * cannot be revoked by id: it stops working when it expires, an hour after
+ * issuance.
  */
 @Injectable()
 export class GitCredentialsService {
@@ -178,6 +193,7 @@ export class GitCredentialsService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly revocations: SandboxTokenRevocations,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('git-credentials');
@@ -214,14 +230,14 @@ export class GitCredentialsService {
     }
     const repository = `${prepared.repository.owner}/${prepared.repository.name}`;
     let answer: GitCredentialResponse;
-    let served: { connectionId: string; access: 'read' | 'write' };
+    let served: IssuedCredential & { connectionId: string };
     try {
       const issued = await this.issueFromConnections(prepared, request, fields);
       // Before anything else can see it. The provider registers it too: a
       // provider that forgot would otherwise leave it readable in events.
       secrets.addExpiring(issued.credential.token, issued.credential.expiresAt);
       answer = this.checked(request.requestId, issued.credential, issued.access);
-      served = { connectionId: issued.connectionId, access: issued.access };
+      served = issued;
     } catch (error) {
       const refusal = error instanceof GitCredentialRefusal ? error : refusalOfGitHostError(error);
       this.logger.warn('git credential not issued', {
@@ -249,6 +265,8 @@ export class GitCredentialsService {
       expiresAt: answer.expiresAt,
       connectionId: served.connectionId,
       access: served.access,
+      credential: served.credential,
+      rotated: served.rotated,
     });
     if (!live) {
       // Removed while the provider issued it: recorded (the removal waits for
@@ -291,7 +309,13 @@ export class GitCredentialsService {
     let first: GitHostError | null = null;
     for (const serving of prepared.servings) {
       try {
-        const issued = await this.issueFrom(serving, prepared.access, request, fields);
+        const issued = await this.issueFrom(
+          serving,
+          prepared.sessionId,
+          prepared.access,
+          request,
+          fields,
+        );
         return { ...issued, connectionId: serving.provider.connectionId };
       } catch (error) {
         if (!(error instanceof GitHostError) || !error.notInstalled) throw error;
@@ -313,7 +337,13 @@ export class GitCredentialsService {
    * hour. "Not installed" is never a refusal: the caller tries the next
    * connection.
    *
+   * A write credential is asked through
+   * {@link SandboxTokenRevocations.issueExclusive}: one at a time per
+   * session, with the session's token to rotate on a provider that rotates
+   * (GitLab).
+   *
    * @param serving - The connection and the repository on it.
+   * @param sessionId - The session the credential is for.
    * @param asked - The access `decideGitCredential` allowed.
    * @param request - The runner's request.
    * @param fields - Log fields of the request.
@@ -323,6 +353,7 @@ export class GitCredentialsService {
    */
   private async issueFrom(
     serving: SourceControlServing,
+    sessionId: string,
     asked: 'read' | 'write',
     request: GitCredentialRequest,
     fields: Record<string, unknown>,
@@ -334,16 +365,24 @@ export class GitCredentialsService {
     const access = grantableRepositoryAccess(asked, provider, { pushRefused });
     const credentials = provider.credentials;
     if (access === null || credentials === null) throw new GitCredentialRefusal('not_configured');
-    const ask = (level: 'read' | 'write'): Promise<RepositoryCredential> =>
+    const ask = (
+      level: 'read' | 'write',
+      rotate: ProviderTokenRef | null = null,
+    ): Promise<RepositoryCredential> =>
       credentials.issueRepositoryCredential({
         repository,
         permissions: { contents: level },
         fresh: request.fresh,
         exclusive: true,
         signal: AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS),
+        ...(rotate === null ? {} : { rotate }),
       });
     try {
-      return { credential: await ask(access), access };
+      if (access === 'read') return { credential: await ask('read'), access, rotated: null };
+      return await this.revocations.issueExclusive(
+        { sessionId, connectionId: provider.connectionId },
+        async (rotate) => ({ credential: await ask('write', rotate), access, rotated: rotate }),
+      );
     } catch (error) {
       if (access !== 'write' || !(error instanceof GitHostError) || error.notInstalled) throw error;
       const scope = pushCredentialFailureScope(error.kind);
@@ -365,7 +404,7 @@ export class GitCredentialsService {
         scope,
         reason: message,
       });
-      return { credential: await ask('read'), access: 'read' };
+      return { credential: await ask('read'), access: 'read', rotated: null };
     }
   }
 
@@ -486,7 +525,7 @@ export class GitCredentialsService {
           completed_at: null,
         })
         .execute();
-      return { issuanceId, repository, access: decision.access, servings };
+      return { issuanceId, sessionId: session.id, repository, access: decision.access, servings };
     });
   }
 
@@ -535,7 +574,11 @@ export class GitCredentialsService {
    *
    * @param issuanceId - Row written by {@link GitCredentialsService.prepare}.
    * @param result - How the request ended; an issued credential also names the
-   *   connection that issued it and the access it carries.
+   *   connection that issued it, the access it carries, the credential (its
+   *   provider token is recorded and its revocation scheduled, in the same
+   *   transaction: {@link SandboxTokenRevocations.recordIssued}; at once when
+   *   the connection was removed meanwhile) and the token it was asked to
+   *   rotate.
    * @returns False when an issued credential's connection was removed
    *   meanwhile: the token is recorded but must not be handed out.
    */
@@ -547,6 +590,8 @@ export class GitCredentialsService {
           expiresAt: string;
           connectionId: string;
           access: 'read' | 'write';
+          credential: RepositoryCredential;
+          rotated: ProviderTokenRef | null;
         }
       | { outcome: 'failed'; errorCode: GitCredentialErrorCode },
   ): Promise<boolean> {
@@ -578,6 +623,16 @@ export class GitCredentialsService {
         })
         .where('id', '=', issuanceId)
         .execute();
+      if (result.outcome === 'issued') {
+        // Whether or not it is handed out: the provider issued it. A removal
+        // that committed first did not see this token, so it is revoked now.
+        await this.revocations.recordIssued(tx, {
+          issuanceId,
+          credential: result.credential,
+          rotated: result.rotated,
+          revokeNow: !live,
+        });
+      }
       return live;
     });
   }
