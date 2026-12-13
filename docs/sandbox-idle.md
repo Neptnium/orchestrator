@@ -34,3 +34,8 @@ watermark. Claude Code uses ACP session load, Codex uses app-server thread
 resume, and the fake driver can recall a saved value across processes. A CLI
 sign-in continues to use its original mounted account home. Projects keep
 their existing sandbox admission limit while a session sleeps.
+
+If the workspace survives but the runner loses its buffer, the replacement
+runner can receive the recovery attach during wake. The recovery marker stays
+visible in the timeline, and the runner starts a fresh conversation from the
+retained workspace. See [Backup and recovery](backup-recovery.md).

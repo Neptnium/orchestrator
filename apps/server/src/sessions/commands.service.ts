@@ -235,7 +235,15 @@ export class CommandsService {
       .select('runner_commands.command')
       .where('runner_commands.sandbox_id', '=', sandboxId)
       .where('runner_commands.status', '=', 'pending')
-      .where('sandboxes.wake_attempt_id', 'is', null)
+      .where((eb) =>
+        eb.or([
+          eb('sandboxes.wake_attempt_id', 'is', null),
+          eb.and([
+            eb('runner_commands.kind', '=', 'session.attach'),
+            sql<boolean>`runner_commands.command->'recovery' = 'true'::jsonb`,
+          ]),
+        ]),
+      )
       .where((eb) =>
         eb.or([
           eb('sandboxes.status', '!=', 'idle_stopping'),

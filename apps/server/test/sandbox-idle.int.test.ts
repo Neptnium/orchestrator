@@ -232,3 +232,42 @@ it('wakes on Files access and preserves the conversation and pending commands af
     'retry starting',
   );
 });
+
+it('allows recovery to attach a retained workspace during wake when the runner buffer is lost', async () => {
+  const { id, sandboxId, runner } = await attached('idle recovery');
+  await age(id, sandboxId);
+  await tickBoth();
+  const command = await runner.nextCommand('sandbox.sleep');
+  await runner.emit(id, 3, [
+    { type: 'session.sleeping', payload: { commandId: command.commandId } },
+  ]);
+  await tickBoth();
+  await waitFor(
+    async () => (await sandbox(sandboxId)).status === 'sleeping' || undefined,
+    'sandbox asleep',
+  );
+  expect((await api.request('GET', `/api/sessions/${id}/workspace/tree`)).status).toBe(503);
+  await tickBoth();
+  await waitFor(
+    async () => (await sandbox(sandboxId)).status === 'starting' || undefined,
+    'replacement starts',
+  );
+
+  const replacement = new FakeRunner(servers[0]!.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(replacement);
+  await replacement.connect([], ['sandbox.sleep', 'session.recovery'], [id]);
+  const recovery = await replacement.nextCommand('session.attach', 3_000);
+  expect(recovery).toMatchObject({ recovery: true, nextSeq: 5 });
+  expect((await sandbox(sandboxId)).status).toBe('starting');
+
+  const attemptId = provider.specs.get(sandboxId)?.env[SANDBOX_WAKE_ATTEMPT_ENV] ?? '';
+  await replacement.emit(id, recovery.nextSeq, [
+    {
+      type: 'session.ready',
+      payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 'test' },
+    },
+    { type: 'session.resume_result', payload: { attemptId, error: null } },
+  ]);
+  await tickBoth();
+  expect((await sandbox(sandboxId)).status).toBe('running');
+});

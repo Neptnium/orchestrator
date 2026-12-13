@@ -1263,8 +1263,10 @@ export class RunnerGateway {
               .select(['status', 'idle_command_id', 'wake_attempt_id'])
               .where('id', '=', connection.sandboxId)
               .executeTakeFirstOrThrow();
+            // A runner that lost its buffer needs the recovery attach to report readiness.
+            const recoveryAttach = command.kind === 'session.attach' && command.recovery === true;
             if (
-              sandbox.wake_attempt_id === null &&
+              (sandbox.wake_attempt_id === null || recoveryAttach) &&
               (sandbox.status !== 'idle_stopping' || sandbox.idle_command_id === command.commandId)
             ) {
               this.sendCommand(connection, command);
