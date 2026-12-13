@@ -1880,8 +1880,10 @@ receives `turnAdmission` in `welcome` rechecks a queued prompt at
 `POST /api/runner/sessions/:sessionId/turn-admission`, using its own bearer
 credential and committing prior events first. It receives 204 on admission,
 409 while the prior events are uncommitted, or 429 at the usage limit. It
-writes `prompt.cancelled` when admission fails. Older runners still get
-prompt submission and gateway checks, and can finish prompts already
+keeps the prompt queued through transient network or server failures,
+retrying until the session shuts down or the server gives a definitive
+answer. A definitive refusal writes `prompt.cancelled`. Older runners still
+get prompt submission and gateway checks, and can finish prompts already
 admitted to their queue. Recreating their sandboxes enables the turn-start
 check.
 

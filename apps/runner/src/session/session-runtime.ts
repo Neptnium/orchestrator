@@ -1713,7 +1713,12 @@ export class SessionRuntime {
   }
 
   private canRunTurns(): boolean {
-    return !this.halted && !this.store.state.detached && this.agentFailure === null;
+    return (
+      !this.halted &&
+      !this.attachAbort.signal.aborted &&
+      !this.store.state.detached &&
+      this.agentFailure === null
+    );
   }
 
   /** Starts the turn loop if prompts are waiting and it is not running. */
@@ -1737,7 +1742,7 @@ export class SessionRuntime {
                 this.attachAbort.signal,
               )
             : null;
-        if (!this.canRunTurns()) return;
+        if (refusal === 'aborted' || !this.canRunTurns()) return;
         if (this.queue[0] !== prompt) continue;
         this.queue.shift();
         if (refusal !== null) {
