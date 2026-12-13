@@ -195,7 +195,14 @@ export class ModelGatewayTokensService {
   }
 
   /**
-   * Tells which tokens still hold, for the requests running with them.
+   * Tells which tokens still hold, for the requests running with them, and
+   * renews their idle lease.
+   *
+   * @remarks
+   * A request in flight is activity: its token's idle expiry is not checked
+   * here (the relay's own deadlines bound the request) and is pushed back.
+   * Rotation, the session's end or stop, and the sandbox's end or new
+   * generation still stop it.
    *
    * @param tokenHashes - Hashes of the tokens of running requests.
    * @returns The hashes that still hold (the address was checked at the start).
@@ -203,8 +210,30 @@ export class ModelGatewayTokensService {
    */
   async stillValid(tokenHashes: readonly string[]): Promise<Set<string>> {
     if (tokenHashes.length === 0) return new Set();
-    const rows = await validTokens(this.db, tokenHashes).select('t.token_hash').execute();
-    return new Set(rows.map((row) => row.token_hash));
+    const rows = await validTokens(this.db, tokenHashes, true).select('t.token_hash').execute();
+    const valid = new Set(rows.map((row) => row.token_hash));
+    await this.renew([...valid]);
+    return valid;
+  }
+
+  /**
+   * Pushes back the idle expiry of tokens in use: while their requests run,
+   * and when one ends. A revoked token is left as it is.
+   *
+   * @param tokenHashes - Hashes of the tokens.
+   * @throws Error when the database fails.
+   */
+  async renew(tokenHashes: readonly string[]): Promise<void> {
+    if (tokenHashes.length === 0) return;
+    await this.db
+      .updateTable('model_gateway_tokens')
+      .set({
+        last_used_at: sql<Date>`now()`,
+        expires_at: sql<Date>`now() + make_interval(secs => ${this.config.modelGateway.tokenIdleSeconds})`,
+      })
+      .where('token_hash', 'in', tokenHashes)
+      .where('revoked_at', 'is', null)
+      .execute();
   }
 
   /**
@@ -235,9 +264,11 @@ export class ModelGatewayTokensService {
  *
  * @param db - Connection or transaction.
  * @param tokenHashes - Hashes to check, at least one.
+ * @param inFlight - For requests already running: the idle expiry is not
+ *   checked, their activity renews it.
  * @returns The query, to add the columns to.
  */
-function validTokens(db: DbOrTx, tokenHashes: readonly string[]) {
+function validTokens(db: DbOrTx, tokenHashes: readonly string[], inFlight = false) {
   return db
     .selectFrom('model_gateway_tokens as t')
     .innerJoin('sessions as s', (join) =>
@@ -248,7 +279,7 @@ function validTokens(db: DbOrTx, tokenHashes: readonly string[]) {
     )
     .where('t.token_hash', 'in', tokenHashes)
     .where('t.revoked_at', 'is', null)
-    .where(sql<boolean>`t.expires_at > now()`)
+    .where(inFlight ? sql<boolean>`true` : sql<boolean>`t.expires_at > now()`)
     .where('s.status', 'not in', [...TERMINAL_SESSION_STATUSES, 'stopping'])
     .where('b.status', 'in', RUNNER_STATUSES)
     .where((eb) =>

@@ -534,6 +534,15 @@ export class ModelGatewayService implements OnModuleDestroy {
       durationMs: finishedAt.getTime() - startedAt.getTime(),
     });
     try {
+      // The request was activity: the idle window starts again from its end.
+      await this.tokens.renew([access.tokenHash]);
+    } catch (error) {
+      this.logger.warn('model gateway token not renewed', {
+        sessionId: access.sessionId,
+        error: errorText(error),
+      });
+    }
+    try {
       await recordModelRequest(this.db, {
         userId: access.userId,
         sessionId: access.sessionId,

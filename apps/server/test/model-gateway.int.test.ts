@@ -19,6 +19,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import { EXPIRED_SECRET_RETENTION_MS, secrets } from '../src/common/secrets.js';
 import { ModelGatewayService } from '../src/model-gateway/model-gateway.service.js';
 import { ModelGatewayTokensService } from '../src/model-gateway/model-gateway-tokens.service.js';
@@ -772,6 +773,55 @@ describe('cancellation', () => {
     );
     const [row] = await usageOf(session.id, 1);
     expect(row).toMatchObject({ outcome: 'cancelled', status: 200, input_tokens: '120' });
+  });
+
+  it('counts a request in flight as activity: a long stream outlives the idle timeout', async () => {
+    const gatewayConfig = test.config.modelGateway;
+    const saved = gatewayConfig.tokenIdleSeconds;
+    gatewayConfig.tokenIdleSeconds = 60;
+    try {
+      const { session, token } = await gatewaySession('claude-code');
+      const response = await gateway('/anthropic/v1/messages', token, {
+        model: 'hold',
+        stream: true,
+      });
+      const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+      let text = await readUntil(reader, 'event: ping', decoder);
+      // The stream has run past the idle timeout since the request was admitted.
+      await test.db
+        .updateTable('model_gateway_tokens')
+        .set({ expires_at: sql<Date>`now() - interval '1 second'` })
+        .where('session_id', '=', session.id)
+        .where('revoked_at', 'is', null)
+        .execute();
+      // The in-flight check runs (here on a signal, as on its 15 s timer).
+      test.server.app
+        .get<EventBus>(EVENT_BUS)
+        .publish('sandbox.commands', { sandboxId: session.sandboxId ?? '' });
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      fake.release();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+      const expected = anthropicStream('hold');
+      expect(text).toBe(expected.head + expected.tail);
+      const [row] = await usageOf(session.id, 1);
+      expect(row?.outcome).toBe('completed');
+      // The idle window starts again from the end of the request.
+      const lease = await test.db
+        .selectFrom('model_gateway_tokens')
+        .select(sql<string>`extract(epoch from expires_at - now())`.as('left'))
+        .where('session_id', '=', session.id)
+        .where('revoked_at', 'is', null)
+        .executeTakeFirstOrThrow();
+      expect(Number(lease.left)).toBeGreaterThan(50);
+    } finally {
+      gatewayConfig.tokenIdleSeconds = saved;
+    }
   });
 
   it('stops a request in flight when its session stops', async () => {

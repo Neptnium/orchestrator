@@ -3558,7 +3558,9 @@ agent start. A token holds while all of these hold, read from Postgres at
 each request:
 
 - it is not revoked, and was used within `ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`
-  (24 hours by default; each request pushes the expiry back);
+  (24 hours by default; each request pushes the expiry back, and a request
+  in flight counts as use until it ends, so a long stream is never cut for
+  idleness);
 - its session is attached to its sandbox, neither ended nor stopping, and
   has no detach queued;
 - its sandbox is at its generation (a stop, crash, failure or new
