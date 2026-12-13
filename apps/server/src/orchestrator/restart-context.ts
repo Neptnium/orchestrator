@@ -64,7 +64,15 @@ export async function readRestartContext(tx: Tx, sessionId: string): Promise<str
   return messages.length === 0 ? undefined : JSON.stringify(messages);
 }
 
-/** Reads the tail of one reply in pages, bounded by characters instead of event count. */
+/**
+ * Reads the tail of one reply in pages, bounded by characters.
+ *
+ * @param tx - Conversation transaction.
+ * @param sessionId - Session whose events to read.
+ * @param turn - Turn and its event boundaries.
+ * @param budget - Maximum raw UTF-16 code units to collect.
+ * @returns Reply text in stream order, or an empty string.
+ */
 async function readReply(
   tx: Tx,
   sessionId: string,
@@ -98,7 +106,14 @@ async function readReply(
   return chunks.reverse().join('');
 }
 
-/** Fits the JSON representation, including escaped characters, within the remaining budget. */
+/**
+ * Fits one message within the remaining budget, including JSON escaping.
+ *
+ * @param role - Speaker and truncation direction.
+ * @param text - Message to include.
+ * @param budget - Maximum UTF-16 code units for the serialized message.
+ * @returns The fitted message, or null when no text fits.
+ */
 function fitMessage(
   role: ContextMessage['role'],
   text: string,
