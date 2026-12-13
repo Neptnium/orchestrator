@@ -1065,7 +1065,7 @@ describe('events, commands and bodies of the project settings, automations and a
     });
   });
 
-  it('parse the bodies with additive project settings defaults', () => {
+  it('parse the bodies unchanged, but for the defaults of later fields', () => {
     const project = ProjectSchema.parse(bodies.project);
     const { sandboxImage, ...settings } = project.settings;
     expect(sandboxImage).toBeNull();
@@ -1097,8 +1097,18 @@ describe('events, commands and bodies of the project settings, automations and a
       ['artifactUploadError', ArtifactUploadErrorSchema],
     ];
     expect(['project', ...same.map(([name]) => name)].sort()).toEqual(Object.keys(bodies).sort());
-    for (const [name, schema] of same)
-      expect(schema.parse(bodies[name]), name).toEqual(bodies[name]);
+    // Later fields parse to their defaults: the project's settings above, and
+    // the event of an automation without an event trigger and of a run no
+    // event started (`event: null`).
+    const automation = bodies.automation as { lastRun: object };
+    const page = bodies.automationRunPage as { runs: object[] };
+    const later: Record<string, unknown> = {
+      automation: { ...automation, event: null, lastRun: { ...automation.lastRun, event: null } },
+      automationRunPage: { ...page, runs: page.runs.map((run) => ({ ...run, event: null })) },
+    };
+    for (const [name, schema] of same) {
+      expect(schema.parse(bodies[name]), name).toEqual(later[name] ?? bodies[name]);
+    }
   });
 
   it('apply the settings change to the stored settings', () => {

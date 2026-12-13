@@ -14,9 +14,13 @@ import type {
   ApprovalMode,
   CueKind,
   GitCredentialOperation,
+  AutomationEvent,
+  AutomationEventKind,
+  AutomationEventTrigger,
   AutomationRunReason,
   AutomationRunStatus,
   AutomationRunTrigger,
+  PullRequestReviewState,
   SessionAgentChoice,
   ProjectSettingsInput,
   ProjectSandboxImage,
@@ -563,13 +567,20 @@ export interface CuesTable {
   updated_at: GeneratedTimestamp;
 }
 
-/** Table of scheduled prompts owned through their project. */
+/**
+ * Table of scheduled and event-triggered prompts owned through their
+ * project: `cron` and `time_zone` for a schedule, or `event_trigger`.
+ */
 export interface AutomationsTable {
   id: string;
   project_id: string;
   name: string;
-  cron: string;
-  time_zone: string;
+  cron: string | null;
+  time_zone: string | null;
+  /** The event trigger, or null for a scheduled automation. */
+  event_trigger: ColumnType<AutomationEventTrigger | null, string | null, string | null>;
+  /** ISO starts of the event runs of the last hour, for the rate limit. */
+  recent_event_starts: ColumnType<string[], string | undefined, string>;
   prompt: string;
   agent: ColumnType<SessionAgentChoice, string, string>;
   enabled: boolean;
@@ -595,12 +606,67 @@ export interface AutomationRunsTable {
   reason: AutomationRunReason | null;
   message: string | null;
   finished_at: NullableTimestamp;
+  /** Id of the event that started an `event` run. */
+  event_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The event that started an `event` run, as `AutomationRun.event` shows it. */
+  event: ColumnType<AutomationEvent | null, string | null | undefined, string | null>;
+  /** Automations whose runs led to this run's event, for loop prevention. */
+  chain: ColumnType<string[], string | undefined, string>;
 }
 
 /** Firing receipts retained independently of the visible run history. */
 export interface AutomationFiringsTable {
   automation_id: string;
   scheduled_for: Timestamp;
+}
+
+/** Events the server observed for event automations, one row per project and event id. */
+export interface AutomationEventsTable {
+  project_id: string;
+  id: string;
+  kind: AutomationEventKind;
+  /** Automations whose runs led to the event: they never get it. */
+  chain: ColumnType<string[], string | undefined, string>;
+  /** Automations that listened when the event was recorded: only they are offered it. */
+  listeners: ColumnType<string[], string, string>;
+  detail: ColumnType<AutomationEvent, string, string>;
+  created_at: GeneratedTimestamp;
+}
+
+/** One receipt per automation and event it was offered: an event starts it once. */
+export interface AutomationEventDeliveriesTable {
+  automation_id: string;
+  event_id: string;
+  created_at: GeneratedTimestamp;
+}
+
+/**
+ * The state of a review as `automation_review_states` keeps it: its state on
+ * the git host, or `absent` once a complete reading no longer lists it.
+ */
+export type ReviewTrackState = PullRequestReviewState | 'absent';
+
+/**
+ * The last state of each review of a pull request, per project, and how many
+ * times it requested changes (its episodes, which name the events).
+ */
+export interface AutomationReviewStatesTable {
+  project_id: string;
+  /** The pull request, as event ids name it: `<provider>:<owner>/<name>#<number>`. */
+  scope: string;
+  review_id: string;
+  state: ReviewTrackState;
+  episode: number;
+  updated_at: GeneratedTimestamp;
+}
+
+/** The chain of each session an automation run created (loop prevention). */
+export interface AutomationSessionsTable {
+  session_id: string;
+  automation_id: string;
+  run_id: string;
+  /** The run's chain followed by its automation. */
+  chain: ColumnType<string[], string, string>;
 }
 
 /** Metadata of a runner upload, owned through its session. */
@@ -622,6 +688,10 @@ export interface Database extends NotificationTables {
   automations: AutomationsTable;
   automation_runs: AutomationRunsTable;
   automation_firings: AutomationFiringsTable;
+  automation_events: AutomationEventsTable;
+  automation_event_deliveries: AutomationEventDeliveriesTable;
+  automation_sessions: AutomationSessionsTable;
+  automation_review_states: AutomationReviewStatesTable;
   artifacts: ArtifactsTable;
   users: UsersTable;
   projects: ProjectsTable;

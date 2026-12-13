@@ -207,6 +207,31 @@ describe('automation requests', () => {
     expect(bad({ agent: { effort: 'max' } })).toBe(false);
   });
 
+  it('create on events, with the default filters and rate limit', () => {
+    const { schedule: _schedule, ...rest } = create;
+    expect(
+      CreateAutomationRequestSchema.parse({ ...rest, event: { events: ['ci.failed'] } }),
+    ).toEqual({
+      ...rest,
+      name: 'Nightly triage',
+      event: { events: ['ci.failed'], branchPattern: null, providers: [], maxRunsPerHour: 4 },
+      agent: {},
+      enabled: true,
+    });
+  });
+
+  it('refuse a request with no trigger, or with both', () => {
+    const { schedule, ...rest } = create;
+    const event = { events: ['pull_request.merged'] };
+    expect(CreateAutomationRequestSchema.safeParse(rest).success).toBe(false);
+    const both = CreateAutomationRequestSchema.safeParse({ ...rest, schedule, event });
+    expect(both.error?.issues[0]?.message).toBe(
+      'An automation has either a schedule or an event trigger',
+    );
+    expect(UpdateAutomationRequestSchema.safeParse({ schedule, event }).success).toBe(false);
+    expect(UpdateAutomationRequestSchema.parse({ event }).event?.maxRunsPerHour).toBe(4);
+  });
+
   it('update the fields given, at least one', () => {
     expect(UpdateAutomationRequestSchema.safeParse({}).success).toBe(false);
     expect(UpdateAutomationRequestSchema.parse({ enabled: false })).toEqual({ enabled: false });
@@ -247,6 +272,7 @@ describe('automation runs', () => {
     reason: null,
     message: null,
     finishedAt: null,
+    event: null,
   };
 
   it('records a scheduled skip and exposes a 409 for a manual run during the minimum interval', () => {
@@ -311,6 +337,39 @@ describe('automation runs', () => {
     }
   });
 
+  it('name the event of an event run, and only of it', () => {
+    const event = {
+      id: 'pull_request.merged:github:acme/widgets#12',
+      kind: 'pull_request.merged',
+      occurredAt: TS,
+      provider: 'github',
+      branch: 'orch/fix/root',
+      session: { id: SESSION, title: 'Fix the login' },
+      pullRequest: {
+        number: 12,
+        url: 'https://github.com/acme/widgets/pull/12',
+        title: 'Fix the login',
+        headSha: null,
+        baseBranch: 'main',
+      },
+      failingChecks: [],
+      review: null,
+      failedRun: null,
+    };
+    const evented = { ...run, trigger: 'event', event };
+    expect(AutomationRunSchema.parse(evented)).toEqual(evented);
+    expect(AutomationRunSchema.safeParse({ ...run, trigger: 'event' }).success).toBe(false);
+    expect(AutomationRunSchema.safeParse({ ...run, event }).success).toBe(false);
+    const limited = {
+      ...evented,
+      sessionId: null,
+      status: 'skipped',
+      reason: 'rate_limited',
+      finishedAt: TS,
+    };
+    expect(AutomationRunSchema.parse(limited).reason).toBe('rate_limited');
+  });
+
   it('keep parsing once the session they created was deleted', () => {
     // Deleting a session sets the run's sessionId to null; its history must still parse.
     const done = { ...run, sessionId: null, finishedAt: TS };
@@ -330,12 +389,25 @@ describe('automation runs', () => {
       prompt: 'Trie les issues.',
       agent: { driver: 'claude-code' },
       enabled: true,
+      event: null,
       nextRunAt: TS,
       lastRun: run,
       createdAt: TS,
       updatedAt: TS,
     };
     expect(AutomationSchema.parse(automation)).toEqual(automation);
+    const evented = {
+      ...automation,
+      schedule: null,
+      event: {
+        events: ['ci.failed'],
+        branchPattern: null,
+        providers: [],
+        maxRunsPerHour: 4,
+      },
+      nextRunAt: null,
+    };
+    expect(AutomationSchema.parse(evented)).toEqual(evented);
     expect(
       AutomationSchema.parse({ ...automation, lastRun: null, nextRunAt: null }).lastRun,
     ).toBeNull();

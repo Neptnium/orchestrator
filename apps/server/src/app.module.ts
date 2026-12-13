@@ -18,6 +18,7 @@ import { AuthGuard } from './auth/auth.guard.js';
 import { AuthService } from './auth/auth.service.js';
 import { SetupController } from './auth/setup.controller.js';
 import { SetupService } from './auth/setup.service.js';
+import { AutomationEventsService } from './automations/automation-events.service.js';
 import { AutomationRunsService } from './automations/automation-runs.service.js';
 import {
   AUTOMATION_CLOCK,
@@ -266,6 +267,7 @@ export class AppModule {
         { provide: AUTOMATION_CLOCK, useValue: options.automationClock ?? (() => new Date()) },
         AutomationSchedules,
         AutomationsService,
+        AutomationEventsService,
         AutomationRunsService,
         SandboxesService,
         GitCredentialsService,

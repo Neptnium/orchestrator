@@ -19,5 +19,6 @@ export function toAutomationRun(row: Selectable<AutomationRunsTable>): Automatio
     reason: row.reason,
     message: row.message,
     finishedAt: row.finished_at?.toISOString() ?? null,
+    event: row.event,
   };
 }

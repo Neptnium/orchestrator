@@ -16,7 +16,7 @@ import {
   runAutomation,
   updateAutomation,
 } from './api';
-import { describeSchedule, scheduleTime } from './format';
+import { describeEventTrigger, describeSchedule, scheduleTime } from './format';
 
 type Dialog = { kind: 'new' } | { kind: 'edit' | 'history' | 'delete'; automation: Automation };
 
@@ -52,7 +52,7 @@ function DeleteDialog({
         {automation.name}
       </p>
       <p className="mt-1 text-secondary text-ink-3">
-        This deletes the schedule and its run history. The sessions it created are kept.
+        This deletes the automation and its run history. The sessions it created are kept.
       </p>
       {remove.isError && (
         <p role="alert" className="mt-3 text-secondary text-red">
@@ -92,7 +92,7 @@ function AutomationRow({
   open: (dialog: Dialog) => void;
   client: QueryClient;
 }) {
-  const { id, name, schedule, lastRun, nextRunAt, enabled, projectId } = automation;
+  const { id, name, schedule, event, lastRun, nextRunAt, enabled, projectId } = automation;
   const refresh = () => client.invalidateQueries({ queryKey: ['automations', projectId] });
   const action = useMutation({
     mutationFn: async (change: { enabled: boolean } | 'run') => {
@@ -109,7 +109,9 @@ function AutomationRow({
       ]);
     },
   });
-  const description = describeSchedule(schedule.cron);
+  const eventSummary = event === null ? null : describeEventTrigger(event);
+  const description =
+    schedule === null ? (eventSummary?.events ?? 'No trigger') : describeSchedule(schedule.cron);
   return (
     <li className="border-b border-line py-3 mobile:rounded-card mobile:border mobile:bg-surface mobile:p-3.5">
       <div className="grid min-w-0 grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 max-[1000px]:grid-cols-2">
@@ -128,19 +130,29 @@ function AutomationRow({
           <span className="clip text-secondary text-ink-2" title={description}>
             {description}
           </span>
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-meta text-ink-3">
-            <code className="mono clip min-w-0 max-w-full" title={schedule.cron}>
-              {schedule.cron}
-            </code>
-            <span className="clip" title={schedule.timeZone}>
-              {schedule.timeZone}
-            </span>
-          </div>
+          {schedule === null ? (
+            eventSummary !== null && (
+              <span className="clip text-meta text-ink-3" title={eventSummary.filters}>
+                {eventSummary.filters}
+              </span>
+            )
+          ) : (
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-meta text-ink-3">
+              <code className="mono clip min-w-0 max-w-full" title={schedule.cron}>
+                {schedule.cron}
+              </code>
+              <span className="clip" title={schedule.timeZone}>
+                {schedule.timeZone}
+              </span>
+            </div>
+          )}
         </div>
         <div className="min-w-0">
           <p className="text-meta text-ink-3">Next run</p>
-          {nextRunAt === null ? (
-            <p className="text-secondary text-ink-2">{enabled ? 'Not scheduled' : 'Paused'}</p>
+          {schedule === null || nextRunAt === null ? (
+            <p className="text-secondary text-ink-2">
+              {!enabled ? 'Paused' : schedule === null ? 'On the next event' : 'Not scheduled'}
+            </p>
           ) : (
             <time
               className="clip block text-secondary text-ink-2"
@@ -285,7 +297,8 @@ function ProjectAutomations({ project }: { project: Project }) {
       )}
       {query.isSuccess && rows.length === 0 && (
         <p className="py-4 text-secondary text-ink-3">
-          Automations run prompts on a schedule in this project.
+          Automations run prompts in this project on a schedule, or when a pull request, a session
+          or another automation does something.
         </p>
       )}
       {rows.length > 0 && (

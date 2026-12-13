@@ -582,6 +582,31 @@ job (`AutomationRunsService.pruneFirings`) deletes receipts older than 30 days
 (`AUTOMATION_FIRING_RETENTION_DAYS`), at most 10,000 per run in batches of
 1,000. The next run continues where it stopped.
 
+## Event automations
+
+`src/automations/automation-events.service.ts` records the events event
+automations listen to, in the transaction that changes what they are
+about: `PullRequestSyncService.storeFound` and `PullRequestsService`'s link
+(the events `pull-request-events` finds between the stored copy and the
+reading), `EventLogService.advance` (a worker's terminal status) and
+`AutomationRunsService` (a run marked failed). An event is kept only when
+an enabled automation of its project (not archived) lists its kind (`automation_events`,
+primary key `(project_id, id)`), and a new row queues `automation.event`.
+That job (`AutomationRunsService.deliver`) offers the event to the
+automations that listened when it was recorded (`automation_events.listeners`)
+in id order, each under its row lock: a receipt in
+`automation_event_deliveries` (one per automation and event), then the run,
+admitted under the rate limit (`recent_event_starts`, the
+admitted starts of the last hour). Event runs may overlap, so the unique
+index `automation_runs_active` leaves them out. `automation_sessions`
+keeps the chain of every session a run created; `automation_review_states`
+numbers each review's requests for changes per project and pull request, so a
+session that replaces a deleted one reads the same request; an event carries the chain
+of its session or run, and is never offered to an automation in it. The
+hourly `automations.retain` job deletes events and receipts after 30 days
+(`AUTOMATION_EVENT_RETENTION_DAYS`). Recording never fails its caller: an
+event the protocol cannot carry is logged and dropped.
+
 ## Pull requests
 
 `src/pull-requests/` follows the pull request of each worker session and
@@ -597,6 +622,7 @@ are in `docs/protocol.md`.
 | `pull-requests.service`     | Opening jobs, stored detail, links, sync requests and signals            |
 | `pull-request-mapping`      | Git host answers to the stored copy, the summary and `PullRequestDetail` |
 | `pull-request-automation`   | Which action a reading calls for, the prompt texts, a prompt's progress  |
+| `pull-request-events`       | The automation events a reading shows (CI, opened, reviews, merged)      |
 | `pull-request-schedule`     | When to read next, and how long to wait after a failure                  |
 | `pull-requests.controller`  | GET and POST pull request routes and the activity route                  |
 | `github-webhook.controller` | `POST /api/webhooks/github`                                              |

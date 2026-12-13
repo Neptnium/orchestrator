@@ -8,17 +8,35 @@ import type { Selectable } from 'kysely';
 import type { Tx } from '../db/database.js';
 import type { AutomationRunsTable } from '../db/schema.js';
 
+/** Records the failure of a run for event automations (`AutomationEventsService`). */
+export interface RunFailureRecorder {
+  /**
+   * Records `automation.run_failed` in the transaction that failed the run.
+   * @param tx - That transaction.
+   * @param runId - The run.
+   */
+  recordRunFailed(tx: Tx, runId: string): Promise<void>;
+}
+
 /**
  * Projects the prompt's final outcome while the caller holds its run lock.
+ *
+ * @remarks
+ * The one place a running run ends: the tracker, an admission and a session
+ * deletion all call it, so a failure is recorded for event automations
+ * whoever saw it first.
+ *
  * @param tx - Transaction holding the run lock.
  * @param run - The active run and its prompt command.
  * @param now - Time to assign when the run finishes.
+ * @param events - Records the run's failure.
  * @returns The run state after following the session.
  */
 export async function followAutomationRun(
   tx: Tx,
   run: Selectable<AutomationRunsTable>,
   now: () => Date,
+  events: RunFailureRecorder,
 ): Promise<AutomationRunOutcome['status']> {
   let outcome: AutomationRunOutcome;
   if (run.session_id === null || run.prompt_command_id === null) {
@@ -82,6 +100,7 @@ export async function followAutomationRun(
       })
       .where('id', '=', run.id)
       .execute();
+    if (outcome.status === 'failed') await events.recordRunFailed(tx, run.id);
   }
   return outcome.status;
 }

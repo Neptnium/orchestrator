@@ -116,6 +116,8 @@ function rowOf(input: HostSnapshot, overrides: Partial<PullRequestRow> = {}): Pu
     linked_at: now,
     ...toPullRequestCopy(input),
     review_change_pending: false,
+    checks_pending: null,
+    ci_occurrence: null,
     auto_fix_in_progress: false,
     etags: {},
     automation_seen: null,

@@ -5,6 +5,7 @@ import {
   AutomationRunPageSchema,
   AutomationRunSchema,
   SchedulePreviewSchema,
+  type AutomationEvent,
   type AutomationRun,
 } from '@app/protocol';
 import { fixtureId, fixtureTime } from '../shared/ids.ts';
@@ -38,6 +39,51 @@ function run(
 
 const nightly = run(3, -1020, { status: 'succeeded', reason: null, sessionId: elf });
 
+/** Index of the event automation among the sample automations' ids. */
+const EVENT_AUTOMATION = 6;
+
+/** A CI failure on a worker's pull request, as an event run carries it. */
+function ciFailed(minute: number, number: number): AutomationEvent {
+  const headSha = String(number).padStart(40, 'a');
+  return {
+    id: `ci.failed:github:you/cctf-2#${String(number)}:${headSha}`,
+    kind: 'ci.failed',
+    occurredAt: fixtureTime(minute),
+    provider: 'github',
+    branch: `orch/speed-trap-${String(number)}/root`,
+    session: { id: radar, title: 'Speed trap radar' },
+    pullRequest: {
+      number,
+      url: `https://github.com/you/cctf-2/pull/${String(number)}`,
+      title: 'Calibrate the radar',
+      headSha,
+      baseBranch: 'main',
+    },
+    failingChecks: ['build'],
+    review: null,
+    failedRun: null,
+  };
+}
+
+function eventRun(
+  index: number,
+  event: AutomationEvent,
+  fields: Pick<AutomationRun, 'status' | 'reason' | 'sessionId'>,
+) {
+  const minute = (Date.parse(event.occurredAt) - Date.parse(fixtureTime(0))) / 60_000;
+  return AutomationRunSchema.parse({
+    id: fixtureId(61, EVENT_AUTOMATION * 100 + index),
+    automationId: automationId(EVENT_AUTOMATION),
+    trigger: 'event',
+    scheduledFor: event.occurredAt,
+    startedAt: fixtureTime(minute, 2),
+    finishedAt: fields.status === 'running' ? null : fixtureTime(minute, 2),
+    message: null,
+    event,
+    ...fields,
+  });
+}
+
 /** Newest-first fixture history with a second page and runs whose sessions were deleted. */
 export const histories: Record<string, AutomationRun[]> = {
   [automationId(1)]: [
@@ -62,6 +108,11 @@ export const histories: Record<string, AutomationRun[]> = {
   ],
   [automationId(4)]: [
     run(4, -1380, { status: 'skipped', reason: 'project_archived', sessionId: null }),
+  ],
+  [automationId(EVENT_AUTOMATION)]: [
+    eventRun(0, ciFailed(115, 95), { status: 'running', reason: null, sessionId: radar }),
+    eventRun(1, ciFailed(80, 94), { status: 'skipped', reason: 'rate_limited', sessionId: null }),
+    eventRun(2, ciFailed(20, 93), { status: 'succeeded', reason: null, sessionId: radar }),
   ],
 };
 
@@ -103,24 +154,48 @@ const schedules = [
   },
 ];
 
-/** Five schema-validated schedules for the sample project. */
+/** An automation that starts on events: CI failures and change requests on worker branches. */
+const onEvents = {
+  id: automationId(EVENT_AUTOMATION),
+  name: 'Fix failing CI',
+  projectId: project.id,
+  schedule: null,
+  event: {
+    events: ['ci.failed', 'pull_request.changes_requested'],
+    branchPattern: 'orch/**',
+    providers: ['github'],
+    maxRunsPerHour: 4,
+  },
+  prompt: 'CI failed on {{pullRequest.url}} ({{checks.failing}}). Find the cause and fix it.',
+  agent: {},
+  enabled: true,
+  nextRunAt: null,
+  lastRun: histories[automationId(EVENT_AUTOMATION)]?.[0] ?? null,
+  createdAt: fixtureTime(-4000),
+  updatedAt: fixtureTime(-300),
+};
+
+/** Five schema-validated schedules and one event automation for the sample project, by name. */
 export const automations = AutomationListSchema.parse(
-  schedules.map((row, i) => {
-    const id = automationId(i + 1);
-    return {
-      id,
-      name: row.name,
-      projectId: project.id,
-      schedule: { cron: row.cron, timeZone: 'Europe/Paris' },
-      prompt: row.prompt,
-      agent: i === 1 ? { driver: 'codex' } : {},
-      enabled: row.enabled,
-      nextRunAt: row.next === null ? null : fixtureTime(row.next),
-      lastRun: histories[id]?.[0] ?? null,
-      createdAt: fixtureTime(-4000),
-      updatedAt: fixtureTime(-300),
-    };
-  }),
+  [
+    ...schedules.map((row, i) => {
+      const id = automationId(i + 1);
+      return {
+        id,
+        name: row.name,
+        projectId: project.id,
+        schedule: { cron: row.cron, timeZone: 'Europe/Paris' },
+        prompt: row.prompt,
+        agent: i === 1 ? { driver: 'codex' } : {},
+        enabled: row.enabled,
+        nextRunAt: row.next === null ? null : fixtureTime(row.next),
+        lastRun: histories[id]?.[0] ?? null,
+        createdAt: fixtureTime(-4000),
+        updatedAt: fixtureTime(-300),
+      };
+    }),
+    onEvents,
+  ].sort((a, b) => a.name.localeCompare(b.name)),
 );
 
 /** Default next three occurrences of the editor's 06:00 Paris schedule. */

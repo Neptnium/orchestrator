@@ -86,6 +86,24 @@ waiting_permission → stopping → stopped`, or `crashed` / `failed`. It may
   The session's automation toggles (`sessions.automation`) are read at each
   reading; what the server did by itself is in `pull_request_actions`. See "Pull requests"
   below.
+- **Automation**: a prompt a project runs by itself (`automations` table),
+  each run a new worker session of the project (`automation_runs`). Its
+  trigger is a cron schedule (a pg-boss schedule per enabled automation),
+  or a list of events with filters (branch pattern, provider) and a rate
+  limit. The events are the ones the server already observes: the pull
+  request sync's readings (CI failed or passed, opened, ready for review,
+  changes requested, merged), the session log's terminal statuses (a worker
+  finished or failed) and failed automation runs. The transaction that
+  changes the state records the event (`automation_events`, unique per
+  project and event id, kept only when an automation listens) and queues an
+  `automation.event` job that offers it to the project's event automations:
+  one receipt per automation and event (`automation_event_deliveries`), so a
+  redelivered webhook or a resync never starts a run twice. Every event
+  carries the chain of automations whose runs led to it (the sessions they
+  created are in `automation_sessions`), and is never offered to them: an
+  automation does not trigger itself, directly or through another. The
+  run's prompt gets the event's details as `{{variables}}`. See
+  docs/protocol.md, "Automations".
 
 Tonight creating a session creates one sandbox. Nothing in the schema, the
 protocol or the runner assumes one session per sandbox: every runner message
@@ -1006,6 +1024,5 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
   `apiKeyHelper`, Codex's provider `auth.command`) so it can be shorter-lived,
   and per-user keys from the agent accounts store (Q2, implementing
   `apiKeyFor`).
-- Event-triggered automations, session handoff, dev-server preview, team
-  features (audit log, budgets, policies), Redis EventBus for several server
-  instances and S3 BlobStore.
+- Session handoff, dev-server preview, team features (audit log, budgets,
+  policies), Redis EventBus for several server instances and S3 BlobStore.

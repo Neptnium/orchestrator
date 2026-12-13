@@ -4,8 +4,17 @@
 // reviews (a reviewer's "requested changes" counts, dated when first seen)
 // and its mergeability.
 import { randomBytes } from 'node:crypto';
-import type { PullRequestDetail, SessionDetail } from '@app/protocol';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  type Automation,
+  AutomationRunPageSchema,
+  AutomationSchema,
+  type PullRequestDetail,
+  type SessionDetail,
+} from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { EventLogService } from '../src/events/event-log.service.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import type { PullRequestRow } from '../src/pull-requests/pull-request-tables.js';
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
@@ -27,6 +36,11 @@ let test: SettingsTestServer;
 let fake: FakeGitLab;
 let project: FakeProject;
 let worker: SessionDetail;
+/** Event automations of the worker's project, on GitLab and on GitHub only. */
+let onGitLab: Automation;
+let onGitHub: Automation;
+let projectId: string;
+let mergeRequest: ReturnType<FakeGitLab['addMergeRequest']>;
 
 beforeAll(async () => {
   test = await startSettingsServer({ ORCH_ENVIRONMENT_KEY: KEY });
@@ -40,18 +54,77 @@ beforeAll(async () => {
   const created = await createProject(test.api, {
     repoUrl: 'https://example.com/acme/widgets.git',
   });
-  worker = await createSession(test.api, { projectId: created.id });
+  projectId = created.id;
+  const listen = async (name: string, providers: string[]) =>
+    AutomationSchema.parse(
+      await test.api.json(
+        'POST',
+        `/api/projects/${created.id}/automations`,
+        {
+          name,
+          prompt: 'Merge request {{pullRequest.number}}: {{event.kind}}',
+          agent: { driver: 'fake' },
+          event: {
+            events: [
+              'pull_request.opened',
+              'pull_request.review_requested',
+              'pull_request.changes_requested',
+              'ci.passed',
+            ],
+            providers,
+            maxRunsPerHour: 20,
+          },
+        },
+        [201],
+      ),
+    );
+  onGitLab = await listen('On GitLab', ['gitlab']);
+  onGitHub = await listen('On GitHub', ['github']);
+  worker = await startWorker();
   expect(worker.branch).not.toBeNull();
-  // The API takes public repository URLs only, and the fake is on a loopback
-  // address: the session row is pointed at it directly, and a row the
-  // dispatcher may already have made for the old URL is dropped.
+});
+
+/**
+ * Creates the worker session and points it at the fake.
+ *
+ * @remarks
+ * The API takes public repository URLs only, and the fake is on a loopback
+ * address: the session row is pointed at it directly, and a row the
+ * dispatcher may already have made for the old URL is dropped.
+ */
+async function startWorker(): Promise<SessionDetail> {
+  const session = await createSession(test.api, { projectId });
   await test.db
     .updateTable('sessions')
     .set({ repo_url: `https://${fake.host}/acme/widgets.git` })
-    .where('id', '=', worker.id)
+    .where('id', '=', session.id)
     .execute();
-  await test.db.deleteFrom('pull_requests').where('session_id', '=', worker.id).execute();
-});
+  await test.db.deleteFrom('pull_requests').where('session_id', '=', session.id).execute();
+  return session;
+}
+
+/** Waits until every event delivery and run launch settled, twice in a row. */
+async function settleEvents(): Promise<void> {
+  let quiet = 0;
+  await waitFor(async () => {
+    const { rows } = await sql<{ count: number }>`
+      select count(*)::int as count from pgboss.job
+      where name in ('automation.event', 'automation.launch')
+        and state in ('created', 'retry', 'active')
+    `.execute(test.db);
+    quiet = rows[0]?.count === 0 ? quiet + 1 : 0;
+    if (quiet >= 2) return true;
+    await sleep(100);
+    return undefined;
+  }, 'event deliveries to settle');
+}
+
+/** The runs events started, of one automation. */
+async function eventRuns(automation: Automation) {
+  return AutomationRunPageSchema.parse(
+    await test.api.json('GET', `/api/automations/${automation.id}/runs`),
+  ).runs.filter((run) => run.trigger === 'event');
+}
 
 afterAll(async () => {
   await stopSettingsServer(test);
@@ -110,7 +183,7 @@ describe('the pull request sync on GitLab', () => {
         { name: 'lint', status: 'failed', allowFailure: true },
       ],
     });
-    const merge = fake.addMergeRequest(project, {
+    const merge = (mergeRequest = fake.addMergeRequest(project, {
       sourceBranch: branch,
       title: 'feat: widgets',
       author: 'svc',
@@ -121,7 +194,7 @@ describe('the pull request sync on GitLab', () => {
         { username: 'cy', state: 'approved' },
       ],
       approvals: [{ username: 'cy', approvedAt: '2026-12-12T10:00:00.000Z' }],
-    });
+    }));
 
     const row = await syncNow();
     expect(row).toMatchObject({
@@ -170,5 +243,119 @@ describe('the pull request sync on GitLab', () => {
     expect(again.reviews.items.find((review) => review.author === 'bea')?.submittedAt).toBe(
       requested?.submittedAt,
     );
+  });
+
+  it('starts the GitLab event automations once per event of the merge request', async () => {
+    await settleEvents();
+    const runs = eventRuns;
+    const started = await runs(onGitLab);
+    expect(started.map((run) => run.event?.kind).sort()).toEqual([
+      'ci.passed',
+      'pull_request.changes_requested',
+      'pull_request.opened',
+      'pull_request.review_requested',
+    ]);
+    for (const run of started) {
+      expect(run.event).toMatchObject({
+        provider: 'gitlab',
+        branch: worker.branch,
+        session: { id: worker.id },
+      });
+    }
+    expect(
+      started.find((run) => run.event?.kind === 'pull_request.changes_requested')?.event,
+    ).toMatchObject({ review: { author: 'bea' } });
+    expect(await runs(onGitHub)).toEqual([]);
+  });
+
+  it('names a request for changes per project: a replaced session does not repeat it, a new one does', async () => {
+    const requests = async () =>
+      (await eventRuns(onGitLab))
+        .filter((run) => run.event?.kind === 'pull_request.changes_requested')
+        .map((run) => run.event?.id ?? '')
+        .sort();
+    const first = await requests();
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatch(/#1$/);
+
+    // The worker is deleted; a new one gets its branch and finds the merge
+    // request, with the same request for changes outstanding.
+    const branch = worker.branch;
+    const ended = worker.id;
+    await test.db.transaction().execute(async (tx) => {
+      await test.server.app.get(EventLogService).appendServerEvent(tx, ended, {
+        type: 'session.stopped',
+        payload: { reason: 'user' },
+      });
+    });
+    expect((await test.api.request('DELETE', `/api/sessions/${ended}`)).status).toBe(204);
+    worker = await startWorker();
+    expect(worker.branch).toBe(branch);
+    await syncNow();
+    await settleEvents();
+    expect(await requests()).toEqual(first);
+    expect(await eventRuns(onGitLab)).toHaveLength(4);
+
+    // The reviewer approves, then requests changes again: a new request.
+    mergeRequest.reviewers = [
+      { username: 'bea', state: 'approved' },
+      { username: 'cy', state: 'approved' },
+    ];
+    await syncNow();
+    mergeRequest.reviewers = [
+      { username: 'bea', state: 'requested_changes' },
+      { username: 'cy', state: 'approved' },
+    ];
+    await syncNow();
+    await syncNow();
+    await settleEvents();
+    const again = await requests();
+    expect(again).toHaveLength(2);
+    expect(again[1]).toMatch(/#2$/);
+    expect(again[1]?.replace(/#2$/, '')).toBe(first[0]?.replace(/#1$/, ''));
+  });
+
+  it('keeps review states while automations rest, and after a reviewer is removed', async () => {
+    const requests = async () =>
+      (await eventRuns(onGitLab))
+        .filter((run) => run.event?.kind === 'pull_request.changes_requested')
+        .map((run) => run.event?.id ?? '')
+        .sort();
+    const pause = async (enabled: boolean) => {
+      for (const automation of [onGitLab, onGitHub]) {
+        await test.api.json('PATCH', `/api/automations/${automation.id}`, { enabled });
+      }
+    };
+    expect(await requests()).toHaveLength(2);
+
+    // No automation listens while the reviewer approves; one listens again
+    // when they request changes again: a new request.
+    await pause(false);
+    mergeRequest.reviewers = [
+      { username: 'bea', state: 'approved' },
+      { username: 'cy', state: 'approved' },
+    ];
+    await syncNow();
+    await pause(true);
+    mergeRequest.reviewers = [
+      { username: 'bea', state: 'requested_changes' },
+      { username: 'cy', state: 'approved' },
+    ];
+    await syncNow();
+    await settleEvents();
+    expect((await requests()).at(-1)).toMatch(/#3$/);
+
+    // The reviewer is removed, then asked again and requests changes.
+    mergeRequest.reviewers = [{ username: 'cy', state: 'approved' }];
+    await syncNow();
+    mergeRequest.reviewers = [
+      { username: 'bea', state: 'requested_changes' },
+      { username: 'cy', state: 'approved' },
+    ];
+    await syncNow();
+    await settleEvents();
+    const all = await requests();
+    expect(all).toHaveLength(4);
+    expect(all.at(-1)).toMatch(/#4$/);
   });
 });

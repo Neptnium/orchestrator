@@ -6213,10 +6213,17 @@ the user's message, a `command` cue runs in the session's sandbox.
 
 ## Automations
 
-A project's scheduled prompts, under "Automations" in the sidebar
-(`packages/protocol/src/scheduled-automations.ts`; not the session toggles
-of "Session automation"). Each run creates a worker session of the project
-and sends it the prompt.
+A project's prompts that run by themselves, under "Automations" in the
+sidebar (`packages/protocol/src/scheduled-automations.ts` and
+`automation-events.ts`; not the session toggles of "Session automation"):
+on a cron schedule, or when an event happens (see "Event triggers"). Each
+run creates a worker session of the project and sends it the prompt.
+
+An automation has exactly one trigger: `schedule`, or `event`; the other
+is null (`hasOneAutomationTrigger`). A request names one of them:
+`CreateAutomationRequest` exactly one (400 otherwise), and
+`UpdateAutomationRequest` at most one, which replaces the trigger (a
+`schedule` makes it a scheduled automation, an `event` an event automation).
 
 ```json
 {
@@ -6224,6 +6231,7 @@ and sends it the prompt.
   "projectId": "7c1d…",
   "name": "Nightly triage",
   "schedule": { "cron": "0 6 * * *", "timeZone": "Europe/Paris" },
+  "event": null,
   "prompt": "Trie les issues ouvertes de la nuit et résume-les.",
   "agent": { "approvalMode": "auto" },
   "enabled": true,
@@ -6256,9 +6264,11 @@ with `Intl` (`TimeZoneSchema`), then by the scheduler, whose refusal is 422
 `invalid_schedule`.
 
 **Scheduling** is pg-boss on the server: one schedule per enabled
-automation of a project that is not archived
+scheduled automation of a project that is not archived
 (`schedule('automation.run', cron, { automationId }, { tz, key: automationId })`),
-removed when it is disabled, deleted or its project archived. `nextRunAt`
+removed when it is disabled, deleted, given an event trigger, or its
+project archived. A firing that finds its automation without a schedule
+records nothing. `nextRunAt`
 comes from the scheduler, as does `POST /api/automations/preview`, which
 lists the next times of a schedule before it is saved (`SchedulePreview`,
 up to 10, `previewSchedule`), so the editor shows when the schedule will fire.
@@ -6266,13 +6276,166 @@ up to 10, `previewSchedule`), so the editor shows when the schedule will fire.
 **Limits.** 20 automations per project (`limit_reached`), a name of 1 to
 100 characters, a prompt of up to 20,000.
 
-**A run** (`AutomationRun`): when the schedule fires (`trigger:
-"schedule"`) or on `POST /api/automations/:id/run` (`manual`), the server:
+### Event triggers
 
-1. skips it when the project is archived (`project_archived`) or the
-   automation's previous run is still `starting` or `running`
-   (`previous_run_active`): runs never overlap, and a manual run then
-   answers 409 `run_in_progress`. If a previous run is still `starting`
+An event automation starts on events the server already observes, instead
+of a schedule. Its trigger (`AutomationEventTrigger`):
+
+```json
+{
+  "events": ["ci.failed", "pull_request.changes_requested"],
+  "branchPattern": "orch/**",
+  "providers": ["github"],
+  "maxRunsPerHour": 4
+}
+```
+
+| `events` item                    | Recorded when                                                                                                                                                                                                         | Event id                                                      |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `ci.failed`                      | a reading of a session's pull (or merge) request finds every check of its head commit finished, and some failed, and this result is not the last one stored (`pull_requests.ci_occurrence`: another head, or a rerun) | `ci.failed:<provider>:<repo>#<n>:<head>:<checks>`             |
+| `ci.passed`                      | the same, every check passed                                                                                                                                                                                          | `ci.passed:<provider>:<repo>#<n>:<head>:<checks>`             |
+| `pull_request.opened`            | a pull request is linked to the session (opened by the agent or the user, or found on its branch) while open or draft                                                                                                 | `pull_request.opened:<provider>:<repo>#<n>`                   |
+| `pull_request.review_requested`  | it is ready for review: linked open (not a draft), or a draft marked ready                                                                                                                                            | `…review_requested:<provider>:<repo>#<n>:<head>:<updated>`    |
+| `pull_request.changes_requested` | a review that requests changes appears (on the git host, or a built-in review)                                                                                                                                        | `…changes_requested:<provider>:<repo>#<n>:<review>#<episode>` |
+| `pull_request.merged`            | it is merged (also when it is linked already merged)                                                                                                                                                                  | `pull_request.merged:<provider>:<repo>#<n>`                   |
+| `session.finished`               | a worker session of the project reaches `stopped`                                                                                                                                                                     | `session.finished:<session>`                                  |
+| `session.failed`                 | a worker session of the project reaches `failed` or `crashed`                                                                                                                                                         | `session.failed:<session>`                                    |
+| `automation.run_failed`          | a run of an automation of the project becomes `failed` (`session_not_created`, `session_failed`, `turn_failed`), whoever reads it first (the tracker, an admission, or the deletion of its session)                   | `automation.run_failed:<run>`                                 |
+
+`<repo>` is `owner/name` as the provider names it; an id longer than 400
+characters has its scope replaced by its SHA-256. The last part names the
+occurrence, the same at every reading of it, so a resync or a redelivery
+finds the same id and a new occurrence gets a new one: `<checks>` is a
+digest of the check runs' ids and the commit statuses' report times
+(`checksOccurrence`: a rerun on the same head commit that fails again is
+another event, even when it finished between two readings; whether a check
+still ran is read from every check, not from the 200 a copy keeps; while
+the server's identity may not read a check source, check runs or commit
+statuses, the result is unknown: no CI event, and the last one stays),
+`<updated>` the host's last change time, `<episode>` how many times the
+review requested changes, counted per project and pull request
+(`automation_review_states`): a reviewer who requests changes again after
+an approval is another event (GitLab keeps one review per reviewer, with no
+submission time), and a session that replaces a deleted one, or a second
+session on the pull request, finds the same episode. The states are kept
+whether or not an automation listens, and a reviewer a complete reading no
+longer lists becomes `absent`: asked again, their request is a new one. "Review requested" is the
+pull request becoming ready for review: the server does not read the
+reviewers a pull request asks for.
+
+**Filters.** An automation gets the events of its own project only (it
+belongs to one). `branchPattern`, when set, must match the event's branch:
+the pull request's source branch, or the session's branch
+(`branchPatternMatches`: `*` matches any characters but `/`, `**` any
+characters, every other character itself; at most 255 characters, no space,
+at most two `*` in a row). `providers`, when not empty, must hold the
+event's provider (`github`, `gitlab`): the pull request's, or that of the
+session's pull request. An event without a branch (a run that failed before
+creating its session) or a provider (a session without a pull request) does
+not pass a filter that asks for one. `automationEventMatches` applies the
+kind, branch and provider filters.
+
+**Delivery.** The transaction that changes what an event is about (the
+pull request copy, the session status, the run) records it, so it is
+recorded exactly when its change commits:
+
+1. it is kept only when an enabled event automation of its project lists
+   its kind (an archived project's automations rest, as its schedules do),
+   in `automation_events`, unique by project and id: the same
+   event recorded again (a redelivered webhook, a resync, a retried job)
+   does nothing, and two projects on one repository each keep theirs. The
+   row keeps the automations that listened then (`listeners`);
+2. a new row queues one `automation.event` job, which offers it to those
+   automations only (one created while the job waited does not get it), in
+   id order, under each one's row lock: an automation now disabled, one it
+   no longer matches, or one whose own runs led to it, gets nothing;
+3. an automation it matches records a receipt
+   (`automation_event_deliveries`, unique per automation and event: a
+   second delivery stops here) and a run with `trigger: "event"`, its
+   `scheduledFor` the time the event was observed and `event` the event:
+   `starting`, or `skipped` with `project_archived`, with
+   `previous_run_active` while a manual or scheduled run of the automation
+   is `starting` or `running`, or with `rate_limited` when the automation
+   already started `maxRunsPerHour` runs in the last 60 minutes (1 to 20,
+   default 4; counted over admitted starts kept on the automation, whatever
+   the history keeps).
+
+Event runs may overlap each other, never a manual or scheduled run: the
+rate limit bounds them, and the minimum interval does not apply. A schedule
+or manual run is still skipped while any run of the automation is
+`starting` or `running`.
+
+**Loops.** An automation never runs on an event its own runs led to. Each
+event carries the chain of automations whose runs caused it: the session
+an automation run created keeps the run's chain followed by the automation
+(`automation_sessions`), every event about that session or its pull request
+carries it, and the failure of a run carries the run's chain followed by its
+automation. An event is never offered to an automation of its chain, so a
+cycle (A's failure starts B, B's failure starts A) stops after one round.
+
+**Variables.** A run an event started renders the prompt with the event's
+details (`renderAutomationPrompt`), cut to 20,000 characters: each
+`{{name}}` (spaces allowed inside the braces) of `AUTOMATION_PROMPT_VARIABLES`
+becomes its value, on one line (control characters become spaces); a
+variable the event has no value for becomes empty; any other `{{…}}` stays
+as written. A value is never read again, so a pull request title holding
+`{{…}}` stays text. A manual run sends the prompt as written. A prompt that
+renders empty (only variables the event has no value for) fails the run
+with `session_not_created` before any session is created: a runner refuses
+an empty prompt.
+
+| Variable                                                                                                      | Value                                                    |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `event.kind`, `event.id`, `event.occurredAt`, `event.provider`, `event.branch`                                | the event                                                |
+| `session.id`, `session.title`                                                                                 | the session it is about                                  |
+| `pullRequest.number`, `pullRequest.url`, `pullRequest.title`, `pullRequest.headSha`, `pullRequest.baseBranch` | its pull request, or the session's                       |
+| `checks.failing`                                                                                              | failing check names, comma-separated (`ci.failed`)       |
+| `review.author`                                                                                               | who requested changes (`pull_request.changes_requested`) |
+| `failedRun.automation`, `failedRun.reason`, `failedRun.message`                                               | the failed run (`automation.run_failed`)                 |
+
+Titles, branch names, authors and check names come from the git host:
+they are untrusted text inside the prompt.
+
+**The run's event** (`AutomationEvent`, on `AutomationRun.event`; null for
+the other triggers, and only then, `consistentAutomationRunTrigger`):
+
+```json
+{
+  "id": "ci.failed:github:acme/widgets#12:2f0c1d3a8b9e4f5a6b7c8d9e0f1a2b3c4d5e6f7a",
+  "kind": "ci.failed",
+  "occurredAt": "2026-12-12T09:00:00.000Z",
+  "provider": "github",
+  "branch": "orch/fix-login/root",
+  "session": { "id": "0190c6b2-…", "title": "Fix the login" },
+  "pullRequest": {
+    "number": 12,
+    "url": "https://github.com/acme/widgets/pull/12",
+    "title": "Fix the login",
+    "headSha": "2f0c1d3a8b9e4f5a6b7c8d9e0f1a2b3c4d5e6f7a",
+    "baseBranch": "main"
+  },
+  "failingChecks": ["build"],
+  "review": null,
+  "failedRun": null
+}
+```
+
+The server keeps observed events and receipts 30 days
+(`AUTOMATION_EVENT_RETENTION_DAYS`, the hourly `automations.retain` job):
+a source records an event once, on a change of what it stored, so a
+receipt only turns away a delivery that comes again within minutes.
+
+### Runs
+
+**A run** (`AutomationRun`): when the schedule fires (`trigger:
+"schedule"`), on `POST /api/automations/:id/run` (`manual`, also for an
+event automation), or for an event (`event`, see "Event triggers"), the
+server:
+
+1. skips a schedule or manual run when the project is archived
+   (`project_archived`) or a run of the automation is still `starting` or
+   `running` (`previous_run_active`): such runs never overlap, and a manual
+   run then answers 409 `run_in_progress`. If a previous run is still `starting`
    with no pending launch job, mark it failed with `session_not_created`
    before checking for overlap. Under the same per-automation lock, compare
    the prospective start with the last admitted run's `startedAt` using
@@ -6289,8 +6452,9 @@ up to 10, `previewSchedule`), so the editor shows when the schedule will fire.
    `resolveSessionAgent(automation.agent, project worker agent)`. When that
    fails (the sandbox limit, a driver unavailable) the run is `failed`,
    `session_not_created`, with the reason in `message`;
-3. queues the prompt with the source `automation` (`automationId`, `runId`,
-   `name`; see "Prompt sources") and marks the run `running`;
+3. queues the prompt (rendered with the event's variables for an event
+   run) with the source `automation` (`automationId`, `runId`, `name`; see
+   "Prompt sources") and marks the run `running`;
 4. follows the session (`automationRunOutcome(events, promptCommandId)`):
    the prompt's turn ending with `end_turn` gives `succeeded`; with
    `error`, `refusal` or `max_tokens`, `failed` (`turn_failed`); the turn

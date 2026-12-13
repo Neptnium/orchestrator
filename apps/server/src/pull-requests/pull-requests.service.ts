@@ -14,6 +14,7 @@ import {
 } from '@app/protocol';
 import { sql, type Updateable } from 'kysely';
 import type { JobWithMetadata } from 'pg-boss';
+import { AutomationEventsService } from '../automations/automation-events.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -313,6 +314,7 @@ export class PullRequestsService {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
+    @Inject(AutomationEventsService) private readonly automationEvents: AutomationEventsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
@@ -517,6 +519,8 @@ export class PullRequestsService {
           : linkColumns(link.pull.number, origin, copy, now)),
         host: link.host,
         linked_at: same ? (before.linked_at ?? now) : now,
+        // Another pull request: its CI is compared with nothing stored.
+        ...(same ? {} : { checks_pending: null, ci_occurrence: null }),
         repo_owner: link.repository.owner,
         repo_name: link.repository.name,
         repository_checked_at: now,
@@ -537,6 +541,40 @@ export class PullRequestsService {
           copy,
         );
         announced = await this.announce(tx, link.sessionId, link.pull.number, changes);
+        // The opening answer has no checks or reviews: only the events of the
+        // link itself (opened, ready for review, merged) can show here.
+        await this.automationEvents.recordPullRequest(tx, {
+          sessionId: link.sessionId,
+          provider: link.host,
+          repository: link.repository,
+          before: {
+            number: before?.state == null ? null : before.number,
+            state: before?.state ?? null,
+            head_sha: before?.state == null ? null : before.head_sha,
+            checks_state: null,
+            checks: [],
+            checks_pending: null,
+            ci_occurrence: null,
+            reviews: [],
+          },
+          after: {
+            number: link.pull.number,
+            state: copy.state,
+            head_sha: copy.head_sha,
+            checks_state: copy.checks_state,
+            checksPending: null,
+            checksKey: null,
+            updatedAt: copy.host_updated_at.toISOString(),
+            reviews: [],
+          },
+          pull: {
+            url: copy.url,
+            title: copy.title,
+            headRef: copy.head_ref,
+            baseRef: copy.base_ref,
+          },
+          failingChecks: [],
+        });
       }
     }
     if (link.commandId !== null) {

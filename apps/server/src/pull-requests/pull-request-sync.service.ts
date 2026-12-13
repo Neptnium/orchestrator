@@ -13,6 +13,7 @@ import {
 import { sql, type Updateable } from 'kysely';
 import type { JobWithMetadata } from 'pg-boss';
 import { z } from 'zod';
+import { AutomationEventsService } from '../automations/automation-events.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -58,6 +59,7 @@ import {
   toPullRequestCopy,
   UnusablePullRequestError,
 } from './pull-request-mapping.js';
+import { checksOccurrence, ciOccurrence } from './pull-request-events.js';
 import { errorBackoffMs, syncPeriodMs, unservedRetryMs } from './pull-request-schedule.js';
 import type { PullRequestPart, PullRequestRow, PullRequestsTable } from './pull-request-tables.js';
 import {
@@ -321,6 +323,7 @@ export class PullRequestSyncService {
     @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
+    @Inject(AutomationEventsService) private readonly automationEvents: AutomationEventsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
@@ -1018,6 +1021,42 @@ export class PullRequestSyncService {
     };
     const reviewItems =
       snapshot.comments === null ? null : reviewItemsOf(snapshot.reviews, snapshot.comments);
+
+    // Event automations, decided against the locked row like the changes. A
+    // superseded reading records them too: the copy it stored is what the
+    // next reading compares with, and each event names the head it saw.
+    // A check source the server's identity may not read (checks without
+    // statuses, or the reverse) leaves the result unknown: a failing status
+    // it cannot see must not let the checks it can see pass.
+    const checksRead =
+      snapshot.validators.checkRuns !== UNREADABLE && snapshot.validators.statuses !== UNREADABLE;
+    const after = {
+      number,
+      state: copy.state,
+      head_sha: copy.head_sha,
+      checks_state: copy.checks_state,
+      checksPending: checksRead ? pr.checks.pending : null,
+      checksKey: checksRead ? checksOccurrence(snapshot.checkRuns, snapshot.status) : null,
+      updatedAt: copy.host_updated_at.toISOString(),
+      reviews: copy.reviews,
+    };
+    await this.automationEvents.recordPullRequest(tx, {
+      sessionId: session.id,
+      provider: read.host,
+      repository: read.repository,
+      before: row,
+      after,
+      pull: { url: copy.url, title: copy.title, headRef: copy.head_ref, baseRef: copy.base_ref },
+      failingChecks: pr.checks.failing.map((check) => check.name),
+    });
+    // What the next reading compares with: a completed result is kept until
+    // another one (an unknown result keeps it too); another pull request
+    // starts from none.
+    const ci = ciOccurrence(after);
+    if (checksRead) patch.checks_pending = pr.checks.pending;
+    else if (row.number !== number) patch.checks_pending = null;
+    if (ci !== null) patch.ci_occurrence = ci;
+    else if (row.number !== number) patch.ci_occurrence = null;
 
     // "Since the checks last passed", "since it last merged cleanly".
     if (copy.checks_state === 'passing') memory.ciFixAttempts = 0;

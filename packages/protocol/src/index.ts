@@ -50,6 +50,7 @@ export * from './redaction.js';
 export * from './reviews.js';
 export * from './runner.js';
 export * from './runner-tokens.js';
+export * from './automation-events.js';
 export * from './scheduled-automations.js';
 export * from './scripts.js';
 export * from './session-meta.js';
