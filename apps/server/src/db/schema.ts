@@ -372,7 +372,7 @@ export interface SourceControlConnectionsTable {
   removed_at: NullableTimestamp;
 }
 
-/** Table `sso_providers`: the OpenID Connect providers of the instance (`0902-sso`). */
+/** Table `sso_providers`: the OpenID Connect providers of the instance (`0034-sso`). */
 export interface SsoProvidersTable {
   id: string;
   /** Names its routes; fixed. */
