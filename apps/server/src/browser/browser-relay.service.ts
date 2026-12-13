@@ -40,7 +40,7 @@ import {
 
 /** The server pings every viewer this often; one that did not answer the previous ping is dropped. */
 const VIEWER_PING_MS = 15_000;
-/** How often an open viewer stream rechecks its login session, and the longest a check may take. */
+/** The login poll interval and the minimum age of a stalled check. */
 const AUTH_POLL_MS = 1000;
 /** How often the server rechecks that watched sessions still exist, in case a bus signal was lost. */
 const SAFETY_POLL_MS = 10_000;
@@ -73,8 +73,8 @@ interface Viewer {
   token: string;
   /** False from a ping until its pong. */
   alive: boolean;
-  /** True while a login check is in progress. */
-  checking: boolean;
+  /** Monotonic start time of the current login check, or null when idle. */
+  checkStartedAt: number | null;
   /** Stops frames until a signaled project access change has been checked. */
   accessPaused: boolean;
   /** An access signal landed during an earlier authorization read. */
@@ -185,7 +185,7 @@ export class BrowserRelay implements OnModuleDestroy {
           continue;
         for (const viewer of watch.viewers) {
           viewer.accessPaused = true;
-          if (viewer.checking) viewer.checkAgain = true;
+          if (viewer.checkStartedAt !== null) viewer.checkAgain = true;
           else this.checkViewer(watch, viewer);
         }
       }
@@ -433,7 +433,13 @@ export class BrowserRelay implements OnModuleDestroy {
    * @param token - Login cookie the stream was opened with.
    */
   private attach(socket: WebSocket, session: WatchedSession, token: string): void {
-    const viewer: Viewer = { socket, token, alive: true, checking: false, accessPaused: false };
+    const viewer: Viewer = {
+      socket,
+      token,
+      alive: true,
+      checkStartedAt: null,
+      accessPaused: false,
+    };
     socket.on('error', () => undefined);
     socket.on('pong', () => {
       viewer.alive = true;
@@ -653,8 +659,10 @@ export class BrowserRelay implements OnModuleDestroy {
   private checkLogins(): void {
     for (const watch of this.watches.values()) {
       for (const viewer of watch.viewers) {
-        if (viewer.checking) {
-          viewer.socket.close(1008, 'login check stalled');
+        if (viewer.checkStartedAt !== null) {
+          if (performance.now() - viewer.checkStartedAt >= AUTH_POLL_MS) {
+            viewer.socket.close(1008, 'login check stalled');
+          }
           continue;
         }
         this.checkViewer(watch, viewer);
@@ -663,7 +671,7 @@ export class BrowserRelay implements OnModuleDestroy {
   }
 
   private checkViewer(watch: Watch, viewer: Viewer): void {
-    viewer.checking = true;
+    viewer.checkStartedAt = performance.now();
     viewer.checkAgain = false;
     void this.auth
       .userForToken(viewer.token)
@@ -681,7 +689,7 @@ export class BrowserRelay implements OnModuleDestroy {
         if (!valid) viewer.socket.close(1008, 'login session ended');
         else if (viewer.checkAgain && watch.viewers.has(viewer)) this.checkViewer(watch, viewer);
         else {
-          viewer.checking = false;
+          viewer.checkStartedAt = null;
           viewer.accessPaused = false;
         }
       });

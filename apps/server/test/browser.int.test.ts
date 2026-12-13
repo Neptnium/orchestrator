@@ -22,6 +22,7 @@ import {
   type BrowserRpcResult,
   type BrowserViewerMessage,
   type EventsPage,
+  type Project,
   type SessionDetail,
 } from '@app/protocol';
 import {
@@ -44,6 +45,7 @@ import {
   DEFAULT_RELAY_FRAMES_PER_SECOND,
   LARGEST_BROWSER_FRAME_BYTES,
 } from '../src/browser/frame-rate-limiter.js';
+import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import { JsonLogger } from '../src/common/logger.js';
 import { secrets } from '../src/common/secrets.js';
 import type { AppConfig } from '../src/config/config.js';
@@ -433,6 +435,58 @@ describe('browser commands', () => {
 });
 
 describe('viewer stream', () => {
+  it('keeps viewers connected when a project access recheck has just started', async () => {
+    const project = await api.json<Project>('POST', '/api/projects', {
+      name: 'Browser access recheck',
+      repoUrl: 'https://example.test/team/repo',
+    });
+    const target = await api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'Project viewer',
+      projectId: project.id,
+    });
+    await waitForSandboxStart(api, target.id);
+    const projectRunner = runnerOf(target);
+    try {
+      await projectRunner.connect([], ['browser']);
+      const viewer = await open(target.id);
+      const streamId = await acceptStream(projectRunner);
+      await waitFor(() => viewer.ready[0], 'project viewer ready');
+
+      const auth = server.app.get(AuthService);
+      const lookUp = auth.userForToken.bind(auth);
+      let releaseCheck = (): void => undefined;
+      const pending = new Promise<void>((resolve) => {
+        releaseCheck = resolve;
+      });
+      const check = vi.spyOn(auth, 'userForToken').mockImplementationOnce(async (token) => {
+        await pending;
+        return lookUp(token);
+      });
+      try {
+        server.app.get<EventBus>(EVENT_BUS).publish('project.access_changed', { projectId: null });
+        await waitFor(() => (check.mock.calls.length > 0 ? true : undefined), 'access recheck');
+        // Run the watchdog immediately, as when a signal arrives just before its next tick.
+        const relay = server.app.get(BrowserRelay);
+        const tick = Reflect.get(relay, 'checkLogins') as () => void;
+        tick.call(relay);
+      } finally {
+        releaseCheck();
+        check.mockRestore();
+      }
+
+      let seq = 0;
+      await waitFor(() => {
+        expect(viewer.closed).toBeNull();
+        if (viewer.frames[0] !== undefined) return viewer.frames[0];
+        sendFrame(frame(streamId, ++seq, { sessionId: target.id }), projectRunner);
+        return undefined;
+      }, 'project viewer receives frames after the recheck');
+    } finally {
+      await projectRunner.close();
+      await api.request('POST', `/api/sessions/${target.id}/stop`);
+    }
+  });
+
   it('relays frames while routine viewer authorization is still pending', async () => {
     await runner.connect([], ['browser']);
     const viewer = await open();
