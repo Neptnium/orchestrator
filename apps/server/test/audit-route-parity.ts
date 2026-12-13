@@ -3,6 +3,7 @@ import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { ModulesContainer } from '@nestjs/core';
 import { ROUTE_ACCESS } from '@app/protocol';
 import { expect } from 'vitest';
+import { BudgetsService } from '../src/budgets/budgets.service.js';
 import { auditPermissionAnswer } from '../src/audit/permission-answer.js';
 import { DataDeletion } from '../src/data-lifecycle/data-deletion.js';
 import { DataExports } from '../src/data-lifecycle/data-exports.js';
@@ -38,6 +39,8 @@ const exceptions: Readonly<Record<string, string>> = {
     'Consumes the already sealed code for the pending sign-in.',
   'POST /api/runner/sessions/:sessionId/git-credential':
     'Each issuance is recorded in the dedicated git_credential_issuances ledger.',
+  'POST /api/runner/sessions/:sessionId/turn-admission':
+    'Checks the current budget and event watermark for an authenticated runner.',
   'POST /api/runner/sessions/:id/artifacts': 'Stores a session output through runner admission.',
   'POST /api/webhooks/github': 'Signed provider event intake; synchronizes repo and session state.',
   'POST /api/webhooks/github/:id': 'Signed provider event intake for a registered connection.',
@@ -197,6 +200,10 @@ const delegated = new Map<string, AuditDelegate>([
       method: 'download',
       next: archiveAudit,
     },
+  ],
+  [
+    'PUT /api/organizations/:id/usage/limits/:scope/:scopeId',
+    { call: 'this.budgets.update(', target: BudgetsService.prototype, method: 'update' },
   ],
 ]);
 

@@ -1,4 +1,4 @@
-import { INVITATION_PAGE_PATH } from '@app/protocol';
+import { BUDGETS_SETTINGS_PAGE_PATH, INVITATION_PAGE_PATH } from '@app/protocol';
 import { createRoute } from '@tanstack/react-router';
 import { shellRoute } from '../../app/shell-route';
 import { rootRoute } from '../../routes/root';
@@ -50,6 +50,13 @@ export const secrets = createRoute({
   getParentRoute: () => shellRoute,
   path: '/settings/organization/secrets',
   component: () => <OrganizationSettings section="secrets" />,
+});
+
+/** The organization usage and budgets route. */
+export const usage = createRoute({
+  getParentRoute: () => shellRoute,
+  path: BUDGETS_SETTINGS_PAGE_PATH,
+  component: () => <OrganizationSettings section="usage" />,
 });
 /** The public invitation acceptance route. */
 export const invite = createRoute({

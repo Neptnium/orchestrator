@@ -1821,6 +1821,79 @@ periodic login check of its relay, so a member demoted to viewer, or
 removed, stops receiving frames. Sessions a removed member started stay in
 the project.
 
+### Organization usage and budgets
+
+Organization owners and admins have `budgets.read` and `budgets.manage`.
+An instance administrator needs one of these organization roles to see the
+organization's project and member consumption. Project-less chats and
+credential sign-in sandboxes do not belong to an organization.
+
+| Method and path                                           | Request                                                         | Response                                                                                            |
+| --------------------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `GET /api/organizations/:id/usage`                        | `month=YYYY-MM`, optional `period=day\|month` (default `month`) | `BudgetUsage` with organization, project and member breakdowns, current limits and live concurrency |
+| `GET /api/organizations/:id/usage/export`                 | Same filters                                                    | CSV with the day or month, scope, ID, label, tokens, turns, gateway requests and estimated USD      |
+| `PUT /api/organizations/:id/usage/limits/:scope/:scopeId` | `UpdateBudget`                                                  | 204; writes `budget.update` to the organization's audit log                                         |
+
+`scope` is `organization`, `project` or `member`. For `organization`, both IDs
+must name the same organization. Limits are replaced for one scope at a time.
+A null limit is unlimited. A zero concurrency quota closes that scope to new
+allocations. A project may set monthly budgets. The organization and each
+member may also set independent concurrent session and sandbox quotas.
+Provisioning and stopping resources occupy their slots until terminal, and
+a dormant orchestrator conversation occupies neither slot.
+
+Monthly budgets use UTC and can cap recorded tokens, estimated USD or both.
+The gateway and runner do not report billed USD. An organization can supply
+blended input and output rates in USD per million tokens to estimate costs.
+Those rates apply to all models and reporting periods, including cached tokens
+at the input rate. Changing the rates recalculates estimates and USD budget
+consumption. USD limits require rates. Blank rates leave costs unavailable.
+Report counts are exact decimal strings and reflect the materialization job,
+normally within a minute. CSV contains the same rows and escapes spreadsheet
+formulas in labels.
+
+Projects and members accumulate usage within their organization. Usage
+belongs to the session owner whose account or key pays for it, including
+prompts sent by collaborators or automations. Turn tokens are counted for
+direct drivers, when available. Gateway tokens come from the provider
+response, avoiding double counting turn totals. Anthropic cache reads and
+writes are included in input tokens. OpenAI already includes cached tokens in
+input tokens. A gateway request without reported tokens contributes only to
+the request count. Personal subscription meters remain account snapshots.
+
+The admission checks use current committed counters regardless of the report's
+refresh schedule. When an applicable cap is reached, new prompts get 429
+`budget_exhausted` with the scope, and new gateway requests get the same code
+in the vendor's error shape. New resource allocations at quota get 429
+`quota_exhausted` with the scope and resource. Existing resources are not
+stopped when an administrator lowers a quota. A budget refusal skips an
+automatic prompt for pull request fixes, built-in reviews, review comment
+delivery or a waiting worker while still recording the checks, review effects or worker
+cursor. A later pull request sync can reconsider a fix when budget is
+available.
+
+A running direct turn can finish, and a gateway request admitted before the
+limit can finish streaming. Each subsequent gateway request is checked, even
+within a running turn. Simultaneous admitted work and delayed or unavailable
+provider readings can put recorded consumption over a cap. A runner that
+receives `turnAdmission` in `welcome` rechecks a queued prompt at
+`POST /api/runner/sessions/:sessionId/turn-admission`, using its own bearer
+credential and committing prior events first. It receives 204 on admission,
+409 while the prior events are uncommitted, or 429 at the usage limit. It
+keeps the prompt queued through transient network or server failures,
+retrying until the session shuts down or the server gives a definitive
+answer. A definitive refusal writes `prompt.cancelled`. Older runners still
+get prompt submission and gateway checks, and can finish prompts already
+admitted to their queue. Recreating their sandboxes enables the turn-start
+check.
+
+A monthly soft threshold defaults to 80%. The reporting job offers one
+`budget_threshold` notification per recipient and scope each UTC month.
+Organization owners and admins receive warnings for every scope, and an
+affected current member receives their own warning. The notification centre,
+Web Push, Slack and Teams use their normal delivery settings and project
+routing overrides.
+
 ### Organizations and members
 
 | Method and path                                 | Body                            | Response                                                                                |
@@ -6005,7 +6078,7 @@ agent.
 | `not_found`          | server | the named worker is outside the project or the creator lost project access      |
 | `session_closed`     | server | the asking session ended, or is stopping and the request would change something |
 | `worker_closed`      | server | the worker is stopping or ended; it takes no message                            |
-| `limit_reached`      | server | the orchestrator already has as many workers alive as allowed                   |
+| `limit_reached`      | server | a live-worker limit, sandbox limit, usage budget or quota was reached           |
 | `driver_unavailable` | server | the server cannot start a session with the driver asked for                     |
 | `unsupported`        | server | worker runner capabilities are unknown or lack `orchestrator.prompts`           |
 | `invalid_request`    | server | the request cannot be served as asked                                           |
@@ -6016,6 +6089,11 @@ agent.
 
 A runner treats a response whose `op` differs from the request's as
 `internal`, and ignores one it no longer waits for.
+
+On `limit_reached`, the message identifies the limit that blocked the request.
+Both `create_worker` and `message_worker` report the applicable monthly budget
+when it prevents a prompt from being queued. `create_worker` also reports
+organization or member quotas when they prevent provisioning.
 
 ### In the timelines
 

@@ -16,6 +16,9 @@ import {
   type AgentCredentialPayload,
   AgentCredentialPayloadSchema,
   AgentCredentialResponseSchema,
+  BudgetUsageSchema,
+  budgetUsagePath,
+  type Me,
   ModelGatewayAnthropicErrorSchema,
   ModelGatewayOpenAiErrorSchema,
   type SessionDetail,
@@ -25,6 +28,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BudgetRollups } from '../src/budgets/budget-rollups.service.js';
 import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import { EXPIRED_SECRET_RETENTION_MS, secrets } from '../src/common/secrets.js';
 import { ModelProviderTransport } from '../src/model-gateway/model-provider-transport.js';
@@ -196,7 +200,7 @@ async function gatewaySession(
   driver: 'claude-code' | 'codex',
   capabilities = CAPABILITIES,
   projectId?: string,
-): Promise<{ session: SessionDetail; token: string }> {
+) {
   const session = await createSession(test.api, { driver, projectId });
   const { runner } = await attach(test, session, capabilities);
   await runner.emit(session.id, 2, READY);
@@ -207,7 +211,7 @@ async function gatewaySession(
   expect(payload?.variables).toHaveLength(1);
   expect(variable?.name).toBe(driver === 'claude-code' ? 'ANTHROPIC_AUTH_TOKEN' : 'OPENAI_API_KEY');
   expect(variable?.value).toMatch(/^mgw_[A-Za-z0-9_-]{43}$/);
-  return { session, token: variable?.value ?? '' };
+  return { runner, session, token: variable?.value ?? '' };
 }
 
 /** Sends a request to the gateway as an agent CLI does. */
@@ -336,6 +340,61 @@ describe('which sessions use the gateway', () => {
 });
 
 describe('relaying', () => {
+  it('records gateway tokens once and refuses an exhausted project before contacting the vendor', async () => {
+    const project = await createProject(test.api);
+    const me = await test.api.json<Me>('GET', '/api/auth/me');
+    const usagePath = budgetUsagePath(me.currentOrganization?.id ?? '');
+    const configured = await test.api.request('PUT', `${usagePath}/limits/project/${project.id}`, {
+      monthlyTokens: 592,
+      monthlyUsd: null,
+      softPercent: 80,
+      concurrentSessions: null,
+      concurrentSandboxes: null,
+    });
+    expect(configured.status).toBe(204);
+    const { runner, session, token } = await gatewaySession(
+      'claude-code',
+      CAPABILITIES,
+      project.id,
+    );
+    const body = { model: 'budgets', stream: true, max_tokens: 64, messages: [] };
+    const accepted = await gateway('/anthropic/v1/messages', token, body);
+    expect(accepted.status).toBe(200);
+    await accepted.text();
+    await runner.emit(session.id, 4, [
+      { type: 'turn.started', payload: { turnId: 'gateway-turn' } },
+      {
+        type: 'turn.completed',
+        payload: {
+          turnId: 'gateway-turn',
+          stopReason: 'end_turn',
+          usageSource: 'gateway',
+          usage: { inputTokens: 550, outputTokens: 42 },
+        },
+      },
+    ]);
+    const before = fake.requests.length;
+    await anthropicRefusal(
+      await gateway('/anthropic/v1/messages', token, body),
+      429,
+      'budget_exhausted',
+    );
+    expect(fake.requests.length).toBe(before);
+    await test.server.app.get(BudgetRollups).refresh();
+    const month = new Date().toISOString().slice(0, 7);
+    const report = BudgetUsageSchema.parse(
+      await test.api.json('GET', `${usagePath}?month=${month}`),
+    );
+    expect(
+      report.rows.find(({ scope, id }) => scope === 'project' && id === project.id),
+    ).toMatchObject({
+      inputTokens: '550',
+      outputTokens: '42',
+      turns: '1',
+      requests: '1',
+    });
+  });
+
   it('streams an Anthropic answer as it comes, with the key in place of the token', async () => {
     const { session, token } = await gatewaySession('claude-code');
     const requestBody = { model: 'hold', stream: true, max_tokens: 64, messages: [] };

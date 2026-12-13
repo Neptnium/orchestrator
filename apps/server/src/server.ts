@@ -41,6 +41,7 @@ import {
   ChatDestinationsService,
   SLACK_INTERACTIONS_PATH,
 } from './notifications/chat-destinations.service.js';
+import { BudgetRollups } from './budgets/budget-rollups.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { PushService } from './notifications/push.service.js';
 import { httpObservability } from './observability/http-observability.js';
@@ -214,6 +215,7 @@ export async function startServer(
   await jobs.start();
   await modelGateway.start();
   await app.get(NotificationsService).start();
+  await app.get(BudgetRollups).start();
   await app.get(PushService).start();
   await app.get(ChatDeliveryService).start();
   await app.get(AttachmentRetentionService).start();

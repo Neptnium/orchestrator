@@ -3,7 +3,6 @@ import { organizationActor } from '../organizations/organization-access.js';
 import { createHash } from 'node:crypto';
 import {
   HttpException,
-  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
@@ -201,6 +200,10 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     const serving = this.serve(sandboxId, message).catch((error: unknown) => {
       if (error instanceof Replayed) return error.result;
       if (error instanceof ToolRefusal) return toolFailure(error.code, error.message);
+      if (error instanceof HttpException) {
+        const refusal = this.sessionRefusal(error, message.request.op);
+        if (refusal !== null) return toolFailure(refusal.code, refusal.message);
+      }
       this.logger.error('orchestrator request failed', {
         sessionId: message.sessionId,
         op: message.request.op,
@@ -211,6 +214,22 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     this.serving.add(serving);
     void serving.finally(() => this.serving.delete(serving));
     return serving;
+  }
+
+  private sessionRefusal(error: HttpException, op: OrchestratorToolOp): ToolRefusal | null {
+    const response = error.getResponse();
+    const code = typeof response === 'object' && 'code' in response ? response.code : undefined;
+    if (code === 'budget_exhausted' || code === 'quota_exhausted') {
+      return new ToolRefusal('limit_reached', error.message);
+    }
+    if (op !== 'create_worker') return null;
+    if (code === 'sandbox_limit_reached') {
+      return new ToolRefusal(
+        'limit_reached',
+        `The server already runs ${this.config.sandbox.maxActive.toString()} sandboxes, its limit; stop a worker first.`,
+      );
+    }
+    return new ToolRefusal('invalid_request', error.message);
   }
 
   /** Waits for the requests being served, so none runs on a closed database pool. */
@@ -519,25 +538,16 @@ export class OrchestratorToolsService implements OnModuleDestroy {
         },
       });
     } catch (error) {
-      if (!(error instanceof HttpException)) {
-        // The creation may have committed before something after it failed
-        // (reading the session back). The stored answer tells: the worker
-        // exists, so the tool call succeeded.
-        const stored =
-          answer.result === null
-            ? null
-            : await this.replay(this.db, caller.id, requestId, request).catch(() => null);
-        if (stored !== null) return stored;
-        throw error;
-      }
-      // The session rules of "+ Task" refused: say why in the tools' terms.
-      if (error.getStatus() === (HttpStatus.TOO_MANY_REQUESTS as number)) {
-        throw new ToolRefusal(
-          'limit_reached',
-          `The server already runs ${this.config.sandbox.maxActive.toString()} sandboxes, its limit; stop a worker first.`,
-        );
-      }
-      throw new ToolRefusal('invalid_request', error.message);
+      if (error instanceof HttpException) throw error;
+      // The creation may have committed before something after it failed
+      // (reading the session back). The stored answer tells: the worker
+      // exists, so the tool call succeeded.
+      const stored =
+        answer.result === null
+          ? null
+          : await this.replay(this.db, caller.id, requestId, request).catch(() => null);
+      if (stored !== null) return stored;
+      throw error;
     }
     if (answer.result === null) throw new Error('The worker was created without an answer');
     return answer.result;

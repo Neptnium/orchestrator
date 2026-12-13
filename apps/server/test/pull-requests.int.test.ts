@@ -50,6 +50,7 @@ import {
   type FakeRepository,
   type FakeRequest,
 } from './fake-github.js';
+import { exhaustProjectBudget } from './budget-fixtures.js';
 import {
   ApiClient,
   createTestDatabase,
@@ -1773,6 +1774,42 @@ describe('cost and failures', () => {
 });
 
 describe('Automatically fix CI failures', () => {
+  it('stores failed checks and their notification when the usage budget blocks fixes and auto review', async () => {
+    const worker = await startWorker('ci fix with exhausted budget');
+    await setAutomation(worker.id, { autoReview: true });
+    const clear = await exhaustProjectBudget(stack.api, stack.db, project.id);
+    try {
+      const pull = openPull(worker.branch);
+      fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+      expect(await syncNow(worker.id)).toMatchObject({
+        number: pull.number,
+        checks_state: 'failing',
+        auto_fix_command_id: null,
+        sync_error: null,
+      });
+      expect(await notificationsFor(stack.api, worker.id)).toMatchObject([
+        { type: 'ci_failed', description: 'A check failed.' },
+      ]);
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+      expect((await actionsOf(worker.id)).filter(({ kind }) => kind === 'ci_failure')).toEqual([]);
+      expect(
+        await stack.db
+          .selectFrom('review_runs')
+          .select('id')
+          .where('session_id', '=', worker.id)
+          .execute(),
+      ).toEqual([]);
+
+      await clear();
+      const unblocked = await syncNow(worker.id);
+      expect(unblocked.auto_fix_command_id).not.toBeNull();
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+    } finally {
+      await clear();
+      await worker.runner.close();
+    }
+  });
+
   it('prompts the worker once per failing head, shows the fix on the board, and stops after three', async () => {
     const worker = await startWorker('ci fix');
     try {

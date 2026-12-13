@@ -44,6 +44,7 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'automation.delete': 'Automation deleted',
   'runner.token_refused': 'Runner token refused',
   'attachment.delete': 'Attachment deleted',
+  'budget.update': 'Budget or quota updated',
   'audit.export': 'Audit log exported',
   'organization.policy_update': 'Organization policy updated',
   'instance.policy_defaults_update': 'Instance policy defaults updated',
@@ -258,6 +259,7 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
       'data.deletion.complete',
     ],
   },
+  { label: 'Organization usage', actions: ['budget.update'] },
   { label: 'Files and audit log', actions: ['attachment.delete', 'audit.export', 'audit.prune'] },
 ];
 

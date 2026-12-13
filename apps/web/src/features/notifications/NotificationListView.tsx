@@ -24,6 +24,7 @@ const icons = {
   review_completed: 'double-check',
   ci_failed: 'circle-x',
   pr_opened: 'pull-request',
+  budget_threshold: 'bell',
 } satisfies Record<Notification['type'], IconName>;
 
 const tone = {

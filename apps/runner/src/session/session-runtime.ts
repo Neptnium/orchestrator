@@ -80,6 +80,7 @@ import {
   MAX_EVENT_PAYLOAD_CHARS,
   sliceText,
 } from './event-bounds.js';
+import { admitTurn } from './turn-admission.js';
 import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
 import { rememberWorkspace } from '../store/workspace-recovery.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
@@ -152,6 +153,8 @@ export interface SessionRuntimeDeps {
   attachmentDownloads?: AttachmentDownloads;
   /** Server URL and runner token of the environment and agent credential routes. */
   environmentEndpoint?: EnvironmentEndpoint;
+  /** Whether welcome advertised turn admission for this sandbox. */
+  checkTurnAdmission?: () => boolean;
   /** The sandbox's agent credential key; null or absent: no credential can be opened. */
   agentCredentialKey?: KeyObject | null;
   /** The session's browser, when the sandbox has one (see `browser/`). */
@@ -210,6 +213,7 @@ export class SessionRuntime {
   private readonly tasks = new Map<string, ActiveTask>();
   private lastUsage: EventPayload<'usage.updated'> | null = null;
   private agent: AgentSession | null = null;
+  private agentUsesGateway = false;
   private closingAgent: Promise<void> | null = null;
   private readonly agentDeadlines: AgentDeadlines;
   private approvalMode: ApprovalMode | undefined;
@@ -1436,20 +1440,17 @@ export class SessionRuntime {
       const gateway = this.agentCredential?.modelGateway ?? null;
       const endpoint = this.deps.environmentEndpoint;
       this.agentCredential = null;
+      const modelGateway =
+        gateway === null || endpoint === undefined
+          ? undefined
+          : { api: gateway.api, baseUrl: modelGatewayBaseUrl(endpoint.serverUrl, gateway.api) };
       const unavailableMcp: string[] = [];
       const projectEnvironment = this.projectEnvironment;
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
         credential,
-        ...(gateway === null || endpoint === undefined
-          ? {}
-          : {
-              modelGateway: {
-                api: gateway.api,
-                baseUrl: modelGatewayBaseUrl(endpoint.serverUrl, gateway.api),
-              },
-            }),
+        ...(modelGateway === undefined ? {} : { modelGateway }),
         ...(projectEnvironment === null || projectEnvironment.mcpServers.length === 0
           ? {}
           : {
@@ -1498,6 +1499,7 @@ export class SessionRuntime {
         },
       });
       this.agent = agent;
+      this.agentUsesGateway = modelGateway !== undefined;
       startupSignal.throwIfAborted();
       for (const message of unavailableMcp) {
         await this.emit({
@@ -1709,17 +1711,66 @@ export class SessionRuntime {
     await Promise.all([reported, this.closeAgent()]);
   }
 
+  private canRunTurns(): boolean {
+    return (
+      !this.halted &&
+      !this.attachAbort.signal.aborted &&
+      !this.store.state.detached &&
+      this.agentFailure === null
+    );
+  }
+
   /** Starts the turn loop if prompts are waiting and it is not running. */
   private kick(): void {
-    if (this.loop !== null || this.halted || this.agentFailure !== null || this.queue.length === 0)
-      return;
+    if (this.loop !== null || !this.canRunTurns() || this.queue.length === 0) return;
     this.loop = (async () => {
       await this.ready;
       for (;;) {
-        while (this.configurationWrite !== null) await this.configurationWrite;
-        if (this.halted || this.store.state.detached || this.agentFailure !== null) return;
-        const prompt = this.queue.shift();
+        for (
+          let pending = this.configurationWrite;
+          pending !== null;
+          pending = this.configurationWrite
+        ) {
+          await pending;
+        }
+        if (!this.canRunTurns()) return;
+        const prompt = this.queue[0];
         if (prompt === undefined) return;
+        const endpoint = this.deps.environmentEndpoint;
+        const refusal =
+          endpoint !== undefined && this.deps.checkTurnAdmission?.()
+            ? await admitTurn(
+                endpoint,
+                this.store.sessionId,
+                prompt.commandId,
+                this.store.lastSeq,
+                this.attachAbort.signal,
+              )
+            : null;
+        while (this.configurationWrite !== null) await this.configurationWrite;
+        if (refusal === 'aborted' || !this.canRunTurns()) return;
+        if (this.queue[0] !== prompt) continue;
+        this.queue.shift();
+        if (refusal !== null) {
+          if (
+            !(await this.emit({
+              type: 'prompt.cancelled',
+              payload: { commandId: prompt.commandId, reason: refusal },
+            }))
+          )
+            return;
+          const state = this.store.state;
+          state.queuedPrompts = state.queuedPrompts.filter(
+            ({ commandId }) => commandId !== prompt.commandId,
+          );
+          try {
+            await this.store.save();
+          } catch (error) {
+            this.failStorage(error);
+            return;
+          }
+          continue;
+        }
         await this.runTurn(prompt);
       }
     })()
@@ -1741,6 +1792,7 @@ export class SessionRuntime {
    */
   private async runTurn(prompt: QueuedPrompt): Promise<void> {
     const settings = this.settings;
+    const usageSource = this.agentUsesGateway ? 'gateway' : 'driver';
     const turnId = turnIdFor(prompt.commandId);
     const active: ActiveTurn = {
       turnId,
@@ -1879,7 +1931,10 @@ export class SessionRuntime {
     this.reviews.end(turnId);
     // A push of this turn is reported within it.
     await this.checkPush();
-    await this.emit({ type: 'turn.completed', payload: { turnId, stopReason, usage } });
+    await this.emit({
+      type: 'turn.completed',
+      payload: { turnId, stopReason, usage, usageSource },
+    });
   }
 
   /**
@@ -2367,6 +2422,7 @@ export class SessionRuntime {
   /** Closes the driver session once and shares cleanup with concurrent callers. */
   private async closeAgent(): Promise<void> {
     const agent = this.agent;
+    this.agentUsesGateway = false;
     if (agent !== null) {
       this.agent = null;
       this.closingAgent = Promise.resolve()

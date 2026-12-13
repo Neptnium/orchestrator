@@ -431,6 +431,8 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
     closed: z.array(IdSchema),
     /** This connection supports command receipt reconciliation. */
     commandReceipts: z.literal(true).optional(),
+    /** The server requires an admission check before project turns start. */
+    turnAdmission: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal('ack'),

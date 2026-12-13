@@ -197,7 +197,7 @@ export const EventPayloadSchemas = {
   'prompt.cancelled': z.object({
     /** Command id of the prompt (as in its `user.message`). */
     commandId: IdSchema,
-    reason: z.enum(['user', 'detached']),
+    reason: z.enum(['user', 'detached', 'budget_exhausted', 'admission_unavailable']),
   }),
   /** Written by the runner when the driver starts processing a prompt (the prompt leaves the queue). */
   'turn.started': z.object({
@@ -624,6 +624,8 @@ export const EventPayloadSchemas = {
   'turn.completed': z.object({
     turnId: LocalIdSchema,
     stopReason: z.enum(['end_turn', 'cancelled', 'max_tokens', 'refusal', 'error']),
+    /** Gateway requests carry their own usage. Absent for older runners. */
+    usageSource: z.enum(['driver', 'gateway']).optional(),
     usage: z
       .object({ inputTokens: z.int().min(0), outputTokens: z.int().min(0) })
       .nullable()

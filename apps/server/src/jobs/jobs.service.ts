@@ -68,6 +68,8 @@ export interface JobPayloads {
   'data.cleanup': Record<string, never>;
   /** Produces one data archive. */
   'data.export': { exportId: string };
+  /** Regenerate dirty usage buckets and offer monthly threshold notifications. */
+  'usage.rollup': Record<string, never>;
   /** Delete audit events older than `ORCH_AUDIT_RETENTION_DAYS` (`AuditService.prune`). */
   'audit.retain': Record<string, never>;
 }
@@ -133,6 +135,7 @@ const QUEUES: Record<
     retryDelayMax: 900,
   },
   'model_gateway.retain': { retryLimit: 3, expireInSeconds: 300 },
+  'usage.rollup': { retryLimit: 3, expireInSeconds: 300 },
 };
 
 /**
@@ -184,6 +187,7 @@ export class JobsService {
     await boss.schedule('model_gateway.retain', '29 * * * *', {});
     await boss.schedule('data.retain', '* * * * *', {});
     await boss.schedule('data.cleanup', '* * * * *', {});
+    await boss.schedule('usage.rollup', '* * * * *', {});
     await boss.schedule('audit.retain', '29 * * * *', {});
     this.boss = boss;
   }

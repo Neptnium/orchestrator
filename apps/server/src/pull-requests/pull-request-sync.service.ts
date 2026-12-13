@@ -1357,7 +1357,7 @@ export class PullRequestSyncService {
   }
 
   /**
-   * Carries out an automatic action, recorded first.
+   * Persists an automatic action and its command in the same transaction.
    *
    * @param tx - Open transaction.
    * @param session - The locked session row.
@@ -1374,11 +1374,8 @@ export class PullRequestSyncService {
     patch: Updateable<PullRequestsTable>,
     outcome: SyncOutcome,
   ): Promise<void> {
-    if (action.kind === 'prompt' && session.sandbox_id === null) return;
-    // Recorded before anything is sent: the unique index refuses a second
-    // record, and with it the whole transaction.
-    await recordActions(tx, session.id, action.records, null);
     if (action.kind === 'archive') {
+      await recordActions(tx, session.id, action.records, null);
       await tx
         .updateTable('sessions')
         .set({ archived_at: sql<Date>`coalesce(archived_at, now())`, updated_at: sql<Date>`now()` })
@@ -1389,25 +1386,16 @@ export class PullRequestSyncService {
       return;
     }
     if (session.sandbox_id === null) return;
-    const command = await this.commands.enqueue(tx, session.sandbox_id, {
+    const command = await this.commands.tryEnqueuePrompt(tx, session.sandbox_id, {
       kind: 'session.prompt',
       sessionId: session.id,
       // Host-provided text: known secrets never enter the command or the log.
       text: cutToLength(secrets.redact(action.text), MAX_PROMPT_LENGTH),
       source: secrets.redactDeep(action.source),
     });
-    await tx
-      .updateTable('pull_request_actions')
-      .set({ command_id: command.commandId })
-      .where('session_id', '=', session.id)
-      .where((eb) =>
-        eb.or(
-          action.records.map((record) =>
-            eb.and([eb('kind', '=', record.kind), eb('key', '=', record.key)]),
-          ),
-        ),
-      )
-      .execute();
+    if (!('commandId' in command)) return;
+    // Duplicate action records roll back the command in this transaction.
+    await recordActions(tx, session.id, action.records, command.commandId);
     if (action.source.kind === 'ci_failure') memory.ciFixAttempts += 1;
     if (action.source.kind === 'merge_conflict') memory.conflictFixAttempts += 1;
     Object.assign(patch, {

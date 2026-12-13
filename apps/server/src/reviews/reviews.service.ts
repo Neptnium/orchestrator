@@ -34,6 +34,12 @@ import {
   type RunnerGrantRefusal,
 } from '../sandboxes/runner-tokens.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import {
+  type BudgetRefusal,
+  budgetRefusalError,
+  budgetSubject,
+  findBudgetRefusal,
+} from '../budgets/budget-accounting.js';
 import { type Actor, SessionsService } from '../sessions/sessions.service.js';
 import {
   REVIEW_PULL_REQUESTS,
@@ -74,7 +80,8 @@ function defaultReviewer(session: Pick<SessionRow, 'driver'>): ReviewerAgent {
 }
 
 type Creation = Awaited<ReturnType<SessionsService['createIn']>>;
-type ReviewDecision = { code: ReviewErrorCode } | { run: ReviewRow; created: Creation | null };
+type ReviewDecision =
+  { code: ReviewErrorCode } | BudgetRefusal | { run: ReviewRow; created: Creation | null };
 
 /** Locked worker and sandbox used for a comment delivery decision. */
 export interface ReviewDeliveryContext {
@@ -84,7 +91,7 @@ export interface ReviewDeliveryContext {
 
 /** Committed command to signal, or the protocol reason delivery was refused. */
 export type ReviewDeliveryResult =
-  { code: ReviewErrorCode } | { commandId: string; sandboxId: string };
+  { code: ReviewErrorCode } | BudgetRefusal | { commandId: string; sandboxId: string };
 
 /** Review requests, history, pull request signals and delivery of review comments. */
 @Injectable()
@@ -123,7 +130,9 @@ export class ReviewsService {
         actor.id,
       );
     });
-    if ('code' in result) throw refusal(result.code);
+    if ('code' in result) {
+      throw result.code === 'budget_exhausted' ? budgetRefusalError(result) : refusal(result.code);
+    }
     this.notifyRequested(result);
     return toReviewRun(result.run);
   }
@@ -229,7 +238,11 @@ export class ReviewsService {
       if (context === null) throw new NotFoundException('Review not found');
       const run = await this.lockOwnedRun(tx, actor, id);
       const delivery = await this.deliverIn(tx, run, context);
-      if ('code' in delivery) throw refusal(delivery.code);
+      if ('code' in delivery) {
+        throw delivery.code === 'budget_exhausted'
+          ? budgetRefusalError(delivery)
+          : refusal(delivery.code);
+      }
       return { run, ...delivery };
     });
     this.commands.notify(result.sandboxId);
@@ -417,7 +430,7 @@ export class ReviewsService {
       return { code: 'session_closed' };
     }
     const { text, commentCount } = reviewCommentsPrompt(toReviewRun(run));
-    const { commandId } = await this.commands.enqueue(tx, sandbox.id, {
+    const delivery = await this.commands.tryEnqueuePrompt(tx, sandbox.id, {
       kind: 'session.prompt',
       sessionId: worker.id,
       text,
@@ -429,6 +442,8 @@ export class ReviewsService {
         commentCount,
       },
     });
+    if (!('commandId' in delivery)) return delivery;
+    const { commandId } = delivery;
     await tx
       .updateTable('review_runs')
       .set({ delivery_command_id: commandId, delivered_at: sql<Date>`clock_timestamp()` })
@@ -547,6 +562,15 @@ export class ReviewsService {
     if (!decision.allowed) return { code: decision.code };
     if (pr === null) throw new Error('Review request allowed without a pull request');
     const agent = options.agent ?? (await this.reviewerAgent(tx, worker.project_id, worker, true));
+    if (requestedBy === 'auto') {
+      // A sync records host changes even if automatic review cannot start.
+      // Keep the budget lock through creation and the enqueue below.
+      const subject = await budgetSubject(tx, worker.id);
+      if (subject !== undefined) {
+        const exhausted = await findBudgetRefusal(tx, subject);
+        if (exhausted !== null) return exhausted;
+      }
+    }
     const run = await tx
       .insertInto('review_runs')
       .values({

@@ -78,6 +78,7 @@ export const AUDIT_ACTIONS = [
   'automation.delete',
   'runner.token_refused',
   'attachment.delete',
+  'budget.update',
   'audit.export',
   'audit.prune',
   'project.registry_login_set',

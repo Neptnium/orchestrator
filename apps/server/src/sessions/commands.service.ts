@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
+import {
+  type BudgetRefusal,
+  budgetRefusalError,
+  budgetSubject,
+  findBudgetRefusal,
+} from '../budgets/budget-accounting.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import {
@@ -108,6 +114,41 @@ export class CommandsService {
    * @returns The stored command, with its new id.
    */
   async enqueue(
+    db: DbOrTx,
+    sandboxId: string,
+    body: NewRunnerCommand,
+    permissionRequestSeq?: number,
+  ): Promise<RunnerCommand> {
+    if (body.kind === 'session.prompt') {
+      const admit = async (tx: Tx) => {
+        const result = await this.tryEnqueuePrompt(tx, sandboxId, body);
+        if (!('commandId' in result)) throw budgetRefusalError(result);
+        return result;
+      };
+      return db.isTransaction ? admit(db as Tx) : db.transaction().execute(admit);
+    }
+    return this.insertCommand(db, sandboxId, body, permissionRequestSeq);
+  }
+
+  /**
+   * Attempts to queue a prompt while allowing the caller to commit other work at the hard limit.
+   * @param tx - The caller's transaction.
+   * @param sandboxId - Sandbox whose runner receives the prompt.
+   * @param body - Prompt without its command id.
+   * @returns The queued command or the budget refusal. Database failures propagate.
+   */
+  async tryEnqueuePrompt(
+    tx: Tx,
+    sandboxId: string,
+    body: Extract<NewRunnerCommand, { kind: 'session.prompt' }>,
+  ): Promise<RunnerCommand | BudgetRefusal> {
+    const subject = await budgetSubject(tx, body.sessionId);
+    const refusal = subject === undefined ? null : await findBudgetRefusal(tx, subject);
+    if (refusal !== null) return refusal;
+    return this.insertCommand(tx, sandboxId, body);
+  }
+
+  private async insertCommand(
     db: DbOrTx,
     sandboxId: string,
     body: NewRunnerCommand,

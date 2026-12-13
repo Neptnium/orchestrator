@@ -760,6 +760,22 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       return;
     case 'prompt.cancelled':
       state.prompts.delete(event.payload.commandId);
+      if (
+        event.payload.reason === 'budget_exhausted' ||
+        event.payload.reason === 'admission_unavailable'
+      ) {
+        push(state, {
+          ...base,
+          kind: 'error',
+          turnId: null,
+          code: event.payload.reason,
+          fatal: false,
+          message:
+            event.payload.reason === 'budget_exhausted'
+              ? 'Queued message cancelled because a monthly usage budget was reached.'
+              : 'Could not verify the usage budget. Send the message again to retry.',
+        });
+      }
       return;
     case 'turn.started': {
       const { turnId } = event.payload;

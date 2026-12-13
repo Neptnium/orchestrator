@@ -74,3 +74,4 @@ export * from './issue-trackers.js';
 export * from './organization-policies.js';
 export * from './saml-scim.js';
 export * from './data-lifecycle.js';
+export * from './budgets.js';

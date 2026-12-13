@@ -32,6 +32,7 @@ import type {
 import { SUBMIT_REVIEW_TOOL } from '../src/reviews/review-prompts.js';
 import { ReviewsService } from '../src/reviews/reviews.service.js';
 import { startServer, type RunningServer } from '../src/server.js';
+import { exhaustProjectBudget } from './budget-fixtures.js';
 import {
   ApiClient,
   createTestDatabase,
@@ -870,6 +871,35 @@ it.each(['running', 'completed'] as const)(
     }
   },
 );
+
+it('settles completed review effects when the usage budget blocks automatic delivery', async () => {
+  const worker = await newWorker();
+  await ready(worker.id, ['prompt.source']);
+  const run = await request(worker);
+  const reviewer = await begin(run);
+  const clear = await exhaustProjectBudget(api, db(), project.id);
+  try {
+    await reviewer.emit(run.reviewerSessionId!, 4, [submit(run.id), endTurn()]);
+    await waitFor(async () => {
+      const row = await db()
+        .selectFrom('review_runs')
+        .select('effects_at')
+        .where('id', '=', run.id)
+        .executeTakeFirstOrThrow();
+      return row.effects_at ?? undefined;
+    }, 'review effects to settle');
+    expect((await status(run, 'completed')).delivery).toBeNull();
+    expect(await notifyCount(run)).toBe(1);
+
+    const blocked = await api.request('POST', runPath(run, '/deliver'));
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toMatchObject({ code: 'budget_exhausted', scope: 'project' });
+    await clear();
+    expect((await api.request('POST', runPath(run, '/deliver'))).status).toBe(202);
+  } finally {
+    await clear();
+  }
+});
 
 it('delivers automatically once, with bounded text and a durable command and notification across restart', async () => {
   const worker = await newWorker();

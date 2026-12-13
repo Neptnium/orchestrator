@@ -6,7 +6,7 @@ import {
   type ClientRequest,
   type ServerResponse,
 } from 'node:http';
-import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
+import { HttpException, Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import {
   findModelGatewayRoute,
   MAX_MODEL_GATEWAY_REQUEST_BYTES,
@@ -31,6 +31,7 @@ import {
   type AgentApiKey,
   type AgentCredentialProvider,
 } from '../agent-credentials/agent-credential-provider.js';
+import { addBudgetUsage, checkBudget } from '../budgets/budget-accounting.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { secrets } from '../common/secrets.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -59,6 +60,7 @@ const MESSAGES: Readonly<Record<ModelGatewayErrorCode, string>> = {
   payload_too_large: 'The request body is too large',
   request_timeout: 'The request body did not arrive in time',
   too_many_requests: 'Too many model requests in flight for this session',
+  budget_exhausted: 'A monthly usage budget for this session has been reached',
   key_not_configured: 'The selected model provider has no API credential',
   residency_denied: 'The model upstream is outside the allowed processing regions',
   invalid_request: 'Expected a supported JSON model request',
@@ -312,8 +314,6 @@ export class ModelGatewayService implements OnModuleDestroy {
     let selection: ModelRouteSelection;
     let apiKey: AgentApiKey | null;
     try {
-      // The token supplies the session identity. The organization id will come
-      // from its persisted session when organizations land.
       selection = (await readModelRouting(this.db, access.organizationId)).select(route.api);
       if (!residencyAllows(selection)) {
         refuse(req, res, route.api, 'residency_denied');
@@ -333,6 +333,20 @@ export class ModelGatewayService implements OnModuleDestroy {
       return;
     }
 
+    try {
+      if (access.organizationId !== null) {
+        const subject = access;
+        await this.db.transaction().execute((tx) => checkBudget(tx, subject));
+      }
+    } catch (error) {
+      if (error instanceof HttpException && error.getStatus() === 429) {
+        refuse(req, res, shape, 'budget_exhausted');
+      } else {
+        this.logger.error('model gateway budget check failed');
+        refuse(req, res, shape, 'internal');
+      }
+      return;
+    }
     await this.relay(req, res, route, url.search, access, selection, apiKey, startedAt);
   }
 
@@ -504,10 +518,7 @@ export class ModelGatewayService implements OnModuleDestroy {
         if (isStopped()) break;
         idle = timer(MODEL_GATEWAY_IDLE_TIMEOUT_MS, 'idle_timeout');
       }
-      if (!isStopped()) {
-        res.end();
-        outcome = 'completed';
-      }
+      if (!isStopped()) outcome = 'completed';
     } catch (error) {
       const reason = state.reason;
       if (reason === null && !(error instanceof ModelProviderRefusal)) {
@@ -558,6 +569,7 @@ export class ModelGatewayService implements OnModuleDestroy {
         startedAt,
         reason,
       );
+      if (outcome === 'completed') res.end();
     }
   }
 
@@ -667,18 +679,32 @@ export class ModelGatewayService implements OnModuleDestroy {
       });
     }
     try {
-      await recordModelRequest(this.db, {
-        userId: access.userId,
-        sessionId: access.sessionId,
-        accountId,
-        api: route.api,
-        operation: route.operation,
-        model: usage?.model ?? null,
-        status,
-        outcome,
-        ...tokens,
-        startedAt,
-        finishedAt,
+      await this.db.transaction().execute(async (tx) => {
+        await recordModelRequest(tx, {
+          userId: access.userId,
+          sessionId: access.sessionId,
+          accountId,
+          api: route.api,
+          operation: route.operation,
+          model: usage?.model ?? null,
+          status,
+          outcome,
+          ...tokens,
+          startedAt,
+          finishedAt,
+        });
+        const inputTokens =
+          BigInt(tokens.inputTokens ?? 0) +
+          (route.api === 'anthropic'
+            ? BigInt(tokens.cacheReadInputTokens ?? 0) +
+              BigInt(tokens.cacheCreationInputTokens ?? 0)
+            : 0n);
+        await addBudgetUsage(tx, access, {
+          inputTokens: String(inputTokens),
+          outputTokens: String(tokens.outputTokens ?? 0),
+          turns: 0,
+          requests: 1,
+        });
       });
     } catch (error) {
       this.logger.error('model request usage not recorded', {

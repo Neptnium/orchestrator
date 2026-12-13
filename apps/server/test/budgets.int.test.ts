@@ -1,0 +1,325 @@
+import { randomBytes } from 'node:crypto';
+import {
+  type BudgetLimits,
+  BudgetUsageSchema,
+  budgetUsagePath,
+  type CommandAccepted,
+  type Me,
+  NotificationListSchema,
+  type OrganizationSummary,
+  type SessionDetail,
+  turnAdmissionPath,
+  type UpdateBudget,
+} from '@app/protocol';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { addBudgetUsage } from '../src/budgets/budget-accounting.js';
+import { BudgetRollups } from '../src/budgets/budget-rollups.service.js';
+import { ChatTransport } from '../src/notifications/chat-transport.js';
+import { waitFor } from './harness.js';
+import { subscribeToTestPush } from './notification-fixtures.js';
+import {
+  attach,
+  createProject,
+  createSession,
+  READY,
+  startSettingsServer,
+  stopSettingsServer,
+  type SettingsTestServer,
+  waitForStatus,
+} from './settings-harness.js';
+
+const limits: BudgetLimits = {
+  monthlyTokens: null,
+  monthlyUsd: null,
+  softPercent: 80,
+  concurrentSessions: null,
+  concurrentSandboxes: null,
+};
+
+let primary: SettingsTestServer;
+let secondary: SettingsTestServer;
+let organization: string;
+let organizationLabel: string;
+let owner: Me;
+let member: Me;
+const cleanups: (() => Promise<void>)[] = [];
+
+beforeAll(async () => {
+  const config = {
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
+    ORCH_PUBLIC_ORIGIN: 'https://app.example.test',
+  };
+  primary = await startSettingsServer(config);
+  cleanups.push(() => stopSettingsServer(primary));
+  secondary = await startSettingsServer(config, {
+    database: primary.database,
+    provider: primary.provider,
+  });
+  cleanups.push(() => stopSettingsServer(secondary, true));
+  owner = await primary.api.json('GET', '/api/auth/me');
+  member = await primary.other.json('GET', '/api/auth/me');
+});
+
+beforeEach(async ({ task }) => {
+  const org = await primary.api.json<OrganizationSummary>('POST', '/api/organizations', {
+    name: task.name.slice(0, 60),
+  });
+  organization = org.id;
+  organizationLabel = org.name;
+  await primary.db
+    .insertInto('organization_members')
+    .values({
+      organization_id: organization,
+      user_id: member.id,
+      role: 'member',
+    })
+    .execute();
+});
+
+afterAll(async () => {
+  for (const cleanup of cleanups.reverse()) await cleanup();
+  vi.restoreAllMocks();
+});
+
+function limit(
+  scope: 'organization' | 'project' | 'member',
+  id: string,
+  input: Partial<UpdateBudget>,
+) {
+  return primary.api.request('PUT', `${budgetUsagePath(organization)}/limits/${scope}/${id}`, {
+    ...limits,
+    ...input,
+  });
+}
+
+function usagePath(period: 'day' | 'month', exportCsv = false): string {
+  const month = new Date().toISOString().slice(0, 7);
+  return `${budgetUsagePath(organization)}${exportCsv ? '/export' : ''}?month=${month}&period=${period}`;
+}
+
+async function refusal(response: Response, code: string, scope?: string, resource?: string) {
+  expect(response.status).toBe(429);
+  expect(await response.json()).toMatchObject({
+    code,
+    ...(scope === undefined ? {} : { scope }),
+    ...(resource === undefined ? {} : { resource }),
+  });
+}
+
+it('serializes competing organization quota admissions across servers and releases terminal slots', async () => {
+  const project = await createProject(primary.api, { organizationId: organization });
+  expect((await limit('organization', organization, { concurrentSessions: 1 })).status).toBe(204);
+  const responses = await Promise.all(
+    [primary, secondary].map(({ api }) =>
+      api.request('POST', '/api/sessions', { name: 'Concurrent admission', projectId: project.id }),
+    ),
+  );
+  expect(responses.map(({ status }) => status).sort()).toEqual([201, 429]);
+  const accepted = responses.find(({ status }) => status === 201);
+  const rejected = responses.find(({ status }) => status === 429);
+  expect(accepted && rejected).toBeTruthy();
+  await refusal(rejected!, 'quota_exhausted', 'organization', 'session');
+  const session = (await accepted!.json()) as SessionDetail;
+  expect((await primary.api.request('POST', `/api/sessions/${session.id}/stop`)).ok).toBe(true);
+  await waitForStatus(primary.api, session.id, 'stopped');
+
+  expect((await limit('organization', organization, { concurrentSandboxes: 1 })).status).toBe(204);
+  const next = await createSession(secondary.api, { projectId: project.id });
+  await refusal(
+    await primary.api.request('POST', '/api/sessions', {
+      name: 'Blocked sandbox',
+      projectId: project.id,
+    }),
+    'quota_exhausted',
+    'organization',
+    'sandbox',
+  );
+  expect((await primary.api.request('POST', `/api/sessions/${next.id}/stop`)).ok).toBe(true);
+  await waitForStatus(primary.api, next.id, 'stopped');
+  expect((await limit('organization', organization, {})).status).toBe(204);
+
+  expect((await limit('member', member.id, { concurrentSessions: 0 })).status).toBe(204);
+  await refusal(
+    await secondary.other.request('POST', '/api/sessions', {
+      name: 'Blocked member session',
+      projectId: project.id,
+    }),
+    'quota_exhausted',
+    'member',
+    'session',
+  );
+  expect((await limit('member', member.id, { concurrentSandboxes: 0 })).status).toBe(204);
+  await refusal(
+    await secondary.other.request('POST', '/api/sessions', {
+      name: 'Blocked member sandbox',
+      projectId: project.id,
+    }),
+    'quota_exhausted',
+    'member',
+    'sandbox',
+  );
+});
+
+it('counts replayed usage once, blocks queued and new prompts, and exports authorized day/month breakdowns', async () => {
+  const project = await createProject(primary.api, { name: '=2+2', organizationId: organization });
+  expect(
+    (
+      await limit('organization', organization, {
+        rates: { inputUsd: 500, outputUsd: 1000 },
+      })
+    ).status,
+  ).toBe(204);
+  expect((await limit('project', project.id, { monthlyUsd: 0.06 })).status).toBe(204);
+  const session = await createSession(primary.api, { projectId: project.id });
+  const { runner, command } = await attach(primary, session);
+  await runner.emit(session.id, command.nextSeq, READY);
+  const prompt = (api: SettingsTestServer['api']) =>
+    api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'Run the fake agent' });
+  const queued = await prompt(primary.api);
+  expect(queued.status).toBe(202);
+  const { commandId } = (await queued.json()) as CommandAccepted;
+  const admission = (throughSeq: number) =>
+    fetch(`${secondary.server.url}${turnAdmissionPath(session.id)}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${primary.provider.tokenOf(session.sandboxId ?? '')}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ commandId, throughSeq }),
+    });
+  const browser = await primary.api.request('POST', turnAdmissionPath(session.id), {
+    commandId,
+    throughSeq: command.nextSeq,
+  });
+  expect(browser.status).toBe(401);
+  expect((await admission(command.nextSeq + READY.length - 1)).status).toBe(204);
+  const firstUsageSeq = command.nextSeq + READY.length;
+  expect((await admission(firstUsageSeq)).status).toBe(409);
+  const events = await runner.emit(session.id, firstUsageSeq, [
+    { type: 'turn.started', payload: { turnId: 'earlier-turn' } },
+    {
+      type: 'turn.completed',
+      payload: {
+        turnId: 'earlier-turn',
+        stopReason: 'end_turn',
+        usage: { inputTokens: 60, outputTokens: 40 },
+      },
+    },
+  ]);
+  runner.send({ type: 'events', sessionId: session.id, events });
+  await refusal(await admission(firstUsageSeq + 1), 'budget_exhausted', 'project');
+  await refusal(await prompt(secondary.api), 'budget_exhausted', 'project');
+
+  expect((await limit('project', project.id, {})).status).toBe(204);
+  expect((await limit('member', owner.id, { monthlyTokens: 100 })).status).toBe(204);
+  await refusal(await prompt(secondary.api), 'budget_exhausted', 'member');
+  expect((await limit('organization', organization, { monthlyTokens: 100 })).status).toBe(204);
+  await refusal(await prompt(secondary.api), 'budget_exhausted', 'organization');
+
+  const jobs = [primary, secondary].map(({ server }) => server.app.get(BudgetRollups));
+  await Promise.all(jobs.map((job) => job.refresh()));
+  expect(await jobs[0]?.refresh()).toBe(0);
+  for (const period of ['day', 'month'] as const) {
+    const report = BudgetUsageSchema.parse(await secondary.api.json('GET', usagePath(period)));
+    expect(report.rows).toHaveLength(3);
+    expect(report.rows.map(({ scope }) => scope)).toEqual(['organization', 'project', 'member']);
+    for (const row of report.rows) {
+      expect(row).toMatchObject({
+        inputTokens: '60',
+        outputTokens: '40',
+        turns: '1',
+        requests: '0',
+        estimatedUsd: '0.07',
+      });
+    }
+  }
+  const csv = await primary.api.request('GET', usagePath('month', true));
+  expect(csv.headers.get('content-type')).toContain('text/csv');
+  expect(await csv.text()).toContain(`,"'=2+2",60,40,1,0,0.07`);
+  expect((await primary.other.request('GET', usagePath('month', true))).status).toBe(403);
+  expect(
+    (
+      await primary.other.request(
+        'PUT',
+        `${budgetUsagePath(organization)}/limits/organization/${organization}`,
+        limits,
+      )
+    ).status,
+  ).toBe(403);
+  const audit = await primary.db
+    .selectFrom('audit_events')
+    .selectAll()
+    .where('action', '=', 'budget.update')
+    .where('organization_id', '=', organization)
+    .execute();
+  expect(audit).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        target_kind: 'project',
+        target_id: project.id,
+        outcome: 'success',
+      }),
+      expect.objectContaining({ target_kind: 'user', target_id: owner.id, outcome: 'success' }),
+    ]),
+  );
+});
+
+it('delivers warnings once per scope across instances using in-app, push, Slack and Teams', async () => {
+  const slack = {
+    kind: 'slack_webhook',
+    webhookUrl: 'https://hooks.slack.com/services/TEST/TEST/BUDGET',
+  };
+  const teams = {
+    kind: 'teams_webhook',
+    webhookUrl:
+      'https://example.logic.azure.com/workflows/example/triggers/manual/paths/invoke?sig=example',
+  };
+  const send = vi.spyOn(ChatTransport.prototype, 'send').mockResolvedValue('accepted');
+  const push = await subscribeToTestPush(primary.api);
+  try {
+    expect((await primary.api.request('PUT', '/api/notifications/chat/slack', slack)).status).toBe(
+      204,
+    );
+    expect((await primary.api.request('PUT', '/api/notifications/chat/teams', teams)).status).toBe(
+      204,
+    );
+    // The soft threshold is crossed, while the hard budget still has capacity.
+    expect((await limit('organization', organization, { monthlyTokens: 110 })).status).toBe(204);
+    await primary.db.transaction().execute((tx) =>
+      addBudgetUsage(
+        tx,
+        { organizationId: organization, projectId: null, userId: owner.id },
+        {
+          inputTokens: '60',
+          outputTokens: '40',
+          turns: 1,
+          requests: 0,
+        },
+      ),
+    );
+    const jobs = [primary, secondary].map(({ server }) => server.app.get(BudgetRollups));
+    await Promise.all(jobs.map((job) => job.warn()));
+    const list = NotificationListSchema.parse(await primary.api.json('GET', '/api/notifications'));
+    const notices = list.notifications.filter(
+      (notice) => notice.type === 'budget_threshold' && notice.context === organizationLabel,
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ sessionId: null, projectId: null, readAt: null });
+    await push.expectOne(primary.db, notices[0]!);
+    await waitFor(() => {
+      const deliveries = send.mock.calls.filter(([, body]) =>
+        JSON.stringify(body).includes('Monthly usage budget warning'),
+      );
+      return deliveries.length === 2 ? deliveries : undefined;
+    }, 'Slack and Teams budget delivery');
+    await primary.api.request('DELETE', '/api/notifications');
+    await primary.server.app.get(BudgetRollups).warn();
+    const cleared = NotificationListSchema.parse(
+      await secondary.api.json('GET', '/api/notifications'),
+    );
+    expect(cleared.notifications.filter(({ type }) => type === 'budget_threshold')).toEqual([]);
+  } finally {
+    await push.close(primary.api);
+  }
+});

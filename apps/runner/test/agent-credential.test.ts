@@ -25,7 +25,15 @@ import { secrets } from '../src/secrets.js';
 import { GitHost } from './git-host.js';
 import { filesContaining, filesUnder, issuingHandler, useGitHostEnv } from './git-support.js';
 import type { CredentialAnswer } from './fake-server.js';
-import { attachCommand, delay, fakeOnlyDriverFactory, Harness, waitFor } from './helpers.js';
+import {
+  attachCommand,
+  delay,
+  fakeOnlyDriverFactory,
+  Harness,
+  permissionCommand,
+  promptCommand,
+  waitFor,
+} from './helpers.js';
 import { sealForTest, sealTestVector, testSandboxKey } from './seal-agent-credential.js';
 
 // A dummy value: real credentials are never used in tests.
@@ -272,6 +280,12 @@ describe('agent credential', { timeout: 2 * LOADED_MACHINE_MS }, () => {
     );
     expect(JSON.stringify(starts[0]?.env)).not.toContain(token);
     expect(secrets.redact(`token ${token}`)).toBe('token [redacted]');
+    h.server.sendCommand(promptCommand(sessionId));
+    const permission = await h.nth(sessionId, 'permission.requested');
+    h.server.sendCommand(permissionCommand(sessionId, permission.payload.requestId, 'allow'));
+    const completed = await h.nth(sessionId, 'turn.completed');
+    expect(completed.payload.usageSource).toBe('gateway');
+    expect(completed.payload.usage?.outputTokens).toBeGreaterThan(0);
     await h.stopRunner(runner);
     expect(await filesContaining(h.dataDir, [token])).toEqual([]);
     expect(JSON.stringify(h.storage.list(sessionId))).not.toContain(token);
