@@ -219,10 +219,11 @@ export function ConnectionCard({
         <Button
           icon="refresh"
           aria-label={`Check ${connection.displayName} now`}
-          disabled={check.isPending}
+          // While an authorization is pending, or the browser is leaving for
+          // GitLab, the row's other actions wait.
+          disabled={check.isPending || authorize.isPending || leaving}
           onClick={() => {
-            // Only a finished authorization's error: a pending one keeps its
-            // button disabled until it answers (and the browser leaves).
+            // Only a finished authorization's error, never a pending request.
             if (authorize.isError) authorize.reset();
             setAuthorizeError(null);
             check.mutate();

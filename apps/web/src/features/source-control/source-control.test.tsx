@@ -554,7 +554,7 @@ describe('the connections', () => {
     expect(button('Authorize gitlab.com on GitLab').textContent).toBe('Opening GitLab…');
     expect(button('Authorize gitlab.com on GitLab').disabled).toBe(true);
   });
-  it('keeps a pending authorization pending when Check now is pressed meanwhile', async () => {
+  it('disables Check now and Authorize while an authorization is pending, and resets neither', async () => {
     const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
     let releaseAuthorize = (): void => undefined;
     const authorizeHeld = new Promise<void>((resolve) => {
@@ -568,16 +568,37 @@ describe('the connections', () => {
     });
     click(button('Authorize gitlab.com on GitLab'));
     await waitFor(() => sent(app, 'POST', gitLabAuthorizePath(GITLAB_PENDING_ID)).length === 1);
-    click(button('Check gitlab.com now'));
-    await waitFor(() => sent(app, 'POST', sourceControlCheckPath(GITLAB_PENDING_ID)).length === 1);
-    await settle();
+    expect(button('Check gitlab.com now').disabled).toBe(true);
     expect(button('Authorize gitlab.com on GitLab').disabled).toBe(true);
+    click(button('Check gitlab.com now'));
     click(button('Authorize gitlab.com on GitLab'));
+    // Another row's actions stay available.
+    expect(button('Check cctf-ci now').disabled).toBe(false);
     releaseAuthorize();
     await waitFor(() => assign.mock.calls.length === 1);
     await settle();
     expect(sent(app, 'POST', gitLabAuthorizePath(GITLAB_PENDING_ID))).toHaveLength(1);
+    expect(sent(app, 'POST', sourceControlCheckPath(GITLAB_PENDING_ID))).toHaveLength(0);
     expect(assign).toHaveBeenCalledTimes(1);
+    // The browser is leaving: the row stays disabled.
+    expect(button('Check gitlab.com now').disabled).toBe(true);
+  });
+
+  it('lets a failed authorization be retried, and a check clears its error', async () => {
+    let refuse = true;
+    await openPage({
+      respond: (request) =>
+        refuse && request.pathname === gitLabAuthorizePath(GITLAB_PENDING_ID)
+          ? sourceControlError('limit_reached', '10 flows started and not finished')
+          : undefined,
+    });
+    click(button('Authorize gitlab.com on GitLab'));
+    await waitFor(() => card('gitlab.com').textContent.includes('Limit reached: 10 flows started'));
+    expect(button('Check gitlab.com now').disabled).toBe(false);
+    refuse = false;
+    click(button('Check gitlab.com now'));
+    await waitFor(() => !card('gitlab.com').textContent.includes('Limit reached'));
+    expect(button('Authorize gitlab.com on GitLab').disabled).toBe(false);
   });
 });
 

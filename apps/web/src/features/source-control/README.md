@@ -57,8 +57,10 @@ variables manage).
   (expired login) is relayed to it (`useLoginRecovery`): the app opens the
   login page and comes back here, as for any other request.
 - A check's answer only updates a row still listed (it may arrive after the
-  connection was removed); only a registration adds one. A row's actions
-  never reset each other while pending.
+  connection was removed); only a registration adds one. While a row's
+  authorization is pending (or the browser is leaving for GitLab), its
+  Check now and Authorize wait; an action resets only the other's finished
+  error.
 
 Tests use the mock routes of `test/fixtures/v2/source-control/` (scenarios:
 `sourceControlConnections`, `sourceControlState`, `sourceControlEncryption`,
