@@ -213,12 +213,18 @@ export class AgentAccountsController {
    *
    * @param user - Authenticated user.
    * @param id - Account id.
+   * @param response - Receives `Cache-Control: no-store`.
    * @returns Nothing (204).
    */
   @Delete(':id')
   @HttpCode(204)
   @BodylessMutation()
-  async remove(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {
+  async remove(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<void> {
+    response.setHeader('Cache-Control', 'no-store');
     await this.accounts.remove(user.id, idOf(id, 'agent account'));
   }
 }

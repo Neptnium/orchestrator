@@ -1,0 +1,311 @@
+// The runner's sign-in mode (docs/protocol.md, "Agent accounts"): it runs
+// the CLI's own login with the account's volume as the CLI's home, reports
+// only the address (and Codex's one-time code), relays the user's code once,
+// and reports how the CLI ended. Always with a fake CLI: a real one never
+// runs in tests (test/setup.ts).
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AgentAccountAgent, RunnerAgentLoginCodeResponse } from '@app/protocol';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  type AgentLoginConfig,
+  type AgentLoginTimings,
+  findLoginPrompt,
+  loadAgentLoginConfig,
+  runAgentLogin,
+} from '../src/login/agent-login.js';
+import { testLog } from './helpers.js';
+
+const FAKE_CLI = fileURLToPath(new URL('./fixtures/fake-agent-login-cli.mjs', import.meta.url));
+const TOKEN = 'test-sign-in-token-0123456789';
+const CODE = 'fakeAuthCode0123#fakeState0123456789';
+const CREDENTIAL = `dummy-credential-${randomUUID()}`;
+const NOISE = `printed-by-the-cli-${randomUUID()}`;
+const FAST: AgentLoginTimings = { urlMs: 3000, verifyMs: 3000, pollMs: 50, deadlineMs: 20_000 };
+
+/** A stand-in for the server's three sign-in routes. */
+class FakeLoginServer {
+  readonly bodies: string[] = [];
+  readonly prompts: unknown[] = [];
+  readonly results: unknown[] = [];
+  /** What the code route answers next; `code` is handed out once. */
+  code: RunnerAgentLoginCodeResponse = { state: 'waiting' };
+  /** Answer 410 to every route from now on. */
+  closed = false;
+  private server: Server | null = null;
+
+  async start(): Promise<string> {
+    this.server = createServer((request, response) => {
+      void this.handle(request, response);
+    });
+    await new Promise<void>((resolve) => this.server?.listen(0, '127.0.0.1', resolve));
+    return `http://127.0.0.1:${(this.server.address() as AddressInfo).port.toString()}`;
+  }
+
+  async stop(): Promise<void> {
+    await new Promise<void>((resolve) =>
+      this.server?.close(() => {
+        resolve();
+      }),
+    );
+  }
+
+  private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let body = '';
+    for await (const chunk of request) body += String(chunk);
+    this.bodies.push(body);
+    const send = (status: number, json?: unknown): void => {
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(json === undefined ? undefined : JSON.stringify(json));
+    };
+    if (request.headers.authorization !== `Bearer ${TOKEN}`) {
+      send(401, { code: 'unauthorized' });
+      return;
+    }
+    if (this.closed) {
+      send(410, { code: 'login_closed' });
+      return;
+    }
+    const route = request.url?.split('/').at(-1);
+    if (route === 'prompt') {
+      this.prompts.push(JSON.parse(body));
+      send(204);
+      return;
+    }
+    if (route === 'code') {
+      const answer = this.code;
+      if (answer.state === 'code') this.code = { state: 'waiting' };
+      send(200, answer);
+      return;
+    }
+    if (route === 'result') {
+      this.results.push(JSON.parse(body));
+      send(204);
+      return;
+    }
+    send(404);
+  }
+}
+
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) await step();
+});
+
+/** Starts a fake server and a home directory; returns a config for the fake CLI. */
+async function setUp(
+  agent: AgentAccountAgent,
+): Promise<{ server: FakeLoginServer; config: AgentLoginConfig; home: string }> {
+  const server = new FakeLoginServer();
+  const url = await server.start();
+  const home = await mkdtemp(join(tmpdir(), 'orch-agent-home-'));
+  cleanup.push(() => server.stop());
+  cleanup.push(() => rm(home, { recursive: true, force: true }));
+  return {
+    server,
+    home,
+    config: {
+      serverUrl: url,
+      loginId: randomUUID(),
+      runnerToken: TOKEN,
+      agent,
+      agentHome: home,
+      command: [process.execPath, FAKE_CLI],
+    },
+  };
+}
+
+/** The environment the runner hands the fake CLI. */
+function cliEnv(mode: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH,
+    FAKE_LOGIN_MODE: mode,
+    FAKE_LOGIN_CODE: CODE,
+    FAKE_LOGIN_CREDENTIAL: CREDENTIAL,
+    FAKE_LOGIN_NOISE: NOISE,
+    ...extra,
+  };
+}
+
+/** Everything the runner sent to the server, as one text. */
+function sent(server: FakeLoginServer): string {
+  return server.bodies.join('\n');
+}
+
+describe('sign-in mode', () => {
+  it('signs Claude Code in: shows the address, relays the code once, reports success', async () => {
+    const { server, config, home } = await setUp('claude-code');
+    const run = runAgentLogin(config, testLog, FAST, cliEnv('claude'));
+    // The user pastes the code once the address is shown.
+    await expect.poll(() => server.prompts.length).toBe(1);
+    expect(server.prompts[0]).toEqual({
+      url: 'https://claude.com/cai/oauth/authorize?code=true&client_id=fake&state=fakeState0123456789',
+      userCode: null,
+    });
+    server.code = { state: 'code', code: CODE };
+    await expect(run).resolves.toEqual({ outcome: 'succeeded' });
+    expect(server.results).toEqual([{ outcome: 'succeeded' }]);
+    // The CLI wrote its credential in its home; the runner never read or sent it.
+    expect(await readFile(join(home, '.credentials.json'), 'utf8')).toContain(CREDENTIAL);
+    expect(sent(server)).not.toContain(CREDENTIAL);
+    expect(sent(server)).not.toContain(NOISE);
+    expect(sent(server)).not.toContain('Paste code here');
+  });
+
+  it('reports a code the CLI refuses', async () => {
+    const { server, config, home } = await setUp('claude-code');
+    const run = runAgentLogin(config, testLog, FAST, cliEnv('claude'));
+    await expect.poll(() => server.prompts.length).toBe(1);
+    server.code = { state: 'code', code: 'wrongCode0123#fakeState' };
+    await expect(run).resolves.toEqual({ outcome: 'failed', failure: 'code_rejected' });
+    expect(server.results).toEqual([{ outcome: 'failed', failure: 'code_rejected' }]);
+    expect(existsSync(join(home, '.credentials.json'))).toBe(false);
+  });
+
+  it('gives up on a CLI that shows no address in time', async () => {
+    const { server, config } = await setUp('claude-code');
+    await expect(
+      runAgentLogin(config, testLog, { ...FAST, urlMs: 300 }, cliEnv('silent')),
+    ).resolves.toEqual({ outcome: 'failed', failure: 'no_login_url' });
+    expect(server.prompts).toEqual([]);
+  });
+
+  it('never shows an address on another site', async () => {
+    const { server, config } = await setUp('claude-code');
+    await expect(
+      runAgentLogin(config, testLog, { ...FAST, urlMs: 500 }, cliEnv('foreign')),
+    ).resolves.toEqual({ outcome: 'failed', failure: 'no_login_url' });
+    expect(server.prompts).toEqual([]);
+    expect(sent(server)).not.toContain('example.com');
+  });
+
+  it('fails a CLI that does not finish once it got the code', async () => {
+    const { server, config } = await setUp('claude-code');
+    const run = runAgentLogin(config, testLog, { ...FAST, verifyMs: 300 }, cliEnv('hang'));
+    await expect.poll(() => server.prompts.length).toBe(1);
+    server.code = { state: 'code', code: CODE };
+    await expect(run).resolves.toEqual({ outcome: 'failed', failure: 'code_rejected' });
+  });
+
+  it('stops the CLI when the server cancels the sign-in', async () => {
+    const { server, config, home } = await setUp('claude-code');
+    const run = runAgentLogin(config, testLog, FAST, cliEnv('claude'));
+    await expect.poll(() => server.prompts.length).toBe(1);
+    server.code = { state: 'closed' };
+    await expect(run).resolves.toBe('closed');
+    expect(server.results).toEqual([]);
+    expect(existsSync(join(home, '.credentials.json'))).toBe(false);
+  });
+
+  it('stops the CLI when the sign-in ended before the address was reported', async () => {
+    const { server, config } = await setUp('claude-code');
+    server.closed = true;
+    await expect(runAgentLogin(config, testLog, FAST, cliEnv('claude'))).resolves.toBe('closed');
+  });
+
+  it('signs Codex in with a device code and its own credential file', async () => {
+    const { server, config, home } = await setUp('codex');
+    await expect(runAgentLogin(config, testLog, FAST, cliEnv('codex'))).resolves.toEqual({
+      outcome: 'succeeded',
+    });
+    expect(server.prompts).toEqual([
+      { url: 'https://auth.openai.com/codex/device', userCode: 'FAKE-C0DE1' },
+    ]);
+    expect(await readFile(join(home, 'auth.json'), 'utf8')).toContain(CREDENTIAL);
+    // Codex keeps its credentials in a file: there is no keyring in a container.
+    expect(await readFile(join(home, 'config.toml'), 'utf8')).toBe(
+      'cli_auth_credentials_store = "file"\n',
+    );
+    expect(sent(server)).not.toContain(CREDENTIAL);
+  });
+
+  it('reports a Codex device code that was refused', async () => {
+    const { server, config } = await setUp('codex');
+    await expect(runAgentLogin(config, testLog, FAST, cliEnv('codex-refuse'))).resolves.toEqual({
+      outcome: 'failed',
+      failure: 'cli_failed',
+    });
+    expect(server.prompts).toHaveLength(1);
+  });
+
+  it('reports a CLI that is not installed, and never starts a real one', async () => {
+    for (const agent of ['claude-code', 'codex'] as const) {
+      const { server, config } = await setUp(agent);
+      // The real recipes (`script … claude auth login`, `codex login`): the
+      // test setup turns them into a path that does not exist.
+      const { command: _fake, ...real } = config;
+      await expect(runAgentLogin(real, testLog, FAST, cliEnv('claude'))).resolves.toEqual({
+        outcome: 'failed',
+        failure: 'cli_unavailable',
+      });
+      expect(server.results).toEqual([{ outcome: 'failed', failure: 'cli_unavailable' }]);
+    }
+  });
+});
+
+describe('finding the sign-in address', () => {
+  const url = 'https://claude.com/cai/oauth/authorize?code=true&state=abc';
+
+  it('waits for the end of the line', () => {
+    expect(findLoginPrompt('claude-code', `Open ${url}`)).toBeNull();
+    expect(findLoginPrompt('claude-code', `Open ${url}\n`)).toEqual({ url, userCode: null });
+  });
+
+  it('reads through terminal colours and hyperlinks', () => {
+    expect(findLoginPrompt('claude-code', `\u001b[2K\u001b[36m${url}\u001b[39m\r\n`)).toEqual({
+      url,
+      userCode: null,
+    });
+    expect(
+      findLoginPrompt('claude-code', `\u001b]8;;${url}\u0007Sign in\u001b]8;;\u0007\n`),
+    ).toEqual({ url, userCode: null });
+  });
+
+  it("takes the vendor's own address only, and Codex's code printed after it", () => {
+    expect(findLoginPrompt('claude-code', 'see https://docs.example.com/x\n')).toBeNull();
+    expect(
+      findLoginPrompt(
+        'codex',
+        'CODE-AAAA1 https://auth.openai.com/codex/device\nthen ABCD-12345\n',
+      ),
+    ).toEqual({ url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-12345' });
+    expect(findLoginPrompt('codex', 'https://auth.openai.com/codex/device\n')).toBeNull();
+  });
+});
+
+describe('sign-in configuration', () => {
+  const env = {
+    ORCH_AGENT_LOGIN: 'claude-code',
+    ORCH_SANDBOX_ID: randomUUID(),
+    ORCH_RUNNER_TOKEN: TOKEN,
+    ORCH_SERVER_URL: 'ws://server:3000/',
+  };
+
+  it('reads the environment', () => {
+    expect(loadAgentLoginConfig(env)).toEqual({
+      serverUrl: 'http://server:3000',
+      loginId: env.ORCH_SANDBOX_ID,
+      runnerToken: TOKEN,
+      agent: 'claude-code',
+      agentHome: '/agent-home',
+    });
+  });
+
+  it('names what is wrong without quoting a value', () => {
+    expect(() => loadAgentLoginConfig({ ...env, ORCH_RUNNER_TOKEN: '' })).toThrow(
+      'ORCH_RUNNER_TOKEN is required',
+    );
+    expect(() => loadAgentLoginConfig({ ...env, ORCH_AGENT_LOGIN: 'fake' })).toThrow(
+      'ORCH_AGENT_LOGIN must be claude-code or codex',
+    );
+    expect(() => loadAgentLoginConfig({ ...env, ORCH_SERVER_URL: `x${TOKEN}` })).not.toThrow(
+      new RegExp(TOKEN),
+    );
+  });
+});

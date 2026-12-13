@@ -91,6 +91,25 @@ describe('agent process environment', () => {
     }
   });
 
+  it("claude-code: the agent account's credential volume as Claude Code's configuration directory", async () => {
+    const driver = new ClaudeCodeDriver({
+      env: { ...RUNNER_ENV, CLAUDE_CONFIG_DIR: '/home/agent/.claude' },
+      configDir: '/agent-home',
+    });
+    await expect(driver.startSession(context())).rejects.toBeInstanceOf(DriverUnavailableError);
+    const [env] = spawns.map((spawn) => spawn.env);
+    expect(env?.CLAUDE_CONFIG_DIR).toBe('/agent-home');
+    // A CLI sign-in: no credential variable, Claude Code reads its own files.
+    expect(env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
+  });
+
+  it("codex: the agent account's credential volume as CODEX_HOME", async () => {
+    const home = join(dir, 'agent-home');
+    const driver = new CodexDriver(dir, { env: RUNNER_ENV, codexHome: home });
+    await expect(driver.startSession(context())).rejects.toBeInstanceOf(DriverUnavailableError);
+    expect(spawns[0]?.env.CODEX_HOME).toBe(home);
+  });
+
   it('codex: no credential by default, and whatever the server answers when it does', async () => {
     const driver = new CodexDriver(dir, { env: RUNNER_ENV, codexHome: join(dir, 'codex-home') });
     await expect(driver.startSession(context({}))).rejects.toBeInstanceOf(DriverUnavailableError);

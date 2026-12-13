@@ -587,6 +587,55 @@ describe('CodexDriver (app-server, scripted)', () => {
     }
   });
 
+  it("signs in with the OpenAI API key of the user's agent account", async () => {
+    // A dummy value: real credentials are never used in tests.
+    const apiKey = `dummy-openai-key-${String(Date.now())}`;
+    const server = new FakeAppServer();
+    server.loggedIn = false;
+    server.loginScript = (reply) => {
+      server.accountResponse = { account: { type: 'apiKey' }, requiresOpenaiAuth: true };
+      reply({ type: 'apiKey' });
+    };
+    const driver = new CodexDriver(dataDir, {
+      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      credential: { OPENAI_API_KEY: apiKey },
+    });
+    const methods = server.received.map((m) => m.method).filter(Boolean);
+    expect(methods.slice(0, 5)).toEqual([
+      'initialize',
+      'initialized',
+      'account/read',
+      'account/login/start',
+      'account/read',
+    ]);
+    expect(server.received.find((m) => m.method === 'account/login/start')?.params).toEqual({
+      type: 'apiKey',
+      apiKey,
+    });
+    await session.close();
+  });
+
+  it('keeps an API key Codex already uses', async () => {
+    const server = new FakeAppServer();
+    server.accountResponse = { account: { type: 'apiKey' }, requiresOpenaiAuth: true };
+    const driver = new CodexDriver(dataDir, {
+      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      credential: { OPENAI_API_KEY: 'dummy-openai-key-unchanged' },
+    });
+    expect(server.received.some((m) => m.method === 'account/login/start')).toBe(false);
+    await session.close();
+  });
+
   it('performs the handshake and opens a thread with the container-as-sandbox settings', async () => {
     const server = new FakeAppServer();
     const run = await runTurn(server, () => Promise.resolve({ decision: 'allow', optionId: null }));
