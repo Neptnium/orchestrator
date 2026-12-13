@@ -113,6 +113,10 @@ const written: string[] = [];
 async function boot(driven = true): Promise<Stack> {
   const server = await startTestServer(config, sandboxes);
   const api = new ApiClient(server.url);
+  const db = server.app.get<Db>(DATABASE);
+  // Every boot logs in from the same address: stay under the per-address
+  // login limit (5 per fixed 60 s window) by expiring the window first.
+  await sql`update login_attempts set expires_at = now() - interval '1 second'`.execute(db);
   expect((await api.login()).status).toBe(200);
   const sync = server.app.get(PullRequestSyncService);
   if (driven) sync.stop();
@@ -120,7 +124,7 @@ async function boot(driven = true): Promise<Stack> {
     server,
     api,
     sync,
-    db: server.app.get<Db>(DATABASE),
+    db,
     jobs: server.app.get(JobsService),
     pullRequests: server.app.get(PullRequestsService),
   };
