@@ -5,6 +5,7 @@ import {
   type GitLabAuthorizationStart,
   gitLabAuthorizePath,
   type SourceControlConnection,
+  sourceControlConnectionPath,
 } from '@app/protocol';
 import { expect } from 'vitest';
 import { GitLabConnections } from '../src/gitlab/gitlab-connections.service.js';
@@ -26,7 +27,7 @@ export interface ConnectedGitLab {
  * @param fake - The fake GitLab.
  * @param user - Who authorizes on GitLab.
  * @param options - Push through External bots.
- * @returns The connection, after its first check.
+ * @returns The connection as the API reads it after its first check.
  */
 export async function connectGitLab(
   test: SettingsTestServer,
@@ -38,7 +39,7 @@ export async function connectGitLab(
     redirectUri: `${test.server.url}/api/source-control/gitlab/callback`,
     scopes: ['api', 'admin_mode'],
   });
-  const connection = await test.api.json<SourceControlConnection>(
+  const registered = await test.api.json<SourceControlConnection>(
     'POST',
     GITLAB_APPLICATIONS_PATH,
     {
@@ -51,7 +52,7 @@ export async function connectGitLab(
   );
   const start = await test.api.json<GitLabAuthorizationStart>(
     'POST',
-    gitLabAuthorizePath(connection.id),
+    gitLabAuthorizePath(registered.id),
   );
   const response = await fetch(fake.authorize(start.authorizeUrl, user), {
     redirect: 'manual',
@@ -60,6 +61,10 @@ export async function connectGitLab(
   expect(response.status).toBe(303);
   expect(new URL(response.headers.get('location') ?? '').searchParams.get('outcome')).toBe(
     'authorized',
+  );
+  const connection = await test.api.json<SourceControlConnection>(
+    'GET',
+    sourceControlConnectionPath(registered.id),
   );
   const gitlab = test.server.app.get(GitLabConnections);
   const provider = await gitlab.providerById(connection.id);

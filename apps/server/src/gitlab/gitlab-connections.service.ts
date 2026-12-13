@@ -35,6 +35,10 @@ import { SealedValueError } from '../environment/environment-cipher.js';
 import { GitHostError } from '../git-host/git-host-provider.js';
 import type { SourceControlProviderKit } from '../source-control/source-control-kit.js';
 import {
+  countActiveConnections,
+  lockSourceControlConnections,
+} from '../source-control/source-control-limits.js';
+import {
   recordOfRow,
   type SourceControlConnectionRecord,
   toSourceControlConnection,
@@ -85,9 +89,6 @@ const ACCESS_TOKEN = 'access_token';
 const REFRESH_TOKEN = 'refresh_token';
 /** Name of the grant's expiry and redirect URI (JSON). */
 const OAUTH_GRANT = 'oauth_grant';
-
-/** Advisory lock taken by every creation of a connection, so the limits hold. */
-export const SOURCE_CONTROL_CONNECTIONS_LOCK = 'orch.source_control.connections';
 
 /** What a GitLab connection stores in `details`: its `details` without `provider`. */
 export type GitLabStoredDetails = Omit<GitLabConnectionDetails, 'provider'>;
@@ -297,18 +298,18 @@ export class GitLabConnections implements SourceControlProviderKit {
         : null;
     try {
       const row = await this.db.transaction().execute(async (tx) => {
-        await lockConnections(tx);
-        const active = await tx
-          .selectFrom('source_control_connections')
-          .select(['provider', 'base_url'])
-          .where('removed_at', 'is', null)
-          .execute();
-        if (active.length >= MAX_SOURCE_CONTROL_CONNECTIONS) {
+        await lockSourceControlConnections(tx);
+        if ((await countActiveConnections(tx)) >= MAX_SOURCE_CONTROL_CONNECTIONS) {
           throw new GitLabRouteError(
             'limit_reached',
             `At most ${MAX_SOURCE_CONTROL_CONNECTIONS} source control connections`,
           );
         }
+        const active = await tx
+          .selectFrom('source_control_connections')
+          .select(['provider', 'base_url'])
+          .where('removed_at', 'is', null)
+          .execute();
         const taken =
           host === environmentHost ||
           active.some((other) =>
@@ -1000,17 +1001,6 @@ async function setStatus(
     })
     .where('id', '=', connectionId)
     .execute();
-}
-
-/**
- * Takes the lock every creation of a connection takes.
- *
- * @param tx - Open transaction.
- */
-async function lockConnections(tx: Tx): Promise<void> {
-  await sql`select pg_advisory_xact_lock(hashtextextended(${SOURCE_CONTROL_CONNECTIONS_LOCK}, 0))`.execute(
-    tx,
-  );
 }
 
 /**

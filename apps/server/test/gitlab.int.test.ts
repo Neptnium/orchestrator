@@ -5,6 +5,8 @@
 import { randomBytes } from 'node:crypto';
 import {
   GITLAB_APPLICATIONS_PATH,
+  SOURCE_CONTROL_OPTIONS_PATH,
+  type SourceControlOptions,
   gitLabAuthorizePath,
   type GitLabAuthorizationStart,
   type SourceControlConnection,
@@ -89,6 +91,23 @@ async function connection(id: string) {
 }
 
 describe('registering a GitLab application', () => {
+  it('is offered by the options, with the redirect URI and scopes to enter on GitLab', async () => {
+    fake = await FakeGitLab.start();
+    const options = await test.api.json<SourceControlOptions>('GET', SOURCE_CONTROL_OPTIONS_PATH);
+    expect(options.providers).toContainEqual(
+      expect.objectContaining({
+        provider: 'gitlab',
+        connectMethod: 'oauth_application',
+        defaultBaseUrl: 'https://gitlab.com',
+      }),
+    );
+    expect(options.gitlab).toEqual({
+      redirectUri: `${test.server.url}/api/source-control/gitlab/callback`,
+      scopes: ['api'],
+      externalBotScopes: ['api', 'admin_mode'],
+    });
+  });
+
   it('stores the connection waiting for authorization, the secret sealed and never answered', async () => {
     const { application } = await setUp();
     const created = await register({
