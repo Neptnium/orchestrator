@@ -398,7 +398,9 @@ its use (`referenced_at`). The `attachments.retain` job runs every 5 minutes
 minutes (a crash between the row and the bytes), ready rows no prompt used
 within `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`, and, only when
 `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` is set (it is 0, off, by default), rows
-whose last use is older than that. Deleting a user deletes
+whose last use is older than that. The owner deletes a row no prompt named
+with `DELETE /api/attachments/:id` (409 `in_use` once a prompt named it: the
+prompt's use mark and the delete serialize on the row). Deleting a user deletes
 their rows (`on delete cascade`). A trigger queues the blob of every deleted
 row in `blob_deletions` in the same transaction, and `BlobCleanupService`
 removes the bytes.

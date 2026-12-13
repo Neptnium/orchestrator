@@ -3,8 +3,11 @@ import { STATUS_CODES } from 'node:http';
 import {
   BadRequestException,
   Controller,
+  Delete,
+  HttpCode,
   HttpException,
   Inject,
+  Param,
   Post,
   Req,
   Res,
@@ -12,16 +15,20 @@ import {
 } from '@nestjs/common';
 import {
   ARTIFACT_UPLOAD_HTTP_STATUS,
+  ATTACHMENT_DELETE_HTTP_STATUS,
   AttachmentRefSchema,
   type ArtifactUploadError,
+  type AttachmentDeleteError,
+  type AttachmentDeleteErrorCode,
   type AttachmentRef,
+  IdSchema,
   MAX_ATTACHMENT_BYTES,
   MediaTypeSchema,
   type Me,
 } from '@app/protocol';
 import express, { type Request, type Response } from 'express';
 import { sql } from 'kysely';
-import { CurrentUser, RawMutation } from '../auth/auth.guard.js';
+import { BodylessMutation, CurrentUser, RawMutation } from '../auth/auth.guard.js';
 import { secrets } from '../common/secrets.js';
 import { parseInput } from '../common/validation.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -60,7 +67,24 @@ function quotaError(message: string): HttpException {
   return new HttpException(body, statusCode);
 }
 
-/** Uploads private attachments whose references can be included in prompts. */
+/**
+ * Builds an error of the attachment delete route.
+ * @param code - Protocol error code.
+ * @param message - Human-readable reason.
+ * @returns The exception, with the code's status.
+ */
+function deleteError(code: AttachmentDeleteErrorCode, message: string): HttpException {
+  const statusCode = ATTACHMENT_DELETE_HTTP_STATUS[code];
+  const body: AttachmentDeleteError = {
+    statusCode,
+    error: STATUS_CODES[statusCode] ?? 'Error',
+    message,
+    code,
+  };
+  return new HttpException(body, statusCode);
+}
+
+/** Uploads private attachments whose references can be included in prompts, and deletes unused ones. */
 @Controller('api/attachments')
 export class AttachmentsController {
   constructor(
@@ -169,6 +193,44 @@ export class AttachmentsController {
       throw error;
     }
     return ref;
+  }
+
+  /**
+   * Deletes an attachment of the caller that no prompt named, for example a
+   * file removed from a draft. Its bytes follow through the blob deletion
+   * queue, which the row's delete trigger fills in the same statement.
+   *
+   * @param user - Authenticated owner.
+   * @param id - Attachment id.
+   * @throws HttpException 404 `not_found` when the caller has no attachment with this id.
+   * @throws HttpException 409 `in_use` when a prompt named it: it stays with the session history.
+   */
+  @Delete(':id')
+  @BodylessMutation()
+  @HttpCode(204)
+  async delete(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {
+    const parsed = IdSchema.safeParse(id);
+    if (!parsed.success) throw deleteError('not_found', 'No such attachment');
+    // A prompt marks the attachments it names in its own transaction: this
+    // delete waits for it, then sees the mark and keeps the row, or the
+    // prompt finds the row gone and answers 404.
+    const deleted = await this.db
+      .deleteFrom('attachments')
+      .where('id', '=', parsed.data)
+      .where('owner_id', '=', user.id)
+      .where('referenced_at', 'is', null)
+      .returning('id')
+      .executeTakeFirst();
+    if (deleted !== undefined) return;
+    const kept = await this.db
+      .selectFrom('attachments')
+      .select('id')
+      .where('id', '=', parsed.data)
+      .where('owner_id', '=', user.id)
+      .executeTakeFirst();
+    throw kept === undefined
+      ? deleteError('not_found', 'No such attachment')
+      : deleteError('in_use', 'This file was sent in a prompt: it stays with the session history');
   }
 
   private async assertQuota(db: DbOrTx, ownerId: string, size: number): Promise<void> {

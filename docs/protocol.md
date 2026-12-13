@@ -1275,6 +1275,7 @@ session cookie. Routes under `/api/runner` use a runner token.
 | `POST /api/runner/sessions/:id/git-credential`   | `GitCredentialRequest`              | `GitCredentialResponse`; runner token only (see "Git credentials")              |
 | `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                                 |
 | `POST /api/attachments`                          | file bytes, see "Attachments"       | 201 `AttachmentRef`                                                             |
+| `DELETE /api/attachments/:id`                    |                                     | 204; 404 `not_found`, 409 `in_use` once a prompt named it (see "Attachments")   |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                                |
 | `POST /api/webhooks/github`                      | a signed GitHub webhook delivery    | 202; for the GitHub App only, see [github.md](github.md), "Webhook"             |
 
@@ -1795,6 +1796,19 @@ long after the last prompt that named it. A prompt that names a deleted
 attachment answers 404, and a runner that fetches one gets `not_found`. A
 prompt that names an attachment whose upload has not finished (its bytes are
 not stored yet) answers 409.
+
+The owner deletes an attachment no prompt has named with
+`DELETE /api/attachments/:id` (`attachmentPath`), for example a file removed
+from the message being written: `204`, the row goes at once and its bytes
+shortly after (the same deletion queue as retention). Errors are
+`AttachmentDeleteError` bodies (the API error plus `code`, status from
+`ATTACHMENT_DELETE_HTTP_STATUS`): `not_found` 404 when the caller has no
+attachment with this id (never uploaded, already deleted or expired, or
+another user's), `in_use` 409 once a prompt named it. A named attachment
+stays with the session history, and a queued prompt may still need its
+bytes: only the retention rules above delete it. An upload still running
+when its attachment is deleted fails and stores nothing. The web app deletes
+a file the user removes from a draft once its upload has finished.
 
 #### Downloading the bytes (runner)
 

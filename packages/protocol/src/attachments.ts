@@ -155,6 +155,47 @@ export const ATTACHMENT_DOWNLOAD_HTTP_STATUS: Readonly<
 };
 
 /**
+ * Path of the route that deletes an attachment, `DELETE /api/attachments/:id`.
+ *
+ * @remarks
+ * The owner deletes an attachment no prompt has named, for example a file
+ * removed from the message being written: the row goes at once and its bytes
+ * shortly after. The answer is `204`; errors are
+ * {@link AttachmentDeleteErrorSchema} bodies.
+ *
+ * @param attachmentId - Attachment id, as in the reference.
+ * @returns The path, for example `/api/attachments/<id>`.
+ * @throws ZodError when the id is not a UUID.
+ */
+export function attachmentPath(attachmentId: string): string {
+  return `/api/attachments/${IdSchema.parse(attachmentId)}`;
+}
+
+/**
+ * Error codes of the attachment delete route ({@link attachmentPath}).
+ *
+ * @remarks
+ * `not_found`: the caller has no attachment with this id (never uploaded,
+ * already deleted or expired, or another user's: one code for all, so a
+ * user learns nothing about other users' files). `in_use`: a prompt named
+ * the attachment, so it stays with the session history (and a queued prompt
+ * may still need its bytes); the retention rules of the server delete it.
+ */
+export const ATTACHMENT_DELETE_ERROR_CODES = ['not_found', 'in_use'] as const;
+
+/** Schema of an attachment delete error code. */
+export const AttachmentDeleteErrorCodeSchema = z.enum(ATTACHMENT_DELETE_ERROR_CODES);
+
+/** An attachment delete error code, see {@link ATTACHMENT_DELETE_ERROR_CODES}. */
+export type AttachmentDeleteErrorCode = z.infer<typeof AttachmentDeleteErrorCodeSchema>;
+
+/** HTTP status of each attachment delete error code. */
+export const ATTACHMENT_DELETE_HTTP_STATUS: Readonly<Record<AttachmentDeleteErrorCode, number>> = {
+  not_found: 404,
+  in_use: 409,
+};
+
+/**
  * Tells whether a runner may use downloaded bytes for a reference.
  *
  * @remarks

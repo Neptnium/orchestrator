@@ -18,8 +18,9 @@ the order chosen), shown at once (with a spinner) until
 so no turn starts under the approval mode being replaced. Files are
 attached with `+`, paste or drop, uploaded with progress
 (`POST /api/attachments`, 10 files of 25 MiB at most) and sent as
-`attachmentIds`; text and files added while a prompt is on its way stay
-for the next message. The "New task" dialog uses the same picker and
+`attachmentIds`; removing an uploaded file deletes it on the server
+(`DELETE /api/attachments/:id`); text and files added while a prompt is on
+its way stay for the next message. The "New task" dialog uses the same picker and
 approval menu.
 
 ## Gallery

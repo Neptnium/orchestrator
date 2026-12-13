@@ -332,6 +332,34 @@ describe('composer attachments', () => {
     expect(hasText('slow.bin')).toBe(false);
   });
 
+  it('deletes an uploaded file the user removes, and never a file sent in a prompt', async () => {
+    const { upload, uploads } = manualUploader();
+    const requests = renderComposer(upload);
+    const deletes = () =>
+      requests.filter(
+        ({ method, path }) => method === 'DELETE' && path.startsWith('/api/attachments/'),
+      );
+    pickFiles([file('draft.txt'), file('uploading.bin'), file('sent.txt')]);
+    await act(async () => {
+      uploads[0]!.resolve(refFor(1, 'draft.txt'));
+      uploads[2]!.resolve(refFor(3, 'sent.txt'));
+      await Promise.resolve();
+    });
+    click(named<HTMLButtonElement>('button', 'Remove draft.txt')!);
+    await waitFor(() => deletes().length === 1);
+    expect(deletes()[0]?.path).toBe(`/api/attachments/${refFor(1, 'draft.txt').id}`);
+    // Still uploading: the upload is aborted, there is nothing to delete.
+    click(named<HTMLButtonElement>('button', 'Remove uploading.bin')!);
+    expect(uploads[1]?.signal?.aborted).toBe(true);
+
+    typeInto(messageBox(), 'Here it is.');
+    press(messageBox(), 'Enter');
+    await waitFor(() => messageBox().value === '');
+    await settle();
+    expect(requests.filter((request) => request.path.endsWith('/prompts'))).toHaveLength(1);
+    expect(deletes()).toHaveLength(1);
+  });
+
   it('keeps the settings for when the agent has started (the runner announces them)', async () => {
     const { upload } = manualUploader();
     renderComposer(upload, 'provisioning');

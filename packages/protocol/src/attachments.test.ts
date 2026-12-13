@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ATTACHMENT_DELETE_ERROR_CODES,
+  ATTACHMENT_DELETE_HTTP_STATUS,
   ATTACHMENT_DOWNLOAD_ERROR_CODES,
   ATTACHMENT_DOWNLOAD_HTTP_STATUS,
+  AttachmentDeleteErrorSchema,
   AttachmentDownloadErrorSchema,
+  attachmentPath,
   AttachmentRefSchema,
   checkAttachmentDownload,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS_PER_PROMPT,
   MAX_PROMPT_ATTACHMENT_BYTES,
+  MAX_STAGED_ATTACHMENT_BYTES,
   parseEventPayload,
   parseServerMessage,
   RUNNER_WS_PATH,
@@ -78,6 +83,10 @@ describe('attachment limits', () => {
     expect(MAX_ATTACHMENT_BYTES).toBe(25 * 1024 * 1024);
     expect(MAX_PROMPT_ATTACHMENT_BYTES).toBe(250 * 1024 * 1024);
   });
+
+  it('let a runner keep the files of a full prompt and as much again per session', () => {
+    expect(MAX_STAGED_ATTACHMENT_BYTES).toBe(500 * 1024 * 1024);
+  });
 });
 
 describe('runnerAttachmentPath', () => {
@@ -137,6 +146,33 @@ describe('attachment download errors', () => {
     };
     expect(AttachmentDownloadErrorSchema.parse(body)).toEqual(body);
     expect(AttachmentDownloadErrorSchema.safeParse({ ...body, code: 'forbidden' }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe('attachment delete route', () => {
+  it('builds the path of one attachment and refuses an id that is not a UUID', () => {
+    expect(attachmentPath(ID2)).toBe(`/api/attachments/${ID2}`);
+    expect(() => attachmentPath('../sessions')).toThrow();
+  });
+
+  it('maps every code to an HTTP error status', () => {
+    expect(Object.keys(ATTACHMENT_DELETE_HTTP_STATUS).sort()).toEqual(
+      [...ATTACHMENT_DELETE_ERROR_CODES].sort(),
+    );
+    expect(ATTACHMENT_DELETE_HTTP_STATUS).toEqual({ not_found: 404, in_use: 409 });
+  });
+
+  it('extends the API error body with the code', () => {
+    const body = {
+      statusCode: 409,
+      error: 'Conflict',
+      message: 'This file was sent in a prompt',
+      code: 'in_use',
+    };
+    expect(AttachmentDeleteErrorSchema.parse(body)).toEqual(body);
+    expect(AttachmentDeleteErrorSchema.safeParse({ ...body, code: 'session_closed' }).success).toBe(
       false,
     );
   });

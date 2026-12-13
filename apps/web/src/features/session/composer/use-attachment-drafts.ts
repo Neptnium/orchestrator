@@ -1,11 +1,14 @@
 import type { AttachmentRef } from '@app/protocol';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { errorMessage } from '../../../lib/http';
-import { uploadAttachment, type UploadOptions } from './api';
+import { deleteAttachment, uploadAttachment, type UploadOptions } from './api';
 import { admitFiles, draftsReducer, type AttachmentDraft } from './attachments';
 
 /** Uploads one file; {@link uploadAttachment} in the app, a stub in tests. */
 export type Uploader = (file: File, options: UploadOptions) => Promise<AttachmentRef>;
+
+/** Deletes an uploaded file no prompt named; {@link deleteAttachment} in the app. */
+export type Discarder = (attachmentId: string) => Promise<void>;
 
 /** Value of {@link useAttachmentDrafts}. */
 export interface AttachmentDrafts {
@@ -15,7 +18,7 @@ export interface AttachmentDrafts {
   notices: string[];
   /** Checks new files against the limits and starts uploading those admitted. */
   add: (files: readonly File[]) => void;
-  /** Removes a file, aborting its upload. */
+  /** Removes a file, aborting its upload or deleting the uploaded file on the server. */
   remove: (key: string) => void;
   /** Uploads a failed file again. */
   retry: (key: string) => void;
@@ -41,13 +44,17 @@ function isAbort(error: unknown): boolean {
 /**
  * The files attached to the message being written: admission against the
  * protocol's limits, one upload per file with its progress, remove (which
- * aborts), retry, and release once sent. Uploads still running are aborted
- * on unmount.
+ * aborts, or deletes the uploaded file), retry, and release once sent.
+ * Uploads still running are aborted on unmount.
  *
  * @param upload - Uploads one file; `POST /api/attachments` by default.
+ * @param discard - Deletes an uploaded file; `DELETE /api/attachments/:id` by default.
  * @returns The files and their actions.
  */
-export function useAttachmentDrafts(upload: Uploader = uploadAttachment): AttachmentDrafts {
+export function useAttachmentDrafts(
+  upload: Uploader = uploadAttachment,
+  discard: Discarder = deleteAttachment,
+): AttachmentDrafts {
   const [drafts, dispatch] = useReducer(draftsReducer, []);
   const [notices, setNotices] = useState<string[]>([]);
   const files = useRef(new Map<string, File>());
@@ -120,9 +127,12 @@ export function useAttachmentDrafts(upload: Uploader = uploadAttachment): Attach
     notices,
     add,
     remove: (key) => {
+      const ref = drafts.find((draft) => draft.key === key)?.ref ?? null;
       abort(key);
       files.current.delete(key);
       dispatch({ type: 'remove', key });
+      // Otherwise the server deletes it hours later; a failure changes nothing here.
+      if (ref !== null) void discard(ref.id).catch(() => undefined);
     },
     retry: (key) => {
       const file = files.current.get(key);

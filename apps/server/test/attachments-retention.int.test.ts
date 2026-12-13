@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
+  attachmentPath,
   type AttachmentRef,
   type CommandAccepted,
   RUNNER_CAPABILITIES,
@@ -671,4 +672,71 @@ it('refuses a prompt with attachments when a stop arrives after its first checks
       .where('kind', '=', 'session.prompt')
       .execute(),
   ).toEqual([]);
+});
+
+it('lets the owner delete an attachment no prompt named, and its bytes, but keeps a named one', async () => {
+  const owner = await newUser();
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const response = await upload(owner.client, 5);
+    expect(response.status).toBe(201);
+    ids.push(((await response.json()) as AttachmentRef).id);
+  }
+  const [draft = '', named = ''] = ids;
+  const blobs = server.app.get<BlobStore>(BLOB_STORE);
+  const row = (id: string) =>
+    db.selectFrom('attachments').select('id').where('id', '=', id).executeTakeFirst();
+  const notFound = { statusCode: 404, error: 'Not Found', code: 'not_found' };
+
+  // Another user cannot tell it exists, let alone delete it.
+  const other = await newUser();
+  const foreign = await other.client.request('DELETE', attachmentPath(draft));
+  expect(foreign.status).toBe(404);
+  expect(await foreign.json()).toMatchObject(notFound);
+  expect(await row(draft)).toBeDefined();
+
+  const deleted = await owner.client.request('DELETE', attachmentPath(draft));
+  expect(deleted.status).toBe(204);
+  expect(await deleted.text()).toBe('');
+  expect(await row(draft)).toBeUndefined();
+  await vi.waitFor(
+    async () => {
+      expect(await blobs.get(attachmentBlobKey(owner.id, draft))).toBeNull();
+    },
+    { timeout: 10_000 },
+  );
+  const again = await owner.client.request('DELETE', attachmentPath(draft));
+  expect(again.status).toBe(404);
+  expect(await again.json()).toMatchObject(notFound);
+  const malformed = await owner.client.request('DELETE', '/api/attachments/not-an-id');
+  expect(malformed.status).toBe(404);
+  expect(await malformed.json()).toMatchObject(notFound);
+
+  const session = await owner.client.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'delete',
+  });
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(owner.client, session.id);
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  await runner.connect([], [...RUNNER_CAPABILITIES]);
+  await runner.nextCommand('session.attach');
+  // A prompt cannot name the deleted one.
+  const stale = await owner.client.request('POST', `/api/sessions/${session.id}/prompts`, {
+    text: 'deleted file',
+    attachmentIds: [draft],
+  });
+  expect(stale.status).toBe(404);
+  await owner.client.json<CommandAccepted>('POST', `/api/sessions/${session.id}/prompts`, {
+    text: 'named file',
+    attachmentIds: [named],
+  });
+  await runner.nextCommand('session.prompt');
+
+  // Named in a prompt: it stays with the history, and the runner may still fetch it.
+  const inUse = await owner.client.request('DELETE', attachmentPath(named));
+  expect(inUse.status).toBe(409);
+  expect(await inUse.json()).toMatchObject({ statusCode: 409, error: 'Conflict', code: 'in_use' });
+  expect(await row(named)).toBeDefined();
+  expect(await blobs.get(attachmentBlobKey(owner.id, named))).not.toBeNull();
 });
