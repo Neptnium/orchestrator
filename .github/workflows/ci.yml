@@ -29,8 +29,10 @@ jobs:
           # A pull request checks out its merge commit: this also fetches its
           # first parent, the base branch.
           fetch-depth: 2
-      # Documentation is any Markdown file and docs/, except docs/docker.md,
-      # which a unit test reads (apps/server/src/sandbox/socket-proxy-flags.test.ts).
+      # Documentation is any Markdown file and docs/, except what tests read:
+      # docs/docker.md (apps/server/src/sandbox/socket-proxy-flags.test.ts reads
+      # it) and a removed file of docs/design/v2/preview
+      # (apps/web/test/screenshots.test.ts checks that the mockups exist).
       # Pushes to main always run everything.
       - id: filter
         name: Tell whether anything but documentation changed
@@ -41,12 +43,14 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Without renames, a file moved out of the code lists its old path too.
+          # Without renames, a moved file lists its old path too, as removed.
           git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD > "$RUNNER_TEMP/removed"
           cat "$RUNNER_TEMP/changed"
           if [ -s "$RUNNER_TEMP/changed" ] &&
             ! grep -vqE '\.md$|^docs/' "$RUNNER_TEMP/changed" &&
-            ! grep -qx 'docs/docker.md' "$RUNNER_TEMP/changed"; then
+            ! grep -qx 'docs/docker.md' "$RUNNER_TEMP/changed" &&
+            ! grep -q '^docs/design/v2/preview/' "$RUNNER_TEMP/removed"; then
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
