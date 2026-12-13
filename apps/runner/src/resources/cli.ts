@@ -18,8 +18,10 @@ export const RESOURCE_TOOL_HELP = `orch-resources: view or request sandbox CPU a
 
 Use absolute totals, for example --cpu 4 --memory 8GiB. CPU supports up to
 three decimal places. Memory accepts bytes or KiB, MiB, GiB, KB, MB and GB.
-A request waits for the decision and prints the outcome. The session owner
-must approve requests above the automatic ceiling.
+A request waits for the decision and prints the outcome. Owner approval can
+take up to five minutes. Set a shell timeout of at least five minutes when
+available, with extra time for the provider to apply the change. If the shell
+stops while a request is in progress, repeat it with the same CPU and memory.
 `;
 
 const memoryUnits = {

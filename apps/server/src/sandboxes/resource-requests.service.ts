@@ -19,6 +19,7 @@ import {
   type ResourceRequestState,
   type RunnerResourceStatus,
   type SandboxComputeLimits,
+  type SandboxResourceLimits,
 } from '@app/protocol';
 import { sql, type Selectable } from 'kysely';
 import type { JobWithMetadata } from 'pg-boss';
@@ -36,7 +37,11 @@ import type { ResourceRequestsTable, SandboxRow } from '../db/schema.js';
 import { JobsService, type JobPayloads } from '../jobs/jobs.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
-import { resourceApprovalCeiling, sandboxResourcesFor } from '../organizations/policy-checks.js';
+import {
+  organizationSandboxResourceCaps,
+  resourceApprovalCeiling,
+  sandboxResourcesFor,
+} from '../organizations/policy-checks.js';
 import {
   projectReferenceMembership,
   sessionMembership,
@@ -85,8 +90,23 @@ function exceeds(limits: SandboxComputeLimits, ceiling: SandboxComputeLimits): b
 function limitRefusal(
   limits: SandboxComputeLimits,
   maximum: SandboxComputeLimits,
+  organizationCaps: SandboxResourceLimits | undefined,
   startingMemoryBytes: number,
 ) {
+  const maximumExceeded = exceeds(limits, maximum);
+  if (
+    exceeds(limits, {
+      cpus: organizationCaps?.cpus ?? Infinity,
+      memoryBytes: organizationCaps?.memoryBytes ?? Infinity,
+    })
+  ) {
+    return {
+      decision: 'organization_cap',
+      message: maximumExceeded
+        ? 'The request exceeds the organization policy cap on sandbox resources and the hard instance maximum.'
+        : 'The request exceeds the organization policy cap on sandbox resources.',
+    };
+  }
   const minimum = sandboxResizeMemoryFloor(startingMemoryBytes);
   if (limits.memoryBytes < minimum) {
     return {
@@ -94,7 +114,7 @@ function limitRefusal(
       message: `The request is below the minimum memory of ${String(minimum)} bytes for this sandbox.`,
     };
   }
-  if (exceeds(limits, maximum)) {
+  if (maximumExceeded) {
     return { decision: 'hard_maximum', message: 'The request exceeds the hard instance maximum.' };
   }
   return null;
@@ -185,12 +205,25 @@ export class ResourceRequestsService {
       }
       const open = await tx
         .selectFrom('resource_requests')
-        .select('id')
+        .selectAll()
         .where('sandbox_id', '=', sandbox.id)
         .where('state', 'in', OPEN)
         .executeTakeFirst();
-      if (open !== undefined)
-        throw new ConflictException('A resource request is already in progress.');
+      if (open !== undefined) {
+        if (
+          open.session_id !== session.id ||
+          open.generation !== grant.generation ||
+          open.cpus !== input.cpus ||
+          Number(open.memory_bytes) !== input.memoryBytes
+        ) {
+          throw new ConflictException('A resource request is already in progress.');
+        }
+        return {
+          limits: grantedComputeLimits(sandbox),
+          request: requestView(open),
+          changed: false,
+        };
+      }
       const recent = await tx
         .selectFrom('resource_requests')
         .select('id')
@@ -206,7 +239,12 @@ export class ResourceRequestsService {
         session.settings === null ? null : ProjectSettingsSchema.parse(session.settings);
       const ceiling = resourceApprovalCeiling(layers, settings?.sandboxResources, this.config);
       const starting = sandboxResourcesFor(layers, settings?.sandboxResources, this.config);
-      const refusal = limitRefusal(input, this.config.sandbox.resourceMax, starting.memoryBytes);
+      const refusal = limitRefusal(
+        input,
+        this.config.sandbox.resourceMax,
+        organizationSandboxResourceCaps(layers),
+        starting.memoryBytes,
+      );
       const state = refusal !== null ? 'denied' : exceeds(input, ceiling) ? 'pending' : 'applying';
       const row = await tx
         .insertInto('resource_requests')
@@ -573,7 +611,12 @@ export class ResourceRequestsService {
   private async limitRefusalForSandbox(tx: Tx, sandboxId: string, limits: SandboxComputeLimits) {
     const { layers, settings } = await this.policies.forSandbox(tx, sandboxId, true);
     const starting = sandboxResourcesFor(layers, settings?.sandboxResources, this.config);
-    return limitRefusal(limits, this.config.sandbox.resourceMax, starting.memoryBytes);
+    return limitRefusal(
+      limits,
+      this.config.sandbox.resourceMax,
+      organizationSandboxResourceCaps(layers),
+      starting.memoryBytes,
+    );
   }
 
   private expire(tx: Tx, sandbox: SandboxRow, row: RequestRow) {

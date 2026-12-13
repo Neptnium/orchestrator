@@ -7699,7 +7699,10 @@ the server.
 - `POST /api/runner/sessions/:sessionId/resources` accepts
   `{ id, cpus, memoryBytes, reason? }` and returns the same status shape.
   The client supplies a UUID and reuses it when retrying the submission.
-  One request can wait for approval or application per sandbox.
+  One request can wait for approval or application per sandbox. While that
+  request is in flight, a submission from the same session and sandbox
+  generation with the same CPU and memory returns the original receipt.
+  Poll the request ID in the receipt.
 - `POST /api/sessions/:id/resource-requests/:requestId` accepts
   `{ decision: "approve" | "deny" }` from the current session owner and
   returns the updated request. A repeated answer returns the saved state.
@@ -7710,7 +7713,8 @@ the server.
   ownership of its event sequence.
 
 Requests start in `pending` when they need the owner's decision and
-`applying` when auto-approved. The terminal states are `approved`,
+`applying` when auto-approved. The operator maximum and the organization
+policy cap both apply to every grant. The terminal states are `approved`,
 `denied`, `expired` and `failed`. For Kubernetes, `approved` means the API
 accepted the change. The request message identifies when application by the
 node is asynchronous. A `resource_requested` notification links to the

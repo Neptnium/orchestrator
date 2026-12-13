@@ -31,7 +31,8 @@ export function PolicyResourceFields({ limits }: { limits?: SandboxResourceLimit
   return (
     <div className="grid grid-cols-2 gap-3">
       <p className="col-span-2 m-0 text-secondary text-ink-3">
-        CPU and memory also set the ceilings for automatic approval of live resource requests.
+        Organization CPU and memory caps apply to every live request. Project ceilings determine
+        when owner approval is required.
       </p>
       {RESOURCE_FIELDS.map(({ key, label, step }) => (
         <TextField

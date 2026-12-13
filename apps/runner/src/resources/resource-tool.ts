@@ -32,7 +32,6 @@ export async function runResourceTool(
   const url = `${endpoint.serverUrl}${runnerResourcesPath(sessionId)}`;
   const headers = { authorization: `Bearer ${endpoint.token}`, 'content-type': 'application/json' };
   const submit = input === undefined ? undefined : JSON.stringify(input);
-  const poll = input === undefined ? url : `${url}?requestId=${encodeURIComponent(input.id)}`;
   const fail = (message: string): ToolResponse => ({
     exitCode: 1,
     stdout: '',
@@ -77,6 +76,7 @@ export async function runResourceTool(
     if (input === undefined)
       return { exitCode: 0, stdout: `${limitText(status.limits)}\n`, stderr: '' };
     if (status.request === null) return fail('The server returned no resource request.');
+    const poll = `${url}?requestId=${encodeURIComponent(status.request.id)}`;
     while (status.request?.state === 'pending' || status.request?.state === 'applying') {
       await sleep(1000, undefined, { signal });
       status = await read(poll);

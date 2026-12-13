@@ -8,6 +8,7 @@ import { runResourceCli } from './cli.js';
 import { runResourceTool } from './resource-tool.js';
 
 const sessionId = 'c0ffee00-0000-4000-8000-000000000001';
+const joinedRequestId = 'c0ffee00-0000-4000-8000-000000000002';
 const now = '2026-12-13T21:02:00.000Z';
 const expires = '2026-12-13T21:07:00.000Z';
 const current = { cpus: 2, memoryBytes: 2 * 1024 ** 3 };
@@ -25,7 +26,7 @@ it.each([
   expect(io.stdout).not.toHaveBeenCalled();
 });
 
-it('passes verified limits through the socket and waits for a final server decision', async () => {
+it('waits for the final outcome of the request returned by the server, including on rejoin', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'orch-res-'));
   const socket = join(directory, 'tool.sock');
   const endpoint = { serverUrl: 'http://server.test', token: 'test-runner-token' };
@@ -36,6 +37,7 @@ it('passes verified limits through the socket and waits for a final server decis
       if (options.method === 'POST') {
         if (typeof options.body !== 'string') throw new Error('Expected a JSON body');
         input = JSON.parse(options.body) as typeof input;
+        expect(input?.id).not.toBe(joinedRequestId);
         expect(input).toMatchObject({
           cpus: 3.125,
           memoryBytes: 3 * 1024 ** 3,
@@ -45,7 +47,7 @@ it('passes verified limits through the socket and waits for a final server decis
           Response.json({
             limits: current,
             request: {
-              id: input!.id,
+              id: joinedRequestId,
               limits: current,
               state: 'pending',
               reason: input!.reason,
@@ -59,12 +61,12 @@ it('passes verified limits through the socket and waits for a final server decis
       }
       if (!url.includes('?requestId='))
         return Promise.resolve(Response.json({ limits: current, request: null }));
-      expect(url).toContain(`?requestId=${input!.id}`);
+      expect(url).toContain(`?requestId=${joinedRequestId}`);
       return Promise.resolve(
         Response.json({
           limits: current,
           request: {
-            id: input!.id,
+            id: joinedRequestId,
             limits: current,
             state: 'denied',
             reason: input!.reason,

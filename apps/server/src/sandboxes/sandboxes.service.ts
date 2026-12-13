@@ -7,6 +7,7 @@ import { OrganizationPoliciesService } from '../organizations/organization-polic
 import {
   agentPolicyViolations,
   imagePolicyViolations,
+  organizationSandboxResourceCaps,
   projectPolicyViolations,
   sandboxProfileFor,
   sandboxResourcesFor,
@@ -532,14 +533,21 @@ export class SandboxesService {
       return { resources: defaults, profile };
     }
     const maximum = this.config.sandbox.resourceMax;
+    const organizationCaps = organizationSandboxResourceCaps(layers);
     const memoryFloor = sandboxResizeMemoryFloor(defaults.memoryBytes);
+    const memoryCap = Math.min(maximum.memoryBytes, organizationCaps?.memoryBytes ?? Infinity);
+    if (memoryCap < memoryFloor) {
+      throw new SandboxImageError(
+        'The organization policy cap is below the minimum memory needed to wake this sandbox. Raise the cap and retry.',
+      );
+    }
     return {
       resources: {
         ...defaults,
-        cpus: Math.min(sandbox.resource_cpus, maximum.cpus),
+        cpus: Math.min(sandbox.resource_cpus, maximum.cpus, organizationCaps?.cpus ?? Infinity),
         memoryBytes: Math.min(
           Math.max(Number(sandbox.resource_memory_bytes), memoryFloor),
-          maximum.memoryBytes,
+          memoryCap,
         ),
       },
       profile,

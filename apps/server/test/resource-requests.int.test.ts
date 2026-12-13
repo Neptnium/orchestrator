@@ -27,6 +27,7 @@ import {
 } from './harness.js';
 
 const GIB = 1024 ** 3;
+const ORGANIZATION_LIMITS = { cpus: 4, memoryBytes: 6 * GIB };
 const provider = new StubSandboxProvider();
 const runners: FakeRunner[] = [];
 const servers: RunningServer[] = [];
@@ -36,6 +37,7 @@ let db: Db;
 let api: ApiClient;
 let replica: ApiClient;
 let project: Project;
+let organizationPolicyPath: string;
 
 beforeAll(async () => {
   database = await createTestDatabase();
@@ -57,9 +59,8 @@ beforeAll(async () => {
   await api.json('PUT', '/api/settings/policy-defaults', {
     sandboxResources: { cpus: 5, memoryBytes: 7 * GIB },
   });
-  await api.json('PUT', `/api/organizations/${me.currentOrganization!.id}/policies`, {
-    sandboxResources: { cpus: 4, memoryBytes: 6 * GIB },
-  });
+  organizationPolicyPath = `/api/organizations/${me.currentOrganization!.id}/policies`;
+  await api.json('PUT', organizationPolicyPath, { sandboxResources: ORGANIZATION_LIMITS });
   project = await api.json('POST', '/api/projects', {
     name: 'Resize policy',
     repoUrl: 'https://example.com/acme/app.git',
@@ -241,7 +242,7 @@ it('denies memory below the starting allocation before auto-approval or owner re
   });
 });
 
-it('repairs an unsafe persisted memory grant when waking on the retained volume', async () => {
+it('brings saved grants within the memory floor and organization cap on wake', async () => {
   const session = await attach('Legacy shrink');
   const sleeping = await sleepSandbox(session);
   await db
@@ -249,7 +250,7 @@ it('repairs an unsafe persisted memory grant when waking on the retained volume'
     .where('id', '=', session.sandboxId)
     .set({
       resources_resized: true,
-      resource_cpus: 3,
+      resource_cpus: 5,
       resource_memory_bytes: 8,
     })
     .execute();
@@ -257,14 +258,20 @@ it('repairs an unsafe persisted memory grant when waking on the retained volume'
   await wakeSandbox(session);
   expect(provider.specs.get(session.sandboxId)).toMatchObject({
     existingVolumeRef: sleeping.volume_ref,
-    resources: { cpus: 3, memoryBytes: 2 * GIB },
+    resources: { cpus: 4, memoryBytes: 2 * GIB },
   });
 });
 
 it('notifies the owner and applies a single approval across two server instances', async () => {
   const session = await attach('Human approval');
   const input = { id: randomUUID(), cpus: 4, memoryBytes: 5 * GIB };
-  expect((await submit(session, input)).request?.state).toBe('pending');
+  const original = (await submit(session, input)).request;
+  expect(original?.state).toBe('pending');
+  const retry = await requestRpc(session, servers[1]!, { ...input, id: randomUUID() });
+  expect(retry.status).toBe(200);
+  expect(RunnerResourceStatusSchema.parse(await retry.json()).request).toEqual(original);
+  const different = await requestRpc(session, servers[1]!, { ...input, id: randomUUID(), cpus: 3 });
+  expect(different.status).toBe(409);
   await ageSandbox(session.sessionId, session.sandboxId);
   await Promise.all(servers.map((server) => server.app.get(SandboxesService).monitorTick()));
   expect(
@@ -311,6 +318,39 @@ it('notifies the owner and applies a single approval across two server instances
     { action: 'sandbox.resources.decide', actor_kind: 'user' },
     { action: 'sandbox.resources.apply', actor_kind: 'system' },
   ]);
+});
+
+it('refuses limits above the organization policy cap and rechecks it at owner approval', async () => {
+  const session = await attach('Organization cap');
+  for (const [cpus, memoryBytes] of [
+    [4.5, 5 * GIB],
+    [3, 6 * GIB + 1],
+  ] as const) {
+    const input = { id: randomUUID(), cpus, memoryBytes };
+    const denied = (await submit(session, input)).request;
+    expect(denied?.state).toBe('denied');
+    expect(denied?.message).toContain('organization policy cap');
+    expect(
+      await replica.json('POST', answerPath(session.sessionId, input.id), { decision: 'approve' }),
+    ).toMatchObject({ state: 'denied' });
+  }
+  const input = { id: randomUUID(), cpus: 4, memoryBytes: 6 * GIB };
+  expect((await submit(session, input)).request?.state).toBe('pending');
+  try {
+    await api.json('PUT', organizationPolicyPath, {
+      sandboxResources: { cpus: 3.5, memoryBytes: 6 * GIB },
+    });
+    const decided = await replica.json<{ state: string; message: string }>(
+      'POST',
+      answerPath(session.sessionId, input.id),
+      { decision: 'approve' },
+    );
+    expect(decided.state).toBe('denied');
+    expect(decided.message).toContain('organization policy cap');
+    expect(provider.resizes.some(({ sandboxId }) => sandboxId === session.sandboxId)).toBe(false);
+  } finally {
+    await api.json('PUT', organizationPolicyPath, { sandboxResources: ORGANIZATION_LIMITS });
+  }
 });
 
 it('denies over the hard maximum, records owner denials, and expires unattended requests', async () => {

@@ -12,21 +12,24 @@ CPU is expressed in cores, with up to three decimal places. Memory accepts
 bytes or the units KiB, MiB, GiB, KB, MB and GB. The request command waits for a
 decision and prints its outcome and the sandbox's granted limits. Exit status
 0 means the request was approved. Denial, expiry and provider failure exit 1.
+Use a shell timeout of at least five minutes when available. The command can
+wait longer for provider retries. If the shell stops while a request is in
+progress, run the command again with the same CPU and memory to keep waiting.
 
 ## Ceilings and approval
 
 The automatic approval ceiling is the lowest applicable CPU value and the
-lowest applicable memory value in the instance defaults, organization policy
-and project settings. Unset instance policy fields use the installation's
-starting limits. The instance policy can set a higher ceiling so compute starts
+lowest applicable memory value in the instance defaults and project settings.
+The organization policy sets hard caps. Unset instance policy fields use the
+installation's starting limits. The instance policy can set a higher ceiling so compute starts
 small and grows automatically when needed. The organization and project policy
 fields also cap the starting allocation.
 
 An agent can give back extra memory down to the normal starting allocation
 under the current policy, with an absolute minimum of 64 MiB. Requests below
-this floor are denied. A request that meets the floor and fits within both
-ceilings is approved immediately. A request over either ceiling waits up to
-five minutes for the current session owner. The
+this floor are denied. A request within the hard caps and both automatic
+ceilings is approved immediately. A request within the hard caps but over an
+automatic ceiling waits up to five minutes for the current session owner. The
 owner receives a notification with a link to the session, where the timeline
 card shows the requested limits, the agent's reason and the expiry. The web
 card accepts approval or denial. Every decision is recorded in the audit log.
@@ -34,9 +37,11 @@ card accepts approval or denial. Every decision is recorded in the audit log.
 Set `ORCH_SANDBOX_RESOURCE_MAX` to a JSON object such as
 `{"cpus":8,"memoryBytes":17179869184}` to allow live requests up to a hard
 instance maximum. Set `sandbox.resourceMax` to the equivalent object for Helm.
-Without that setting, the hard maximum equals the installation's starting CPU
-and memory values. The maximum applies even to requests approved by the owner.
-Configure the same maximum on each server replica.
+Without that setting, the operator maximum equals the installation's starting
+CPU and memory values. The hard maximum for each resource is the lower of the
+operator maximum and the organization policy cap, when set. The server refuses
+requests above the hard maximum before they reach the owner and rechecks the
+maximum at approval. Configure the same operator maximum on each server replica.
 
 ## Providers and lifecycle
 
@@ -53,5 +58,7 @@ An open request keeps its sandbox awake until it is settled.
 The session details show the last granted allocation. The next wake on the
 existing volume uses those limits within the current memory floor and hard
 maximum. Wake raises a saved memory grant below the floor to the current
-minimum. A sandbox created before this feature shows its allocation after its
+minimum. If the organization cap is below the memory floor, wake reports the
+conflicting policy and keeps the volume available for retry after a policy
+update. A sandbox created before this feature shows its allocation after its
 next provisioning or successful resize.
