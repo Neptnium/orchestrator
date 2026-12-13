@@ -11,6 +11,7 @@ import {
   type ReviewErrorCode,
   type ReviewRun,
   ReviewRunSchema,
+  SANDBOX_WAKE_ATTEMPT_ENV,
   SESSION_AUTOMATION_OFF,
   type SessionDetail,
   SessionReviewsSchema,
@@ -938,6 +939,46 @@ it('delivers automatically once, with bounded text and a durable command and not
     .execute();
   expect(prompts).toEqual([{ id: delivered.commandId }]);
   expect(await notifyCount(run)).toBe(1);
+});
+
+it('queues automatic review delivery for a sleeping worker', async () => {
+  const worker = await newWorker();
+  const runner = await ready(worker.id, ['prompt.source', 'sandbox.sleep']);
+  const run = await request(worker);
+  await runner.close();
+  await provider.remove(worker.sandboxId!, { removeVolume: false });
+  await db()
+    .updateTable('sandboxes')
+    .set({ status: 'sleeping', runner_connected: false, provider_ref: null })
+    .where('id', '=', worker.sandboxId!)
+    .execute();
+  await finish(run);
+
+  await waitFor(async () => {
+    const row = await db()
+      .selectFrom('review_runs')
+      .select('effects_at')
+      .where('id', '=', run.id)
+      .executeTakeFirstOrThrow();
+    return row.effects_at ?? undefined;
+  }, 'review effects committed');
+  const completed = await status(run, 'completed');
+  expect(completed.delivery).not.toBeNull();
+  const prompts = await db()
+    .selectFrom('runner_commands')
+    .select(['id', 'status'])
+    .where('session_id', '=', worker.id)
+    .where('kind', '=', 'session.prompt')
+    .execute();
+  expect(prompts).toEqual([{ id: completed.delivery?.commandId, status: 'pending' }]);
+  const resumed = await connect(worker.id, ['prompt.source', 'sandbox.sleep'], 2);
+  const attemptId = provider.specs.get(worker.sandboxId!)?.env[SANDBOX_WAKE_ATTEMPT_ENV] ?? '';
+  await resumed.emit(worker.id, 3, [
+    { type: 'session.resume_result', payload: { attemptId, error: null } },
+  ]);
+  const prompt = await resumed.nextCommand('session.prompt');
+  expect(prompt.commandId).toBe(completed.delivery?.commandId);
+  expect(prompt.source).toMatchObject({ kind: 'review_comments', reviewId: run.id });
 });
 
 it('notifies the worker owner and queues one push in the review submission transaction', async () => {
