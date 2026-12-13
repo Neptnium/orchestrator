@@ -40,6 +40,9 @@ import { GitCredentialsService } from './git-credentials/git-credentials.service
 import { RunnerGitController } from './git-credentials/runner-git.controller.js';
 import { createGitHostProvider } from './git-host/create-git-host-provider.js';
 import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
+import { SOURCE_CONTROL_PROVIDER_KITS } from './source-control/source-control-kit.js';
+import { SourceControlRegistry } from './source-control/source-control-registry.js';
+import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { HealthController } from './health/health.controller.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
@@ -165,6 +168,9 @@ export class AppModule {
           provide: GIT_HOST_PROVIDER,
           useFactory: () => createGitHostProvider(config.gitHost, logger.child('git-host')),
         },
+        { provide: SOURCE_CONTROL_PROVIDER_KITS, useValue: [] },
+        SourceControlSecrets,
+        SourceControlRegistry,
         { provide: APP_GUARD, useClass: AuthGuard },
         AuthService,
         SetupService,

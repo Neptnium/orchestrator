@@ -23,6 +23,7 @@ import * as automationsArtifacts from './migrations/0019-automations-artifacts.j
 import * as sandboxVolumeCaps from './migrations/0020-sandbox-volume-caps.js';
 import * as runnerTokenScopes from './migrations/0021-runner-token-scopes.js';
 import * as sandboxCredentialKey from './migrations/0022-agent-credential-keys.js';
+import * as sourceControlConnections from './migrations/0090-source-control-connections.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -67,6 +68,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0020-sandbox-volume-caps': sandboxVolumeCaps,
   '0021-runner-token-scopes': runnerTokenScopes,
   '0022-agent-credential-keys': sandboxCredentialKey,
+  '0090-source-control-connections': sourceControlConnections,
 };
 
 /** Receives errors of idle pooled connections. */

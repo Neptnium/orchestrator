@@ -34,6 +34,7 @@ import { PullRequestSyncService } from './pull-requests/pull-request-sync.servic
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
+import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -119,6 +120,7 @@ export async function startServer(
   await app.get(AuthService).seedAdmin();
   await app.get(SetupService).prepare();
   await app.get(EnvironmentService).start();
+  await app.get(SourceControlSecrets).start();
   const jobs = app.get(JobsService);
   await jobs.start();
   await app.get(NotificationsService).start();

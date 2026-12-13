@@ -42,6 +42,7 @@ function details(changes: Partial<PullRequestDetails> = {}): PullRequestDetails 
     additions: 12,
     deletions: 4,
     changedFiles: 2,
+    checksSource: { kind: 'commit', sha: HEAD },
     ...changes,
   };
 }

@@ -53,6 +53,7 @@ function pull(overrides: Partial<PullRequestDetails> = {}): PullRequestDetails {
     additions: 862,
     deletions: 0,
     changedFiles: 50,
+    checksSource: { kind: 'commit', sha: HEAD },
     ...overrides,
   };
 }

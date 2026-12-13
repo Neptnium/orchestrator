@@ -10,6 +10,11 @@ import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } f
  * sealed value moved to another row (another project, another name) fails
  * to open. A stored envelope is `version (1) | nonce (12) | tag (16) |
  * ciphertext`, next to the id of the key that sealed it.
+ *
+ * The same configured key also seals the secrets of source control
+ * connections (docs/protocol.md, "Secrets at rest"), through a key derived
+ * with its own HKDF info string: the two purposes never share an AES key, so
+ * a value of one cannot be opened as a value of the other.
  */
 
 /** Variable holding the key that seals new values. */
@@ -33,12 +38,30 @@ const TAG_BYTES = 16;
 /** Base64 (standard or URL alphabet) of 32 bytes: 43 characters and an optional `=`. */
 const KEY_TEXT = /^[A-Za-z0-9+/_-]{43}=?$/;
 
-/** A key that seals or opens environment values. */
+/** HKDF info string of the key that seals project environment values. */
+const ENVIRONMENT_VALUES_INFO = 'environment-values-v1';
+
+/** HKDF info string of the key that seals the secrets of source control connections. */
+const SOURCE_CONTROL_SECRETS_INFO = 'source-control-secrets-v1';
+
+/**
+ * What a sealed value is for: each purpose has its own derived key.
+ *
+ * @remarks
+ * `environment`: project environment values. `source_control`: the secrets
+ * of source control connections (a GitHub App's private key, a GitLab
+ * application secret and tokens).
+ */
+export type SealPurpose = 'environment' | 'source_control';
+
+/** A key that seals or opens environment values and source control secrets. */
 export interface EnvironmentKey {
   /** Public id of the key, stored next to each value it sealed (16 hex characters). */
   readonly id: string;
-  /** The AES-256 key derived from the configured one. */
+  /** The AES-256 key of environment values, derived from the configured one. */
   readonly aesKey: Buffer;
+  /** The AES-256 key of source control secrets, derived from the configured one. */
+  readonly sourceControlKey: Buffer;
 }
 
 /** The keys of a server: one that seals, and every one that may open. */
@@ -76,11 +99,12 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
     .update(raw)
     .digest('hex')
     .slice(0, 16);
-  const aesKey = Buffer.from(
-    hkdfSync('sha256', raw, Buffer.alloc(0), 'environment-values-v1', ENVIRONMENT_KEY_BYTES),
-  );
+  const derive = (info: string): Buffer =>
+    Buffer.from(hkdfSync('sha256', raw, Buffer.alloc(0), info, ENVIRONMENT_KEY_BYTES));
+  const aesKey = derive(ENVIRONMENT_VALUES_INFO);
+  const sourceControlKey = derive(SOURCE_CONTROL_SECRETS_INFO);
   raw.fill(0);
-  return { id, aesKey };
+  return { id, aesKey, sourceControlKey };
 }
 
 /**
@@ -129,14 +153,61 @@ export interface SealedValue {
 }
 
 /**
- * Builds the additional authenticated data of a value: its row.
+ * Builds the additional authenticated data of an environment value: its row.
  *
  * @param projectId - Project of the variable.
  * @param name - Variable name.
- * @returns The bytes every seal and open of this row authenticates.
+ * @returns The text every seal and open of this row authenticates.
  */
-function rowData(projectId: string, name: string): Buffer {
-  return Buffer.from(`${projectId}\0${name}`, 'utf8');
+function rowData(projectId: string, name: string): string {
+  return `${projectId}\0${name}`;
+}
+
+/**
+ * Returns the AES key of a purpose.
+ *
+ * @param key - A server key.
+ * @param purpose - What the value is for.
+ * @returns The derived AES-256 key.
+ */
+function purposeKey(key: EnvironmentKey, purpose: SealPurpose): Buffer {
+  return purpose === 'environment' ? key.aesKey : key.sourceControlKey;
+}
+
+/**
+ * Seals a value for one purpose and one place.
+ *
+ * @remarks
+ * The additional authenticated data names where the value is stored (a row
+ * and a field): the same envelope moved elsewhere does not open.
+ *
+ * @param purpose - What the value is for; selects the derived key.
+ * @param key - The current key.
+ * @param aad - Where the value is stored, for example `<id>\0<name>`.
+ * @param value - The value, not empty.
+ * @returns The envelope and the key's id.
+ */
+export function sealFor(
+  purpose: SealPurpose,
+  key: EnvironmentKey,
+  aad: string,
+  value: string,
+): SealedValue {
+  const nonce = randomBytes(NONCE_BYTES);
+  const cipher = createCipheriv('aes-256-gcm', purposeKey(key, purpose), nonce, {
+    authTagLength: TAG_BYTES,
+  });
+  cipher.setAAD(Buffer.from(aad, 'utf8'));
+  const plain = Buffer.from(value, 'utf8');
+  const ciphertext = Buffer.concat([cipher.update(plain), cipher.final()]);
+  plain.fill(0);
+  const sealed = Buffer.concat([
+    Buffer.from([ENVELOPE_VERSION]),
+    nonce,
+    cipher.getAuthTag(),
+    ciphertext,
+  ]);
+  return { sealed, keyId: key.id };
 }
 
 /**
@@ -154,19 +225,7 @@ export function sealValue(
   name: string,
   value: string,
 ): SealedValue {
-  const nonce = randomBytes(NONCE_BYTES);
-  const cipher = createCipheriv('aes-256-gcm', key.aesKey, nonce, { authTagLength: TAG_BYTES });
-  cipher.setAAD(rowData(projectId, name));
-  const plain = Buffer.from(value, 'utf8');
-  const ciphertext = Buffer.concat([cipher.update(plain), cipher.final()]);
-  plain.fill(0);
-  const sealed = Buffer.concat([
-    Buffer.from([ENVELOPE_VERSION]),
-    nonce,
-    cipher.getAuthTag(),
-    ciphertext,
-  ]);
-  return { sealed, keyId: key.id };
+  return sealFor('environment', key, rowData(projectId, name), value);
 }
 
 /** Thrown when a value cannot be opened; its message never quotes the value. */
@@ -180,9 +239,51 @@ export class SealedValueError extends Error {
     super(
       reason === 'unknown_key'
         ? 'The value was sealed with a key this server does not have'
-        : 'The value is damaged or does not belong to this variable',
+        : 'The value is damaged or does not belong where it is stored',
     );
     this.name = 'SealedValueError';
+  }
+}
+
+/**
+ * Opens a value sealed for one purpose and one place.
+ *
+ * @param purpose - What the value is for; selects the derived key.
+ * @param keys - The server's keys.
+ * @param aad - Where the value is stored, as it was sealed.
+ * @param stored - The envelope and the id of the key that sealed it.
+ * @returns The value.
+ * @throws SealedValueError when no key has that id, or the envelope does not authenticate.
+ */
+export function openFor(
+  purpose: SealPurpose,
+  keys: EnvironmentKeys,
+  aad: string,
+  stored: SealedValue,
+): string {
+  const key = [keys.current, ...keys.previous].find((candidate) => candidate?.id === stored.keyId);
+  if (key === undefined || key === null) throw new SealedValueError('unknown_key');
+  const { sealed } = stored;
+  if (sealed.length < 1 + NONCE_BYTES + TAG_BYTES || sealed[0] !== ENVELOPE_VERSION) {
+    throw new SealedValueError('damaged');
+  }
+  const nonce = sealed.subarray(1, 1 + NONCE_BYTES);
+  const tag = sealed.subarray(1 + NONCE_BYTES, 1 + NONCE_BYTES + TAG_BYTES);
+  const decipher = createDecipheriv('aes-256-gcm', purposeKey(key, purpose), nonce, {
+    authTagLength: TAG_BYTES,
+  });
+  decipher.setAAD(Buffer.from(aad, 'utf8'));
+  decipher.setAuthTag(tag);
+  try {
+    const plain = Buffer.concat([
+      decipher.update(sealed.subarray(1 + NONCE_BYTES + TAG_BYTES)),
+      decipher.final(),
+    ]);
+    const value = plain.toString('utf8');
+    plain.fill(0);
+    return value;
+  } catch {
+    throw new SealedValueError('damaged');
   }
 }
 
@@ -202,28 +303,5 @@ export function openValue(
   name: string,
   stored: SealedValue,
 ): string {
-  const key = [keys.current, ...keys.previous].find((candidate) => candidate?.id === stored.keyId);
-  if (key === undefined || key === null) throw new SealedValueError('unknown_key');
-  const { sealed } = stored;
-  if (sealed.length < 1 + NONCE_BYTES + TAG_BYTES || sealed[0] !== ENVELOPE_VERSION) {
-    throw new SealedValueError('damaged');
-  }
-  const nonce = sealed.subarray(1, 1 + NONCE_BYTES);
-  const tag = sealed.subarray(1 + NONCE_BYTES, 1 + NONCE_BYTES + TAG_BYTES);
-  const decipher = createDecipheriv('aes-256-gcm', key.aesKey, nonce, {
-    authTagLength: TAG_BYTES,
-  });
-  decipher.setAAD(rowData(projectId, name));
-  decipher.setAuthTag(tag);
-  try {
-    const plain = Buffer.concat([
-      decipher.update(sealed.subarray(1 + NONCE_BYTES + TAG_BYTES)),
-      decipher.final(),
-    ]);
-    const value = plain.toString('utf8');
-    plain.fill(0);
-    return value;
-  } catch {
-    throw new SealedValueError('damaged');
-  }
+  return openFor('environment', keys, rowData(projectId, name), stored);
 }

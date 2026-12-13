@@ -404,13 +404,15 @@ describe('GitHubGitHostProvider: repository credentials', () => {
   it('fails when the App is not installed, or lacks the permission', async () => {
     fake.addRepository({ owner: 'elsewhere', name: 'things' });
     const provider = github();
-    await failure(
+    const absent = await failure(
       provider.issueRepositoryCredential({
         repository: { owner: 'elsewhere', name: 'things' },
         permissions: { contents: 'read' },
       }),
       'not_found',
     );
+    // GitHub's "not installed": another App of the same host may be tried.
+    expect(absent.notInstalled).toBe(true);
     const lacking = await failure(
       provider.issueRepositoryCredential({
         repository: WIDGETS,
@@ -526,6 +528,7 @@ describe('GitHubGitHostProvider: reading', () => {
       additions: 10,
       deletions: 2,
       changedFiles: 1,
+      checksSource: { kind: 'commit', sha: pull.head.sha },
     });
   });
 
@@ -687,6 +690,36 @@ describe('GitHubGitHostProvider: reading', () => {
     expect(await provider.listCheckRuns(WIDGETS, 'feature/login')).toEqual(runs);
     expect(await provider.listCheckRuns(WIDGETS, 'main')).toEqual([]);
     await failure(provider.listCheckRuns(WIDGETS, 'no-such-branch'), 'validation');
+  });
+
+  it('reads the checks of a pull request from its head commit', async () => {
+    const pull = fake.addPullRequest(widgets, { head: 'feature/checks' });
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'success' });
+    fake.addStatus(widgets, pull.head.sha, { context: 'ci/lint', state: 'failure' });
+    const provider = github();
+    const details = await provider.getPullRequest(WIDGETS, pull.number);
+    const validators: string[] = [];
+    const checks = await provider.listPullRequestChecks(WIDGETS, details, {
+      onCheckRunsValidator: (validator) => validators.push(`runs ${String(validator !== null)}`),
+      onStatusValidator: (validator) => validators.push(`status ${String(validator !== null)}`),
+    });
+    expect(checks.checkRuns?.map((run) => run.name)).toEqual(['build']);
+    expect(checks.status).toMatchObject({ sha: pull.head.sha, state: 'failure' });
+    expect(validators).toEqual(['runs true', 'status true']);
+
+    // A part the reader leaves out is not read, and reads null.
+    const parts: string[] = [];
+    const partial = await provider.listPullRequestChecks(WIDGETS, details, {
+      readPart: (part, read) => {
+        parts.push(part);
+        return part === 'statuses' ? Promise.resolve(null) : read();
+      },
+    });
+    expect(parts).toEqual(['checkRuns', 'statuses']);
+    expect(partial.status).toBeNull();
+    expect(
+      await provider.listPullRequestChecks(WIDGETS, { number: 1, checksSource: { kind: 'none' } }),
+    ).toEqual({ checkRuns: null, status: null });
   });
 
   it('lists more check runs than one page holds', async () => {
