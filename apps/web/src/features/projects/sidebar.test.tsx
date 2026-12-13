@@ -518,6 +518,23 @@ describe('project page', () => {
 });
 
 describe('creating', () => {
+  it('sends private visibility from the new project dialog', async () => {
+    const app = await renderApp({ route: '/' });
+    click(await waitFor(() => named<HTMLButtonElement>('nav button', 'Add project')));
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
+    const publicOption = dialog.querySelector<HTMLInputElement>('input[value="public"]')!;
+    expect(publicOption.checked).toBe(true);
+    typeInto(field('Name')!, 'Private project');
+    typeInto(field('Repository')!, 'https://git.example.com/you/project.git');
+    click(dialog.querySelector<HTMLInputElement>('input[value="private"]')!);
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
+    await waitFor(() => app.router.state.location.pathname === `/projects/${CREATED_PROJECT_ID}`);
+    expect(app.requests.find((request) => request.method === 'POST')).toMatchObject({
+      path: '/api/projects',
+      body: { visibility: 'private' },
+    });
+  });
+
   it('creates a project from the Projects group and opens it', async () => {
     const app = await renderApp({ route: '/' });
     click(await waitFor(() => named<HTMLButtonElement>('nav button', 'Add project')));

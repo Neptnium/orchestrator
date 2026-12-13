@@ -16,6 +16,7 @@ import {
 import type { Request } from 'express';
 import { apiError } from '../common/api-error.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { projectMembership } from './resource-membership.js';
 
 const messages: Record<OrganizationErrorCode, string> = {
   not_found: 'Resource not found',
@@ -104,6 +105,38 @@ export async function organizationActor(
     .executeTakeFirst();
   if (row === undefined) throw organizationError('not_found');
   return { instanceAdmin: user.admin === true, role: row.role };
+}
+
+/**
+ * Resolves the actor of a visible project using the same membership predicate as project lists.
+ * @param db - Database or transaction.
+ * @param projectId - Project in scope.
+ * @param user - Account requesting project access.
+ * @returns The organization role and project creator flag.
+ * @throws HttpException when the project is missing or hidden from the caller.
+ */
+export async function projectActor(
+  db: DbOrTx,
+  projectId: string,
+  user: Pick<Me, 'id' | 'admin'>,
+): Promise<AuthorizationActor> {
+  const row = await db
+    .selectFrom('projects')
+    .innerJoin('organization_members as membership', (join) =>
+      join
+        .onRef('membership.organization_id', '=', 'projects.organization_id')
+        .on('membership.user_id', '=', user.id),
+    )
+    .select(['membership.role', 'projects.owner_id'])
+    .where('projects.id', '=', resourceId(projectId))
+    .where(projectMembership(user.id))
+    .executeTakeFirst();
+  if (row === undefined) throw organizationError('not_found');
+  return {
+    instanceAdmin: user.admin === true,
+    role: row.role,
+    projectCreator: row.owner_id === user.id,
+  };
 }
 
 /**
@@ -305,13 +338,7 @@ export class OrganizationAccess {
    * @throws HttpException if the project is missing or the action is refused.
    */
   async checkProject(user: Me, projectId: string, action: AuthorizationAction): Promise<void> {
-    const row = await this.db
-      .selectFrom('projects')
-      .select('organization_id')
-      .where('id', '=', resourceId(projectId))
-      .executeTakeFirst();
-    if (row === undefined) throw organizationError('not_found');
-    await this.checkOrganization(user, row.organization_id, action);
+    requireAction(await projectActor(this.db, projectId, user), action);
   }
 
   /**
@@ -346,7 +373,7 @@ export class OrganizationAccess {
     if ((row.project_id === null || row.role === 'orchestrator') && row.owner_id !== user.id)
       throw organizationError('not_found');
     if (row.project_id !== null) {
-      await this.checkOrganization(user, row.organization_id, action, true);
+      await this.checkProject(user, row.project_id, action);
     }
     return row;
   }

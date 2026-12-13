@@ -7,6 +7,7 @@ import {
   DataDownloadSchema,
   DataExportSchema,
   DataSettingsSchema,
+  SessionDetailSchema,
   type DataDownload,
   type DataExport,
   type DataSettings,
@@ -260,6 +261,56 @@ it('exports scoped sessions, settings and file bytes and spends a signed link on
       .where('export_id', '=', mine.id)
       .execute(),
   ).toEqual([]);
+});
+
+it('withholds private project data from account archives after access is removed', async () => {
+  const { org, project: p } = await project();
+  const member = await newAccount(org.id);
+  const access = `/api/projects/${p.id}/access`;
+  await owner.json('PATCH', access, { visibility: 'private', memberIds: [member.id] });
+  const created = await member.request('POST', '/api/sessions', {
+    name: 'Private project task',
+    projectId: p.id,
+  });
+  expect(created.status).toBe(201);
+  const hidden = SessionDetailSchema.parse(await created.json());
+  const exportAccount = async (): Promise<DataExport> => {
+    const response = await member.request('POST', `${accountPath}/exports`);
+    expect(response.status).toBe(202);
+    const requested = DataExportSchema.parse(await response.json());
+    await waitFor(
+      async () => {
+        const settings = DataSettingsSchema.parse(
+          await (await member.request('GET', accountPath)).json(),
+        );
+        const status = settings.exports.find(({ id }) => id === requested.id)?.status;
+        if (status === 'failed') throw new Error('archive job failed');
+        return status === 'ready' || undefined;
+      },
+      'account export ready',
+      20_000,
+    );
+    return requested;
+  };
+  const before = await exportAccount();
+  const linkPath = `${accountPath}/exports/${before.id}/link`;
+  const link = await member.request('POST', linkPath);
+  expect(link.status).toBe(200);
+  const { url } = DataDownloadSchema.parse(await link.json());
+  await owner.json('PATCH', access, { memberIds: [] });
+  expect((await member.request('POST', linkPath)).status).toBe(404);
+  expect((await member.request('GET', url)).status).toBe(404);
+  const after = await exportAccount();
+  expect(after.id).not.toBe(before.id);
+  const replacement = await member.request('POST', `${accountPath}/exports/${after.id}/link`);
+  const replacementLink = DataDownloadSchema.parse(await replacement.json());
+  const download = await member.request('GET', replacementLink.url);
+  expect(download.status).toBe(200);
+  expect(
+    readArchive(Buffer.from(await download.arrayBuffer())).has(
+      `sessions/${hidden.id}/session.json`,
+    ),
+  ).toBe(false);
 });
 
 it('redacts another actor’s identity and request origin from a personal archive', async () => {

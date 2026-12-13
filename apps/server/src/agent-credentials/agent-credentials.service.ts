@@ -1,3 +1,4 @@
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import {
   hasModelCredentials,
@@ -127,8 +128,14 @@ export class AgentCredentialsService {
     sessionId: string,
     requestId: string,
   ): Promise<SealedAgentCredential | null> {
-    const session = await this.db
+    const accessible = this.db
       .selectFrom('sessions')
+      .where('sessions.id', '=', sessionId)
+      .where('sessions.sandbox_id', '=', sandbox.id)
+      .where((eb) =>
+        projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
+      );
+    const session = await accessible
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
       .select([
         'sessions.driver',
@@ -136,8 +143,6 @@ export class AgentCredentialsService {
         'sessions.model_gateway_api',
         'projects.organization_id',
       ])
-      .where('sessions.id', '=', sessionId)
-      .where('sessions.sandbox_id', '=', sandbox.id)
       .executeTakeFirst();
     const fields = { requestId, sandboxId: sandbox.id, sessionId };
     if (session === undefined) throw this.refuse(new AgentCredentialRefusal('not_found'), fields);
@@ -231,6 +236,8 @@ export class AgentCredentialsService {
     // Before anything else can see them. A gateway token was registered,
     // for a bounded time, when it was issued.
     if (modelGateway === undefined) for (const { value } of variables) secrets.add(value);
+    if ((await accessible.select('id').executeTakeFirst()) === undefined)
+      throw this.refuse(new AgentCredentialRefusal('not_found'), fields);
     const served = {
       ...fields,
       driver: driver.data,

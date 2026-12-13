@@ -16,6 +16,7 @@ import { Public } from '../auth/auth.guard.js';
 import { apiError } from '../common/api-error.js';
 import { parseInput } from '../common/validation.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { checkRunnerGrant } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
@@ -59,6 +60,9 @@ export class TurnAdmissionController {
         .select(['id', 'status', 'last_seq'])
         .where('id', '=', sessionId)
         .where('sandbox_id', '=', auth.grant.sandboxId)
+        .where((eb) =>
+          projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
+        )
         .forShare()
         .executeTakeFirst();
       if (

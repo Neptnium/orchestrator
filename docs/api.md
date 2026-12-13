@@ -61,6 +61,24 @@ operations that have separate read and write scopes for the same resource.
 
 See [the wire protocol](protocol.md) for request and response details.
 
+## Project visibility
+
+Projects are public within their organization by default. Private projects
+are accessible to selected organization members and to organization owners
+and admins. Tokens use their account's current project access. Hidden
+projects and their children return 404 and are omitted from collections.
+
+| Method and path                  | Token scope             | Request and response                                                                                                                         |
+| -------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/projects`             | `project.create`        | Accepts optional `visibility` of `public` or `private`. Returns the project.                                                                 |
+| `GET /api/projects/:id/access`   | `project.read`          | Returns visibility, selected memberships, the creator ID and the caller's management permission.                                             |
+| `PATCH /api/projects/:id/access` | `project.access.manage` | Accepts `visibility` and/or `memberIds`, a replacement list of selected organization member UUIDs. Returns the updated access configuration. |
+
+Organization owners, admins and the project's creator can update access.
+The creator's grant is retained while they remain in the organization. For
+example, send `{"visibility":"private","memberIds":[]}` to limit access to
+the creator and organization owners and admins.
+
 ## Configure an outgoing webhook
 
 In **Project settings → Webhooks**, enter an HTTP(S) URL, a shared signing

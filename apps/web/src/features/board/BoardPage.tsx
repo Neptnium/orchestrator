@@ -20,6 +20,7 @@ import { Menu } from '../../ui/Menu';
 import { Spinner } from '../../ui/Spinner';
 import { ArchivedBanner } from '../projects/ArchivedBanner';
 import { ProjectAvatar } from '../projects/ProjectAvatar';
+import { PrivateProjectMark } from '../projects/PrivateProjectMark';
 import { projectQuery, useProjects, scopeSessionsQuery } from '../projects/queries';
 import { useProjectBoard } from '../projects/use-project-stream';
 import { handleCardNavigation, selectedStageTab, useKeepCardFocus } from './board-focus';
@@ -78,7 +79,12 @@ function PhoneTitle({ project }: PhoneTitleProps) {
         items={choices.map((candidate) => ({
           value: candidate.id,
           label: candidate.name,
-          leading: <ProjectAvatar project={candidate} size={20} />,
+          leading: (
+            <span className="flex items-center gap-1">
+              <ProjectAvatar project={candidate} size={20} />
+              <PrivateProjectMark project={candidate} />
+            </span>
+          ),
         }))}
         onSelect={(projectId) => {
           if (projectId !== project.id)
@@ -93,6 +99,7 @@ function PhoneTitle({ project }: PhoneTitleProps) {
           >
             <ProjectAvatar project={project} size={20} />
             <span className="truncate">{project.name}</span>
+            <PrivateProjectMark project={project} />
             <Icon name="chevron-down" size={14} className="shrink-0 text-ink-3" />
           </button>
         )}
@@ -301,7 +308,10 @@ export function BoardPage({ projectId }: BoardPageProps) {
         {isMobile ? (
           <PhoneTitle project={project} />
         ) : (
-          <h1 className="m-0 truncate text-title">Board</h1>
+          <h1 className="m-0 flex min-w-0 items-center gap-2 text-title">
+            <span className="truncate">Board</span>
+            {project !== null && !missing && <PrivateProjectMark project={project} />}
+          </h1>
         )}
         {!isMobile && !missing && (
           <BoardSearch value={query} onChange={setQuery} summary={summary} />

@@ -97,6 +97,7 @@ export class NotificationStream {
       });
     };
 
+    let accessRevision = 0;
     const pump = async (): Promise<void> => {
       if (pumping || closed) return;
       pumping = true;
@@ -104,10 +105,13 @@ export class NotificationStream {
         while (!isClosed() && (pending || keepAlive)) {
           if (pending) {
             pending = false;
+            const revision = accessRevision;
             const rows = await this.notifications.streamRows(userId);
             const frame = diff(previous, rows);
-            if (frame !== null && (await checkAuth())) await write(frame);
+            if (frame !== null && !(await checkAuth())) return;
+            if (revision !== accessRevision) continue;
             previous = new Map(rows.map((row) => [row.id, row]));
+            if (frame !== null) await write(frame);
           }
           if (keepAlive) {
             keepAlive = false;
@@ -127,6 +131,10 @@ export class NotificationStream {
     const unsubscribe = this.bus.subscribe('notifications.changed', (signal) => {
       if (signal.userId === userId) refresh();
     });
+    const unsubscribeAccess = this.bus.subscribe('project.access_changed', () => {
+      accessRevision++;
+      refresh();
+    });
     const safety = setInterval(refresh, SAFETY_POLL_MS);
     const heartbeat = setInterval(() => {
       keepAlive = true;
@@ -140,6 +148,7 @@ export class NotificationStream {
       clearInterval(heartbeat);
       clearInterval(auth);
       unsubscribe();
+      unsubscribeAccess();
       finishDrain?.();
       response.off('close', cleanup);
       response.off('error', onError);

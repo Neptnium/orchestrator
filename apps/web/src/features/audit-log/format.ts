@@ -22,6 +22,7 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'auth.password_reset': 'Password reset',
   'auth.setup': 'First-run setup',
   'project.create': 'Project created',
+  'project.access_update': 'Project access updated',
   'project.rename': 'Project renamed',
   'project.update': 'Project changed',
   'project.archive': 'Project archived',
@@ -142,6 +143,7 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
     label: 'Projects',
     actions: [
       'project.create',
+      'project.access_update',
       'project.rename',
       'project.update',
       'project.archive',

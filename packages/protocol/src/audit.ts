@@ -56,6 +56,7 @@ export const AUDIT_ACTIONS = [
   'auth.password_reset',
   'auth.setup',
   'project.create',
+  'project.access_update',
   'project.rename',
   'project.update',
   'project.archive',

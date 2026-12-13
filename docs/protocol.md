@@ -1473,6 +1473,8 @@ verification. The request and response schemas are in
 
 | Method and path                                  | Body                                     | Response                                                            |
 | ------------------------------------------------ | ---------------------------------------- | ------------------------------------------------------------------- |
+| `GET /api/projects/:id/access`                   |                                          | `ProjectAccess`, see "Project visibility"                           |
+| `PATCH /api/projects/:id/access`                 | `UpdateProjectAccess`                    | `ProjectAccess`                                                     |
 | `GET /api/projects/:id/environment`              |                                          | `EnvironmentVariable[]` (no value), see "Environment"               |
 | `GET /api/projects/:id/environment/inherited`    |                                          | Shared `EnvironmentVariable[]`, see "Organization secrets"          |
 | `PUT /api/projects/:id/environment/:name`        | `PutSecretVariable`                      | 201 or 200 `EnvironmentVariable`; 409 `EnvironmentApiError`         |
@@ -1685,6 +1687,8 @@ contract shared by the server and the web app
   Its sessions, cues, automations, environment, reviews and artifacts
   belong to that organization through it. A project never moves between
   organizations through the API (a later addition if needed).
+  Its visibility controls which organization members see the project and its
+  contents.
 - **Project-less session** (a chat without a project): belongs to the
   account that created it and to no organization. Only that account reads
   or acts on it; no role and no instance admin reaches it. It never uses a
@@ -1732,6 +1736,7 @@ Both read the same table.
 | `organization.secrets.read`     | organization | `member`            | no             | no     | List shared organization variable names and status                                                                                           |
 | `organization.secrets.manage`   | organization | `admin`             | no             | yes    | Set or delete shared organization variables and secrets                                                                                      |
 | `project.settings.edit`         | project      | `admin`             | no             | yes    | Edit a project's settings, archive it, and manage its cues                                                                                   |
+| `project.access.manage`         | project      | `admin` or creator  | no             | yes    | Change project visibility and selected members                                                                                               |
 | `project.automations.manage`    | project      | `admin`             | no             | yes    | Create, edit or delete a project's scheduled automations                                                                                     |
 | `project.delete`                | project      | `owner`             | no             | yes    | Delete a project and everything in it                                                                                                        |
 | `project.create`                | organization | `admin`             | no             | yes    | Create a project in the organization                                                                                                         |
@@ -1763,14 +1768,15 @@ Both read the same table.
 
 - A **viewer** reads what the server stores and redacts (the board, the
   timelines, pull requests, reviews, the list and metadata of artifacts)
-  and never writes. Raw sandbox content (workspace files, the live
+  and can manage access to projects they created. Raw sandbox content (workspace files, the live
   browser, an artifact's bytes, which are stored as uploaded) needs a
   member: a setup script or an agent may have written secret values into
   it.
 - A **member** can work in the project's shared sessions. Each person has
   their own permanent orchestrator conversation and archive.
 - An **admin** shapes the projects (settings, environment, automations,
-  creation) and manages members and invitations below `owner`.
+  creation), can access every project, and manages members and invitations
+  below `owner`.
 - An **owner** owns the organization (rename, delete) and deletes projects.
 - The **instance admin** creates organizations, lists all of them, manages
   the source control connections and the repository grants (which
@@ -1893,6 +1899,39 @@ Organization owners and admins receive warnings for every scope, and an
 affected current member receives their own warning. The notification centre,
 Web Push, Slack and Teams use their normal delivery settings and project
 routing overrides.
+
+### Project visibility
+
+`POST /api/projects` accepts optional `visibility`. `public` is the default
+and lets every member of the organization access the project. `private`
+allows selected organization members, organization owners, and organization
+admins. The same role permissions apply to either visibility. Existing
+projects start public.
+
+`GET /api/projects/:id/access` returns `visibility`, `creatorId`, `canManage`
+and `members`. Each selected member entry includes `userId`, `addedBy` and
+`addedAt`. The creator is selected while a member of the organization.
+`PATCH /api/projects/:id/access` accepts `visibility`, `memberIds` or both.
+`memberIds` replaces the selected list and retains the creator's grant.
+Organization owners, admins and the creator can change either field.
+Leaving the organization removes the user's selected memberships. Each
+access update records its visibility and membership changes in the audit log.
+
+Direct requests for hidden projects and their resources return 404. Lists
+filter hidden resources. Project and session streams end when the caller
+loses access. Worker sessions stay in their project when their owner loses
+access, and accounts with access can still manage them according to their
+organization role. Runner turn admission and repository, environment and agent
+credential delivery recheck the session owner's project access.
+Account usage keeps the source project when a session is deleted. Legacy
+readings whose source session was already gone at migration are hidden
+until replaced by a reading with known provenance.
+
+Personal data exports include only project data the requester can access. New
+archives record their project dependencies. If access to an included project
+ends, the archive cannot be linked or downloaded and the account can request
+a fresh export. Personal archives built before this migration lack that
+provenance and require a fresh request.
 
 ### Organizations and members
 

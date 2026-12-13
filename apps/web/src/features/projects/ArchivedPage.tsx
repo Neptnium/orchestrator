@@ -16,6 +16,7 @@ import { TopBar } from '../../shell/TopBar';
 import { Button } from '../../ui/Button';
 import { setProjectArchived } from './api';
 import { ProjectAvatar } from './ProjectAvatar';
+import { PrivateProjectMark } from './PrivateProjectMark';
 import { useArchivedSessions, projectKeys, useProjects } from './queries';
 import { agoLabel, sessionDisplayState } from './session-state';
 import { SessionStatusIcon } from './SessionStatusIcon';
@@ -151,9 +152,10 @@ function ArchivedProjectRow({ project }: { project: Project }) {
           <Link
             to="/projects/$projectId"
             params={{ projectId: project.id }}
-            className="clip text-ui text-ink"
+            className="flex min-w-0 items-center gap-2 text-ui text-ink"
           >
-            {project.name}
+            <span className="clip">{project.name}</span>
+            <PrivateProjectMark project={project} />
           </Link>
           <span className="mono clip text-code text-ink-3">{project.repoUrl}</span>
         </div>

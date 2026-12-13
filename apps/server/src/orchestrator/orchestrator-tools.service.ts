@@ -1,5 +1,5 @@
 import { accessDenial, type AuthorizationAction } from '@app/protocol';
-import { organizationActor } from '../organizations/organization-access.js';
+import { projectActor } from '../organizations/organization-access.js';
 import { createHash } from 'node:crypto';
 import {
   HttpException,
@@ -249,15 +249,13 @@ export class OrchestratorToolsService implements OnModuleDestroy {
       throw new ToolRefusal('forbidden', 'This runner may not ask for that session.');
     }
     if (session.role === 'orchestrator' && session.project_id !== null) {
-      const project = await this.db
-        .selectFrom('projects')
-        .select('organization_id')
-        .where('id', '=', session.project_id)
-        .executeTakeFirst();
-      if (project === undefined) throw new ToolRefusal('not_found');
       const action = TOOL_ACTIONS[request.op];
-      const actor = await organizationActor(this.db, project.organization_id, {
+      const actor = await projectActor(this.db, session.project_id, {
         id: session.owner_id,
+      }).catch((error: unknown) => {
+        if (error instanceof HttpException && error.getStatus() === 404)
+          throw new ToolRefusal('not_found');
+        throw error;
       });
       const denial = accessDenial(actor, action);
       if (denial !== null)

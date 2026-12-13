@@ -34,6 +34,7 @@ const routes: Partial<Record<string, readonly [AuditAction, AuditEntry['target']
     'scim.domains_update',
     'provisioning',
   ],
+  'PATCH /api/projects/:id/access': ['project.access_update', 'project'],
   'PUT /api/projects/:id/environment/:name': ['environment.variable_set', 'project'],
   'POST /api/projects/:id/environment/import': ['environment.import', 'project'],
   'DELETE /api/projects/:id/environment/:name': ['environment.variable_delete', 'project'],

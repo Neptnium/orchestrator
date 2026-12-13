@@ -1,5 +1,6 @@
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { workerReviewRefusal } from '../organizations/review-policy.js';
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -317,13 +318,15 @@ export class GitCredentialsService {
         connectionId: served.connectionId,
         reason: handed,
       });
-      throw new GitCredentialRefusal(
-        handed === 'ended'
-          ? 'session_closed'
-          : handed === 'removed' || handed === 'ungranted'
-            ? 'not_configured'
-            : 'host_unavailable',
-      );
+      const code: Record<typeof handed, GitCredentialErrorCode> = {
+        hidden: 'not_found',
+        ended: 'session_closed',
+        removed: 'not_configured',
+        ungranted: 'not_configured',
+        superseded: 'host_unavailable',
+        busy: 'host_unavailable',
+      };
+      throw new GitCredentialRefusal(code[handed]);
     }
     this.logger.info('git credential issued', {
       ...fields,
@@ -515,6 +518,9 @@ export class GitCredentialsService {
       .select(['sessions.repo_url', 'projects.organization_id'])
       .where('sessions.id', '=', sessionId)
       .where('sessions.sandbox_id', '=', sandboxId)
+      .where((eb) =>
+        projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
+      )
       .executeTakeFirst();
     const servings =
       known?.repo_url == null
@@ -526,6 +532,9 @@ export class GitCredentialsService {
         .select(['id', 'owner_id', 'project_id', 'status', 'role', 'repo_url', 'branch'])
         .where('id', '=', sessionId)
         .where('sandbox_id', '=', sandboxId)
+        .where((eb) =>
+          projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
+        )
         .executeTakeFirst();
       // One answer for "no such session" and "another sandbox's session".
       if (session === undefined) throw new GitCredentialRefusal('not_found');
@@ -668,7 +677,7 @@ export const GIT_CREDENTIAL_SETTLE_TIMEOUT_MS = 5000;
 
 /** What the settlement of an issued credential decided. */
 export type IssuanceSettlement =
-  'handed' | 'removed' | 'ended' | 'superseded' | 'busy' | 'ungranted';
+  'handed' | 'removed' | 'ended' | 'superseded' | 'busy' | 'ungranted' | 'hidden';
 
 /** How a credential request ended, as {@link settleIssuance} records it. */
 export type IssuanceResult =
@@ -701,6 +710,7 @@ export type IssuanceResult =
  *   row), either committed before, and the token is not handed out, or
  *   waits for this transaction and then finds the token recorded among the
  *   outstanding ones. The environment's App has no row and is never removed;
+ * - the session owner's project membership is rechecked before delivery;
  * - the issuance's own row is locked: a newer request of the session that
  *   rotated this token settled it, and the token is not handed out;
  * - its provider token is recorded and its revocation scheduled
@@ -716,7 +726,8 @@ export type IssuanceResult =
  * @returns `handed` (or a failure recorded); for an issued credential that
  *   is not handed out: `removed` (its connection was removed meanwhile),
  *   `ended` (its session ended meanwhile), `superseded` (a newer request of
- *   the session rotated it), `busy` (the session's lock was not free in time).
+ *   the session rotated it), `busy` (the session's lock was not free in time),
+ *   `ungranted` (the repository grant ended) or `hidden` (project access ended).
  */
 export async function settleIssuance(
   db: Db,
@@ -793,6 +804,11 @@ async function settleIn(
     const session = await tx
       .selectFrom('sessions')
       .select('status')
+      .select((eb) =>
+        projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')).as(
+          'visible',
+        ),
+      )
       .where('id', '=', result.sessionId)
       .forShare()
       .executeTakeFirst();
@@ -804,7 +820,8 @@ async function settleIn(
       .where('id', '=', issuanceId)
       .forUpdate()
       .executeTakeFirst();
-    if (!live) handed = 'removed';
+    if (session?.visible === false) handed = 'hidden';
+    else if (!live) handed = 'removed';
     else if (session === undefined || isTerminalSessionStatus(session.status)) handed = 'ended';
     else if (!covered) handed = 'ungranted';
     else if (own?.revocation_settled_at != null) handed = 'superseded';

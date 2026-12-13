@@ -26,6 +26,7 @@ import { sql } from 'kysely';
 import { Public } from '../auth/auth.guard.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { BLOB_STORE, type BlobStore } from './blob-store.js';
 
 const messages: Record<AttachmentDownloadErrorCode, string> = {
@@ -93,6 +94,9 @@ export class RunnerAttachmentsController {
         .select('status')
         .where('id', '=', sessionId)
         .where('sandbox_id', '=', sandbox.id)
+        .where((eb) =>
+          projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
+        )
         .executeTakeFirst();
       if (session === undefined) throw refusal('not_found');
       if (isTerminalSessionStatus(session.status)) throw refusal('session_closed');

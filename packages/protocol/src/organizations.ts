@@ -943,6 +943,7 @@ export const AUTHORIZATION_ACTIONS = [
   'organization.secrets.manage',
   'project.environment.manage',
   'project.settings.edit',
+  'project.access.manage',
   'project.webhooks.read',
   'project.automations.manage',
   'project.delete',
@@ -998,7 +999,7 @@ export interface ActionRule {
    * instance admin governs organizations, not their work.
    */
   readonly instanceAdmin: boolean;
-  /** True when the action changes something; a viewer never may. */
+  /** True when the action changes something. */
   readonly writes: boolean;
   /** What the action covers, for the docs and the web app's tooltips. */
   readonly summary: string;
@@ -1016,7 +1017,8 @@ export interface ActionRule {
  *   timelines, pull requests, reviews, the list and metadata of
  *   artifacts), never raw sandbox content (workspace files, the live
  *   browser, an artifact's bytes, stored as uploaded), which may hold
- *   secret values a setup script or an agent wrote.
+ *   secret values a setup script or an agent wrote. A project creator
+ *   retains access management even after a role downgrade.
  * - `member` does the work: sessions, prompts, permission answers, pull
  *   requests, reviews, on any session of the project (not only their own).
  * - `admin` shapes the projects (settings, environment, automations,
@@ -1141,6 +1143,13 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: false,
     writes: true,
     summary: "Edit a project's settings, archive it, and manage its cues",
+  },
+  'project.access.manage': {
+    scope: 'project',
+    minimumRole: 'admin',
+    instanceAdmin: false,
+    writes: true,
+    summary: "Change a project's visibility and selected members (also allowed to its creator)",
   },
   'project.webhooks.read': {
     scope: 'project',
@@ -1380,6 +1389,8 @@ export interface AuthorizationActor {
   readonly role: OrganizationRole | null;
   /** The instance-level flag (`Me.admin`), distinct from any organization role. */
   readonly instanceAdmin: boolean;
+  /** Whether this organization member created the project in scope. */
+  readonly projectCreator?: boolean;
 }
 
 /**
@@ -1405,6 +1416,8 @@ export function accessDenial(
   action: AuthorizationAction,
 ): AccessDenial | null {
   const rule = AUTHORIZATION_MATRIX[action];
+  if (action === 'project.access.manage' && actor.role !== null && actor.projectCreator)
+    return null;
   if (rule.minimumRole === null) return actor.instanceAdmin ? null : 'instance_admin_required';
   if (actor.role !== null && roleAtLeast(actor.role, rule.minimumRole)) return null;
   if (rule.instanceAdmin && actor.instanceAdmin) return null;
@@ -1692,6 +1705,8 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/projects/:id', 'project', 'project.read'),
   route('PATCH', '/api/projects/:id', 'project', 'project.settings.edit'),
   route('GET', '/api/projects/:id/drivers', 'project', 'project.read'),
+  route('GET', '/api/projects/:id/access', 'project', 'project.read'),
+  route('PATCH', '/api/projects/:id/access', 'project', 'project.access.manage'),
   route('GET', '/api/projects/:id/board', 'project', 'project.read'),
   route('GET', '/api/projects/:scope/stream', 'project_scope', 'project.read'),
   route('GET', '/api/projects/:id/orchestrator', 'project', 'project.read'),

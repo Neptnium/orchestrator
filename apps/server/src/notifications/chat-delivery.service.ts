@@ -1,3 +1,4 @@
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { BadGatewayException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { type ChatProvider, EventPayloadSchemas } from '@app/protocol';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -116,6 +117,12 @@ export class ChatDeliveryService {
       .selectFrom('notifications')
       .selectAll()
       .where('id', '=', data.notificationId)
+      .where((eb) =>
+        projectReferenceMembership(
+          eb.ref('notifications.user_id'),
+          eb.ref('notifications.project_id'),
+        ),
+      )
       .executeTakeFirst();
     if (row === undefined || (row.type === 'needs_input' && row.read_at !== null)) return;
     const target = (await this.destinations.effective(this.db, row.user_id, row.project_id)).find(
@@ -154,6 +161,13 @@ export class ChatDeliveryService {
         ),
       ),
     ];
+    const visible = await this.db
+      .selectFrom('notifications')
+      .select('id')
+      .where('id', '=', row.id)
+      .where((eb) => projectReferenceMembership(row.user_id, eb.ref('notifications.project_id')))
+      .executeTakeFirst();
+    if (visible === undefined) return;
     signal.throwIfAborted();
     const result = await this.transport.send(
       destination,

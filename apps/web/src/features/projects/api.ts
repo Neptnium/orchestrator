@@ -1,5 +1,6 @@
 import {
   DriverInfoSchema,
+  ProjectAccessSchema,
   ProjectListSchema,
   ProjectSchema,
   SessionDetailSchema,
@@ -8,10 +9,12 @@ import {
   type CreateSessionRequest,
   type DriverInfo,
   type Project,
+  type ProjectAccess,
   type ProjectScope,
   type SessionDetail,
   type SessionSummary,
   type UpdateProjectRequest,
+  type UpdateProjectAccess,
   type UpdateSessionRequest,
 } from '@app/protocol';
 import { apiJson } from '../../lib/http';
@@ -60,6 +63,28 @@ export function fetchProjects(organizationId?: string): Promise<Project[]> {
  */
 export function fetchProject(projectId: string): Promise<Project> {
   return apiJson('GET', projectPath(projectId), ProjectSchema);
+}
+
+/**
+ * Reads visibility, selected project members and management permission.
+ * @param projectId - Project id.
+ * @returns The current access configuration.
+ */
+export function fetchProjectAccess(projectId: string): Promise<ProjectAccess> {
+  return apiJson('GET', projectPath(projectId, '/access'), ProjectAccessSchema);
+}
+
+/**
+ * Saves the requested changes to project access.
+ * @param projectId - Project id.
+ * @param request - New visibility or member selection.
+ * @returns The updated access configuration.
+ */
+export function updateProjectAccess(
+  projectId: string,
+  request: UpdateProjectAccess,
+): Promise<ProjectAccess> {
+  return apiJson('PATCH', projectPath(projectId, '/access'), ProjectAccessSchema, request);
 }
 
 /**

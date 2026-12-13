@@ -7,6 +7,7 @@ import {
   projectInitial,
   type CreateProjectRequest,
   type Project,
+  type ProjectVisibility,
 } from '@app/protocol';
 import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
@@ -20,6 +21,7 @@ import { TextField } from '../../ui/TextField';
 import { useCurrentOrganization } from '../organizations/access';
 import { createProject } from './api';
 import { ProjectAvatar } from './ProjectAvatar';
+import { ProjectVisibilityField } from './ProjectVisibilityField';
 import { projectKeys } from './queries';
 
 /** Names of the default project colours, for screen readers (same order as `PROJECT_COLORS`). */
@@ -82,6 +84,7 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
   const [defaultBranch, setDefaultBranch] = useState('');
   const [branchPrefix, setBranchPrefix] = useState(DEFAULT_BRANCH_PREFIX);
   const [pickedColor, setPickedColor] = useState<string | null>(null);
+  const [visibility, setVisibility] = useState<ProjectVisibility>('public');
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
   const color = pickedColor ?? defaultProjectColor(name.trim());
 
@@ -94,6 +97,7 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
       defaultBranch: branch === '' ? undefined : branch,
       branchPrefix: branchPrefix.trim(),
       color,
+      ...(visibility === 'private' ? { visibility } : {}),
     });
     if (!parsed.success) {
       const next: Partial<Record<Field, string>> = {};
@@ -191,6 +195,11 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
           className="[&_input]:h-10 [&_input]:font-code"
         />
       </div>
+      <ProjectVisibilityField
+        value={visibility}
+        onChange={setVisibility}
+        disabled={mutation.isPending}
+      />
       <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0">
         <legend className="mb-1.5 p-0 text-secondary font-medium text-ink-2">Colour</legend>
         <div className="flex flex-wrap gap-2">

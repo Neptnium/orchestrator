@@ -18,6 +18,7 @@ import { projectQuery, useProjectAccess } from '../projects/queries';
 import { SettingsIcon } from './SettingsIcon';
 import { SETTINGS_TAB_LABELS, SETTINGS_TABS, type SettingsTab } from './settings-url';
 import { AgentsTab } from './tabs/AgentsTab';
+import { AccessTab } from './tabs/AccessTab';
 import { CuesTab } from './tabs/CuesTab';
 import { EnvironmentTab } from './tabs/EnvironmentTab';
 import { McpTab } from './tabs/McpTab';
@@ -29,6 +30,7 @@ import { ScriptsTab } from './tabs/ScriptsTab';
 /** Icon of each tab in the navigation, as the mockups draw them. */
 const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
   general: <Icon name="gear" />,
+  access: <Icon name="lock" />,
   agents: <SettingsIcon name="bot" />,
   scripts: <Icon name="wrench" />,
   environment: <Icon name="key" />,
@@ -263,7 +265,7 @@ export function SettingsModal({
                     void projectState.refetch();
                   }}
                 />
-              ) : editReason === null ? (
+              ) : editReason === null || tab === 'access' ? (
                 tab === 'environment' ? (
                   <EnvironmentTab
                     project={project}
@@ -305,6 +307,8 @@ function TabContent({ tab, project }: TabContentProps) {
   switch (tab) {
     case 'general':
       return <GeneralTab project={project} />;
+    case 'access':
+      return <AccessTab key={project.id} project={project} />;
     case 'agents':
       return <AgentsTab project={project} />;
     case 'scripts':

@@ -12,6 +12,7 @@ import {
   type UpdateOrganizationRequest,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import {
   organizationActor,
@@ -41,7 +42,10 @@ export async function lockOrganization(tx: Tx, organizationId: string): Promise<
 /** Organization and membership persistence. */
 @Injectable()
 export class OrganizationsService {
-  constructor(@Inject(DATABASE) private readonly db: Db) {}
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(EVENT_BUS) private readonly bus: EventBus,
+  ) {}
 
   /**
    * Lists the caller's memberships or all organizations for the instance administrator.
@@ -179,7 +183,7 @@ export class OrganizationsService {
     userId: string,
     role: OrganizationRole,
   ): Promise<OrganizationMember> {
-    return this.db.transaction().execute(async (tx) => {
+    const updated = await this.db.transaction().execute(async (tx) => {
       const member = await this.checkMemberChange(tx, user, id, userId, role, false);
       if (role === 'owner') {
         const account = await tx
@@ -199,6 +203,8 @@ export class OrganizationsService {
         .execute();
       return toMember({ ...member, role });
     });
+    this.bus.publish('project.access_changed', { projectId: null });
+    return updated;
   }
 
   /**
@@ -226,6 +232,7 @@ export class OrganizationsService {
         .execute();
       await selectFallback(tx, userId, id);
     });
+    this.bus.publish('project.access_changed', { projectId: null });
   }
 
   /**

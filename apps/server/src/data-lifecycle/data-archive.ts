@@ -9,6 +9,10 @@ import { attachmentBlobKey, attachmentBlobPrefix } from '../blob/attachment-blob
 import { type BlobStore, exactSize } from '../blob/blob-store.js';
 import type { Tx } from '../db/database.js';
 import type { Selectable } from 'kysely';
+import {
+  projectMembership,
+  projectReferenceMembership,
+} from '../organizations/resource-membership.js';
 import type { DataScope } from './data-scope.js';
 
 const PAGE = 200;
@@ -69,11 +73,14 @@ async function* entries(
   blobs: BlobStore,
   userId: string,
   scope: DataScope,
+  projectIds: Set<string>,
 ): AsyncGenerator<Entry> {
+  const track = (projectId: string | null): void => {
+    if (scope === null && projectId !== null) projectIds.add(projectId);
+  };
   const sessionScope =
     scope === null
-      ? sql`s.owner_id = ${userId} and (p.id is null or exists (select 1 from organization_members m
-        where m.user_id = ${userId} and m.organization_id = p.organization_id))`
+      ? sql`s.owner_id = ${userId} and ${projectReferenceMembership(userId, sql.ref('s.project_id'))}`
       : sql`p.organization_id = ${scope} and (s.role <> 'orchestrator' or s.owner_id = ${userId})`;
   const sessions = sql`select s.* from sessions s left join projects p on p.id = s.project_id
     where ${sessionScope}`;
@@ -122,14 +129,14 @@ async function* entries(
         .where('user_id', '=', userId)
         .execute(),
     );
-    yield json(
-      'settings/chat-notifications.json',
-      await tx
-        .selectFrom('chat_notification_destinations')
-        .select(['id', 'project_id', 'provider', 'kind', 'approvals'])
-        .where('user_id', '=', userId)
-        .execute(),
-    );
+    const destinations = await tx
+      .selectFrom('chat_notification_destinations')
+      .select(['id', 'project_id', 'provider', 'kind', 'approvals'])
+      .where('user_id', '=', userId)
+      .where((eb) => projectReferenceMembership(userId, eb.ref('project_id')))
+      .execute();
+    for (const { project_id } of destinations) track(project_id);
+    yield json('settings/chat-notifications.json', destinations);
     yield json(
       'settings/model-catalogs.json',
       await tx
@@ -138,10 +145,15 @@ async function* entries(
         .where('user_id', '=', userId)
         .execute(),
     );
-    yield json(
-      'settings/usage.json',
-      await tx.selectFrom('usage_reports').selectAll().where('user_id', '=', userId).execute(),
-    );
+    const usage = await tx
+      .selectFrom('usage_reports')
+      .selectAll()
+      .where('user_id', '=', userId)
+      .where('source_known', '=', true)
+      .where((eb) => projectReferenceMembership(userId, eb.ref('project_id')))
+      .execute();
+    for (const { project_id } of usage) track(project_id);
+    yield json('settings/usage.json', usage);
   } else {
     yield json(
       'settings/organization.json',
@@ -213,7 +225,8 @@ async function* entries(
     }
   }
 
-  for await (const session of pages(tx, sessions)) {
+  for await (const session of pages<{ id: string; project_id: string | null }>(tx, sessions)) {
+    track(session.project_id);
     const directory = `sessions/${session.id}`;
     yield json(`${directory}/session.json`, session);
     let seq = 0;
@@ -280,12 +293,33 @@ async function* entries(
     yield { path: `attachments/${attachment.id}.bin`, size: attachment.size, contents };
   }
 
+  const sessionTarget = sql`target_id in (select id::text from (${sessions}) s)`;
+  const sessionActor = sql`actor_session_id in (select id from (${sessions}) s)`;
   const about =
     scope === null
-      ? sql`actor_user_id = ${userId} or (target_kind = 'user' and target_id = ${userId})
-      or (target_kind = 'session' and target_id in (select id::text from (${sessions}) s))
-      or actor_session_id in (select id from (${sessions}) s)`
+      ? sql`(
+      actor_user_id = ${userId} or (target_kind = 'user' and target_id = ${userId})
+      or (target_kind = 'session' and ${sessionTarget}) or ${sessionActor}
+    ) and (actor_session_id is null or ${sessionActor}) and case
+      when target_kind = 'session' then ${sessionTarget}
+      when target_kind = 'project' then exists (
+        select 1 from projects p where p.id::text = target_id and ${projectMembership(userId, 'p')}
+      )
+      when target_kind = 'user' or actor_session_id is not null then true
+      when organization_id is null then target_kind in (
+        'instance', 'attachment', 'audit_log', 'agent_account',
+        'source_control_connection', 'identity_provider', 'data_export'
+      )
+      else exists (
+        select 1 from organization_members m
+        where m.organization_id = audit_events.organization_id and m.user_id = ${userId}
+      ) and not exists (
+        select 1 from projects p
+        where p.organization_id = audit_events.organization_id and not ${projectMembership(userId, 'p')}
+      )
+    end`
       : sql`organization_id = ${scope} or (target_kind = 'organization' and target_id = ${scope})`;
+  const auditOrganizations = new Set<string>();
   for await (const event of pages<Selectable<AuditEventsTable>>(
     tx,
     sql`
@@ -293,6 +327,15 @@ async function* entries(
   `,
     'bigint',
   )) {
+    if (scope === null && event.target_kind === 'project') track(event.target_id);
+    if (
+      scope === null &&
+      event.organization_id !== null &&
+      event.actor_session_id === null &&
+      !['user', 'session', 'project'].includes(event.target_kind)
+    ) {
+      auditOrganizations.add(event.organization_id);
+    }
     const auditEvent = toAuditEvent(event);
     if (scope === null && event.actor_user_id !== userId) {
       auditEvent.actor = { kind: event.actor_kind === 'system' ? 'system' : 'anonymous' };
@@ -301,13 +344,21 @@ async function* entries(
     }
     yield json(`audit/${event.id}.json`, auditEvent);
   }
+  if (auditOrganizations.size > 0) {
+    const projects = await tx
+      .selectFrom('projects')
+      .select('id')
+      .where('organization_id', 'in', [...auditOrganizations])
+      .execute();
+    for (const { id } of projects) track(id);
+  }
 
-  const usage = scope === null ? sql`user_id = ${userId}` : sql`organization_id = ${scope}`;
-  for await (const request of pages(
-    tx,
-    sql`select * from usage_model_requests where ${usage}`,
-    'bigint',
-  ))
+  const usage =
+    scope === null
+      ? sql`select r.* from usage_model_requests r join (${sessions}) s on s.id = r.session_id
+      where r.user_id = ${userId}`
+      : sql`select * from usage_model_requests where organization_id = ${scope}`;
+  for await (const request of pages(tx, usage, 'bigint'))
     yield json(`usage/${request.id}.json`, request);
 }
 
@@ -319,7 +370,7 @@ async function* entries(
  * @param scope - Target organization or personal scope.
  * @param exportId - Archive job id.
  * @param signal - Job deadline and cancellation.
- * @returns Compressed archive byte count.
+ * @returns Compressed byte count and the account archive's project dependencies.
  */
 export async function buildDataArchive(
   tx: Tx,
@@ -328,11 +379,12 @@ export async function buildDataArchive(
   scope: DataScope,
   exportId: string,
   signal: AbortSignal,
-): Promise<number> {
+): Promise<{ bytes: number; projectIds: string[] | null }> {
   let total = 0;
   let seq = 0;
+  const projectIds = new Set<string>();
   await pipeline(
-    Readable.from(tar(entries(tx, blobs, userId, scope))),
+    Readable.from(tar(entries(tx, blobs, userId, scope, projectIds))),
     createGzip(),
     async (source: AsyncIterable<Buffer>) => {
       let pending: Buffer[] = [];
@@ -368,5 +420,5 @@ export async function buildDataArchive(
     },
     { signal },
   );
-  return total;
+  return { bytes: total, projectIds: scope === null ? [...projectIds] : null };
 }

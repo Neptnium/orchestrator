@@ -17,6 +17,7 @@ import type { DataExportsTable } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { organizationActor, requireAction } from '../organizations/organization-access.js';
 import { readMe } from '../organizations/organization-store.js';
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { buildDataArchive } from './data-archive.js';
 import { authorizeData, type DataScope } from './data-scope.js';
 
@@ -37,6 +38,15 @@ function signature(row: ExportRow, until: number): Buffer {
   return createHmac('sha256', row.download_nonce ?? '')
     .update(`${row.id}.${row.user_id}.${until}`)
     .digest();
+}
+
+function archiveMembership(userId: string) {
+  return sql<boolean>`(data_exports.organization_id is not null or (
+    data_exports.account_project_ids is not null and not exists (
+      select 1 from unnest(data_exports.account_project_ids) as source(project_id)
+      where not ${projectReferenceMembership(userId, sql.ref('source.project_id'))}
+    )
+  ))`;
 }
 
 /** Background exports and their authenticated, signed, single-use downloads. */
@@ -87,7 +97,7 @@ export class DataExports {
               .executeTakeFirst();
             if (row === undefined) return;
             const signal = await this.jobs.attemptSignal(tx, job);
-            const bytes = await buildDataArchive(
+            const { bytes, projectIds } = await buildDataArchive(
               tx,
               this.blobs,
               row.user_id,
@@ -100,6 +110,7 @@ export class DataExports {
               .set({
                 status: 'ready',
                 bytes: String(bytes),
+                account_project_ids: projectIds,
                 download_nonce: randomUUID(),
                 expires_at: sql<Date>`clock_timestamp() + interval '24 hours'`,
               })
@@ -134,6 +145,9 @@ export class DataExports {
       .selectAll()
       .where('user_id', '=', user.id)
       .where('organization_id', scope === null ? 'is' : '=', scope)
+      .where((eb) =>
+        eb.or([eb('status', 'not in', ['ready', 'downloaded']), archiveMembership(user.id)]),
+      )
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .limit(20)
@@ -162,6 +176,7 @@ export class DataExports {
         .where('user_id', '=', user.id)
         .where('organization_id', scope === null ? 'is' : '=', scope)
         .where('status', 'in', ['pending', 'ready'])
+        .where((eb) => eb.or([eb('status', '=', 'pending'), archiveMembership(user.id)]))
         .where('expires_at', '>', sql<Date>`now()`)
         .executeTakeFirst();
       if (existing !== undefined) return summary(existing);
@@ -257,7 +272,7 @@ export class DataExports {
       return row;
     });
     return {
-      stream: Readable.from(this.chunks(row.id), { objectMode: false }),
+      stream: Readable.from(this.chunks(row), { objectMode: false }),
       length: Number(row.bytes),
     };
   }
@@ -268,6 +283,9 @@ export class DataExports {
       .selectAll()
       .where('user_id', '=', userId)
       .where('id', '=', id)
+      .where((eb) =>
+        eb.or([eb('status', 'not in', ['ready', 'downloaded']), archiveMembership(userId)]),
+      )
       .forUpdate()
       .executeTakeFirst();
     if (row === undefined) throw new NotFoundException();
@@ -296,21 +314,25 @@ export class DataExports {
     });
   }
 
-  private async *chunks(id: string): AsyncGenerator<Buffer> {
+  private async *chunks(row: ExportRow): AsyncGenerator<Buffer> {
     let seq = 0;
+    let remaining = Number(row.bytes);
     try {
-      for (;;) {
+      while (remaining > 0) {
         const chunk = await this.db
           .selectFrom('data_export_chunks')
-          .select('bytes')
-          .where('export_id', '=', id)
+          .innerJoin('data_exports', 'data_exports.id', 'data_export_chunks.export_id')
+          .select('data_export_chunks.bytes')
+          .where('export_id', '=', row.id)
           .where('seq', '=', seq++)
+          .where(archiveMembership(row.user_id))
           .executeTakeFirst();
-        if (chunk === undefined) return;
+        if (chunk === undefined) throw new NotFoundException('Archive is unavailable');
+        remaining -= chunk.bytes.length;
         yield chunk.bytes;
       }
     } finally {
-      await this.db.deleteFrom('data_export_chunks').where('export_id', '=', id).execute();
+      await this.db.deleteFrom('data_export_chunks').where('export_id', '=', row.id).execute();
     }
   }
 }

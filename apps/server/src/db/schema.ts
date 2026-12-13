@@ -33,6 +33,7 @@ import type {
   SessionAgentChoice,
   ProjectSettingsInput,
   ProjectSandboxImage,
+  ProjectVisibility,
   SandboxBuildLog,
   OrganizationRole,
   SandboxStatus,
@@ -159,6 +160,7 @@ export interface ProjectsTable {
   id: string;
   organization_id: string;
   owner_id: string;
+  visibility: Generated<ProjectVisibility>;
   name: string;
   /** Repository every session of the project clones; never changes. */
   repo_url: string;
@@ -174,6 +176,15 @@ export interface ProjectsTable {
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;
   archived_at: NullableTimestamp;
+}
+
+/** Table `project_members`, recording explicit access within the organization. */
+export interface ProjectMembersTable {
+  project_id: string;
+  organization_id: string;
+  user_id: string;
+  added_by: string | null;
+  added_at: GeneratedTimestamp;
 }
 
 /**
@@ -984,6 +995,8 @@ export interface DataExportsTable {
   id: string;
   user_id: string;
   organization_id: string | null;
+  /** Project dependencies of an account archive, retained after project deletion. */
+  account_project_ids: Generated<string[] | null>;
   status: Generated<DataExport['status']>;
   created_at: GeneratedTimestamp;
   expires_at: Generated<Date | null>;
@@ -1048,6 +1061,7 @@ export interface Database extends NotificationTables {
   repository_grants: RepositoryGrantsTable;
   repository_grant_migration: RepositoryGrantMigrationTable;
   projects: ProjectsTable;
+  project_members: ProjectMembersTable;
   auth_sessions: AuthSessionsTable;
   login_attempts: LoginAttemptsTable;
   personal_access_tokens: PersonalAccessTokensTable;

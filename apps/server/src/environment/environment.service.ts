@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { Inject, Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { mcpPolicyViolations } from '../organizations/policy-checks.js';
-import { projectMembership } from '../organizations/resource-membership.js';
+import {
+  projectMembership,
+  projectReferenceMembership,
+} from '../organizations/resource-membership.js';
 import {
   type EnvironmentVariable,
   type EnvVarEntry,
@@ -272,13 +275,21 @@ export class EnvironmentService implements OnModuleDestroy {
     includeMcp: boolean,
     origin: AuditOrigin,
   ): Promise<Omit<RunnerProjectEnvironmentResponse, 'requestId'>> {
-    const session = await this.db
+    const accessible = this.db
       .selectFrom('sessions')
+      .where('sessions.id', '=', sessionId)
+      .where('sessions.sandbox_id', '=', sandboxId)
+      .where((eb) =>
+        projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
+      );
+    const requireAccess = async (): Promise<void> => {
+      if ((await accessible.select('sessions.id').executeTakeFirst()) === undefined)
+        throw new RunnerEnvironmentRefusal('not_found');
+    };
+    const session = await accessible
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
       .select(['sessions.project_id', 'sessions.status', 'projects.organization_id'])
       .$if(includeMcp, (query) => query.select('projects.settings'))
-      .where('sessions.id', '=', sessionId)
-      .where('sessions.sandbox_id', '=', sandboxId)
       .executeTakeFirst();
     if (session === undefined) throw new RunnerEnvironmentRefusal('not_found');
     if (isTerminalSessionStatus(session.status))
@@ -313,7 +324,10 @@ export class EnvironmentService implements OnModuleDestroy {
         }
       }
       const rows = await effectiveEnvironment(this.db, projectId);
-      if (rows.length === 0) return { variables: [], ...requestedMcp };
+      if (rows.length === 0) {
+        await requireAccess();
+        return { variables: [], ...requestedMcp };
+      }
       if (
         environmentLimitProblem(
           [],
@@ -366,6 +380,7 @@ export class EnvironmentService implements OnModuleDestroy {
       if (rows.some(({ reference }) => reference === null)) {
         this.bus.publish('project.environment', { projectId });
       }
+      await requireAccess();
       return { variables, ...requestedMcp };
     } catch (error) {
       if (error instanceof RunnerEnvironmentRefusal) {

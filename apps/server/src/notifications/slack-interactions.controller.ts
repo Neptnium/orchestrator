@@ -5,7 +5,6 @@ import {
   HttpCode,
   HttpException,
   Inject,
-  NotFoundException,
   Post,
   Req,
   Res,
@@ -18,7 +17,8 @@ import { AuditService } from '../audit/audit.service.js';
 import { auditPermissionAnswer } from '../audit/permission-answer.js';
 import { Public, RawMutation } from '../auth/auth.guard.js';
 import { DATABASE, type Db } from '../db/database.js';
-import { organizationActor, requireAction } from '../organizations/organization-access.js';
+import { projectActor, requireAction } from '../organizations/organization-access.js';
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { notificationPermission } from './chat-delivery.service.js';
 import { ChatDestinationsService, SLACK_INTERACTIONS_PATH } from './chat-destinations.service.js';
@@ -98,6 +98,7 @@ export class SlackInteractionsController {
       .where('notifications.id', '=', action.notificationId)
       .where('notifications.user_id', '=', target.user_id)
       .where('notifications.type', '=', 'needs_input')
+      .where((eb) => projectReferenceMembership(target.user_id, eb.ref('notifications.project_id')))
       .executeTakeFirst();
     if (notice?.session_id == null || notice.request_seq === null) return;
     const permission = await notificationPermission(this.db, notice);
@@ -125,14 +126,8 @@ export class SlackInteractionsController {
             authorize: async (tx) => {
               await this.destinations.lockOwner(tx, target.user_id);
               if (notice.project_id !== null) {
-                const project = await tx
-                  .selectFrom('projects')
-                  .select('organization_id')
-                  .where('id', '=', notice.project_id)
-                  .executeTakeFirst();
-                if (project === undefined) throw new NotFoundException('Project not found');
                 requireAction(
-                  await organizationActor(tx, project.organization_id, actor),
+                  await projectActor(tx, notice.project_id, actor),
                   'session.approve_permission',
                 );
               }
@@ -149,7 +144,11 @@ export class SlackInteractionsController {
       );
     } catch (error) {
       // Slack retries deliveries. A duplicate or expired button has no further effect.
-      if (!(error instanceof ConflictException || error instanceof NotFoundException)) throw error;
+      if (!(
+        error instanceof ConflictException ||
+        (error instanceof HttpException && error.getStatus() === 404)
+      ))
+        throw error;
     }
   }
 }

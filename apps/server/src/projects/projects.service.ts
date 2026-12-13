@@ -9,6 +9,7 @@ import {
   organizationError,
   selectedOrganization,
   organizationActor,
+  projectActor,
   requireAction,
 } from '../organizations/organization-access.js';
 import { projectMembership } from '../organizations/resource-membership.js';
@@ -20,14 +21,19 @@ import {
   buildBoard,
   type CreateProjectRequestSchema,
   defaultProjectColor,
+  isAllowed,
+  MAX_AUDIT_METADATA_LIST_LENGTH,
   type Project,
+  type ProjectAccess,
   type Me,
   projectInitial,
   type UpdateProjectRequestSchema,
+  type UpdateProjectAccess,
 } from '@app/protocol';
 import { sql, type UpdateObject } from 'kysely';
 import type { z } from 'zod';
 import { AutomationSchedules } from '../automations/automation-schedules.service.js';
+import { type AuditEntry, insertAuditEvent, userActor } from '../audit/audit-record.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
@@ -109,12 +115,13 @@ export class ProjectsService {
     const row = await this.db.transaction().execute(async (tx) => {
       await lockOrganization(tx, organizationId);
       requireAction(await organizationActor(tx, organizationId, actor), 'project.create');
-      return tx
+      const project = await tx
         .insertInto('projects')
         .values({
           id: randomUUID(),
           organization_id: organizationId,
           owner_id: actor.id,
+          visibility: request.visibility ?? 'public',
           name: request.name,
           repo_url: request.repoUrl,
           default_branch: defaultBranch,
@@ -126,9 +133,161 @@ export class ProjectsService {
         })
         .returningAll()
         .executeTakeFirstOrThrow();
+      await tx
+        .insertInto('project_members')
+        .values({
+          organization_id: organizationId,
+          project_id: project.id,
+          user_id: actor.id,
+          added_by: actor.id,
+        })
+        .execute();
+      return project;
     });
     this.bus.publish('project.changed', { projectId: row.id });
     return this.oneWithSourceControl(toProject(row));
+  }
+
+  /**
+   * Reads visibility, selected members and the caller's management permission.
+   * @param user - Authenticated account.
+   * @param projectId - Project in scope.
+   * @returns The access configuration.
+   * @throws HttpException when the project is missing or hidden.
+   */
+  async access(user: Me, projectId: string): Promise<ProjectAccess> {
+    return this.db
+      .transaction()
+      .setIsolationLevel('repeatable read')
+      .execute(async (tx) => {
+        const actor = await projectActor(tx, projectId, user);
+        const project = await this.requireOwned(user, projectId, tx);
+        return this.accessSnapshot(tx, project, isAllowed(actor, 'project.access.manage'));
+      });
+  }
+
+  /**
+   * Changes project visibility and members together, recording the change before committing.
+   * @param user - Authenticated account.
+   * @param projectId - Project in scope.
+   * @param input - Validated visibility or member selection.
+   * @param origin - Request origin for the audit log.
+   * @returns The updated access configuration.
+   * @throws HttpException when access is denied or a selection is outside the organization.
+   */
+  async updateAccess(
+    user: Me,
+    projectId: string,
+    input: UpdateProjectAccess,
+    origin: AuditEntry['origin'],
+  ): Promise<ProjectAccess> {
+    const updated = await this.db.transaction().execute(async (tx) => {
+      const { organization_id: organizationId } = await this.requireOwned(user, projectId, tx);
+      await lockOrganization(tx, organizationId);
+      const project = await tx
+        .selectFrom('projects')
+        .selectAll()
+        .where('id', '=', projectId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (project === undefined) throw organizationError('not_found');
+      requireAction(await projectActor(tx, projectId, user), 'project.access.manage');
+
+      const prior = await this.accessSnapshot(tx, project, true);
+      const current = new Set(prior.members.map(({ userId }) => userId));
+      const next = new Set(input.memberIds ?? current);
+      const creator = await tx
+        .selectFrom('organization_members')
+        .select('user_id')
+        .where('organization_id', '=', organizationId)
+        .where('user_id', '=', project.owner_id)
+        .executeTakeFirst();
+      if (creator !== undefined) next.add(creator.user_id);
+      const added = [...next].filter((id) => !current.has(id));
+      const removed = [...current].filter((id) => !next.has(id));
+      if (added.length > 0) {
+        const members = await tx
+          .selectFrom('organization_members')
+          .select('user_id')
+          .where('organization_id', '=', organizationId)
+          .where('user_id', 'in', added)
+          .execute();
+        if (members.length !== added.length)
+          throw new BadRequestException('Select members of the project organization');
+        await tx
+          .insertInto('project_members')
+          .values(
+            added.map((id) => ({
+              organization_id: organizationId,
+              project_id: projectId,
+              user_id: id,
+              added_by: user.id,
+            })),
+          )
+          .execute();
+      }
+      if (removed.length > 0) {
+        await tx
+          .deleteFrom('project_members')
+          .where('project_id', '=', projectId)
+          .where('user_id', 'in', removed)
+          .execute();
+      }
+      const visibility = input.visibility ?? project.visibility;
+      if (visibility !== project.visibility || added.length > 0 || removed.length > 0) {
+        await tx
+          .updateTable('projects')
+          .set({ visibility, updated_at: sql<Date>`now()` })
+          .where('id', '=', projectId)
+          .execute();
+        const pageSize = MAX_AUDIT_METADATA_LIST_LENGTH;
+        const total = Math.max(added.length, removed.length, 1);
+        for (let offset = 0; offset < total; offset += pageSize) {
+          await insertAuditEvent(tx, {
+            action: 'project.access_update',
+            actor: userActor(user),
+            target: { kind: 'project', id: projectId },
+            organizationId,
+            outcome: 'success',
+            origin,
+            metadata: {
+              visibility,
+              previousVisibility: project.visibility,
+              added: added.slice(offset, offset + pageSize),
+              removed: removed.slice(offset, offset + pageSize),
+            },
+          });
+        }
+      }
+      return this.accessSnapshot(tx, { ...project, visibility }, true);
+    });
+    this.bus.publish('project.access_changed', { projectId });
+    this.bus.publish('project.changed', { projectId });
+    return updated;
+  }
+
+  private async accessSnapshot(
+    db: DbOrTx,
+    project: ProjectRow,
+    canManage: boolean,
+  ): Promise<ProjectAccess> {
+    const rows = await db
+      .selectFrom('project_members')
+      .select(['user_id', 'added_by', 'added_at'])
+      .where('project_id', '=', project.id)
+      .orderBy('added_at')
+      .orderBy('user_id')
+      .execute();
+    return {
+      visibility: project.visibility,
+      creatorId: project.owner_id,
+      canManage,
+      members: rows.map((row) => ({
+        userId: row.user_id,
+        addedBy: row.added_by,
+        addedAt: row.added_at.toISOString(),
+      })),
+    };
   }
 
   /**

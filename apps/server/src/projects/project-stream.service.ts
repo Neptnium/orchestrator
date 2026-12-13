@@ -122,6 +122,16 @@ export class ProjectStreamService {
       this.bus.subscribe('session.changed', ({ sessionId }) => {
         stream.onSessionChanged(sessionId);
       }),
+      this.bus.subscribe('project.access_changed', ({ projectId }) => {
+        if (scope === NO_PROJECT || (projectId !== null && projectId !== scope)) return;
+        void authorized()
+          .then((allowed) => {
+            if (!allowed) stream.close();
+          })
+          .catch(() => {
+            stream.close();
+          });
+      }),
     );
     response.on('drain', onDrain);
     response.once('close', () => {
