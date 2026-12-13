@@ -229,6 +229,10 @@ describe('filters', () => {
     typeInto(to, '2026-12-01');
     await waitFor(() => hasText('Pick a day on or after the first one'));
     await waitFor(() => lists.at(-1)?.get('to') === null);
+    // Nothing can be downloaded while the form shows a range it does not apply.
+    expect(named('a', 'CSV')).toBeNull();
+    expect(named('a', 'JSON lines')).toBeNull();
+    expect(named('[aria-disabled="true"]', 'CSV')).not.toBeNull();
   });
 
   it('keeps only the events of an actor or a target picked in the table', async () => {

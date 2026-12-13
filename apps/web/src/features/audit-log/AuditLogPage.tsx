@@ -169,28 +169,54 @@ function AuditLogContent({ search, onSearch }: AuditLogPageProps) {
       <Filters search={search} onSearch={onSearch} />
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-secondary text-ink-3">Export what the filters select:</span>
-        <ExportLink href={auditExportUrl(filter, 'csv')}>CSV</ExportLink>
-        <ExportLink href={auditExportUrl(filter, 'jsonl')}>JSON lines</ExportLink>
+        <ExportLink href={auditExportUrl(filter, 'csv')} disabled={isReversedRange(search)}>
+          CSV
+        </ExportLink>
+        <ExportLink href={auditExportUrl(filter, 'jsonl')} disabled={isReversedRange(search)}>
+          JSON lines
+        </ExportLink>
       </div>
       {body}
     </>
   );
 }
 
+/** Classes of an export link, and of its disabled stand-in. */
+const EXPORT_CLASS =
+  'inline-flex h-[34px] items-center gap-2 rounded-control border border-line px-2.5 text-ui no-underline mobile:min-h-10';
+
 /**
  * A download link styled as a ghost button. The server answers the file as
- * an attachment, so the page stays.
+ * an attachment, so the page stays. While the filters are invalid (a
+ * reversed range the list does not apply) it is a disabled stand-in, not a
+ * link: nothing can be downloaded that the form does not show.
  *
- * @param props - The address and the label.
- * @returns The link.
+ * @param props - The address, whether it is disabled, and the label.
+ * @returns The link, or its disabled stand-in.
  */
-function ExportLink({ href, children }: { href: string; children: ReactNode }) {
+function ExportLink({
+  href,
+  disabled,
+  children,
+}: {
+  href: string;
+  disabled: boolean;
+  children: ReactNode;
+}) {
+  if (disabled) {
+    return (
+      <span
+        aria-disabled="true"
+        title="Fix the date range first"
+        className={cx(EXPORT_CLASS, 'cursor-not-allowed text-ink-4')}
+      >
+        <Icon name="arrow-down" />
+        {children}
+      </span>
+    );
+  }
   return (
-    <a
-      href={href}
-      download
-      className="hov inline-flex h-[34px] items-center gap-2 rounded-control border border-line px-2.5 text-ui text-ink-2 no-underline hover:text-ink-2 mobile:min-h-10"
-    >
+    <a href={href} download className={cx(EXPORT_CLASS, 'hov text-ink-2 hover:text-ink-2')}>
       <Icon name="arrow-down" />
       {children}
     </a>

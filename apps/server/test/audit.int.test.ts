@@ -189,11 +189,15 @@ describe('recorded actions', () => {
   });
 
   it('records project creation, renaming, archiving, settings and other fields', async () => {
-    const project = await createProject(test.api, { name: 'audit-project' });
+    const project = await createProject(test.api, {
+      name: 'audit-project',
+      repoUrl: `https://example.com/acme/app.git?signature=${ENV_SECRET}#readme`,
+    });
     expect(await latest('project.create')).toMatchObject({
       actor: adminActor(),
       target: { kind: 'project', id: project.id },
-      metadata: { name: 'audit-project' },
+      // A signed query or a fragment never reaches the log: origin and path only.
+      metadata: { name: 'audit-project', repoUrl: 'https://example.com/acme/app.git' },
     });
     const path = `/api/projects/${project.id}`;
     await test.api.json('PATCH', path, { name: 'audit-renamed' });

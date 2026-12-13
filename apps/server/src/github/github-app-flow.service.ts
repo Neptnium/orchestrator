@@ -460,7 +460,10 @@ export class GitHubAppFlowService {
     if (record?.provider !== 'github' || record.source !== 'settings') {
       return this.redirect(publicOrigin, {});
     }
-    const recordInstall = (outcome: 'success' | 'denied', result: string): Promise<boolean> =>
+    const recordInstall = (
+      outcome: 'success' | 'denied' | 'failure',
+      result: string,
+    ): Promise<boolean> =>
       this.audit.record({
         action: 'source_control.connection_install',
         actor: user === null ? ANONYMOUS_ACTOR : userActor(user),
@@ -486,7 +489,14 @@ export class GitHubAppFlowService {
     }
     await this.kit.check(connection);
     const result = requested ? 'install_requested' : 'installed';
-    await recordInstall('success', result);
+    // The audit log says what the check found, not what the callback claims:
+    // installed only once GitHub reports an installation; a request is
+    // pending while nothing is installed; anything else (no installation,
+    // GitHub failing) is a failure with the stored reason.
+    const checked = await this.registry.connection(connection);
+    if (checked?.status === 'connected') await recordInstall('success', 'installed');
+    else if (requested) await recordInstall('success', 'install_requested');
+    else await recordInstall('failure', checked?.statusReason ?? checked?.status ?? 'removed');
     return this.redirect(publicOrigin, { connection, outcome: result });
   }
 

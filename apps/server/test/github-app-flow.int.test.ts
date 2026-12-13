@@ -543,6 +543,29 @@ describe('creating and installing the App', () => {
       SourceControlConnectionSchema.parse(await api.json('GET', sourceControlConnectionPath(id))),
     ).toMatchObject({ status: 'action_required', statusReason: 'install_requested' });
 
+    // A setup callback after which GitHub reports no installation, then one
+    // whose check fails: neither is recorded as installed.
+    await browse(`${gitHubAppSetupPath(id)}?installation_id=1&setup_action=install`);
+    fake.failNext({ path: /^\/app\/installations$/, status: 502 });
+    await browse(`${gitHubAppSetupPath(id)}?installation_id=1&setup_action=install`);
+    const installs = await db
+      .selectFrom('audit_events')
+      .select(['outcome', 'metadata'])
+      .where('action', '=', 'source_control.connection_install')
+      .where('target_id', '=', id)
+      .orderBy('id')
+      .execute();
+    // The reason recorded is the one the check stored on the connection.
+    const stored = SourceControlConnectionSchema.parse(
+      await api.json('GET', sourceControlConnectionPath(id)),
+    );
+    expect(stored.status).not.toBe('connected');
+    expect(installs.map((row) => [row.outcome, row.metadata.result])).toEqual([
+      ['success', 'install_requested'],
+      ['failure', 'install_requested'],
+      ['failure', stored.statusReason],
+    ]);
+
     const reads = fake.requestsTo('GET', /^\/app\/installations$/).length;
     const anonymous = await browse(`${gitHubAppSetupPath(id)}?installation_id=42`, null);
     expect(settingsQuery(anonymous.location)).toEqual({ connection: id, error: 'admin_required' });

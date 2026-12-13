@@ -81,6 +81,18 @@ export function projectChanges(
 }
 
 /**
+ * A repository URL as the audit log keeps it: its origin and path. A query
+ * or a fragment can carry a signature, which no redaction rule knows.
+ *
+ * @param repoUrl - The project's repository URL (no credentials: the schema refuses them).
+ * @returns `https://host/path`, or undefined when it is not a URL.
+ */
+export function repositoryAddress(repoUrl: string): string | undefined {
+  const url = URL.parse(repoUrl);
+  return url === null ? undefined : `${url.origin}${url.pathname}`;
+}
+
+/**
  * Projects REST API, board and project stream. Every route requires a login
  * session; another user's project is "not found". Creations and changes are
  * recorded in the audit log.
@@ -126,7 +138,7 @@ export class ProjectsController {
         actor: userActor(user),
         target: { kind: 'project', id: null },
         origin: this.audit.origin(request),
-        metadata: { name: input.name, repoUrl: input.repoUrl },
+        metadata: { name: input.name, repoUrl: repositoryAddress(input.repoUrl) },
       },
       () => this.projects.create(user, input),
       (project) => ({ target: { kind: 'project', id: project.id } }),
