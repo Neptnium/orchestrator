@@ -186,6 +186,11 @@ export class AgentLoginsService {
             'Finish or remove an unfinished sign-in account, or wait for its cleanup, before adding another',
           );
         }
+        await this.accounts.requireAccountCapacity(
+          tx,
+          { userId, organizationId: scope.organizationId },
+          organizationOwned,
+        );
         accountId = randomUUID();
         await tx
           .insertInto('agent_accounts')

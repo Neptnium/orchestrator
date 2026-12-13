@@ -5057,6 +5057,11 @@ for all members. Only the owner (or organization owners and admins for
 organization accounts) can manage access. The API never replies with an
 unmasked key, token or CLI credential.
 
+Each user can store up to 50 personal agent accounts. The organization can
+store up to 200 organization accounts. Each limit counts all account kinds,
+including accounts awaiting cleanup. Adding a key, token or new CLI account
+at capacity returns 409 `limit_reached` with the applicable limit.
+
 **Session selection.** Session creation, orchestrator startup and manual
 review requests accept optional `accountId`. Automation definitions can set
 `agent.accountId`. Omit the selection to resolve the session owner's default

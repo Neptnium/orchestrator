@@ -68,6 +68,9 @@ export function agentAccountError(code: AgentAccountErrorCode, message: string):
 /** Display name of each agent, in messages. */
 export const AGENT_NAMES = AGENT_DRIVER_LABELS;
 
+/** Maximum stored accounts of every kind per personal or organization owner. */
+const ACCOUNT_LIMITS = { personal: 50, organization: 200 } as const;
+
 /** Label an account gets when the user gives none. */
 const DEFAULT_LABELS: Readonly<Record<'claude-code' | 'codex', Record<AgentAccountKind, string>>> =
   {
@@ -259,8 +262,6 @@ export class AgentAccountsService {
           : provider === 'openai'
             ? 'OpenAI API key'
             : 'Gemini API key');
-    // Before anything else can see it, an error message included.
-    registerSecretForRedaction(value);
     const key = this.config.environmentKeys.current;
     if (key === null) {
       throw agentAccountError(
@@ -276,6 +277,11 @@ export class AgentAccountsService {
       await this.lockUser(tx, userId);
       if (organizationOwned)
         await this.requireShareable(tx, ownerScope, { agent: request.agent, kind: format.kind });
+      await this.requireAccountCapacity(
+        tx,
+        { userId, organizationId: ownerScope.organizationId },
+        organizationOwned,
+      );
       const makeDefault =
         !organizationOwned &&
         (request.makeDefault === true ||
@@ -307,6 +313,7 @@ export class AgentAccountsService {
       }
       return this.view(row, makeDefault);
     });
+    registerSecretForRedaction(value);
     this.logger.info('agent account added', {
       userId,
       accountId: id,
@@ -860,6 +867,32 @@ export class AgentAccountsService {
    */
   async lockUser(tx: Tx, userId: string): Promise<void> {
     await tx.selectFrom('users').select('id').where('id', '=', userId).forNoKeyUpdate().execute();
+  }
+
+  /**
+   * Checks capacity before creating a stored account of any kind.
+   * @param tx - Transaction holding the user's lock or the organization policy write lock.
+   * @param scope - User and organization under which the account is added.
+   * @param organizationOwned - Whether to count organization accounts.
+   * @throws HttpException `limit_reached` when the owner has no capacity.
+   */
+  async requireAccountCapacity(
+    tx: Tx,
+    scope: AgentAccountScope,
+    organizationOwned: boolean,
+  ): Promise<void> {
+    const owner = organizationOwned ? 'organization' : 'personal';
+    const limit = ACCOUNT_LIMITS[owner];
+    const accounts = tx.selectFrom('agent_accounts').select('id').limit(limit);
+    const owned = organizationOwned
+      ? accounts.where('organization_id', '=', this.organizationId(scope.organizationId))
+      : accounts.where('user_id', '=', scope.userId);
+    if ((await owned.execute()).length === limit) {
+      throw agentAccountError(
+        'limit_reached',
+        `The limit is ${String(limit)} ${owner} agent accounts. Remove an account before adding another.`,
+      );
+    }
   }
 
   /**
