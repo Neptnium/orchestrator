@@ -231,3 +231,77 @@ export async function up(db: Db): Promise<void> {
       for each row execute function lifecycle_audit_identity();
   `.execute(db);
 }
+
+/**
+ * Restores the previous schema after lifecycle cleanup has settled.
+ *
+ * @remarks
+ * Erased content and anonymized audit fields cannot be restored by a schema rollback.
+ * Shared attachments without an account and outstanding external cleanup need the
+ * lifecycle schema until their references and resources are removed.
+ *
+ * @param db - Database in the migration transaction.
+ * @throws Error if reverting would strand files or provider resources.
+ */
+export async function down(db: Db): Promise<void> {
+  await sql`
+    do $$
+    begin
+      if exists (select 1 from attachments where owner_id is null)
+        or exists (select 1 from lifecycle_resource_deletions) then
+        raise exception 'Retention rollback requires shared files and external cleanup to settle';
+      end if;
+    end
+    $$;
+
+    drop trigger lifecycle_audit_identity on audit_events;
+    drop function lifecycle_audit_identity();
+    create or replace function audit_events_append_only() returns trigger
+      language plpgsql as $$
+      begin
+        if tg_op = 'DELETE' and current_setting('orch.audit_prune', true) = 'on' then
+          return old;
+        end if;
+        raise exception 'audit_events is append-only (%)', tg_op
+          using errcode = 'insufficient_privilege';
+      end
+      $$;
+    drop table lifecycle_erased_accounts, lifecycle_audit_retention;
+
+    drop trigger lifecycle_queue_session_blobs on sessions;
+    drop function lifecycle_queue_session_blobs();
+    drop table lifecycle_resource_deletions, data_export_chunks, data_exports;
+    alter table git_credential_issuances drop column deletion_requested_at;
+
+    drop trigger lifecycle_usage_reports_scope on usage_reports;
+    drop trigger lifecycle_model_usage_scope on usage_model_requests;
+    drop function lifecycle_usage_organization();
+    alter table usage_reports drop column organization_id;
+    alter table usage_model_requests drop column organization_id;
+
+    drop trigger lifecycle_track_attachments on runner_commands;
+    drop function lifecycle_track_attachments();
+    drop trigger lifecycle_delete_unshared_attachments on users;
+    drop function lifecycle_delete_unshared_attachments();
+    drop table attachment_organization_usage, session_attachments;
+    drop trigger lifecycle_attachment_blob_owner on attachments;
+    drop function lifecycle_attachment_blob_owner();
+    create or replace function attachments_queue_blob_deletion() returns trigger
+      language plpgsql as $$
+      begin
+        insert into blob_deletions (prefix)
+          values ('attachments/' || old.owner_id::text || '/' || old.id::text)
+          on conflict (prefix) do nothing;
+        return null;
+      end
+      $$;
+    alter table attachments
+      drop constraint attachments_owner_id_fkey,
+      alter column owner_id set not null,
+      add foreign key (owner_id) references users on delete cascade,
+      drop column blob_owner_id;
+
+    alter table organizations drop column retention, drop column delete_at;
+    alter table users drop column delete_at;
+  `.execute(db);
+}

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import {
@@ -51,7 +51,10 @@ let blobDir: string | undefined;
 
 beforeAll(async () => {
   database = await createTestDatabase();
-  const config = testConfig(database.url, { ORCH_AUDIT_RETENTION_DAYS: '14' });
+  const config = testConfig(database.url, {
+    ORCH_AUDIT_RETENTION_DAYS: '14',
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+  });
   blobDir = config.blob.dir;
   server = await startTestServer(config, sandboxProvider);
   closeServer = () => server.close();
@@ -178,6 +181,10 @@ it('exports scoped sessions, settings and file bytes and spends a signed link on
   const personal = await session(null);
   const file = await attachment();
   const command = await prompt(inScope, file.id);
+  const privateValue = 'fixture environment value that must stay private';
+  await owner.json('PUT', `/api/projects/${p.id}/environment/PRIVATE_VALUE`, {
+    value: privateValue,
+  });
   await audit.record({
     action: 'project.update',
     actor: userActor(me),
@@ -222,6 +229,10 @@ it('exports scoped sessions, settings and file bytes and spends a signed link on
   );
   expect(archive.has(`sessions/${personal.id}/session.json`)).toBe(false);
   expect(archive.has(`projects/${p.id}/settings.json`)).toBe(true);
+  expect(archive.get(`projects/${p.id}/environment-names.json`)?.toString()).toContain(
+    'PRIVATE_VALUE',
+  );
+  expect([...archive.values()].some((value) => value.includes(privateValue))).toBe(false);
   expect([...archive.keys()].some((key) => key.startsWith('audit/'))).toBe(true);
 
   const mine = await owner.json<DataExport>('POST', `${accountPath}/exports`);

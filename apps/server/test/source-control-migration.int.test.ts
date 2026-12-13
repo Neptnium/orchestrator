@@ -5,13 +5,14 @@
 import { randomUUID } from 'node:crypto';
 import type { Project, SessionDetail } from '@app/protocol';
 import { type Kysely, sql } from 'kysely';
+import { Migrator } from 'kysely/migration';
 import { afterAll, expect, it } from 'vitest';
 import { createDatabase, DATABASE, type Db } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import * as connections from '../src/db/migrations/0023-source-control-connections.js';
 import * as manifests from '../src/db/migrations/0024-source-control-github-manifests.js';
 import * as gitlab from '../src/db/migrations/0025-gitlab.js';
 import * as organizations from '../src/db/migrations/0039-organizations.js';
-import * as samlScim from '../src/db/migrations/0044-saml-scim.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
 import type { RunningServer } from '../src/server.js';
@@ -57,7 +58,8 @@ it('makes due the rows an earlier release left unread, and the sync reads them',
   const db: Db = createDatabase(database.url, 2);
   try {
     const raw = db as unknown as Kysely<unknown>;
-    await samlScim.down(raw);
+    const migrator = new Migrator({ db, provider: migrationProvider });
+    expect((await migrator.migrateTo('0039-organizations')).error).toBeUndefined();
     await organizations.down(db);
     await gitlab.down(raw);
     await manifests.down(raw);
@@ -99,7 +101,7 @@ it('makes due the rows an earlier release left unread, and the sync reads them',
       .execute();
     await gitlab.up(raw);
     await organizations.up(db);
-    await samlScim.up(raw);
+    expect((await migrator.migrateToLatest()).error).toBeUndefined();
   } finally {
     await db.destroy();
   }

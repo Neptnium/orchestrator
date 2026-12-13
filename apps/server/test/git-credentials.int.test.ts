@@ -771,6 +771,7 @@ describe('git credentials on a server with a GitHub App', () => {
       'completed_at',
       'connection_id',
       'created_at',
+      'deletion_requested_at',
       'error_code',
       'fresh',
       'git_host',

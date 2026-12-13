@@ -456,6 +456,8 @@ export interface GitCredentialIssuancesTable {
     Date | string | null | undefined,
     Date | string | null
   >;
+  /** When erasure requested removal of this ledger row after its token settles. */
+  deletion_requested_at: Generated<Date | null>;
   /** When the token became unusable for sure (revoked, confirmed absent, or expired). */
   revocation_settled_at: ColumnType<
     Date | null,
