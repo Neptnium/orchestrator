@@ -26,7 +26,7 @@ import * as sandboxCredentialKey from './migrations/0022-agent-credential-keys.j
 import * as sourceControlConnections from './migrations/0023-source-control-connections.js';
 import * as gitHubManifests from './migrations/0024-source-control-github-manifests.js';
 import * as gitlab from './migrations/0025-gitlab.js';
-import * as modelGateway from './migrations/0901-model-gateway.js';
+import * as modelGateway from './migrations/0026-model-gateway.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -74,7 +74,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0023-source-control-connections': sourceControlConnections,
   '0024-source-control-github-manifests': gitHubManifests,
   '0025-gitlab': gitlab,
-  '0901-model-gateway': modelGateway,
+  '0026-model-gateway': modelGateway,
 };
 
 /** Receives errors of idle pooled connections. */
