@@ -20,6 +20,7 @@ import {
   RunnerAgentLoginResultSchema,
 } from '@app/protocol';
 import type { Response } from 'express';
+import { AuditService } from '../audit/audit.service.js';
 import { Public } from '../auth/auth.guard.js';
 import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -69,6 +70,7 @@ export class RunnerAgentLoginController {
   constructor(
     @Inject(AgentLoginsService) private readonly logins: AgentLoginsService,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {
     this.logger = logger.child('runner-agent-login');
   }
@@ -152,6 +154,18 @@ export class RunnerAgentLoginController {
       throw this.internal(error, login.id);
     }
     if (!recorded) throw loginError('login_closed');
+    await this.audit.record({
+      action: 'agent_account.login_result',
+      actor: { kind: 'runner', sandboxId: login.id },
+      target: { kind: 'agent_account', id: login.account_id },
+      origin: this.audit.origin(incoming),
+      outcome: result.data.outcome === 'succeeded' ? 'success' : 'failure',
+      metadata: {
+        userId: login.user_id,
+        agent: login.agent,
+        ...(result.data.outcome === 'failed' ? { code: result.data.failure } : {}),
+      },
+    });
   }
 
   /**

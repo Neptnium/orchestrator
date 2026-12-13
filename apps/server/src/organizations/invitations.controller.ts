@@ -14,12 +14,15 @@ import {
 import {
   CreateInvitationRequestSchema,
   InvitationTokenRequestSchema,
+  IdSchema,
   type CreatedInvitation,
   type InvitationList,
   type InvitationPreview,
   type Me,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
+import { ANONYMOUS_ACTOR, repeatableRefusal, userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { setSessionCookie } from '../auth/auth.controller.js';
 import { BodylessMutation, browserOrigin, CurrentUser, Public } from '../auth/auth.guard.js';
 import { AuthService, LoginThrottledException } from '../auth/auth.service.js';
@@ -34,6 +37,7 @@ export class InvitationsController {
   constructor(
     @Inject(InvitationsService) private readonly invitations: InvitationsService,
     @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -70,11 +74,18 @@ export class InvitationsController {
     const origin = browserOrigin(request, this.config.publicOrigin);
     if (origin === null) throw new BadRequestException('Unknown browser origin');
     response.setHeader('Cache-Control', 'no-store');
-    return this.invitations.create(
-      user,
-      id,
-      parseInput(CreateInvitationRequestSchema, body),
-      origin,
+    const input = parseInput(CreateInvitationRequestSchema, body);
+    return this.audit.audited(
+      {
+        action: 'organization.invitation_create',
+        actor: userActor(user),
+        target: { kind: 'organization', id: id },
+        origin: this.audit.origin(request),
+        organizationId: IdSchema.safeParse(id).data ?? null,
+        metadata: { role: input.role },
+      },
+      () => this.invitations.create(user, id, input, origin),
+      (created) => ({ metadata: { invitationId: created.id } }),
     );
   }
 
@@ -84,6 +95,7 @@ export class InvitationsController {
    * @param user - Authenticated caller.
    * @param id - Organization id.
    * @param invitationId - Invitation id.
+   * @param request - HTTP request for audit attribution.
    * @returns A promise that resolves after revocation.
    */
   @Delete('organizations/:id/invitations/:invitationId')
@@ -93,8 +105,19 @@ export class InvitationsController {
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Param('invitationId') invitationId: string,
+    @Req() request: Request,
   ): Promise<void> {
-    return this.invitations.revoke(user, id, invitationId);
+    return this.audit.audited(
+      {
+        action: 'organization.invitation_revoke',
+        actor: userActor(user),
+        target: { kind: 'organization', id: id },
+        origin: this.audit.origin(request),
+        organizationId: IdSchema.safeParse(id).data ?? null,
+        metadata: { invitationId: IdSchema.safeParse(invitationId).data },
+      },
+      () => this.invitations.revoke(user, id, invitationId),
+    );
   }
 
   /**
@@ -137,7 +160,16 @@ export class InvitationsController {
   ): Promise<Me> {
     await this.charge(request, response);
     const { token } = parseInput(InvitationTokenRequestSchema, body);
-    return this.invitations.accept(user, token);
+    return this.audit.audited(
+      {
+        action: 'organization.invitation_accept',
+        actor: userActor(user),
+        target: { kind: 'user', id: user.id },
+        origin: this.audit.origin(request),
+      },
+      () => this.invitations.accept(user, token),
+      (account) => ({ organizationId: account.currentOrganization?.id }),
+    );
   }
 
   /**
@@ -158,7 +190,23 @@ export class InvitationsController {
   ): Promise<Me> {
     await this.charge(request, response);
     const { token } = parseInput(InvitationTokenRequestSchema, body);
-    const result = await this.invitations.register(token, body);
+    const origin = this.audit.origin(request);
+    const result = await this.audit.audited(
+      {
+        action: 'organization.invitation_register',
+        actor: ANONYMOUS_ACTOR,
+        target: { kind: 'user', id: null },
+        origin,
+        dedupe: repeatableRefusal(origin, 'invitation_register'),
+      },
+      () => this.invitations.register(token, body),
+      ({ user }) => ({
+        actor: userActor(user),
+        target: { kind: 'user', id: user.id },
+        organizationId: user.currentOrganization?.id,
+        dedupe: undefined,
+      }),
+    );
     setSessionCookie(response, result, this.config.cookieSecure);
     return result.user;
   }

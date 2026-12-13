@@ -3,6 +3,9 @@ import { z } from 'zod';
 /** Admin-only endpoint for instance model routing settings. */
 export const MODEL_ROUTING_SETTINGS_PATH = '/api/settings/model-routing';
 
+/** Browser page for instance model routing settings. */
+export const MODEL_ROUTING_SETTINGS_PAGE_PATH = '/settings/model-routing';
+
 const region = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, 'Use a lowercase region identifier');
 const regions = z.array(region).max(64);
 const modelId = z

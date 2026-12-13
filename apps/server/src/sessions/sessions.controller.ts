@@ -34,6 +34,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
+import { auditPermissionAnswer } from '../audit/permission-answer.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { IssueTrackersService } from '../issue-trackers/issue-trackers.service.js';
@@ -77,16 +78,34 @@ export class SessionsController {
    * @param user - Authenticated user.
    * @param body - `CreateSessionRequest`: name, and optional repoUrl, driver, projectId,
    *   role, title, parentSessionId, model, effort, approvalMode or issue selection.
+   * @param incoming - HTTP request for audit attribution.
    * @returns The new session (201).
    */
   @Post()
-  async create(@CurrentUser() user: Me, @Body() body: unknown): Promise<SessionDetail> {
+  create(
+    @CurrentUser() user: Me,
+    @Body() body: unknown,
+    @Req() incoming: Request,
+  ): Promise<SessionDetail> {
     const request = parseInput(CreateSessionRequestSchema, body);
     // The schema fills absent fields: only the raw body tells what was chosen.
     const choice = chosenAgentFields(body, request);
-    if (request.issue === undefined) return this.sessions.create(user, request, choice);
-    const prepared = await this.trackers.prepareSession(user, request);
-    return this.sessions.create(user, prepared.request, choice, prepared.hooks);
+    return this.audit.audited(
+      {
+        action: 'session.create',
+        actor: userActor(user),
+        target: { kind: 'session', id: null },
+        projectId: request.projectId ?? undefined,
+        origin: this.audit.origin(incoming),
+        metadata: { linkedIssue: request.issue !== undefined },
+      },
+      async () => {
+        if (request.issue === undefined) return this.sessions.create(user, request, choice);
+        const prepared = await this.trackers.prepareSession(user, request);
+        return this.sessions.create(user, prepared.request, choice, prepared.hooks);
+      },
+      (session) => ({ target: { kind: 'session', id: session.id } }),
+    );
   }
 
   /**
@@ -317,21 +336,17 @@ export class SessionsController {
     const sessionId = parseInput(IdSchema, id);
     const permission = parseInput(RequestIdSchema, requestId);
     const answer = parseInput(PermissionAnswerRequestSchema, body);
-    const queued = await this.audit.audited(
+    const queued = await auditPermissionAnswer(
+      this.audit,
       {
-        action: answer.decision === 'allow' ? 'permission.approve' : 'permission.deny',
         actor: userActor(user),
         target: { kind: 'session', id: sessionId },
         origin: this.audit.origin(request),
-        // Ids only: the request's title and description are the agent's text.
-        metadata: { requestId: permission, optionId: answer.optionId, submitted: answer.decision },
+        metadata: { channel: 'web' },
       },
+      permission,
+      answer,
       () => this.sessions.answerPermission(user, sessionId, permission, answer),
-      // What was queued, which can differ from what was submitted.
-      (queued) => ({
-        action: queued.decision === 'allow' ? 'permission.approve' : 'permission.deny',
-        metadata: { optionId: queued.optionId },
-      }),
     );
     return queued.accepted;
   }

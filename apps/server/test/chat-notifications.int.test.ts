@@ -288,6 +288,28 @@ describe('chat notifications', () => {
     const command = await runner.nextCommand('session.permission');
     expect(command.requestId).toBe('chat-request');
     expect(['accept', 'decline']).toContain(command.optionId);
+    const audited = await db
+      .selectFrom('audit_events')
+      .select(['action', 'actor_user_id', 'organization_id', 'metadata'])
+      .where('target_id', '=', session.id)
+      .where('outcome', '=', 'success')
+      .where('action', 'in', ['permission.approve', 'permission.deny'])
+      .execute();
+    expect(audited).toEqual([
+      {
+        action: command.decision === 'allow' ? 'permission.approve' : 'permission.deny',
+        actor_user_id: account.id,
+        organization_id: project.organizationId,
+        metadata: {
+          requestId: 'chat-request',
+          optionId: command.optionId,
+          submitted: command.decision,
+          channel: 'slack',
+          channelId,
+        },
+      },
+    ]);
+
     expect(
       (
         await api.request('POST', `/api/sessions/${session.id}/permissions/chat-request`, {

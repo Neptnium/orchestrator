@@ -1,3 +1,4 @@
+import { MODEL_ROUTING_SETTINGS_PAGE_PATH } from '@app/protocol';
 import { createRoute } from '@tanstack/react-router';
 import type { FeatureRegistration } from '../../app/registration';
 import { shellRoute } from '../../app/shell-route';
@@ -5,7 +6,7 @@ import { ModelRoutingPage } from './ModelRoutingPage';
 
 const modelRoutingRoute = createRoute({
   getParentRoute: () => shellRoute,
-  path: '/settings/model-routing',
+  path: MODEL_ROUTING_SETTINGS_PAGE_PATH,
   component: ModelRoutingPage,
 });
 

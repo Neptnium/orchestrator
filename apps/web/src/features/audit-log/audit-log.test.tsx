@@ -176,13 +176,13 @@ describe('the table', () => {
       mock: {
         auditEvents: [
           auditEvent(1, {
-            action: 'organization.create',
-            target: { kind: 'organization', id: 'org-1' },
+            action: 'future_policy.create',
+            target: { kind: 'future_policy', id: 'policy-1' },
           }),
         ],
       },
     });
-    expect(rows()[0]?.slice(2, 4)).toEqual(['organization.create', 'organization org-1']);
+    expect(rows()[0]?.slice(2, 4)).toEqual(['future_policy.create', 'future_policy policy-1']);
   });
 
   it('loads older events page by page', async () => {

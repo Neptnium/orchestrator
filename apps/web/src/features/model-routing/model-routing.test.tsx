@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { MODEL_ROUTING_SETTINGS_PATH } from '@app/protocol';
+import {
+  AUDIT_LOG_SETTINGS_PAGE_PATH,
+  MODEL_ROUTING_SETTINGS_PAGE_PATH,
+  MODEL_ROUTING_SETTINGS_PATH,
+  PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
+  SSO_SETTINGS_PAGE_PATH,
+} from '@app/protocol';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { field, named, renderApp, typeInto, waitFor } from '../../../test/app';
@@ -7,7 +13,7 @@ import { button, cleanup, click } from '../../../test/dom';
 import { account } from '../../../test/fixtures/v2/auth/account';
 import { json } from '../../../test/fixtures/v2/responses';
 
-const page = '/settings/model-routing';
+const page = MODEL_ROUTING_SETTINGS_PAGE_PATH;
 
 afterEach(() => {
   cleanup();
@@ -54,6 +60,17 @@ it('navigates from instance settings and saves provider and residency settings',
     openai: null,
     allowedRegions: ['eu-west-1'],
   });
+});
+
+it.each([
+  page,
+  AUDIT_LOG_SETTINGS_PAGE_PATH,
+  SSO_SETTINGS_PAGE_PATH,
+  PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
+])('highlights the sidebar settings link on %s', async (route) => {
+  await renderApp({ route });
+  const link = await waitFor(() => named<HTMLAnchorElement>('a', 'Instance settings'));
+  expect(link.classList.contains('bg-surface-2')).toBe(true);
 });
 
 it('does not request routing settings for a non-admin', async () => {

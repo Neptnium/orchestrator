@@ -1,6 +1,7 @@
 import {
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   AUDIT_LOG_SETTINGS_PAGE_PATH,
+  MODEL_ROUTING_SETTINGS_PAGE_PATH,
   PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
   SSO_SETTINGS_PAGE_PATH,
@@ -108,7 +109,7 @@ export function SettingsNav() {
           )}
           {sso && <SectionLink to={SSO_SETTINGS_PAGE_PATH} icon="shield" label="Single sign-on" />}
           {modelRouting && (
-            <SectionLink to="/settings/model-routing" icon="globe" label="Model routing" />
+            <SectionLink to={MODEL_ROUTING_SETTINGS_PAGE_PATH} icon="globe" label="Model routing" />
           )}
         </>
       )}

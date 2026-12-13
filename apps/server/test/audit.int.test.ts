@@ -19,8 +19,10 @@ import {
   type EventBody,
   type SessionDetail,
 } from '@app/protocol';
+import { ModulesContainer } from '@nestjs/core';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectAuditRouteParity } from './audit-route-parity.js';
 import { AuditService } from '../src/audit/audit.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
 import { hashPassword } from '../src/auth/password.js';
@@ -70,6 +72,10 @@ beforeAll(async () => {
   const users = await test.db.selectFrom('users').select(['id', 'email']).execute();
   adminId = users.find((user) => user.email === ADMIN_EMAIL)?.id ?? '';
   otherId = users.find((user) => user.email !== ADMIN_EMAIL)?.id ?? '';
+});
+
+it('requires an audit writer or an explicit exception for each mutating controller route', () => {
+  expectAuditRouteParity(test.server.app.get(ModulesContainer));
 });
 
 afterAll(async () => {

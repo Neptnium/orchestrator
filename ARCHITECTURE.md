@@ -1050,13 +1050,17 @@ log"; where each action is recorded in apps/server/README.md).
   retention job's transaction (`orch.audit_prune`). Ids, timestamps and the
   event's columns come from Postgres. Actor, target and organization ids
   are not foreign keys: an event outlives the account, project or sandbox it
-  names. `organization_id` stays null until organizations exist.
+  names. `organization_id` scopes project and organization actions. It is
+  null for instance-wide actions and objects outside an organization.
 - **Recorded where the outcome is known.** Mostly in the controllers,
   around the service call (`AuditService.audited`: `success`, or `denied`
   for 401/403/429, `failure` otherwise, with the status and error code).
   Where only a service knows the outcome (GitHub's callbacks, runner token
   checks in `SandboxesService.authorizeRunner`, password resets shared with
-  the command), the service records it.
+  the command), the service records it. Web and signed Slack callbacks use
+  the same permission audit writer, with the linked account as actor. The
+  protected-route guard records access refusals. The controller parity test
+  requires a writer or a route-specific exception for each mutation.
 - **Fails open, except for the log itself.** The audit row is written after
   the action, in its own statement; a failure to write it is logged and
   never fails the action (an outage of the audit table must not lock an

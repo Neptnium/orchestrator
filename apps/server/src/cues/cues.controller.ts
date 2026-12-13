@@ -8,6 +8,7 @@ import {
   Param,
   Patch,
   Post,
+  Req,
 } from '@nestjs/common';
 import {
   type CommandAccepted,
@@ -18,6 +19,9 @@ import {
   type Me,
   UpdateCueRequestSchema,
 } from '@app/protocol';
+import type { Request } from 'express';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { CuesService } from './cues.service.js';
@@ -29,7 +33,10 @@ import { CuesService } from './cues.service.js';
  */
 @Controller('api')
 export class CuesController {
-  constructor(@Inject(CuesService) private readonly cues: CuesService) {}
+  constructor(
+    @Inject(CuesService) private readonly cues: CuesService,
+    @Inject(AuditService) private readonly audit: AuditService,
+  ) {}
 
   /**
    * Lists a project's cues.
@@ -49,14 +56,28 @@ export class CuesController {
    * @param user - Authenticated user.
    * @param id - Project id.
    * @param body - `CreateCueRequest`.
+   * @param request - HTTP request for audit attribution.
    * @returns The new cue (201).
    */
   @Post('projects/:id/cues')
-  create(@CurrentUser() user: Me, @Param('id') id: string, @Body() body: unknown): Promise<Cue> {
-    return this.cues.create(
-      user,
-      parseInput(IdSchema, id),
-      parseInput(CreateCueRequestSchema, body),
+  create(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<Cue> {
+    const projectId = parseInput(IdSchema, id);
+    const input = parseInput(CreateCueRequestSchema, body);
+    return this.audit.audited(
+      {
+        action: 'cue.create',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin: this.audit.origin(request),
+        metadata: { fields: Object.keys(input) },
+      },
+      () => this.cues.create(user, projectId, input),
+      (cue) => ({ target: { kind: 'cue', id: cue.id } }),
     );
   }
 
@@ -66,14 +87,27 @@ export class CuesController {
    * @param user - Authenticated user.
    * @param id - Cue id.
    * @param body - `UpdateCueRequest`, at least one field.
+   * @param request - HTTP request for audit attribution.
    * @returns The updated cue.
    */
   @Patch('cues/:id')
-  update(@CurrentUser() user: Me, @Param('id') id: string, @Body() body: unknown): Promise<Cue> {
-    return this.cues.update(
-      user,
-      parseInput(IdSchema, id),
-      parseInput(UpdateCueRequestSchema, body),
+  update(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<Cue> {
+    const cueId = parseInput(IdSchema, id);
+    const input = parseInput(UpdateCueRequestSchema, body);
+    return this.audit.audited(
+      {
+        action: 'cue.update',
+        actor: userActor(user),
+        target: { kind: 'cue', id: cueId },
+        origin: this.audit.origin(request),
+        metadata: { fields: Object.keys(input) },
+      },
+      () => this.cues.update(user, cueId, input),
     );
   }
 
@@ -82,12 +116,26 @@ export class CuesController {
    *
    * @param user - Authenticated user.
    * @param id - Cue id.
+   * @param request - HTTP request for audit attribution.
    */
   @BodylessMutation()
   @Delete('cues/:id')
   @HttpCode(204)
-  async remove(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {
-    await this.cues.remove(user, parseInput(IdSchema, id));
+  async remove(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Req() request: Request,
+  ): Promise<void> {
+    const cueId = parseInput(IdSchema, id);
+    await this.audit.audited(
+      {
+        action: 'cue.delete',
+        actor: userActor(user),
+        target: { kind: 'cue', id: cueId },
+        origin: this.audit.origin(request),
+      },
+      () => this.cues.remove(user, cueId),
+    );
   }
 
   /**

@@ -32,7 +32,15 @@ import { IdSchema, TimestampSchema } from './common.js';
  *   authorization) and removed.
  * - `permission.approve` and `permission.deny`: answers to an agent's
  *   permission request.
- * - `automation.*`: automations created, changed and deleted.
+ * - `automation.*`: automations created, changed, deleted or run by hand.
+ * - `sso.*`, `personal_token.*` and `agent_account.*`: identity provider,
+ *   personal token and agent account management, plus sign-in outcomes.
+ * - `organization.*` and `repository_grant.*`: organization membership,
+ *   invitations and repository access.
+ * - `issue_tracker.*`, `chat_destination.*`, `webhook.*`, `push.*`,
+ *   `model_routing.*`, `cue.*` and registry login actions: settings and
+ *   integration changes and explicit test deliveries.
+ * - `access.denied`: a protected write refused by the authorization guard.
  * - `runner.token_refused`: a runner token refused on a runner route or the
  *   runner WebSocket.
  * - `attachment.delete`: a composer attachment deleted by its owner.
@@ -70,6 +78,51 @@ export const AUDIT_ACTIONS = [
   'attachment.delete',
   'audit.export',
   'audit.prune',
+  'project.registry_login_set',
+  'project.registry_login_remove',
+  'issue_tracker.set',
+  'issue_tracker.remove',
+  'session.create',
+  'automation.run',
+  'orchestrator.ensure',
+  'orchestrator.open',
+  'orchestrator.clear',
+  'chat_destination.set',
+  'chat_destination.remove',
+  'chat_destination.test',
+  'sso.provider_create',
+  'sso.provider_update',
+  'sso.provider_remove',
+  'sso.login',
+  'personal_token.create',
+  'personal_token.revoke',
+  'webhook.create',
+  'webhook.update',
+  'webhook.remove',
+  'webhook.test',
+  'model_routing.update',
+  'access.denied',
+  'organization.create',
+  'organization.update',
+  'organization.delete',
+  'organization.member_role_update',
+  'organization.member_remove',
+  'organization.invitation_create',
+  'organization.invitation_revoke',
+  'organization.invitation_accept',
+  'organization.invitation_register',
+  'repository_grant.create',
+  'repository_grant.revoke',
+  'source_control.connection_check',
+  'agent_account.create',
+  'agent_account.default_update',
+  'agent_account.remove',
+  'agent_account.login_result',
+  'push.subscription_set',
+  'push.subscription_remove',
+  'cue.create',
+  'cue.update',
+  'cue.delete',
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */
@@ -135,6 +188,12 @@ export const AUDIT_TARGET_KINDS = [
   'automation',
   'attachment',
   'audit_log',
+  'organization',
+  'repository_grant',
+  'cue',
+  'agent_account',
+  'review',
+  'artifact',
 ] as const;
 
 /** Schema of a target kind, see {@link AUDIT_TARGET_KINDS}. */

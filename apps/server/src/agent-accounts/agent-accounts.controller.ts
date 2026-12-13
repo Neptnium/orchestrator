@@ -8,6 +8,7 @@ import {
   Param,
   Post,
   Put,
+  Req,
   Res,
 } from '@nestjs/common';
 import {
@@ -21,8 +22,10 @@ import {
   StartAgentLoginRequestSchema,
   SubmitAgentLoginCodeRequestSchema,
 } from '@app/protocol';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import type { z } from 'zod';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { apiError } from '../common/api-error.js';
 import { agentAccountError, AgentAccountsService } from './agent-accounts.service.js';
@@ -72,6 +75,7 @@ function idOf(id: string, what: string): string {
 @Controller('api/agent-accounts')
 export class AgentAccountsController {
   constructor(
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
     @Inject(AgentLoginsService) private readonly logins: AgentLoginsService,
   ) {}
@@ -97,6 +101,7 @@ export class AgentAccountsController {
    *
    * @param user - Authenticated user.
    * @param body - `AddAgentAccountRequest`.
+   * @param request - HTTP request for audit attribution.
    * @param response - Receives `Cache-Control: no-store`.
    * @returns The account, masked (201).
    */
@@ -105,10 +110,22 @@ export class AgentAccountsController {
   add(
     @CurrentUser() user: Me,
     @Body() body: unknown,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<AgentAccount> {
     response.setHeader('Cache-Control', 'no-store');
-    return this.accounts.add(user.id, parseBody(AddAgentAccountRequestSchema, body));
+    const input = parseBody(AddAgentAccountRequestSchema, body);
+    return this.audit.audited(
+      {
+        action: 'agent_account.create',
+        actor: userActor(user),
+        target: { kind: 'agent_account', id: null },
+        origin: this.audit.origin(request),
+        metadata: { agent: input.agent },
+      },
+      () => this.accounts.add(user.id, input),
+      (account) => ({ target: { kind: 'agent_account', id: account.id } }),
+    );
   }
 
   /**
@@ -116,6 +133,7 @@ export class AgentAccountsController {
    *
    * @param user - Authenticated user.
    * @param body - `SetDefaultAgentAccountRequest`.
+   * @param request - HTTP request for audit attribution.
    * @param response - Receives `Cache-Control: no-store`.
    * @returns The list after the change.
    */
@@ -123,10 +141,21 @@ export class AgentAccountsController {
   setDefault(
     @CurrentUser() user: Me,
     @Body() body: unknown,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<AgentAccountsList> {
     response.setHeader('Cache-Control', 'no-store');
-    return this.accounts.setDefault(user.id, parseBody(SetDefaultAgentAccountRequestSchema, body));
+    const input = parseBody(SetDefaultAgentAccountRequestSchema, body);
+    return this.audit.audited(
+      {
+        action: 'agent_account.default_update',
+        actor: userActor(user),
+        target: { kind: 'agent_account', id: input.accountId },
+        origin: this.audit.origin(request),
+        metadata: { agent: input.agent },
+      },
+      () => this.accounts.setDefault(user.id, input),
+    );
   }
 
   /**
@@ -213,6 +242,7 @@ export class AgentAccountsController {
    *
    * @param user - Authenticated user.
    * @param id - Account id.
+   * @param request - HTTP request for audit attribution.
    * @param response - Receives `Cache-Control: no-store`.
    * @returns Nothing (204).
    */
@@ -222,9 +252,19 @@ export class AgentAccountsController {
   async remove(
     @CurrentUser() user: Me,
     @Param('id') id: string,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
     response.setHeader('Cache-Control', 'no-store');
-    await this.accounts.remove(user.id, idOf(id, 'agent account'));
+    const accountId = idOf(id, 'agent account');
+    await this.audit.audited(
+      {
+        action: 'agent_account.remove',
+        actor: userActor(user),
+        target: { kind: 'agent_account', id: accountId },
+        origin: this.audit.origin(request),
+      },
+      () => this.accounts.remove(user.id, accountId),
+    );
   }
 }

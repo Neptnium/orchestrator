@@ -1627,9 +1627,8 @@ Sessions belong to a project, or to none (project-less chats).
 ## Organizations and access
 
 Several people work together in **organizations**. This section is the
-contract (`packages/protocol/src/organizations.ts`); the server and the web
-app implement it in later pull requests, so until then every route behaves
-as described in the rest of this document.
+contract shared by the server and the web app
+(`packages/protocol/src/organizations.ts`).
 
 ### Model
 
@@ -4460,10 +4459,10 @@ session. The `anthropic` and `openai` fields select one provider for each
 client API, or `null` for the server default. Each provider has a
 `modelMap` from client model IDs to provider IDs, plus the endpoint and
 credential reference fields specific to that provider. No secret is part of
-the document. Postgres stores one document per scope. The organization id
-is an internal seam, currently resolved to the instance scope. When a
-server-resolved organization id is available, a missing or null route
-inherits the instance route and both allowlists apply.
+the document. Postgres stores one document per scope. The gateway resolves the
+organization from the session's project. A session without a project uses the
+instance settings. For a project session, a missing or null organization route
+inherits the instance route, and both scopes' allowlists apply.
 
 `allowedRegions: null` disables the list for that scope.
 `allowedRegions: []` blocks every upstream. Any enabled list must include
@@ -6853,7 +6852,7 @@ read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
 | `project.settings_update`               | user               | project                     | `sections` (`agents.worker`, `scripts.setup`…, never their content)                                                                                          |
 | `project.update`                        | user               | project                     | `fields`, and the default branch, branch prefix, colour, initial                                                                                             |
 | `session.config_update`                 | user               | session                     | `fields`, and the model, effort, approval mode                                                                                                               |
-| `permission.approve`, `permission.deny` | user               | session                     | `requestId`, the `optionId` queued, `submitted` (the decision asked; the action is the decision queued); never the request's text                            |
+| `permission.approve`, `permission.deny` | user               | session                     | `requestId`, queued `optionId`, `submitted`, `channel` (`web` or `slack`), and Slack's `channelId`. The action is the decision queued.                       |
 | `environment.variable_set`              | user               | project                     | `name`, `created`                                                                                                                                            |
 | `environment.variable_delete`           | user               | project                     | `name`                                                                                                                                                       |
 | `environment.import`                    | user               | project                     | `names`                                                                                                                                                      |
@@ -6868,6 +6867,64 @@ read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
 | `attachment.delete`                     | user               | attachment                  |                                                                                                                                                              |
 | `audit.export`                          | user               | audit_log                   | `format` and the filters                                                                                                                                     |
 | `audit.prune`                           | system             | audit_log                   | `deleted`, `retentionDays`, `newestDeleted`                                                                                                                  |
+
+### Merge train route coverage
+
+The table includes mutating routes introduced or changed by the merge train.
+Route templates start at `/api`. For chat settings, `{scope}` is empty for
+account settings or `/projects/:id` for project settings.
+
+| PR   | Method and route                                                                                  | Audit action or exception                                                                                                  |
+| ---- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| #108 | `PUT /api/projects/:id/issue-tracker`                                                             | `issue_tracker.set`                                                                                                        |
+| #108 | `DELETE /api/projects/:id/issue-tracker`                                                          | `issue_tracker.remove`                                                                                                     |
+| #108 | `POST /api/sessions`                                                                              | `session.create`, with a flag for issue-linked creation                                                                    |
+| #109 | `PATCH /api/projects/:id`                                                                         | `project.settings_update` with changed sandbox image section names                                                         |
+| #109 | `PUT /api/projects/:id/sandbox-registry/:registry`                                                | `project.registry_login_set`                                                                                               |
+| #109 | `DELETE /api/projects/:id/sandbox-registry/:registry`                                             | `project.registry_login_remove`                                                                                            |
+| #110 | `POST /api/projects/:id/automations`, `PATCH /api/automations/:id`, `DELETE /api/automations/:id` | `automation.create`, `automation.update`, `automation.delete`                                                              |
+| #110 | `POST /api/automations/:id/run`                                                                   | `automation.run`                                                                                                           |
+| #110 | `POST /api/automations/preview`                                                                   | Exception. Calculates a schedule without changing an automation.                                                           |
+| #111 | `POST /api/projects/:id/orchestrator`                                                             | `orchestrator.ensure`                                                                                                      |
+| #111 | `POST /api/projects/:id/orchestrator/open`                                                        | `orchestrator.open`                                                                                                        |
+| #111 | `POST /api/projects/:id/orchestrator/clear`                                                       | `orchestrator.clear`                                                                                                       |
+| #112 | `PUT /api{scope}/notifications/chat/:provider`                                                    | `chat_destination.set`                                                                                                     |
+| #112 | `DELETE /api{scope}/notifications/chat/:provider`                                                 | `chat_destination.remove`                                                                                                  |
+| #112 | `POST /api{scope}/notifications/chat/:provider/test`                                              | `chat_destination.test`                                                                                                    |
+| #112 | `POST /api/webhooks/slack/interactions`                                                           | `permission.approve` or `permission.deny`, attributed to the linked account                                                |
+| #113 | `POST /api/auth/sso/:slug/start`                                                                  | Exception. Creates an expiring flow.                                                                                       |
+| #113 | `GET /api/auth/sso/:slug/callback`                                                                | `sso.login` for completed sign-ins and refusals of known flows                                                             |
+| #113 | `POST /api/sso/providers`                                                                         | `sso.provider_create`                                                                                                      |
+| #113 | `PATCH /api/sso/providers/:id`                                                                    | `sso.provider_update`                                                                                                      |
+| #113 | `DELETE /api/sso/providers/:id`                                                                   | `sso.provider_remove`                                                                                                      |
+| #118 | `POST /api/auth/tokens`                                                                           | `personal_token.create`                                                                                                    |
+| #118 | `DELETE /api/auth/tokens/:id`                                                                     | `personal_token.revoke`                                                                                                    |
+| #118 | `POST /api/projects/:id/webhooks`                                                                 | `webhook.create`                                                                                                           |
+| #118 | `PATCH /api/projects/:id/webhooks/:hookId`                                                        | `webhook.update`                                                                                                           |
+| #118 | `DELETE /api/projects/:id/webhooks/:hookId`                                                       | `webhook.remove`                                                                                                           |
+| #118 | `POST /api/projects/:id/webhooks/:hookId/test`                                                    | `webhook.test`                                                                                                             |
+| #119 | `PUT /api/settings/model-routing`                                                                 | `model_routing.update`                                                                                                     |
+| #104 | `POST /api/sessions/:id/browser/commands`                                                         | Exception. Drives the already authorized session's browser. The workspace endpoints changed by this PR read session state. |
+
+PRs #104 and #110 introduced no controller routes. The table covers the
+existing browser and automation writes affected by their changes.
+
+New audit actions also cover organization changes and member removals and
+role changes (`organization.*`), invitation creation, revocation and
+redemption (`organization.invitation_*`), repository grants
+(`repository_grant.*`), connection checks
+(`source_control.connection_check`), cue settings (`cue.*`), browser push
+subscriptions (`push.subscription_*`), and agent account changes and sign-in
+results (`agent_account.*`). The organization guard records
+`access.denied` for protected writes without a more specific refusal action.
+That fallback keeps the resource and its organization when available, with
+the route template, status and error code.
+
+The controller parity test checks registered handlers and requires a reason
+for each exception. Registry logins record the registry host. Tracker and
+webhook settings record field names and resource identifiers. Identity
+provider, push and chat settings omit destinations, URLs, credential values
+and request bodies. Personal token creation records its name, scopes and ID.
 
 An action that fails records its outcome with `status` (the HTTP status)
 and, when the error body has one, `code`; never the error's message.

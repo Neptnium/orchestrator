@@ -36,7 +36,7 @@ export interface ModelGatewayAccess {
   tokenHash: string;
   /** The token's session. */
   sessionId: string;
-  /** The tenant derived from the session, null until organization ownership is wired. */
+  /** The tenant derived from the session, null for project-less sessions. */
   organizationId: string | null;
   /** The session's owner, whose API key the request uses. */
   userId: string;
@@ -166,7 +166,16 @@ export class ModelGatewayTokensService {
     }
     const tokenHash = hashToken(token);
     const row = await validTokens(this.db, [tokenHash])
-      .select(['t.peer_address', 's.owner_id', 's.driver', 't.session_id', 't.api', 't.sandbox_id'])
+      .leftJoin('projects as p', 'p.id', 's.project_id')
+      .select([
+        't.peer_address',
+        's.owner_id',
+        's.driver',
+        't.session_id',
+        't.api',
+        't.sandbox_id',
+        'p.organization_id',
+      ])
       .executeTakeFirst();
     if (row?.api !== api || !samePeer(row.peer_address, remoteAddress)) return null;
     const driver = AgentDriverIdSchema.safeParse(row.driver);
@@ -189,7 +198,7 @@ export class ModelGatewayTokensService {
     return {
       tokenHash,
       sessionId: row.session_id,
-      organizationId: null,
+      organizationId: row.organization_id,
       userId: row.owner_id,
       driver: driver.data,
       api: row.api,

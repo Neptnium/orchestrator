@@ -6,6 +6,7 @@ import {
   type Automation,
   type CreatedInvitation,
   type CreatedPersonalToken,
+  type Cue,
   DEFAULT_ORGANIZATION_NAME,
   DEFAULT_ORGANIZATION_SLUG,
   MAX_PENDING_INVITATIONS,
@@ -560,9 +561,9 @@ it('keeps permanent orchestrator conversations and archives private within a sha
   expect(await owner.json('GET', path)).toMatchObject({ session: { id: first.session?.id } });
 });
 
-it('rechecks the project membership of a personal access token on requests and open streams', async () => {
+it('enforces current organization roles for scoped tokens on requests and open streams', async () => {
   const target = await org();
-  const { api, me } = await member('viewer', target.id);
+  const { api, me } = await member('admin', target.id);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Bearer stream',
     repoUrl: 'https://example.test/team/repo',
@@ -570,12 +571,21 @@ it('rechecks the project membership of a personal access token on requests and o
   });
   const path = `/api/projects/${project.id}`;
   const token = await api.json<CreatedPersonalToken>('POST', '/api/auth/tokens', {
-    name: 'Project reader',
-    scopes: ['project.read'],
+    name: 'Project editor',
+    scopes: ['project.read', 'project.settings.edit'],
     expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
   });
   const headers = { authorization: `Bearer ${token.token}` };
-  expect((await api.request('GET', path, undefined, headers)).status).toBe(200);
+  const bearer = new ApiClient(server.url);
+  expect((await bearer.request('GET', path, undefined, headers)).status).toBe(200);
+  expect((await bearer.request('PATCH', path, { name: 'Allowed edit' }, headers)).status).toBe(200);
+  await owner.json('PATCH', `/api/organizations/${target.id}/members/${me.id}`, { role: 'viewer' });
+  await error(
+    bearer.request('PATCH', path, { name: 'Viewer edit' }, headers),
+    403,
+    'role_required',
+  );
+  expect((await bearer.request('GET', path, undefined, headers)).status).toBe(200);
   const stream = await fetch(`${server.url}${path}/stream`, {
     headers,
     signal: AbortSignal.timeout(10_000),
@@ -583,7 +593,7 @@ it('rechecks the project membership of a personal access token on requests and o
   expect(stream.status).toBe(200);
   await owner.json('DELETE', `/api/organizations/${target.id}/members/${me.id}`, undefined, [204]);
   await stream.text();
-  await error(api.request('GET', path, undefined, headers), 404, 'not_found');
+  await error(bearer.request('GET', path, undefined, headers), 404, 'not_found');
 });
 
 it('lets organization admins read only their organization’s audit events and protects integration settings', async () => {
@@ -689,6 +699,88 @@ it('audits a viewer’s environment, automation and session writes refused by th
     });
   }
   expect(JSON.stringify(events)).not.toContain('sample value');
+});
+
+it('keeps denied cue, session creation, review and artifact writes in the organization log', async () => {
+  const target = await org();
+  const { api: admin } = await member('admin', target.id);
+  const { api: viewer, me } = await member('viewer', target.id);
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Scoped audit refusals',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId: target.id,
+  });
+  const cue = await owner.json<Cue>('POST', `/api/projects/${project.id}/cues`, {
+    name: 'Audit cue',
+    kind: 'prompt',
+    body: 'Check the project',
+  });
+  const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Audit session',
+    projectId: project.id,
+  });
+  const review = randomUUID();
+  await db
+    .insertInto('review_runs')
+    .values({
+      id: review,
+      session_id: session.id,
+      pull_request_number: 1,
+      pull_request_title: 'Audit review',
+      head_commit: 'a'.repeat(40),
+      agent: JSON.stringify({ driver: 'fake', model: null, effort: null }),
+      trigger: 'manual',
+      status: 'requested',
+    })
+    .execute();
+  const artifact = randomUUID();
+  await db
+    .insertInto('artifacts')
+    .values({
+      id: artifact,
+      session_id: session.id,
+      request_id: randomUUID(),
+      name: 'audit.txt',
+      media_type: 'text/plain',
+      size: 2,
+      sha256: hashToken('ok'),
+    })
+    .execute();
+
+  await error(
+    viewer.request('PATCH', `/api/cues/${cue.id}`, { name: 'Denied' }),
+    403,
+    'role_required',
+  );
+  await error(
+    viewer.request('POST', '/api/sessions', { name: 'Denied', projectId: project.id }),
+    403,
+    'role_required',
+  );
+  await error(viewer.request('POST', `/api/reviews/${review}/cancel`), 403, 'role_required');
+  await error(viewer.request('DELETE', `/api/artifacts/${artifact}`), 403, 'role_required');
+
+  const { events } = await admin.json<AuditEventPage>(
+    'GET',
+    `/api/audit/events?action=access.denied&actorId=${me.id}`,
+  );
+  const event = (kind: string, id: string | null, route: string): unknown =>
+    expect.objectContaining({
+      action: 'access.denied',
+      organizationId: target.id,
+      target: { kind, id },
+      outcome: 'denied',
+      metadata: { route, status: 403, code: 'role_required' },
+    });
+  expect(events).toHaveLength(4);
+  expect(events).toEqual(
+    expect.arrayContaining([
+      event('cue', cue.id, 'PATCH /api/cues/:id'),
+      event('session', null, 'POST /api/sessions'),
+      event('review', review, 'POST /api/reviews/:id/cancel'),
+      event('artifact', artifact, 'DELETE /api/artifacts/:id'),
+    ]),
+  );
 });
 
 it('keeps deleted automation events in the organization log', async () => {

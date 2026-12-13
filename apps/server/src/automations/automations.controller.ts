@@ -191,11 +191,22 @@ export class AutomationsController {
    * Requests a manual run of an owned automation.
    * @param user - Authenticated owner.
    * @param id - Automation id.
+   * @param request - HTTP request for audit attribution.
    * @returns The recorded run.
    */
   @Post('automations/:id/run')
   @BodylessMutation()
-  run(@CurrentUser() user: Me, @Param('id') id: string) {
-    return this.runs.manual(user.id, parseInput(IdSchema, id));
+  run(@CurrentUser() user: Me, @Param('id') id: string, @Req() request: Request) {
+    const automationId = parseInput(IdSchema, id);
+    return this.audit.audited(
+      {
+        action: 'automation.run',
+        actor: userActor(user),
+        target: { kind: 'automation', id: automationId },
+        origin: this.audit.origin(request),
+      },
+      () => this.runs.manual(user.id, automationId),
+      (run) => ({ metadata: { runId: run.id } }),
+    );
   }
 }

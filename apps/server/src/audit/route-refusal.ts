@@ -54,10 +54,23 @@ export async function recordRouteRefusal(
   user: Me,
   error: unknown,
 ): Promise<void> {
-  const parsedId = IdSchema.safeParse(request.params['id']);
+  const parsedId = IdSchema.safeParse(request.params['id'] ?? request.params['sessionId']);
   const id = parsedId.success ? parsedId.data : null;
-  const events = refusalEvents(`${rule.method} ${rule.path}`, id, request, user);
+  const key = `${rule.method} ${rule.path}`;
+  const events = refusalEvents(key, id, request, user);
   const failure = auditFailureOf(error);
+  const denied = failure.outcome === 'denied' || failure.metadata['status'] === 404;
+  if (events.length === 0 && denied && (rule.method !== 'GET' || rule.callback)) {
+    await audit.record({
+      action: 'access.denied',
+      actor: userActor(user),
+      ...refusalScope(rule.resolver, id, request, user),
+      origin: audit.origin(request),
+      outcome: 'denied',
+      metadata: { route: key, ...failure.metadata },
+    });
+    return;
+  }
   for (const event of events) {
     await audit.record({
       ...event,
@@ -74,6 +87,41 @@ export async function recordRouteRefusal(
           : {}),
       },
     });
+  }
+}
+
+function refusalScope(
+  resolver: RouteAccess['resolver'],
+  id: string | null,
+  request: Request,
+  user: Me,
+): Pick<RefusalEvent, 'target' | 'projectId' | 'organizationId'> {
+  switch (resolver) {
+    case 'organization':
+      return { target: { kind: 'organization', id }, organizationId: id };
+    case 'organization_body': {
+      const body = request.body as { organizationId?: unknown } | null | undefined;
+      const organizationId =
+        IdSchema.safeParse(body?.organizationId).data ?? user.currentOrganization?.id ?? null;
+      return { target: { kind: 'project', id: null }, organizationId };
+    }
+    case 'body_project': {
+      const body = request.body as { projectId?: unknown } | null | undefined;
+      return {
+        target: { kind: 'session', id: null },
+        projectId: IdSchema.safeParse(body?.projectId).data,
+      };
+    }
+    case 'project':
+    case 'session':
+    case 'sandbox':
+    case 'cue':
+    case 'automation':
+    case 'review':
+    case 'artifact':
+      return { target: { kind: resolver, id } };
+    default:
+      return { target: { kind: 'instance', id: null } };
   }
 }
 
@@ -112,6 +160,7 @@ function refusalEvents(key: string, id: string | null, request: Request, user: M
               target: { kind: 'session', id },
               metadata: {
                 requestId,
+                channel: 'web',
                 optionId: data.optionId,
                 submitted: data.decision,
               },

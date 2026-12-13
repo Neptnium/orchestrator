@@ -30,7 +30,7 @@ export interface ModelRouteSelection {
 /**
  * Reads and validates the stored instance and organization documents in one snapshot.
  * @param db - Database or transaction for the read.
- * @param organizationId - Server-resolved tenant id, or null until organizations land.
+ * @param organizationId - Server-resolved tenant id, or null for instance-only routing.
  * @returns The documents and a selector for their effective routes.
  */
 export async function readModelRouting(
