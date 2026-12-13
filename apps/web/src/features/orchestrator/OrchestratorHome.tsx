@@ -1,12 +1,12 @@
 import {
   AGENT_DRIVER_LABELS,
   APPROVAL_MODE_INFO,
-  DEFAULT_APPROVAL_MODE,
   PromptRequestSchema,
   type ApprovalMode,
-  type DriverInfo,
   type OrchestratorHome as OrchestratorHomeData,
   type OrchestratorSuggestion,
+  type RoleAgent,
+  type SessionAgentChoice,
   type SessionSummary,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -41,20 +41,6 @@ const SUGGESTION_ICONS: Readonly<Record<string, IconName>> = {
 const UNKNOWN_MODELS_HINT =
   'It appears once a session of this agent has started. The orchestrator uses the default model.';
 
-/**
- * The agent the home starts with: the first one the server can run, the
- * scripted `fake` driver only when it is the only one; the driver's default
- * model and effort.
- *
- * @param drivers - The catalog, or undefined while it loads.
- * @returns The selection.
- */
-export function defaultSelection(drivers: readonly DriverInfo[] | undefined): ModelSelection {
-  const available = (drivers ?? []).filter((driver) => driver.available);
-  const driver = available.find((entry) => entry.id !== 'fake') ?? available[0];
-  return { driver: driver?.id ?? 'fake', model: null, effort: null };
-}
-
 /** Which step of the first prompt failed. */
 type StartStage = 'start' | 'settings' | 'wait' | 'send';
 
@@ -62,7 +48,9 @@ type StartStage = 'start' | 'settings' | 'wait' | 'send';
 type AgentSettings = ModelSelection & { approvalMode: ApprovalMode };
 
 /**
- * The session runs with settings that differ from what the composer shows.
+ * The session runs with settings that differ from what the composer shows:
+ * it existed with other settings, or the project's settings changed since
+ * the home read them.
  */
 class OtherSettings extends Error {
   /**
@@ -71,7 +59,7 @@ class OtherSettings extends Error {
    * @param settings - What the session runs with.
    */
   constructor(readonly settings: AgentSettings) {
-    super('The orchestrator already exists with other settings');
+    super('The orchestrator runs with other settings than the composer shows');
   }
 }
 
@@ -110,9 +98,9 @@ class StartFailure extends Error {
   /**
    * Wraps the error of one of the two requests.
    *
-   * @param stage - `start`: creating the session; `settings`: it exists
-   *   with other settings; `wait`: waiting for its runner (a prompt with
-   *   files); `send`: posting the prompt.
+   * @param stage - `start`: creating the session; `settings`: it runs
+   *   with other settings than shown; `wait`: waiting for its runner (a
+   *   prompt with files); `send`: posting the prompt.
    * @param cause - The request's error.
    */
   constructor(
@@ -135,9 +123,10 @@ function failureText(error: unknown): string {
   if (error.stage === 'settings' && error.cause instanceof OtherSettings) {
     const { driver, approvalMode } = error.cause.settings;
     return (
-      `The orchestrator already exists, with ${AGENT_DRIVER_LABELS[driver]} in ` +
-      `${APPROVAL_MODE_INFO[approvalMode].label}: your message was not sent. The composer now ` +
-      'shows its settings; send again to use them, or change them in its chat.'
+      `The orchestrator runs with ${AGENT_DRIVER_LABELS[driver]} in ` +
+      `${APPROVAL_MODE_INFO[approvalMode].label}, not the settings shown: your message was not ` +
+      'sent. The composer now shows its settings; send again to use them, or change them in its ' +
+      'chat.'
     );
   }
   if (error.stage === 'wait' && error.cause instanceof RunnerWaitError) return error.message;
@@ -165,6 +154,11 @@ export interface OrchestratorHomeProps {
   projectId: string;
   /** The home: suggestions; `session` is null. */
   home: OrchestratorHomeData;
+  /**
+   * The project's orchestrator agent (`projectRoleAgent`, the Agents tab):
+   * what the composer shows until the user picks another agent or mode.
+   */
+  agent: RoleAgent;
   /** Called once the first prompt was accepted, with the orchestrator session. */
   onStarted: (session: SessionSummary) => void;
   /**
@@ -180,7 +174,14 @@ export interface OrchestratorHomeProps {
  * agent, model, effort and approval mode.
  *
  * @remarks
- * Opening the home starts nothing. Sending creates the session
+ * The composer starts with the project's orchestrator agent, model, effort
+ * and approval mode, and follows a change of them until the user picks
+ * another agent (or mode) in the composer. Sending leaves out what the user
+ * did not change (the picker's agent, model and effort as one choice, the
+ * approval mode as another): the server takes it from the project's
+ * settings when it creates the session, so settings changed elsewhere are
+ * never sent stale. Opening the home starts nothing.
+ * Sending creates the session
  * (`POST /api/projects/:id/orchestrator`, which returns the existing one
  * when there is one) and then posts the prompt to it, as to any session. A
  * suggestion only fills the composer. A prompt with files waits for the
@@ -195,13 +196,14 @@ export interface OrchestratorHomeProps {
  * the draft is locked (text, files, suggestions, settings): what the
  * request does not carry could not be kept.
  *
- * @param props - Project, home, the callback for the started session and
- *   the draft's report.
+ * @param props - Project, home, the project's orchestrator agent, the
+ *   callback for the started session and the draft's report.
  * @returns The home.
  */
 export function OrchestratorHome({
   projectId,
   home,
+  agent,
   onStarted,
   onDraftChange,
 }: OrchestratorHomeProps) {
@@ -210,9 +212,10 @@ export function OrchestratorHome({
   const drafts = useAttachmentDrafts();
   const [text, setText] = useState('');
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
-  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
+  const [chosenMode, setApprovalMode] = useState<ApprovalMode | null>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  const selection = chosen ?? defaultSelection(drivers.data);
+  const selection = chosen ?? { driver: agent.driver, model: agent.model, effort: agent.effort };
+  const approvalMode = chosenMode ?? agent.approvalMode;
 
   // Waiting for a runner stops when the home goes away (created here: StrictMode remounts).
   const leaving = useRef<AbortController | null>(null);
@@ -229,8 +232,13 @@ export function OrchestratorHome({
     mutationFn: async (prompt: FirstPrompt) => {
       let started: Awaited<ReturnType<typeof ensureOrchestrator>>;
       const asked: AgentSettings = { ...selection, approvalMode };
+      // Only what the user changed: the server resolves the rest from the project's settings now.
+      const choice: SessionAgentChoice = {
+        ...chosen,
+        ...(chosenMode === null ? {} : { approvalMode: chosenMode }),
+      };
       try {
-        started = await ensureOrchestrator(projectId, asked);
+        started = await ensureOrchestrator(projectId, choice);
       } catch (error) {
         throw new StartFailure('start', error);
       }

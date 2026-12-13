@@ -1,6 +1,9 @@
 import {
   EnsureOrchestratorRequestSchema,
   OrchestratorHomeSchema,
+  chosenAgentFields,
+  projectRoleAgent,
+  resolveSessionAgent,
   type AgentDriverId,
   type AgentEffort,
   type ApprovalMode,
@@ -8,7 +11,7 @@ import {
 } from '@app/protocol';
 import type { FixtureContribution, MockApiOptions } from '../contracts.ts';
 import { error, json } from '../responses.ts';
-import { project } from '../shared/project.ts';
+import { project, projectRecord } from '../shared/project.ts';
 import { activeHome, emptyHome, orchestratorSessions, startedHome } from './data.ts';
 
 /**
@@ -131,9 +134,16 @@ export default {
             // An existing session is returned as it is, whatever the request asks.
             return json(200, withSettings(startedHome, options.orchestratorSettings));
           case 'none': {
-            // Created with the settings asked for.
+            // Created as the server does: the fields asked for, the project's orchestrator agent
+            // for the others (`chosenAgentFields`, `resolveSessionAgent`).
             const asked = EnsureOrchestratorRequestSchema.safeParse(body ?? {});
-            return json(201, withSettings(startedHome, asked.success ? asked.data : undefined));
+            if (!asked.success) return error(400, 'Bad Request', 'Invalid orchestrator settings');
+            const { settings } = options.sampleProject ?? projectRecord();
+            const agent = resolveSessionAgent(
+              chosenAgentFields(body, asked.data),
+              projectRoleAgent(settings, 'orchestrator'),
+            );
+            return json(201, withSettings(startedHome, agent));
           }
         }
       },

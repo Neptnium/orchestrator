@@ -1,9 +1,9 @@
 import {
-  EnsureOrchestratorRequestSchema,
   OrchestratorHomeSchema,
+  SessionAgentChoiceSchema,
   SessionSummarySchema,
-  type EnsureOrchestratorRequest,
   type OrchestratorHome,
+  type SessionAgentChoice,
   type SessionSummary,
 } from '@app/protocol';
 import { ApiRequestError, apiJson } from '../../lib/http';
@@ -38,20 +38,27 @@ export function fetchOrchestratorHome(projectId: string): Promise<OrchestratorHo
 
 /**
  * `POST /api/projects/:id/orchestrator`: returns the project's orchestrator
- * session, creating it with these settings when there is none (201), or as
- * it is when it exists (200). Two calls at once create one session.
+ * session, creating it when there is none (201), or as it is when it exists
+ * (200). Two calls at once create one session.
+ *
+ * @remarks
+ * Sends only the fields of `choice`: the server resolves an absent one
+ * from the project's orchestrator agent when it creates the session
+ * (`chosenAgentFields`, `resolveSessionAgent`). `EnsureOrchestratorRequestSchema`
+ * would fill absent fields with its defaults, which would then count as
+ * choices.
  *
  * @param projectId - Project id.
- * @param request - Agent settings for a session this call creates.
+ * @param choice - Agent fields chosen for a session this call creates.
  * @returns The home, whose `session` is set.
  * @throws ZodError when the settings are invalid; ApiRequestError when the
  *   request fails, or when the answer has no session (status 0).
  */
 export async function ensureOrchestrator(
   projectId: string,
-  request: EnsureOrchestratorRequest,
+  choice: SessionAgentChoice,
 ): Promise<OrchestratorHome & { session: SessionSummary }> {
-  const body = EnsureOrchestratorRequestSchema.parse(request);
+  const body = SessionAgentChoiceSchema.parse(choice);
   const home = await apiJson('POST', homePath(projectId), OrchestratorHomeSchema, body);
   const { session } = home;
   if (session === null) {
