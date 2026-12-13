@@ -3,9 +3,13 @@ import { AwsSecretsProvider } from './aws-secrets-provider.js';
 import type { ExternalSecretsProviders } from './secrets-provider.js';
 import { VaultSecretsProvider, type VaultSecretsOptions } from './vault-secrets-provider.js';
 
-interface AwsKeyCredentials {
+/** Explicit AWS credentials from the server environment. */
+export interface AwsKeyCredentials {
+  /** AWS access key identifier. */
   accessKeyId: string;
+  /** Secret key paired with the access key identifier. */
   secretAccessKey: string;
+  /** Session token when temporary credentials are used. */
   sessionToken?: string;
 }
 

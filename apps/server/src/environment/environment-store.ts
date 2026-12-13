@@ -3,10 +3,15 @@ import { sql } from 'kysely';
 import type { DbOrTx } from '../db/database.js';
 import type { SealedSecret } from './secrets-provider.js';
 
-interface VariableSummaryRow {
+/** Persisted columns used to build a name and status response. */
+export interface VariableSummaryRow {
+  /** Environment variable name. */
   name: string;
+  /** Length of the sealed value, in UTF-16 code units. */
   value_length: number;
+  /** Last time the variable was written. */
   updated_at: Date;
+  /** Stored reference, or null when the variable uses the sealed store. */
   reference: unknown;
 }
 

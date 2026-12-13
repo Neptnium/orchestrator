@@ -1,8 +1,11 @@
 import type { ScopedSecretReference, SecretsProvider } from './secrets-provider.js';
 import { secretField } from './secrets-provider.js';
 
-interface AppRole {
+/** Credentials supplied by the server to the Vault AppRole login endpoint. */
+export interface VaultAppRole {
+  /** Identifier of the Vault role. */
   roleId: string;
+  /** Secret ID issued for the role. */
   secretId: string;
 }
 
@@ -13,7 +16,7 @@ export interface VaultSecretsOptions {
   /** Single-segment KV v2 mount name. */
   mount: string;
   /** Fixed token or credentials for the AppRole login endpoint. */
-  auth: string | AppRole;
+  auth: string | VaultAppRole;
 }
 
 /** Reads string fields from an organization namespace on a Vault KV v2 mount. */
@@ -86,7 +89,7 @@ export class VaultSecretsProvider implements SecretsProvider<ScopedSecretReferen
     return this.login;
   }
 
-  private async loginAppRole(auth: AppRole): Promise<string> {
+  private async loginAppRole(auth: VaultAppRole): Promise<string> {
     const response = await this.request(this.url('/auth/approle/login'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

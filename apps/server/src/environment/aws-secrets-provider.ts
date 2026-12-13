@@ -5,7 +5,15 @@ import {
 import type { ScopedSecretReference, SecretsProvider } from './secrets-provider.js';
 import { secretField } from './secrets-provider.js';
 
-interface SecretsManagerReader {
+/** The AWS SDK operation needed to read the current value of a secret. */
+export interface SecretsManagerReader {
+  /**
+   * Sends a single secret read.
+   *
+   * @param command - AWS request with the secret's scoped name.
+   * @param options - Delivery abort signal.
+   * @returns The provider's current secret version.
+   */
   send(
     command: GetSecretValueCommand,
     options: { abortSignal: AbortSignal },
