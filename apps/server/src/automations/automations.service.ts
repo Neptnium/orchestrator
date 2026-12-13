@@ -27,7 +27,7 @@ import { AutomationSchedules } from './automation-schedules.service.js';
 
 type AutomationRow = Selectable<AutomationsTable> & { archived_at: Date | null };
 
-/** Owner-scoped automation definitions and schedule presentation. */
+/** Owner-scoped automation definitions (scheduled or event-triggered) and schedule presentation. */
 @Injectable()
 export class AutomationsService {
   constructor(
@@ -64,7 +64,7 @@ export class AutomationsService {
   }
 
   /**
-   * Creates a definition and, if enabled, installs its schedule.
+   * Creates a definition and, if enabled and scheduled, installs its schedule.
    * @param ownerId - Authenticated user.
    * @param projectId - Owning project.
    * @param request - Validated definition.
@@ -86,7 +86,7 @@ export class AutomationsService {
         .where('project_id', '=', projectId)
         .executeTakeFirstOrThrow();
       if (count >= MAX_AUTOMATIONS_PER_PROJECT) throw automationError('limit_reached');
-      this.schedules.preview(request.schedule, 1);
+      if (request.schedule !== undefined) this.schedules.preview(request.schedule, 1);
       await this.checkAgent(tx, ownerId, project.settings, request.agent);
       const created = await tx
         .insertInto('automations')
@@ -95,8 +95,9 @@ export class AutomationsService {
           project_id: projectId,
           name: request.name,
           prompt: request.prompt,
-          cron: request.schedule.cron,
-          time_zone: request.schedule.timeZone,
+          cron: request.schedule?.cron ?? null,
+          time_zone: request.schedule?.timeZone ?? null,
+          event_trigger: request.event === undefined ? null : JSON.stringify(request.event),
           agent: JSON.stringify(request.agent),
           enabled: request.enabled,
         })
@@ -109,7 +110,8 @@ export class AutomationsService {
   }
 
   /**
-   * Updates a definition and synchronizes its schedule.
+   * Updates a definition and synchronizes its schedule. A `schedule` makes it
+   * a scheduled automation, an `event` trigger an event automation.
    * @param ownerId - Authenticated user.
    * @param id - Automation id.
    * @param request - Validated patch.
@@ -126,13 +128,12 @@ export class AutomationsService {
       if (request.enabled === true && existing.archived_at !== null) {
         throw automationError('project_archived');
       }
-      this.schedules.preview(
-        request.schedule ?? {
-          cron: existing.cron,
-          timeZone: existing.time_zone,
-        },
-        1,
-      );
+      const schedule =
+        request.schedule ??
+        (request.event === undefined && existing.cron !== null && existing.time_zone !== null
+          ? { cron: existing.cron, timeZone: existing.time_zone }
+          : null);
+      if (schedule !== null) this.schedules.preview(schedule, 1);
       if (request.agent !== undefined || request.enabled === true) {
         const project = await this.projects.requireOwned({ id: ownerId }, existing.project_id, tx);
         await this.checkAgent(tx, ownerId, project.settings, request.agent ?? existing.agent);
@@ -143,6 +144,12 @@ export class AutomationsService {
       if (request.schedule !== undefined) {
         changes.cron = request.schedule.cron;
         changes.time_zone = request.schedule.timeZone;
+        changes.event_trigger = null;
+      }
+      if (request.event !== undefined) {
+        changes.cron = null;
+        changes.time_zone = null;
+        changes.event_trigger = JSON.stringify(request.event);
       }
       if (request.agent !== undefined) changes.agent = JSON.stringify(request.agent);
       if (request.enabled !== undefined) changes.enabled = request.enabled;
@@ -199,9 +206,12 @@ export class AutomationsService {
       .orderBy('position', 'desc')
       .limit(1)
       .executeTakeFirst();
-    const schedule = { cron: row.cron, timeZone: row.time_zone };
+    const schedule =
+      row.cron === null || row.time_zone === null
+        ? null
+        : { cron: row.cron, timeZone: row.time_zone };
     const nextRunAt =
-      row.enabled && row.archived_at === null
+      schedule !== null && row.enabled && row.archived_at === null
         ? (this.schedules.preview(schedule, 1).nextRuns[0] ?? null)
         : null;
     return {
@@ -210,6 +220,7 @@ export class AutomationsService {
       name: row.name,
       prompt: row.prompt,
       schedule,
+      event: row.event_trigger,
       enabled: row.enabled,
       nextRunAt,
       agent: row.agent,

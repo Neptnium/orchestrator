@@ -39,11 +39,14 @@ export class AutomationSchedules {
       const rows = await tx
         .selectFrom('automations')
         .innerJoin('projects', 'projects.id', 'automations.project_id')
-        .selectAll('automations')
+        .select(['automations.id', 'automations.cron', 'automations.time_zone'])
         .where('enabled', '=', true)
         .where('projects.archived_at', 'is', null)
         .execute();
-      const wanted = new Map(rows.map((row) => [row.id, row]));
+      const wanted = new Map<string, { id: string; cron: string; time_zone: string }>();
+      for (const { id, cron, time_zone } of rows) {
+        if (cron !== null && time_zone !== null) wanted.set(id, { id, cron, time_zone });
+      }
       let cursor: Schedule | undefined;
       do {
         const schedules = await this.jobs.automationSchedules(cursor);
@@ -73,16 +76,17 @@ export class AutomationSchedules {
 
   /**
    * Adds or removes one schedule in the same transaction as its definition.
+   * An event automation (no cron) has none.
    * @param tx - Transaction holding the schedule lock.
    * @param row - Automation id, cron, time zone and enabled flag.
    * @param archived - Whether the owning project is archived.
    */
   async sync(
     tx: Tx,
-    row: { id: string; cron: string; time_zone: string; enabled: boolean },
+    row: { id: string; cron: string | null; time_zone: string | null; enabled: boolean },
     archived: boolean,
   ): Promise<void> {
-    if (row.enabled && !archived) {
+    if (row.enabled && !archived && row.cron !== null && row.time_zone !== null) {
       await this.jobs.scheduleAutomation(tx, row.id, row.cron, row.time_zone);
     } else {
       await this.jobs.unscheduleAutomation(tx, row.id);

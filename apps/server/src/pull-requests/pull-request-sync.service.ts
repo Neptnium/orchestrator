@@ -13,6 +13,7 @@ import {
 import { sql, type Updateable } from 'kysely';
 import type { JobWithMetadata } from 'pg-boss';
 import { z } from 'zod';
+import { AutomationEventsService } from '../automations/automation-events.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -321,6 +322,7 @@ export class PullRequestSyncService {
     @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
+    @Inject(AutomationEventsService) private readonly automationEvents: AutomationEventsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
@@ -1018,6 +1020,26 @@ export class PullRequestSyncService {
     };
     const reviewItems =
       snapshot.comments === null ? null : reviewItemsOf(snapshot.reviews, snapshot.comments);
+
+    // Event automations, decided against the locked row like the changes. A
+    // superseded reading records them too: the copy it stored is what the
+    // next reading compares with, and each event names the head it saw.
+    await this.automationEvents.recordPullRequest(tx, {
+      sessionId: session.id,
+      provider: read.host,
+      repository: read.repository,
+      before: row,
+      after: {
+        number,
+        state: copy.state,
+        head_sha: copy.head_sha,
+        checks_state: copy.checks_state,
+        checksPending: pr.checks.pending,
+        reviews: copy.reviews,
+      },
+      pull: { url: copy.url, title: copy.title, headRef: copy.head_ref, baseRef: copy.base_ref },
+      failingChecks: pr.checks.failing.map((check) => check.name),
+    });
 
     // "Since the checks last passed", "since it last merged cleanly".
     if (copy.checks_state === 'passing') memory.ciFixAttempts = 0;

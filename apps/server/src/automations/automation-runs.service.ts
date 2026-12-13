@@ -2,13 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   AUTOMATION_RUN_HISTORY_LIMIT,
+  automationEventMatches,
+  AutomationEventSchema,
   CreateSessionRequestSchema,
   hasAutomationRunIntervalElapsed,
   MAX_AUTOMATION_RUN_MESSAGE_LENGTH,
+  MAX_PROMPT_LENGTH,
+  renderAutomationPrompt,
   sessionSlug,
+  type AutomationEvent,
   type AutomationRun,
   type AutomationRunListQuerySchema,
+  type AutomationRunOutcome,
   type AutomationRunPage,
+  type AutomationRunReason,
   type AutomationRunTrigger,
 } from '@app/protocol';
 import { sql, type Selectable } from 'kysely';
@@ -23,6 +30,7 @@ import { CommandsService } from '../sessions/commands.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { followAutomationRun } from './automation-outcome.js';
 import { automationError } from './automation-errors.js';
+import { AutomationEventsService, extendChain } from './automation-events.service.js';
 import { toAutomationRun } from './automation-records.js';
 import { AUTOMATION_CLOCK, type AutomationClock } from './automation-schedules.service.js';
 
@@ -48,9 +56,22 @@ export const AUTOMATION_FIRING_PRUNE_LIMIT = 10_000;
 /** Receipts deleted per statement, so no statement holds many row locks for long. */
 const FIRING_PRUNE_BATCH = 1_000;
 
+/** Window of the event rate limit (`maxRunsPerHour`), in milliseconds. */
+const RATE_WINDOW_MS = 60 * 60_000;
+
 type RunRow = Selectable<AutomationRunsTable>;
 type LaunchJob = Job<JobPayloads['automation.launch']>;
 const ACTIVE = ['starting', 'running'] as const;
+
+/** An observed event offered to an automation. */
+interface OfferedEvent {
+  /** Its id (`automation_events.id`). */
+  id: string;
+  /** Automations whose runs led to it: none of them gets it. */
+  chain: readonly string[];
+  /** Its details. */
+  detail: AutomationEvent;
+}
 
 class ReservationLost extends Error {}
 
@@ -58,7 +79,7 @@ function startOfUtcMinute(instant: Date): Date {
   return new Date(Math.floor(instant.getTime() / 60_000) * 60_000);
 }
 
-/** Records scheduled and manual runs, launches workers and follows their prompt outcomes. */
+/** Records scheduled, manual and event runs, launches workers and follows their prompt outcomes. */
 @Injectable()
 export class AutomationRunsService {
   private timer: NodeJS.Timeout | null = null;
@@ -71,6 +92,7 @@ export class AutomationRunsService {
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(AUTOMATION_CLOCK) private readonly now: AutomationClock,
+    @Inject(AutomationEventsService) private readonly events: AutomationEventsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('automation-runs');
@@ -110,8 +132,16 @@ export class AutomationRunsService {
     await this.jobs.work('automation.launch', async ({ runId }, job) => {
       await this.launch(runId, job);
     });
+    await this.jobs.work('automation.event', async ({ projectId, eventId }, job) => {
+      const signal = await this.jobs.attemptSignal(this.db, job);
+      await this.db.transaction().execute(async (tx) => {
+        await this.deliver(tx, projectId, eventId);
+        await this.jobs.complete(tx, job, signal);
+      });
+    });
     await this.jobs.work('automations.retain', async () => {
       await this.pruneFirings();
+      await this.events.prune();
     });
     this.timer = setInterval(() => {
       this.tracking ??= this.track()
@@ -172,7 +202,7 @@ export class AutomationRunsService {
   async manual(ownerId: string, automationId: string): Promise<AutomationRun> {
     const row = await this.db
       .transaction()
-      .execute((tx) => this.reserve(tx, automationId, 'manual', this.now(), ownerId));
+      .execute((tx) => this.reserve(tx, automationId, 'manual', this.now(), { ownerId }));
     if (row === undefined) throw new NotFoundException('Automation not found');
     if (row.reason === 'project_archived') throw automationError('project_archived');
     if (row.reason === 'previous_run_active') throw automationError('run_in_progress');
@@ -227,28 +257,63 @@ export class AutomationRunsService {
     };
   }
 
+  /**
+   * Offers an observed event to every enabled event automation of its
+   * project, in id order (the order every delivery locks them in).
+   * @param tx - The job's transaction.
+   * @param projectId - The event's project.
+   * @param eventId - The event (`automation_events.id`).
+   */
+  private async deliver(tx: Tx, projectId: string, eventId: string): Promise<void> {
+    const row = await tx
+      .selectFrom('automation_events')
+      .selectAll()
+      .where('project_id', '=', projectId)
+      .where('id', '=', eventId)
+      .executeTakeFirst();
+    if (row === undefined) return;
+    const event = { id: row.id, chain: row.chain, detail: AutomationEventSchema.parse(row.detail) };
+    const candidates = await tx
+      .selectFrom('automations')
+      .select('id')
+      .where('project_id', '=', row.project_id)
+      .where('enabled', '=', true)
+      .where('event_trigger', 'is not', null)
+      .orderBy('id')
+      .execute();
+    const occurredAt = new Date(event.detail.occurredAt);
+    for (const { id } of candidates) await this.reserve(tx, id, 'event', occurredAt, { event });
+  }
+
   private async reserve(
     tx: Tx,
     automationId: string,
     trigger: AutomationRunTrigger,
     scheduledFor: Date,
-    ownerId?: string,
+    options: { ownerId?: string; event?: OfferedEvent } = {},
   ): Promise<RunRow | undefined> {
     let owned = tx
       .selectFrom('automations')
       .innerJoin('projects', 'projects.id', 'automations.project_id')
       .select([
         'automations.enabled',
+        'automations.cron',
+        'automations.event_trigger',
+        'automations.recent_event_starts',
         'automations.last_admitted_start_at',
         'automations.last_admitted_trigger',
         'projects.archived_at',
       ])
       .where('automations.id', '=', automationId);
-    if (ownerId !== undefined) owned = owned.where('projects.owner_id', '=', ownerId);
+    if (options.ownerId !== undefined) {
+      owned = owned.where('projects.owner_id', '=', options.ownerId);
+    }
     const automation = await owned.forUpdate('automations').forShare('projects').executeTakeFirst();
-    if (automation === undefined || (trigger === 'schedule' && !automation.enabled))
-      return undefined;
+    if (automation === undefined) return undefined;
+    const { event } = options;
     if (trigger === 'schedule') {
+      // A firing queued before the automation lost its schedule finds none.
+      if (!automation.enabled || automation.cron === null) return undefined;
       const receipt = await tx
         .insertInto('automation_firings')
         .values({ automation_id: automationId, scheduled_for: scheduledFor })
@@ -256,35 +321,77 @@ export class AutomationRunsService {
         .returning('automation_id')
         .executeTakeFirst();
       if (receipt === undefined) return undefined;
+    } else if (trigger === 'event') {
+      // Checked under the automation's lock: its trigger may have changed
+      // since the event was matched. An event its own runs led to never
+      // reaches it (loop prevention).
+      if (
+        event === undefined ||
+        !automation.enabled ||
+        automation.event_trigger === null ||
+        event.chain.includes(automationId) ||
+        !automationEventMatches(automation.event_trigger, event.detail)
+      ) {
+        return undefined;
+      }
+      const receipt = await tx
+        .insertInto('automation_event_deliveries')
+        .values({ automation_id: automationId, event_id: event.id })
+        .onConflict((conflict) => conflict.doNothing())
+        .returning('automation_id')
+        .executeTakeFirst();
+      if (receipt === undefined) return undefined;
     }
-    const active = await tx
-      .selectFrom('automation_runs')
-      .selectAll()
-      .where('automation_id', '=', automationId)
-      .where('status', 'in', ACTIVE)
-      .forUpdate()
-      .executeTakeFirst();
-    const previousActive = active !== undefined && (await this.previousRunIsActive(tx, active));
     const started = this.now();
-    const previousStart = automation.last_admitted_start_at;
-    // Cron fires on UTC minute boundaries. Compare consecutive scheduled
-    // starts at that precision so pickup jitter does not skip an on-time fire.
-    // Keep exact elapsed time whenever a manual run participates.
-    const scheduledPair = trigger === 'schedule' && automation.last_admitted_trigger === 'schedule';
-    const admissionTime = (instant: Date) =>
-      (scheduledPair ? startOfUtcMinute(instant) : instant).toISOString();
-    const intervalElapsed = hasAutomationRunIntervalElapsed(
-      previousStart === null ? null : admissionTime(previousStart),
-      admissionTime(started),
-    );
-    const reason =
-      automation.archived_at !== null
-        ? 'project_archived'
-        : previousActive
-          ? 'previous_run_active'
-          : intervalElapsed
-            ? null
-            : 'minimum_interval';
+    let reason: AutomationRunReason | null;
+    let recentStarts: string[] = [];
+    if (trigger === 'event') {
+      // Event runs may overlap: the rate limit bounds them, over the
+      // admitted starts of the last hour.
+      recentStarts = automation.recent_event_starts.filter(
+        (start) => started.getTime() - Date.parse(start) < RATE_WINDOW_MS,
+      );
+      const limit = automation.event_trigger?.maxRunsPerHour ?? 0;
+      reason =
+        automation.archived_at !== null
+          ? 'project_archived'
+          : recentStarts.length >= limit
+            ? 'rate_limited'
+            : null;
+    } else {
+      const active = await tx
+        .selectFrom('automation_runs')
+        .selectAll()
+        .where('automation_id', '=', automationId)
+        .where('status', 'in', ACTIVE)
+        .orderBy('position')
+        .forUpdate()
+        .execute();
+      let previousActive = false;
+      for (const run of active) {
+        if (await this.previousRunIsActive(tx, run)) previousActive = true;
+      }
+      const previousStart = automation.last_admitted_start_at;
+      // Cron fires on UTC minute boundaries. Compare consecutive scheduled
+      // starts at that precision so pickup jitter does not skip an on-time fire.
+      // Keep exact elapsed time whenever a manual run participates.
+      const scheduledPair =
+        trigger === 'schedule' && automation.last_admitted_trigger === 'schedule';
+      const admissionTime = (instant: Date) =>
+        (scheduledPair ? startOfUtcMinute(instant) : instant).toISOString();
+      const intervalElapsed = hasAutomationRunIntervalElapsed(
+        previousStart === null ? null : admissionTime(previousStart),
+        admissionTime(started),
+      );
+      reason =
+        automation.archived_at !== null
+          ? 'project_archived'
+          : previousActive
+            ? 'previous_run_active'
+            : intervalElapsed
+              ? null
+              : 'minimum_interval';
+    }
     const run = await tx
       .insertInto('automation_runs')
       .values({
@@ -299,13 +406,20 @@ export class AutomationRunsService {
         prompt_command_id: null,
         message: null,
         finished_at: reason === null ? null : started,
+        event_id: event?.id ?? null,
+        event: event === undefined ? null : JSON.stringify(event.detail),
+        chain: JSON.stringify(event?.chain ?? []),
       })
       .returningAll()
       .executeTakeFirstOrThrow();
     if (run.status === 'starting') {
       await tx
         .updateTable('automations')
-        .set({ last_admitted_start_at: started, last_admitted_trigger: trigger })
+        .set(
+          trigger === 'event'
+            ? { recent_event_starts: JSON.stringify([...recentStarts, started.toISOString()]) }
+            : { last_admitted_start_at: started, last_admitted_trigger: trigger },
+        )
         .where('id', '=', automationId)
         .execute();
       await this.queueLaunch(tx, run.id);
@@ -314,9 +428,20 @@ export class AutomationRunsService {
     return run;
   }
 
+  /**
+   * Follows a running run's session and records its failure, if it failed.
+   * @param tx - Transaction holding the run lock.
+   * @param run - The running run.
+   * @returns The run's state after following its session.
+   */
+  private async follow(tx: Tx, run: RunRow): Promise<AutomationRunOutcome['status']> {
+    const status = await followAutomationRun(tx, run, this.now);
+    if (status === 'failed') await this.events.recordRunFailed(tx, run.id);
+    return status;
+  }
+
   private async previousRunIsActive(tx: Tx, run: RunRow): Promise<boolean> {
-    if (run.status === 'running')
-      return (await followAutomationRun(tx, run, this.now)) === 'running';
+    if (run.status === 'running') return (await this.follow(tx, run)) === 'running';
     if (await this.jobs.hasPending(tx, 'automation.launch', run.id)) return true;
 
     // A terminal or missing launch job cannot advance this reservation.
@@ -331,6 +456,7 @@ export class AutomationRunsService {
       })
       .where('id', '=', run.id)
       .execute();
+    await this.events.recordRunFailed(tx, run.id);
     return false;
   }
 
@@ -348,6 +474,8 @@ export class AutomationRunsService {
         .select([
           'automation_runs.status',
           'automation_runs.automation_id',
+          'automation_runs.event',
+          'automation_runs.chain',
           'automations.name',
           'automations.agent',
           'automations.prompt',
@@ -368,10 +496,23 @@ export class AutomationRunsService {
       });
       await this.sessions.create({ id: run.owner_id }, request, run.agent, {
         after: async (tx, { sessionId, sandboxId }) => {
+          // The session's own events never start the automation again.
+          await tx
+            .insertInto('automation_sessions')
+            .values({
+              session_id: sessionId,
+              automation_id: run.automation_id,
+              run_id: runId,
+              chain: JSON.stringify(extendChain(run.chain, run.automation_id)),
+            })
+            .execute();
           const prompt = await this.commands.enqueue(tx, sandboxId, {
             kind: 'session.prompt',
             sessionId,
-            text: run.prompt,
+            text:
+              run.event === null
+                ? run.prompt
+                : renderAutomationPrompt(run.prompt, run.event, MAX_PROMPT_LENGTH),
             source: { kind: 'automation', automationId: run.automation_id, runId, name: run.name },
           });
           const updated = await tx
@@ -390,7 +531,7 @@ export class AutomationRunsService {
       await this.db.transaction().execute(async (tx) => {
         if (error instanceof HttpException) {
           const message = secrets.redact(error.message).slice(0, MAX_AUTOMATION_RUN_MESSAGE_LENGTH);
-          await tx
+          const failed = await tx
             .updateTable('automation_runs')
             .set({
               status: 'failed',
@@ -400,7 +541,9 @@ export class AutomationRunsService {
             })
             .where('id', '=', runId)
             .where('status', '=', 'starting')
-            .execute();
+            .returning('id')
+            .executeTakeFirst();
+          if (failed !== undefined) await this.events.recordRunFailed(tx, runId);
         }
         await this.jobs.complete(tx, job, signal);
       });
@@ -423,7 +566,7 @@ export class AutomationRunsService {
           .where('status', '=', 'running')
           .forUpdate()
           .executeTakeFirst();
-        if (row !== undefined && (await followAutomationRun(tx, row, this.now)) !== 'running') {
+        if (row !== undefined && (await this.follow(tx, row)) !== 'running') {
           await this.prune(tx, row.automation_id);
         }
       });

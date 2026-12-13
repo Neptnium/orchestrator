@@ -17,6 +17,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { redactArtifact } from '../artifacts/artifact-metadata.js';
+import { AutomationEventsService } from '../automations/automation-events.service.js';
 import { BLOB_STORE, BlobLimitError, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -82,7 +83,8 @@ interface StoredEvent {
  * Every append locks the session row, applies the status and activity
  * projections ({@link nextSessionStatus}, {@link nextSessionActivity}),
  * moves `last_activity_at` to the event's `ts` and advances the seq and byte
- * totals in the same transaction.
+ * totals in the same transaction. The status reaching a terminal value
+ * records the session's end for event automations in that transaction too.
  */
 @Injectable()
 export class EventLogService {
@@ -99,6 +101,7 @@ export class EventLogService {
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewProjection) private readonly reviews: ReviewProjection,
     @Inject(CommandsService) private readonly commands: CommandsService,
+    @Inject(AutomationEventsService) private readonly automationEvents: AutomationEventsService,
   ) {
     this.logger = logger.child('event-log');
   }
@@ -809,6 +812,9 @@ export class EventLogService {
       })
       .where('id', '=', session.id)
       .execute();
+    if (!isTerminalSessionStatus(session.status) && isTerminalSessionStatus(status)) {
+      await this.automationEvents.recordSessionEnd(tx, session, status);
+    }
   }
 
   /**

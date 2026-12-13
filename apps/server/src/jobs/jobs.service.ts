@@ -27,7 +27,12 @@ export interface JobPayloads {
   'automation.run': { automationId: string };
   /** Launch a recorded run and queue its prompt. */
   'automation.launch': { runId: string };
-  /** Delete firing receipts no delivery can still need (`AutomationRunsService.pruneFirings`). */
+  /** Offer an observed event to the event automations of its project (`automation_events` row). */
+  'automation.event': { projectId: string; eventId: string };
+  /**
+   * Delete firing receipts no delivery can still need, and old observed events
+   * with their receipts (`AutomationRunsService.pruneFirings`, `AutomationEventsService.prune`).
+   */
   'automations.retain': Record<string, never>;
   /** Drain a stopping session, or clean up after ingest failed it (history budget, clock skew). */
   'sandbox.stop': {
@@ -98,6 +103,7 @@ const QUEUES: Record<
   'notifications.retain': { retryLimit: 3, expireInSeconds: 120 },
   'automation.run': { retryLimit: 5, expireInSeconds: 30 },
   'automation.launch': { retryLimit: 5, expireInSeconds: 30 },
+  'automation.event': { retryLimit: 5, expireInSeconds: 60 },
   'automations.retain': { retryLimit: 3, expireInSeconds: 120 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
