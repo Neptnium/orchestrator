@@ -829,8 +829,10 @@ adds:
   and heartbeat (5 s; gone after 30 s), deleted at a clean stop.
   `SandboxesService.releaseGoneRunners` runs at start and with the monitor:
   it clears the runner connection of every sandbox whose server is gone. A
-  server whose row was deleted while it lived registers again and records its
-  connections again (`onRejoin`, `reassertRunners`).
+  server taken for gone while it lived (its row deleted, or its previous
+  heartbeat stale) records its connections again (`onRejoin`,
+  `reassertRunners`); the gateway also does it at every liveness pass (15 s),
+  which repairs a release that raced the recovery.
 - `sandboxes.runner_server_id`, `runner_connection_id`: written by
   `runnerConnected` at each hello, with the sandbox's runner tokens locked
   `FOR UPDATE` after its row and before its sessions (the lifecycle order),

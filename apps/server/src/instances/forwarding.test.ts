@@ -246,4 +246,32 @@ describe('forwarding', () => {
       { server: 'registered', url: '/stream?x=1', cookie: 'session=abc' },
     ]);
   });
+
+  it('drops the content encoding of a body it serializes again', async () => {
+    let seen: IncomingHttpHeaders = {};
+    let body = '';
+    const target = await listen(
+      createServer((request, response) => {
+        seen = request.headers;
+        request.on('data', (chunk: Buffer) => (body += chunk.toString()));
+        request.on('end', () => {
+          response.setHeader('content-type', 'application/json');
+          response.end('{}');
+        });
+      }),
+    );
+    // Express inflated the gzip body before the controller read it.
+    await forwardRequest(
+      target,
+      {
+        method: 'POST',
+        headers: { 'content-encoding': 'gzip', 'content-type': 'application/json' },
+      },
+      '/api/sessions/s/browser/commands',
+      { op: 'reload' },
+      'front',
+    );
+    expect(seen['content-encoding']).toBeUndefined();
+    expect(body).toBe('{"op":"reload"}');
+  });
 });

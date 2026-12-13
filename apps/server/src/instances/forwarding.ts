@@ -35,6 +35,12 @@ const HOP_BY_HOP = new Set([
  */
 const NOT_FORWARDED = new Set(['x-real-ip']);
 
+/**
+ * Headers of the original body, never forwarded: the body is the parsed JSON
+ * serialized again (Express already inflated a compressed one).
+ */
+const BODY_HEADERS = new Set(['content-encoding']);
+
 /** The answer of the server a request was forwarded to. */
 export interface ForwardedResponse {
   /** Its status. */
@@ -61,8 +67,8 @@ export function wasForwarded(headers: IncomingHttpHeaders): boolean {
  * The user's own headers travel unchanged (cookie, `Host`, `Origin`,
  * `Sec-Fetch-Site`), so the other server authenticates and checks the
  * request exactly as this one did: forwarding gives nobody more access.
- * Only hop-by-hop headers and `X-Real-IP` are dropped, and the body is the
- * parsed JSON body, serialized again.
+ * Only hop-by-hop headers, `X-Real-IP` and `Content-Encoding` are dropped,
+ * and the body is the parsed JSON body, serialized again.
  *
  * @param target - Base URL of the other server.
  * @param request - The request received.
@@ -83,7 +89,12 @@ export function forwardRequest(
   const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
   const headers: Record<string, string | string[]> = {};
   for (const [name, value] of Object.entries(request.headers)) {
-    if (value !== undefined && !HOP_BY_HOP.has(name) && !NOT_FORWARDED.has(name)) {
+    if (
+      value !== undefined &&
+      !HOP_BY_HOP.has(name) &&
+      !NOT_FORWARDED.has(name) &&
+      !BODY_HEADERS.has(name)
+    ) {
       headers[name] = value;
     }
   }

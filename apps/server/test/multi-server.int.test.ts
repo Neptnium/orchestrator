@@ -507,6 +507,26 @@ describe('two servers', () => {
     );
   });
 
+  it('records its runner again when a release on a stale snapshot cleared it while it was live', async () => {
+    const { session } = await attached(a, apiB, []);
+    const sandboxId = session.sandboxId ?? '';
+    // What B's release does when it read A's heartbeat before A recovered:
+    // A's heartbeats are fresh from now on, so no rejoin ever happens.
+    await db
+      .updateTable('sandboxes')
+      .set({ runner_connected: false, runner_server_id: null })
+      .where('id', '=', sandboxId)
+      .execute();
+    await waitFor(
+      async () => {
+        const row = await sandboxRow(sandboxId);
+        return row.runner_connected && row.runner_server_id === serverId(a) ? true : undefined;
+      },
+      'runner recorded again',
+      25_000,
+    );
+  });
+
   it('closes the viewers it forwarded when it stops', async () => {
     const { session, runner } = await attached(a, apiB, ['browser']);
     const front = await startTestServer({ ...(configs[0] as AppConfig) }, provider);

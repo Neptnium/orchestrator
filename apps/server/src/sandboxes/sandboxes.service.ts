@@ -1090,30 +1090,34 @@ export class SandboxesService {
 
   /**
    * Records again the connections this server still holds whose record was
-   * released while it was taken for gone (`releaseGoneRunners`), when each
-   * is still the latest connection of its sandbox.
+   * released while they were open, when each is still the latest connection
+   * of its sandbox: after this server was taken for gone, or by a release
+   * that read its heartbeat just before it recovered. One statement.
    *
-   * @param grants - Grants of this server's current connections, each with
-   *   its connection id.
-   * @returns When the rows are written.
+   * @remarks
+   * Called when the heartbeat finds this server was taken for gone, and at
+   * every liveness pass of the gateway (15 s), which repairs what a race left.
+   *
+   * @param grants - Grants of this server's current connections; those
+   *   without a connection id (no hello yet) are skipped.
+   * @returns When the rows are written and their sessions told.
    */
   async reassertRunners(grants: readonly RunnerGrant[]): Promise<void> {
-    for (const grant of grants) {
-      if (grant.connectionId === undefined) continue;
-      const restored = await this.db
-        .updateTable('sandboxes')
-        .set({
-          runner_connected: true,
-          runner_server_id: this.servers.id,
-        })
-        .where('id', '=', grant.sandboxId)
-        .where('generation', '=', grant.generation)
-        .where('status', 'in', RUNNER_STATUSES)
-        .where('runner_connection_id', '=', grant.connectionId)
-        .where('runner_connected', '=', false)
-        .executeTakeFirst();
-      if (restored.numUpdatedRows > 0n) await this.notifySessions(grant.sandboxId);
-    }
+    const held = grants.flatMap((grant) =>
+      grant.connectionId === undefined
+        ? []
+        : [sql`(${grant.sandboxId}::uuid, ${grant.generation}::int, ${grant.connectionId}::uuid)`],
+    );
+    if (held.length === 0) return;
+    const { rows } = await sql<{ id: string }>`
+      update sandboxes
+      set runner_connected = true, runner_server_id = ${this.servers.id}
+      where (id, generation, runner_connection_id) in (${sql.join(held)})
+        and not runner_connected
+        and status in (${sql.join([...RUNNER_STATUSES])})
+      returning id
+    `.execute(this.db);
+    for (const { id } of rows) await this.notifySessions(id);
   }
 
   /**

@@ -1267,8 +1267,9 @@ export class RunnerGateway {
   }
 
   /**
-   * Records again the connections this server holds, after it was taken for
-   * gone and its records cleared (`ServerInstances.onRejoin`).
+   * Records again the connections this server holds whose record another
+   * server released while they stayed open: after this server was taken for
+   * gone (`ServerInstances.onRejoin`), and at every liveness pass.
    */
   private async reassert(): Promise<void> {
     const grants = [...this.connections.values()]
@@ -1285,6 +1286,8 @@ export class RunnerGateway {
     // Also catches an end this instance was not told about (another
     // instance, a lost signal).
     void this.revalidate([...this.connections.values()]);
+    // And a record another server released while the connection stayed open.
+    void this.reassert();
     const now = Date.now();
     for (const connection of this.connections.values()) {
       // A paused runner is not read: its pongs wait in the socket.
