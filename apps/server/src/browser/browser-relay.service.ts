@@ -1,3 +1,4 @@
+import { isOwnOrigin } from '../common/request-origin.js';
 import { StreamLimits } from '../streams/stream-limits.service.js';
 import { idleAuthorization } from '../streams/idle-authorization.js';
 import { OrganizationAccess, routeAction } from '../organizations/organization-access.js';
@@ -34,12 +35,7 @@ import type { RunnerLink } from '../runner-gateway/runner-link.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { BrowserRequests } from './browser-requests.js';
 import { FrameRateLimiter } from './frame-rate-limiter.js';
-import {
-  cookieValue,
-  isOwnOrigin,
-  isViewerStreamPath,
-  viewerStreamSession,
-} from './viewer-request.js';
+import { cookieValue, isViewerStreamPath, viewerStreamSession } from './viewer-request.js';
 
 /** The server pings every viewer this often; one that did not answer the previous ping is dropped. */
 const VIEWER_PING_MS = 15_000;

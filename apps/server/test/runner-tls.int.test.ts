@@ -63,9 +63,14 @@ async function provision(baseUrl: string, name: string) {
   return { session, env, authorization: `Bearer ${provider.tokenOf(sandboxId)}` };
 }
 
-function upgrade(baseUrl: string, authorization: string, ca?: string): Promise<number> {
+function upgrade(
+  baseUrl: string,
+  authorization: string,
+  ca?: string,
+  headers: Record<string, string> = {},
+): Promise<number> {
   const ws = new WebSocket(baseUrl.replace(/^http/, 'ws') + RUNNER_WS_PATH, {
-    headers: { ...RUNNER_EPOCH_HEADERS, authorization },
+    headers: { ...RUNNER_EPOCH_HEADERS, authorization, ...headers },
     ca,
   });
   return new Promise((resolve, reject) => {
@@ -175,6 +180,12 @@ it('keeps old runners connected during migration and enforces TLS after restart'
   const endpoint = strict.runnerTlsUrl ?? '';
   const path = `/api/runner/sessions/${provisioned.session.id}/environment`;
   expect(await upgrade(endpoint, provisioned.authorization, ca)).toBe(101);
+  expect(await upgrade(endpoint, provisioned.authorization, ca, { host: 'outside.example' })).toBe(
+    421,
+  );
+  expect(
+    await upgrade(endpoint, provisioned.authorization, ca, { origin: 'https://outside.example' }),
+  ).toBe(403);
   expect(await postOverTls(endpoint + path, provisioned.authorization, ca)).toBe(200);
   expect(await postOverTls(endpoint + '/api/health', provisioned.authorization, ca)).toBe(404);
   await expect(upgrade(endpoint, provisioned.authorization)).rejects.toMatchObject({

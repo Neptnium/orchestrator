@@ -1,3 +1,4 @@
+import { AllowedHosts } from './common/allowed-hosts.js';
 import { StreamLimits } from './streams/stream-limits.service.js';
 import { WebhooksController } from './webhooks/webhooks.controller.js';
 import { WebhooksService } from './webhooks/webhooks.service.js';
@@ -410,6 +411,7 @@ export class AppModule {
         SessionActivityService,
         PullRequestSyncService,
         ServerInstances,
+        AllowedHosts,
         RunnerForwarding,
         RunnerGateway,
         BrowserRelay,

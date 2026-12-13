@@ -1,3 +1,4 @@
+import { AllowedHosts } from './common/allowed-hosts.js';
 import type { ExternalSecretsProviders } from './environment/secrets-provider.js';
 import { WebhookDispatcher } from './webhooks/webhook-dispatcher.js';
 import { WebhooksService } from './webhooks/webhooks.service.js';
@@ -155,7 +156,12 @@ export async function startServer(
   if (config.metrics !== null || config.tracing !== null) {
     app.use(httpObservability(config.metrics === null ? null : app.get(Metrics)));
   }
+  const hosts = app.get(AllowedHosts);
   app.use((request: Request, response: Response, next: NextFunction) => {
+    if (!hosts.allows(request)) {
+      hosts.refuse(request, response);
+      return;
+    }
     const runnerRoute =
       /^\/api\/runner(?:\/|$)/i.test(request.path) || ModelGatewayService.handles(request.url);
     if (request.socket instanceof TLSSocket) {

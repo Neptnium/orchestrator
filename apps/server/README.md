@@ -722,6 +722,10 @@ provider suite.
 
 ## HTTP request policy
 
+The listeners validate Host before routing HTTP requests or WebSocket
+upgrades. See the [installation settings](../../docs/install.md#http-hosts-and-origins)
+for accepted names, IP literals and `ORCH_ALLOWED_HOSTS`.
+
 Mutations, including login and logout, reject cross-site fetch metadata and
 require any supplied `Origin` to match the server's expected origin. For
 direct access the expected origin uses the connection scheme and `Host`,

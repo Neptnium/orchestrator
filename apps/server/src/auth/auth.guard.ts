@@ -1,3 +1,5 @@
+import { TLSSocket } from 'node:tls';
+import { directOrigin } from '../common/request-origin.js';
 import {
   type CanActivate,
   createParamDecorator,
@@ -171,7 +173,7 @@ function assertSameOrigin(request: Request, publicOrigin: string | null): void {
   }
   const origin = request.headers.origin;
   if (origin === undefined) return;
-  if (origin !== (publicOrigin ?? directOrigin(request))) {
+  if (origin !== browserOrigin(request, publicOrigin)) {
     throw new ForbiddenException('Cross-origin request refused');
   }
 }
@@ -190,14 +192,9 @@ function assertSameOrigin(request: Request, publicOrigin: string | null): void {
  * @returns The origin, or null when the request's host header is unusable.
  */
 export function browserOrigin(request: Request, publicOrigin: string | null): string | null {
-  return publicOrigin ?? directOrigin(request) ?? null;
-}
-
-function directOrigin(request: Request): string | undefined {
-  const host = request.headers.host;
-  if (host === undefined || /[/\\?#@,\s]/.test(host)) return undefined;
-  // Express derives protocol from the socket with its default proxy trust disabled.
-  return URL.parse(`${request.protocol}://${host}`)?.origin;
+  return (
+    publicOrigin ?? directOrigin(request.headers.host, request.socket instanceof TLSSocket) ?? null
+  );
 }
 
 function assertJson(request: Request, bodyless: boolean): void {

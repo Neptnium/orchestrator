@@ -1,3 +1,5 @@
+import { AllowedHosts } from '../common/allowed-hosts.js';
+import { isOwnOrigin } from '../common/request-origin.js';
 import { randomUUID } from 'node:crypto';
 import { type IncomingMessage, type Server, STATUS_CODES } from 'node:http';
 import type { Server as HttpsServer } from 'node:https';
@@ -189,6 +191,7 @@ export class RunnerGateway {
     @Inject(ProjectSettingsService) private readonly projectSettings: ProjectSettingsService,
     @Inject(Metrics) private readonly metrics: Metrics,
     @Inject(ServerInstances) servers: ServerInstances,
+    @Inject(AllowedHosts) private readonly hosts: AllowedHosts,
   ) {
     this.logger = logger.child('runner-gateway');
     servers.onRejoin(() => {
@@ -329,6 +332,10 @@ export class RunnerGateway {
       socket.destroy();
     };
     socket.on('error', onError);
+    if (!this.hosts.allows(request)) {
+      this.hosts.refuse(request, socket);
+      return;
+    }
     const path = URL.parse(request.url ?? '/', 'http://localhost')?.pathname;
     if (path !== RUNNER_WS_PATH) {
       // Another WebSocket of the server (the browser viewer stream): it added
@@ -341,7 +348,10 @@ export class RunnerGateway {
       else socket.destroy();
       return;
     }
-    if (!secure && this.config.sandbox.runnerTls?.required === true) {
+    if (
+      !isOwnOrigin(request.headers, secure, this.config.publicOrigin) ||
+      (!secure && this.config.sandbox.runnerTls?.required === true)
+    ) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }

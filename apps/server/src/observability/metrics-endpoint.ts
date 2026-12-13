@@ -1,3 +1,4 @@
+import { AllowedHosts } from '../common/allowed-hosts.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -65,6 +66,7 @@ export class MetricsEndpoint {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(AllowedHosts) private readonly hosts: AllowedHosts,
   ) {
     this.logger = logger.child('metrics');
     const token = config.metrics?.token ?? null;
@@ -172,6 +174,10 @@ export class MetricsEndpoint {
   private async serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
+    if (!this.hosts.allows(request)) {
+      this.hosts.refuse(request, response);
+      return;
+    }
     const path = URL.parse(request.url ?? '/', 'http://localhost')?.pathname;
     if (path !== '/metrics' || (request.method !== 'GET' && request.method !== 'HEAD')) {
       response.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found\n');

@@ -1,3 +1,5 @@
+import { AllowedHosts } from '../common/allowed-hosts.js';
+import { singleHost } from '../common/http-host.js';
 import { StreamLimits } from '../streams/stream-limits.service.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
@@ -27,6 +29,7 @@ export class PreviewListener {
     @Inject(PreviewRelay) private readonly relay: PreviewRelay,
     @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
     @Inject(StreamLimits) private readonly limits: StreamLimits,
+    @Inject(AllowedHosts) private readonly hosts: AllowedHosts,
   ) {}
 
   /** Binds the separate port and prepares the shared signing state.
@@ -84,9 +87,9 @@ export class PreviewListener {
 
   private async handle(client: PreviewClient): Promise<void> {
     const { request } = client;
-    const address = this.origins.parse(request.headers.host);
+    const address = this.origins.parse(singleHost(request));
     if (address === null) {
-      previewError(client, 404);
+      this.hosts.refuse(request, client.kind === 'http' ? client.response : client.socket);
       return;
     }
     const path = request.url ?? '';

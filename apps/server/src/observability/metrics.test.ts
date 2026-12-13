@@ -1,7 +1,8 @@
+import { AllowedHosts } from '../common/allowed-hosts.js';
 import { createServer, type Socket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { JsonLogger } from '../common/logger.js';
-import type { AppConfig } from '../config/config.js';
+import { loadConfig, type AppConfig } from '../config/config.js';
 import { createDatabase, type Db } from '../db/database.js';
 import type { JobsService, QueueCounts } from '../jobs/jobs.service.js';
 import { httpMethodLabel, Metrics, statusClassLabel } from './metrics.js';
@@ -83,12 +84,15 @@ describe('MetricsEndpoint', () => {
     const queueCounts = typeof queues === 'function' ? queues : () => Promise.resolve(queues);
     const jobs = { queueCounts: vi.fn(queueCounts) };
     const instruments = new Metrics();
+    const config = { ...loadConfig({ ORCH_DATABASE_URL: databaseUrl }), metrics };
+    const logger = new JsonLogger('error');
     const served = new MetricsEndpoint(
       instruments,
       db,
       jobs as unknown as JobsService,
-      { metrics, databaseUrl } as AppConfig,
-      new JsonLogger('error'),
+      config,
+      logger,
+      new AllowedHosts(config, logger),
     );
     stops.push(async () => {
       await served.stop();
