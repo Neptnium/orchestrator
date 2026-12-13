@@ -6,6 +6,8 @@ export const LABEL_MANAGED = `${LABEL_PREFIX}managed`;
 export const LABEL_INSTANCE = `${LABEL_PREFIX}instance`;
 /** Label holding the sandbox id (`orch.sandbox.id`). */
 export const LABEL_SANDBOX_ID = `${LABEL_PREFIX}sandbox.id`;
+/** Label holding the configured image reference on a Docker sandbox (`orch.sandbox.image`). */
+export const LABEL_SANDBOX_IMAGE = `${LABEL_PREFIX}sandbox.image`;
 /** Label holding the role of a resource (`orch.role`). */
 export const LABEL_ROLE = `${LABEL_PREFIX}role`;
 

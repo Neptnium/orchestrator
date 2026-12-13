@@ -10,6 +10,7 @@ import { DATABASE, type Db } from '../src/db/database.js';
 import { EventLogService } from '../src/events/event-log.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
+  RUNNER_EPOCH_HEADERS,
   ApiClient,
   createTestDatabase,
   FakeRunner,
@@ -344,7 +345,7 @@ describe('F10: superseded runner sockets are fenced', () => {
     const held = await holdOldCommit(first, session.id);
     // A second socket replaces the first and never says hello.
     const silent = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
-      headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+      headers: { ...RUNNER_EPOCH_HEADERS, authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
     });
     cleanups.push(async () => {
       if (silent.readyState !== WebSocket.CLOSED) {

@@ -17,6 +17,7 @@ import { WebSocket } from 'ws';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import {
+  RUNNER_EPOCH_HEADERS,
   ApiClient,
   createTestDatabase,
   FakeRunner,
@@ -148,7 +149,7 @@ describe('SEC-15: runner connections end with their sandbox', () => {
     const sandboxId = session.sandboxId ?? '';
     await waitForSandboxStart(api, session.id);
     const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
-      headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+      headers: { ...RUNNER_EPOCH_HEADERS, authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
     });
     cleanups.push(async () => {
       socket.terminate();

@@ -5,10 +5,11 @@ import {
   AgentLoginFailureCodeSchema,
 } from '@app/protocol';
 import type { AgentLoginRow } from '../db/schema.js';
+import { incompatibleSandboxImageMessage } from '../sandbox/sandbox-provider.js';
 
 /** What the user reads for each failure, per agent. */
 const FAILURE_MESSAGES: Readonly<
-  Record<AgentLoginFailureCode, (agent: AgentAccountAgent) => string>
+  Record<AgentLoginFailureCode, (agent: AgentAccountAgent, image: string) => string>
 > = {
   cli_unavailable: (agent) =>
     `${cliName(agent)} could not start in the sign-in sandbox: the server needs the agents image (start the stack with --profile agents)`,
@@ -21,6 +22,9 @@ const FAILURE_MESSAGES: Readonly<
       ? 'Codex ended the sign-in with an error: the code expired, was refused, or device code sign-in is not enabled for your ChatGPT account'
       : 'Claude Code ended the sign-in with an error. Start again',
   sandbox_failed: () => 'The sign-in sandbox could not start or stopped. Start again',
+  image_incompatible: (_agent, image) => incompatibleSandboxImageMessage(image, true),
+  runner_timeout: () =>
+    'The sign-in sandbox did not report progress in time. Check that the agents image is current and the runner can reach the server, then try again.',
   code_lost: (agent) =>
     `The code did not reach ${cliName(agent)} (the connection dropped). Start again and paste the new code`,
 };
@@ -43,9 +47,10 @@ function cliName(agent: AgentAccountAgent): string {
  * and, for Codex, the one-time code to enter on the vendor's page.
  *
  * @param row - The sign-in.
+ * @param image - The configured agents image, for startup errors.
  * @returns `AgentLogin`.
  */
-export function agentLoginView(row: AgentLoginRow): AgentLogin {
+export function agentLoginView(row: AgentLoginRow, image: string): AgentLogin {
   const failure = AgentLoginFailureCodeSchema.safeParse(row.failure);
   return {
     id: row.id,
@@ -59,7 +64,10 @@ export function agentLoginView(row: AgentLoginRow): AgentLogin {
       row.status === 'failed'
         ? {
             code: failure.success ? failure.data : 'sandbox_failed',
-            message: FAILURE_MESSAGES[failure.success ? failure.data : 'sandbox_failed'](row.agent),
+            message: FAILURE_MESSAGES[failure.success ? failure.data : 'sandbox_failed'](
+              row.agent,
+              image,
+            ),
           }
         : null,
     createdAt: row.created_at.toISOString(),

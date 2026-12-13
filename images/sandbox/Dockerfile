@@ -50,12 +50,14 @@ ARG DEBIAN_FRONTEND=noninteractive
 ARG VERSION=dev
 ARG REVISION=unknown
 
+# Keep the epoch in sync with packages/protocol/src/sandbox-compatibility.ts.
 LABEL org.opencontainers.image.title="sandbox" \
       org.opencontainers.image.description="Sandbox image: runner bundle and a non-root agent user with passwordless sudo" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.base.name="docker.io/library/node:24.24.0-bookworm-slim" \
-      orch.role="sandbox-image"
+      orch.role="sandbox-image" \
+      orch.runner.epoch="1"
 
 # git: agents clone and commit. ca-certificates: HTTPS for git and package
 # managers. sudo: the agent may install what it needs (owner decision,

@@ -152,7 +152,7 @@ describe('the table', () => {
     expect(table).toHaveLength(auditEvents.length);
     expect(table[0]?.slice(1)).toEqual([
       account.email,
-      'Variable setname: GZCTF_TOKEN · created: true',
+      'Variable setDetailsname: GZCTF_TOKEN · created: true',
       `Project ${AUDIT_PROJECT_ID.slice(0, 8)}…`,
       'Succeeded',
       `203.0.113.7${AUDIT_USER_AGENT}`,
@@ -160,7 +160,7 @@ describe('the table', () => {
     expect(table[1]?.[1]).toBe(`Runner of sandbox ${AUDIT_SANDBOX_ID.slice(0, 8)}…`);
     expect(table[3]?.slice(1, 5)).toEqual([
       'Anonymous',
-      'Runner token refusedscope: events · code: unauthorized · reason: unknown_token',
+      'Runner token refusedDetailsscope: events · code: unauthorized · reason: unknown_token',
       'Sandbox',
       'Denied',
     ]);
@@ -171,6 +171,19 @@ describe('the table', () => {
     expect(document.querySelector('tbody time')?.getAttribute('dateTime')).toBe(
       auditEvents[0]?.occurredAt,
     );
+  });
+
+  it('opens the full audit reason on demand', async () => {
+    await openPage();
+    const details = document
+      .querySelectorAll<HTMLDetailsElement>('tbody tr')[3]
+      ?.querySelector('details');
+    const summary = details?.querySelector('summary');
+    expect(details?.open).toBe(false);
+    expect(summary).toBeDefined();
+    summary?.click();
+    expect(details?.open).toBe(true);
+    expect(details?.textContent).toContain('reason: unknown_token');
   });
 
   it("shows a newer server's action by its code", async () => {

@@ -11,6 +11,7 @@ import { parseEnvironmentKey } from '../src/environment/environment-cipher.js';
 import { generateRunnerCa } from '../src/runner-tls/certificates.js';
 import type { RunningServer } from '../src/server.js';
 import {
+  RUNNER_EPOCH_HEADERS,
   ApiClient,
   createTestDatabase,
   startTestServer,
@@ -64,7 +65,7 @@ async function provision(baseUrl: string, name: string) {
 
 function upgrade(baseUrl: string, authorization: string, ca?: string): Promise<number> {
   const ws = new WebSocket(baseUrl.replace(/^http/, 'ws') + RUNNER_WS_PATH, {
-    headers: { authorization },
+    headers: { ...RUNNER_EPOCH_HEADERS, authorization },
     ca,
   });
   return new Promise((resolve, reject) => {

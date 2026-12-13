@@ -26,6 +26,9 @@ cp deploy/compose/.env.example deploy/compose/.env
 docker compose -f deploy/compose/docker-compose.yml up --build
 ```
 
+After pulling an update, rebuild with the same Compose profiles you use.
+Include `--profile agents` if you use real agents.
+
 On its first start the server has no account, so it prints a one-time
 setup token in its logs, on the line marked `*** FIRST-RUN SETUP`. Open
 http://localhost:8080: the app asks for that token, an email and a password
@@ -127,15 +130,12 @@ Sessions can use Claude Code (with a Claude subscription token) or Codex
 `--profile agents` to build the agents image; see
 [docs/real-agents.md](docs/real-agents.md).
 
-Upgrading to the version that delivers the Claude token over the runner
-channel requires rebuilding the agents image (or replacing a pinned
-`ORCH_SANDBOX_AGENTS_IMAGE`) **before** the upgraded server starts: an older
-image's runner only reads the token from the container environment, which the
-server no longer sets, and the server refuses to start a Claude Code session
-on it. Stopping every session whose sandbox predates the `NET_RAW` drop (#60)
-first is required too: such a container could rewrite the clear-text runner
-channel. See
-[docs/real-agents.md, "Upgrading"](docs/real-agents.md#upgrading).
+After pulling an update, rebuild with the same profiles you use, including
+`--profile agents up --build` for real agents. If
+`ORCH_SANDBOX_AGENTS_IMAGE` names a pinned image, select one built from the
+same version as the server. An incompatible image fails sandbox startup,
+including CLI sign-in, with a rebuild message. For older installations,
+see [docs/real-agents.md, "Upgrading"](docs/real-agents.md#upgrading).
 
 ## Screenshots
 

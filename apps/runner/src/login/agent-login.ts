@@ -23,6 +23,8 @@ import {
   runnerAgentLoginCodePath,
   runnerAgentLoginPromptPath,
   runnerAgentLoginResultPath,
+  SANDBOX_RUNNER_EPOCH,
+  SANDBOX_RUNNER_EPOCH_HEADER,
 } from '@app/protocol';
 import { readRunnerCa } from '../connection/runner-tls.js';
 import { agentEnvironment } from '../drivers/agent-process.js';
@@ -395,6 +397,7 @@ class LoginServer {
             authorization: `Bearer ${this.config.runnerToken}`,
             'content-type': 'application/json',
             accept: 'application/json',
+            [SANDBOX_RUNNER_EPOCH_HEADER]: SANDBOX_RUNNER_EPOCH,
           },
           body: JSON.stringify(body),
           cache: 'no-store',

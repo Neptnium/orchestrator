@@ -19,6 +19,7 @@ import {
   ApiClient,
   createTestDatabase,
   FakeRunner,
+  RUNNER_EPOCH_HEADERS,
   startTestServer,
   StubSandboxProvider,
   testConfig,
@@ -160,7 +161,7 @@ it('rejects a runner with another wire protocol before welcoming it', async () =
   await waitForSandboxStart(api, session.id);
   const sandboxId = session.sandboxId!;
   const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
-    headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+    headers: { ...RUNNER_EPOCH_HEADERS, authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
   });
   const messages: ServerMessage[] = [];
   socket.on('message', (frame) => {
@@ -182,6 +183,36 @@ it('rejects a runner with another wire protocol before welcoming it', async () =
     expect(messages).toEqual([
       expect.objectContaining({ type: 'error', code: 'protocol_version' }),
     ]);
+  } finally {
+    socket.terminate();
+  }
+});
+
+it('rejects a runner without an image epoch and fails its starting session', async () => {
+  const session = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'image epoch' });
+  await waitForSandboxStart(api, session.id);
+  const sandboxId = session.sandboxId!;
+  const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
+    headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+  });
+  try {
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      socket.once('error', reject);
+      socket.once('open', () => {
+        reject(new Error('The runner without an image epoch was admitted'));
+      });
+      socket.once('unexpected-response', (_request, response) => {
+        response.resume();
+        resolve(response.statusCode);
+      });
+    });
+    expect(status).toBe(401);
+    const failed = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+    expect(failed.status).toBe('failed');
+    expect(failed.sandbox?.statusReason).toContain(
+      `The sandbox image ${config.sandbox.image} is incompatible with this server`,
+    );
+    expect(failed.sandbox?.statusReason).toContain('Rebuild it with up --build');
   } finally {
     socket.terminate();
   }

@@ -15,8 +15,11 @@ import {
   type RunnerAgentLoginCodeResponse,
   type RunnerAgentLoginPrompt,
   type RunnerAgentLoginResult,
+  SANDBOX_RUNNER_EPOCH,
+  SANDBOX_RUNNER_EPOCH_HEADER,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { AuditService } from '../audit/audit.service.js';
 import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -25,7 +28,13 @@ import { RunnerTls } from '../runner-tls/runner-tls.service.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { AgentLoginRow } from '../db/schema.js';
 import { SealedValueError } from '../environment/environment-cipher.js';
-import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
+import {
+  createSandbox,
+  SANDBOX_PROVIDER,
+  SandboxImageIncompatibleError,
+  SandboxImageMissingError,
+  type SandboxProvider,
+} from '../sandbox/sandbox-provider.js';
 import { bearerToken } from '../sandboxes/runner-tokens.js';
 import { agentAccountError, AgentAccountsService } from './agent-accounts.service.js';
 import { agentLoginView } from './agent-login-view.js';
@@ -86,6 +95,7 @@ export class AgentLoginsService {
     @Inject(RunnerTls) private readonly runnerTls: RunnerTls,
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
     @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('agent-logins');
@@ -202,7 +212,7 @@ export class AgentLoginsService {
       .where('user_id', '=', userId)
       .executeTakeFirst();
     if (row === undefined) throw agentAccountError('not_found', 'No such sign-in');
-    return agentLoginView(row);
+    return agentLoginView(row, this.config.sandbox.agentsImage);
   }
 
   /**
@@ -282,11 +292,7 @@ export class AgentLoginsService {
     loginId: string,
   ): Promise<AgentLoginRunnerAuthorization> {
     const token = bearerToken(request.headers.authorization);
-    const remoteAddress = request.socket.remoteAddress;
-    const family = remoteAddress === undefined ? 0 : isIP(remoteAddress);
-    if (token === '' || remoteAddress === undefined || family === 0) {
-      return { ok: false, code: 'unauthorized' };
-    }
+    if (token === '') return { ok: false, code: 'unauthorized' };
     const login = await this.db
       .selectFrom('agent_logins')
       .selectAll()
@@ -294,19 +300,84 @@ export class AgentLoginsService {
       .where('token_hash', '=', hashToken(token))
       .executeTakeFirst();
     if (login === undefined) return { ok: false, code: 'unauthorized' };
-    if (!(ACTIVE_AGENT_LOGIN_STATUSES as readonly string[]).includes(login.status)) {
+    if (!isActive(login)) {
       return { ok: false, code: 'login_closed' };
     }
+    if (!(await this.isRunnerPeer(request, loginId, token))) {
+      return { ok: false, code: 'unauthorized' };
+    }
+    if (request.headers[SANDBOX_RUNNER_EPOCH_HEADER] !== SANDBOX_RUNNER_EPOCH) {
+      if (await this.failIncompatibleRunner(login, false)) {
+        await this.audit.record({
+          action: 'runner.token_refused',
+          actor: { kind: 'runner', sandboxId: login.id },
+          target: { kind: 'sandbox', id: login.id },
+          outcome: 'denied',
+          origin: this.audit.origin(request),
+          metadata: { scope: 'agent_login', code: 'login_closed', reason: 'image_incompatible' },
+        });
+      }
+      return { ok: false, code: 'login_closed' };
+    }
+    return { ok: true, login };
+  }
+
+  /**
+   * Recognizes a pre-sign-in runner trying the session event channel with a
+   * sign-in token. It remains unauthorized there.
+   *
+   * @param request - The refused upgrade, including its direct peer address.
+   * @returns The failed sign-in's id, or null if no starting sign-in owns this request.
+   */
+  async refuseEventRunner(
+    request: Pick<IncomingMessage, 'headers' | 'socket'>,
+  ): Promise<string | null> {
+    const token = bearerToken(request.headers.authorization);
+    if (token === '') return null;
+    const login = await this.db
+      .selectFrom('agent_logins')
+      .select(['id', 'token_hash'])
+      .where('status', '=', 'starting')
+      .where('token_hash', '=', hashToken(token))
+      .executeTakeFirst();
+    if (login === undefined || !(await this.isRunnerPeer(request, login.id, token))) return null;
+    return (await this.failIncompatibleRunner(login, true)) ? login.id : null;
+  }
+
+  private async isRunnerPeer(
+    request: Pick<IncomingMessage, 'socket'>,
+    loginId: string,
+    token: string,
+  ): Promise<boolean> {
+    const remoteAddress = request.socket.remoteAddress;
+    const family = remoteAddress === undefined ? 0 : isIP(remoteAddress);
+    if (remoteAddress === undefined || family === 0) return false;
     const addresses = await this.provider.runnerAddresses(loginId, token);
     const peers = new BlockList();
     for (const address of addresses) {
       const kind = isIP(address);
       if (kind !== 0) peers.addAddress(address, kind === 4 ? 'ipv4' : 'ipv6');
     }
-    if (!peers.check(remoteAddress, family === 4 ? 'ipv4' : 'ipv6')) {
-      return { ok: false, code: 'unauthorized' };
-    }
-    return { ok: true, login };
+    return peers.check(remoteAddress, family === 4 ? 'ipv4' : 'ipv6');
+  }
+
+  private async failIncompatibleRunner(
+    login: Pick<AgentLoginRow, 'id' | 'token_hash'>,
+    startingOnly: boolean,
+  ): Promise<boolean> {
+    return this.db.transaction().execute(async (tx) => {
+      const current = await this.lockLogin(tx, login.id);
+      if (
+        current === undefined ||
+        current.token_hash !== login.token_hash ||
+        !isActive(current) ||
+        (startingOnly && current.status !== 'starting')
+      ) {
+        return false;
+      }
+      await this.finish(tx, { loginId: login.id }, 'failed', 'image_incompatible');
+      return true;
+    });
   }
 
   /**
@@ -456,14 +527,6 @@ export class AgentLoginsService {
 
   private async reconcile(): Promise<void> {
     try {
-      const pending = await this.db
-        .selectFrom('agent_logins')
-        .select('id')
-        .where('status', '=', 'starting')
-        .where('provisioned_at', 'is', null)
-        .execute();
-      for (const { id } of pending) await this.provision(id);
-
       await this.db.transaction().execute(async (tx) => {
         const expired = await tx
           .selectFrom('agent_logins')
@@ -474,7 +537,26 @@ export class AgentLoginsService {
           .skipLocked()
           .execute();
         for (const { id } of expired) await this.finish(tx, { loginId: id }, 'expired');
+        const startupTimeout = `${this.config.sandbox.runnerConnectTimeoutSeconds.toString()} seconds`;
+        const timedOut = await tx
+          .selectFrom('agent_logins')
+          .select('id')
+          .where('status', '=', 'starting')
+          .where('created_at', '<=', sql<Date>`now() - ${startupTimeout}::interval`)
+          .forUpdate()
+          .skipLocked()
+          .execute();
+        for (const { id } of timedOut)
+          await this.finish(tx, { loginId: id }, 'failed', 'runner_timeout');
       });
+
+      const pending = await this.db
+        .selectFrom('agent_logins')
+        .select('id')
+        .where('status', '=', 'starting')
+        .where('provisioned_at', 'is', null)
+        .execute();
+      for (const { id } of pending) await this.provision(id);
 
       const running = await this.db
         .selectFrom('agent_logins')
@@ -572,33 +654,38 @@ export class AgentLoginsService {
         for (const { id } of superseded) await this.cleanupSandbox(tx, id, false);
         // A container a crashed attempt left behind has another token.
         await this.provider.remove(loginId, { removeVolume: false });
-        await this.provider.create({
-          sandboxId: loginId,
-          image: this.config.sandbox.agentsImage,
-          env: {
-            ...this.config.sandbox.runnerEnv,
-            ...this.runnerTls.environment(),
-            ORCH_SANDBOX_ID: loginId,
-            ORCH_RUNNER_TOKEN: token,
-            [AGENT_LOGIN_ENV]: row.agent,
-            [AGENT_HOME_ENV]: AGENT_HOME_DIR,
+        await createSandbox(
+          this.provider,
+          {
+            sandboxId: loginId,
+            image: this.config.sandbox.agentsImage,
+            env: {
+              ...this.config.sandbox.runnerEnv,
+              ...this.runnerTls.environment(),
+              ORCH_SANDBOX_ID: loginId,
+              ORCH_RUNNER_TOKEN: token,
+              [AGENT_LOGIN_ENV]: row.agent,
+              [AGENT_HOME_ENV]: AGENT_HOME_DIR,
+            },
+            resources: {
+              cpus: this.config.sandbox.cpus,
+              memoryBytes: this.config.sandbox.memoryBytes,
+              pidsLimit: this.config.sandbox.pidsLimit,
+            },
+            agentHome: { accountId: row.account_id },
           },
-          resources: {
-            cpus: this.config.sandbox.cpus,
-            memoryBytes: this.config.sandbox.memoryBytes,
-            pidsLimit: this.config.sandbox.pidsLimit,
-          },
-          agentHome: { accountId: row.account_id },
-        });
+          true,
+        );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.warn('agent sign-in sandbox failed', { loginId, message });
-        await this.finish(
-          tx,
-          { loginId },
-          'failed',
-          /no such image/i.test(message) ? 'cli_unavailable' : 'sandbox_failed',
-        );
+        const failure =
+          error instanceof SandboxImageIncompatibleError
+            ? 'image_incompatible'
+            : error instanceof SandboxImageMissingError || /no such image/i.test(message)
+              ? 'cli_unavailable'
+              : 'sandbox_failed';
+        await this.finish(tx, { loginId }, 'failed', failure);
         // The container may exist: the cleanup pass removes it.
         await tx
           .updateTable('agent_logins')

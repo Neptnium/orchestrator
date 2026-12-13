@@ -18,6 +18,8 @@ export interface SandboxSpec {
   sandboxId: string;
   /** Container image reference. */
   image: string;
+  /** Configured image reference for diagnostics when creating from a verified ID. */
+  imageReference?: string;
   /** Check that the runner bundle still exists before starting a custom image. */
   verifyRunner?: boolean;
   /** Require this existing workspace volume when recreating the compute unit. */
@@ -125,6 +127,49 @@ export class SandboxImageError extends Error {
   override readonly name = 'SandboxImageError';
 }
 
+/** A configured sandbox image is absent from the provider. */
+export class SandboxImageMissingError extends SandboxImageError {}
+
+/** A sandbox image carries a runner outside the server's compatibility epoch. */
+export class SandboxImageIncompatibleError extends SandboxImageError {}
+
+/**
+ * Explains how to replace a runner image of the wrong epoch.
+ *
+ * @param image - Configured image reference.
+ * @param agents - Whether the sandbox uses the agents base.
+ * @returns The actionable failure message.
+ */
+export function incompatibleSandboxImageMessage(image: string, agents: boolean): string {
+  const command = agents ? '--profile agents up --build' : 'up --build';
+  return `The sandbox image ${image} is incompatible with this server. Rebuild it with ${command}, or select an image built from the same version as the server.`;
+}
+
+/**
+ * Creates a sandbox with the provider's verified image reference when available.
+ *
+ * @param provider - The sandbox's provider.
+ * @param spec - The requested sandbox.
+ * @param agents - Whether the sandbox uses the agents base.
+ * @param signal - Cancellation signal of the owning attempt.
+ * @param imageName - Display reference, when preparation resolved it to an image ID.
+ * @returns The created sandbox handle.
+ * @throws SandboxImageError if the provider can verify the image and refuses it.
+ */
+export async function createSandbox(
+  provider: SandboxProvider,
+  spec: SandboxSpec,
+  agents: boolean,
+  signal?: AbortSignal,
+  imageName = spec.image,
+): Promise<SandboxHandle> {
+  const image = await provider.resolveRunnerImage?.(spec.image, agents, signal, imageName);
+  return provider.create(
+    image === undefined ? spec : { ...spec, image, imageReference: imageName },
+    signal,
+  );
+}
+
 /**
  * Creates and manages sandboxes: isolated environments where a runner and its
  * agents execute.
@@ -140,6 +185,17 @@ export class SandboxImageError extends Error {
 export interface SandboxProvider {
   /** Provider name stored in `sandboxes.provider`, for example `docker`. */
   readonly name: string;
+
+  /**
+   * Checks a locally inspectable runner image and returns its immutable reference.
+   * Providers without image metadata defer to the runner authentication check.
+   */
+  resolveRunnerImage?(
+    reference: string,
+    agents: boolean,
+    signal?: AbortSignal,
+    imageName?: string,
+  ): Promise<string>;
 
   /**
    * Pulls and verifies a project image against the installed official base.

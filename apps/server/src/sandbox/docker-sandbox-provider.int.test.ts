@@ -406,7 +406,7 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
     });
     expect(info.Config.Env).toContain('ORCH_TEST_TOKEN=not-a-real-secret-0123456789');
     expect(info.Config.Cmd).toEqual(SLEEP);
-    expect(info.Config.Image).toBe(IMAGE);
+    expect(info.Image).toBe((await docker.getImage(IMAGE).inspect()).Id);
   });
 
   it('refuses to touch a sandbox of another installation', async () => {

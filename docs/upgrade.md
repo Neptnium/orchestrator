@@ -98,6 +98,9 @@ custom sandbox images to the target release's base for new provisioning.
 3. Check health and the server logs. Confirm that existing sessions reconnect
    and that a new session uses the selected sandbox image.
 
+If you build from a checkout, rebuild after pulling an update with the same
+Compose profiles you use. Include `--profile agents` if you use real agents.
+
 The single-server stack has an interruption during recreation. For the
 `multi` profile, first pull with the active profiles, then replace each of
 `server` and `server-b` separately with

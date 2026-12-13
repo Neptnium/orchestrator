@@ -515,9 +515,10 @@ function EventRow({
       <td className={cx(CELL, 'max-w-[320px]')}>
         <div className="text-ink">{actionLabel(event.action)}</div>
         {details !== '' && (
-          <div className="clip mono text-meta text-ink-3" title={details}>
-            {details}
-          </div>
+          <details className="text-meta text-ink-3">
+            <summary className="cursor-pointer">Details</summary>
+            <div className="mono mt-1 [overflow-wrap:anywhere]">{details}</div>
+          </details>
         )}
       </td>
       <td className={cx(CELL, 'whitespace-nowrap')}>

@@ -20,6 +20,8 @@ import {
   MODEL_GATEWAY_API_OF_DRIVER,
   isTerminalSessionStatus,
   RUNNER_TOKEN_SCOPES,
+  SANDBOX_RUNNER_EPOCH,
+  SANDBOX_RUNNER_EPOCH_HEADER,
   SANDBOX_WAKE_ATTEMPT_ENV,
   SERVER_EVENT_TYPES,
   TERMINAL_SANDBOX_STATUSES,
@@ -31,6 +33,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import type { Job, JobWithMetadata } from 'pg-boss';
+import { AgentLoginsService } from '../agent-accounts/agent-logins.service.js';
 import { createSandboxCredentialKey } from '../agent-credentials/credential-seal.js';
 import { ANONYMOUS_ACTOR, SYSTEM_ACTOR } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -53,6 +56,8 @@ import { readModelRouting, residencyAllows } from '../model-gateway/model-routin
 import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
 import { RunnerTls } from '../runner-tls/runner-tls.service.js';
 import {
+  createSandbox,
+  incompatibleSandboxImageMessage,
   SANDBOX_PROVIDER,
   SandboxImageError,
   type SandboxHandle,
@@ -122,6 +127,7 @@ export class SandboxesService {
     @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(ServerInstances) private readonly servers: ServerInstances,
     @Inject(RunnerTls) private readonly runnerTls: RunnerTls,
+    @Inject(AgentLoginsService) private readonly agentLogins: AgentLoginsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('sandboxes');
@@ -349,7 +355,8 @@ export class SandboxesService {
           throw new SandboxImageError('The workspace volume is missing');
         await this.provider.remove(sandboxId, { removeVolume: false }, signal);
         await this.jobs.assertActive(tx, job, signal);
-        handle = await this.provider.create(
+        handle = await createSandbox(
+          this.provider,
           {
             sandboxId,
             image: prepared.image,
@@ -362,7 +369,9 @@ export class SandboxesService {
               ? {}
               : { agentHome: { accountId: agentHomeAccountId } }),
           },
+          sandbox.image === this.config.sandbox.agentsImage,
           signal,
+          sandbox.image_source?.kind === 'image' ? sandbox.image_source.reference : sandbox.image,
         );
         await this.jobs.assertActive(tx, job, signal);
         await this.provider.start(sandboxId, signal);
@@ -552,6 +561,36 @@ export class SandboxesService {
   }
 
   /**
+   * Fails startup after a refusal attributable to the current sandbox runner.
+   * During wake, leaves the session and its retained workspace available for retry.
+   *
+   * @param grant - The authenticated runner generation.
+   * @param message - Why the runner was refused.
+   */
+  async failRunnerStart(
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+    message: string,
+  ): Promise<void> {
+    const { sandboxId } = grant;
+    const ended = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockForEnd(tx, sandboxId);
+      if (
+        sandbox?.status !== 'starting' ||
+        sandbox.generation !== grant.generation ||
+        (await this.hasStoppingSession(tx, sandboxId))
+      ) {
+        return null;
+      }
+      if (sandbox.wake_attempt_id !== null) {
+        await this.markWakeFailed(tx, sandboxId, message);
+        return 'wake_failed' as const;
+      }
+      return this.markFailed(tx, sandboxId, 'provision_failed', message);
+    });
+    if (ended !== null) await this.afterFailure(sandboxId, ended);
+  }
+
+  /**
    * Settles a rejected initial orchestrator prompt and fails its worker atomically.
    * @param grant - The grant of the connection that received the command.
    * @param commandId - Rejected command.
@@ -615,9 +654,9 @@ export class SandboxesService {
   /**
    * Fails a sandbox whose runner cannot run its session: the session needs
    * a capability the runner did not announce (Setup steps without
-   * `scripts`, environment variables without `environment`). Its sessions
-   * end with `session.failed` (`provision_failed`, with the reason) and its
-   * container is removed, as after a provisioning failure.
+   * `scripts`, environment variables without `environment`). A refused wake
+   * records a retryable failure and keeps the session. Otherwise its sessions
+   * end with `session.failed` (`provision_failed`, with the reason).
    *
    * @param grant - The grant of the connection the runner announced its capabilities on.
    * @param message - Why, for the user (names the capability).
@@ -632,14 +671,21 @@ export class SandboxesService {
     const { sandboxId } = grant;
     const ended = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lockForEnd(tx, sandboxId);
+      const waking = sandbox?.status === 'starting' && sandbox.wake_attempt_id !== null;
       // Under the lock a hello takes too: a replaced connection ends nothing.
       if (
-        sandbox?.status !== 'running' ||
+        sandbox === undefined ||
+        (sandbox.status !== 'running' && !waking) ||
         sandbox.generation !== grant.generation ||
         connectionRefusal(sandbox, grant) !== null ||
+        (waking && (await this.hasStoppingSession(tx, sandboxId))) ||
         !isCurrent()
       ) {
         return null;
+      }
+      if (waking) {
+        await this.markWakeFailed(tx, sandboxId, message);
+        return 'wake_failed' as const;
       }
       return this.markFailed(tx, sandboxId, 'provision_failed', message);
     });
@@ -678,8 +724,12 @@ export class SandboxesService {
       .execute();
   }
 
-  private async afterFailure(sandboxId: string, ended: string[]): Promise<void> {
+  private async afterFailure(sandboxId: string, ended: string[] | 'wake_failed'): Promise<void> {
     this.bus.publish('sandbox.ended', { sandboxId });
+    if (ended === 'wake_failed') {
+      await this.notifySessions(sandboxId);
+      return;
+    }
     ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
     });
@@ -858,14 +908,11 @@ export class SandboxesService {
         .where('status', 'in', LIVE_STATUSES)
         .execute();
       for (const sandbox of live) {
-        let state: SandboxState;
-        try {
-          state = await this.provider.inspect(sandbox.id);
-        } catch (error) {
+        const state = await this.provider.inspect(sandbox.id).catch((error: unknown) => {
           this.logger.warn('inspect failed', { sandboxId: sandbox.id, error: String(error) });
-          continue;
-        }
-        if (state.status === 'exited' || state.status === 'missing') {
+          return null;
+        });
+        if (state?.status === 'exited' || state?.status === 'missing') {
           await this.recordCrash(sandbox.id, sandbox.generation, state);
         } else if (
           sandbox.status === 'starting' &&
@@ -874,7 +921,11 @@ export class SandboxesService {
         ) {
           continue;
         } else if (sandbox.status === 'starting' && this.connectTimedOut(sandbox)) {
-          await this.fail(sandbox.id, 'runner_timeout', 'The runner did not connect in time');
+          await this.fail(
+            sandbox.id,
+            'runner_timeout',
+            'The runner did not connect in time. Check that the sandbox image is current and the runner can reach the server.',
+          );
         }
       }
       await this.reconcileIdle();
@@ -1303,14 +1354,16 @@ export class SandboxesService {
    *
    * @param request - The request: its `Authorization` header and socket.
    * @param scope - The scope this use needs.
+   * @param channel - Whether this is the runner's event-channel upgrade.
    * @returns The sandbox and the token's grant, or the refusal.
    * @throws Error if the database or provider lookup fails.
    */
   async authorizeRunner(
     request: Pick<IncomingMessage, 'headers' | 'socket'>,
     scope: RunnerTokenScope,
+    channel: 'http' | 'upgrade' = 'http',
   ): Promise<RunnerAuthorization> {
-    const { authorization, sandboxId, reason } = await this.checkRunner(request, scope);
+    const { authorization, sandboxId, reason } = await this.checkRunner(request, scope, channel);
     if (!authorization.ok) {
       const origin = this.audit.origin(request);
       // Anyone who reaches a runner route can repeat a refusal, and a runner
@@ -1342,6 +1395,7 @@ export class SandboxesService {
    *
    * @param request - The request: its `Authorization` header and socket.
    * @param scope - The scope this use needs.
+   * @param channel - Whether this is the runner's event-channel upgrade.
    * @returns The result, the token's sandbox when it is known, and why it
    *   was refused (for the audit log).
    * @throws Error if the database or provider lookup fails.
@@ -1349,6 +1403,7 @@ export class SandboxesService {
   private async checkRunner(
     request: Pick<IncomingMessage, 'headers' | 'socket'>,
     scope: RunnerTokenScope,
+    channel: 'http' | 'upgrade',
   ): Promise<{ authorization: RunnerAuthorization; sandboxId: string | null; reason: string }> {
     const refuse = (
       code: RunnerAuthErrorCode,
@@ -1373,7 +1428,13 @@ export class SandboxesService {
       .select(['token.generation as token_generation', 'token.scopes as token_scopes'])
       .where('token.token_hash', '=', hashToken(token))
       .executeTakeFirst();
-    if (row === undefined) return refuse('unauthorized', 'unknown_token');
+    if (row === undefined) {
+      const loginId =
+        channel === 'upgrade' ? await this.agentLogins.refuseEventRunner(request) : null;
+      return loginId === null
+        ? refuse('unauthorized', 'unknown_token')
+        : refuse('unauthorized', 'sign_in_runner_on_events_channel', loginId);
+    }
     const { token_generation: generation, token_scopes: scopes, ...sandbox } = row;
     const grant: RunnerGrant = { sandboxId: sandbox.id, generation, scopes: parseScopes(scopes) };
     const refusal = grantRefusal(sandbox, grant);
@@ -1395,7 +1456,26 @@ export class SandboxesService {
       return refuse('unauthorized', 'wrong_address', sandbox.id);
     }
     if (!grant.scopes.includes(scope)) {
+      if (channel === 'upgrade' && sandbox.status === 'starting') {
+        await this.failRunnerStart(
+          grant,
+          'The sandbox runner token does not allow event connections. Restart the session to provision a new token.',
+        );
+      }
       return refuse('insufficient_scope', 'missing_scope', sandbox.id);
+    }
+    if (
+      channel === 'upgrade' &&
+      sandbox.status === 'starting' &&
+      request.headers[SANDBOX_RUNNER_EPOCH_HEADER] !== SANDBOX_RUNNER_EPOCH
+    ) {
+      const image =
+        sandbox.image_source?.kind === 'image' ? sandbox.image_source.reference : sandbox.image;
+      await this.failRunnerStart(
+        grant,
+        incompatibleSandboxImageMessage(image, sandbox.image === this.config.sandbox.agentsImage),
+      );
+      return refuse('unauthorized', 'image_incompatible', sandbox.id);
     }
     return { authorization: { ok: true, sandbox, grant }, sandboxId: sandbox.id, reason: 'ok' };
   }

@@ -122,6 +122,19 @@ export async function startServer(
   secretsProviders?: ExternalSecretsProviders,
 ): Promise<RunningServer> {
   registerConfigSecrets(config);
+  const resolveRunnerImage = sandboxProvider.resolveRunnerImage?.bind(sandboxProvider);
+  if (resolveRunnerImage !== undefined) {
+    const references = new Set([config.sandbox.image, config.sandbox.agentsImage]);
+    const problems = await Promise.allSettled(
+      [...references].map((image) =>
+        resolveRunnerImage(image, image === config.sandbox.agentsImage),
+      ),
+    );
+    const messages = problems.flatMap((result) =>
+      result.status === 'rejected' ? [String(result.reason)] : [],
+    );
+    if (messages.length > 0) logger.warn('Sandbox images need attention', { messages });
+  }
   const app = await NestFactory.create(
     AppModule.forRoot({
       config,

@@ -127,6 +127,10 @@ function composeAdminEnv(set) {
   return { ORCH_ADMIN_EMAIL, ORCH_ADMIN_PASSWORD };
 }
 
+function sandboxImageId() {
+  return docker('image', 'inspect', '--format', '{{.Id}}', `${PROJECT}-sandbox:local`);
+}
+
 function checkSandbox(container) {
   const volume = `${container}-data`;
   for (const [kind, name, format] of [
@@ -139,8 +143,7 @@ function checkSandbox(container) {
     log(`${kind} ${name} (orch.managed=true, orch.instance=${PROJECT})`);
   }
   assert(
-    docker('container', 'inspect', '--format', '{{.Config.Image}}', container) ===
-      `${PROJECT}-sandbox:local`,
+    docker('container', 'inspect', '--format', '{{.Image}}', container) === sandboxImageId(),
     'sandbox uses the e2e image',
   );
   const rawCapability = docker(
@@ -872,7 +875,10 @@ async function agentCredentialFlow(client) {
     100,
   );
   const [details] = JSON.parse(inspected);
-  assert(details.Config.Image === `${PROJECT}-sandbox:local`, 'the agents image has no agent CLI');
+  assert(
+    details.Image === sandboxImageId(),
+    'the credential sandbox uses the e2e image without an agent CLI',
+  );
   assert(
     details.Config.Env.some((entry) => entry.startsWith('ORCH_RUNNER_TOKEN=')),
     'docker inspect shows the container environment',

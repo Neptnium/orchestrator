@@ -33,6 +33,7 @@ import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
 import {
+  RUNNER_EPOCH_HEADERS,
   ApiClient,
   createTestDatabase,
   FakeRunner,
@@ -122,7 +123,7 @@ async function closedWith(runner: FakeRunner, code: string): Promise<void> {
 /** Opens the runner WebSocket and returns how the upgrade was refused. */
 function upgradeRefusal(token: string): Promise<{ status: number; code: unknown }> {
   const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
-    headers: { authorization: `Bearer ${token}` },
+    headers: { ...RUNNER_EPOCH_HEADERS, authorization: `Bearer ${token}` },
   });
   return new Promise((resolve, reject) => {
     socket.once('open', () => {
@@ -278,6 +279,10 @@ describe('runner token scopes', () => {
 
   it('refuses a token without the scope each route and the WebSocket need', async () => {
     const { sessionId, sandboxId, token } = await started('scopes');
+    const original = new FakeRunner(server.url, sandboxId, token);
+    cleanups.push(() => original.close());
+    await original.connect();
+    await original.close();
     await setScopes(sandboxId, ['git', 'agent_credential']);
     const withoutEvents = await routes(sessionId, token);
     const missing = { status: 403, code: 'insufficient_scope' };
@@ -371,7 +376,7 @@ describe('a token of an earlier sandbox generation', () => {
   it('refuses the hello of a connection upgraded before the sandbox moved on', async () => {
     const { sandboxId, token } = await started('hello');
     const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
-      headers: { authorization: `Bearer ${token}` },
+      headers: { ...RUNNER_EPOCH_HEADERS, authorization: `Bearer ${token}` },
     });
     cleanups.push(async () => {
       socket.terminate();

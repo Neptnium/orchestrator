@@ -6,6 +6,8 @@ import {
   AGENT_HOME_VOLUME_PREFIX,
   LABEL_PREFIX,
   SANDBOX_CONTAINER_PREFIX,
+  SANDBOX_RUNNER_EPOCH,
+  SANDBOX_RUNNER_EPOCH_LABEL,
   type SandboxRegistryCredential,
 } from '@app/protocol';
 import Docker from 'dockerode';
@@ -16,11 +18,15 @@ import {
   LABEL_MANAGED,
   LABEL_ROLE,
   LABEL_SANDBOX_ID,
+  LABEL_SANDBOX_IMAGE,
   SANDBOX_DATA_DIR,
   SANDBOX_ID_PATTERN,
 } from './sandbox-resources.js';
 import {
+  incompatibleSandboxImageMessage,
   SandboxImageError,
+  SandboxImageIncompatibleError,
+  SandboxImageMissingError,
   type ListedSandbox,
   type SandboxHandle,
   type SandboxImageBuild,
@@ -141,6 +147,7 @@ interface ImageInfo {
   RootFS?: { Layers?: string[] };
   Config?: {
     Entrypoint?: string[] | null;
+    Labels?: Record<string, string> | null;
     User?: string;
     Volumes?: Record<string, unknown> | null;
   };
@@ -444,7 +451,43 @@ export class DockerSandboxProvider implements SandboxProvider {
     };
   }
 
-  private async inspectImage(reference: string, signal: AbortSignal): Promise<ImageInfo | null> {
+  /**
+   * Verifies the image's runner epoch before provisioning, without pulling it.
+   *
+   * @param reference - Local tag, digest or image ID to inspect.
+   * @param agents - Whether this is an agents-based sandbox.
+   * @param signal - Cancellation signal of the owning attempt.
+   * @param imageName - Reference to show in errors.
+   * @returns The verified immutable image ID.
+   * @throws SandboxImageError for a missing or incompatible image or invalid metadata.
+   * @throws Error if the Docker inspection fails and provisioning may retry.
+   */
+  async resolveRunnerImage(
+    reference: string,
+    agents: boolean,
+    signal?: AbortSignal,
+    imageName = reference,
+  ): Promise<string> {
+    const image = await this.inspectImage(reference, signal).catch((error: unknown) => {
+      // Inspection errors are operational failures here. Keep the provisioning job's retries.
+      if (error instanceof SandboxImageError) throw new Error(error.message, { cause: error });
+      throw error;
+    });
+    if (image === null) {
+      const command = agents ? '--profile agents up --build' : 'up --build';
+      throw new SandboxImageMissingError(
+        `The sandbox image ${imageName} is missing. Build it with ${command}, or install the configured image.`,
+      );
+    }
+    if (image.Config?.Labels?.[SANDBOX_RUNNER_EPOCH_LABEL] !== SANDBOX_RUNNER_EPOCH) {
+      throw new SandboxImageIncompatibleError(incompatibleSandboxImageMessage(imageName, agents));
+    }
+    if (!IMAGE_ID.test(image.Id))
+      throw new SandboxImageError('Docker returned an invalid image ID');
+    return image.Id;
+  }
+
+  private async inspectImage(reference: string, signal?: AbortSignal): Promise<ImageInfo | null> {
     try {
       // dockerode's Image.inspect drops abortSignal before dialing.
       return await this.request(
@@ -578,7 +621,10 @@ export class DockerSandboxProvider implements SandboxProvider {
     const body: Docker.ContainerCreateOptions = {
       Image: spec.image,
       Env: Object.entries(spec.env).map(([key, value]) => `${key}=${value}`),
-      Labels: labels,
+      Labels:
+        spec.imageReference === undefined
+          ? labels
+          : { ...labels, [LABEL_SANDBOX_IMAGE]: spec.imageReference },
       HostConfig: {
         // A restricted sandbox's network is internal: no route out but the
         // egress proxy and the server, its only other members.
@@ -616,7 +662,11 @@ export class DockerSandboxProvider implements SandboxProvider {
           }),
         signal,
       );
-      this.logger?.log(`Created sandbox container ${handle.providerRef} (image ${spec.image})`);
+      const image =
+        spec.imageReference === undefined || spec.imageReference === spec.image
+          ? spec.image
+          : `${spec.imageReference}, ID ${spec.image}`;
+      this.logger?.log(`Created sandbox container ${handle.providerRef} (image ${image})`);
       return handle;
     } catch (error) {
       if (statusCodeOf(error) !== 409) {

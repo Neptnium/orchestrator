@@ -31,7 +31,9 @@ another replica is handling. Sandbox row and runner-token locks serialize
 lifecycle changes. A message accepted during the drain stays pending until
 a new generation has restored the agent conversation. A failed wake retains
 the workspace and the pending input. A new message or workspace request can
-request another attempt.
+request another attempt. The [sandbox image compatibility check](protocol.md#sandbox-image-compatibility)
+applies to the replacement compute. An incompatible image or a refused wake
+runner surfaces as a retryable wake failure in session details.
 
 The workspace volume holds the driver conversation ID and the runner's replay
 watermark. Claude Code uses ACP session load, Codex uses app-server thread

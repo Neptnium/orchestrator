@@ -23,6 +23,7 @@ import {
   ApiClient,
   createTestDatabase,
   FakeRunner,
+  RUNNER_EPOCH_HEADERS,
   SseReader,
   StubSandboxProvider,
   startTestServer,
@@ -818,12 +819,16 @@ describe('stop, crash and delete', () => {
 
   it('survives a client resetting a refused runner upgrade', async () => {
     const { port } = new URL(api.baseUrl);
+    const epochHeaders = Object.entries(RUNNER_EPOCH_HEADERS)
+      .map(([name, value]) => `${name}: ${value}\r\n`)
+      .join('');
     for (let i = 0; i < 5; i++) {
       await new Promise<void>((resolve) => {
         const socket = connect(Number(port), '127.0.0.1', () => {
           socket.write(
             'GET /api/runner HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
               'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+              epochHeaders +
               'Authorization: Bearer nope\r\n\r\n',
           );
           socket.resetAndDestroy();

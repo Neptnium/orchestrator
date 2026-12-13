@@ -10,6 +10,8 @@ import {
   parseServerMessage,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
+  SANDBOX_RUNNER_EPOCH,
+  SANDBOX_RUNNER_EPOCH_HEADER,
   type RunnerCommand,
   type RunnerMessage,
   type ServerMessage,
@@ -32,6 +34,9 @@ import type {
   SandboxState,
 } from '../src/sandbox/sandbox-provider.js';
 import { type RunningServer, startServer } from '../src/server.js';
+
+/** Declares a current image on a scripted runner's request. */
+export const RUNNER_EPOCH_HEADERS = { [SANDBOX_RUNNER_EPOCH_HEADER]: SANDBOX_RUNNER_EPOCH };
 
 export const ADMIN_EMAIL = 'admin@example.com';
 export const ADMIN_PASSWORD = 'test-password-1';
@@ -98,7 +103,13 @@ export class StubSandboxProvider implements SandboxProvider {
   readonly states = new Map<string, SandboxState>();
   readonly removed: { sandboxId: string; removeVolume: boolean }[] = [];
   failCreateWith: Error | null = null;
+  readonly imageRefusals = new Map<string, Error>();
   runnerAddress = '127.0.0.1';
+
+  resolveRunnerImage(reference: string): Promise<string> {
+    const refusal = this.imageRefusals.get(reference);
+    return refusal === undefined ? Promise.resolve(reference) : Promise.reject(refusal);
+  }
 
   create(spec: SandboxSpec): Promise<SandboxHandle> {
     if (this.failCreateWith !== null) return Promise.reject(this.failCreateWith);
@@ -301,7 +312,7 @@ export class FakeRunner {
   ): Promise<void> {
     this.welcome = null;
     const socket = new WebSocket(`${this.serverUrl.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
-      headers: { authorization: `Bearer ${this.token}` },
+      headers: { ...RUNNER_EPOCH_HEADERS, authorization: `Bearer ${this.token}` },
       ca: this.ca,
     });
     this.socket = socket;

@@ -1,10 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { SANDBOX_WAKE_ATTEMPT_ENV, type EventBody, type SessionDetail } from '@app/protocol';
+import {
+  RUNNER_WS_PATH,
+  SANDBOX_WAKE_ATTEMPT_ENV,
+  type EventBody,
+  type SessionDetail,
+} from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
 import { DATABASE, type Db } from '../src/db/database.js';
-import { SandboxImageError } from '../src/sandbox/sandbox-provider.js';
+import {
+  SandboxImageError,
+  SandboxImageIncompatibleError,
+} from '../src/sandbox/sandbox-provider.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -87,6 +96,23 @@ async function attached(name: string) {
     },
   ]);
   return { id: session.id, sandboxId, runner, oldToken };
+}
+
+async function asleep(name: string) {
+  const session = await attached(name);
+  const { id, sandboxId, runner } = session;
+  await age(id, sandboxId);
+  await tickBoth();
+  const command = await runner.nextCommand('sandbox.sleep');
+  await runner.emit(id, 3, [
+    { type: 'session.sleeping', payload: { commandId: command.commandId } },
+  ]);
+  await tickBoth();
+  const sleeping = await waitFor(async () => {
+    const row = await sandbox(sandboxId);
+    return row.status === 'sleeping' ? row : undefined;
+  }, 'sandbox asleep');
+  return { ...session, sleeping };
 }
 
 it('uses an indexed sandbox and timestamp range to check recent command activity', async () => {
@@ -261,18 +287,7 @@ it('keeps an open turn awake, then sends one sleep command across replicas and q
 });
 
 it('wakes on Files access and preserves the conversation and pending commands after a failed start', async () => {
-  const { id, sandboxId, runner } = await attached('idle failure');
-  await age(id, sandboxId);
-  await tickBoth();
-  const command = await runner.nextCommand('sandbox.sleep');
-  await runner.emit(id, 3, [
-    { type: 'session.sleeping', payload: { commandId: command.commandId } },
-  ]);
-  await tickBoth();
-  await waitFor(
-    async () => (await sandbox(sandboxId)).status === 'sleeping' || undefined,
-    'sandbox asleep',
-  );
+  const { id, sandboxId } = await asleep('idle failure');
 
   expect((await api.request('GET', `/api/sessions/${id}/workspace/git`)).status).toBe(503);
   await tickBoth();
@@ -303,19 +318,121 @@ it('wakes on Files access and preserves the conversation and pending commands af
   );
 });
 
-it('allows recovery to attach a retained workspace during wake when the runner buffer is lost', async () => {
-  const { id, sandboxId, runner } = await attached('idle recovery');
-  await age(id, sandboxId);
+it('checks the image and fails a refused replacement without ending the waking session', async () => {
+  const { id, sandboxId, sleeping } = await asleep('incompatible wake image');
+  const path = `/api/sessions/${id}`;
+  const message = `The sandbox image ${sleeping.image} is incompatible with this server`;
+  provider.imageRefusals.set(sleeping.image, new SandboxImageIncompatibleError(message));
+  try {
+    await api.json('POST', `${path}/prompts`, { text: 'wake with a stale image' });
+    await tickBoth();
+    const refused = await waitFor(async () => {
+      const row = await sandbox(sandboxId);
+      return row.status === 'wake_failed' ? row : undefined;
+    }, 'image preflight refused wake');
+    expect(refused.status_reason).toBe(message);
+    expect((await provider.inspect(sandboxId)).status).toBe('missing');
+    expect(refused.volume_ref).toBe(sleeping.volume_ref);
+  } finally {
+    provider.imageRefusals.delete(sleeping.image);
+  }
+
+  await api.json('POST', `${path}/prompts`, { text: 'retry with a replacement runner' });
   await tickBoth();
-  const command = await runner.nextCommand('sandbox.sleep');
-  await runner.emit(id, 3, [
-    { type: 'session.sleeping', payload: { commandId: command.commandId } },
-  ]);
   await tickBoth();
   await waitFor(
-    async () => (await sandbox(sandboxId)).status === 'sleeping' || undefined,
-    'sandbox asleep',
+    async () => (await sandbox(sandboxId)).status === 'starting' || undefined,
+    'replacement starts',
   );
+  expect(provider.specs.get(sandboxId)?.existingVolumeRef).toBe(sleeping.volume_ref);
+
+  const socket = new WebSocket(`${servers[1]!.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
+    headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+  });
+  try {
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      socket.once('error', reject);
+      socket.once('open', () => {
+        reject(new Error('The wake runner without an epoch was admitted'));
+      });
+      socket.once('unexpected-response', (_request, response) => {
+        response.resume();
+        resolve(response.statusCode);
+      });
+    });
+    expect(status).toBe(401);
+  } finally {
+    socket.terminate();
+  }
+  const detail = await api.json<SessionDetail>('GET', path);
+  expect(detail.status).toBe('ready');
+  expect(detail.sandbox?.status).toBe('wake_failed');
+  expect(detail.sandbox?.statusReason).toContain(message);
+  expect(detail.sandbox?.statusReason).toContain('Rebuild');
+  expect((await sandbox(sandboxId)).volume_ref).toBe(sleeping.volume_ref);
+  const pending = await db
+    .selectFrom('runner_commands')
+    .select('id')
+    .where('sandbox_id', '=', sandboxId)
+    .where('kind', '=', 'session.prompt')
+    .where('status', '=', 'pending')
+    .execute();
+  expect(pending).toHaveLength(2);
+});
+
+it('fails a wake promptly when a replacement runner cannot attach the retained workspace', async () => {
+  const { id, sandboxId, sleeping } = await asleep('unsupported wake recovery');
+  const path = `/api/sessions/${id}`;
+  expect((await api.request('GET', `${path}/workspace/tree`)).status).toBe(503);
+  await tickBoth();
+  await waitFor(
+    async () => (await sandbox(sandboxId)).status === 'starting' || undefined,
+    'replacement starts',
+  );
+  const token = provider.tokenOf(sandboxId);
+  const recovering = new FakeRunner(servers[0]!.url, sandboxId, token);
+  runners.push(recovering);
+  await recovering.connect([], ['sandbox.sleep', 'session.recovery'], [id]);
+  // Leave the recovery attach queued for the next connection.
+  await waitFor(
+    () =>
+      recovering.received.find(
+        (frame) => frame.type === 'command' && frame.command.kind === 'session.attach',
+      ),
+    'pending recovery attach',
+  );
+  await recovering.close();
+
+  const unsupported = new FakeRunner(servers[1]!.url, sandboxId, token);
+  runners.push(unsupported);
+  await unsupported.connect([], ['sandbox.sleep']);
+  const failed = await waitFor(
+    async () => {
+      const row = await sandbox(sandboxId);
+      return row.status === 'wake_failed' ? row : undefined;
+    },
+    'unsupported wake attach refused',
+    3_000,
+  );
+  expect(failed.status_reason).toContain('The runner does not support session recovery');
+  expect(failed.volume_ref).toBe(sleeping.volume_ref);
+  const detail = await api.json<SessionDetail>('GET', path);
+  expect(detail.status).toBe('provisioning');
+  expect(detail.sandbox?.status).toBe('wake_failed');
+
+  expect((await api.request('GET', `${path}/workspace/tree`)).status).toBe(503);
+  await tickBoth();
+  await tickBoth();
+  await waitFor(
+    async () => (await sandbox(sandboxId)).status === 'starting' || undefined,
+    'recovery retries after the refused wake',
+  );
+  expect(provider.tokenOf(sandboxId)).not.toBe(token);
+  expect(provider.specs.get(sandboxId)?.existingVolumeRef).toBe(sleeping.volume_ref);
+});
+
+it('allows recovery to attach a retained workspace during wake when the runner buffer is lost', async () => {
+  const { id, sandboxId } = await asleep('idle recovery');
   expect((await api.request('GET', `/api/sessions/${id}/workspace/tree`)).status).toBe(503);
   await tickBoth();
   await waitFor(

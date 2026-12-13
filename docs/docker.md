@@ -72,12 +72,20 @@ proxy and Postgres cannot be reached (they are on other compose networks).
 The e2e checks that last point from inside a sandbox's browser, by service
 name and by container address (step 9b).
 
-The official bases must already be present on the Docker host. To use
-custom images, see [Project sandbox images](sandbox-images.md). The server
-pulls allowlisted references or builds a repository context, then creates the
-container by verified image ID. Registry auth is sent in the Docker
-`X-Registry-Auth` header. Build requests contain the context without runtime
-credentials.
+The official bases must already be present on the Docker host. The server
+verifies the selected image and creates the container by immutable image ID.
+The `IMAGE` column in `docker ps` may show the ID. The container's
+`orch.sandbox.image` label and the creation log carry the configured
+reference. To show both in the container list, run
+
+```sh
+docker ps --filter label=orch.sandbox.id --format '{{.Names}} {{.Label "orch.sandbox.image"}} {{.Image}}'
+```
+
+For custom images, the server pulls an allowlisted reference or builds a
+repository context. Registry auth is sent in the Docker `X-Registry-Auth`
+header. Build requests contain the context without runtime credentials. See
+[Project sandbox images](sandbox-images.md).
 
 ### Idempotency
 
