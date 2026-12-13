@@ -7,11 +7,25 @@ import {
   type PolicyLayers,
   type PolicySettings,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { organizationActor, organizationError, requireAction } from './organization-access.js';
 import { lockOrganization } from './organizations.service.js';
 import { projectPolicyViolations } from './policy-checks.js';
+
+// Keep long-running provisioning transactions outside the organization row's
+// governance lock. Readers acquire the instance scope before the organization.
+async function lockPolicyScope(db: DbOrTx, organizationId: string | null, shared: boolean) {
+  const scope =
+    organizationId === null ? 'instance' : `organization.${organizationId.toLowerCase()}`;
+  const key = `orch.policies.${scope}`;
+  if (shared) {
+    await sql`select pg_advisory_xact_lock_shared(hashtextextended(${key}, 0))`.execute(db);
+  } else {
+    await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(db);
+  }
+}
 
 /** The Postgres policy store shared by every settings and session entry point. */
 @Injectable()
@@ -29,17 +43,23 @@ export class OrganizationPoliciesService {
    * @returns Policies in enforcement order.
    */
   async layers(db: DbOrTx, organizationId: string | null, lock = false): Promise<PolicyLayers> {
-    const defaults = db.selectFrom('instance_policy_defaults').select('policy');
-    const instance = await (lock ? defaults.forShare() : defaults).executeTakeFirstOrThrow();
+    if (lock) {
+      await lockPolicyScope(db, null, true);
+      if (organizationId !== null) await lockPolicyScope(db, organizationId, true);
+    }
+    const instance = await db
+      .selectFrom('instance_policy_defaults')
+      .select('policy')
+      .executeTakeFirstOrThrow();
     const layers: PolicyLayers = [
       { scope: 'instance', policy: OrganizationPolicySchema.parse(instance.policy) },
     ];
     if (organizationId !== null) {
-      const organization = db
+      const row = await db
         .selectFrom('organizations')
         .select('policy')
-        .where('id', '=', organizationId);
-      const row = await (lock ? organization.forShare() : organization).executeTakeFirst();
+        .where('id', '=', organizationId)
+        .executeTakeFirst();
       if (row === undefined) throw organizationError('not_found');
       layers.push({ scope: 'organization', policy: OrganizationPolicySchema.parse(row.policy) });
     }
@@ -64,11 +84,13 @@ export class OrganizationPoliciesService {
           { instanceAdmin: user.admin === true, role: null },
           'instance.policies.manage',
         );
+        await lockPolicyScope(tx, null, false);
         await tx
           .updateTable('instance_policy_defaults')
           .set({ policy: JSON.stringify(policy) })
           .execute();
       } else {
+        await lockPolicyScope(tx, organizationId, false);
         await lockOrganization(tx, organizationId);
         requireAction(
           await organizationActor(tx, organizationId, user),

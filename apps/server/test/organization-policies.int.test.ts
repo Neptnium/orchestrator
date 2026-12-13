@@ -11,6 +11,7 @@ import {
   type PolicySettings,
   type Project,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { ProjectSandboxImages } from '../src/sandbox/project-sandbox-images.service.js';
 import { FakeGitHub, type FakeRepository } from './fake-github.js';
@@ -128,6 +129,72 @@ it('authorizes organization admins by membership and instance defaults by instan
       { action: 'instance.policy_defaults_update', outcome: 'success', organization_id: null },
     ]),
   );
+});
+
+it('lets governance writes finish during provisioning while policy writes wait', async () => {
+  const org = await test.api.json<{ id: string }>('POST', '/api/organizations', {
+    name: randomUUID(),
+  });
+  const project = await createProject(test.api, { organizationId: org.id });
+  let releaseCreate!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    releaseCreate = resolve;
+  });
+  let provisioning = false;
+  const create = test.provider.create.bind(test.provider);
+  vi.spyOn(test.provider, 'create').mockImplementation(async (spec) => {
+    provisioning = true;
+    await paused;
+    return create(spec);
+  });
+
+  let governance: Promise<Response> | undefined;
+  let policyWrites: Promise<Response>[] = [];
+  try {
+    await createSession(test.api, { projectId: project.id });
+    await waitFor(() => provisioning || undefined, 'sandbox provider to reach create');
+    let status: number | undefined;
+    governance = test.api
+      .request('POST', '/api/projects', {
+        name: randomUUID(),
+        organizationId: org.id,
+        repoUrl: project.repoUrl,
+        defaultBranch: 'main',
+      })
+      .then((response) => {
+        status = response.status;
+        return response;
+      });
+    const governanceOutcome = await waitFor(async () => {
+      if (status !== undefined) return status;
+      const { rows } = await sql<{ waiting: boolean }>`
+        select exists (
+          select 1 from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+            and query like 'select % from "organizations" %for no key update%'
+        ) as waiting
+      `.execute(test.db);
+      return rows[0]?.waiting === true ? 'blocked on the organization row' : undefined;
+    }, 'project creation to finish or wait on the organization row');
+    expect(governanceOutcome).toBe(201);
+
+    policyWrites = [
+      test.api.request('PUT', policyPath(org.id.toUpperCase()), { maxApprovalMode: 'auto' }),
+      test.api.request('PUT', DEFAULTS_PATH, { maxApprovalMode: 'approve_for_me' }),
+    ];
+    await waitFor(async () => {
+      const { rows } = await sql<{ waiting: number }>`
+        select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'
+          and query like 'select pg_advisory_xact_lock(%'
+      `.execute(test.db);
+      return rows[0]?.waiting === 2 ? true : undefined;
+    }, 'both policy writes to wait for provisioning');
+  } finally {
+    releaseCreate();
+    await Promise.all([governance, ...policyWrites]);
+  }
+  expect((await Promise.all(policyWrites)).map((response) => response.status)).toEqual([200, 200]);
 });
 
 it('reports legacy settings, lets admins repair them by section and refuses starts until repaired', async () => {
