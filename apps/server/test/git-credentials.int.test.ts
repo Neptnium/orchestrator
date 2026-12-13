@@ -24,7 +24,10 @@ import {
   GIT_CREDENTIAL_RATE_WINDOW_MS,
 } from '../src/git-credentials/git-credentials.service.js';
 import { secrets } from '../src/common/secrets.js';
+import { GIT_HOST_PROVIDER, type GitHostProvider } from '../src/git-host/git-host-provider.js';
+import { GitHubSourceControlKit } from '../src/github/github-source-control-kit.js';
 import type { RunningServer } from '../src/server.js';
+import { SourceControlService } from '../src/source-control/source-control.service.js';
 import { FakeGitHub, type FakeRepository } from './fake-github.js';
 import {
   ApiClient,
@@ -1093,6 +1096,57 @@ describe('git credentials on a server with a GitHub App', () => {
     expect(shown.sourceControl?.limitations).toContainEqual(
       expect.objectContaining({ capability: 'repository_push', reason: 'push_refused' }),
     );
+  });
+
+  it('hands out no credential of a connection removed while its token was being issued', async () => {
+    // A connection from the settings on the same host, served (in this test)
+    // by the fake App's client: it ranks before the environment's App.
+    const connectionId = randomUUID();
+    await query(
+      database.url,
+      `insert into source_control_connections
+         (id, provider, vcs, base_url, display_name, status, details, capabilities, limitations, reach)
+       values ($1, 'github', 'git', 'https://github.example', 'Stored', 'connected', '{}',
+         '["repository_fetch", "repository_push"]', '[]', '[{"account": "acme", "repositories": "all"}]')`,
+      [connectionId],
+    );
+    const environment = server.app.get<GitHostProvider>(GIT_HOST_PROVIDER);
+    const build = vi
+      .spyOn(server.app.get(GitHubSourceControlKit), 'build')
+      .mockImplementation(() => Promise.resolve(environment));
+    try {
+      const from = await worker('removed meanwhile');
+      // The token request takes a while; the admin removes the connection meanwhile.
+      const asked = fake.requestsTo('POST', /\/access_tokens$/).length;
+      fake.failNext({ method: 'POST', path: /\/access_tokens$/, delayMs: 800 });
+      const pending = credential(from);
+      await waitFor(
+        () => (fake.requestsTo('POST', /\/access_tokens$/).length > asked ? true : undefined),
+        'the token request',
+      );
+      expect(
+        (await api.request('DELETE', `/api/source-control/connections/${connectionId}`)).status,
+      ).toBe(204);
+      const answer = await pending;
+      expect(answer.status).toBe(501);
+      expect(GitCredentialErrorSchema.parse(answer.body)).toMatchObject({ code: 'not_configured' });
+      // The token exists at the host: recorded as issued, so the removal waits for it.
+      const rows = await issuances(from.session.id);
+      expect(rows.map((row) => [row.outcome, row.connection_id])).toEqual([
+        ['issued', connectionId],
+      ]);
+      await server.app.get(SourceControlService).runCleanup({ connectionId });
+      expect(
+        await query(database.url, 'select id from source_control_connections where id = $1', [
+          connectionId,
+        ]),
+      ).toHaveLength(1);
+    } finally {
+      build.mockRestore();
+      await query(database.url, 'delete from source_control_connections where id = $1', [
+        connectionId,
+      ]);
+    }
   });
 
   it('answers the failures of the git host with their codes, and records them', async () => {

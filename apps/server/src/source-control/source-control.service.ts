@@ -29,6 +29,14 @@ import { deleteSourceControlStates, pruneSourceControlStates } from './source-co
 export const SOURCE_CONTROL_CHECK_INTERVAL_MS = 55 * 60 * 1000;
 
 /**
+ * How long a credential request whose outcome is not recorded yet
+ * (`pending`) keeps its connection's secrets, in milliseconds: the life of a
+ * token (an hour on GitHub). A request that never completes (the server
+ * stopped in between) stops counting then.
+ */
+export const PENDING_ISSUANCE_MS = 60 * 60 * 1000;
+
+/**
  * How long the cleanup of a removed connection retries the revocation of its
  * provider grant before it deletes the secrets anyway, in milliseconds.
  */
@@ -283,21 +291,36 @@ export class SourceControlService {
   /**
    * Tells until when a connection's sandbox tokens may still be used.
    *
+   * @remarks
+   * An issued token counts until it is settled or its expiry passes. A
+   * request still `pending` counts too, until {@link PENDING_ISSUANCE_MS}
+   * after it was asked: the provider may be issuing its token right now,
+   * and the credential route records it as issued even when the connection
+   * was removed meanwhile (it is then never handed out).
+   *
    * @param db - Connection or transaction.
    * @param connectionId - The connection.
-   * @returns The latest expiry of a token that is neither settled nor
-   *   expired, or null when none is outstanding.
+   * @returns The latest time one of them may still be used, or null when
+   *   none is outstanding.
    */
   private async outstandingUntil(db: DbOrTx, connectionId: string): Promise<Date | null> {
-    const row = await db
-      .selectFrom('git_credential_issuances')
-      .select(sql<Date | null>`max(coalesce(provider_expires_at, token_expires_at))`.as('until'))
-      .where('connection_id', '=', connectionId)
-      .where('outcome', '=', 'issued')
-      .where('revocation_settled_at', 'is', null)
-      .where(sql<boolean>`coalesce(provider_expires_at, token_expires_at) > now()`)
-      .executeTakeFirst();
-    return row?.until ?? null;
+    const { rows } = await sql<{ until: Date | null }>`
+      select max(until) as until from (
+        select coalesce(provider_expires_at, token_expires_at) as until
+        from git_credential_issuances
+        where connection_id = ${connectionId}
+          and outcome = 'issued'
+          and revocation_settled_at is null
+          and coalesce(provider_expires_at, token_expires_at) > now()
+        union all
+        select created_at + make_interval(secs => ${PENDING_ISSUANCE_MS / 1000})
+        from git_credential_issuances
+        where connection_id = ${connectionId}
+          and outcome = 'pending'
+          and created_at > now() - make_interval(secs => ${PENDING_ISSUANCE_MS / 1000})
+      ) outstanding
+    `.execute(db);
+    return rows[0]?.until ?? null;
   }
 
   private toDto(record: SourceControlConnectionRecord): SourceControlConnection | null {

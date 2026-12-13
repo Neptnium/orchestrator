@@ -2431,7 +2431,9 @@ its authorization until the sandbox tokens it issued can no longer be used.
    token under the row lock as usual when it is needed.
    - **Outstanding:** every row of `git_credential_issuances` of that
      connection whose token is neither confirmed revoked nor past the
-     provider's own expiry. On GitLab that expiry is the `expires_at` date;
+     provider's own expiry, and every request of it still `pending` (the
+     provider may be issuing its token) for an hour after it was asked. A
+     token issued after the removal is recorded but never handed out. On GitLab that expiry is the `expires_at` date;
      on GitHub it is the hour of an installation token, which GitHub cannot
      revoke by id, so its rows simply wait for that hour.
    - **The retry:** each revocation is a pg-boss job, retried with backoff

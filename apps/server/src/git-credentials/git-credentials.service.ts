@@ -4,6 +4,7 @@ import {
   decideGitCredential,
   GIT_CREDENTIAL_FRESH_INTERVAL_MS,
   GIT_CREDENTIAL_MIN_VALIDITY_MS,
+  ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
   type GitCredentialErrorCode,
   type GitCredentialRequest,
   type GitCredentialResponse,
@@ -243,12 +244,22 @@ export class GitCredentialsService {
     }
     // Recorded before it is handed out: a token whose record could not be
     // completed is not answered (it is never used and expires).
-    await this.settle(prepared.issuanceId, {
+    const live = await this.settle(prepared.issuanceId, {
       outcome: 'issued',
       expiresAt: answer.expiresAt,
       connectionId: served.connectionId,
       access: served.access,
     });
+    if (!live) {
+      // Removed while the provider issued it: recorded (the removal waits for
+      // it), never handed out.
+      this.logger.warn('git credential not handed out: its connection was removed', {
+        ...fields,
+        repository,
+        connectionId: served.connectionId,
+      });
+      throw new GitCredentialRefusal('not_configured');
+    }
     this.logger.info('git credential issued', {
       ...fields,
       repository,
@@ -525,6 +536,8 @@ export class GitCredentialsService {
    * @param issuanceId - Row written by {@link GitCredentialsService.prepare}.
    * @param result - How the request ended; an issued credential also names the
    *   connection that issued it and the access it carries.
+   * @returns False when an issued credential's connection was removed
+   *   meanwhile: the token is recorded but must not be handed out.
    */
   private async settle(
     issuanceId: string,
@@ -536,20 +549,37 @@ export class GitCredentialsService {
           access: 'read' | 'write';
         }
       | { outcome: 'failed'; errorCode: GitCredentialErrorCode },
-  ): Promise<void> {
-    await this.db
-      .updateTable('git_credential_issuances')
-      .set({
-        outcome: result.outcome,
-        error_code: result.outcome === 'failed' ? result.errorCode : null,
-        token_expires_at: result.outcome === 'issued' ? result.expiresAt : null,
-        completed_at: sql<Date>`now()`,
-        ...(result.outcome === 'issued'
-          ? { connection_id: result.connectionId, access: result.access }
-          : {}),
-      })
-      .where('id', '=', issuanceId)
-      .execute();
+  ): Promise<boolean> {
+    return this.db.transaction().execute(async (tx) => {
+      // The serving connection's row, shared-locked: a removal (an update of
+      // that row) either committed before, and the token is not handed out,
+      // or waits for this transaction and then counts the issued token as
+      // outstanding. The environment's App has no row and is never removed.
+      const live =
+        result.outcome !== 'issued' ||
+        result.connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID ||
+        (await tx
+          .selectFrom('source_control_connections')
+          .select('id')
+          .where('id', '=', result.connectionId)
+          .where('removed_at', 'is', null)
+          .forShare()
+          .executeTakeFirst()) !== undefined;
+      await tx
+        .updateTable('git_credential_issuances')
+        .set({
+          outcome: result.outcome,
+          error_code: result.outcome === 'failed' ? result.errorCode : null,
+          token_expires_at: result.outcome === 'issued' ? result.expiresAt : null,
+          completed_at: sql<Date>`now()`,
+          ...(result.outcome === 'issued'
+            ? { connection_id: result.connectionId, access: result.access }
+            : {}),
+        })
+        .where('id', '=', issuanceId)
+        .execute();
+      return live;
+    });
   }
 }
 
