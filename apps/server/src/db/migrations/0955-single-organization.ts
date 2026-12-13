@@ -111,6 +111,13 @@ async function consolidate(db: Db, id: string): Promise<void> {
     .where('organization_id', '!=', id)
     .execute();
 
+  // Grant removal looks up outstanding credentials by organization.
+  await db
+    .updateTable('git_credential_issuances')
+    .set({ organization_id: id })
+    .where('organization_id', '!=', id)
+    .execute();
+
   const dropped = await discardedConfiguration(db, id);
   const organizations = await db
     .deleteFrom('organizations')

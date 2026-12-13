@@ -2556,6 +2556,12 @@ configuration. The migration logs discarded organization ids and counts
 of discarded configuration, including invitations and repository grants.
 Recovery of discarded configuration requires a pre-upgrade backup.
 
+Credential issuance records move to the surviving organization so
+subsequent grant removals can revoke their outstanding tokens. During
+the upgrade, revoke any unexpired GitLab tokens covered only by
+discarded grants at the provider. Those tokens remain usable until
+provider revocation or expiry.
+
 ## Session metadata
 
 Fields of `SessionSummary` added for the sidebar, the board and the

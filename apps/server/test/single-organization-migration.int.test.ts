@@ -19,6 +19,7 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
   const project = randomUUID();
   const session = randomUUID();
   const webhook = randomUUID();
+  const issuance = randomUUID();
   try {
     const migrations = await migrationProvider.getMigrations();
     const earlier = Object.fromEntries(
@@ -78,6 +79,30 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
       insert into project_webhooks (id, project_id, origin, events, allow_private, sealed_config, key_id)
       values (${webhook}, ${project}, 'https://example.test', '{}', false, ''::bytea, 'fixture')
     `.execute(db);
+    await db
+      .insertInto('git_credential_issuances')
+      .values({
+        id: issuance,
+        request_id: randomUUID(),
+        session_id: session,
+        sandbox_id: randomUUID(),
+        owner_id: upgraded,
+        project_id: project,
+        organization_id: dropped,
+        git_host: 'gitlab',
+        connection_id: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+        repository: 'team/project',
+        canonical_repository: 'team/project',
+        operation: 'fetch',
+        access: 'read',
+        fresh: false,
+        outcome: 'issued',
+        provider_token_id: '1',
+        provider_token_kind: 'project_access_token',
+        provider_project_id: '42',
+        provider_expires_at: sql<Date>`now() + interval '1 hour'`,
+      })
+      .execute();
     await db.insertInto('repository_grant_migration').values({ project_id: project }).execute();
     await db
       .insertInto('repository_grants')
@@ -124,6 +149,18 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
     expect(await db.selectFrom('sessions').select(['id', 'project_id']).execute()).toEqual([
       { id: session, project_id: project },
     ]);
+    expect(
+      await db
+        .selectFrom('git_credential_issuances')
+        .select(['project_id', 'organization_id', 'provider_token_id', 'revocation_settled_at'])
+        .where('id', '=', issuance)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      project_id: project,
+      organization_id: kept,
+      provider_token_id: '1',
+      revocation_settled_at: null,
+    });
     expect((await sql`select id, project_id from project_webhooks`.execute(db)).rows).toEqual([
       { id: webhook, project_id: project },
     ]);
