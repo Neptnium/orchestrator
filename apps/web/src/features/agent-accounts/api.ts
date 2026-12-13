@@ -87,11 +87,12 @@ export function setDefaultAgentAccount(
  * `POST /api/agent-accounts/logins`: starts the agent CLI's own sign-in.
  *
  * @param agent - The agent.
+ * @param accountId - Existing sign-in account to retry, when provided.
  * @returns The sign-in.
  * @throws ApiRequestError `encryption_key_missing` or `limit_reached`.
  */
-export function startAgentLogin(agent: AgentLoginAgent): Promise<AgentLogin> {
-  return apiJson('POST', AGENT_LOGINS_PATH, AgentLoginSchema, { agent });
+export function startAgentLogin(agent: AgentLoginAgent, accountId?: string): Promise<AgentLogin> {
+  return apiJson('POST', AGENT_LOGINS_PATH, AgentLoginSchema, { agent, accountId });
 }
 
 /**

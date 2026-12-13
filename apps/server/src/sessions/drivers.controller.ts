@@ -1,4 +1,4 @@
-import { Controller, Get, Inject, NotFoundException, Param } from '@nestjs/common';
+import { Controller, Get, Inject, NotFoundException, Param, Query } from '@nestjs/common';
 import {
   agentAllowlistViolation,
   IdSchema,
@@ -27,21 +27,37 @@ export class DriversController {
   /**
    * Lists drivers available for a project-less session.
    * @param user - Authenticated user.
+   * @param accountId - Optional account whose model catalog is requested.
+   * @param organizationId - Organization in which the caller is choosing an account.
    * @returns One entry per driver.
    */
   @Get('drivers')
-  list(@CurrentUser() user: Me): Promise<DriverInfo[]> {
-    return this.catalog(user.id, null);
+  list(
+    @CurrentUser() user: Me,
+    @Query('accountId') accountId?: unknown,
+    @Query('organizationId') organizationId?: unknown,
+  ): Promise<DriverInfo[]> {
+    return this.catalog(
+      user.id,
+      null,
+      parseInput(IdSchema.optional(), accountId)?.toLowerCase(),
+      parseInput(IdSchema.optional(), organizationId)?.toLowerCase() ?? null,
+    );
   }
 
   /**
    * Lists drivers and allowed model choices for sessions in a project.
    * @param user - Authenticated user.
    * @param id - Project id.
+   * @param accountId - Optional account whose model catalog is requested.
    * @returns One entry per driver.
    */
   @Get('projects/:id/drivers')
-  async forProject(@CurrentUser() user: Me, @Param('id') id: string): Promise<DriverInfo[]> {
+  async forProject(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('accountId') accountId?: unknown,
+  ): Promise<DriverInfo[]> {
     const project = await this.db
       .selectFrom('projects')
       .select('organization_id')
@@ -49,13 +65,26 @@ export class DriversController {
       .where(projectMembership(user.id))
       .executeTakeFirst();
     if (project === undefined) throw new NotFoundException('Project not found');
-    return this.catalog(user.id, project.organization_id);
+    return this.catalog(
+      user.id,
+      project.organization_id,
+      parseInput(IdSchema.optional(), accountId)?.toLowerCase(),
+    );
   }
 
-  private async catalog(userId: string, organizationId: string | null): Promise<DriverInfo[]> {
+  private async catalog(
+    userId: string,
+    projectOrganizationId: string | null,
+    accountId?: string,
+    accountOrganizationId: string | null = projectOrganizationId,
+  ): Promise<DriverInfo[]> {
+    const scope =
+      accountOrganizationId === null
+        ? undefined
+        : { userId, organizationId: accountOrganizationId };
     const [layers, catalog] = await Promise.all([
-      this.policies.layers(this.db, organizationId),
-      readDriverCatalog(this.db, this.config, userId, organizationId),
+      this.policies.layers(this.db, projectOrganizationId),
+      readDriverCatalog(this.db, this.config, userId, scope, accountId, projectOrganizationId),
     ]);
     const modelPolicy = layers.find(({ policy }) => policy.allowedModels !== undefined);
     return catalog.map((driver) => {

@@ -1,3 +1,4 @@
+import { AGENT_ACCOUNT_REVOKED } from './agent-account-selection.js';
 import { z } from 'zod';
 import { SandboxResumeEventSchema, SandboxSleepingEventSchema } from './sandbox-idle.js';
 import { SessionRestartedPayloadSchema } from './orchestrator-lifecycle.js';
@@ -664,7 +665,9 @@ export const EventPayloadSchemas = {
   }),
   'session.recovering': SessionRecoveringPayloadSchema,
   /** Written by the server after the sandbox was stopped on user request. Terminal. */
-  'session.stopped': z.object({ reason: z.enum(['user', 'deleted', 'shutdown']) }),
+  'session.stopped': z.object({
+    reason: z.enum(['user', 'deleted', 'shutdown', AGENT_ACCOUNT_REVOKED]),
+  }),
   /** Written by the server when the sandbox died (exit, OOM kill, disappeared). Terminal. */
   'session.crashed': z.object({
     reason: z.enum(['container_exited', 'oom_killed', 'container_missing', 'volume_missing']),

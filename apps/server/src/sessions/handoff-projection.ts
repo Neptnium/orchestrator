@@ -83,6 +83,13 @@ export async function projectHandoffEvent(
         { db: tx, singletonKey: sessionId },
       );
     }
+  } else if (event.type === 'session.transferred') {
+    // The runner closed the previous agent before reporting the transfer.
+    await tx
+      .deleteFrom('agent_account_deliveries')
+      .where('session_id', '=', sessionId)
+      .where('user_id', '=', event.payload.fromUserId)
+      .execute();
   } else if (event.type === 'prompt.cancelled') {
     await tx
       .updateTable('session_continuations')

@@ -30,6 +30,7 @@ import {
   AGENT_CREDENTIAL_PROVIDER,
   type AgentApiKey,
   type AgentCredentialProvider,
+  AgentCredentialNotConfigured,
 } from '../agent-credentials/agent-credential-provider.js';
 import { addBudgetUsage, checkBudget } from '../budgets/budget-accounting.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
@@ -320,7 +321,11 @@ export class ModelGatewayService implements OnModuleDestroy {
         return;
       }
       apiKey = await this.providerKey(selection, access);
-    } catch {
+    } catch (error) {
+      if (error instanceof AgentCredentialNotConfigured) {
+        refuse(req, res, shape, 'key_not_configured');
+        return;
+      }
       this.logger.error('model gateway upstream lookup failed');
       refuse(req, res, shape, 'internal');
       return;

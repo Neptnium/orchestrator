@@ -1,3 +1,4 @@
+import { IdSchema } from './common.js';
 import { z } from 'zod';
 import { ProjectMcpServersSchema } from './project-mcp.js';
 import { SandboxResourceLimitsSchema } from './organization-policies.js';
@@ -259,6 +260,7 @@ export function projectRoleAgent(settings: ProjectSettings | null, role: Session
  * the automation's next runs for the fields it left open.
  */
 export const SessionAgentChoiceSchema = z.object({
+  accountId: IdSchema.nullable().optional(),
   driver: AgentDriverIdSchema.optional(),
   model: ModelIdSchema.nullable().optional(),
   effort: AgentEffortSchema.nullable().optional(),
@@ -307,6 +309,8 @@ export function resolveSessionAgent(choice: SessionAgentChoice, roleAgent: RoleA
 
 /** The agent fields of a parsed request body, see {@link chosenAgentFields}. */
 export interface ParsedAgentFields {
+  /** Parsed account selection. */
+  accountId?: string | null | undefined;
   /** Parsed driver. */
   driver: RoleAgent['driver'];
   /** Parsed model. */
@@ -318,7 +322,7 @@ export interface ParsedAgentFields {
 }
 
 /** The agent fields a session creation body may hold. */
-const AGENT_FIELDS = ['driver', 'model', 'effort', 'approvalMode'] as const;
+const AGENT_FIELDS = ['accountId', 'driver', 'model', 'effort', 'approvalMode'] as const;
 
 /**
  * Keeps, from a parsed creation body, the agent fields its raw JSON holds.

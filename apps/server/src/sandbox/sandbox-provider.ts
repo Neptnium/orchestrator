@@ -45,7 +45,7 @@ export interface SandboxSpec {
    * keeps its own credentials there (docs/protocol.md, "Agent accounts").
    * Removing the sandbox never removes it ({@link SandboxProvider.removeAgentHome} does).
    */
-  agentHome?: { accountId: string };
+  agentHome?: { accountId: string; readOnly?: true };
 }
 
 /** Resource limits of a sandbox. */

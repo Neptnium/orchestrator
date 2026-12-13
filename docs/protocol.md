@@ -4971,92 +4971,110 @@ or reach another route.
 
 ## Agent accounts
 
+An agent account belongs to a user or the organization. Both can add several
+accounts for the same agent. Each user can set one default per agent and
+model provider, including an account shared with them or available through the
+organization. If that preference is unavailable, the newest usable personal account
+is preselected when one exists. Migration preserves account IDs, sealed keys,
+sign-in volumes and existing default choices, including an unset default.
+Rolling back to the personal account schema requires personal owners and at
+most one active CLI account per owner and agent. Rollback removes account
+grants, saved selections and per-account turn usage.
+
 Gemini CLI takes a pasted Google AI Studio key. OpenCode and Aider take
-Anthropic and OpenAI keys. Each of these multi-provider agents can have one
-default key per provider. Their listed accounts include the provider.
-Claude Code and Codex continue to use a single default and support CLI
-sign-in. New agents use API keys.
+Anthropic and OpenAI keys and support one default for each model provider.
+Their listed accounts include the key's provider.
 
-Each user gives the agents of their own sessions their credentials
-(`packages/protocol/src/agent-accounts.ts`). Two ways per agent, and the
-`AgentCredentialProvider` serves the user's default account of the session's
-driver (falling back to the server's environment when there is none):
+| Agent         | Paste a key or token                                                        | Sign in with the CLI        |
+| ------------- | --------------------------------------------------------------------------- | --------------------------- |
+| `claude-code` | Anthropic API key through the gateway, or a token from `claude setup-token` | `claude auth login`         |
+| `codex`       | OpenAI API key through the gateway                                          | `codex login --device-auth` |
+| `gemini-cli`  | Google AI Studio API key delivered to the sandbox                           |                             |
+| `opencode`    | Anthropic or OpenAI API key through the gateway                             |                             |
+| `aider`       | Anthropic or OpenAI API key through the gateway                             |                             |
 
-| Agent         | Paste a key or token                                                                                                                                     | Sign in with the CLI                                   |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `claude-code` | an Anthropic API key (`sk-ant-api…`, through the model gateway), or the user's own `claude setup-token` token (`sk-ant-oat…`, `CLAUDE_CODE_OAUTH_TOKEN`) | `claude auth login` on the account's credential volume |
-| `codex`       | an OpenAI API key (`sk-…`), through the model gateway                                                                                                    | `codex login --device-auth` on the account's volume    |
+An account response carries `id`, agent, kind (`api_key`, `oauth_token` or
+`cli_login`), label, status and timestamps. `isDefault` is relative to the
+caller. Management lists include a masked hint for pasted secrets. The picker
+suppresses the hint and gives each result a `source` of `personal`, `shared`
+or `organization`.
 
-An account (`AgentAccountSchema`) has a `kind` (`api_key`, `oauth_token`,
-`cli_login`), a label, a masked `hint` (the format's prefix and the last
-four characters, `sk-ant-api03-…x7Qa`; null for a sign-in), a `status`
-(`ready`; `sign_in_needed`, a sign-in that never completed; `unreadable`, a
-secret sealed with a key the server no longer has) and `isDefault`. At most
-one default per user and agent; the first account of an agent becomes it,
-and when the default is removed the newest other ready account does. No
-field carries a key or token: `AgentAccountSchema` is strict, and the web
-app refuses an answer with any other field.
+The personal routes keep `GET` and `POST /api/agent-accounts`,
+`PUT /api/agent-accounts/default`, `DELETE /api/agent-accounts/:id`, and the
+sign-in routes below. Add accepts `{ agent, secret, label?, makeDefault? }`.
+Default accepts `{ agent, accountId }`; null clears the preference. The first
+ready personal account becomes the default if the user has no preference.
+When an account is removed, each member who chose it as their default gets
+their newest ready personal account for that agent, if they have one.
 
-**Routes** (a login session; each acts on the caller's own accounts only,
-another user's id answers `not_found`; every answer says
-`Cache-Control: no-store`):
+Organization routes are relative to `/api/organizations/:id/agent-accounts`.
 
-```
-GET    /api/agent-accounts                     AgentAccountsList
-POST   /api/agent-accounts                     AddAgentAccountRequest → AgentAccount (201)
-DELETE /api/agent-accounts/:id                 204
-PUT    /api/agent-accounts/default             SetDefaultAgentAccountRequest → AgentAccountsList
-POST   /api/agent-accounts/logins              StartAgentLoginRequest → AgentLogin (201)
-GET    /api/agent-accounts/logins/:id          AgentLogin
-POST   /api/agent-accounts/logins/:id/code     SubmitAgentLoginCodeRequest → AgentLogin
-POST   /api/agent-accounts/logins/:id/cancel   AgentLogin
-```
+| Method and suffix                                    | Operation                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------- |
+| `GET /options`                                       | Lists accounts the caller can use in this organization                    |
+| `GET /`, `POST /`                                    | Lists or adds organization accounts, for owners and admins                |
+| `POST /logins`                                       | Starts a CLI sign-in for an organization account, for owners and admins   |
+| `PUT /default`                                       | Sets the caller's default with `{ agent, accountId }`                     |
+| `GET /policy`, `PUT /policy`                         | Reads or updates `{ allowSandboxSharing }`; writes require owner or admin |
+| `PATCH /:accountId`                                  | Sets `{ label }` on a managed account                                     |
+| `DELETE /:accountId`                                 | Removes a managed account                                                 |
+| `GET /:accountId/sharing`, `PUT /:accountId/sharing` | Reads or replaces `{ everyone, memberIds }`                               |
+| `GET /:accountId/usage`                              | Lists usage totals grouped by member for a managed account                |
 
-- `AgentAccountsList`: `accounts` (oldest first), `agents` (one
-  `{ agent, defaultAccountId, source }` per agent; `source` is where its
-  sessions take their credential from: `account`, `environment`,
-  `in_session_sign_in` (Codex without an account) or `none`), `logins` (the
-  user's sign-ins still running) and `encryptionAvailable`.
-- `AddAgentAccountRequest`: `{ agent, secret, label?, makeDefault? }`. The
-  server trims the secret and checks its format (`classifyAgentSecret`, the
-  same rule the web app applies before sending): anything else is
-  `invalid_secret`, without quoting it. A malformed body is a plain 400 that
-  does not echo it either.
-- `SetDefaultAgentAccountRequest`: `{ agent, accountId }`, a `ready` account
-  of that agent, or null for none.
-- **Errors** are `AgentAccountError` bodies: `not_found` 404,
-  `invalid_secret` 400, `encryption_key_missing` 409 (no
-  `ORCH_ENVIRONMENT_KEY`: no pasted secret, and no Claude sign-in, whose code
-  is stored sealed on its way), `limit_reached` 409 (20 accounts per user,
-  `MAX_AGENT_ACCOUNTS_PER_USER`, or 8 sign-ins running on the server),
-  `not_ready` 409, `login_closed` 409, `internal` 500.
-- **Driver availability.** `GET /api/drivers` and session creation take the
-  user's accounts into account: `claude-code` is available to a user whose
-  default Claude Code account is ready, or when the server has `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
+Account-specific routes act on the caller's personal accounts unless
+`?owner=organization` is supplied by an owner or admin. Personal grants name
+selected members and apply while both the owner and recipient have active
+organization memberships.
+Organization accounts also support `everyone`
+for all members. Only the owner (or organization owners and admins for
+organization accounts) can manage access. The API never replies with an
+unmasked key, token or CLI credential.
 
-**Secrets at rest.** A pasted secret is sealed like a source control secret
-(AES-256-GCM under a key derived from `ORCH_ENVIRONMENT_KEY` with its own
-HKDF info, `agent-account-secrets-v1`), with `agent-account\0<account id>`
-as authenticated data and the id of the sealing key next to it. It is
-registered with the redactor when it arrives, each time it is opened, and at
-start; the server seals again with the current key at start what
-`ORCH_ENVIRONMENT_PREVIOUS_KEYS` opens. A secret no key opens lists as
-`unreadable`, and a session whose default it is fails with a reason that
-says to paste it again.
+**Session selection.** Session creation, orchestrator startup and manual
+review requests accept optional `accountId`. Automation definitions can set
+`agent.accountId`. Omit the selection to resolve the session owner's default
+at launch. The resolved ID is stored with the session, and appears as
+`accountId` on its summary. The selected ID stays in place if its account is
+removed, so the session cannot silently fall back to another credential.
+Handoff saves the receiver's default for the session's agent and model provider.
+A transfer that requires changing a CLI credential mount must continue in a
+new session.
 
-**The provider.** `DatabaseAgentCredentialProvider` reads, at each request,
-the session's owner, the account whose volume the session's container
-mounts (`sandboxes.agent_home_account_id`) and the owner's default account
-of the driver:
+`PUT /api/sessions/:id/agent-account { accountId }` switches an idle,
+gateway-backed session to another API key for the same agent. Null resolves
+the current default. A session must finish its queued turns before switching.
+A CLI sign-in uses a volume selected when provisioning the sandbox, so a change
+of login requires a new sandbox. `GET /api/drivers` accepts optional
+`organizationId` and `accountId` to return the selected account's model
+catalog. The project-scoped `GET /api/projects/:id/drivers?accountId=…` also applies project policies. Catalogs learned with an account are keyed by its ID. The session summary includes `accountSelectionSeq` so clients can ignore model reports from before the last switch.
 
-- a pasted API key: `apiKeyFor` answers it, so the agent gets a model gateway token, never the key (see "Model gateway"); a pasted `claude setup-token` token: `CLAUDE_CODE_OAUTH_TOKEN`, from `credentialFor` (a subscription never goes through the gateway);
-- a sign-in: no variable (`sealed: null`) when the container mounts that
-  account's volume; `not_configured` when the sign-in never completed, or
-  when the session started before it became the default ("restart the
-  session");
-- no default: the server's environment (`EnvAgentCredentialProvider`: its API keys through the gateway, else `CLAUDE_CODE_OAUTH_TOKEN`).
+**Credentials and usage.** Pasted keys and tokens are encrypted using
+`ORCH_ENVIRONMENT_KEY` with the account ID as authenticated data. Gateway API
+keys stay on the server. Each gateway request resolves the selected key and records
+the session user and account ID with vendor-reported usage. Runner-reported
+turn usage also carries both IDs. Account owners can see usage totals by
+member. Account mutations and sessions started with a shared or organization
+account write audit entries.
 
-`apiKeyFor(subject)` answers the default account's key when it is an API key (`{ vendor, value, accountId }`), null for a subscription; without a default account it answers what the environment has.
+**Sandbox credential policy and revocation.** `allowSandboxSharing` defaults to
+false. When enabled it permits personal grants and access to organization accounts
+for sandbox-delivered credentials, including Gemini API keys. A session operator has root in the sandbox and can
+copy a credential delivered there. Consumer subscription terms prohibit
+sharing a personal subscription. Owners see this warning before enabling
+access from the share dialog. Turning the policy off blocks existing
+sandbox credential grants too.
+
+Revoking access or removing an account refuses future delivery and new
+gateway requests. The server records each sandbox that received or mounted
+a credential. Its reconciliation pass queues a durable
+`session.detach` with reason `agent_account_revoked`, then stops and removes
+the compute unit through the sandbox provider. The runner closes the agent
+without running project cleanup scripts. If the runner cannot answer, the
+stop job removes the compute unit after the detach deadline. A request
+already in flight may finish, and revocation cannot recall copies made by
+a sandbox operator. An idle sandbox rechecks access before mounting a sign-in
+credential when it wakes. Removing a CLI account also cancels its sign-in and
+retires the credential volume once released.
 
 ### Signing in with the CLI
 
@@ -5064,12 +5082,15 @@ The unmodified CLI runs its own login, through the vendor's real sign-in
 page, in a short-lived sandbox; the server relays the page's address (and
 Codex's one-time code) to the user, and the code the user pastes back to the
 CLI. It never reads, stores or relays the credentials the CLI writes: they
-stay on the account's credential volume, which only that user's sessions
-mount.
+stay on the account's credential volume.
 
-1. `POST /api/agent-accounts/logins { agent }` creates (or reuses) the
-   user's `cli_login` account of that agent, cancels any sign-in still
-   running for it, and inserts an `agent_logins` row (`starting`, expiring
+1. `POST /api/agent-accounts/logins { agent, label?, accountId? }` starts
+   sign-in. Omit `accountId` to add an account. Supply an owned account ID
+   to sign in again on its credential volume and replace any active login.
+   The equivalent organization route manages organization accounts. New
+   requests return `409 limit_reached` once an owner has two unfinished accounts
+   for that agent, including any awaiting credential volume cleanup.
+   Each admitted request inserts an `agent_logins` row (`starting`, expiring
    after 15 minutes, `AGENT_LOGIN_TTL_MS`). The server creates a container
    `orch-sbx-<sign-in id>` of the agents image with a random token
    (`ORCH_RUNNER_TOKEN`, only its SHA-256 stored on the row),
@@ -5119,7 +5140,8 @@ mount.
    ```
 
    Exit 0 is success: the account is signed in (`signed_in`,
-   `lastSignInAt`) and becomes the agent's default when it has none.
+   `lastSignInAt`). A personal account becomes the user's default when there
+   is no preference for its agent.
    Failures (`AGENT_LOGIN_FAILURE_CODES`): `cli_unavailable`,
    `no_login_url`, `code_rejected` (the CLI failed, or did not end within
    60 s, after it got the code), `cli_failed`, `sandbox_failed`, `code_lost` (the
@@ -5145,18 +5167,16 @@ ignore login cookies and answer `Cache-Control: no-store`. Cancelling
 and the container is removed. `GET /api/agent-accounts/logins/:id` never
 carries the pasted code.
 
-**Sessions.** When a session's sandbox is provisioned and its owner's
-default account for its driver is a completed sign-in, the container mounts
-that account's volume at `/agent-home` and gets `ORCH_AGENT_HOME`; the
-runner points the agent there (`CLAUDE_CONFIG_DIR` for Claude Code,
-`CODEX_HOME` for Codex), and the credential route answers no variable. If the default changed to an API key after the container was provisioned, the session goes through the model gateway, and Codex keeps to the sandbox's own home, off the shared volume.
-Several sessions of a user share the volume, as several terminals share
-`~/.claude` on one machine; the agent CLI refreshes its own tokens there.
-
-**Removing** a `cli_login` account cancels its running sign-in and marks it
-`removing` (no longer listed, never mounted again); the background pass
-deletes its volume once no container uses it (Docker refuses while one
-does), then the row.
+A session using a completed CLI sign-in mounts that account's credential
+volume at `/agent-home`. The runner points the CLI at the configured home
+and the credential route returns an empty credential response. A shared
+account's volume is mounted read-only. The runner copies the credential file
+to a temporary writable home, so an agent's login refresh and local settings
+cannot change the shared volume. Credentials that need refreshing can be
+renewed by signing in again on the account. Docker uses a named volume. Kubernetes uses an account-specific `ReadWriteMany` claim
+so concurrent sandboxes can run on different nodes. The configured
+`ORCH_KUBERNETES_STORAGE_CLASS` (or the cluster default) must provision
+`ReadWriteMany` claims for CLI sign-in accounts.
 
 ## Branches, pushes and pull requests
 
@@ -5925,7 +5945,10 @@ and talks to them. It uses the same event log and composer as a worker.
 - After a stop or crash, start allocates a fresh sandbox, appends the
   server-written `session.restarted` event (payload `{ sandboxId }`), and
   attaches the runner at the following seq. The existing session ID, history
-  and agent choices carry forward. The optional `conversationContext` field
+  and agent choices carry forward. If a restart omits `accountId` and the saved
+  account was removed or is no longer permitted, the owner's current default
+  applies. The server credential can serve the session when no default account
+  is available. The optional `conversationContext` field
   on `session.attach` is a bounded excerpt of prior chat text for the new
   agent's first turn. The server reads recent user prompts and their replies
   and removes the previous workspace after the sandbox stops. Current clients

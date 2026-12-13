@@ -3,12 +3,18 @@ import { rm } from 'node:fs/promises';
 import {
   RUNNER_WS_PATH,
   SANDBOX_WAKE_ATTEMPT_ENV,
+  type CreateSessionRequest,
   type EventBody,
+  type Me,
   type SessionDetail,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
+import {
+  AGENT_CREDENTIAL_PROVIDER,
+  type AgentCredentialProvider,
+} from '../src/agent-credentials/agent-credential-provider.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import {
   SandboxImageError,
@@ -80,8 +86,8 @@ function sandbox(id: string) {
   return db.selectFrom('sandboxes').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
 }
 
-async function attached(name: string) {
-  const session = await api.json<SessionDetail>('POST', '/api/sessions', { name });
+async function attached(name: string, choice: Partial<CreateSessionRequest> = {}) {
+  const session = await api.json<SessionDetail>('POST', '/api/sessions', { name, ...choice });
   const sandboxId = session.sandboxId!;
   await waitForSandboxStart(api, session.id);
   const oldToken = provider.tokenOf(sandboxId);
@@ -92,14 +98,14 @@ async function attached(name: string) {
   await runner.emit(session.id, 2, [
     {
       type: 'session.ready',
-      payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 'test' },
+      payload: { workdir: '/data/workspace', driver: session.driver, runnerVersion: 'test' },
     },
   ]);
   return { id: session.id, sandboxId, runner, oldToken };
 }
 
-async function asleep(name: string) {
-  const session = await attached(name);
+async function asleep(name: string, choice?: Partial<CreateSessionRequest>) {
+  const session = await attached(name, choice);
   const { id, sandboxId, runner } = session;
   await age(id, sandboxId);
   await tickBoth();
@@ -114,6 +120,46 @@ async function asleep(name: string) {
   }, 'sandbox asleep');
   return { ...session, sleeping };
 }
+
+it('wakes on the retained workspace without remounting a revoked organization login', async () => {
+  const me = await api.json<Me>('GET', '/api/auth/me');
+  const organizationId = me.currentOrganization?.id ?? '';
+  const policy = `/api/organizations/${organizationId}/agent-accounts/policy`;
+  const accountId = randomUUID();
+  await api.json('PUT', policy, { allowSandboxSharing: true });
+  await db
+    .insertInto('agent_accounts')
+    .values({
+      id: accountId,
+      organization_id: organizationId,
+      available_to_all: true,
+      agent: 'codex',
+      kind: 'cli_login',
+      label: 'Shared sign-in fixture',
+      signed_in: true,
+      key_id: null,
+      sealed: null,
+      hint: null,
+    })
+    .execute();
+  const { id, sandboxId, sleeping } = await asleep('revoked login', {
+    driver: 'codex',
+    accountId,
+  });
+  expect(sleeping.agent_home_account_id).toBe(accountId);
+
+  await api.json('PUT', policy, { allowSandboxSharing: false });
+  await api.json('POST', `/api/sessions/${id}/prompts`, { text: 'wake up' });
+  await tickBoth();
+  await waitForSandboxStart(api, id);
+  expect(provider.specs.get(sandboxId)).toMatchObject({ existingVolumeRef: sleeping.volume_ref });
+  expect(provider.specs.get(sandboxId)?.agentHome).toBeUndefined();
+  expect((await sandbox(sandboxId)).agent_home_account_id).toBeNull();
+  const credentials = servers[0]!.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+  await expect(credentials.credentialFor({ sessionId: id, driver: 'codex' })).rejects.toThrow(
+    'no longer available',
+  );
+});
 
 it('uses an indexed sandbox and timestamp range to check recent command activity', async () => {
   await db.transaction().execute(async (tx) => {

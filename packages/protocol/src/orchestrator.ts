@@ -1273,6 +1273,7 @@ export type OrchestratorHome = z.infer<typeof OrchestratorHomeSchema>;
  * 200 when it existed. The agent settings apply only to the first start.
  */
 export const EnsureOrchestratorRequestSchema = z.object({
+  accountId: IdSchema.nullable().optional(),
   /** When set, refuses to start a different conversation after a concurrent Clear. */
   sessionId: IdSchema.optional(),
   driver: AgentDriverIdSchema.default('fake'),

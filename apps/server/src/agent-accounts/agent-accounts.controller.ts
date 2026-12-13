@@ -119,6 +119,7 @@ export class AgentAccountsController {
       {
         action: 'agent_account.create',
         actor: userActor(user),
+        organizationId: user.currentOrganization?.id ?? null,
         target: { kind: 'agent_account', id: null },
         origin: this.audit.origin(request),
         metadata: { agent: input.agent },
@@ -150,6 +151,7 @@ export class AgentAccountsController {
       {
         action: 'agent_account.default_update',
         actor: userActor(user),
+        organizationId: user.currentOrganization?.id ?? null,
         target: { kind: 'agent_account', id: input.accountId },
         origin: this.audit.origin(request),
         metadata: { agent: input.agent },
@@ -174,7 +176,8 @@ export class AgentAccountsController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<AgentLogin> {
     response.setHeader('Cache-Control', 'no-store');
-    return this.logins.begin(user.id, parseBody(StartAgentLoginRequestSchema, body).agent);
+    const { agent, accountId, label } = parseBody(StartAgentLoginRequestSchema, body);
+    return this.logins.begin(user.id, agent, { accountId, label });
   }
 
   /**
@@ -261,6 +264,7 @@ export class AgentAccountsController {
       {
         action: 'agent_account.remove',
         actor: userActor(user),
+        organizationId: user.currentOrganization?.id ?? null,
         target: { kind: 'agent_account', id: accountId },
         origin: this.audit.origin(request),
       },

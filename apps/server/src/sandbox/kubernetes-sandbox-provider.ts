@@ -1,6 +1,11 @@
 import { isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { LABEL_PREFIX, SANDBOX_CONTAINER_PREFIX } from '@app/protocol';
+import {
+  AGENT_HOME_DIR,
+  AGENT_HOME_VOLUME_PREFIX,
+  LABEL_PREFIX,
+  SANDBOX_CONTAINER_PREFIX,
+} from '@app/protocol';
 import {
   ApiException,
   CoreV1Api,
@@ -57,6 +62,8 @@ export interface KubernetesSandboxConfig {
 const RUNNER = 'runner';
 const START_GATE = `${LABEL_PREFIX}start`;
 const DATA_VOLUME = 'sandbox-data';
+const AGENT_HOME_VOLUME = 'agent-home';
+const LABEL_AGENT_ACCOUNT_ID = `${LABEL_PREFIX}agent-account.id`;
 const NAMESPACE_LABEL = 'kubernetes.io/metadata.name';
 const RUNNER_TOKEN_ENV = 'ORCH_RUNNER_TOKEN';
 const EMPTY_STATE = {
@@ -139,7 +146,7 @@ export class KubernetesSandboxProvider implements SandboxProvider {
    * @param spec - Image, runner environment and resource caps.
    * @param signal - Cancellation signal of the owning attempt.
    * @returns The names of the Pod and claim.
-   * @throws Error if the spec requires an agent home or restricted egress, or
+   * @throws Error if the spec requires restricted egress, or
    *   resources cannot be created or reused.
    */
   async create(spec: SandboxSpec, signal?: AbortSignal): Promise<SandboxHandle> {
@@ -157,13 +164,6 @@ export class KubernetesSandboxProvider implements SandboxProvider {
       );
     }
     const pod = this.address('create', sandboxId);
-    if (spec.agentHome !== undefined) {
-      throw new KubernetesSandboxError(
-        'create',
-        sandboxId,
-        'CLI sign-in credential volumes require Docker',
-      );
-    }
     const pvc = { ...pod, name: `${pod.name}-data` };
     const labels = this.labels(sandboxId);
     const existing = await this.readPod('create', sandboxId, signal);
@@ -224,6 +224,10 @@ export class KubernetesSandboxProvider implements SandboxProvider {
         'workspace claim is above the disk policy limit',
       );
     }
+    const agentHomeClaim =
+      spec.agentHome === undefined
+        ? undefined
+        : await this.ensureAgentHome(spec.agentHome.accountId, signal);
     await this.ensure(
       sandboxId,
       'network policy',
@@ -242,7 +246,10 @@ export class KubernetesSandboxProvider implements SandboxProvider {
         'pod',
         (options) =>
           this.core.createNamespacedPod(
-            { namespace: pod.namespace, body: this.pod(spec, pod.name, pvc.name, labels) },
+            {
+              namespace: pod.namespace,
+              body: this.pod(spec, pod.name, pvc.name, labels, agentHomeClaim),
+            },
             options,
           ),
         (options) => this.core.readNamespacedPod(pod, options),
@@ -429,19 +436,73 @@ export class KubernetesSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * Completes cleanup for this provider, which never creates account credential volumes.
-   * @param accountId - Agent account id.
+   * Removes an owned account credential claim once Kubernetes releases it.
+   * @param accountId - Agent account ID.
    * @param signal - Cancellation signal of the caller.
-   * @returns A resolved promise if cleanup has not been cancelled.
-   * @throws Error if the caller cancelled cleanup.
+   * @throws Error when ownership cannot be verified or deletion fails.
    */
-  removeAgentHome(accountId: string, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted === true) {
-      return Promise.reject(
-        new KubernetesSandboxError('remove-agent-home', accountId, 'request cancelled'),
-      );
-    }
-    return Promise.resolve();
+  async removeAgentHome(accountId: string, signal?: AbortSignal): Promise<void> {
+    const claim = this.homeAddress('remove-agent-home', accountId);
+    await this.deleteOwned(
+      'remove-agent-home',
+      accountId,
+      'agent credential claim',
+      (options) => this.core.readNamespacedPersistentVolumeClaim(claim, options),
+      (uid, options) =>
+        this.core.deleteNamespacedPersistentVolumeClaim(
+          { ...claim, body: { preconditions: { uid } } },
+          options,
+        ),
+      signal,
+      0,
+      this.homeLabels(accountId),
+    );
+  }
+
+  private async ensureAgentHome(accountId: string, signal?: AbortSignal): Promise<string> {
+    const claim = this.homeAddress('create', accountId);
+    const labels = this.homeLabels(accountId);
+    await this.ensure(
+      accountId,
+      'agent credential claim',
+      (options) =>
+        this.core.createNamespacedPersistentVolumeClaim(
+          {
+            namespace: claim.namespace,
+            body: {
+              metadata: { name: claim.name, labels },
+              spec: {
+                accessModes: ['ReadWriteMany'],
+                storageClassName: this.config.storageClass,
+                resources: { requests: { storage: '128Mi' } },
+              },
+            },
+          },
+          options,
+        ),
+      (options) => this.core.readNamespacedPersistentVolumeClaim(claim, options),
+      signal,
+      labels,
+    );
+    return claim.name;
+  }
+
+  private homeLabels(accountId: string): Record<string, string> {
+    return {
+      [LABEL_MANAGED]: 'true',
+      [LABEL_INSTANCE]: this.config.instanceId,
+      [LABEL_ROLE]: 'agent-home',
+      [LABEL_AGENT_ACCOUNT_ID]: accountId,
+    };
+  }
+
+  private homeAddress(operation: Operation, accountId: string) {
+    if (!SANDBOX_ID_PATTERN.test(accountId))
+      throw new KubernetesSandboxError(operation, accountId, 'agent account ID must be a UUID');
+    return {
+      namespace: this.config.namespace,
+      name: `${AGENT_HOME_VOLUME_PREFIX}${accountId.toLowerCase()}`,
+    };
   }
 
   private pod(
@@ -449,6 +510,7 @@ export class KubernetesSandboxProvider implements SandboxProvider {
     name: string,
     claimName: string,
     labels: Record<string, string>,
+    agentHomeClaim: string | undefined,
   ): V1Pod {
     const resources = {
       cpu: `${String(Math.round(spec.resources.cpus * 1000))}m`,
@@ -469,7 +531,17 @@ export class KubernetesSandboxProvider implements SandboxProvider {
         shareProcessNamespace: true,
         schedulingGates: [{ name: START_GATE }],
         securityContext: { fsGroup: 1001, fsGroupChangePolicy: 'OnRootMismatch' },
-        volumes: [{ name: DATA_VOLUME, persistentVolumeClaim: { claimName } }],
+        volumes: [
+          { name: DATA_VOLUME, persistentVolumeClaim: { claimName } },
+          ...(agentHomeClaim === undefined
+            ? []
+            : [
+                {
+                  name: AGENT_HOME_VOLUME,
+                  persistentVolumeClaim: { claimName: agentHomeClaim },
+                },
+              ]),
+        ],
         containers: [
           {
             name: RUNNER,
@@ -484,7 +556,18 @@ export class KubernetesSandboxProvider implements SandboxProvider {
               capabilities: { drop: ['NET_RAW'] },
               seccompProfile: { type: 'RuntimeDefault' },
             },
-            volumeMounts: [{ name: DATA_VOLUME, mountPath: SANDBOX_DATA_DIR }],
+            volumeMounts: [
+              { name: DATA_VOLUME, mountPath: SANDBOX_DATA_DIR },
+              ...(agentHomeClaim === undefined
+                ? []
+                : [
+                    {
+                      name: AGENT_HOME_VOLUME,
+                      mountPath: AGENT_HOME_DIR,
+                      ...(spec.agentHome?.readOnly === true ? { readOnly: true } : {}),
+                    },
+                  ]),
+            ],
           },
         ],
       },
@@ -559,8 +642,16 @@ export class KubernetesSandboxProvider implements SandboxProvider {
     );
   }
 
-  private assertOwned(operation: Operation, sandboxId: string, kind: string, resource: Resource) {
-    if (!this.owns(sandboxId, resource)) {
+  private assertOwned(
+    operation: Operation,
+    sandboxId: string,
+    kind: string,
+    resource: Resource,
+    labels = this.labels(sandboxId),
+  ) {
+    if (
+      !Object.entries(labels).every(([key, value]) => resource.metadata?.labels?.[key] === value)
+    ) {
       throw new KubernetesSandboxError(operation, sandboxId, `${kind} has foreign labels`, 409);
     }
   }
@@ -591,6 +682,7 @@ export class KubernetesSandboxProvider implements SandboxProvider {
     create: (options: ConfigurationOptions) => Promise<T>,
     read: (options: ConfigurationOptions) => Promise<T>,
     signal?: AbortSignal,
+    labels?: Record<string, string>,
   ): Promise<T> {
     let resource: T;
     try {
@@ -599,7 +691,7 @@ export class KubernetesSandboxProvider implements SandboxProvider {
       if (!hasStatus(error, 409)) throw error;
       resource = await this.request('create', sandboxId, read, signal);
     }
-    this.assertOwned('create', sandboxId, kind, resource);
+    this.assertOwned('create', sandboxId, kind, resource, labels);
     this.assertActive('create', sandboxId, resource);
     return resource;
   }
@@ -639,19 +731,20 @@ export class KubernetesSandboxProvider implements SandboxProvider {
   }
 
   private async deleteOwned(
-    operation: 'stop' | 'remove',
+    operation: 'stop' | 'remove' | 'remove-agent-home',
     sandboxId: string,
     kind: string,
     read: (options: ConfigurationOptions) => Promise<Resource>,
     remove: (uid: string, options: ConfigurationOptions) => Promise<unknown>,
     attempt?: AbortSignal,
     graceMs = 0,
+    labels?: Record<string, string>,
   ): Promise<void> {
     const timeout = AbortSignal.timeout(this.requestTimeoutMs + graceMs);
     const signal = attempt === undefined ? timeout : AbortSignal.any([attempt, timeout]);
     const resource = await this.readOrMissing(operation, sandboxId, read, signal);
     if (resource === null) return;
-    this.assertOwned(operation, sandboxId, kind, resource);
+    this.assertOwned(operation, sandboxId, kind, resource, labels);
     const uid = resource.metadata?.uid;
     if (!uid) throw new KubernetesSandboxError(operation, sandboxId, `${kind} UID is missing`);
 

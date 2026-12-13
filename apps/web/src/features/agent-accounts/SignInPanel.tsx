@@ -19,6 +19,7 @@ import {
   submitAgentLoginCode,
 } from './api';
 import { SIGN_IN_TEXT } from './format';
+import { organizationAccountsApi } from './organization-api';
 import { agentAccountsKeys, agentLoginQuery } from './queries';
 
 /** Props of {@link SignInPanel}. */
@@ -27,6 +28,8 @@ export interface SignInPanelProps {
   agent: AgentLoginAgent;
   /** A sign-in of this agent still running when the page opened, to follow. */
   running: AgentLogin | undefined;
+  organizationId?: string | undefined;
+  accountId?: string | undefined;
 }
 
 /**
@@ -38,18 +41,21 @@ export interface SignInPanelProps {
  * @param props - The agent and a running sign-in to follow.
  * @returns The panel.
  */
-export function SignInPanel({ agent, running }: SignInPanelProps) {
+export function SignInPanel({ agent, running, organizationId, accountId }: SignInPanelProps) {
   const text = SIGN_IN_TEXT[agent];
   const queryClient = useQueryClient();
   const [started, setStarted] = useState<string | null>(null);
   // The sign-in started here, else one still running when the page opened.
   const loginId = started ?? running?.id ?? null;
   const start = useMutation({
-    mutationFn: () => startAgentLogin(agent),
+    mutationFn: (id: string | undefined) =>
+      organizationId === undefined
+        ? startAgentLogin(agent, id)
+        : organizationAccountsApi.login(organizationId, { agent, accountId: id }),
     onSuccess: (login) => {
       queryClient.setQueryData(agentAccountsKeys.login(login.id), login);
       setStarted(login.id);
-      void queryClient.invalidateQueries({ queryKey: agentAccountsKeys.list });
+      void queryClient.invalidateQueries({ queryKey: agentAccountsKeys.all });
     },
   });
   return (
@@ -63,8 +69,8 @@ export function SignInPanel({ agent, running }: SignInPanelProps) {
           key={loginId}
           agent={agent}
           loginId={loginId}
-          onRestart={() => {
-            start.mutate();
+          onRestart={(id) => {
+            start.mutate(id ?? accountId);
           }}
           restarting={start.isPending}
         />
@@ -77,7 +83,7 @@ export function SignInPanel({ agent, running }: SignInPanelProps) {
             touchTarget
             disabled={start.isPending}
             onClick={() => {
-              start.mutate();
+              start.mutate(accountId);
             }}
           >
             {start.isPending ? 'Starting…' : text.button}
@@ -94,7 +100,7 @@ interface LoginProgressProps {
   agent: AgentLoginAgent;
   loginId: string;
   /** Starts a new sign-in (after a failure, a cancellation or an expiry). */
-  onRestart: () => void;
+  onRestart: (accountId: string | null) => void;
   /** Whether a new sign-in is starting. */
   restarting: boolean;
 }
@@ -121,7 +127,7 @@ function LoginProgress({ agent, loginId, onRestart, restarting }: LoginProgressP
   const status = login.data?.status;
   const finished = status !== undefined && isFinishedAgentLogin(status);
   useEffect(() => {
-    if (finished) void queryClient.invalidateQueries({ queryKey: agentAccountsKeys.list });
+    if (finished) void queryClient.invalidateQueries({ queryKey: agentAccountsKeys.all });
   }, [finished, queryClient]);
 
   if (login.data === undefined) {
@@ -166,7 +172,15 @@ function LoginProgress({ agent, loginId, onRestart, restarting }: LoginProgressP
     </Button>
   );
   const restartButton = (
-    <Button variant="primary" icon="refresh" touchTarget disabled={restarting} onClick={onRestart}>
+    <Button
+      variant="primary"
+      icon="refresh"
+      touchTarget
+      disabled={restarting}
+      onClick={() => {
+        onRestart(current.accountId);
+      }}
+    >
       {restarting ? 'Starting…' : 'Start again'}
     </Button>
   );

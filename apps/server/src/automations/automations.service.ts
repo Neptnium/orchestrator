@@ -1,3 +1,4 @@
+import { resolveAgentAccount } from '../agent-accounts/agent-account-access.js';
 import { projectMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -96,7 +97,7 @@ export class AutomationsService {
         .executeTakeFirstOrThrow();
       if (count >= MAX_AUTOMATIONS_PER_PROJECT) throw automationError('limit_reached');
       if (request.schedule !== undefined) this.schedules.preview(request.schedule, 1);
-      await this.checkAgent(tx, ownerId, project.settings, request.agent);
+      await this.checkAgent(tx, ownerId, project.organization_id, project.settings, request.agent);
       const created = await tx
         .insertInto('automations')
         .values({
@@ -146,7 +147,13 @@ export class AutomationsService {
       if (schedule !== null) this.schedules.preview(schedule, 1);
       if (request.agent !== undefined || request.enabled === true) {
         const project = await this.projects.requireOwned({ id: ownerId }, existing.project_id, tx);
-        await this.checkAgent(tx, ownerId, project.settings, request.agent ?? existing.agent);
+        await this.checkAgent(
+          tx,
+          ownerId,
+          project.organization_id,
+          project.settings,
+          request.agent ?? existing.agent,
+        );
       }
       const changes: UpdateObject<Database, 'automations'> = { updated_at: sql<Date>`now()` };
       if (request.name !== undefined) changes.name = request.name;
@@ -243,6 +250,7 @@ export class AutomationsService {
   private async checkAgent(
     tx: Tx,
     ownerId: string,
+    organizationId: string,
     settings: unknown,
     choice: SessionAgentChoice,
   ): Promise<void> {
@@ -250,9 +258,16 @@ export class AutomationsService {
       choice,
       projectRoleAgent(ProjectSettingsSchema.parse(settings), 'worker'),
     );
+    const scope = { userId: ownerId, organizationId };
+    const accountId = choice.accountId ?? undefined;
+    if (
+      accountId !== undefined &&
+      (await resolveAgentAccount(tx, scope, agent.driver, accountId)) === undefined
+    )
+      throw new NotFoundException('No usable account of this agent matches the selection');
     const problems = checkAgentSettings(
       agent,
-      await readDriverCatalog(tx, this.config, ownerId),
+      await readDriverCatalog(tx, this.config, ownerId, scope, accountId),
       'worker',
     );
     if (problems.length === 0) return;

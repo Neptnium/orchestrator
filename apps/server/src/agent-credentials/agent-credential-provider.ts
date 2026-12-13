@@ -8,6 +8,8 @@ export interface AgentCredentialSubject {
   driver: AgentDriverId;
   /** Vendor of the requested gateway grant for multi-provider agents. */
   api?: ModelGatewayApi;
+  /** Runner generation checked by the credential route before delivery. */
+  sandbox?: { id: string; generation: number };
 }
 
 /**

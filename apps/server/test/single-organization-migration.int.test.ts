@@ -34,9 +34,10 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
   const webhook = randomUUID();
   const issuance = randomUUID();
   try {
+    const singleOrganization = '0054-single-organization';
     const migrations = await migrationProvider.getMigrations();
     const earlier = Object.fromEntries(
-      Object.entries(migrations).filter(([name]) => !name.endsWith('-single-organization')),
+      Object.entries(migrations).filter(([name]) => name < singleOrganization),
     );
     const migrator = new Migrator({
       db,
@@ -225,8 +226,8 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
       ('day', '2026-12-01', ${dropped}, 'project', ${project}, 4, 3, 2, 1)`.execute(db);
     await sql`insert into budget_usage_pending values
       ('2026-12-01', ${kept}), ('2026-12-01', ${dropped}), ('2026-12-01', null)`.execute(db);
-    await sql`insert into agent_accounts (id, user_id, agent, provider, kind, label, sealed, key_id)
-      values (${agent}, ${upgraded}, 'opencode', 'openai', 'api_key', 'fixture', decode('01', 'hex'), 'fixture')`.execute(
+    await sql`insert into agent_accounts (id, user_id, agent, provider, kind, label, sealed, key_id, is_default)
+      values (${agent}, ${upgraded}, 'opencode', 'openai', 'api_key', 'fixture', decode('01', 'hex'), 'fixture', true)`.execute(
       db,
     );
     await sql`insert into auth_sessions (token_hash, user_id, expires_at)
@@ -242,7 +243,7 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
       db,
     );
 
-    expect(await migrateToLatest(db)).toEqual([expect.stringMatching(/-single-organization$/)]);
+    expect(await migrateToLatest(db)).toEqual([singleOrganization, '0055-agent-accounts']);
     expect(await db.selectFrom('organizations').selectAll().execute()).toMatchObject([
       {
         id: kept,
@@ -431,6 +432,9 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
     expect(
       await db.selectFrom('agent_accounts').select(['id', 'user_id', 'provider']).execute(),
     ).toEqual([{ id: agent, user_id: upgraded, provider: 'openai' }]);
+    expect(await db.selectFrom('agent_account_defaults').selectAll().execute()).toEqual([
+      { user_id: upgraded, agent: 'opencode', provider: 'openai', account_id: agent },
+    ]);
     expect(
       (await sql`select session_id, sandbox_id, port from preview_grants`.execute(db)).rows,
     ).toEqual([{ session_id: session, sandbox_id: sandbox, port: 3000 }]);

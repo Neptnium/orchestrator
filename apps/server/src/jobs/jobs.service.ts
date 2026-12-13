@@ -39,7 +39,13 @@ export interface JobPayloads {
   'sandbox.stop': {
     sandboxId: string;
     sessionId: string;
-    reason: 'user' | 'driver_failed' | 'history_budget' | 'clock_skew' | 'workspace_unavailable';
+    reason:
+      | 'user'
+      | 'driver_failed'
+      | 'history_budget'
+      | 'clock_skew'
+      | 'workspace_unavailable'
+      | 'agent_account_revoked';
   };
   /** Stop the source once the successor is ready. */
   'session.continue': { successorId: string };

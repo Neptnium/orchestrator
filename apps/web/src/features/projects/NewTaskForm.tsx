@@ -1,4 +1,6 @@
+import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
+  modelProvider,
   CreateSessionRequestSchema,
   MAX_SESSION_TITLE_LENGTH,
   sessionSlug,
@@ -109,8 +111,9 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
   const worker = project.settings.agents.worker;
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
   const selection = chosen ?? { driver: worker.driver, model: worker.model, effort: worker.effort };
+  const [accountId, setAccountId] = useState<string>();
   const [titleError, setTitleError] = useState<string | null>(null);
-  const drivers = useQuery(driversQuery(project.id));
+  const drivers = useQuery(driversQuery(project.id, accountId));
   const agentLabelId = useId();
   const slug = sessionSlug(title);
 
@@ -140,6 +143,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
       projectId,
       role,
       ...choice,
+      ...(accountId === undefined ? {} : { accountId }),
       ...(issue === null ? {} : { issue: issue.selection }),
     });
   };
@@ -195,7 +199,14 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
             include: selection.driver,
           })}
           value={selection}
-          onChange={setChosen}
+          onChange={(next) => {
+            if (
+              next.driver !== selection.driver ||
+              modelProvider(next.model) !== modelProvider(selection.model)
+            )
+              setAccountId(undefined);
+            setChosen(next);
+          }}
           placement="bottom-start"
           variant="field"
           disabled={mutation.isPending}
@@ -204,6 +215,13 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
           <span className="text-secondary text-ink-3">Aider runs headless with Auto-approve.</span>
         )}
       </div>
+      <AccountPicker
+        driver={selection.driver}
+        model={selection.model}
+        organizationId={project.organizationId}
+        value={accountId}
+        onChange={setAccountId}
+      />
       {mutation.isError && (
         <p role="alert" className="m-0 text-secondary text-red">
           {errorMessage(mutation.error)}

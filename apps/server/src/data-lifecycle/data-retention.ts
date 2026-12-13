@@ -1,6 +1,8 @@
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import { artifactBlobKey, TERMINAL_SESSION_STATUSES } from '@app/protocol';
 import { sql } from 'kysely';
+import { lockAgentAccountRemoval } from '../agent-accounts/agent-account-access.js';
+import { AgentAccountsService } from '../agent-accounts/agent-accounts.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { SYSTEM_ACTOR } from '../audit/audit-record.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
@@ -44,6 +46,7 @@ export class DataRetentionWorker {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(AgentAccountsService) private readonly agentAccounts: AgentAccountsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(BlobCleanupService) private readonly blobs: BlobCleanupService,
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
@@ -135,6 +138,7 @@ export class DataRetentionWorker {
 
   private async erase(tx: Tx, id: string): Promise<Removed | null> {
     await lockLifecycle(tx);
+    await lockAgentAccountRemoval(tx);
     await lockAccountOrganizations(tx, id);
     const due = await tx
       .selectFrom('users')
@@ -152,6 +156,17 @@ export class DataRetentionWorker {
       .where('s.owner_id', '=', id)
       .execute();
     const removed = await this.removeSessions(tx, sessions, false, id);
+    await this.eraseAgentAccounts(tx, id);
+    if (removed.sessions.length > 0) {
+      await tx
+        .deleteFrom('agent_account_turn_usage')
+        .where(
+          'session_id',
+          'in',
+          removed.sessions.map((session) => session.id),
+        )
+        .execute();
+    }
     await this.eraseAccount(tx, id, removed);
 
     const issuances = await sql<{ id: string }>`
@@ -245,28 +260,49 @@ export class DataRetentionWorker {
     return { sessions, sandboxes: removed };
   }
 
+  private async eraseAgentAccounts(tx: Tx, id: string): Promise<void> {
+    const accounts = await tx
+      .selectFrom('agent_accounts')
+      .select('id')
+      .where('user_id', '=', id)
+      .execute();
+    const accountIds = accounts.map((account) => account.id);
+    const logins = await tx
+      .selectFrom('agent_logins')
+      .select('id')
+      .where('cleaned_at', 'is', null)
+      .where('user_id', '=', id)
+      .forUpdate()
+      .execute();
+    for (const login of logins) await this.queueResource(tx, 'sandbox', login.id);
+    if (accountIds.length === 0) return;
+
+    const retiring = await tx
+      .updateTable('agent_accounts')
+      .set({ removing: true })
+      .where('id', 'in', accountIds)
+      .returning(['id', 'agent', 'kind'])
+      .execute();
+    for (const account of retiring) {
+      await this.agentAccounts.replaceRemovedDefaults(tx, account);
+      if (account.kind === 'cli_login') await this.queueResource(tx, 'agent_home', account.id);
+    }
+    await tx
+      .updateTable('agent_account_deliveries')
+      .set({ revoked: true })
+      .where('account_id', 'in', accountIds)
+      .execute();
+    await tx.deleteFrom('agent_logins').where('account_id', 'in', accountIds).execute();
+    await tx.deleteFrom('agent_accounts').where('id', 'in', accountIds).execute();
+  }
+
   private async eraseAccount(tx: Tx, id: string, removed: Removed): Promise<void> {
     const user = await tx
       .selectFrom('users')
       .select('email')
       .where('id', '=', id)
       .executeTakeFirstOrThrow();
-    const accounts = await tx
-      .selectFrom('agent_accounts')
-      .select('id')
-      .where('user_id', '=', id)
-      .where('kind', '=', 'cli_login')
-      .forUpdate()
-      .execute();
-    const logins = await tx
-      .selectFrom('agent_logins')
-      .select('id')
-      .where('user_id', '=', id)
-      .where('cleaned_at', 'is', null)
-      .forUpdate()
-      .execute();
-    for (const login of logins) await this.queueResource(tx, 'sandbox', login.id);
-    for (const account of accounts) await this.queueResource(tx, 'agent_home', account.id);
+    await tx.deleteFrom('agent_account_turn_usage').where('user_id', '=', id).execute();
 
     // Projects are organization property. The oldest surviving owner becomes the
     // recorded creator of projects whose creator is being erased.

@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import {
   AGENT_CREDENTIAL_KEY_ENV,
   type AgentAccount,
+  type AgentAccountOptions,
+  type Me,
   AgentAccountErrorSchema,
   type AgentAccountsList,
   type AgentLogin,
@@ -24,6 +26,7 @@ import {
   AgentCredentialResponseSchema,
   type DriverInfo,
   RUNNER_WS_PATH,
+  type OrchestratorHome,
   type SessionDetail,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -33,7 +36,6 @@ import {
   AGENT_CREDENTIAL_PROVIDER,
   type AgentCredentialProvider,
 } from '../src/agent-credentials/agent-credential-provider.js';
-import { CLAUDE_TOKEN_NOT_CONFIGURED } from '../src/agent-credentials/env-agent-credential-provider.js';
 import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
 import { CLAUDE_CODE_NO_ACCOUNT } from '../src/sessions/drivers.js';
 import {
@@ -49,6 +51,7 @@ import {
 } from './harness.js';
 import { openAgentCredential } from './open-agent-credential.js';
 import {
+  createProject,
   createSession,
   history,
   type SettingsTestServer,
@@ -75,6 +78,7 @@ const CLI_CREDENTIAL = `dummy-cli-credential-${randomUUID()}`;
 /** The server's own token, the fallback. */
 const ENV_TOKEN = `dummy-env-claude-token-${randomUUID()}`;
 const GEMINI_KEY = `AIza${randomUUID().replaceAll('-', '')}xyz`;
+const ENV_OPENAI_KEY = `dummy-env-openai-key-${randomUUID()}`;
 const SECRETS = [
   GEMINI_KEY,
   ANTHROPIC_KEY,
@@ -83,6 +87,7 @@ const SECRETS = [
   CODE,
   CLI_CREDENTIAL,
   ENV_TOKEN,
+  ENV_OPENAI_KEY,
 ];
 
 const CLAUDE_URL = 'https://claude.com/cai/oauth/authorize?code=true&state=fakeState0123';
@@ -167,8 +172,9 @@ const list = (test: SettingsTestServer): Promise<AgentAccountsList> =>
 async function credentialOf(
   test: SettingsTestServer,
   session: SessionDetail,
+  api = test.api,
 ): Promise<AgentCredentialPayload['variables'] | { refused: string }> {
-  await waitForSandboxStart(test.api, session.id);
+  await waitForSandboxStart(api, session.id);
   const requestId = randomUUID();
   const sandboxId = session.sandboxId ?? '';
   const response = await fetch(
@@ -346,13 +352,13 @@ describe('pasted keys and tokens', () => {
   });
 
   it('keeps both OpenCode provider defaults and issues a token for the selected model', async () => {
-    const openai = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
-      agent: 'opencode',
-      secret: OPENAI_KEY,
-    });
     const anthropic = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
       agent: 'opencode',
       secret: ANTHROPIC_KEY,
+    });
+    const openai = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'opencode',
+      secret: OPENAI_KEY,
     });
     expect(openai).toMatchObject({ provider: 'openai', isDefault: true });
     expect(anthropic).toMatchObject({ provider: 'anthropic', isDefault: true });
@@ -361,6 +367,9 @@ describe('pasted keys and tokens', () => {
       'openai/gpt-5.2',
       'anthropic/claude-sonnet-4-6',
     ]);
+    expect(await createSession(test.api, { driver: 'opencode' })).toMatchObject({
+      accountId: openai.id,
+    });
     const session = await createSession(test.api, {
       driver: 'opencode',
       model: 'anthropic/claude-sonnet-4-6',
@@ -488,7 +497,7 @@ describe('pasted keys and tokens', () => {
     });
   });
 
-  it("hands the default account to the session's runner, then falls back to the environment", async () => {
+  it('keeps the session account after the user changes defaults', async () => {
     // No account and no server token: Claude Code sessions cannot start.
     let drivers = await test.api.json<DriverInfo[]>('GET', '/api/drivers');
     expect(drivers.find(({ id }) => id === 'claude-code')).toMatchObject({
@@ -525,24 +534,66 @@ describe('pasted keys and tokens', () => {
       makeDefault: true,
     });
     expect(token.isDefault).toBe(true);
-    expect(await credentialOf(test, session)).toEqual([
+    const subscription = await createSession(test.api, { driver: 'claude-code' });
+    expect(subscription.accountId).toBe(token.id);
+    expect(await credentialOf(test, subscription)).toEqual([
       { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: CLAUDE_TOKEN },
     ]);
-    // A subscription token is not an API key for a gateway.
     await expect(
       provider.apiKeyFor({ sessionId: session.id, driver: 'claude-code' }),
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ vendor: 'anthropic', value: ANTHROPIC_KEY, accountId: key.id });
 
     await call(test.api, 'PUT', '/api/agent-accounts/default', {
       agent: 'claude-code',
       accountId: null,
     });
-    expect(await credentialOf(test, session)).toEqual({ refused: CLAUDE_TOKEN_NOT_CONFIGURED });
-    await expect(
-      provider.apiKeyFor({ sessionId: session.id, driver: 'claude-code' }),
-    ).resolves.toBeNull();
+    expect(
+      (
+        await test.api.request('POST', '/api/sessions', {
+          name: 'no-default',
+          driver: 'claude-code',
+        })
+      ).ok,
+    ).toBe(false);
+    expect(await credentialOf(test, subscription)).toEqual([
+      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: CLAUDE_TOKEN },
+    ]);
     // Nothing secret went into the session's history.
     expect(JSON.stringify(await history(test.api, session.id))).not.toContain(ANTHROPIC_KEY);
+  });
+
+  it('switches an idle gateway session to another key', async () => {
+    const first = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+      label: 'First',
+    });
+    const second = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+      label: 'Second',
+    });
+    const session = await createSession(test.api, { driver: 'codex', accountId: first.id });
+    await gatewayCapable(test, session);
+    expect(await credentialOf(test, session)).toEqual([
+      { name: 'OPENAI_API_KEY', value: GATEWAY_TOKEN },
+    ]);
+    const path = `/api/sessions/${session.id}/agent-account`;
+    expect((await test.api.request('PUT', path, { accountId: second.id })).status).toBe(409);
+    await test.db
+      .updateTable('sessions')
+      .set({ status: 'ready' })
+      .where('id', '=', session.id)
+      .execute();
+    expect(await test.api.json('PUT', path, { accountId: second.id })).toMatchObject({
+      accountId: second.id,
+      accountSelectionSeq: session.lastSeq,
+    });
+    await expect(
+      provider.apiKeyFor({ sessionId: session.id, driver: 'codex' }),
+    ).resolves.toMatchObject({
+      accountId: second.id,
+    });
   });
 
   it('hands an OpenAI key to a Codex session', async () => {
@@ -562,10 +613,14 @@ describe('pasted keys and tokens', () => {
     });
     await call(test.api, 'DELETE', `/api/agent-accounts/${key.id}`);
     // Without an account, Codex signs in inside the session as before.
-    expect(await credentialOf(test, session)).toEqual([]);
+    expect(await credentialOf(test, session)).toEqual({
+      refused: 'The selected agent account is no longer available',
+    });
+    const next = await createSession(test.api, { driver: 'codex' });
+    expect(await credentialOf(test, next)).toEqual([]);
   });
 
-  it('refuses more than the most accounts allowed', async () => {
+  it('allows more than one page of accounts', async () => {
     const filler = (count: number, removing: boolean) =>
       Array.from({ length: count }, (_, index) => ({
         id: randomUUID(),
@@ -582,13 +637,426 @@ describe('pasted keys and tokens', () => {
       .insertInto('agent_accounts')
       .values([...filler(19, false), ...filler(5, true)])
       .execute();
-    // Accounts being removed do not count.
     await call(test.api, 'POST', '/api/agent-accounts', { agent: 'codex', secret: OPENAI_KEY });
-    await refusal(
-      await test.api.request('POST', '/api/agent-accounts', { agent: 'codex', secret: OPENAI_KEY }),
-      409,
-      'limit_reached',
+    await call(test.api, 'POST', '/api/agent-accounts', { agent: 'codex', secret: OPENAI_KEY });
+    expect((await list(test)).accounts).toHaveLength(21);
+  });
+});
+
+it.each([
+  { fallback: 'a replacement default', change: 'removed', replace: true },
+  { fallback: 'the server credential', change: 'removed', replace: false },
+  { fallback: 'the server credential', change: 'revoked', replace: false },
+])(
+  'restarts an orchestrator with $fallback after its saved account is $change',
+  async ({ change, replace }) => {
+    const test = await startSettingsServer({
+      ORCH_ENVIRONMENT_KEY: KEY,
+      OPENAI_API_KEY: ENV_OPENAI_KEY,
+    });
+    try {
+      const owner = change === 'revoked' ? test.other : test.api;
+      const saved = await call<AgentAccount>(owner, 'POST', '/api/agent-accounts', {
+        agent: 'codex',
+        secret: OPENAI_KEY,
+      });
+      let sharingPath: string | undefined;
+      if (change === 'revoked') {
+        const recipient = await test.api.json<Me>('GET', '/api/auth/me');
+        const organizationId = recipient.currentOrganization?.id ?? '';
+        const accountsPath = `/api/organizations/${organizationId}/agent-accounts`;
+        sharingPath = `${accountsPath}/${saved.id}/sharing`;
+        await call(owner, 'PUT', sharingPath, { everyone: false, memberIds: [recipient.id] });
+        await call(test.api, 'PUT', `${accountsPath}/default`, {
+          agent: 'codex',
+          accountId: saved.id,
+        });
+      }
+      const project = await createProject(test.api);
+      const path = `/api/projects/${project.id}/orchestrator`;
+      const { session } = await test.api.json<OrchestratorHome>('POST', path, { driver: 'codex' });
+      if (session === null) throw new Error('Expected an orchestrator session');
+      expect(session.accountId).toBe(saved.id);
+      await waitForSandboxStart(test.api, session.id);
+      await test.api.json('POST', `/api/sessions/${session.id}/stop`);
+      await waitFor(async () => {
+        const current = await test.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+        return current.sandbox?.status === 'stopped' ? true : undefined;
+      }, 'orchestrator sandbox to stop');
+
+      const replacement = replace
+        ? await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+            agent: 'codex',
+            secret: OPENAI_KEY,
+            makeDefault: true,
+          })
+        : null;
+      if (sharingPath === undefined) {
+        await call(owner, 'DELETE', `/api/agent-accounts/${saved.id}`);
+      } else {
+        await call(owner, 'PUT', sharingPath, { everyone: false, memberIds: [] });
+      }
+      const rejected = await test.api.request('POST', path, {
+        sessionId: session.id,
+        accountId: saved.id,
+      });
+      expect(rejected.status).toBe(404);
+
+      const restarted = await test.api.json<OrchestratorHome>('POST', path, {
+        sessionId: session.id,
+      });
+      expect(restarted.session).toMatchObject({
+        id: session.id,
+        accountId: replacement?.id ?? null,
+      });
+      expect(restarted.session?.sandboxId).not.toBe(session.sandboxId);
+      const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+      await expect(provider.apiKeyFor({ sessionId: session.id, driver: 'codex' })).resolves.toEqual(
+        replacement === null
+          ? { vendor: 'openai', value: ENV_OPENAI_KEY, accountId: null }
+          : { vendor: 'openai', value: OPENAI_KEY, accountId: replacement.id },
+      );
+    } finally {
+      await stopSettingsServer(test);
+    }
+  },
+);
+
+describe('organization account access', () => {
+  let test: SettingsTestServer;
+  let organizationId: string;
+  let memberId: string;
+
+  beforeAll(async () => {
+    test = await startSettingsServer({
+      ORCH_ENVIRONMENT_KEY: KEY,
+      ORCH_MONITOR_INTERVAL_MS: '3600000',
+    });
+    const owner = await test.api.json<Me>('GET', '/api/auth/me');
+    organizationId = owner.currentOrganization?.id ?? '';
+    memberId = (await test.other.json<Me>('GET', '/api/auth/me')).id;
+  });
+
+  afterAll(async () => {
+    await stopSettingsServer(test);
+  });
+
+  const base = () => `/api/organizations/${organizationId}/agent-accounts`;
+  const options = () => test.other.json<AgentAccountOptions>('GET', `${base()}/options`);
+
+  it('allows an owner to share a gateway key, keeps its hint private, and immediately revokes new gateway requests', async () => {
+    const account = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+      label: 'Selected account',
+    });
+    expect((await options()).accounts).toEqual([]);
+    const sharing = `${base()}/${account.id}/sharing`;
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [memberId] });
+    expect((await options()).accounts).toMatchObject([
+      { id: account.id, source: 'shared', label: 'Selected account', hint: null, isDefault: false },
+    ]);
+    expect(
+      (await test.other.request('PUT', sharing, { everyone: false, memberIds: [] })).status,
+    ).toBe(404);
+    await call(test.other, 'PUT', `${base()}/default`, { agent: 'codex', accountId: account.id });
+    const session = await createSession(test.other, { driver: 'codex' });
+    expect(session.accountId).toBe(account.id);
+    const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+    await expect(
+      provider.apiKeyFor({ sessionId: session.id, driver: 'codex' }),
+    ).resolves.toMatchObject({ accountId: account.id });
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [] });
+    await expect(provider.apiKeyFor({ sessionId: session.id, driver: 'codex' })).rejects.toThrow(
+      'no longer available',
     );
+    expect((await options()).accounts).toEqual([]);
+    const audit = await test.db
+      .selectFrom('audit_events')
+      .select('action')
+      .where('target_id', '=', account.id)
+      .execute();
+    expect(audit.map(({ action }) => action)).toEqual(
+      expect.arrayContaining([
+        'agent_account.create',
+        'agent_account.grant',
+        'agent_account.session_use',
+        'agent_account.revoke',
+      ]),
+    );
+  });
+
+  it('lets administrators publish organization accounts and prevents a member from managing them', async () => {
+    expect(
+      (await test.other.request('POST', base(), { agent: 'codex', secret: OPENAI_KEY })).status,
+    ).toBe(403);
+    const account = await call<AgentAccount>(test.api, 'POST', base(), {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+      label: 'Organization key',
+    });
+    const sharing = `${base()}/${account.id}/sharing?owner=organization`;
+    await call(test.api, 'PUT', sharing, { everyone: true, memberIds: [] });
+    expect((await options()).accounts).toMatchObject([
+      { id: account.id, source: 'organization', hint: null },
+    ]);
+    expect((await test.other.request('GET', sharing)).status).toBe(403);
+    await call(test.api, 'DELETE', `${base()}/${account.id}?owner=organization`);
+  });
+
+  it.each([
+    { agent: 'claude-code', secret: CLAUDE_TOKEN, env: 'CLAUDE_CODE_OAUTH_TOKEN' },
+    { agent: 'gemini-cli', secret: GEMINI_KEY, env: 'GEMINI_API_KEY' },
+  ] as const)(
+    'gates $agent grants and detaches sandbox credentials when the policy is disabled',
+    async ({ agent, secret, env }) => {
+      const policy = `${base()}/policy`;
+      expect(await test.api.json('GET', policy)).toEqual({ allowSandboxSharing: false });
+      const account = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+        agent,
+        secret,
+      });
+      const sharing = `${base()}/${account.id}/sharing`;
+      const grant = { everyone: false, memberIds: [memberId] };
+      expect((await test.api.request('PUT', sharing, grant)).status).toBe(403);
+      await call(test.api, 'PUT', policy, { allowSandboxSharing: true });
+      await call(test.api, 'PUT', sharing, grant);
+      const session = await createSession(test.other, {
+        driver: agent,
+        accountId: account.id,
+      });
+      expect(session.accountId).toBe(account.id);
+      expect(await credentialOf(test, session, test.other)).toEqual([{ name: env, value: secret }]);
+      await call(test.api, 'PUT', policy, { allowSandboxSharing: false });
+      await test.server.app.get(AgentLoginsService).tick();
+      expect(
+        await test.db
+          .selectFrom('runner_commands')
+          .select('command')
+          .where('session_id', '=', session.id)
+          .where('kind', '=', 'session.detach')
+          .executeTakeFirst(),
+      ).toMatchObject({
+        command: { reason: 'agent_account_revoked' },
+      });
+      expect((await options()).accounts).toEqual([]);
+    },
+  );
+
+  it('mounts a shared CLI sign-in read-only and detaches it after removing the grant', async () => {
+    await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: true });
+    const login = await call<AgentLogin>(test.api, 'POST', `${base()}/logins`, { agent: 'codex' });
+    expect(
+      (
+        await runnerCall(test, login.id, 'prompt', {
+          url: 'https://auth.openai.com/codex/device',
+          userCode: 'ABCD-12345',
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded' })).ok).toBe(true);
+
+    const accountId = login.accountId ?? '';
+    const sharing = `${base()}/${accountId}/sharing?owner=organization`;
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [memberId] });
+    const session = await createSession(test.other, { driver: 'codex', accountId });
+    expect(await credentialOf(test, session, test.other)).toEqual([]);
+    const spec = test.provider.specs.get(session.sandboxId ?? '');
+    expect(spec?.agentHome).toEqual({ accountId, readOnly: true });
+
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [] });
+    await test.server.app.get(AgentLoginsService).tick();
+    expect(
+      await test.db
+        .selectFrom('runner_commands')
+        .select('command')
+        .where('session_id', '=', session.id)
+        .where('kind', '=', 'session.detach')
+        .executeTakeFirst(),
+    ).toMatchObject({
+      command: { reason: 'agent_account_revoked' },
+    });
+    await waitFor(async () => {
+      const current = await test.other.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return current.sandbox?.status === 'stopped' ? true : undefined;
+    }, 'revoked sandbox stopped');
+    expect(await history(test.other, session.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'session.stopped',
+          payload: { reason: 'agent_account_revoked' },
+        }),
+      ]),
+    );
+    await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: false });
+  });
+
+  it('restores a ready personal account when its preferred shared account is revoked', async () => {
+    const personal = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+    });
+    const shared = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+    });
+    const sharing = `${base()}/${shared.id}/sharing`;
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [memberId] });
+    await call(test.other, 'PUT', `${base()}/default`, { agent: 'codex', accountId: shared.id });
+    expect((await createSession(test.other, { driver: 'codex' })).accountId).toBe(shared.id);
+
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [] });
+    expect((await createSession(test.other, { driver: 'codex' })).accountId).toBe(personal.id);
+  });
+
+  it('retries removal of an organization sign-in volume and preserves personal accounts', async () => {
+    const personal = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+    });
+    await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: true });
+    const login = await call<AgentLogin>(test.api, 'POST', `${base()}/logins`, { agent: 'codex' });
+    expect(
+      (
+        await runnerCall(test, login.id, 'prompt', {
+          url: 'https://auth.openai.com/codex/device',
+          userCode: 'ABCD-12345',
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded' })).ok).toBe(true);
+    const accountId = login.accountId ?? '';
+    const logins = test.server.app.get(AgentLoginsService);
+
+    test.provider.failRemoveHomeWith = new Error('test volume still in use');
+    try {
+      await call(test.api, 'DELETE', `${base()}/${accountId}?owner=organization`);
+      await logins.tick();
+      expect(test.provider.removedHomes).not.toContain(accountId);
+      expect(
+        await test.db
+          .selectFrom('agent_accounts')
+          .select('removing')
+          .where('id', '=', accountId)
+          .executeTakeFirst(),
+      ).toEqual({ removing: true });
+    } finally {
+      test.provider.failRemoveHomeWith = null;
+    }
+    await logins.tick();
+    expect(test.provider.removedHomes).toContain(accountId);
+    expect((await list(test)).accounts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: personal.id })]),
+    );
+    await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: false });
+  });
+
+  it.each(['shared', 'organization'] as const)(
+    'restores the member’s newest ready personal default after removal of their %s account',
+    async (source) => {
+      await call(test.other, 'POST', '/api/agent-accounts', {
+        agent: 'codex',
+        secret: OPENAI_KEY,
+      });
+      const personal = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+        agent: 'codex',
+        secret: OPENAI_KEY,
+      });
+      await test.db
+        .insertInto('agent_accounts')
+        .values({
+          id: randomUUID(),
+          user_id: memberId,
+          agent: 'codex',
+          kind: 'cli_login',
+          label: 'Incomplete sign-in',
+          sealed: null,
+          key_id: null,
+          hint: null,
+        })
+        .execute();
+      const organizationOwned = source === 'organization';
+      const account = await call<AgentAccount>(
+        test.api,
+        'POST',
+        organizationOwned ? base() : '/api/agent-accounts',
+        { agent: 'codex', secret: OPENAI_KEY },
+      );
+      const ownerQuery = organizationOwned ? '?owner=organization' : '';
+      await call(test.api, 'PUT', `${base()}/${account.id}/sharing${ownerQuery}`, {
+        everyone: false,
+        memberIds: [memberId],
+      });
+      await call(test.other, 'PUT', `${base()}/default`, { agent: 'codex', accountId: account.id });
+      await call(test.api, 'DELETE', `${base()}/${account.id}${ownerQuery}`);
+
+      expect((await options()).accounts.filter(({ isDefault }) => isDefault)).toMatchObject([
+        { id: personal.id, source: 'personal' },
+      ]);
+      const session = await createSession(test.other, { driver: 'codex' });
+      expect(session.accountId).toBe(personal.id);
+      const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+      await expect(
+        provider.apiKeyFor({ sessionId: session.id, driver: 'codex' }),
+      ).resolves.toMatchObject({
+        accountId: personal.id,
+      });
+    },
+  );
+
+  it('revokes a disabled owner’s personal grants for gateway requests and delivered subscriptions', async () => {
+    const orgAccounts = base();
+    const recipient = await test.api.json<Me>('GET', '/api/auth/me');
+    await call(test.api, 'PUT', `${orgAccounts}/policy`, { allowSandboxSharing: true });
+    const key = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+    });
+    const token = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+      agent: 'claude-code',
+      secret: CLAUDE_TOKEN,
+    });
+    for (const account of [key, token]) {
+      await call(test.other, 'PUT', `${orgAccounts}/${account.id}/sharing`, {
+        everyone: false,
+        memberIds: [recipient.id],
+      });
+    }
+
+    const gateway = await createSession(test.api, { driver: 'codex', accountId: key.id });
+    const subscription = await createSession(test.api, {
+      driver: 'claude-code',
+      accountId: token.id,
+    });
+    const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+    await expect(
+      provider.apiKeyFor({ sessionId: gateway.id, driver: 'codex' }),
+    ).resolves.toMatchObject({
+      accountId: key.id,
+    });
+    expect(await credentialOf(test, subscription)).toEqual([
+      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: CLAUDE_TOKEN },
+    ]);
+
+    await test.db
+      .updateTable('users')
+      .set({ disabled_at: sql<Date>`now()` })
+      .where('id', '=', memberId)
+      .execute();
+    const available = await test.api.json<AgentAccountOptions>('GET', `${orgAccounts}/options`);
+    expect(available.accounts.some(({ id }) => id === key.id || id === token.id)).toBe(false);
+    await expect(provider.apiKeyFor({ sessionId: gateway.id, driver: 'codex' })).rejects.toThrow(
+      'no longer available',
+    );
+    await test.server.app.get(AgentLoginsService).tick();
+    expect(
+      await test.db
+        .selectFrom('runner_commands')
+        .select('command')
+        .where('session_id', '=', subscription.id)
+        .where('kind', '=', 'session.detach')
+        .executeTakeFirst(),
+    ).toMatchObject({ command: { reason: 'agent_account_revoked' } });
   });
 });
 
@@ -702,8 +1170,14 @@ describe('CLI sign-in', () => {
     await stopSettingsServer(test);
   });
 
-  const start = (agent: 'claude-code' | 'codex' = 'claude-code'): Promise<AgentLogin> =>
-    call<AgentLogin>(test.api, 'POST', '/api/agent-accounts/logins', { agent });
+  const start = (
+    agent: 'claude-code' | 'codex' = 'claude-code',
+    accountId?: string | null,
+  ): Promise<AgentLogin> =>
+    call<AgentLogin>(test.api, 'POST', '/api/agent-accounts/logins', {
+      agent,
+      accountId: accountId ?? undefined,
+    });
   const read = (id: string): Promise<AgentLogin> =>
     call<AgentLogin>(test.api, 'GET', `/api/agent-accounts/logins/${id}`);
 
@@ -931,10 +1405,9 @@ describe('CLI sign-in', () => {
       .where('id', '=', session.sandboxId ?? '')
       .executeTakeFirstOrThrow();
     expect(sandbox.agent_home_account_id).toBe(login.accountId);
-    // A session started before the sign-in was the default must restart.
-    expect(await credentialOf(test, before)).toEqual({
-      refused: expect.stringContaining('restart the session') as string,
-    });
+    expect(await credentialOf(test, before)).toEqual([
+      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: ENV_TOKEN },
+    ]);
   });
 
   it('ends the sign-in when the runner asks again after the code went out: its delivery was lost', async () => {
@@ -951,7 +1424,7 @@ describe('CLI sign-in', () => {
     expect(failed).toMatchObject({ status: 'failed', failure: { code: 'code_lost' } });
     expect(failed.failure?.message).toContain('did not reach Claude Code');
     // The user starts again at once.
-    expect((await start()).status).toBe('starting');
+    expect((await start('claude-code', login.accountId)).status).toBe('starting');
   });
 
   it('fails on a code the CLI refuses; the account stays signed out', async () => {
@@ -1032,7 +1505,7 @@ describe('CLI sign-in', () => {
     };
     let second: AgentLogin;
     try {
-      second = await start();
+      second = await start('claude-code', first.accountId);
     } finally {
       test.provider.create = original;
     }
@@ -1043,6 +1516,69 @@ describe('CLI sign-in', () => {
     expect(second.accountId).toBe(first.accountId);
     expect(await read(first.id)).toMatchObject({ status: 'cancelled' });
     expect((await list(test)).logins.map(({ id }) => id)).toEqual([second.id]);
+  });
+
+  it('starts independent sign-in sandboxes for two accounts of the same agent', async () => {
+    const first = await start('codex');
+    const second = await start('codex');
+    expect(first.accountId).not.toBe(second.accountId);
+    expect((await list(test)).logins.map(({ id }) => id)).toEqual([first.id, second.id]);
+    expect(test.provider.specs.get(first.id)?.agentHome).toEqual({ accountId: first.accountId });
+    expect(test.provider.specs.get(second.id)?.agentHome).toEqual({ accountId: second.accountId });
+  });
+
+  it('bounds accounts and credential volumes after cancelled, failed, and expired sign-ins', async () => {
+    const first = await start('codex');
+    await call(test.api, 'POST', `/api/agent-accounts/logins/${first.id}/cancel`);
+    const second = await start('codex');
+    expect(
+      (await runnerCall(test, second.id, 'result', { outcome: 'failed', failure: 'cli_failed' }))
+        .status,
+    ).toBe(204);
+    await logins.tick();
+    const expiring = await start('codex', first.accountId);
+    await test.db
+      .updateTable('agent_logins')
+      .set({ expires_at: sql<Date>`now() - interval '1 second'` })
+      .where('id', '=', expiring.id)
+      .execute();
+    await logins.tick();
+    expect(await read(first.id)).toMatchObject({ status: 'cancelled' });
+    expect(await read(second.id)).toMatchObject({ status: 'failed' });
+    expect(await read(expiring.id)).toMatchObject({ status: 'expired' });
+    expect((await list(test)).logins).toEqual([]);
+    expect(
+      [first, second, expiring].map(({ id }) => test.provider.specs.get(id)?.agentHome),
+    ).toEqual([
+      { accountId: first.accountId },
+      { accountId: second.accountId },
+      { accountId: first.accountId },
+    ]);
+
+    const provisioned = test.provider.specs.size;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await refusal(
+        await test.api.request('POST', '/api/agent-accounts/logins', { agent: 'codex' }),
+        409,
+        'limit_reached',
+      );
+    }
+    expect(test.provider.specs.size).toBe(provisioned);
+    expect((await list(test)).accounts.map(({ id }) => id)).toEqual([
+      first.accountId,
+      second.accountId,
+    ]);
+    const otherOwner = await call<AgentLogin>(test.other, 'POST', '/api/agent-accounts/logins', {
+      agent: 'codex',
+    });
+    expect(otherOwner.accountId).not.toBe(first.accountId);
+
+    const retry = await start('codex', first.accountId);
+    expect(test.provider.specs.get(retry.id)?.agentHome).toEqual({ accountId: first.accountId });
+    expect((await runnerCall(test, retry.id, 'result', { outcome: 'succeeded' })).status).toBe(204);
+    const next = await start('codex');
+    expect(next.accountId).not.toBe(first.accountId);
+    expect(next.accountId).not.toBe(second.accountId);
   });
 
   it('signs Codex in with the address and one-time code its CLI prints', async () => {
@@ -1214,7 +1750,7 @@ describe('CLI sign-in', () => {
       'limit_reached',
     );
     // A sign-in that replaces one does not.
-    expect((await start()).status).toBe('starting');
+    expect((await start('claude-code', claude.accountId)).status).toBe('starting');
     // Two users at once: one admission at a time, so only one gets the last place.
     // Without a cancellation: it would run the background pass, which fails
     // the fillers (they have no container).

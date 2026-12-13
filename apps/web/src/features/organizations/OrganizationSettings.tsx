@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/TextField';
+import { OrganizationAgentAccounts } from '../agent-accounts/AgentAccountsPage';
 import { authKeys, meQuery } from '../auth/queries';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { FieldMessage } from '../project-settings/layout';
@@ -70,7 +71,12 @@ export function OrganizationSettings({
       maxWidth={section === 'usage' ? 1120 : 860}
     >
       {organization == null ? null : section === 'general' ? (
-        <General key={organization.id} organization={organization} actor={actor} />
+        <>
+          <General key={organization.id} organization={organization} actor={actor} />
+          {actionReason(actor, 'agent_accounts.manage') === null && (
+            <OrganizationAgentAccounts key={organization.id} organizationId={organization.id} />
+          )}
+        </>
       ) : section === 'members' ? (
         <Members key={organization.id} organization={organization} actor={actor} />
       ) : section === 'policies' ? (

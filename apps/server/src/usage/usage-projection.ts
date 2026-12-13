@@ -9,6 +9,7 @@ export interface UsageReportsTable {
   user_id: string;
   driver: string;
   account_label: string | null;
+  account_id: Generated<string | null>;
   plan_label: string | null;
   meters: ColumnType<UsageMeter[], string, string>;
   /** Source session, retained even after that session is deleted. */
@@ -64,6 +65,8 @@ export async function projectUsageReports(
         user_id: session.owner_id,
         driver: payload.driver,
         account_label: payload.accountLabel,
+        account_id:
+          session.agent_account_selected_by === session.owner_id ? session.agent_account_id : null,
         plan_label: payload.planLabel,
         meters: JSON.stringify(payload.meters),
         session_id: session.id,
@@ -75,7 +78,7 @@ export async function projectUsageReports(
         .insertInto('usage_reports')
         .values(report)
         .onConflict((conflict) =>
-          conflict.columns(['user_id', 'driver', 'account_label']).doUpdateSet({
+          conflict.columns(['user_id', 'driver', 'account_id', 'account_label']).doUpdateSet({
             plan_label: report.plan_label,
             meters: report.meters,
             session_id: report.session_id,
@@ -97,12 +100,13 @@ export async function projectUsageReports(
       where old.user_id = ${session.owner_id} and old.driver = ${session.driver}
         and not exists (
           select 1 from (
-            select account_label from usage_reports
+            select account_id, account_label from usage_reports
             where user_id = ${session.owner_id} and driver = ${session.driver}
             order by reported_at desc, seq desc, session_id desc
             limit ${maxAccounts}
           ) kept
           where kept.account_label is not distinct from old.account_label
+            and kept.account_id is not distinct from old.account_id
         )
     `.execute(tx);
   } catch {

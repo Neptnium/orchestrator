@@ -37,6 +37,7 @@ import {
   GitRefNameSchema,
   INITIAL_SESSION_ACTIVITY,
   isTerminalSessionStatus,
+  MODEL_GATEWAY_API_OF_DRIVER,
   SESSION_ROLE_LABELS,
   NO_PROJECT,
   type PermissionAnswerRequestSchema,
@@ -60,6 +61,13 @@ import {
 } from '@app/protocol';
 import { sql, type UpdateObject } from 'kysely';
 import type { z } from 'zod';
+import {
+  type AgentAccountScope,
+  accountScope,
+  resolveAgentAccount,
+} from '../agent-accounts/agent-account-access.js';
+import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
+import { insertAuditEvent } from '../audit/audit-record.js';
 import { AutomationEventsService } from '../automations/automation-events.service.js';
 import { followAutomationRun } from '../automations/automation-outcome.js';
 import {
@@ -71,11 +79,12 @@ import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
-import type { Database, ProjectRow, SessionRow } from '../db/schema.js';
+import type { AgentAccountRow, Database, ProjectRow, SessionRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { openSessionPermissions } from '../events/pending-permissions.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { readModelRouting, usesAgentApiKey } from '../model-gateway/model-routing-settings.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { readRestartContext } from '../orchestrator/restart-context.js';
 import { rethrowOrchestratorConflict } from '../orchestrator/orchestrator-session.js';
@@ -339,11 +348,23 @@ export class SessionsService {
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, request.role, choice);
     await this.checkStartPolicy(tx, project, agent);
+    const scope =
+      project === null
+        ? await accountScope(tx, actor.id)
+        : { userId: actor.id, organizationId: project.organization_id };
+    const routingOrganizationId = project?.organization_id ?? null;
+    const account = await this.accountForChoice(tx, scope, agent.driver, choice.accountId, {
+      provider: modelProvider(agent.model),
+      routingOrganizationId,
+    });
     const drivers = await driverAvailabilityFor(
       tx,
       this.config,
       actor.id,
-      project?.organization_id,
+      scope,
+      account?.id,
+      false,
+      routingOrganizationId,
     );
     beforeProvision?.(agent, drivers);
     const gatewayApi = requireAvailableAgent(drivers, agent);
@@ -366,6 +387,9 @@ export class SessionsService {
         sandbox_id: sandboxId,
         name: request.name,
         driver: agent.driver,
+        agent_account_id: account?.id ?? null,
+        agent_account_organization_id: scope.organizationId,
+        agent_account_selected_by: actor.id,
         repo_url: repoUrl,
         model: agent.model,
         model_gateway_api: gatewayApi,
@@ -384,6 +408,7 @@ export class SessionsService {
         activity: INITIAL_SESSION_ACTIVITY,
       })
       .execute();
+    await this.auditSharedAccount(tx, scope, sessionId, account);
     await this.attach(tx, {
       sessionId,
       sandboxId,
@@ -421,6 +446,7 @@ export class SessionsService {
         id,
         owner_id: actor.id,
         project_id: projectId,
+        agent_account_organization_id: project.organization_id,
         sandbox_id: null,
         role: 'orchestrator',
         name: SESSION_ROLE_LABELS.orchestrator,
@@ -448,7 +474,7 @@ export class SessionsService {
    * @param tx - Transaction holding the creation lock.
    * @param actor - Owner.
    * @param session - Current conversation, selected while holding the creation lock.
-   * @param choice - Choices made for its first start.
+   * @param choice - First-start agent choices and an optional account selection for each start.
    * @returns The allocated sandbox id, or null if the conversation is already active.
    */
   async startOrchestratorIn(
@@ -509,8 +535,15 @@ export class SessionsService {
           : choice,
       );
     await this.checkStartPolicy(tx, project, agent);
+    const scope = { userId: current.owner_id, organizationId: project.organization_id };
+    const account = await this.accountForChoice(tx, scope, agent.driver, choice.accountId, {
+      savedAccountId:
+        current.agent_account_selected_by === current.owner_id ? current.agent_account_id : null,
+      provider: modelProvider(agent.model) ?? (restart ? current.model_gateway_api : null),
+      routingOrganizationId: project.organization_id,
+    });
     const gatewayApi = requireAvailableAgent(
-      await driverAvailabilityFor(tx, this.config, actor.id, project.organization_id),
+      await driverAvailabilityFor(tx, this.config, scope.userId, scope, account?.id),
       agent,
     );
     const sandboxId = await this.allocateSandbox(
@@ -525,9 +558,13 @@ export class SessionsService {
       .updateTable('sessions')
       .set({
         sandbox_id: sandboxId,
+        agent_account_id: account?.id ?? null,
+        agent_account_selected_by: current.owner_id,
+        agent_account_selection_seq: current.last_seq,
+        agent_account_organization_id: scope.organizationId,
         driver: agent.driver,
         model: agent.model,
-        model_gateway_api: restart ? current.model_gateway_api : gatewayApi,
+        model_gateway_api: gatewayApi,
         effort: agent.effort,
         approval_mode: agent.approvalMode,
         ended_at: null,
@@ -541,6 +578,7 @@ export class SessionsService {
       })
       .where('id', '=', current.id)
       .execute();
+    await this.auditSharedAccount(tx, scope, current.id, account);
     await this.attach(tx, {
       sessionId: current.id,
       sandboxId,
@@ -578,6 +616,75 @@ export class SessionsService {
       .where('disabled_at', 'is', null)
       .executeTakeFirst();
     if (!owner) throw new ForbiddenException('Session owner is disabled');
+  }
+
+  private async accountForChoice(
+    tx: Tx,
+    scope: AgentAccountScope,
+    driver: string,
+    accountId: string | null | undefined,
+    {
+      savedAccountId,
+      provider,
+      routingOrganizationId,
+    }: {
+      savedAccountId?: string | null;
+      provider: ModelGatewayApi | null;
+      routingOrganizationId: string | null;
+    },
+  ): Promise<AgentAccountRow | undefined> {
+    const driverId = AgentDriverIdSchema.parse(driver);
+    let slot = usesModelProvider(driverId) ? (provider ?? undefined) : null;
+    const saved =
+      accountId === undefined && savedAccountId != null
+        ? await resolveAgentAccount(tx, scope, driver, savedAccountId, slot)
+        : undefined;
+    if (slot === undefined && saved === undefined && accountId == null) {
+      const drivers = await driverAvailabilityFor(
+        tx,
+        this.config,
+        scope.userId,
+        scope,
+        undefined,
+        false,
+        routingOrganizationId,
+      );
+      const available = drivers.find(({ id }) => id === driverId);
+      slot = modelProvider(available?.models.find(({ isDefault }) => isDefault)?.id) ?? undefined;
+    }
+    const account =
+      saved ?? (await resolveAgentAccount(tx, scope, driver, accountId ?? undefined, slot));
+    const api = MODEL_GATEWAY_API_OF_DRIVER[driverId] ?? slot ?? account?.provider ?? null;
+    if (api !== null) {
+      const selection = (await readModelRouting(tx, routingOrganizationId)).select(api);
+      if (!usesAgentApiKey(this.config, api, selection.upstream)) {
+        if (accountId != null)
+          throw new ConflictException('The configured model route does not use agent accounts');
+        return undefined;
+      }
+    }
+    if (accountId != null && account === undefined)
+      throw new NotFoundException('No usable account of this agent matches the selection');
+    if (account !== undefined && accountStatus(account, this.config.environmentKeys) !== 'ready')
+      throw new ConflictException('The selected agent account is not ready');
+    return account;
+  }
+
+  private async auditSharedAccount(
+    tx: Tx,
+    scope: AgentAccountScope,
+    sessionId: string,
+    account: AgentAccountRow | undefined,
+  ): Promise<void> {
+    if (account === undefined || account.user_id === scope.userId) return;
+    await insertAuditEvent(tx, {
+      action: 'agent_account.session_use',
+      actor: { kind: 'user', userId: scope.userId, label: null },
+      target: { kind: 'agent_account', id: account.id },
+      organizationId: scope.organizationId,
+      outcome: 'success',
+      metadata: { sessionId },
+    });
   }
 
   private async allocateSandbox(
@@ -967,6 +1074,101 @@ export class SessionsService {
           throw new NotFoundException('Attachment not found');
       },
     );
+  }
+
+  /**
+   * Switches the account a gateway-backed session will use for future turns.
+   * @param actor - Session owner.
+   * @param sessionId - Session ID.
+   * @param accountId - New gateway account, or null to resolve the current default.
+   * @returns Session with the saved account selection.
+   */
+  async selectAccount(
+    actor: Actor,
+    sessionId: string,
+    accountId: string | null,
+  ): Promise<SessionDetail> {
+    await this.requireOwned(actor, sessionId);
+    await this.db.transaction().execute(async (tx) => {
+      const session = await tx
+        .selectFrom('sessions')
+        .selectAll()
+        .where('id', '=', sessionId)
+        .where('owner_id', '=', actor.id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (session === undefined) throw new NotFoundException('Session not found');
+      if (
+        session.status !== 'ready' ||
+        session.sandbox_id === null ||
+        (await this.commands.findDetach(tx, sessionId)) !== undefined
+      )
+        throw new ConflictException('Wait for the session to finish its turn');
+      const queued = await tx
+        .selectFrom('runner_commands as c')
+        .select('c.id')
+        .where('c.session_id', '=', sessionId)
+        .where('c.sandbox_id', '=', session.sandbox_id)
+        .where('c.kind', '=', 'session.prompt')
+        .where('c.status', '!=', 'rejected')
+        .where(
+          sql<boolean>`not exists (
+          select 1 from session_events e where e.session_id = c.session_id
+            and e.type in ('turn.started', 'prompt.cancelled') and e.payload->>'commandId' = c.id::text
+        )`,
+        )
+        .limit(1)
+        .executeTakeFirst();
+      if (queued !== undefined) throw new ConflictException('Wait for queued prompts to finish');
+      const scope =
+        session.agent_account_organization_id === null
+          ? await accountScope(tx, actor.id)
+          : { userId: actor.id, organizationId: session.agent_account_organization_id };
+      const routingOrganizationId = session.project_id === null ? null : scope.organizationId;
+      const account = await this.accountForChoice(tx, scope, session.driver, accountId, {
+        provider: session.model_gateway_api,
+        routingOrganizationId,
+      });
+      if (account?.id === session.agent_account_id) return;
+      const gateway = await tx
+        .selectFrom('model_gateway_tokens as token')
+        .innerJoin('sandboxes as b', (join) =>
+          join
+            .onRef('b.id', '=', 'token.sandbox_id')
+            .onRef('b.generation', '=', 'token.generation'),
+        )
+        .select('token.api')
+        .where('token.session_id', '=', sessionId)
+        .where('token.sandbox_id', '=', session.sandbox_id)
+        .where('token.revoked_at', 'is', null)
+        .executeTakeFirst();
+      if (account?.kind !== 'api_key' || gateway === undefined)
+        throw new ConflictException('Switching requires a gateway session and an API key account');
+      const selection = (await readModelRouting(tx, routingOrganizationId)).select(gateway.api);
+      if (!usesAgentApiKey(this.config, gateway.api, selection.upstream))
+        throw new ConflictException('The configured model route does not use agent accounts');
+      await tx
+        .updateTable('sessions')
+        .set({
+          agent_account_id: account.id,
+          agent_account_selected_by: actor.id,
+          agent_account_selection_seq: session.last_seq,
+          updated_at: sql<Date>`now()`,
+        })
+        .where('id', '=', sessionId)
+        .execute();
+      await insertAuditEvent(tx, {
+        action: 'agent_account.session_select',
+        actor: { kind: 'user', userId: actor.id, label: null },
+        target: { kind: 'agent_account', id: account.id },
+        organizationId: scope.organizationId,
+        outcome: 'success',
+        metadata: { sessionId },
+      });
+    });
+    const detail = await this.get(actor, sessionId);
+    this.bus.publish('project.changed', { projectId: detail.projectId });
+    return detail;
   }
 
   /**
@@ -1615,6 +1817,17 @@ export class SessionsService {
   private async detailOf(session: SessionSummaryRow): Promise<SessionDetail> {
     const sandbox =
       session.sandbox_id === null ? undefined : await this.sandboxes.find(session.sandbox_id);
-    return toSessionDetail(session, sandbox);
+    const detail = toSessionDetail(session, sandbox);
+    if (sandbox === undefined || !sandbox.runner_capabilities.includes('model_gateway'))
+      return detail;
+    const token = await this.db
+      .selectFrom('model_gateway_tokens')
+      .select('api')
+      .where('session_id', '=', session.id)
+      .where('sandbox_id', '=', sandbox.id)
+      .where('generation', '=', sandbox.generation)
+      .where('revoked_at', 'is', null)
+      .executeTakeFirst();
+    return { ...detail, accountSwitchable: token !== undefined };
   }
 }

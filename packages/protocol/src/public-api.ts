@@ -30,8 +30,15 @@ const personalScopes: Partial<Record<string, PersonalTokenScope>> = {
 const routeScopes = new Map<string, PersonalTokenScope>(
   ROUTE_ACCESS.flatMap(({ status, method, path, action, callback }) => {
     const key = `${method} ${path}`;
-    const scope = action ?? personalScopes[key];
-    return status === 'existing' &&
+    const scope =
+      path === '/api/organizations/:id/agent-accounts/options'
+        ? 'account.read'
+        : (action ?? personalScopes[key]);
+    const supported =
+      status === 'existing' ||
+      key === 'GET /api/organizations/:id/agent-accounts/options' ||
+      key === 'PUT /api/sessions/:id/agent-account';
+    return supported &&
       !callback &&
       scope !== undefined &&
       path !== '/api/sessions/:id/browser/stream'

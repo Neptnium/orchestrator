@@ -116,9 +116,22 @@ async function* entries(
     yield json(
       'settings/agent-accounts.json',
       await tx
-        .selectFrom('agent_accounts')
-        .select(['id', 'agent', 'kind', 'label', 'is_default', 'created_at', 'last_sign_in_at'])
-        .where('user_id', '=', userId)
+        .selectFrom('agent_accounts as account')
+        .leftJoin('agent_account_defaults as preference', (join) =>
+          join
+            .onRef('preference.account_id', '=', 'account.id')
+            .onRef('preference.user_id', '=', 'account.user_id'),
+        )
+        .select([
+          'account.id',
+          'account.agent',
+          'account.kind',
+          'account.label',
+          'account.created_at',
+          'account.last_sign_in_at',
+          sql<boolean>`preference.account_id is not null`.as('is_default'),
+        ])
+        .where('account.user_id', '=', userId)
         .execute(),
     );
     yield json(

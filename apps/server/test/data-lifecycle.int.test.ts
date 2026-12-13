@@ -317,6 +317,27 @@ it('withholds private project data from account archives after access is removed
 it('redacts another actor’s identity and request origin from a personal archive', async () => {
   const { org } = await project();
   const member = await newAccount(org.id);
+  const defaultAccount = randomUUID();
+  const otherAccount = randomUUID();
+  await db
+    .insertInto('agent_accounts')
+    .values(
+      [defaultAccount, otherAccount].map((id) => ({
+        id,
+        user_id: member.id,
+        agent: 'codex' as const,
+        kind: 'cli_login' as const,
+        label: 'Archive login',
+        sealed: null,
+        key_id: null,
+        hint: null,
+      })),
+    )
+    .execute();
+  await db
+    .insertInto('agent_account_defaults')
+    .values({ user_id: member.id, agent: 'codex', account_id: defaultAccount })
+    .execute();
   const adminUserAgent = 'organization admin fixture browser';
   const selfOrigin = { ip: '192.0.2.14', userAgent: 'member fixture browser' };
 
@@ -361,6 +382,16 @@ it('redacts another actor’s identity and request origin from a personal archiv
   const download = await member.request('GET', url);
   expect(download.status).toBe(200);
   const archive = readArchive(Buffer.from(await download.arrayBuffer()));
+  const exportedAccounts = archive.get('settings/agent-accounts.json')?.toString() ?? '[]';
+  const agentAccounts: unknown = JSON.parse(exportedAccounts);
+  expect(agentAccounts).toHaveLength(2);
+  expect(agentAccounts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: defaultAccount, is_default: true }),
+      expect.objectContaining({ id: otherAccount, is_default: false }),
+    ]),
+  );
+  expect(exportedAccounts).not.toContain('"sealed"');
   const events = [...archive].flatMap(([path, value]) =>
     path.startsWith('audit/') ? [AuditEventSchema.parse(JSON.parse(value.toString()))] : [],
   );

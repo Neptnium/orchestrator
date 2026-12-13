@@ -163,7 +163,11 @@ export class AgentCredentialsService {
     let variables: AgentCredentialVariable[];
     let modelGateway: ModelGatewayGrant | undefined;
     try {
-      const subject = { sessionId, driver: driver.data };
+      const subject = {
+        sessionId,
+        driver: driver.data,
+        sandbox: { id: sandbox.id, generation: runner.generation },
+      };
       const routing = await readModelRouting(this.db, session.organization_id);
       const byModel = usesModelProvider(driver.data);
       let api: ModelGatewayApi | null = byModel

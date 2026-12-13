@@ -1,4 +1,6 @@
+import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
+  modelProvider,
   APPROVAL_MODE_INFO,
   CreateSessionRequestSchema,
   DEFAULT_APPROVAL_MODE,
@@ -66,10 +68,11 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
   const [name, setName] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
   const [selection, setSelection] = useState<ModelSelection>(DEFAULT_SELECTION);
+  const [accountId, setAccountId] = useState<string>();
   const [chosenApproval, setApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
   const approvalMode = selection.driver === 'aider' ? 'auto_approve' : chosenApproval;
   const [errors, setErrors] = useState<FieldErrors>(NO_ERRORS);
-  const drivers = useQuery(driversQuery());
+  const drivers = useQuery(driversQuery(undefined, accountId));
   const agentLabelId = useId();
   const approvalLabelId = useId();
 
@@ -105,6 +108,7 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
       model: data.model,
       effort: data.effort,
       approvalMode: data.approvalMode,
+      ...(accountId === undefined ? {} : { accountId }),
     });
   };
 
@@ -137,13 +141,26 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
             include: selection.driver,
           })}
           value={selection}
-          onChange={setSelection}
+          onChange={(next) => {
+            if (
+              next.driver !== selection.driver ||
+              modelProvider(next.model) !== modelProvider(selection.model)
+            )
+              setAccountId(undefined);
+            setSelection(next);
+          }}
           unknownHint={UNKNOWN_MODELS_HINT}
           onRetry={() => {
             void drivers.refetch();
           }}
         />
       </div>
+      <AccountPicker
+        driver={selection.driver}
+        model={selection.model}
+        value={accountId}
+        onChange={setAccountId}
+      />
       <div className="flex flex-col gap-1.5">
         <span id={approvalLabelId} className="text-secondary font-medium text-ink-2">
           Approval
