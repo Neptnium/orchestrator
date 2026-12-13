@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
+  type AttachmentRef,
   type CreatedInvitation,
   DEFAULT_ORGANIZATION_NAME,
   DEFAULT_ORGANIZATION_SLUG,
@@ -11,6 +12,7 @@ import {
   type OrganizationSummary,
   type Project,
   ROUTE_ACCESS,
+  runnerAttachmentPath,
   type SessionDetail,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -464,6 +466,58 @@ it('shares project work with members, blocks viewer writes and raw reads, and cl
   } finally {
     await sessionStream.close();
     await projectStream.close();
+    await runner.close();
+  }
+});
+
+it('serves attachments from another project member only after the session prompt references them', async () => {
+  const target = await org();
+  const { api } = await member('member', target.id);
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Shared attachments',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId: target.id,
+  });
+  const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Shared session',
+    projectId: project.id,
+  });
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(owner, session.id);
+  const runnerToken = sandboxes.tokenOf(sandboxId);
+  const runner = new FakeRunner(server.url, sandboxId, runnerToken);
+  try {
+    await runner.connect([], ['prompt.attachments']);
+    await runner.nextCommand('session.attach');
+    const bytes = 'Uploaded by the project member';
+    const upload = await fetch(`${server.url}/api/attachments`, {
+      method: 'POST',
+      headers: {
+        cookie: api.cookieHeader,
+        'content-type': 'application/octet-stream',
+        'x-attachment-name': 'shared.txt',
+      },
+      body: bytes,
+    });
+    expect(upload.status).toBe(201);
+    const attachment = (await upload.json()) as AttachmentRef;
+    const download = () =>
+      fetch(`${server.url}${runnerAttachmentPath(session.id, attachment.id)}`, {
+        headers: { authorization: `Bearer ${runnerToken}` },
+      });
+    await error(download(), 404, 'not_found');
+
+    await api.json('POST', `/api/sessions/${session.id}/prompts`, {
+      text: 'Read my attachment',
+      attachmentIds: [attachment.id],
+    });
+    expect(await runner.nextCommand('session.prompt')).toMatchObject({
+      attachments: [attachment],
+    });
+    const response = await download();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(bytes);
+  } finally {
     await runner.close();
   }
 });
