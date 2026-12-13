@@ -224,8 +224,9 @@ describe('revoking GitLab sandbox tokens', () => {
       return { credential, id: await record(credential, rotate) };
     });
     expect(fake.findUser(project.accessTokens.at(-1)?.userId ?? 0)?.external).toBe(true);
-    // Two requests at once: the second rotates the token the first made.
-    const [second, third] = await Promise.all(
+    // Two requests at once: they run one after the other, whichever starts
+    // first, and the later one rotates the token the earlier one made.
+    const results = await Promise.all(
       [1, 2].map(() =>
         revocations.issueExclusive(scope, async (rotate) => {
           const credential = await push(rotate);
@@ -233,15 +234,20 @@ describe('revoking GitLab sandbox tokens', () => {
         }),
       ),
     );
-    expect(second?.credential.rotated).toBe(true);
-    expect(third?.credential.rotated).toBe(true);
-    expect(third?.rotate?.tokenId).toBe(second?.credential.providerToken?.tokenId);
+    const earlier = results.find(
+      (result) => result.rotate?.tokenId === first.credential.providerToken?.tokenId,
+    );
+    const later = results.find((result) => result !== earlier);
+    if (earlier === undefined || later === undefined) throw new Error('no rotation of the first');
+    expect(earlier.credential.rotated).toBe(true);
+    expect(later.credential.rotated).toBe(true);
+    expect(later.rotate?.tokenId).toBe(earlier.credential.providerToken?.tokenId);
     expect(fake.tokenWorks(first.credential.token)).toBe(false);
-    expect(fake.tokenWorks(second?.credential.token ?? '')).toBe(false);
-    expect(fake.tokenWorks(third?.credential.token ?? '')).toBe(true);
+    expect(fake.tokenWorks(earlier.credential.token)).toBe(false);
+    expect(fake.tokenWorks(later.credential.token)).toBe(true);
     expect((await issuance(first.id)).revocation_settled_at).not.toBeNull();
-    expect((await issuance(second?.id ?? '')).revocation_settled_at).not.toBeNull();
-    expect((await issuance(third?.id ?? '')).revocation_settled_at).toBeNull();
+    expect((await issuance(earlier.id)).revocation_settled_at).not.toBeNull();
+    expect((await issuance(later.id)).revocation_settled_at).toBeNull();
     // One bot for the whole family.
     const bots = new Set(project.accessTokens.map((token) => token.userId));
     expect(bots.size).toBe(1);
