@@ -11,9 +11,11 @@ import {
   turnAdmissionPath,
   type UpdateBudget,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { addBudgetUsage } from '../src/budgets/budget-accounting.js';
 import { BudgetRollups } from '../src/budgets/budget-rollups.service.js';
+import { chatMessage } from '../src/notifications/chat-messages.js';
 import { ChatTransport } from '../src/notifications/chat-transport.js';
 import { waitFor } from './harness.js';
 import { subscribeToTestPush } from './notification-fixtures.js';
@@ -263,18 +265,21 @@ it('counts replayed usage once, blocks queued and new prompts, and exports autho
       expect.objectContaining({ target_kind: 'user', target_id: owner.id, outcome: 'success' }),
     ]),
   );
+
+  // Record this fixture's warnings before the next test configures chat destinations.
+  await primary.server.app.get(BudgetRollups).warn();
 });
 
 it('delivers warnings once per scope across instances using in-app, push, Slack and Teams', async () => {
   const slack = {
     kind: 'slack_webhook',
     webhookUrl: 'https://hooks.slack.com/services/TEST/TEST/BUDGET',
-  };
+  } as const;
   const teams = {
     kind: 'teams_webhook',
     webhookUrl:
       'https://example.logic.azure.com/workflows/example/triggers/manual/paths/invoke?sig=example',
-  };
+  } as const;
   const send = vi.spyOn(ChatTransport.prototype, 'send').mockResolvedValue('accepted');
   const push = await subscribeToTestPush(primary.api);
   try {
@@ -305,14 +310,31 @@ it('delivers warnings once per scope across instances using in-app, push, Slack 
       (notice) => notice.type === 'budget_threshold' && notice.context === organizationLabel,
     );
     expect(notices).toHaveLength(1);
-    expect(notices[0]).toMatchObject({ sessionId: null, projectId: null, readAt: null });
-    await push.expectOne(primary.db, notices[0]!);
-    await waitFor(() => {
-      const deliveries = send.mock.calls.filter(([, body]) =>
-        JSON.stringify(body).includes('Monthly usage budget warning'),
-      );
-      return deliveries.length === 2 ? deliveries : undefined;
-    }, 'Slack and Teams budget delivery');
+    const notice = notices[0]!;
+    expect(notice).toMatchObject({ sessionId: null, projectId: null, readAt: null });
+    await push.expectOne(primary.db, notice);
+
+    // Other budget scopes use the same warning title.
+    const bodies = [slack, teams].map((destination) =>
+      JSON.stringify(chatMessage(destination, { ...notice, url: null })),
+    );
+    const deliveries = () =>
+      send.mock.calls.filter(([, body]) => bodies.includes(JSON.stringify(body)));
+    const chatJobs = await waitFor(async () => {
+      const { rows } = await sql<{ state: string }>`
+        select state from pgboss.job
+        where name = 'notifications.chat' and data->>'notificationId' = ${notice.id}
+      `.execute(primary.db);
+      return rows.every(({ state }) => state === 'completed') ? rows : undefined;
+    }, 'Slack and Teams budget delivery jobs').catch((cause: unknown) => {
+      throw new Error(`expected 2 sends, saw ${deliveries().length}`, { cause });
+    });
+    const providers = deliveries().map(([destination]) => destination.kind);
+    expect(providers.sort(), `expected 2 sends, saw ${providers.length}`).toEqual([
+      'slack_webhook',
+      'teams_webhook',
+    ]);
+    expect(chatJobs).toHaveLength(2);
     await primary.api.request('DELETE', '/api/notifications');
     await primary.server.app.get(BudgetRollups).warn();
     const cleared = NotificationListSchema.parse(
