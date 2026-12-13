@@ -57,6 +57,7 @@ beforeAll(async () => {
     ORCH_GITHUB_WEBHOOK_SECRET: 'fake-webhook-test',
     ORCH_SANDBOX_ALLOWED_REGISTRIES: REGISTRY,
     ORCH_SANDBOX_DOCKERFILE_BUILDS: 'true',
+    OPENAI_API_KEY: 'test-only-openai-key',
   });
   const account = await test.api.json<Me>('GET', '/api/auth/me');
   defaultOrganization = account.currentOrganization?.id ?? '';
@@ -325,6 +326,45 @@ it('filters the catalog and checks explicit agent, model and approval choices on
     'maxApprovalMode',
   );
   await createSession(test.api, { projectId: project.id });
+});
+
+it('intersects the project model allowlist with the available W8 gateway providers', async () => {
+  const project = await createProject(test.api);
+  const agent = {
+    driver: 'opencode',
+    model: 'openai/gpt-5.2',
+    effort: null,
+    approvalMode: 'approve_for_me',
+  };
+  await test.api.json('PATCH', projectPath(project), {
+    settings: { agents: { worker: agent, orchestrator: agent, reviewer: agent } },
+  });
+  await test.api.json('PUT', policyPath(defaultOrganization), {
+    allowedAgents: ['opencode'],
+    allowedModels: { opencode: ['openai/gpt-5.2', 'anthropic/claude-sonnet-4-6'] },
+  });
+  const catalog = await test.api.json<DriverInfo[]>('GET', `${projectPath(project)}/drivers`);
+  expect(catalog.find(({ id }) => id === 'opencode')).toMatchObject({
+    available: true,
+    explicitModelRequired: true,
+    models: [{ id: 'openai/gpt-5.2', isDefault: false }],
+  });
+  await refused(
+    test.api.request('POST', '/api/sessions', {
+      name: 'blocked',
+      projectId: project.id,
+      driver: 'opencode',
+      model: 'openai/not-allowed',
+    }),
+    'allowedModels',
+  );
+  expect(
+    await createSession(test.api, {
+      projectId: project.id,
+      driver: 'opencode',
+      model: 'openai/gpt-5.2',
+    }),
+  ).toMatchObject({ driver: 'opencode', model: 'openai/gpt-5.2' });
 });
 
 it('refuses registry and Dockerfile settings and rechecks the captured image before creating the sandbox', async () => {
