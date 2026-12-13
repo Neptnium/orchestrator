@@ -87,9 +87,13 @@ it succeeded:
 
 ```bash
 touch .env.secrets && chmod 600 .env.secrets &&
-  echo "ORCH_ENVIRONMENT_KEY=$(openssl rand -base64 32)" >> .env.secrets &&
+  key="$(openssl rand -base64 32)" &&
+  printf '\nORCH_ENVIRONMENT_KEY=%s\n' "$key" >> .env.secrets &&
   docker compose -f deploy/compose/docker-compose.yml up -d
 ```
+
+The key starts on a line of its own, even when the file's last line has no
+line break.
 
 - **An installation that already stored values or connections** and lost
   the key from its configuration needs the same key back, not a new one: a

@@ -347,7 +347,10 @@ describe('the page states', () => {
     });
     await openPage({ mock: { sourceControlConnections: [unreadable] } });
     expect(hasText('If the key changed since, use Check now.')).toBe(true);
-    expect(hasText('If the check fails again, they were sealed with another key')).toBe(true);
+    expect(hasText('If the check fails again and you have the key that sealed them before')).toBe(
+      true,
+    );
+    expect(hasText('Without that key, or if the secrets are damaged')).toBe(true);
     expect(hasText('to ORCH_ENVIRONMENT_PREVIOUS_KEYS')).toBe(true);
     expect(button('Check App 1 now').disabled).toBe(false);
     cleanup();

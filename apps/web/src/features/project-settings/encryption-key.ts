@@ -27,9 +27,9 @@ export const RECREATE_SERVER_COMMAND = 'docker compose -f deploy/compose/docker-
 export const ENCRYPTION_KEY_FIX_TEXT = `If this server stored values or connections before, put back the key it used: a new key cannot read them. Otherwise generate one with openssl rand -base64 32. Put it in the server’s secrets file (with Docker Compose, .env.secrets at the repository root), then recreate the server with ${RECREATE_SERVER_COMMAND}. See ${ENCRYPTION_KEY_DOCS}.`;
 
 /**
- * The fix for secrets sealed with another key while the server has one:
- * rotation, which opens them with the former key and seals them again. It
- * follows a colon ("they were sealed with another key: add …"), hence the
- * lowercase start.
+ * The fix for secrets sealed with another key while the server has one, for
+ * an admin who has that key: rotation, which opens them with the former key
+ * and seals them again. It continues a sentence ("… and you have the key
+ * that sealed them before, add it …"), hence the lowercase start.
  */
-export const ENCRYPTION_KEY_ROTATION_TEXT = `add that key to ORCH_ENVIRONMENT_PREVIOUS_KEYS in the server’s secrets file, keeping the current key, then recreate the server with ${RECREATE_SERVER_COMMAND}: it seals them again with the current key. See apps/server/README.md, “Encryption key”.`;
+export const ENCRYPTION_KEY_ROTATION_TEXT = `add it to ORCH_ENVIRONMENT_PREVIOUS_KEYS in the server’s secrets file, keeping the current key, then recreate the server with ${RECREATE_SERVER_COMMAND}: it seals them again with the current key.`;

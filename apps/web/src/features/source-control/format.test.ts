@@ -150,9 +150,14 @@ describe('status reasons', () => {
     // have been put back since, so check again before rotating anything.
     const wrongKey = statusReasonText(unreadable, true);
     expect(wrongKey).toMatch(
-      /^At the last check, the server could not open the stored secrets with its encryption key \(ORCH_ENVIRONMENT_KEY\)\. If the key changed since, use Check now\. If the check fails again, they were sealed with another key: /,
+      /^At the last check, the server could not open the stored secrets with its encryption key \(ORCH_ENVIRONMENT_KEY\)\. If the key changed since, use Check now\. If the check fails again and you have the key that sealed them before, /,
     );
     expect(wrongKey).toContain(ENCRYPTION_KEY_ROTATION_TEXT);
+    // The status does not tell another key from a damaged secret: rotation
+    // only helps with the former key, so the other way out is named too.
+    expect(wrongKey).toContain(
+      'Without that key, or if the secrets are damaged, remove this connection and connect it again.',
+    );
     expect(ENCRYPTION_KEY_ROTATION_TEXT).toContain('ORCH_ENVIRONMENT_PREVIOUS_KEYS');
     expect(ENCRYPTION_KEY_ROTATION_TEXT).toContain(RECREATE_SERVER_COMMAND);
     // No key (or not known yet): put the former key back before making a new one.
