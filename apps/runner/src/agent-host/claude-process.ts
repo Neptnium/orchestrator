@@ -174,7 +174,7 @@ export async function runHostedClaudeProcess(adapter = CLAUDE_ADAPTER): Promise<
 export async function runClaudeAcpTurn(
   target: acp.Stream,
   home: string,
-  turn: Pick<z.infer<typeof input>, 'text' | 'model' | 'checkpoint'>,
+  turn: { text: string; model: string | null; checkpoint: string | null },
   forward: (
     tool: HostedTool,
     signal: AbortSignal,

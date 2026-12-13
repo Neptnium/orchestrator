@@ -22,7 +22,8 @@ import { HOST_CONFINEMENT } from './claude-process.js';
 type Reply = Extract<ServerMessage, { type: 'agent_host.host_reply' }>;
 type Turn = NonNullable<Reply['turn']>;
 
-type LaunchClaude = (
+/** Starts the confined turn worker with its private home and shutdown signal. */
+export type LaunchClaude = (
   home: string,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
