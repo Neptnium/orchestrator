@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 import { insertAuditEvent, SYSTEM_ACTOR } from '../audit/audit-record.js';
 import { hashToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import {
   GitHostError,
@@ -14,21 +15,25 @@ import {
   type RepositoryCredential,
   UnsettledTokenError,
 } from '../git-host/git-host-provider.js';
+import { revokeGitHubInstallationToken } from '../github/github-installation-revocation.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import type {
   SandboxTokenRevocations,
   SandboxTokenRevocationScope,
-} from '../source-control/sandbox-token-revocations.js';
-import { GitLabConnections } from './gitlab-connections.service.js';
-import type { GitLabGitHostProvider } from './gitlab-git-host-provider.js';
+} from './sandbox-token-revocations.js';
+import { openConnectionSecret, sealConnectionSecret } from './source-control-secrets.js';
+import { GitLabConnections } from '../gitlab/gitlab-connections.service.js';
+import type { GitLabGitHostProvider } from '../gitlab/gitlab-git-host-provider.js';
+
+const GITHUB_TOKEN_KIND = 'github_installation_token';
 
 /** Most revocations run at once on one server. */
 const REVOCATION_CONCURRENCY = 4;
 
 /**
  * Most transactions of sandbox token work (issuances and revocations, which
- * hold a session's lock while GitLab answers) that hold a pooled connection
+ * hold a session's lock while the provider answers) that hold a pooled connection
  * at once on one server.
  *
  * @remarks
@@ -172,10 +177,11 @@ class RevocationPendingError extends Error {
  *   was already rotated is rotated again.
  *
  * Postgres holds everything: the token's id, kind, project and GitLab expiry
- * on its `git_credential_issuances` row, never its value.
+ * on its `git_credential_issuances` row. GitHub bearers are sealed separately
+ * until revocation or expiry.
  */
 @Injectable()
-export class GitLabTokenRevocations implements SandboxTokenRevocations {
+export class SandboxTokenRevocationService implements SandboxTokenRevocations {
   private readonly logger: JsonLogger;
   private readonly slots = new Slots(SANDBOX_TOKEN_LOCK_HOLDERS);
 
@@ -183,6 +189,7 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(GitLabConnections) private readonly gitlab: GitLabConnections,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('sandbox-tokens');
@@ -291,7 +298,7 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
 
   /**
    * Records an issued credential's provider token and schedules its
-   * revocation, unless {@link GitLabTokenRevocations.issueExclusive} already
+   * revocation, unless {@link SandboxTokenRevocationService.issueExclusive} already
    * did.
    *
    * @param tx - The transaction that marks the issuance row issued.
@@ -302,13 +309,18 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
     input: { issuanceId: string; credential: RepositoryCredential; connectionId?: string },
   ): Promise<void> {
     const token = input.credential.providerToken;
-    if (token === undefined) return;
+    const github = input.credential.githubInstallationApiUrl !== undefined;
+    if (token === undefined && !github) return;
     const row = await tx
       .selectFrom('git_credential_issuances')
-      .select('provider_token_id')
+      .select(['provider_token_id', 'provider_token_kind'])
       .where('id', '=', input.issuanceId)
       .executeTakeFirst();
-    if (row?.provider_token_id === token.tokenId) return;
+    if (
+      (token !== undefined && row?.provider_token_id === token.tokenId) ||
+      (github && row?.provider_token_kind === GITHUB_TOKEN_KIND)
+    )
+      return;
     await this.recordToken(tx, input.issuanceId, input.credential, input.connectionId);
   }
 
@@ -327,9 +339,9 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
       }))
       .where('id', '=', issuanceId)
       .where('revocation_settled_at', 'is', null)
-      .returning('provider_token_id')
+      .returning('provider_token_kind')
       .executeTakeFirst();
-    if (row?.provider_token_id == null) return;
+    if (row?.provider_token_kind == null) return;
     await this.revokeSoon(tx, issuanceId);
   }
 
@@ -383,9 +395,9 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
         if (scope.ownerId !== undefined) update = update.where('owner_id', '=', scope.ownerId);
       }
     }
-    const rows = await update.returning(['id', 'provider_token_id']).execute();
+    const rows = await update.returning(['id', 'provider_token_kind']).execute();
     for (const row of rows) {
-      if (row.provider_token_id !== null) await this.revokeSoon(tx, row.id);
+      if (row.provider_token_kind !== null) await this.revokeSoon(tx, row.id);
     }
   }
 
@@ -417,15 +429,34 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
     connectionId?: string,
   ): Promise<void> {
     const token = credential.providerToken;
-    if (token === undefined) return;
+    const apiUrl = credential.githubInstallationApiUrl;
+    if (apiUrl !== undefined) {
+      const key = this.config.environmentKeys.current;
+      if (key === null) throw new Error('GitHub revocation requires the server encryption key');
+      const sealed = sealConnectionSecret(
+        key,
+        issuanceId,
+        githubSecretName(apiUrl),
+        credential.token,
+      );
+      await tx
+        .insertInto('git_credential_revocation_secrets')
+        .values({
+          issuance_id: issuanceId,
+          api_url: apiUrl,
+          sealed: sealed.sealed,
+          key_id: sealed.keyId,
+        })
+        .execute();
+    } else if (token === undefined) return;
     const row = await tx
       .updateTable('git_credential_issuances')
       .set({
         canonical_repository: exactGrantPattern(credential.repository),
-        provider_token_id: token.tokenId,
-        provider_token_kind: token.kind,
-        provider_project_id: token.projectId,
-        provider_expires_at: token.expiresAt,
+        provider_token_id: token?.tokenId ?? null,
+        provider_token_kind: token?.kind ?? GITHUB_TOKEN_KIND,
+        provider_project_id: token?.projectId ?? null,
+        provider_expires_at: token?.expiresAt ?? credential.expiresAt,
         token_expires_at: credential.expiresAt,
         token_sha256: hashToken(credential.token),
         ...(connectionId === undefined ? {} : { connection_id: connectionId }),
@@ -435,8 +466,10 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
       .executeTakeFirstOrThrow();
     if (row.revocation_reason !== null) {
       await this.revokeSoon(tx, issuanceId);
-      return;
+      if (apiUrl === undefined) return;
     }
+    // For GitHub, keep an expiry job even when immediate revocation was
+    // requested, so a failed DELETE's backoff cannot extend secret retention.
     await this.jobs.send(
       'sandbox_token.revoke',
       { issuanceId },
@@ -540,20 +573,29 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
     if (
       row === undefined ||
       row.revocation_settled_at !== null ||
-      row.provider_token_id === null ||
-      row.provider_project_id === null ||
-      row.provider_token_kind === null ||
-      !TOKEN_KINDS.includes(row.provider_token_kind) ||
-      row.connection_id === null ||
       row.provider_expires_at === null
     ) {
       return;
     }
-    const providerExpiresAt = row.provider_expires_at.toISOString();
     if (row.provider_expires_at.getTime() <= Date.now()) {
       await this.db.transaction().execute((tx) => this.settle(tx, issuanceId, 'expired'));
       return;
     }
+    if (row.provider_token_kind === GITHUB_TOKEN_KIND) {
+      const expiresAt = row.provider_expires_at;
+      await this.revokeLocked(issuanceId, row.session_id, signal, (tx) =>
+        this.revokeGitHub(tx, issuanceId, expiresAt, signal),
+      );
+      return;
+    }
+    if (
+      row.provider_token_id === null ||
+      row.provider_project_id === null ||
+      row.provider_token_kind === null ||
+      !TOKEN_KINDS.includes(row.provider_token_kind) ||
+      row.connection_id === null
+    )
+      return;
     const provider = await this.gitlab.providerById(row.connection_id);
     if (provider === null) {
       throw new RevocationPendingError('the connection is gone; waiting for the token to expire');
@@ -563,12 +605,41 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
       projectId: row.provider_project_id,
       tokenId: row.provider_token_id,
     };
-    // A slot first, then the transaction: see SANDBOX_TOKEN_LOCK_HOLDERS.
-    await this.slots.run(
-      () =>
-        this.revokeLocked(issuanceId, row.session_id, providerExpiresAt, provider, token, signal),
-      signal,
+    const providerExpiresAt = row.provider_expires_at.toISOString();
+    await this.revokeLocked(issuanceId, row.session_id, signal, () =>
+      this.revokeGitLab(issuanceId, providerExpiresAt, provider, token, signal),
     );
+  }
+
+  private async revokeGitHub(
+    tx: Tx,
+    issuanceId: string,
+    expiresAt: Date,
+    signal: AbortSignal,
+  ): Promise<string> {
+    if (expiresAt.getTime() <= Date.now()) return 'expired';
+    const stored = await tx
+      .selectFrom('git_credential_revocation_secrets')
+      .selectAll()
+      .where('issuance_id', '=', issuanceId)
+      .executeTakeFirst();
+    if (stored === undefined)
+      throw new RevocationPendingError('GitHub revocation credential is missing');
+    let token: string;
+    try {
+      token = openConnectionSecret(
+        this.config.environmentKeys,
+        issuanceId,
+        githubSecretName(stored.api_url),
+        {
+          sealed: stored.sealed,
+          keyId: stored.key_id,
+        },
+      );
+    } catch {
+      throw new RevocationPendingError('GitHub revocation credential cannot be opened');
+    }
+    return revokeGitHubInstallationToken(stored.api_url, token, expiresAt, signal);
   }
 
   /**
@@ -576,47 +647,58 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
    *
    * @param issuanceId - Its issuance row.
    * @param sessionId - Its session.
-   * @param providerExpiresAt - Its GitLab expiry (ISO 8601).
-   * @param provider - The connection's provider.
-   * @param token - The token.
    * @param signal - The job attempt's signal.
+   * @param revoke - Calls the provider and returns the settlement disposition.
    * @throws RevocationPendingError, or the provider's error, while it is not settled.
    */
   private async revokeLocked(
     issuanceId: string,
     sessionId: string,
+    signal: AbortSignal,
+    revoke: (tx: Tx) => Promise<string>,
+  ): Promise<void> {
+    await this.slots.run(
+      () =>
+        this.db.transaction().execute(async (tx) => {
+          await lockSessionTokens(tx, sessionId);
+          const current = await tx
+            .selectFrom('git_credential_issuances')
+            .select('revocation_settled_at')
+            .where('id', '=', issuanceId)
+            .executeTakeFirst();
+          if (current === undefined || current.revocation_settled_at !== null) return;
+          signal.throwIfAborted();
+          await this.settle(tx, issuanceId, await revoke(tx));
+        }),
+      signal,
+    );
+  }
+
+  private async revokeGitLab(
+    issuanceId: string,
     providerExpiresAt: string,
     provider: GitLabGitHostProvider,
     token: ProviderTokenRef,
     signal: AbortSignal,
-  ): Promise<void> {
-    await this.db.transaction().execute(async (tx) => {
-      await lockSessionTokens(tx, sessionId);
-      const current = await tx
-        .selectFrom('git_credential_issuances')
-        .select('revocation_settled_at')
-        .where('id', '=', issuanceId)
-        .executeTakeFirst();
-      if (current === undefined || current.revocation_settled_at !== null) return;
-      const result = await provider.revokeRepositoryCredential(token, { signal });
-      const state = sandboxTokenRevocationState({
+  ): Promise<string> {
+    const result = await provider.revokeRepositoryCredential(token, { signal });
+    const state = sandboxTokenRevocationState({
+      deleteStatus: result.deleteStatus,
+      lookup: result.lookup,
+      providerExpiresAt,
+      now: Date.now(),
+    });
+    if (state === 'pending') {
+      this.logger.warn('sandbox token revocation pending', {
+        issuanceId,
         deleteStatus: result.deleteStatus,
         lookup: result.lookup,
-        providerExpiresAt,
-        now: Date.now(),
       });
-      if (state === 'pending') {
-        this.logger.warn('sandbox token revocation pending', {
-          issuanceId,
-          deleteStatus: result.deleteStatus,
-          lookup: result.lookup,
-        });
-        throw new RevocationPendingError(
-          `status ${String(result.deleteStatus)}, lookup ${String(result.lookup)}`,
-        );
-      }
-      await this.settle(tx, issuanceId, result.lookup ?? `status ${String(result.deleteStatus)}`);
-    });
+      throw new RevocationPendingError(
+        `status ${String(result.deleteStatus)}, lookup ${String(result.lookup)}`,
+      );
+    }
+    return result.lookup ?? `status ${String(result.deleteStatus)}`;
   }
 
   private async settle(tx: Tx, issuanceId: string, how: string): Promise<void> {
@@ -628,6 +710,10 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
       .returning(['session_id', 'organization_id', 'connection_id', 'revocation_reason'])
       .executeTakeFirst();
     if (row === undefined) return;
+    await tx
+      .deleteFrom('git_credential_revocation_secrets')
+      .where('issuance_id', '=', issuanceId)
+      .execute();
     await insertAuditEvent(tx, {
       action: 'git_credential.revoke',
       actor: SYSTEM_ACTOR,
@@ -643,4 +729,14 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
     });
     this.logger.info('sandbox token revocation settled', { issuanceId, how });
   }
+}
+
+/**
+ * Binds the encrypted bearer to the namespace and API that issued it.
+ *
+ * @param apiUrl - The issuing GitHub API base.
+ * @returns The authenticated secret name.
+ */
+function githubSecretName(apiUrl: string): string {
+  return `${GITHUB_TOKEN_KIND}\0${apiUrl}`;
 }

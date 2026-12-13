@@ -412,7 +412,7 @@ export class DataRetentionWorker {
           select id from git_credential_issuances
           where deletion_requested_at is not null
             and (revocation_settled_at is not null or provider_expires_at <= now()
-              or (provider_token_id is null and (outcome <> 'pending'
+              or (provider_token_kind is null and (outcome <> 'pending'
                 or deletion_requested_at < now() - interval '1 hour')))
           limit ${BATCH} for update skip locked
         )

@@ -527,6 +527,14 @@ export interface GitCredentialIssuancesTable {
   >;
 }
 
+/** Short-lived sealed GitHub credentials used only by the revocation worker. */
+export interface GitCredentialRevocationSecretsTable {
+  issuance_id: string;
+  api_url: string;
+  sealed: Buffer;
+  key_id: string;
+}
+
 /**
  * Table `source_control_connections`: the provider accounts connected from
  * the settings (migration `0023-source-control-connections`).
@@ -1190,6 +1198,7 @@ export interface Database extends NotificationTables {
   model_routing_settings: ModelRoutingSettingsTable;
   review_runs: ReviewRunsTable;
   git_credential_issuances: GitCredentialIssuancesTable;
+  git_credential_revocation_secrets: GitCredentialRevocationSecretsTable;
   agent_accounts: AgentAccountsTable;
   agent_account_grants: AgentAccountGrantsTable;
   agent_account_defaults: AgentAccountDefaultsTable;

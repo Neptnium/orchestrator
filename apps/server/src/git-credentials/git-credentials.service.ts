@@ -44,6 +44,7 @@ import {
   SourceControlRegistry,
   type SourceControlServing,
 } from '../source-control/source-control-registry.js';
+import { SourceControlSecrets } from '../source-control/source-control-secrets.js';
 
 /**
  * Most credentials the server asks of the git host for one session within
@@ -190,18 +191,14 @@ interface IssuedCredential {
  * - a row is written in `git_credential_issuances` before the git host is
  *   asked, and the rows of the session are its rate limit, so both hold
  *   across restarts and server instances;
- * - the token is registered for redaction and only its hash is stored in
- *   Postgres. The token leaves the server in the answer only. (The
+ * - the token is registered for redaction. Its hash is stored in the ledger
+ *   and GitHub's revocation bearer is sealed separately. (The
  *   redaction registry holds its value in memory, to replace it by
  *   `[redacted]`, until a day after it expires; a server that restarts has
  *   lost it, and then redacts the token by its format, see `SecretFormat`.)
  *
- * Ending a session ends issuance at once (`session_closed`). A token the
- * provider can revoke by id (GitLab's) is recorded by its id, never its
- * value, and revoked at its announced expiry or when its access ends
- * (`SandboxTokenRevocations`). A GitHub token
- * cannot be revoked by id: it stops working when it expires, an hour after
- * issuance.
+ * Ending a session ends issuance at once (`session_closed`). The revocation
+ * worker uses GitLab's token IDs or GitHub's sealed bearer to revoke access.
  */
 @Injectable()
 export class GitCredentialsService {
@@ -210,6 +207,7 @@ export class GitCredentialsService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
+    @Inject(SourceControlSecrets) private readonly storage: SourceControlSecrets,
     @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly revocations: SandboxTokenRevocations,
     @Inject(LOGGER) logger: JsonLogger,
@@ -439,6 +437,13 @@ export class GitCredentialsService {
     fields: Record<string, unknown>,
   ): Promise<IssuedCredential> {
     const { provider } = serving;
+    if (provider.provider === 'github' && !this.storage.available) {
+      throw new GitCredentialRefusal(
+        'not_configured',
+        null,
+        'GitHub sandbox credentials require ORCH_ENVIRONMENT_KEY for revocation',
+      );
+    }
     const repository = { owner: serving.repository.owner, name: serving.repository.name };
     const pushRefused =
       asked === 'write' && (await isPushRefused(this.db, provider.connectionId, repository));

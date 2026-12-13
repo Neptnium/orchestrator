@@ -152,6 +152,7 @@ export class GitHubGitHostProvider implements GitHostProvider {
   private readonly http: GitHubHttp;
   private readonly tokens: GitHubInstallationTokens;
   private readonly host: string;
+  private readonly apiUrl: string;
 
   /**
    * Creates the provider. No network call is made until an operation runs.
@@ -160,6 +161,7 @@ export class GitHubGitHostProvider implements GitHostProvider {
    */
   constructor(options: GitHubGitHostProviderOptions) {
     this.host = options.host.toLowerCase();
+    this.apiUrl = options.apiUrl;
     this.http = new GitHubHttp({
       ...options.http,
       apiUrl: options.apiUrl,
@@ -260,6 +262,7 @@ export class GitHubGitHostProvider implements GitHostProvider {
       expiresAt: token.expiresAt,
       repository: token.repository,
       permissions: granted,
+      ...(request.exclusive === true ? { githubInstallationApiUrl: this.apiUrl } : {}),
     };
   }
 

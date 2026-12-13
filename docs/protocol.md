@@ -3568,24 +3568,22 @@ its authorization until the sandbox tokens it issued can no longer be used.
      towards the one GitLab connection per base URL.
 2. **Its sealed authorization stays** (the GitHub App's key, or the GitLab
    tokens with their refresh), only for cleanup. The revocation jobs of its
-   outstanding sandbox tokens keep running as scheduled ("Repository
-   credentials on GitLab", "Issuing and revoking"). Removal also queues
-   immediate revocation of its outstanding GitLab credentials and refreshes
-   the GitLab OAuth grant under the row lock as needed.
+   outstanding sandbox tokens keep running as scheduled. Removal queues
+   immediate revocation of outstanding GitHub and GitLab credentials and
+   refreshes the GitLab OAuth grant under the row lock as needed.
    - **Outstanding:** every row of `git_credential_issuances` of that
      connection whose token is neither confirmed revoked nor past the
      provider's own expiry, and every request of it still `pending` (the
      provider may be issuing its token) for an hour after it was asked. A
      token issued after the removal is recorded and withheld. GitLab deploy
      tokens expire at a timestamp, and project access tokens expire on their
-     UTC expiry date. GitHub requires the original installation token to
-     revoke it, so cleanup waits for its one-hour expiry.
+     UTC expiry date. GitHub tokens have a one-hour expiry and are revoked
+     by authenticating with the issued bearer.
    - **The retry:** each revocation is a pg-boss job, retried with backoff
      (30 s doubling to 15 min) until it is settled
-     (`sandboxTokenRevocationState`). That means the provider confirmed it,
-     or confirmed the token absent or inactive after a 404, or the token's
-     provider expiry passed. An ambiguous 404 (the user lost access to the
-     project) stays pending, so the grant is kept for the retries
+     when GitHub returns success or rejects the bearer with 401, GitLab
+     confirms removal (`sandboxTokenRevocationState`), or provider expiry
+     passes. An ambiguous GitLab 404 stays pending for retries
      ("Repository credentials on GitLab", "Issuing and revoking").
 3. **Then the cleanup job** deletes the row and its secrets. A GitLab
    connection's grant is revoked first (`POST /oauth/revoke` for the access
@@ -4626,9 +4624,15 @@ instance can answer it, and a server that does not know it answers a plain
 - **Not limited to a branch.** A git host limits a credential to a
   repository, not to the session's branch: protect the default branch on
   the host.
-- **Revocation.** GitLab accepts the provider token ID for durable revocation.
-  GitHub requires the bearer itself, so installation tokens already handed
-  out expire at GitHub's one-hour cutoff. The server persists token hashes.
+- **Revocation.** Session end or deletion, sandbox sleep, ownership transfer,
+  project access loss and connection removal persist revocation intent and
+  queue immediate provider cleanup. GitLab accepts the provider token ID.
+  GitHub's `DELETE /installation/token` uses that token as its bearer.
+  The server seals the GitHub bearer with `ORCH_ENVIRONMENT_KEY` before
+  delivery and binds the envelope to its issuance ID and original GitHub
+  API base. Only the revocation worker opens it, using the configured
+  current or previous key. The worker deletes the ciphertext upon
+  revocation or expiry. The ledger retains the token hash and expiry.
 
 What the server adds to these rules (`apps/server/src/git-credentials/`, see
 [github.md](github.md), "Credentials for sandboxes"):
@@ -4654,7 +4658,7 @@ What the server adds to these rules (`apps/server/src/git-credentials/`, see
   `git_credential_issuances` (who, when, which repository, which operation,
   the outcome, and the credential's hash and expiry when issued).
   `git_credential.issue` audits the response or refusal, and
-  `git_credential.revoke` audits GitLab revocation settlement and rotation.
+  `git_credential.revoke` audits provider revocation settlement and GitLab rotation.
 
 ## Agent credential
 

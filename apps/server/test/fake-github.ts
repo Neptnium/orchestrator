@@ -977,6 +977,12 @@ export class FakeGitHub {
         this.createAccessToken(app, Number(segment(match, 1)), call),
       );
     }
+    if (path === '/installation/token' && method === 'DELETE') {
+      if (call.auth.kind !== 'installation')
+        return { status: 401, body: { message: 'Bad credentials' } };
+      this.revokeToken(call.auth.token.token);
+      return { status: 204, body: null };
+    }
     if (path === '/app' && method === 'GET') {
       return this.asApp(call, (app) => ({ status: 200, body: this.appJson(app) }));
     }

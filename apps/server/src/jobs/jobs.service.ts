@@ -67,7 +67,7 @@ export interface JobPayloads {
    * settled (`SourceControlService`): every one, or one.
    */
   'source_control.cleanup': { stage: 'scan' } | { connectionId: string };
-  /** Revoke a sandbox token the provider can revoke by id (`git_credential_issuances` row). */
+  /** Revoke an individual sandbox git credential (`git_credential_issuances` row). */
   'sandbox_token.revoke': { issuanceId: string };
   /** Delete model gateway tokens that no longer hold and usage rows past retention (`ModelGatewayService`). */
   'model_gateway.retain': Record<string, never>;

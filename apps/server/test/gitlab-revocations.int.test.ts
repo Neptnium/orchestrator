@@ -11,9 +11,9 @@ import { EventLogService } from '../src/events/event-log.service.js';
 import { settleIssuance } from '../src/git-credentials/git-credentials.service.js';
 import type { ProviderTokenRef, RepositoryCredential } from '../src/git-host/git-host-provider.js';
 import {
-  GitLabTokenRevocations,
+  SandboxTokenRevocationService,
   SANDBOX_TOKEN_LOCK_HOLDERS,
-} from '../src/gitlab/gitlab-token-revocations.service.js';
+} from '../src/source-control/sandbox-token-revocation.service.js';
 import { ACCESS, FakeGitLab, type FakeGitLabUser, type FakeProject } from './fake-gitlab.js';
 import { type ConnectedGitLab, connectGitLab } from './gitlab-harness.js';
 import { waitFor } from './harness.js';
@@ -33,11 +33,11 @@ let user: FakeGitLabUser;
 let project: FakeProject;
 let connected: ConnectedGitLab;
 let session: SessionDetail;
-let revocations: GitLabTokenRevocations;
+let revocations: SandboxTokenRevocationService;
 
 beforeAll(async () => {
   test = await startSettingsServer({ ORCH_ENVIRONMENT_KEY: KEY });
-  revocations = test.server.app.get(GitLabTokenRevocations);
+  revocations = test.server.app.get(SandboxTokenRevocationService);
 });
 
 afterAll(async () => {

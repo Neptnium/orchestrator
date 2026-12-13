@@ -328,6 +328,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
       ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
       ORCH_GITHUB_API_URL: fake.url,
       ORCH_GITHUB_HOST: 'github.example',
+      ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
       ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
     });
     sandboxes = new StubSandboxProvider();

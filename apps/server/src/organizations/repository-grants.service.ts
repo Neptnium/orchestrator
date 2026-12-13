@@ -141,7 +141,7 @@ export class RepositoryGrantsService {
         .select(['id', 'canonical_repository'])
         .where('organization_id', '=', row.organization_id)
         .where('connection_id', '=', row.connection_id)
-        .where('provider_token_id', 'is not', null)
+        .where('provider_token_kind', 'is not', null)
         .where('revocation_settled_at', 'is', null)
         .where('provider_expires_at', '>', sql<Date>`now()`)
         .execute();
