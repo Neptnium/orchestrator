@@ -22,6 +22,7 @@ import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { type FrameDropReason, Metrics } from '../observability/metrics.js';
 import { RunnerGateway } from '../runner-gateway/runner-gateway.js';
 import type { RunnerLink } from '../runner-gateway/runner-link.js';
 import { SessionsService } from '../sessions/sessions.service.js';
@@ -140,6 +141,7 @@ export class BrowserRelay implements OnModuleDestroy {
     @Inject(EVENT_BUS) bus: EventBus,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(Metrics) private readonly metrics: Metrics,
   ) {
     this.logger = logger.child('browser');
     gateway.listen({
@@ -312,10 +314,10 @@ export class BrowserRelay implements OnModuleDestroy {
     try {
       ({ meta } = decodeBrowserFrame(data));
     } catch {
-      return true;
+      return this.dropped('unexpected');
     }
     const watch = this.watches.get(meta.sessionId);
-    if (watch === undefined || watch.link !== link) return true;
+    if (watch === undefined || watch.link !== link) return this.dropped('unexpected');
     if (meta.streamId === watch.starting) {
       // The runner's first picture overtook its answer (frames skip the
       // queue of its messages): kept, and shown right after `ready`. It is
@@ -324,9 +326,9 @@ export class BrowserRelay implements OnModuleDestroy {
       watch.latest = data;
       return true;
     }
-    if (meta.streamId !== watch.streamId) return true;
+    if (meta.streamId !== watch.streamId) return this.dropped('unexpected');
     // The runner limits its rate itself; this server does not rely on it.
-    if (!watch.rate.admit(data.byteLength, performance.now())) return true;
+    if (!watch.rate.admit(data.byteLength, performance.now())) return this.dropped('rate_limited');
     watch.latest = data;
     for (const viewer of watch.viewers) this.frame(viewer, data);
     return true;
@@ -367,6 +369,7 @@ export class BrowserRelay implements OnModuleDestroy {
     // follow it; one that does not fit is dropped like them.
     let first = latestFrame(watch);
     if (first !== null && !watch.rate.admit(first.byteLength, performance.now())) {
+      this.dropped('rate_limited');
       first = null;
       watch.latest = null;
     }
@@ -546,8 +549,24 @@ export class BrowserRelay implements OnModuleDestroy {
     const { socket } = viewer;
     if (socket.readyState !== socket.OPEN) return;
     // The stream's rate was capped in `onFrame`: only this socket's buffer decides.
-    if (!canSendBrowserFrame(socket.bufferedAmount, Infinity)) return;
+    if (!canSendBrowserFrame(socket.bufferedAmount, Infinity)) {
+      this.dropped('viewer_busy');
+      return;
+    }
     socket.send(data, { binary: true });
+  }
+
+  /**
+   * Counts a frame that was not passed on (`orch_browser_relay_frames_dropped_total`).
+   *
+   * @param reason - Why: above the stream's rate cap, a viewer whose socket
+   *   is full (counted per viewer), or a frame of no stream this server
+   *   started on that connection.
+   * @returns True, what `onFrame` answers for a binary frame it handled.
+   */
+  private dropped(reason: FrameDropReason): true {
+    this.metrics.browserFramesDropped.inc({ reason });
+    return true;
   }
 
   /**

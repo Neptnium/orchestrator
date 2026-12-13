@@ -1,6 +1,7 @@
 import { type IncomingMessage, type Server, STATUS_CODES } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Inject, Injectable } from '@nestjs/common';
+import { SpanKind, trace } from '@opentelemetry/api';
 import {
   EventChunkAssembler,
   isAutoFixSource,
@@ -29,6 +30,8 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { EventLogService } from '../events/event-log.service.js';
+import { Metrics } from '../observability/metrics.js';
+import { inSpan } from '../observability/tracing.js';
 import { OrchestratorChannel } from '../orchestrator/orchestrator-channel.js';
 import { isOrchestratorPromptSource } from '../orchestrator/orchestrator-prompts.js';
 import { OrchestratorToolsService } from '../orchestrator/orchestrator-tools.service.js';
@@ -164,6 +167,7 @@ export class RunnerGateway {
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(OrchestratorToolsService) private readonly orchestratorTools: OrchestratorToolsService,
     @Inject(ProjectSettingsService) private readonly projectSettings: ProjectSettingsService,
+    @Inject(Metrics) private readonly metrics: Metrics,
   ) {
     this.logger = logger.child('runner-gateway');
     this.inbound = new InboundBudget(config.runnerInbound);
@@ -273,6 +277,7 @@ export class RunnerGateway {
       connection.socket.close(1001, 'server shutting down');
     }
     this.connections.clear();
+    this.metrics.runnerConnections.set(0);
     this.wss.close();
   }
 
@@ -301,6 +306,7 @@ export class RunnerGateway {
       .authorizeRunner(request, 'events')
       .catch(() => ({ ok: false, code: 'unauthorized' }) as const);
     if (!auth.ok) {
+      this.metrics.runnerUpgradesRefused.inc({ reason: auth.code });
       refuseUpgrade(socket, auth.code);
       return;
     }
@@ -350,6 +356,8 @@ export class RunnerGateway {
       },
     };
     this.connections.set(sandboxId, connection);
+    this.metrics.runnerConnectionsOpened.inc();
+    this.metrics.runnerConnections.set(this.connections.size);
     this.logger.info('runner connected', { sandboxId });
     // A replacement's hello would wait for these writes, holding budget.
     if (this.writes.has(sandboxId)) this.gate(connection);
@@ -388,6 +396,7 @@ export class RunnerGateway {
       this.retire(connection);
       if (this.connections.get(sandboxId) === connection) {
         this.connections.delete(sandboxId);
+        this.metrics.runnerConnections.set(this.connections.size);
         void this.sandboxes.runnerDisconnected(grant).catch((error: unknown) => {
           this.logger.warn('failed to record disconnect', { sandboxId, error: String(error) });
         });
@@ -421,7 +430,10 @@ export class RunnerGateway {
       if (!connection.inbox.delete(held) || text === null) return;
       held.raw = null;
       try {
-        await this.handleMessage(connection, text);
+        // Each message starts a trace: it comes from a socket, not a request.
+        await inSpan('runner.message', { kind: SpanKind.SERVER, root: true }, () =>
+          this.handleMessage(connection, text),
+        );
       } finally {
         this.inbound.give(connection.held, held.bytes);
         this.unthrottle();
@@ -568,6 +580,9 @@ export class RunnerGateway {
       this.closeWithError(connection, 'protocol_error', 'Expected hello');
       return;
     }
+    const span = trace.getActiveSpan();
+    span?.updateName(`runner.message ${message.type}`);
+    span?.setAttribute('orch.runner.message_type', message.type);
     switch (message.type) {
       case 'hello':
         await this.onHello(connection, message);
@@ -670,6 +685,7 @@ export class RunnerGateway {
         connection.grant,
       ),
     );
+    if (result.stored > 0) this.metrics.eventsIngested.inc(result.stored);
     if (result.superseded || !this.isCurrent(connection)) return;
     if (result.refused !== null) {
       this.refuse(connection, result.refused);
@@ -1063,11 +1079,16 @@ export class RunnerGateway {
    * @returns Whether the connection may go on (false once it is refused).
    */
   private async sendFenced(connection: Connection, command: RunnerCommand): Promise<boolean> {
-    const refused = await this.db.transaction().execute(async (tx) => {
-      const refusal = await checkRunnerGrant(tx, connection.grant, true);
-      if (refusal === null) this.sendCommand(connection, command);
-      return refusal;
-    });
+    const refused = await inSpan(
+      `runner.command ${command.kind}`,
+      { kind: SpanKind.PRODUCER, attributes: { 'orch.runner.command_kind': command.kind } },
+      () =>
+        this.db.transaction().execute(async (tx) => {
+          const refusal = await checkRunnerGrant(tx, connection.grant, true);
+          if (refusal === null) this.sendCommand(connection, command);
+          return refusal;
+        }),
+    );
     if (refused === null) return true;
     if (this.isCurrent(connection)) this.refuse(connection, refused);
     return false;
@@ -1077,6 +1098,7 @@ export class RunnerGateway {
     if (!this.isCurrent(connection) || connection.socket.readyState !== connection.socket.OPEN)
       return;
     connection.sent.set(command.commandId, performance.now());
+    this.metrics.runnerCommandsSent.inc({ kind: command.kind });
     this.send(connection, { type: 'command', command });
   }
 

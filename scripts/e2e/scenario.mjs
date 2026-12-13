@@ -799,8 +799,8 @@ async function agentCredentialFlow(client) {
 
 async function waitHealthy(timeoutMs = 120_000) {
   await waitFor(
-    async () => (await fetch(`${BASE}/api/health`)).ok,
-    'server health',
+    async () => (await fetch(`${BASE}/api/health/ready`)).ok,
+    'server readiness',
     timeoutMs,
     500,
   );
@@ -838,8 +838,25 @@ async function runTurn(client, stream, sessionId, text, decision, attachmentIds 
   return { turnId, events: stream.events.slice(before) };
 }
 
+/** Health of the server container as its compose healthcheck reports it. */
+function serverContainerHealth() {
+  const id = compose('ps', '-q', 'server').trim();
+  return id === '' ? '' : docker('inspect', '--format', '{{.State.Health.Status}}', id);
+}
+
 async function main() {
   await waitHealthy(300_000);
+
+  // Probes, and no metrics unless configured.
+  assert((await fetch(`${BASE}/api/health/live`)).ok, 'liveness probe');
+  assert((await fetch(`${BASE}/api/metrics`)).status === 404, 'metrics are not served by default');
+  await waitFor(
+    () => (serverContainerHealth() === 'healthy' ? true : undefined),
+    'the compose healthcheck to report the server healthy',
+    60_000,
+    1_000,
+  );
+  log('0. probes: live, ready, compose healthcheck healthy; no metrics by default');
 
   // 1. Log in as the seeded admin.
   const client = new Client();

@@ -1,4 +1,5 @@
 import type { LoggerService } from '@nestjs/common';
+import { activeTraceIds } from '../observability/tracing.js';
 import { secrets } from './secrets.js';
 
 /** Numeric weight of each log level; lines below the configured weight are dropped. */
@@ -12,8 +13,9 @@ export type LogLevel = keyof typeof LEVELS;
  *
  * @remarks
  * Also implements Nest's `LoggerService` so framework logs share the format.
- * Callers must never pass secrets (tokens, passwords, container env) in
- * messages or fields.
+ * A line written inside a sampled span carries its `trace_id` and `span_id`,
+ * so a trace and its log lines find each other. Callers must never pass
+ * secrets (tokens, passwords, container env) in messages or fields.
  */
 export class JsonLogger implements LoggerService {
   /**
@@ -123,6 +125,8 @@ export class JsonLogger implements LoggerService {
       scope: this.scope,
       msg: message instanceof Error ? message.message : String(message),
     };
+    const traceIds = activeTraceIds();
+    if (traceIds !== null) Object.assign(line, traceIds);
     if (message instanceof Error && message.stack !== undefined) line.stack = message.stack;
     if (typeof fields === 'string') line.context = fields;
     else if (fields instanceof Error) line.error = fields.message;

@@ -1241,16 +1241,20 @@ server keeps receipts until it can reconcile them with a supporting server.
 
 All routes are under `/api`. JSON bodies; errors are
 `{ "statusCode": 400, "error": "Bad Request", "message": "..." }`. All routes
-except login, first-run setup, health and the git host webhooks require the
-session cookie; the routes under `/api/source-control` require an admin's
-(see "Source control"). Routes under `/api/runner` use a runner token. With
-organizations, a route that acts on a project or one of its resources also
-needs a role in the project's organization (see "Organizations and
+except login, first-run setup, health, metrics and the git host webhooks
+require the session cookie; the routes under `/api/source-control` require an
+admin's (see "Source control"). Routes under `/api/runner` use a runner token.
+`/api/metrics` uses the metrics bearer token instead (docs/observability.md).
+With organizations, a route that acts on a project or one of its resources
+also needs a role in the project's organization (see "Organizations and
 access").
 
 | Method and path                                  | Body                                | Response                                                                        |
 | ------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------- |
-| `GET /api/health`                                |                                     | `{ "status": "ok" }`                                                            |
+| `GET /api/health`                                |                                     | `{ "status": "ok" }`, as `/api/health/ready`                                    |
+| `GET /api/health/live`                           |                                     | `{ "status": "ok" }`; never reads the database                                  |
+| `GET /api/health/ready`                          |                                     | `{ "status": "ok" }`; 503 when Postgres is down or a migration is missing       |
+| `GET /api/metrics`                               |                                     | Prometheus text, with `Authorization: Bearer`; 404 without `ORCH_METRICS_TOKEN` |
 | `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                                           |
 | `POST /api/auth/logout`                          |                                     | 204                                                                             |
 | `GET /api/auth/me`                               |                                     | `Me`                                                                            |

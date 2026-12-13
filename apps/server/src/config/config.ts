@@ -12,6 +12,12 @@ import {
 import { type EnvironmentKeys, readEnvironmentKeys } from '../environment/environment-cipher.js';
 import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
 import { loadPushConfig, type PushConfig } from '../notifications/push-config.js';
+import {
+  type MetricsConfig,
+  readMetricsConfig,
+  readTracingConfig,
+  type TracingConfig,
+} from '../observability/observability-config.js';
 import type { InboundLimits } from '../runner-gateway/inbound-budget.js';
 
 /** Injection token of the validated {@link AppConfig}. */
@@ -82,6 +88,14 @@ const ConfigSchema = z.object({
   ORCH_LISTEN_HOST: z.string().default('0.0.0.0'),
   ORCH_LISTEN_PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   ORCH_LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  // Checked by readMetricsConfig and readTracingConfig, whose errors never quote a token.
+  ORCH_METRICS_HOST: optional(z.string().trim()),
+  ORCH_METRICS_PORT: optional(z.coerce.number().int().min(0).max(65535)),
+  ORCH_METRICS_TOKEN: optional(z.string()),
+  ORCH_TRACING_OTLP_ENDPOINT: optional(z.string().trim()),
+  ORCH_TRACING_OTLP_HEADERS: optional(z.string()),
+  ORCH_TRACING_SAMPLE_RATIO: optional(z.coerce.number().min(0).max(1)),
+  ORCH_TRACING_SERVICE_NAME: optional(z.string().trim()),
   ORCH_ADMIN_EMAIL: optional(z.email()),
   ORCH_ADMIN_PASSWORD: optional(z.string().min(8)),
   ORCH_COOKIE_SECURE: bool.default(false),
@@ -280,6 +294,10 @@ export interface AppConfig {
   listenPort: number;
   /** Minimum log level. */
   logLevel: 'debug' | 'info' | 'warn' | 'error';
+  /** Prometheus metrics: where they are served and with which token; null when off. */
+  metrics: MetricsConfig | null;
+  /** Trace export to an OTLP/HTTP collector; null when off. */
+  tracing: TracingConfig | null;
   /**
    * Admin account seeded from `ORCH_ADMIN_EMAIL` / `ORCH_ADMIN_PASSWORD`, or
    * null when both are unset: the first admin is then created on the
@@ -456,6 +474,23 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     );
   }
   const gitHost = resolveGitHost(c);
+  const observabilityProblems: string[] = [];
+  const metrics = readMetricsConfig(
+    { host: c.ORCH_METRICS_HOST, port: c.ORCH_METRICS_PORT, token: c.ORCH_METRICS_TOKEN },
+    observabilityProblems,
+  );
+  const tracing = readTracingConfig(
+    {
+      endpoint: c.ORCH_TRACING_OTLP_ENDPOINT,
+      headers: c.ORCH_TRACING_OTLP_HEADERS,
+      sampleRatio: c.ORCH_TRACING_SAMPLE_RATIO ?? 1,
+      serviceName: c.ORCH_TRACING_SERVICE_NAME,
+    },
+    observabilityProblems,
+  );
+  if (observabilityProblems.length > 0) {
+    throw new Error(`Invalid configuration: ${observabilityProblems.join('; ')}`);
+  }
   let environmentKeys: EnvironmentKeys;
   try {
     environmentKeys = readEnvironmentKeys(c.ORCH_ENVIRONMENT_KEY, c.ORCH_ENVIRONMENT_PREVIOUS_KEYS);
@@ -482,6 +517,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     listenHost: c.ORCH_LISTEN_HOST,
     listenPort: c.ORCH_LISTEN_PORT,
     logLevel: c.ORCH_LOG_LEVEL,
+    metrics,
+    tracing,
     admin:
       c.ORCH_ADMIN_EMAIL === undefined || c.ORCH_ADMIN_PASSWORD === undefined
         ? null

@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { GitHostError } from '../git-host/git-host-provider.js';
+import { tracedFetch } from '../observability/tracing.js';
 
 /** REST API version requested with every call. */
 export const GITHUB_API_VERSION = '2022-11-28';
@@ -481,7 +482,7 @@ export class GitHubHttp {
     try {
       const body = request.body === undefined ? undefined : JSON.stringify(request.body);
       for (let target = url, hops = 0; ; hops += 1) {
-        const response = await fetch(target, {
+        const response = await tracedFetch('github', target, {
           method: request.method,
           headers,
           body,

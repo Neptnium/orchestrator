@@ -58,6 +58,10 @@ import { SourceControlController } from './source-control/source-control.control
 import { SourceControlService } from './source-control/source-control.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { HealthController } from './health/health.controller.js';
+import { Metrics } from './observability/metrics.js';
+import { MetricsController } from './observability/metrics.controller.js';
+import { MetricsEndpoint } from './observability/metrics-endpoint.js';
+import { traceQuery } from './observability/tracing.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
@@ -124,7 +128,7 @@ export interface AppModuleOptions {
  * implementations are chosen by the caller (`main.ts` or a test), not by
  * module-level side effects. The EventBus, BlobStore, GitHostProvider and
  * AgentCredentialProvider implementations are picked from the configuration
- * here.
+ * here. Each module gets its own metrics registry (`Metrics`).
  */
 @Module({})
 export class AppModule {
@@ -154,6 +158,7 @@ export class AppModule {
         SandboxesController,
         RunnerGitController,
         HealthController,
+        MetricsController,
         UsageController,
         NotificationsController,
         PushController,
@@ -173,8 +178,19 @@ export class AppModule {
         { provide: LOGGER, useValue: logger },
         {
           provide: DATABASE,
-          useFactory: () => createDatabase(config.databaseUrl, 10, logger.child('database')),
+          useFactory: () =>
+            createDatabase(
+              config.databaseUrl,
+              10,
+              logger.child('database'),
+              config.tracing === null ? undefined : traceQuery,
+            ),
         },
+        {
+          provide: Metrics,
+          useFactory: () => new Metrics({ processMetrics: config.metrics !== null }),
+        },
+        MetricsEndpoint,
         { provide: EVENT_BUS, useFactory: () => new InMemoryEventBus(logger.child('bus')) },
         {
           provide: BLOB_STORE,

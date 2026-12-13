@@ -28,6 +28,9 @@ import { JobsService } from './jobs/jobs.service.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { PushService } from './notifications/push.service.js';
+import { httpObservability } from './observability/http-observability.js';
+import { Metrics } from './observability/metrics.js';
+import { MetricsEndpoint } from './observability/metrics-endpoint.js';
 import { PullRequestsService } from './pull-requests/pull-requests.service.js';
 import type { ReviewInputs } from './reviews/review-inputs.js';
 import { ReviewReconciler } from './reviews/review-reconciler.js';
@@ -54,6 +57,8 @@ export interface RunningServer {
   app: INestApplication;
   /** Base URL it listens on, for example `http://127.0.0.1:3000`. */
   url: string;
+  /** URL of the separate metrics listener (`ORCH_METRICS_PORT`), or null when there is none. */
+  metricsUrl: string | null;
   /** Stops accepting work, closes connections and the database pool. */
   close(): Promise<void>;
 }
@@ -64,8 +69,10 @@ export interface RunningServer {
  * @remarks
  * Start order: database migrations, admin seed (or first-run setup token),
  * environment values (re-sealed, registered for redaction), background
- * jobs, sandbox monitor, HTTP listener, runner WebSocket. Shared by `main.ts` and the
- * integration tests (which pass a test sandbox provider).
+ * jobs, sandbox monitor, metrics listener, HTTP listener, runner WebSocket.
+ * Shared by `main.ts` and the integration tests (which pass a test sandbox
+ * provider). Tracing is process-wide and started by the caller
+ * (`startTracing`), before this.
  *
  * @param config - Validated configuration.
  * @param sandboxProvider - Implementation selected for `config.sandbox.provider`.
@@ -97,6 +104,10 @@ export async function startServer(
       bodyParser: false,
     },
   );
+  // First, so that its span and its timing cover everything after it.
+  if (config.metrics !== null || config.tracing !== null) {
+    app.use(httpObservability(config.metrics === null ? null : app.get(Metrics)));
+  }
   app.use((_request: Request, response: Response, next: NextFunction) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
@@ -154,6 +165,9 @@ export async function startServer(
   await pullRequests.start();
   await app.get(SourceControlService).start();
 
+  // Before the main listener: an address that cannot be bound fails the start.
+  const metricsEndpoint = app.get(MetricsEndpoint);
+  const metricsUrl = await metricsEndpoint.start();
   const server = app.getHttpServer() as Server;
   server.requestTimeout = ARTIFACT_UPLOAD_TIMEOUT_MS;
   await app.listen(config.listenPort, config.listenHost);
@@ -170,8 +184,10 @@ export async function startServer(
   return {
     app,
     url,
+    metricsUrl,
     close: () => {
       closing ??= (async () => {
+        await metricsEndpoint.stop();
         gateway.close();
         sandboxes.stop();
         await blobCleanup.stop();

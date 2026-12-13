@@ -1,17 +1,29 @@
 import { JsonLogger } from './common/logger.js';
 import { loadConfig } from './config/config.js';
+import type { TracingHandle } from './observability/tracing-sdk.js';
 import { DockerSandboxProvider } from './sandbox/docker-sandbox-provider.js';
 import { startServer } from './server.js';
 
 /*
  * Process entry point: reads the configuration, selects the interface
- * implementations, starts the server and stops it cleanly on SIGTERM/SIGINT
- * (docker stop, docker compose restart). Runners keep working while the
- * server is down and resend their buffered events when it is back.
+ * implementations, starts tracing when configured, starts the server and
+ * stops it cleanly on SIGTERM/SIGINT (docker stop, docker compose restart),
+ * exporting the spans still queued. Runners keep working while the server is
+ * down and resend their buffered events when it is back.
  */
 
 const config = loadConfig(process.env);
 const logger = new JsonLogger(config.logLevel);
+let tracing: TracingHandle | null = null;
+if (config.tracing !== null) {
+  // Loaded only when configured: without an endpoint the SDK is never imported.
+  const { startTracing } = await import('./observability/tracing-sdk.js');
+  tracing = startTracing(config.tracing);
+  logger.info('exporting traces', {
+    endpoint: config.tracing.endpoint,
+    sampleRatio: config.tracing.sampleRatio,
+  });
+}
 const provider = new DockerSandboxProvider({
   dockerHost: config.sandbox.dockerHost,
   network: config.sandbox.network,
@@ -29,12 +41,15 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     logger.info('shutting down', { signal });
     const force = setTimeout(() => process.exit(1), 8_000);
     force.unref();
-    server.close().then(
-      () => process.exit(0),
-      (error: unknown) => {
-        logger.error('shutdown failed', { error: String(error) });
-        process.exit(1);
-      },
-    );
+    server
+      .close()
+      .then(() => tracing?.shutdown())
+      .then(
+        () => process.exit(0),
+        (error: unknown) => {
+          logger.error('shutdown failed', { error: String(error) });
+          process.exit(1);
+        },
+      );
   });
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
-import { MAX_BROWSER_FRAME_RATE } from '@app/protocol';
+import { APP_SLUG, MAX_BROWSER_FRAME_RATE } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { LARGEST_BROWSER_FRAME_BYTES } from '../browser/frame-rate-limiter.js';
 import { DEFAULT_GITHUB_API_URL, loadConfig } from './config.js';
@@ -461,5 +461,116 @@ describe('config: environment keys', () => {
     expect(() =>
       loadConfig({ ...base, ORCH_ENVIRONMENT_PREVIOUS_KEYS: randomBytes(32).toString('base64') }),
     ).toThrow(/ORCH_ENVIRONMENT_PREVIOUS_KEYS/);
+  });
+});
+
+describe('config: observability', () => {
+  const token = 'scrape-token-0123456789';
+
+  it('serves no metrics and exports no traces by default', () => {
+    const config = loadConfig(base);
+    expect(config.metrics).toBeNull();
+    expect(config.tracing).toBeNull();
+    expect(
+      loadConfig({ ...base, ORCH_METRICS_PORT: '', ORCH_METRICS_TOKEN: '' }).metrics,
+    ).toBeNull();
+  });
+
+  it('serves metrics on the main listener with a token, and on a loopback listener', () => {
+    expect(loadConfig({ ...base, ORCH_METRICS_TOKEN: token }).metrics).toEqual({
+      token,
+      listener: null,
+    });
+    expect(loadConfig({ ...base, ORCH_METRICS_PORT: '9464' }).metrics).toEqual({
+      token: null,
+      listener: { host: '127.0.0.1', port: 9464 },
+    });
+    expect(
+      loadConfig({
+        ...base,
+        ORCH_METRICS_HOST: '0.0.0.0',
+        ORCH_METRICS_PORT: '9464',
+        ORCH_METRICS_TOKEN: token,
+      }).metrics,
+    ).toEqual({ token, listener: { host: '0.0.0.0', port: 9464 } });
+  });
+
+  it.each(['0.0.0.0', '::', '0:0::0'])(
+    'refuses a metrics listener on every interface (%s) without a token',
+    (host) => {
+      expect(() =>
+        loadConfig({ ...base, ORCH_METRICS_HOST: host, ORCH_METRICS_PORT: '9464' }),
+      ).toThrow(/ORCH_METRICS_HOST: listening on every interface needs ORCH_METRICS_TOKEN/);
+    },
+  );
+
+  it('refuses a short token, a host name and a host without a port, never quoting the token', () => {
+    let message = '';
+    try {
+      loadConfig({ ...base, ORCH_METRICS_TOKEN: 'short-secret' });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/ORCH_METRICS_TOKEN: must have 16 characters or more/);
+    expect(message).not.toContain('short-secret');
+    expect(() =>
+      loadConfig({ ...base, ORCH_METRICS_HOST: 'metrics.example', ORCH_METRICS_PORT: '9464' }),
+    ).toThrow(/ORCH_METRICS_HOST: must be an IP address/);
+    expect(() => loadConfig({ ...base, ORCH_METRICS_HOST: '127.0.0.1' })).toThrow(
+      /ORCH_METRICS_HOST: set ORCH_METRICS_PORT too/,
+    );
+    expect(() => loadConfig({ ...base, ORCH_METRICS_TOKEN: 'a token with spaces!' })).toThrow(
+      /ORCH_METRICS_TOKEN: must be printable ASCII/,
+    );
+  });
+
+  it('exports traces once an endpoint is set, with the slug as the default service name', () => {
+    const config = loadConfig({
+      ...base,
+      ORCH_TRACING_OTLP_ENDPOINT: 'http://collector:4318/v1/traces',
+      ORCH_TRACING_OTLP_HEADERS: 'Authorization=Bearer%20abc123456789, x-tenant = team-1',
+      ORCH_TRACING_SAMPLE_RATIO: '0.25',
+    });
+    expect(config.tracing).toEqual({
+      endpoint: 'http://collector:4318/v1/traces',
+      headers: { authorization: 'Bearer abc123456789', 'x-tenant': 'team-1' },
+      sampleRatio: 0.25,
+      serviceName: `${APP_SLUG}-server`,
+    });
+    expect(
+      loadConfig({ ...base, ORCH_TRACING_OTLP_ENDPOINT: 'https://otel.example/v1/traces' }).tracing
+        ?.sampleRatio,
+    ).toBe(1);
+  });
+
+  it('refuses invalid tracing settings, never quoting a header value', () => {
+    expect(() =>
+      loadConfig({ ...base, ORCH_TRACING_OTLP_ENDPOINT: 'https://user:pw@otel.example/v1/traces' }),
+    ).toThrow(/ORCH_TRACING_OTLP_ENDPOINT/);
+    expect(() =>
+      loadConfig({ ...base, ORCH_TRACING_OTLP_ENDPOINT: 'grpc://otel.example:4317' }),
+    ).toThrow(/ORCH_TRACING_OTLP_ENDPOINT/);
+    let message = '';
+    try {
+      loadConfig({
+        ...base,
+        ORCH_TRACING_OTLP_ENDPOINT: 'http://collector:4318/v1/traces',
+        ORCH_TRACING_OTLP_HEADERS: 'secret-header-value-without-a-name',
+      });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/ORCH_TRACING_OTLP_HEADERS/);
+    expect(message).not.toContain('secret-header-value');
+    expect(() =>
+      loadConfig({
+        ...base,
+        ORCH_TRACING_OTLP_ENDPOINT: 'http://collector:4318/v1/traces',
+        ORCH_TRACING_SAMPLE_RATIO: '1.5',
+      }),
+    ).toThrow(/ORCH_TRACING_SAMPLE_RATIO/);
+    expect(() => loadConfig({ ...base, ORCH_TRACING_OTLP_HEADERS: 'a=b' })).toThrow(
+      /ORCH_TRACING_OTLP_HEADERS: set ORCH_TRACING_OTLP_ENDPOINT too/,
+    );
   });
 });
