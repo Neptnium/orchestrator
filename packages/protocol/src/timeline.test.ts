@@ -403,6 +403,7 @@ describe('capabilities', () => {
       'redaction.stream',
       'scripts',
       'environment',
+      'project.mcp',
       'artifacts',
       'automation.prompts',
       'command.receipts',
