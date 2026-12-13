@@ -136,4 +136,7 @@ export const AGENT_DRIVER_LABELS: Readonly<Record<AgentDriverId, string>> = {
   fake: 'Fake agent',
   'claude-code': 'Claude Code',
   codex: 'Codex',
+  'gemini-cli': 'Gemini CLI',
+  opencode: 'OpenCode',
+  aider: 'Aider',
 };

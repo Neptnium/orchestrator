@@ -11,8 +11,8 @@ import {
   AGENT_LOGIN_URL_TIMEOUT_MS,
   AGENT_LOGIN_USER_CODE_PATTERN,
   AGENT_LOGIN_VERIFY_TIMEOUT_MS,
-  type AgentAccountAgent,
-  AgentAccountAgentSchema,
+  type AgentLoginAgent,
+  AgentLoginAgentSchema,
   type AgentLoginFailureCode,
   IdSchema,
   isAgentLoginUrl,
@@ -51,7 +51,7 @@ export interface AgentLoginConfig {
   /** Bearer token of the sign-in. Secret: never logged. */
   runnerToken: string;
   /** The agent to sign in (`ORCH_AGENT_LOGIN`). */
-  agent: AgentAccountAgent;
+  agent: AgentLoginAgent;
   /** The CLI's home: the account's credential volume (`ORCH_AGENT_HOME`). */
   agentHome: string;
   /**
@@ -104,7 +104,7 @@ interface LoginRecipe {
  * Codex: `codex login --device-auth`, its documented headless sign-in, which
  * prints an address and a one-time code and waits for the approval.
  */
-const RECIPES: Readonly<Record<AgentAccountAgent, LoginRecipe>> = {
+const RECIPES: Readonly<Record<AgentLoginAgent, LoginRecipe>> = {
   'claude-code': {
     command: [
       'script',
@@ -143,7 +143,7 @@ export function isAgentLoginMode(env: NodeJS.ProcessEnv): boolean {
  * @throws Error naming the variable at fault, never quoting a value.
  */
 export function loadAgentLoginConfig(env: NodeJS.ProcessEnv): AgentLoginConfig {
-  const agent = AgentAccountAgentSchema.safeParse(env[AGENT_LOGIN_ENV]);
+  const agent = AgentLoginAgentSchema.safeParse(env[AGENT_LOGIN_ENV]);
   if (!agent.success) throw new Error(`${AGENT_LOGIN_ENV} must be claude-code or codex`);
   const loginId = IdSchema.safeParse(env.ORCH_SANDBOX_ID);
   if (!loginId.success) throw new Error('ORCH_SANDBOX_ID must be a UUID');
@@ -221,7 +221,7 @@ const MAX_SCANNED_CHARS = 256 * 1024;
  * @returns The prompt to report, or null when it is not complete yet.
  */
 export function findLoginPrompt(
-  agent: AgentAccountAgent,
+  agent: AgentLoginAgent,
   printed: string,
 ): RunnerAgentLoginPrompt | null {
   const end = Math.max(printed.lastIndexOf('\n'), printed.lastIndexOf('\r'));

@@ -109,7 +109,8 @@ const MAX_INLINE_SESSION_VISUALS = 20;
 const MAX_INLINE_IMAGE_PIXELS = 8000;
 
 /** What a session may still embed inline, for its whole conversation. */
-interface InlineBudget {
+/** Remaining ACP attachment budget for a conversation. */
+export interface InlineBudget {
   /** Bytes of files. */
   bytes: number;
   /** Image and PDF blocks. */
@@ -121,9 +122,14 @@ interface InlineBudget {
  * when it fits the file, prompt and session budgets, else linked.
  * @param turn - The turn and its verified attachments.
  * @param session - Remaining session budget, charged for what is embedded.
+ * @param capabilities - Attachment types the peer can accept.
  * @returns The prompt blocks.
  */
-async function promptBlocks(turn: TurnContext, session: InlineBudget): Promise<acp.ContentBlock[]> {
+export async function promptBlocks(
+  turn: TurnContext,
+  session: InlineBudget,
+  capabilities?: acp.PromptCapabilities,
+): Promise<acp.ContentBlock[]> {
   const prompt: acp.ContentBlock[] = [{ type: 'text', text: turn.text }];
   let remainingBytes = MAX_INLINE_PROMPT_BYTES;
   let remainingTextBytes = MAX_INLINE_TEXT_PROMPT_BYTES;
@@ -141,10 +147,18 @@ async function promptBlocks(turn: TurnContext, session: InlineBudget): Promise<a
       ? Math.min(MAX_INLINE_TEXT_FILE_BYTES, remainingTextBytes)
       : MAX_INLINE_FILE_BYTES;
     const link = (): void => {
-      prompt.push({ type: 'resource_link', name, size, mimeType, uri });
+      if (capabilities === undefined)
+        prompt.push({ type: 'resource_link', name, size, mimeType, uri });
+      else
+        prompt.push({
+          type: 'text',
+          text: `The verified local copy is at ${JSON.stringify(path)}`,
+        });
     };
     if (
       !(visual || text) ||
+      (capabilities !== undefined &&
+        (image ? !capabilities.image : !text || !capabilities.embeddedContext)) ||
       size > fileBudget ||
       size > Math.min(remainingBytes, session.bytes) ||
       (visual && session.visuals <= 0)
@@ -167,7 +181,9 @@ async function promptBlocks(turn: TurnContext, session: InlineBudget): Promise<a
     }
     const blob = bytes.toString('base64');
     if (image) prompt.push({ type: 'image', data: blob, mimeType, uri });
-    else prompt.push({ type: 'resource', resource: { blob, mimeType, uri } });
+    else if (capabilities !== undefined && text) {
+      prompt.push({ type: 'resource', resource: { text: bytes.toString('utf8'), mimeType, uri } });
+    } else prompt.push({ type: 'resource', resource: { blob, mimeType, uri } });
     remainingBytes -= size;
     session.bytes -= size;
     if (visual) session.visuals -= 1;
@@ -881,13 +897,15 @@ class ClaudeCodeSession implements AgentSession {
 }
 
 /** Translates ACP updates of one turn into protocol events. */
-type AcpTool = acp.ToolCallUpdate | (acp.ToolCall & { toolCallId: string });
+/** ACP tool call or update carrying the agent's tool call ID. */
+export type AcpTool = acp.ToolCallUpdate | (acp.ToolCall & { toolCallId: string });
 type ToolDetails = Pick<
   EventPayload<'tool.updated'>,
   'title' | 'input' | 'command' | 'description' | 'paths'
 >;
 
-class TurnState {
+/** Maps ACP message and tool updates onto one product turn. */
+export class TurnState {
   private messageIndex = 0;
   private currentMessage: string | null = null;
   private currentThought: string | null = null;
@@ -1169,7 +1187,13 @@ export function describeInput(input: unknown): string | null {
   return text.length > 2000 ? `${sliceText(text, 2000)}…` : text;
 }
 
-function mapStopReason(reason: acp.StopReason, signal: AbortSignal): StopReason {
+/**
+ * Maps ACP stop reasons, with cancellation taking precedence.
+ * @param reason - Stop reason reported by the agent.
+ * @param signal - Runner turn cancellation signal.
+ * @returns The product stop reason.
+ */
+export function mapStopReason(reason: acp.StopReason, signal: AbortSignal): StopReason {
   if (signal.aborted) return 'cancelled';
   switch (reason) {
     case 'end_turn':

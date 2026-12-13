@@ -8,7 +8,7 @@ import {
   AGENT_HOME_ENV,
   AGENT_LOGIN_ENV,
   AGENT_LOGIN_TTL_MS,
-  type AgentAccountAgent,
+  type AgentLoginAgent,
   type AgentLogin,
   type AgentLoginFailureCode,
   isAgentLoginUrl,
@@ -117,7 +117,7 @@ export class AgentLoginsService {
    * @returns The sign-in (`starting`, or `failed` when its container could not start).
    * @throws HttpException `encryption_key_missing` or `limit_reached`.
    */
-  async begin(userId: string, agent: AgentAccountAgent): Promise<AgentLogin> {
+  async begin(userId: string, agent: AgentLoginAgent): Promise<AgentLogin> {
     if (agent === 'claude-code' && !this.accounts.encryptionAvailable) {
       throw agentAccountError(
         'encryption_key_missing',

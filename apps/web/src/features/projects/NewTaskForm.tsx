@@ -116,7 +116,10 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const choice = chosen ?? { driver: worker.driver };
+    const choice = {
+      ...(chosen ?? { driver: worker.driver }),
+      ...(selection.driver === 'aider' ? { approvalMode: 'auto_approve' as const } : {}),
+    };
     const parsed = CreateSessionRequestSchema.safeParse({
       name: slug,
       title,
@@ -197,6 +200,9 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
           variant="field"
           disabled={mutation.isPending}
         />
+        {selection.driver === 'aider' && (
+          <span className="text-secondary text-ink-3">Aider runs headless with Auto-approve.</span>
+        )}
       </div>
       {mutation.isError && (
         <p role="alert" className="m-0 text-secondary text-red">

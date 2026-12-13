@@ -63,7 +63,16 @@ const CODE = `fakeAuthCode${randomUUID().replaceAll('-', '')}#fakeState0123`;
 const CLI_CREDENTIAL = `dummy-cli-credential-${randomUUID()}`;
 /** The server's own token, the fallback. */
 const ENV_TOKEN = `dummy-env-claude-token-${randomUUID()}`;
-const SECRETS = [ANTHROPIC_KEY, CLAUDE_TOKEN, OPENAI_KEY, CODE, CLI_CREDENTIAL, ENV_TOKEN];
+const GEMINI_KEY = `AIza${randomUUID().replaceAll('-', '')}xyz`;
+const SECRETS = [
+  GEMINI_KEY,
+  ANTHROPIC_KEY,
+  CLAUDE_TOKEN,
+  OPENAI_KEY,
+  CODE,
+  CLI_CREDENTIAL,
+  ENV_TOKEN,
+];
 
 const CLAUDE_URL = 'https://claude.com/cai/oauth/authorize?code=true&state=fakeState0123';
 
@@ -263,6 +272,11 @@ describe('pasted keys and tokens', () => {
     expect(listed.agents).toEqual([
       { agent: 'claude-code', defaultAccountId: account.id, source: 'account' },
       { agent: 'codex', defaultAccountId: null, source: 'in_session_sign_in' },
+      ...(['gemini-cli', 'opencode', 'aider'] as const).map((agent) => ({
+        agent,
+        defaultAccountId: null,
+        source: 'none',
+      })),
     ]);
     // Sealed at rest: no column of any table holds it in clear.
     expect(await databaseHolds(test, ANTHROPIC_KEY)).toBe(false);
@@ -272,6 +286,81 @@ describe('pasted keys and tokens', () => {
       .executeTakeFirstOrThrow();
     expect(row.sealed?.length).toBeGreaterThan(ANTHROPIC_KEY.length);
     expect(row.key_id).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it('serves Gemini only its sealed key and limits the catalog to the account owner', async () => {
+    await call(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'gemini-cli',
+      secret: GEMINI_KEY,
+    });
+    const mine = await test.api.json<DriverInfo[]>('GET', '/api/drivers');
+    expect(mine.find(({ id }) => id === 'gemini-cli')).toMatchObject({
+      available: true,
+      modelsSource: 'static',
+    });
+    const theirs = await test.other.json<DriverInfo[]>('GET', '/api/drivers');
+    expect(theirs.find(({ id }) => id === 'gemini-cli')?.available).toBe(false);
+    const session = await createSession(test.api, { driver: 'gemini-cli' });
+    expect(await credentialOf(test, session)).toEqual([
+      { name: 'GEMINI_API_KEY', value: GEMINI_KEY },
+    ]);
+    expect(JSON.stringify(test.provider.specs.get(session.sandboxId ?? ''))).not.toContain(
+      GEMINI_KEY,
+    );
+  });
+
+  it('keeps both OpenCode provider defaults and issues a token for the selected model', async () => {
+    const openai = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'opencode',
+      secret: OPENAI_KEY,
+    });
+    const anthropic = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'opencode',
+      secret: ANTHROPIC_KEY,
+    });
+    expect(openai).toMatchObject({ provider: 'openai', isDefault: true });
+    expect(anthropic).toMatchObject({ provider: 'anthropic', isDefault: true });
+    const catalog = await test.api.json<DriverInfo[]>('GET', '/api/drivers');
+    expect(catalog.find(({ id }) => id === 'opencode')?.models.map(({ id }) => id)).toEqual([
+      'openai/gpt-5.2',
+      'anthropic/claude-sonnet-4-6',
+    ]);
+    const session = await createSession(test.api, {
+      driver: 'opencode',
+      model: 'anthropic/claude-sonnet-4-6',
+    });
+    await gatewayCapable(test, session);
+    expect(await credentialOf(test, session)).toEqual([
+      { name: 'ANTHROPIC_AUTH_TOKEN', value: GATEWAY_TOKEN },
+    ]);
+    await expect(
+      provider.apiKeyFor({ sessionId: session.id, driver: 'opencode', api: 'anthropic' }),
+    ).resolves.toEqual({ vendor: 'anthropic', value: ANTHROPIC_KEY, accountId: anthropic.id });
+  });
+
+  it('blocks direct Gemini credentials in gateway-only mode', async () => {
+    const secured = await startSettingsServer({
+      ORCH_ENVIRONMENT_KEY: KEY,
+      ORCH_MODEL_GATEWAY_ONLY: 'true',
+    });
+    try {
+      await call(secured.api, 'POST', '/api/agent-accounts', {
+        agent: 'gemini-cli',
+        secret: GEMINI_KEY,
+      });
+      const drivers = await secured.api.json<DriverInfo[]>('GET', '/api/drivers');
+      expect(drivers.find(({ id }) => id === 'gemini-cli')).toMatchObject({
+        available: false,
+        reason: 'Gemini CLI needs direct Google API access',
+      });
+      const attempt = await secured.api.request('POST', '/api/sessions', {
+        name: 'gateway-only',
+        driver: 'gemini-cli',
+      });
+      expect(attempt.status).toBe(409);
+    } finally {
+      await stopSettingsServer(secured);
+    }
   });
 
   it('refuses a text that is not a key or token, without quoting it', async () => {

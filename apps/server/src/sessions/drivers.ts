@@ -1,6 +1,11 @@
 import {
   AGENT_DRIVER_IDS,
   MODEL_GATEWAY_API_OF_DRIVER,
+  MODEL_GATEWAY_APIS,
+  MAX_AGENT_MODELS,
+  modelProvider,
+  STARTER_AGENT_MODELS,
+  usesModelProvider,
   type AgentDriverId,
   type DriverInfo,
 } from '@app/protocol';
@@ -45,7 +50,13 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
         modelsSource: 'static',
       };
     }
-    return { id, available: true, reason: null, models: [], modelsSource: 'static' };
+    return {
+      id,
+      available: true,
+      reason: null,
+      models: STARTER_AGENT_MODELS[id] ?? [],
+      modelsSource: 'static',
+    };
   });
 }
 
@@ -59,31 +70,78 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
  * @param db - Connection or transaction.
  * @param config - Server configuration.
  * @param userId - The user creating sessions.
+ * @param organizationId - Tenant for model routing, when known.
  * @returns One entry per known driver.
  */
 export async function driverAvailabilityFor(
   db: DbOrTx,
   config: AppConfig,
   userId: string,
+  organizationId: string | null = null,
 ): Promise<DriverInfo[]> {
-  const routing = await readModelRouting(db, null);
+  const routing = await readModelRouting(db, organizationId);
   const accounts = await db
     .selectFrom('agent_accounts')
-    .select(['agent', 'kind', 'signed_in', 'key_id'])
+    .select(['agent', 'provider', 'kind', 'signed_in', 'key_id'])
     .where('user_id', '=', userId)
     .where('is_default', '=', true)
     .execute();
   return driverAvailability(config).map((driver) => {
     const api = MODEL_GATEWAY_API_OF_DRIVER[driver.id];
-    if (api === null) return driver;
-    const selection = routing.select(api);
-    const account = accounts.find(({ agent }) => agent === driver.id);
-    const accountReady =
-      account !== undefined && accountStatus(account, config.environmentKeys) === 'ready';
-    const environmentKey =
-      api === 'anthropic'
+    const account = accounts.find(
+      ({ agent, provider }) => agent === driver.id && provider === null,
+    );
+    const ready = (row: typeof account) =>
+      row !== undefined && accountStatus(row, config.environmentKeys) === 'ready';
+    const accountReady = ready(account);
+    const environmentKeyFor = (vendor: (typeof MODEL_GATEWAY_APIS)[number]) =>
+      vendor === 'anthropic'
         ? config.agentCredentials.anthropicApiKey
         : config.agentCredentials.openaiApiKey;
+    if (driver.id === 'gemini-cli') {
+      const blocked = config.modelGateway.only || routing.select('openai').allowlists.length > 0;
+      const available = !blocked && accountReady;
+      return {
+        ...driver,
+        available,
+        reason: available
+          ? null
+          : blocked
+            ? 'Gemini CLI needs direct Google API access'
+            : 'Add a Gemini API key in Settings, Agent accounts',
+      };
+    }
+    if (usesModelProvider(driver.id)) {
+      const apis = MODEL_GATEWAY_APIS.filter((vendor) => {
+        const selection = routing.select(vendor);
+        if (!residencyAllows(selection)) return false;
+        const row = accounts.find(
+          ({ agent, provider }) => agent === driver.id && provider === vendor,
+        );
+        const { upstream } = selection;
+        return usesAgentApiKey(config, vendor, upstream)
+          ? row === undefined
+            ? environmentKeyFor(vendor) !== null
+            : ready(row)
+          : upstream !== null && hasModelCredentials(config, upstream);
+      });
+      const models = driver.models.filter(({ id }) =>
+        apis.some((vendor) => vendor === modelProvider(id)),
+      );
+      const defaultModel = models.find(({ isDefault }) => isDefault) ?? models[0];
+      return {
+        ...driver,
+        available: apis.length > 0,
+        reason:
+          apis.length > 0
+            ? null
+            : 'Configure a model gateway provider or add an API key in Settings, Agent accounts',
+        models: models.map((model) => ({ ...model, isDefault: model.id === defaultModel?.id })),
+      };
+    }
+    if (api === null) return driver;
+    const selection = routing.select(api);
+    const environmentKey = environmentKeyFor(api);
     if (!residencyAllows(selection)) {
       return {
         ...driver,
@@ -102,6 +160,17 @@ export async function driverAvailabilityFor(
         ...driver,
         available,
         reason: available ? null : 'The selected model provider has no API credential',
+      };
+    }
+    if (config.modelGateway.only) {
+      const available =
+        account === undefined
+          ? environmentKey !== null
+          : accountReady && account.kind === 'api_key';
+      return {
+        ...driver,
+        available,
+        reason: available ? null : 'A model gateway API key is required',
       };
     }
     if (driver.id !== 'claude-code') return driver;
@@ -129,12 +198,14 @@ export function sandboxImageForDriver(config: AppConfig, driver: AgentDriverId):
  * @param db - Connection or transaction.
  * @param config - Server configuration.
  * @param userId - Owner of the reported model catalogs.
+ * @param organizationId - Tenant for model routing, when known.
  * @returns One entry per known driver.
  */
 export async function readDriverCatalog(
   db: DbOrTx,
   config: AppConfig,
   userId: string,
+  organizationId: string | null = null,
 ): Promise<DriverInfo[]> {
   const reports = await db
     .selectFrom('driver_model_catalogs')
@@ -142,8 +213,21 @@ export async function readDriverCatalog(
     .where('user_id', '=', userId)
     .execute();
   const catalogs = new Map(reports.map(({ driver, models }) => [driver, models]));
-  return (await driverAvailabilityFor(db, config, userId)).map((driver) => {
-    const models = catalogs.get(driver.id);
-    return models === undefined ? driver : { ...driver, models, modelsSource: 'reported' };
+  return (await driverAvailabilityFor(db, config, userId, organizationId)).map((driver) => {
+    const reported = catalogs.get(driver.id);
+    if (reported === undefined) return driver;
+    if (!usesModelProvider(driver.id))
+      return { ...driver, models: reported, modelsSource: 'reported' };
+    const models = new Map(driver.models.map((model) => [model.id, model]));
+    for (const model of reported) {
+      if (driver.models.some(({ id }) => modelProvider(id) === modelProvider(model.id))) {
+        models.set(model.id, { ...model, isDefault: models.get(model.id)?.isDefault ?? false });
+      }
+    }
+    return {
+      ...driver,
+      models: [...models.values()].slice(0, MAX_AGENT_MODELS),
+      modelsSource: 'reported',
+    };
   });
 }

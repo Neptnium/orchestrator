@@ -1,5 +1,5 @@
 import {
-  type AgentAccountAgent,
+  type AgentLoginAgent,
   type AgentLogin,
   AgentLoginCodeSchema,
   isFinishedAgentLogin,
@@ -24,7 +24,7 @@ import { agentAccountsKeys, agentLoginQuery } from './queries';
 /** Props of {@link SignInPanel}. */
 export interface SignInPanelProps {
   /** The agent to sign in. */
-  agent: AgentAccountAgent;
+  agent: AgentLoginAgent;
   /** A sign-in of this agent still running when the page opened, to follow. */
   running: AgentLogin | undefined;
 }
@@ -90,7 +90,7 @@ export function SignInPanel({ agent, running }: SignInPanelProps) {
 
 /** Props of {@link LoginProgress}. */
 interface LoginProgressProps {
-  agent: AgentAccountAgent;
+  agent: AgentLoginAgent;
   loginId: string;
   /** Starts a new sign-in (after a failure, a cancellation or an expiry). */
   onRestart: () => void;

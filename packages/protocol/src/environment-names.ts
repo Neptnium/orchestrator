@@ -9,6 +9,7 @@ export const SECRET_ENV_NAMES = [
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
   'OPENAI_API_KEY',
+  'GEMINI_API_KEY',
   'CODEX_API_KEY',
   'ORCH_RUNNER_TOKEN',
   'ORCH_AGENT_CREDENTIAL_KEY',
@@ -31,10 +32,10 @@ export const RESERVED_ENV_PREFIXES = ['ORCH_'] as const;
  *
  * @remarks
  * The sandbox's own variables (a project cannot move the agent's home or
- * search path), and the credential variables of {@link SECRET_ENV_NAMES},
- * which the runner hands only to the process that needs them: a project
- * variable must not stand in for them (git credentials come from the
- * server, see "Git credentials").
+ * search path), and the runner's reserved credential names.
+ * `GEMINI_API_KEY` remains a valid project variable for existing Google API
+ * integrations. Gemini CLI receives its sealed account key over any project
+ * value with that name.
  */
 export const RESERVED_ENV_NAMES: readonly string[] = [
   'PATH',
@@ -46,7 +47,7 @@ export const RESERVED_ENV_NAMES: readonly string[] = [
   'OLDPWD',
   'SHLVL',
   'HOSTNAME',
-  ...SECRET_ENV_NAMES,
+  ...SECRET_ENV_NAMES.filter((name) => name !== 'GEMINI_API_KEY'),
 ];
 
 /**

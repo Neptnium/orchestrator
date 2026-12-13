@@ -30,7 +30,7 @@ import { secrets } from '../src/common/secrets.js';
 import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
 import { AwsSecretsProvider } from '../src/environment/aws-secrets-provider.js';
 import { VaultSecretsProvider } from '../src/environment/vault-secrets-provider.js';
-import { parseEnvironmentKey } from '../src/environment/environment-cipher.js';
+import { parseEnvironmentKey, sealValue } from '../src/environment/environment-cipher.js';
 import { type ApiClient, waitForSandboxStart } from './harness.js';
 import {
   attach,
@@ -216,6 +216,69 @@ describe('with a key', () => {
       mcpServers: [],
     });
   });
+
+  it.each([false, true])(
+    'loads existing Google project keys (MCP configured: %s)',
+    async (withMcp) => {
+      const project = await createProject(test.api);
+      const variables = [
+        { name: 'GEMINI_API_KEY', value: LONG },
+        { name: 'GOOGLE_API_KEY', value: `${LONG}2` },
+      ];
+      // Seed the rows directly, as if they were written before these drivers existed.
+      const key = parseEnvironmentKey(KEY1);
+      await test.db
+        .insertInto('project_environment')
+        .values(
+          variables.map(({ name, value }) => {
+            const sealed = sealValue(key, project.id, name, value);
+            return {
+              project_id: project.id,
+              name,
+              value_encrypted: sealed.sealed,
+              key_id: sealed.keyId,
+              value_length: value.length,
+            };
+          }),
+        )
+        .execute();
+      const mcpServers = withMcp
+        ? [
+            {
+              name: 'google-tools',
+              type: 'stdio',
+              command: 'fake-mcp',
+              args: [],
+              env: variables.map(({ name }) => ({ name, from: name })),
+            },
+          ]
+        : [];
+      await test.db
+        .updateTable('projects')
+        .set({ settings: JSON.stringify({ ...project.settings, mcpServers }) })
+        .where('id', '=', project.id)
+        .execute();
+
+      const session = await createSession(test.api, { projectId: project.id });
+      await attach(test, session, ['environment', 'project.mcp']);
+      const requestId = randomUUID();
+      const response = await runnerRequest(
+        test,
+        session.id,
+        test.provider.tokenOf(session.sandboxId ?? ''),
+        {
+          requestId,
+          includeMcp: true,
+        },
+      );
+      expect(response.status).toBe(200);
+      expect(RunnerProjectEnvironmentResponseSchema.parse(await response.json())).toEqual({
+        requestId,
+        variables,
+        mcpServers,
+      });
+    },
+  );
 
   it('creates (201), replaces (200), lists by name without values, and deletes', async () => {
     const project = await createProject(test.api);

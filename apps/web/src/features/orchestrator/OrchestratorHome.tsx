@@ -214,7 +214,8 @@ export function OrchestratorHome({
   const [chosenMode, setApprovalMode] = useState<ApprovalMode | null>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const selection = chosen ?? { driver: agent.driver, model: agent.model, effort: agent.effort };
-  const approvalMode = chosenMode ?? agent.approvalMode;
+  const approvalMode =
+    selection.driver === 'aider' ? 'auto_approve' : (chosenMode ?? agent.approvalMode);
 
   // Waiting for a runner stops when the home goes away (created here: StrictMode remounts).
   const leaving = useRef<AbortController | null>(null);
@@ -234,7 +235,7 @@ export function OrchestratorHome({
       // Only what the user changed: the server resolves the rest from the project's settings now.
       const choice: SessionAgentChoice = {
         ...chosen,
-        ...(chosenMode === null ? {} : { approvalMode: chosenMode }),
+        ...(chosenMode === null && selection.driver !== 'aider' ? {} : { approvalMode }),
       };
       try {
         started = await ensureOrchestrator(projectId, choice, home.session?.id);
@@ -391,7 +392,12 @@ export function OrchestratorHome({
             />
           }
           approvalControl={
-            <ApprovalMenu value={approvalMode} onChange={setApprovalMode} disabled={sending} />
+            <ApprovalMenu
+              driver={selection.driver}
+              value={approvalMode}
+              onChange={setApprovalMode}
+              disabled={sending}
+            />
           }
           errors={errors}
           onDismissErrors={() => {

@@ -33,10 +33,10 @@ describe('agent credential route', () => {
     expect(() => runnerAgentCredentialPath('../environment')).toThrow();
   });
 
-  it('only sets credential variables that are secrets and reserved', () => {
+  it('only sets known credential variables and preserves the shared Gemini name', () => {
     for (const name of AGENT_CREDENTIAL_ENV_NAMES) {
       expect(SECRET_ENV_NAMES).toContain(name);
-      expect(isReservedEnvName(name)).toBe(true);
+      expect(isReservedEnvName(name)).toBe(name !== 'GEMINI_API_KEY');
     }
     // The runner and the git host tokens are never an agent credential.
     for (const name of ['ORCH_RUNNER_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN']) {

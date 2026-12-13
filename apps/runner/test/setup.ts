@@ -6,7 +6,15 @@ import { basename } from 'node:path';
 import { vi } from 'vitest';
 
 // `script` wraps `claude auth login` in the sign-in mode (src/login/agent-login.ts).
-const AGENT_CLIS = new Set(['codex', 'claude', 'claude-agent-acp', 'script']);
+const AGENT_CLIS = new Set([
+  'codex',
+  'claude',
+  'claude-agent-acp',
+  'gemini',
+  'opencode',
+  'aider',
+  'script',
+]);
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();

@@ -295,6 +295,7 @@ export function SessionComposer({
       approvalControl={
         session !== undefined && (
           <ApprovalMenu
+            driver={session.driver}
             value={settings.settings.approvalMode}
             onChange={(approvalMode) => {
               settings.change({ approvalMode });

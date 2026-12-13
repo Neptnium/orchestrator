@@ -4,6 +4,7 @@ import {
   AgentAccountErrorSchema,
   AgentAccountSchema,
   type AgentAccountAgent,
+  type AgentLoginAgent,
   AGENT_ACCOUNTS_API_PATH,
   AGENT_ACCOUNTS_DEFAULT_PATH,
   AGENT_LOGINS_PATH,
@@ -89,7 +90,7 @@ export function setDefaultAgentAccount(
  * @returns The sign-in.
  * @throws ApiRequestError `encryption_key_missing` or `limit_reached`.
  */
-export function startAgentLogin(agent: AgentAccountAgent): Promise<AgentLogin> {
+export function startAgentLogin(agent: AgentLoginAgent): Promise<AgentLogin> {
   return apiJson('POST', AGENT_LOGINS_PATH, AgentLoginSchema, { agent });
 }
 

@@ -3,6 +3,9 @@ import { type HttpException, Inject, Injectable } from '@nestjs/common';
 import {
   ACTIVE_AGENT_LOGIN_STATUSES,
   AGENT_ACCOUNT_AGENTS,
+  AGENT_DRIVER_LABELS,
+  type AgentKeyProvider,
+  usesModelProvider,
   AGENT_ACCOUNT_ERROR_HTTP_STATUS,
   type AddAgentAccountRequest,
   type AgentAccount,
@@ -47,30 +50,31 @@ export function agentAccountError(code: AgentAccountErrorCode, message: string):
 }
 
 /** Display name of each agent, in messages. */
-export const AGENT_NAMES: Readonly<Record<AgentAccountAgent, string>> = {
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-};
+export const AGENT_NAMES = AGENT_DRIVER_LABELS;
 
 /** Label an account gets when the user gives none. */
-const DEFAULT_LABELS: Readonly<Record<AgentAccountAgent, Record<AgentAccountKind, string>>> = {
-  'claude-code': {
-    api_key: 'Anthropic API key',
-    oauth_token: 'Claude token (setup-token)',
-    cli_login: 'Claude sign-in',
-  },
-  codex: {
-    api_key: 'OpenAI API key',
-    oauth_token: 'Token',
-    cli_login: 'ChatGPT sign-in (Codex)',
-  },
-};
+const DEFAULT_LABELS: Readonly<Record<'claude-code' | 'codex', Record<AgentAccountKind, string>>> =
+  {
+    'claude-code': {
+      api_key: 'Anthropic API key',
+      oauth_token: 'Claude token (setup-token)',
+      cli_login: 'Claude sign-in',
+    },
+    codex: {
+      api_key: 'OpenAI API key',
+      oauth_token: 'Token',
+      cli_login: 'ChatGPT sign-in (Codex)',
+    },
+  };
 
 /** Why a pasted text was refused, per agent. */
 const INVALID_SECRET: Readonly<Record<AgentAccountAgent, string>> = {
   'claude-code':
     'This is neither an Anthropic API key (sk-ant-api…) nor a token from claude setup-token (sk-ant-oat…)',
   codex: 'This is not an OpenAI API key (sk-…)',
+  'gemini-cli': 'Paste a Gemini API key from Google AI Studio',
+  opencode: 'Paste an Anthropic or OpenAI API key',
+  aider: 'Paste an Anthropic or OpenAI API key',
 };
 
 /**
@@ -176,6 +180,20 @@ export class AgentAccountsService {
     const format = classifyAgentSecret(request.agent, request.secret);
     if (format === null) throw agentAccountError('invalid_secret', INVALID_SECRET[request.agent]);
     const value = request.secret.trim();
+    const provider = usesModelProvider(request.agent)
+      ? format.variable === 'ANTHROPIC_API_KEY'
+        ? 'anthropic'
+        : 'openai'
+      : null;
+    const label =
+      request.label ??
+      (request.agent === 'claude-code' || request.agent === 'codex'
+        ? DEFAULT_LABELS[request.agent][format.kind]
+        : provider === 'anthropic'
+          ? 'Anthropic API key'
+          : provider === 'openai'
+            ? 'OpenAI API key'
+            : 'Gemini API key');
     // Before anything else can see it, an error message included.
     registerSecretForRedaction(value);
     const key = this.config.environmentKeys.current;
@@ -190,9 +208,9 @@ export class AgentAccountsService {
     const row = await this.db.transaction().execute(async (tx) => {
       await this.lockUser(tx, userId);
       await this.assertRoom(tx, userId);
-      const hasDefault = await this.defaultRow(tx, userId, request.agent);
+      const hasDefault = await this.defaultRow(tx, userId, request.agent, provider);
       const makeDefault = request.makeDefault === true || hasDefault === undefined;
-      if (makeDefault) await this.clearDefault(tx, userId, request.agent);
+      if (makeDefault) await this.clearDefault(tx, userId, request.agent, provider);
       return tx
         .insertInto('agent_accounts')
         .values({
@@ -200,7 +218,8 @@ export class AgentAccountsService {
           user_id: userId,
           agent: request.agent,
           kind: format.kind,
-          label: request.label ?? DEFAULT_LABELS[request.agent][format.kind],
+          label,
+          provider,
           sealed: sealed.sealed,
           key_id: sealed.keyId,
           hint: maskAgentSecret(format, value),
@@ -264,7 +283,7 @@ export class AgentAccountsService {
       } else {
         await tx.deleteFrom('agent_accounts').where('id', '=', row.id).execute();
       }
-      if (row.is_default) await this.promoteDefault(tx, userId, row.agent);
+      if (row.is_default) await this.promoteDefault(tx, userId, row.agent, row.provider);
     });
     this.logger.info('agent account removed', { userId, accountId });
   }
@@ -306,7 +325,7 @@ export class AgentAccountsService {
         );
       }
       if (row.is_default) return;
-      await this.clearDefault(tx, userId, request.agent);
+      await this.clearDefault(tx, userId, request.agent, row.provider);
       await tx
         .updateTable('agent_accounts')
         .set({ is_default: true, updated_at: sql<Date>`now()` })
@@ -322,14 +341,16 @@ export class AgentAccountsService {
    * @param db - Connection or transaction.
    * @param userId - The user.
    * @param agent - The agent.
+   * @param provider - Model provider for a driver with several providers.
    * @returns The row, or undefined when the agent has no default.
    */
   defaultAccount(
     db: DbOrTx,
     userId: string,
     agent: AgentAccountAgent,
+    provider: AgentKeyProvider | null = null,
   ): Promise<AgentAccountRow | undefined> {
-    return this.defaultRow(db, userId, agent);
+    return this.defaultRow(db, userId, agent, provider);
   }
 
   /**
@@ -502,7 +523,7 @@ export class AgentAccountsService {
    * @param agent - The agent.
    * @returns The label.
    */
-  static cliLoginLabel(agent: AgentAccountAgent): string {
+  static cliLoginLabel(agent: 'claude-code' | 'codex'): string {
     return DEFAULT_LABELS[agent].cli_login;
   }
 
@@ -510,24 +531,33 @@ export class AgentAccountsService {
     db: DbOrTx,
     userId: string,
     agent: AgentAccountAgent,
+    provider: AgentKeyProvider | null = null,
   ): Promise<AgentAccountRow | undefined> {
     return db
       .selectFrom('agent_accounts')
       .selectAll()
       .where('user_id', '=', userId)
       .where('agent', '=', agent)
+      .where('provider', 'is not distinct from', provider)
       .where('is_default', '=', true)
       .executeTakeFirst();
   }
 
-  private async clearDefault(tx: Tx, userId: string, agent: AgentAccountAgent): Promise<void> {
-    await tx
+  private async clearDefault(
+    tx: Tx,
+    userId: string,
+    agent: AgentAccountAgent,
+    provider?: AgentKeyProvider | null,
+  ): Promise<void> {
+    const update = tx
       .updateTable('agent_accounts')
       .set({ is_default: false, updated_at: sql<Date>`now()` })
       .where('user_id', '=', userId)
       .where('agent', '=', agent)
-      .where('is_default', '=', true)
-      .execute();
+      .where('is_default', '=', true);
+    await (
+      provider === undefined ? update : update.where('provider', 'is not distinct from', provider)
+    ).execute();
   }
 
   /**
@@ -536,13 +566,20 @@ export class AgentAccountsService {
    * @param tx - Transaction holding the user's lock.
    * @param userId - The user.
    * @param agent - The agent.
+   * @param provider - The removed default’s provider.
    */
-  private async promoteDefault(tx: Tx, userId: string, agent: AgentAccountAgent): Promise<void> {
+  private async promoteDefault(
+    tx: Tx,
+    userId: string,
+    agent: AgentAccountAgent,
+    provider: AgentKeyProvider | null,
+  ): Promise<void> {
     const candidates = await tx
       .selectFrom('agent_accounts')
       .selectAll()
       .where('user_id', '=', userId)
       .where('agent', '=', agent)
+      .where('provider', 'is not distinct from', provider)
       .where('removing', '=', false)
       .orderBy('created_at', 'desc')
       .execute();
@@ -565,7 +602,11 @@ export class AgentAccountsService {
       return 'account';
     const { claudeCodeOauthToken, anthropicApiKey, openaiApiKey } = this.config.agentCredentials;
     if (agent === 'codex') return openaiApiKey === null ? 'in_session_sign_in' : 'environment';
-    return claudeCodeOauthToken === null && anthropicApiKey === null ? 'none' : 'environment';
+    if (agent === 'claude-code')
+      return claudeCodeOauthToken === null && anthropicApiKey === null ? 'none' : 'environment';
+    if (usesModelProvider(agent) && (anthropicApiKey !== null || openaiApiKey !== null))
+      return 'environment';
+    return 'none';
   }
 
   private summary(
@@ -581,6 +622,7 @@ export class AgentAccountsService {
       id: row.id,
       agent: row.agent,
       kind: row.kind,
+      ...(row.provider === null ? {} : { provider: row.provider }),
       label: row.label,
       hint: row.hint,
       status: accountStatus(row, this.config.environmentKeys),

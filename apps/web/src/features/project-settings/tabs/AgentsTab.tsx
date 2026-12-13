@@ -253,7 +253,11 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
         <Picker
           name={`${short} approval`}
           text={APPROVAL_MODE_INFO[agent.approvalMode].label}
-          choices={APPROVAL_CHOICES}
+          choices={
+            agent.driver === 'aider'
+              ? APPROVAL_CHOICES.filter(({ value }) => value === 'auto_approve')
+              : APPROVAL_CHOICES
+          }
           value={agent.approvalMode}
           disabled={pending}
           onChoose={(value) => {

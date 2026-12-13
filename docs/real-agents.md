@@ -1,4 +1,4 @@
-# Real agents: Claude Code and Codex
+# Real agents
 
 Sessions choose a driver when they are created (`driver` in
 `POST /api/sessions`, or the "Agent" select in the web app):
@@ -8,12 +8,15 @@ Sessions choose a driver when they are created (`driver` in
 | `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                                                                                                                                                                           |
 | `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | the user's agent account (an Anthropic API key, through the model gateway; their own `claude setup-token` token; or Claude Code's own sign-in), else the server's `ANTHROPIC_API_KEY` (through the gateway) or `CLAUDE_CODE_OAUTH_TOKEN`; fetched by the runner at agent start |
 | `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | the user's agent account (an OpenAI API key, through the model gateway; or Codex's own device-code sign-in), else the server's `OPENAI_API_KEY` (through the gateway), else a device-code login inside each sandbox                                                            |
+| `gemini-cli`     | Gemini CLI 0.73.0                                               | ACP v1 over stdio                                     | Google AI Studio API key from Agent accounts                                                                                                                                                                                                                                   |
+| `opencode`       | OpenCode 1.19.6                                                 | ACP v1 over stdio                                     | Anthropic or OpenAI API key through the model gateway                                                                                                                                                                                                                          |
+| `aider`          | Aider 0.86.2                                                    | Non-interactive CLI                                   | Anthropic or OpenAI API key through the model gateway                                                                                                                                                                                                                          |
 
 Real drivers run in the **agents image** (`images/sandbox/Dockerfile`, target
-`agents`, tag `orch-sandbox-agents:local`), which adds both CLIs at pinned
+`agents`, tag `orch-sandbox-agents:local`), which adds the CLIs at pinned
 versions to the default sandbox image. No credential is baked into any image.
 
-Both drivers use the [runner's startup and shutdown deadlines](../apps/runner/README.md#configuration).
+Real drivers use the [runner's startup and shutdown deadlines](../apps/runner/README.md#configuration).
 Set these in `deploy/compose/.env` before creating a sandbox.
 Cancel first requests a graceful interrupt through the agent protocol. If the
 turn exceeds the cancellation grace period (15 seconds by default), the runner
@@ -29,9 +32,9 @@ their reported result.
 
 ## Project MCP servers
 
-Configure servers in the project's **MCP servers** tab. Both real drivers run
-stdio servers in the session's workspace inside the sandbox and connect to
-Streamable HTTP servers from that sandbox. The agent driver owns the child
+Configure servers in the project's **MCP servers** tab. The ACP drivers and
+Codex run stdio servers in the session's workspace and connect to Streamable
+HTTP servers from that sandbox. The agent driver owns the child
 process through the CLI's MCP lifecycle.
 
 - Claude Code receives declarations on ACP `session/new`. Remote transports
@@ -40,6 +43,8 @@ process through the CLI's MCP lifecycle.
 - Codex receives `config.mcp_servers` on app-server `thread/start`.
   Codex supports stdio and Streamable HTTP, so legacy SSE declarations are
   skipped with a timeline notice.
+- Gemini CLI and OpenCode receive supported transports on ACP `session/new`
+  and `session/load`. Aider has no project MCP integration.
 - The fake driver responds to `[fake:mcp]` with the configured server names.
 
 Project credentials reach the CLI in the in-memory session configuration, with
@@ -53,8 +58,8 @@ the native transports. Stdio servers receive the sandbox’s CA bundle through
 
 Settings, **Agent accounts** (`/settings/agent-accounts`, the key icon at the
 bottom of the sidebar) is where each person gives the agents of their own
-sessions a credential. Two ways per agent; the agent's **default** account is
-the one its sessions use (docs/protocol.md, "Agent accounts"):
+sessions a credential. Claude Code and Codex also support CLI sign-in. Sessions use the default
+account for their agent and provider (docs/protocol.md, "Agent accounts"):
 
 - **Paste a key or token.** Claude Code: an Anthropic API key (`sk-ant-api…`,
   billed to the API account) or a token you made yourself with
@@ -285,6 +290,77 @@ Turn events and approvals must match the open thread and the turn ID returned
 by `turn/start`. The runner queues up to 256 messages and 8 MiB of turn traffic
 while waiting for that reply. Exceeding either limit closes the connection.
 An approval for a different thread or turn is cancelled.
+
+## Gemini CLI
+
+Select **Gemini CLI** and paste a Google AI Studio API key in **Settings → Agent
+accounts**. The runner opens the sealed credential at agent start and sets
+`GEMINI_API_KEY` in the Gemini process. The CLI authenticates with the ACP
+`gemini-api-key` method and calls the Google Gemini Developer API directly.
+A restricted sandbox needs `generativelanguage.googleapis.com` in its egress
+allowlist. Gemini CLI is unavailable when `ORCH_MODEL_GATEWAY_ONLY=true` or
+when a model data-residency allowlist applies. This integration uses API keys.
+
+The picker shows Gemini 2.5 Flash and Pro until the CLI reports its model list. The driver receives text, reasoning, tool
+calls, tool output and turn token counts over ACP. It keeps Gemini in the
+CLI's default approval mode so the runner can apply all three product modes
+to permission callbacks. Gemini controls which tools require a callback.
+The runner accepts structured ACP plans when the agent sends them. Gemini's
+plan files appear through the tool events that write or read them. Reasoning
+effort follows the selected model's default.
+
+## OpenCode
+
+Select **OpenCode** and pick an Anthropic or OpenAI model. Paste a key for
+each provider you use in **Settings → Agent accounts**. Both default keys
+can coexist. The server may also supply a configured gateway upstream.
+The chosen model fixes the provider for the conversation. Model changes
+within that provider take effect for the next turn. Default picks the
+provider's default model, with OpenAI preferred when both providers are
+available at session creation. OpenCode uses the gateway's short-lived token
+in place of the provider key.
+
+OpenCode sends ACP text, reasoning, tool calls, results and turn token usage.
+Its approved `todowrite` updates appear as plans. Its tools use ACP permission
+requests with all three product modes. The model's default reasoning effort
+applies.
+
+Gemini CLI and OpenCode use the same ACP driver. It saves the conversation ID
+and CLI state on the sandbox volume. On runner restart with that volume, it
+uses `session/load` and skips the replayed transcript in the product timeline.
+Cancel sends `session/cancel`. Images and small text attachments are embedded
+when supported, and the prompt gives the verified sandbox path for other
+attachments.
+
+## Aider
+
+Select **Aider** with an Anthropic or OpenAI model and add the provider's API
+key in **Settings → Agent accounts**. Provider selection and gateway tokens
+work the same way as with OpenCode. Aider uses Anthropic Messages or the
+OpenAI Chat Completions API.
+
+Each prompt starts a new process in Aider's `--message-file` mode and restores
+the chat history on the sandbox volume. Attachments are given as read-only
+files. The driver streams terminal text, recognizes reasoning and successful
+edit markers, and uses token counts when Aider prints them as integers.
+The gateway records vendor-reported usage independently. Aider's CLI
+output can include status messages alongside assistant text. Aider offers
+**Auto-approve** because headless mode answers its confirmations internally.
+It has no structured plan or project MCP stream. Automatic commits, lint,
+tests and shell suggestions are disabled. Cancel stops the turn's process group.
+
+### Version references and image size
+
+These integrations were checked against the pinned
+[Gemini CLI ACP documentation](https://github.com/google-gemini/gemini-cli/blob/v0.73.0/docs/cli/acp-mode.md),
+[OpenCode ACP documentation](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/web/src/content/docs/acp.mdx),
+and [Aider scripting documentation](https://github.com/Aider-AI/aider/blob/v0.86.2/aider/website/docs/scripting.md).
+Tests exercise scripted subprocesses and fake model APIs.
+
+On arm64, Docker's image inspection reported **759.5 MB before** and
+**1,119.0 MB after** adding the three CLIs to the agents image, up 359.4 MB
+(47.3%). These are image bytes as reported by Docker. The default sandbox
+image keeps its agent-free runtime stage.
 
 ## API keys through the model gateway
 

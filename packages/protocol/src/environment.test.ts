@@ -35,6 +35,12 @@ describe('variable names', () => {
     }
   });
 
+  it('accepts existing Google credential names for project variables', () => {
+    for (const name of ['GOOGLE_API_KEY', 'GEMINI_API_KEY']) {
+      expect(EnvVarNameSchema.safeParse(name).success).toBe(true);
+    }
+  });
+
   it('refuse malformed names', () => {
     for (const name of ['', '1A', 'A-B', 'A B', 'É', 'A=B', 'x'.repeat(129)]) {
       expect(EnvVarNameSchema.safeParse(name).success).toBe(false);
@@ -53,7 +59,9 @@ describe('variable names', () => {
       expect(isReservedEnvName(name)).toBe(true);
       expect(EnvVarNameSchema.safeParse(name).success).toBe(false);
     }
-    for (const name of SECRET_ENV_NAMES) expect(isReservedEnvName(name)).toBe(true);
+    for (const name of SECRET_ENV_NAMES) {
+      expect(isReservedEnvName(name)).toBe(name !== 'GEMINI_API_KEY');
+    }
     expect(isReservedEnvName('ORCHESTRA')).toBe(false);
     expect(isReservedEnvName('MY_PATH')).toBe(false);
   });

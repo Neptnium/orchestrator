@@ -14,6 +14,8 @@ import {
   AgentDriverIdSchema,
   isTerminalSessionStatus,
   MODEL_GATEWAY_API_OF_DRIVER,
+  type ModelGatewayApi,
+  usesModelProvider,
   MODEL_GATEWAY_TOKEN_ENV,
   type ModelGatewayGrant,
   type SealedAgentCredential,
@@ -127,9 +129,15 @@ export class AgentCredentialsService {
   ): Promise<SealedAgentCredential | null> {
     const session = await this.db
       .selectFrom('sessions')
-      .select(['driver', 'status'])
-      .where('id', '=', sessionId)
-      .where('sandbox_id', '=', sandbox.id)
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select([
+        'sessions.driver',
+        'sessions.status',
+        'sessions.model_gateway_api',
+        'projects.organization_id',
+      ])
+      .where('sessions.id', '=', sessionId)
+      .where('sessions.sandbox_id', '=', sandbox.id)
       .executeTakeFirst();
     const fields = { requestId, sandboxId: sandbox.id, sessionId };
     if (session === undefined) throw this.refuse(new AgentCredentialRefusal('not_found'), fields);
@@ -149,28 +157,32 @@ export class AgentCredentialsService {
     let modelGateway: ModelGatewayGrant | undefined;
     try {
       const subject = { sessionId, driver: driver.data };
-      const api = MODEL_GATEWAY_API_OF_DRIVER[driver.data];
-      const selection = api === null ? null : (await readModelRouting(this.db, null)).select(api);
-      if (selection !== null && !residencyAllows(selection)) {
-        throw new AgentCredentialNotConfigured(
-          driver.data,
-          'The model upstream is outside the allowed processing regions',
-        );
+      const routing = await readModelRouting(this.db, session.organization_id);
+      const byModel = usesModelProvider(driver.data);
+      let api: ModelGatewayApi | null = byModel
+        ? session.model_gateway_api
+        : MODEL_GATEWAY_API_OF_DRIVER[driver.data];
+      if (api !== null) {
+        const selection = routing.select(api);
+        if (!residencyAllows(selection)) {
+          throw new AgentCredentialNotConfigured(
+            driver.data,
+            'The model upstream is outside the allowed processing regions',
+          );
+        }
+        const { upstream } = selection;
+        const available = usesAgentApiKey(this.config, api, upstream)
+          ? (await this.provider.apiKeyFor({ ...subject, api }))?.vendor === api
+          : upstream !== null && hasModelCredentials(this.config, upstream);
+        if (upstream !== null && !available) {
+          throw new AgentCredentialNotConfigured(
+            driver.data,
+            'The selected model provider has no API credential',
+          );
+        }
+        if (!available) api = null;
       }
-      const configured = selection?.upstream ?? null;
-      const useAccount = api !== null && usesAgentApiKey(this.config, api, configured);
-      const apiKey = api !== null && useAccount ? await this.provider.apiKeyFor(subject) : null;
-      const gateway =
-        configured !== null && !useAccount
-          ? hasModelCredentials(this.config, configured)
-          : apiKey !== null && apiKey.vendor === api;
-      if (configured !== null && !gateway) {
-        throw new AgentCredentialNotConfigured(
-          driver.data,
-          'The selected model provider has no API credential',
-        );
-      }
-      if (api !== null && gateway) {
+      if (api !== null) {
         // The key stays here; the agent gets a token for the gateway.
         if (!sandbox.runner_capabilities.includes(MODEL_GATEWAY_CAPABILITY)) {
           throw new AgentCredentialNotConfigured(driver.data, STALE_RUNNER_FOR_GATEWAY);
@@ -191,6 +203,22 @@ export class AgentCredentialsService {
         variables = [{ name: MODEL_GATEWAY_TOKEN_ENV[api], value: token }];
         modelGateway = { api };
       } else {
+        if (byModel) {
+          throw new AgentCredentialNotConfigured(
+            driver.data,
+            'The selected model provider has no API credential',
+          );
+        }
+        if (
+          driver.data !== 'fake' &&
+          (this.config.modelGateway.only ||
+            (driver.data === 'gemini-cli' && routing.select('openai').allowlists.length > 0))
+        ) {
+          throw new AgentCredentialNotConfigured(
+            driver.data,
+            'This agent needs a model gateway route under the current policy',
+          );
+        }
         variables = await this.provider.credentialFor(subject);
       }
     } catch (error) {

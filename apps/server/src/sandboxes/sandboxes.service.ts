@@ -436,7 +436,12 @@ export class SandboxesService {
       .where('sandbox_id', '=', sandboxId)
       .orderBy('created_at')
       .executeTakeFirst();
-    if (session === undefined || !isAgentAccountAgent(session.driver)) return null;
+    if (
+      this.config.modelGateway.only ||
+      session === undefined ||
+      !isAgentAccountAgent(session.driver)
+    )
+      return null;
     const api = MODEL_GATEWAY_API_OF_DRIVER[session.driver];
     if (api === null) return null;
     const selection = (await readModelRouting(tx, null)).select(api);

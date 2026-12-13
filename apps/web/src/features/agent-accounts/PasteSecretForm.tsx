@@ -52,7 +52,7 @@ export function PasteSecretForm({ agent, encryptionAvailable }: PasteSecretFormP
       setError(
         agent === 'claude-code'
           ? 'Paste an Anthropic API key (sk-ant-api…) or a token from claude setup-token (sk-ant-oat…)'
-          : 'Paste an OpenAI API key (sk-…)',
+          : `Paste a valid ${text.field}`,
       );
       return;
     }

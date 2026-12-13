@@ -135,6 +135,11 @@ export class AgentProcess {
     if (this.stderrTail.length > STDERR_TAIL_LINES) this.stderrTail.shift();
   }
 
+  /** Numeric exit status, or null until exit or when killed by a signal. */
+  get exitCode(): number | null {
+    return this.child.exitCode;
+  }
+
   /**
    * Returns the process's stdin and stdout as web streams.
    *

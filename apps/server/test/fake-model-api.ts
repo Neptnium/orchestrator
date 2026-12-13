@@ -174,6 +174,17 @@ export class FakeModelApi {
       stream?: boolean;
     };
     const model = body.model ?? 'default';
+    if (path === '/v1/chat/completions') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: 'chat_test',
+          model,
+          usage: { prompt_tokens: 9, completion_tokens: 2 },
+        }),
+      );
+      return;
+    }
     if (path === '/v1/messages/count_tokens') {
       res.writeHead(200, { 'content-type': 'application/json', 'request-id': 'req_count' });
       res.end(JSON.stringify({ input_tokens: 77 }));

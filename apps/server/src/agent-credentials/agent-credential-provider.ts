@@ -6,6 +6,8 @@ export interface AgentCredentialSubject {
   sessionId: string;
   /** The session's driver. */
   driver: AgentDriverId;
+  /** Vendor of the requested gateway grant for multi-provider agents. */
+  api?: ModelGatewayApi;
 }
 
 /**

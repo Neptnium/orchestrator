@@ -87,7 +87,7 @@ export function AgentBadge({ agent, size = 18, decorative = false, className }: 
           <Icon name="orchestrator" size={dims.icon} strokeWidth={2} />
         </span>
       );
-    case 'fake':
+    default:
       return (
         <span
           {...a11y}
@@ -97,7 +97,7 @@ export function AgentBadge({ agent, size = 18, decorative = false, className }: 
             'bg-surface-3 font-ui text-ink-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]',
           )}
         >
-          F
+          {AGENT_LABELS[agent][0]}
         </span>
       );
   }

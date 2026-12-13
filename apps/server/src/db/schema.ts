@@ -15,6 +15,8 @@ import type { ColumnType, Generated, Selectable } from 'kysely';
 import type {
   AgentAccountAgent,
   AgentAccountKind,
+  AgentKeyProvider,
+  ModelGatewayApi,
   AgentEffort,
   AgentLoginStatus,
   AgentModel,
@@ -309,6 +311,7 @@ export interface SessionsTable {
   driver: string;
   repo_url: string | null;
   model: Generated<string | null>;
+  model_gateway_api: Generated<ModelGatewayApi | null>;
   effort: Generated<AgentEffort | null>;
   approval_mode: Generated<ApprovalMode>;
   /** All four session automation toggles as JSON. */
@@ -659,6 +662,7 @@ export interface AgentAccountsTable {
   user_id: string;
   agent: AgentAccountAgent;
   kind: AgentAccountKind;
+  provider: Generated<AgentKeyProvider | null>;
   label: string;
   /** Envelope of `environment-cipher.ts` (purpose `agent_account`); null for `cli_login`. */
   sealed: Buffer | null;

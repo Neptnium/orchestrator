@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../log.js';
+import { geminiAcp } from './acp-agents.js';
+import { AcpDriver } from './acp-driver.js';
 import { DriverUnavailableError } from './agent-process.js';
 import { ClaudeCodeDriver } from './claude-code-driver.js';
 import { CodexDriver } from './codex-driver.js';
@@ -71,6 +73,26 @@ const context = (
 const GATEWAY_TOKEN = `mgw_${'Q'.repeat(43)}`;
 
 describe('agent process environment', () => {
+  it('gemini-cli: the account key takes precedence over existing project keys', async () => {
+    const driver = new AcpDriver(geminiAcp, dir);
+    const env = { GEMINI_API_KEY: STALE, GOOGLE_API_KEY: STALE };
+    await expect(driver.startSession({ ...context(), env })).rejects.toMatchObject({
+      code: 'agent_credential_unavailable',
+    });
+    expect(spawns).toHaveLength(0);
+
+    await expect(
+      driver.startSession({
+        ...context({ GEMINI_API_KEY: CREDENTIAL }),
+        env,
+      }),
+    ).rejects.toBeInstanceOf(DriverUnavailableError);
+    expect(spawns[0]?.env).toMatchObject({
+      GEMINI_API_KEY: CREDENTIAL,
+      GOOGLE_API_KEY: '',
+    });
+  });
+
   it('claude-code: the credential the server answered, never a token of the runner environment', async () => {
     const driver = new ClaudeCodeDriver({ env: RUNNER_ENV });
     await expect(

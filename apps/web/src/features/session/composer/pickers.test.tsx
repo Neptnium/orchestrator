@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ApprovalMode, DriverInfo } from '@app/protocol';
+import { STARTER_AGENT_MODELS, type ApprovalMode, type DriverInfo } from '@app/protocol';
 import { act, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { typeInto } from '../../../../test/app';
@@ -127,6 +127,34 @@ function byName<T extends HTMLElement>(selector: string, name: string): T {
 }
 
 describe('model picker', () => {
+  it('shows Gemini CLI, OpenCode and Aider and selects a provider-qualified model', () => {
+    const extra = (['gemini-cli', 'opencode', 'aider'] as const).map((id) => ({
+      id,
+      available: true,
+      reason: null,
+      models: STARTER_AGENT_MODELS[id] ?? [],
+      modelsSource: 'static' as const,
+    }));
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={CLAUDE_DEFAULT}
+        choices={{ catalog: { drivers: [...drivers, ...extra], failed: false } }}
+        onChange={onChange}
+      />,
+    );
+    click(pill());
+    for (const agent of ['Gemini CLI', 'OpenCode', 'Aider'])
+      expect(byName('button', agent)).toBeDefined();
+    click(byName('button', 'OpenCode'));
+    click(byName('[role="option"]', 'Claude Sonnet 4.6'));
+    expect(onChange).toHaveBeenLastCalledWith({
+      driver: 'opencode',
+      model: 'anthropic/claude-sonnet-4-6',
+      effort: null,
+    });
+  });
+
   it('opens with the arrow keys, searches, moves with the arrows and chooses with Enter', () => {
     const onChange = vi.fn();
     render(
@@ -385,6 +413,14 @@ function Approval({ onChange }: { onChange: (mode: ApprovalMode) => void }) {
 }
 
 describe('approval menu', () => {
+  it('offers only Auto-approve for headless Aider', () => {
+    render(<ApprovalMenu driver="aider" value="auto_approve" onChange={vi.fn()} />);
+    press(byName('button', 'Approval mode: Auto-approve'), 'ArrowDown');
+    expect(allByRole('menuitemradio').map((item) => item.textContent)).toEqual([
+      'Auto-approveAider runs headless without approval prompts',
+    ]);
+  });
+
   it('lists the three modes with their descriptions and changes the mode', () => {
     const onChange = vi.fn();
     render(<Approval onChange={onChange} />);

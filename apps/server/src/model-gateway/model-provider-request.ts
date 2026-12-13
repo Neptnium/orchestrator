@@ -52,7 +52,7 @@ export function prepareModelRequest(
   }
   if (upstream.provider === 'azure') {
     return http(
-      new URL(`${upstream.endpoint}/openai/v1/responses`),
+      new URL(`${upstream.endpoint}/openai${route.path}`),
       Buffer.from(JSON.stringify({ ...body, model })),
     );
   }

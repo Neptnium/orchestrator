@@ -587,6 +587,9 @@ const DRIVER_MODELS: Readonly<Record<AgentDriverId, string>> = {
   'claude-code': 'Fable',
   codex: 'GPT-6.2',
   fake: 'Scripted',
+  'gemini-cli': 'Gemini Flash',
+  opencode: 'GPT-5.2',
+  aider: 'GPT-5.2',
 };
 
 /**

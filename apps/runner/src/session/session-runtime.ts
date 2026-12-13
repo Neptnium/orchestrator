@@ -1483,6 +1483,7 @@ export class SessionRuntime {
               )),
         },
         settings: this.settings,
+        approvalMode: this.approvalMode ?? DEFAULT_APPROVAL_MODE,
         onModelsChanged: () => {
           if (this.modelReportsEnabled) void this.reportModels();
         },

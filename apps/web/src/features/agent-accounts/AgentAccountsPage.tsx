@@ -1,6 +1,7 @@
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import {
   AGENT_ACCOUNT_AGENTS,
+  AgentLoginAgentSchema,
   type AgentAccount,
   type AgentAccountAgent,
   type AgentAccountsList,
@@ -44,7 +45,7 @@ export function AgentAccountsPage() {
   return (
     <InstanceSettingsLayout
       title="Agent accounts"
-      description="The credentials the agents of your sessions use to reach their models. They are yours alone: everyone on this server has their own. Each agent’s sessions use its default account."
+      description="The credentials the agents of your sessions use to reach their models. They are yours alone: everyone on this server has their own. Sessions use the default account for their agent and provider."
     >
       <AgentAccountsContent />
     </InstanceSettingsLayout>
@@ -97,6 +98,7 @@ interface AgentSectionProps {
  */
 function AgentSection({ agent, list }: AgentSectionProps) {
   const headingId = useId();
+  const loginAgent = AgentLoginAgentSchema.safeParse(agent).data;
   const queryClient = useQueryClient();
   const accounts = list.accounts.filter((account) => account.agent === agent);
   const summary = list.agents.find((entry) => entry.agent === agent);
@@ -156,7 +158,12 @@ function AgentSection({ agent, list }: AgentSectionProps) {
         <Notice tone="error">{agentAccountErrorText(makeDefault.error)}</Notice>
       ) : null}
       <div className="grid grid-cols-2 gap-3 mobile:grid-cols-1">
-        <SignInPanel agent={agent} running={list.logins.find((login) => login.agent === agent)} />
+        {loginAgent === undefined ? null : (
+          <SignInPanel
+            agent={loginAgent}
+            running={list.logins.find((login) => login.agent === loginAgent)}
+          />
+        )}
         <PasteSecretForm agent={agent} encryptionAvailable={list.encryptionAvailable} />
       </div>
       <ConfirmDialog
@@ -197,7 +204,13 @@ interface AccountRowProps {
  */
 function AccountRow({ account, busy, onMakeDefault, onRemove }: AccountRowProps) {
   const look = STATUS_LOOK[account.status];
-  const details: ReactNode[] = [KIND_LABELS[account.agent][account.kind]];
+  const details: ReactNode[] = [
+    account.provider === 'anthropic'
+      ? 'Anthropic API key'
+      : account.provider === 'openai'
+        ? 'OpenAI API key'
+        : KIND_LABELS[account.agent][account.kind],
+  ];
   if (account.hint !== null) {
     details.push(
       <code

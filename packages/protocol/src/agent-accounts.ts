@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  AgentKeyProviderSchema,
+  AgentLoginAgentSchema,
+  usesModelProvider,
+} from './agent-support.js';
 import { type AgentDriverId, IdSchema, TimestampSchema } from './common.js';
 import type { AgentCredentialEnvName } from './agent-credential.js';
 import { RUNNER_AUTH_HTTP_STATUS, type RunnerAuthErrorCode } from './runner-tokens.js';
@@ -21,10 +26,13 @@ import { RUNNER_AUTH_HTTP_STATUS, type RunnerAuthErrorCode } from './runner-toke
  */
 
 /** Agents that take an account: every real driver. */
-export const AGENT_ACCOUNT_AGENTS = ['claude-code', 'codex'] as const satisfies readonly Exclude<
-  AgentDriverId,
-  'fake'
->[];
+export const AGENT_ACCOUNT_AGENTS = [
+  'claude-code',
+  'codex',
+  'gemini-cli',
+  'opencode',
+  'aider',
+] as const satisfies readonly Exclude<AgentDriverId, 'fake'>[];
 
 /** Schema of an agent that takes an account. */
 export const AgentAccountAgentSchema = z.enum(AGENT_ACCOUNT_AGENTS);
@@ -36,7 +44,7 @@ export type AgentAccountAgent = z.infer<typeof AgentAccountAgentSchema>;
  * Tells whether a driver takes an account.
  *
  * @param driver - A driver id.
- * @returns True for `claude-code` and `codex`.
+ * @returns True for every real agent.
  */
 export function isAgentAccountAgent(driver: string): driver is AgentAccountAgent {
   return (AGENT_ACCOUNT_AGENTS as readonly string[]).includes(driver);
@@ -110,10 +118,21 @@ export function classifyAgentSecret(
 ): AgentSecretFormat | null {
   const value = text.trim();
   if (value.length > MAX_AGENT_SECRET_LENGTH) return null;
-  if (agent === 'claude-code') {
+  if (agent === 'gemini-cli') {
+    return /^AIza[A-Za-z0-9_-]{35}$/.test(value)
+      ? { kind: 'api_key', variable: 'GEMINI_API_KEY', prefix: 'AIza' }
+      : null;
+  }
+  if (agent === 'claude-code' || usesModelProvider(agent)) {
     const key = ANTHROPIC_API_KEY.exec(value);
     if (key !== null)
       return { kind: 'api_key', variable: 'ANTHROPIC_API_KEY', prefix: key[1] ?? '' };
+    if (agent !== 'claude-code') {
+      const openai = OPENAI_API_KEY.exec(value);
+      return openai === null
+        ? null
+        : { kind: 'api_key', variable: 'OPENAI_API_KEY', prefix: openai[1] ?? '' };
+    }
     const token = CLAUDE_OAUTH_TOKEN.exec(value);
     if (token !== null) {
       return { kind: 'oauth_token', variable: 'CLAUDE_CODE_OAUTH_TOKEN', prefix: token[1] ?? '' };
@@ -189,6 +208,8 @@ export const AgentAccountSchema = z.strictObject({
   /** Masked pasted secret (`sk-ant-api03-…x7Qa`); null for `cli_login`. */
   hint: z.string().max(40).nullable(),
   status: AgentAccountStatusSchema,
+  /** Provider of a key for agents that support several providers. */
+  provider: AgentKeyProviderSchema.optional(),
   /** Whether sessions of this agent use it. */
   isDefault: z.boolean(),
   createdAt: TimestampSchema,
@@ -325,6 +346,9 @@ export const MAX_AGENT_LOGIN_URL_LENGTH = 4096;
 export const AGENT_LOGIN_DOMAINS: Readonly<Record<AgentAccountAgent, readonly string[]>> = {
   'claude-code': ['claude.ai', 'claude.com', 'anthropic.com'],
   codex: ['openai.com', 'chatgpt.com'],
+  'gemini-cli': [],
+  opencode: [],
+  aider: [],
 };
 
 /**
@@ -443,7 +467,7 @@ export const SetDefaultAgentAccountRequestSchema = z.strictObject({
 export type SetDefaultAgentAccountRequest = z.infer<typeof SetDefaultAgentAccountRequestSchema>;
 
 /** Schema of `POST /api/agent-accounts/logins`: start a CLI sign-in. */
-export const StartAgentLoginRequestSchema = z.strictObject({ agent: AgentAccountAgentSchema });
+export const StartAgentLoginRequestSchema = z.strictObject({ agent: AgentLoginAgentSchema });
 
 /** Body of `POST /api/agent-accounts/logins`. */
 export type StartAgentLoginRequest = z.infer<typeof StartAgentLoginRequestSchema>;

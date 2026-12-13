@@ -65,7 +65,7 @@ export class UsageObserver {
    */
   constructor(
     private readonly api: ModelGatewayApi,
-    operation: ModelGatewayOperation,
+    private readonly operation: ModelGatewayOperation,
     contentType: string | undefined,
   ) {
     const type = (contentType ?? '').toLowerCase();
@@ -167,6 +167,10 @@ export class UsageObserver {
    * @param data - The joined `data:` lines.
    */
   private event(data: string): void {
+    if (this.operation === 'chat_completions') {
+      if (data.includes('"usage"') || this.reading.model === null) this.readBody(parseJson(data));
+      return;
+    }
     // Most events are text deltas: parse only those that can carry usage.
     if (!USAGE_EVENTS[this.api].some((type) => data.includes(`"${type}"`))) return;
     const value = parseJson(data);
@@ -207,8 +211,16 @@ export class UsageObserver {
       if (value === undefined) return;
       next[field] = count(value);
     };
-    set('inputTokens', usage.input_tokens);
-    set('outputTokens', usage.output_tokens);
+    if (this.operation === 'chat_completions') {
+      set('inputTokens', usage.prompt_tokens);
+      set('outputTokens', usage.completion_tokens);
+      if (isObject(usage.prompt_tokens_details)) {
+        set('cacheReadInputTokens', usage.prompt_tokens_details.cached_tokens);
+      }
+    } else {
+      set('inputTokens', usage.input_tokens);
+      set('outputTokens', usage.output_tokens);
+    }
     if (this.api === 'anthropic') {
       set('cacheReadInputTokens', usage.cache_read_input_tokens);
       set('cacheCreationInputTokens', usage.cache_creation_input_tokens);

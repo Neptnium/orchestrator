@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AgentAccountAgent, RunnerAgentLoginCodeResponse } from '@app/protocol';
+import type { AgentLoginAgent, RunnerAgentLoginCodeResponse } from '@app/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type AgentLoginConfig,
@@ -100,7 +100,7 @@ afterEach(async () => {
 
 /** Starts a fake server and a home directory; returns a config for the fake CLI. */
 async function setUp(
-  agent: AgentAccountAgent,
+  agent: AgentLoginAgent,
 ): Promise<{ server: FakeLoginServer; config: AgentLoginConfig; home: string }> {
   const server = new FakeLoginServer();
   const url = await server.start();
