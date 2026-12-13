@@ -857,9 +857,17 @@ describe('orchestrator tools', () => {
     expect(await lead.nextPrompt()).toMatchObject({ sessionId: shared.sessionId });
     const viewer = await other.json<{ id: string }>('GET', '/api/auth/me');
     const membership = { organization_id: project.organizationId!, user_id: viewer.id };
+    const previous = await db
+      .selectFrom('organization_members')
+      .select('role')
+      .where((eb) => eb.and(membership))
+      .executeTakeFirst();
     await db
       .insertInto('organization_members')
       .values({ ...membership, role: 'member' })
+      .onConflict((conflict) =>
+        conflict.columns(['organization_id', 'user_id']).doUpdateSet({ role: 'member' }),
+      )
       .execute();
     try {
       const detail = await other.json<SessionDetail>('GET', `/api/sessions/${shared.sessionId}`);
@@ -871,10 +879,18 @@ describe('orchestrator tools', () => {
       });
       expect(refused.status).toBe(404);
     } finally {
-      await db
-        .deleteFrom('organization_members')
-        .where((eb) => eb.and(membership))
-        .execute();
+      if (previous === undefined) {
+        await db
+          .deleteFrom('organization_members')
+          .where((eb) => eb.and(membership))
+          .execute();
+      } else {
+        await db
+          .updateTable('organization_members')
+          .set({ role: previous.role })
+          .where((eb) => eb.and(membership))
+          .execute();
+      }
     }
   });
 
