@@ -9,7 +9,6 @@ import {
   ssoCallbackPath,
   type SsoLoginOptions,
   type SsoProvider,
-  SSO_FLOW_TTL_MS,
   ssoStartPath,
 } from '@app/protocol';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -763,7 +762,10 @@ describe('password login with a provider', () => {
 });
 
 describe('sign-ins and the rest of the server', () => {
-  it('redacts a PKCE verifier until its sign-in expires, not for the life of the process', async () => {
+  it('keeps PKCE verifiers out of the shared redactor', async () => {
+    // A verifier only ever leaves the server in the token request's body; it
+    // is in no log, event or error, so registering one per sign-in would only
+    // grow the registry every log line and stored event is checked against.
     const permanent = vi.spyOn(secrets, 'add');
     const expiring = vi.spyOn(secrets, 'addExpiring');
     try {
@@ -772,12 +774,7 @@ describe('sign-ins and the rest of the server', () => {
       const verifier = fake.lastCodeVerifier;
       expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(permanent.mock.calls.some(([value]) => value === verifier)).toBe(false);
-      const calls = expiring.mock.calls.filter(([value]) => value === verifier);
-      // At start, and again when the callback opens it.
-      expect(calls).toHaveLength(2);
-      for (const [, expiresAt] of calls) {
-        expect(Math.abs(expiresAt.getTime() - (Date.now() + SSO_FLOW_TTL_MS))).toBeLessThan(60_000);
-      }
+      expect(expiring.mock.calls.some(([value]) => value === verifier)).toBe(false);
     } finally {
       permanent.mockRestore();
       expiring.mockRestore();

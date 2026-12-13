@@ -11,7 +11,6 @@ import { sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
 import { hashToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
-import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import {
@@ -223,7 +222,9 @@ export class SsoLoginService {
     const stateHash = sha256(state);
     const sealed = sealFor('sso', key, verifierData(stateHash), verifier);
     const redirectUri = `${input.origin}${ssoCallbackPath(provider.slug)}`;
-    const flow = await this.db
+    // The verifier is not registered with the redactor: it only leaves the
+    // server in the token request's body, never in a log, an event or an error.
+    await this.db
       .insertInto('sso_flows')
       .values({
         state_hash: stateHash,
@@ -236,10 +237,7 @@ export class SsoLoginService {
         redirect_path: input.redirectPath,
         expires_at: sql<Date>`now() + make_interval(secs => ${SSO_FLOW_TTL_MS / 1000})`,
       })
-      .returning('expires_at')
-      .executeTakeFirstOrThrow();
-    // Redacted while the sign-in can use it, not for the life of the process.
-    secrets.addExpiring(verifier, flow.expires_at);
+      .execute();
     await pruneSsoFlows(this.db);
     const authorizationUrl = this.oidc.authorizationUrl(metadata, {
       clientId: provider.client_id,
@@ -601,19 +599,18 @@ export class SsoLoginService {
  *
  * @param keys - The server's keys.
  * @param stateHash - SHA-256 of its state.
- * @param row - Its sealed verifier, key id and expiry.
- * @returns The verifier, registered with the redactor until the sign-in expires.
+ * @param row - Its sealed verifier and key id.
+ * @returns The verifier.
  * @throws SealedValueError when no key opens it.
  */
 function openVerifier(
   keys: EnvironmentKeys,
   stateHash: Buffer,
-  row: { verifier_sealed: Buffer; verifier_key_id: string; expires_at: Date },
+  row: { verifier_sealed: Buffer; verifier_key_id: string },
 ): string {
   const verifier = openFor('sso', keys, verifierData(stateHash), {
     sealed: row.verifier_sealed,
     keyId: row.verifier_key_id,
   });
-  secrets.addExpiring(verifier, row.expires_at);
   return verifier;
 }

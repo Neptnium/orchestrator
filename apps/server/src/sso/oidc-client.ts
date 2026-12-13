@@ -157,6 +157,13 @@ const TokenAnswerSchema = z.object({
   token_type: z.string().optional(),
 });
 
+/**
+ * Shape of the OAuth error codes the messages quote (`invalid_grant`…):
+ * anything else a provider answers is left out, so no echoed request value
+ * reaches a log.
+ */
+const OAUTH_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
 /** A token endpoint error (RFC 6749, section 5.2). */
 const TokenErrorSchema = z.object({
   error: z.string().max(200),
@@ -489,9 +496,11 @@ export class OidcClient {
       const refusal = TokenErrorSchema.safeParse(answer.json);
       throw new OidcError(
         'token_refused',
-        refusal.success
-          ? `The token endpoint refused the code: ${refusal.data.error}`
-          : `The token endpoint answered HTTP ${String(answer.status)}`,
+        !refusal.success
+          ? `The token endpoint answered HTTP ${String(answer.status)}`
+          : OAUTH_ERROR_CODE.test(refusal.data.error)
+            ? `The token endpoint refused the code: ${refusal.data.error}`
+            : 'The token endpoint refused the code',
       );
     }
     const parsed = TokenAnswerSchema.safeParse(answer.json);

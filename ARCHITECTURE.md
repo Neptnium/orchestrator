@@ -932,7 +932,8 @@ Details, the metric list and a dashboard: docs/observability.md.
   configured secrets (including credential environment variables, admin and
   database passwords, the GitHub App key and webhook secret, and the
   environment keys), project environment values it stores or serves, the
-  identity providers' client secrets and the PKCE verifiers of sign-ins, the
+  identity providers' client secrets (not the PKCE verifiers of sign-ins,
+  which never reach a log, an event or an error), the
   first-run setup token (except in the line that prints it), and the values
   of git host tokens and model gateway tokens it issued until a day after
   their (first) expiry or until the server restarts, whichever comes first. The server redacts these in logs
