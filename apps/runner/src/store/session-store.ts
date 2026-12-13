@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -34,6 +34,13 @@ const LOG_READ_BYTES = 64 * 1024;
 const MAX_SENT_REPLAY_CHECKPOINTS = 64;
 const NEWLINE = 0x0a;
 
+function missingBuffer(error: unknown): never {
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    throw new LostSessionBufferError('A session buffer file is missing');
+  }
+  throw error;
+}
+
 const MAX_RECOVERY_COMMAND_IDS = 1000;
 
 /** Name of the event buffer in a session directory. */
@@ -51,6 +58,8 @@ export const STATE_FILE = 'state.json';
 export const SessionStateSchema = z.object({
   version: z.literal(1),
   sessionId: IdSchema,
+  /** First seq assigned to this buffer at attach, absent in older buffers. */
+  firstSeq: z.int().min(1).optional(),
   /** Next seq to assign. Can lag behind `events.jsonl`; see {@link SessionStore.load}. */
   nextSeq: z.int().min(1),
   /** Highest seq the server acknowledged as stored. */
@@ -61,6 +70,8 @@ export const SessionStateSchema = z.object({
     repoUrl: z.string().nullable(),
     /** Agent working directory, once the workspace is prepared. */
     workdir: z.string().nullable(),
+    /** Setup finished in this workspace before a previous buffer was lost. */
+    recoveredWorkspace: z.literal(true).optional(),
     model: ModelIdSchema.nullable().optional(),
     effort: AgentEffortSchema.nullable().optional(),
     approvalMode: ApprovalModeSchema.optional(),
@@ -173,6 +184,9 @@ export function turnIdFor(commandId: string): string {
 
 /** The server's watermark predates the prefix already compacted on disk. */
 export class CompactedHistoryError extends Error {}
+
+/** A session buffer is missing files or cannot be replayed as a contiguous log. */
+export class LostSessionBufferError extends Error {}
 
 /**
  * What the event log says about unfinished work, computed when a store is
@@ -306,6 +320,7 @@ export class SessionStore {
     const state: SessionState = {
       version: 1,
       sessionId: init.sessionId,
+      firstSeq: init.nextSeq,
       nextSeq: init.nextSeq,
       ackedSeq: init.nextSeq - 1,
       session: init.session,
@@ -314,15 +329,24 @@ export class SessionStore {
       processedCommandIds: [init.commandId],
       queuedPrompts: [],
     };
-    await writeStateFile(dir, () => state);
-    const events = await open(join(dir, EVENTS_FILE), 'a+');
-    const { size } = await events.stat();
+    // Publish the state only after the new log exists. An attach with no
+    // usable runtime replaces any remnants of the old buffer.
+    await rm(join(dir, STATE_FILE), { force: true });
+    const path = join(dir, EVENTS_FILE);
+    await rm(path, { force: true });
+    const events = await open(path, 'a+');
+    try {
+      await writeStateFile(dir, () => state);
+    } catch (error) {
+      await events.close();
+      throw error;
+    }
     return new SessionStore(
       dir,
       state,
       checkpointSummary(),
       events,
-      size,
+      0,
       state.nextSeq,
       init.maxLogBytes ?? DEFAULT_EVENT_LOG_MAX_BYTES,
       init.log ?? createLogger('silent'),
@@ -338,22 +362,31 @@ export class SessionStore {
    * because `state.json` is not rewritten on every append.
    *
    * @param dir - Session directory.
-   * @param log - Logger for skipped lines.
+   * @param log - Logger for an incomplete final line.
    * @param maxLogBytes - Byte budget for the event file.
    * @returns The store.
-   * @throws Error when `state.json` is missing or invalid.
+   * @throws LostSessionBufferError when the state or event file is missing or damaged.
    */
   static async load(
     dir: string,
     log: Logger,
     maxLogBytes = DEFAULT_EVENT_LOG_MAX_BYTES,
   ): Promise<SessionStore> {
-    const state = SessionStateSchema.parse(
-      JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8')),
-    );
+    const stateText = await readFile(join(dir, STATE_FILE), 'utf8').catch(missingBuffer);
+    let state: SessionState;
+    try {
+      state = SessionStateSchema.parse(JSON.parse(stateText));
+    } catch {
+      throw new LostSessionBufferError('Invalid session state');
+    }
+    if (join(dir, '..', state.sessionId) !== dir) {
+      throw new LostSessionBufferError('Session state does not match its directory');
+    }
     // An interrupted compaction may leave the unpublished replacement behind.
     await rm(join(dir, COMPACTION_FILE), { force: true });
-    const events = await open(join(dir, EVENTS_FILE), 'a+');
+    const events = await open(join(dir, EVENTS_FILE), constants.O_RDWR | constants.O_APPEND).catch(
+      missingBuffer,
+    );
     let store: SessionStore | undefined;
     try {
       const { size } = await events.stat();
@@ -361,8 +394,9 @@ export class SessionStore {
       const throughSeq = state.checkpoint?.throughSeq ?? 0;
       store = new SessionStore(dir, state, summary, events, size, state.nextSeq, maxLogBytes, log);
       let offset = 0;
-      let lastSeq = throughSeq;
+      let lastSeq = Math.max(throughSeq, (state.firstSeq ?? 1) - 1);
       let oldestSeq: number | undefined;
+      let previousSeq: number | undefined;
       while (offset < size) {
         const page = await store.readPage(offset, log);
         if (page.nextOffset === offset) {
@@ -372,14 +406,30 @@ export class SessionStore {
         }
         offset = page.nextOffset;
         for (const event of page.events) {
+          if (
+            (previousSeq !== undefined && event.seq !== previousSeq + 1) ||
+            (previousSeq === undefined &&
+              (state.firstSeq !== undefined || throughSeq > 0) &&
+              event.seq > lastSeq + 1)
+          ) {
+            throw new LostSessionBufferError('Gap in the event buffer');
+          }
           oldestSeq ??= event.seq;
+          previousSeq = event.seq;
           lastSeq = Math.max(lastSeq, event.seq);
           if (event.seq > throughSeq) summarizeEvent(summary, event);
         }
         if (lastSeq <= state.ackedSeq) store.rememberReplayOffset(lastSeq, offset);
       }
-      state.nextSeq = Math.max(state.nextSeq, lastSeq + 1);
-      state.ackedSeq = Math.min(state.ackedSeq, state.nextSeq - 1);
+      if (state.firstSeq === undefined && oldestSeq === undefined && throughSeq === 0) {
+        // A legacy buffer might be empty immediately after attach (seq 2).
+        lastSeq = Math.min(state.ackedSeq, 1);
+      }
+      if (state.nextSeq > lastSeq + 1) {
+        throw new LostSessionBufferError('The event buffer ends before its saved sequence');
+      }
+      state.nextSeq = lastSeq + 1;
+      state.ackedSeq = Math.min(state.ackedSeq, lastSeq);
       store.oldestSeq = oldestSeq ?? state.nextSeq;
       if (store.fileSize > maxLogBytes) await store.compact();
       return store;
@@ -411,10 +461,11 @@ export class SessionStore {
       try {
         stores.push(await SessionStore.load(join(root, entry.name), log, maxLogBytes));
       } catch (error) {
-        log.error('Skipping unreadable session buffer', {
-          dir: entry.name,
-          error: errorMessage(error),
-        });
+        if (!(error instanceof LostSessionBufferError)) {
+          await Promise.all(stores.map((store) => store.close({ save: false })));
+          throw error;
+        }
+        log.warn('Session buffer is missing or damaged', { dir: entry.name, error: error.message });
       }
     }
     return stores;
@@ -509,7 +560,7 @@ export class SessionStore {
     const path = join(this.dir, EVENTS_FILE);
     let oldestSeq: number | undefined;
     let keepFrom = this.fileSize;
-    await scanEventFile(path, this.log, (event, offset) => {
+    await scanEventFile(path, (event, offset) => {
       if (event.seq > throughSeq) {
         oldestSeq = event.seq;
         keepFrom = offset;
@@ -677,10 +728,10 @@ export class SessionStore {
 
   /**
    * Reads the next page of the durable log, up to 64 KiB of complete lines
-   * or a single larger line. Invalid lines are logged and skipped.
+   * or a single larger line.
    *
    * @param offset - Byte offset at a line boundary.
-   * @param log - Logger for invalid or partial lines.
+   * @param log - Logger for an incomplete final line.
    * @returns Valid events in file order and the next line boundary, which stays
    *   at `offset` when there are no more complete lines.
    * @throws Error when the log cannot be read.
@@ -916,7 +967,7 @@ async function writeStateFile(dir: string, snapshot: () => SessionState): Promis
  * @param file - The open event log.
  * @param offset - First byte to read, at a line boundary.
  * @param end - Exclusive limit of durable bytes.
- * @param log - Logger for invalid lines.
+ * @param log - Logger for an incomplete final line.
  * @returns The events in the complete lines and the position after them.
  */
 async function readEventPage(
@@ -939,7 +990,7 @@ async function readEventPage(
     if (newline !== -1) {
       parts.push(bytes.subarray(0, newline + 1));
       const text = Buffer.concat(parts).toString('utf8');
-      return { events: parseEventLines(text, log), nextOffset: position + newline + 1 };
+      return { events: parseEventLines(text), nextOffset: position + newline + 1 };
     }
     parts.push(bytes);
     position += bytesRead;
@@ -952,19 +1003,17 @@ async function readEventPage(
  * Parses complete lines of the event log.
  *
  * @param text - Complete JSON lines.
- * @param log - Logger for invalid lines.
  * @returns Valid events in file order.
+ * @throws LostSessionBufferError when a complete line is invalid.
  */
-function parseEventLines(text: string, log: Logger): SessionEvent[] {
+function parseEventLines(text: string): SessionEvent[] {
   const events: SessionEvent[] = [];
   for (const line of text.split('\n')) {
     if (line === '') continue;
     try {
       events.push(parseSessionEvent(JSON.parse(line)));
-    } catch (error) {
-      log.error('Skipping an invalid line of the event buffer', {
-        error: errorMessage(error),
-      });
+    } catch {
+      throw new LostSessionBufferError('Invalid complete line in the event buffer');
     }
   }
   return events;
@@ -973,12 +1022,10 @@ function parseEventLines(text: string, log: Logger): SessionEvent[] {
 /**
  * Visits complete event lines in order until the visitor returns false.
  * @param path - Event file path.
- * @param log - Logger for invalid or partial lines.
  * @param visit - Receives each validated event and its byte offset in the file.
  */
 async function scanEventFile(
   path: string,
-  log: Logger,
   visit: (event: SessionEvent, offset: number) => boolean,
 ): Promise<void> {
   let completeBytes = 0;
@@ -997,12 +1044,8 @@ async function scanEventFile(
       let event: SessionEvent;
       try {
         event = parseSessionEvent(JSON.parse(line.toString('utf8')));
-      } catch (error) {
-        log.error('Skipping an invalid line of the event buffer', {
-          path,
-          error: errorMessage(error),
-        });
-        continue;
+      } catch {
+        throw new LostSessionBufferError('Invalid complete line in the event buffer');
       }
       if (!visit(event, completeBytes - line.length)) return;
     }

@@ -121,6 +121,7 @@ A session's history is an append-only list of events, stored in
 | `agent.error`                | runner | unchanged                              |
 | `session.detached`           | runner | stopping                               |
 | `session.history_incomplete` | server | unchanged                              |
+| `session.recovering`         | server | provisioning                           |
 | `session.stopped`            | server | stopped (terminal)                     |
 | `session.crashed`            | server | crashed (terminal)                     |
 | `session.failed`             | server | failed (terminal)                      |
@@ -713,8 +714,9 @@ other known secret.
 
 `session.history_incomplete`: server written just before a terminal event
 when events the runner still held may never arrive: a stop forced after the
-detach deadline (`forced_stop`) or a crash (`crash`). Nothing is recovered;
-history before it may have gaps the server cannot see.
+detach deadline (`forced_stop`), a crash (`crash`), or a lost runner buffer
+without a usable workspace (`runner_buffer_lost`). The marker gives the last
+committed seq before the terminal outcome.
 
 ```json
 {
@@ -724,8 +726,17 @@ history before it may have gaps the server cannot see.
 }
 ```
 
+`session.recovering`: the server's sequence boundary after losing the runner
+buffer with a prepared workspace still available. Its payload is
+`{ lastStoredSeq, message }`. The session becomes `provisioning`. Clients
+clear the previous active turn, permission requests, prompts, scripts, tasks
+and browser. The replacement runner starts at the next seq and writes
+`session.ready` when the new agent is available.
+
 `session.stopped` / `session.crashed` / `session.failed`: terminal, server
-written.
+written. A missing sandbox volume uses crash reason `volume_missing`.
+A live runner that lost its buffer and cannot verify its workspace uses
+failure reason `workspace_unavailable`.
 
 ```json
 { "reason": "user" }
@@ -819,12 +830,18 @@ runner holds for each session (0 if none yet).
   "sandboxId": "3b4f…0001",
   "runnerVersion": "0.0.0",
   "sessions": [{ "sessionId": "0190…2e5f", "lastSeq": 42 }],
-  "capabilities": ["session.configure", "session.cancel_prompt"]
+  "capabilities": ["session.configure", "session.cancel_prompt", "session.recovery"],
+  "recoveryWorkspaces": ["0190…2e5f"]
 }
 ```
 
 `capabilities` (optional) lists the features the runner supports, see
 "Capabilities"; absent: none. Unknown values are ignored.
+
+A runner with `session.recovery` omits unreadable or missing buffers from
+`sessions` and sends `recoveryWorkspaces` with ids of verified prepared
+workspaces, including any without a usable buffer. An empty array says that
+no workspace can be verified. Omission retains the older handshake.
 
 `events`: 1 to 500 consecutive events of one session, in seq order. Runners
 plan frames by encoded size (about 1 MiB, see `planEventFrames`); the server
@@ -935,7 +952,15 @@ echoing its `requestId`: `result` is `{ status: "ok" }` or
 
 `welcome`: answer to `hello`. `acked` gives the highest stored seq per session
 attached to the sandbox: the runner resends everything after it. `closed`
-lists sessions the server considers terminal: the runner drops them.
+lists sessions the server considers terminal: the runner drops them. When
+recovering a buffer, `acked` includes the server's recovery marker. The
+runner waits for a new `session.attach` with `recovery: true`, uses its
+`nextSeq` as the first sequence and keeps the existing checkout without
+rerunning Setup. An orchestrator's replacement attach carries a fresh
+bounded `conversationContext` from Postgres when one is available. Pending
+commands from before recovery are rejected because
+the runner's receipts and runtime state are missing. If the reattach has
+been queued, a reconnect receives the same command until it is settled.
 
 ```json
 {
@@ -1140,6 +1165,7 @@ resent on every connection):
 | `artifacts`              | gives the agent its artifact tool, uploads the files (see "Artifacts"), writes `artifact.created`                 |
 | `automation.prompts`     | copies the prompt source `automation` into `user.message`                                                         |
 | `command.receipts`       | persists command receipts until settlement and reconciles them on reconnect                                       |
+| `session.recovery`       | reports surviving workspaces and handles a recovery attach after loss of the buffer                               |
 | `agent_credential.fetch` | fetches the agent credential sealed to its sandbox's key before Setup, hands it to the agent process only         |
 | `model_gateway`          | applies a credential's `modelGateway`: points the agent CLI at the server's model gateway with the gateway token  |
 | `network.denied`         | handles `session.network_denied` and writes `network.denied`                                                      |

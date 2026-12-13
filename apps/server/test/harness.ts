@@ -296,6 +296,7 @@ export class FakeRunner {
   async connect(
     sessions: { sessionId: string; lastSeq: number }[] = [],
     capabilities?: string[],
+    recoveryWorkspaces?: string[],
   ): Promise<void> {
     this.welcome = null;
     const socket = new WebSocket(`${this.serverUrl.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
@@ -329,6 +330,7 @@ export class FakeRunner {
       runnerVersion: 'test',
       sessions,
       capabilities,
+      recoveryWorkspaces,
     });
     await waitFor(() => this.welcome ?? undefined, 'welcome');
   }

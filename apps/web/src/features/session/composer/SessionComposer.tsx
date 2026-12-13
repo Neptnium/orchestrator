@@ -120,14 +120,14 @@ export function SessionComposer({
   const drivers = useQuery(driversQuery());
 
   const send = useMutation({
-    mutationFn: (prompt: OutgoingPrompt) =>
+    mutationFn: (prompt: OutgoingPrompt & { afterSeq: number }) =>
       sendComposedPrompt(
         sessionId,
         prompt.text,
         prompt.attachments.map((ref) => ref.id),
       ),
-    onSuccess: ({ commandId }, { text: sentText, attachments, typed, draftKeys }) => {
-      setSent((current) => [...current, { commandId, text: sentText, attachments }]);
+    onSuccess: ({ commandId }, { text: sentText, attachments, typed, draftKeys, afterSeq }) => {
+      setSent((current) => [...current, { commandId, text: sentText, attachments, afterSeq }]);
       // Only what was sent: text typed and files added meanwhile stay for the next message.
       setText((current) => (current === typed ? '' : current));
       drafts.release(draftKeys);
@@ -243,6 +243,7 @@ export function SessionComposer({
           text: parsed.data.text,
           attachments: sentDrafts.flatMap((draft) => (draft.ref === null ? [] : [draft.ref])),
           typed: text,
+          afterSeq: events.at(-1)?.seq ?? 0,
           draftKeys: sentDrafts.map((draft) => draft.key),
         });
       }}

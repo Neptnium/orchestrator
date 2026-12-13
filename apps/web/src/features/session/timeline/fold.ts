@@ -486,11 +486,19 @@ function markStreaming(state: FoldState): void {
 function pushTerminal(state: FoldState, item: TerminalItem): void {
   if (state.terminal !== null) return;
   state.terminal = item;
+  clearRuntime(state);
+  push(state, item);
+}
+
+/**
+ * Clears runtime state whose producer is gone.
+ * @param state - Timeline state.
+ */
+function clearRuntime(state: FoldState): void {
   setActiveTurn(state, null);
   for (const turnId of [...state.openPlans.keys()]) endPlans(state, turnId);
   state.prompts.clear();
   clearTasks(state);
-  push(state, item);
 }
 
 /**
@@ -907,6 +915,16 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       });
       return;
     }
+    case 'session.recovering':
+      clearRuntime(state);
+      push(state, {
+        ...base,
+        kind: 'note',
+        noteKind: 'history',
+        text: 'Recovering session',
+        detail: event.payload.message,
+      });
+      return;
     case 'session.history_incomplete':
       push(state, {
         ...base,

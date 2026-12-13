@@ -747,7 +747,16 @@ export class DockerSandboxProvider implements SandboxProvider {
   async inspect(sandboxId: string): Promise<SandboxState> {
     validateSandboxId('inspect', sandboxId);
     const info = await this.inspectOwned('inspect', sandboxId);
-    return info === null ? { ...MISSING_STATE } : mapContainerState(info.State);
+    if (info !== null) return mapContainerState(info.State);
+    try {
+      await this.request((abortSignal) =>
+        this.docker.getVolume(sandboxVolumeName(sandboxId)).inspect({ abortSignal }),
+      );
+      return { ...MISSING_STATE };
+    } catch (error) {
+      if (statusCodeOf(error) !== 404) throw wrapError('inspect', sandboxId, error, []);
+      return { ...MISSING_STATE, volumeMissing: true };
+    }
   }
 
   /**

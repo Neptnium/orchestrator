@@ -206,6 +206,7 @@ const EXAMPLES: Record<SessionEventType, unknown> = {
   'agent.error': { turnId: null, message: 'boom', fatal: false },
   'session.detached': { reason: 'stop_requested' },
   'session.history_incomplete': { reason: 'crash', lastStoredSeq: 12, message: 'lost' },
+  'session.recovering': { lastStoredSeq: 12, message: 'recovering' },
   'session.stopped': { reason: 'user' },
   'session.crashed': {
     reason: 'oom_killed',

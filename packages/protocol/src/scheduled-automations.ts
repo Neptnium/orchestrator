@@ -746,6 +746,12 @@ export function automationRunOutcome(
           }
         }
         break;
+      case 'session.recovering':
+        if (turnId !== null || queue.includes(promptCommandId)) {
+          return { status: 'failed', reason: 'session_failed' };
+        }
+        queue = [];
+        break;
       case 'session.detached':
       case 'session.stopped':
         return { status: 'cancelled', reason: 'stopped' };

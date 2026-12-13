@@ -159,6 +159,7 @@ docs               protocol reference and guides
 - [docs/protocol.md](docs/protocol.md): every event type and runner message.
 - [docs/orchestrator.md](docs/orchestrator.md): project conversations, restarting, and history.
 - [docs/api.md](docs/api.md): HTTP authentication, token scopes and outgoing webhooks.
+- [Backups and recovery](docs/backup-recovery.md) for Compose deployment and runner recoveries.
 - [docs/design/v2/SPEC.md](docs/design/v2/SPEC.md): V2 interface spec (tokens, components, rules) and static mockups.
 - [docs/github.md](docs/github.md): the optional GitHub App integration (git host).
 - [docs/gitlab.md](docs/gitlab.md): the optional GitLab integration (git host).

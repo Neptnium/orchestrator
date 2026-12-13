@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SessionRestartedPayloadSchema } from './orchestrator-lifecycle.js';
+import { SessionRecoveringPayloadSchema } from './recovery.js';
 import {
   AgentEffortSchema,
   AgentModelSchema,
@@ -643,23 +644,30 @@ export const EventPayloadSchemas = {
    * crash. History before it may be incomplete; nothing is recovered.
    */
   'session.history_incomplete': z.object({
-    reason: z.enum(['forced_stop', 'crash']),
+    reason: z.enum(['forced_stop', 'crash', 'runner_buffer_lost']),
     /** Highest seq the server had stored at that point. */
     lastStoredSeq: z.int().min(0),
     message: z.string(),
   }),
+  'session.recovering': SessionRecoveringPayloadSchema,
   /** Written by the server after the sandbox was stopped on user request. Terminal. */
   'session.stopped': z.object({ reason: z.enum(['user', 'deleted', 'shutdown']) }),
   /** Written by the server when the sandbox died (exit, OOM kill, disappeared). Terminal. */
   'session.crashed': z.object({
-    reason: z.enum(['container_exited', 'oom_killed', 'container_missing']),
+    reason: z.enum(['container_exited', 'oom_killed', 'container_missing', 'volume_missing']),
     exitCode: z.int().nullable(),
     oomKilled: z.boolean(),
     message: z.string(),
   }),
   /** Written by the server when provisioning or the session's driver fails. Terminal. */
   'session.failed': z.object({
-    reason: z.enum(['provision_failed', 'runner_timeout', 'protocol_error', 'driver_failed']),
+    reason: z.enum([
+      'provision_failed',
+      'runner_timeout',
+      'protocol_error',
+      'driver_failed',
+      'workspace_unavailable',
+    ]),
     message: z.string(),
   }),
 } as const;
@@ -681,6 +689,7 @@ export const SERVER_EVENT_TYPES = [
   'session.created',
   'session.restarted',
   'session.history_incomplete',
+  'session.recovering',
   'session.stopped',
   'session.crashed',
   'session.failed',

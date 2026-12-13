@@ -4,10 +4,13 @@
 set -euo pipefail
 
 RUN_UI=false
+RECOVERY_ONLY=false
 if [[ "${1:-}" == --ui && $# -eq 1 ]]; then
   RUN_UI=true
+elif [[ "${1:-}" == --recovery && $# -eq 1 ]]; then
+  RECOVERY_ONLY=true
 elif [[ $# -ne 0 ]]; then
-  echo 'Usage: scripts/e2e.sh [--ui]' >&2
+  echo 'Usage: scripts/e2e.sh [--ui|--recovery]' >&2
   exit 2
 fi
 
@@ -21,6 +24,8 @@ PROJECT="$PROJECT_PREFIX-$(node -e 'process.stdout.write(require("node:crypto").
 PORT="${E2E_PORT:-18080}"
 COMPOSE_FILE="$ROOT/deploy/compose/docker-compose.yml"
 RESTRICTED_FILE="$ROOT/deploy/compose/restricted.yml"
+RESTORE_PROJECT="orch-e2e-restore-${PROJECT##*-}"
+BACKUP_TEMP=''
 
 # Compose gives shell variables precedence over --env-file. Remove any
 # deployment settings inherited from the shell before supplying test settings.
@@ -55,7 +60,7 @@ compose_all() {
 }
 
 check_resources() {
-  node "$ROOT/scripts/e2e/check-resources.mjs" "$1" "$PROJECT"
+  node "$ROOT/scripts/e2e/check-resources.mjs" "$1" "${2:-$PROJECT}"
 }
 
 teardown() {
@@ -63,6 +68,11 @@ teardown() {
   if [[ $status -ne 0 ]]; then
     echo "e2e: FAILED (exit $status). Server logs (last 80 lines):" >&2
     compose logs --no-color --tail 80 server >&2 || true
+  fi
+  if [[ -n "$BACKUP_TEMP" ]]; then
+    check_resources remove "$RESTORE_PROJECT" || status=1
+    check_resources empty "$RESTORE_PROJECT" || status=1
+    rm -rf "$BACKUP_TEMP"
   fi
   check_resources remove || status=1
   check_resources empty || status=1
@@ -78,7 +88,7 @@ teardown() {
   exit "$status"
 }
 
-dependencies="$(compose_all --profile agents config --format json | node "$ROOT/scripts/e2e/check-compose.mjs" "$PROJECT")"
+dependencies="$(compose_all --profile agents --profile backup --profile restore config --format json | node "$ROOT/scripts/e2e/check-compose.mjs" "$PROJECT")"
 while IFS= read -r image; do
   if [[ -n "$image" ]] && ! docker image inspect "$image" >/dev/null 2>&1; then
     echo "e2e: required local dependency image is missing ($image)" >&2
@@ -101,19 +111,69 @@ node -e 'console.log("ORCH_ENVIRONMENT_KEY=" + require("node:crypto").randomByte
 export ORCH_SECRETS_FILE="$E2E_SECRETS_DIR/agent.env"
 
 echo "e2e: building and starting the stack (project $PROJECT, port $PORT)"
-compose_all build server sandbox-image egress-proxy
+if "$RECOVERY_ONLY"; then
+  compose build server sandbox-image
+else
+  compose_all build server sandbox-image egress-proxy
+fi
 compose up -d --no-build --pull never
 check_resources audit
 
 echo "e2e: checking that the default sandbox image has no agent CLI"
 "$ROOT/scripts/check-sandbox-image.sh" "$PROJECT-sandbox:local" "$PROJECT"
 
-echo "e2e: running scenario"
-E2E_BASE_URL="http://127.0.0.1:$PORT" \
-E2E_PROJECT="$PROJECT" \
-E2E_COMPOSE_FILE="$COMPOSE_FILE" \
-E2E_RESTRICTED_FILE="$RESTRICTED_FILE" \
-  node "$ROOT/scripts/e2e/scenario.mjs"
+if ! "$RECOVERY_ONLY"; then
+  echo "e2e: running scenario"
+  E2E_BASE_URL="http://127.0.0.1:$PORT" \
+  E2E_PROJECT="$PROJECT" \
+  E2E_COMPOSE_FILE="$COMPOSE_FILE" \
+  E2E_RESTRICTED_FILE="$RESTRICTED_FILE" \
+    node "$ROOT/scripts/e2e/scenario.mjs"
+fi
+
+echo 'e2e: recovering a lost buffer and restoring into a fresh stack'
+check_resources empty "$RESTORE_PROJECT"
+BACKUP_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/orch-e2e-backup.XXXXXXXX")"
+mkdir "$BACKUP_TEMP/archives"
+export ORCH_BACKUP_DIR="$BACKUP_TEMP/archives"
+export ORCH_BACKUP_RETENTION_DAYS=2
+export E2E_BASE_URL="http://127.0.0.1:$PORT"
+export E2E_PROJECT="$PROJECT" E2E_COMPOSE_FILE="$COMPOSE_FILE"
+node "$ROOT/scripts/e2e/recovery.mjs" source > "$BACKUP_TEMP/fixture.json"
+"$ROOT/scripts/backup.sh" -p "$PROJECT" --env-file /dev/null
+
+# The scheduled container runs once on startup and prunes an expired archive.
+expired="$ORCH_BACKUP_DIR/backup-20000101T000000Z-expired0"
+mkdir "$expired"
+touch -t 200001010000 "$expired"
+compose --profile backup up -d --no-build --pull never backup
+for ((attempt=0; attempt<60; attempt++)); do
+  [[ ! -e "$expired" ]] && break
+  sleep 1
+done
+[[ ! -e "$expired" ]] || { echo 'Scheduled backup did not prune the expired archive' >&2; exit 1; }
+compose stop backup
+archives=("$ORCH_BACKUP_DIR"/backup-*)
+[[ ${#archives[@]} -eq 2 ]] || { echo 'Expected manual and scheduled backups' >&2; exit 1; }
+backup=${archives[1]##*/}
+
+cat > "$BACKUP_TEMP/restore.compose.yml" <<YAML
+services:
+  server:
+    image: $PROJECT-server:local
+YAML
+restore_compose() {
+  ORCH_APP_SLUG="$RESTORE_PROJECT" ORCH_SANDBOX_IMAGE="$PROJECT-sandbox:local" \
+    ORCH_HTTP_PORT=127.0.0.1:0 docker compose -p "$RESTORE_PROJECT" --env-file /dev/null \
+    -f "$COMPOSE_FILE" -f "$BACKUP_TEMP/restore.compose.yml" "$@"
+}
+ORCH_APP_SLUG="$RESTORE_PROJECT" ORCH_SANDBOX_IMAGE="$PROJECT-sandbox:local" \
+  ORCH_HTTP_PORT=127.0.0.1:0 "$ROOT/scripts/restore.sh" "$backup" \
+  -p "$RESTORE_PROJECT" --env-file /dev/null -f "$BACKUP_TEMP/restore.compose.yml"
+restore_compose up -d --no-build --pull never
+check_resources audit "$RESTORE_PROJECT"
+E2E_BASE_URL="http://$(restore_compose port server 3000)" \
+  node "$ROOT/scripts/e2e/recovery.mjs" restored < "$BACKUP_TEMP/fixture.json"
 
 if "$RUN_UI"; then
   UI_DIAGNOSTICS="$(mktemp -d "${TMPDIR:-/tmp}/orch-e2e-ui.XXXXXXXX")"

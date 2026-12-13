@@ -79,6 +79,7 @@ import {
   sliceText,
 } from './event-bounds.js';
 import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
+import { rememberWorkspace } from '../store/workspace-recovery.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
 
 /** Message of the `agent.error` written for a turn interrupted by a runner restart. */
@@ -693,6 +694,7 @@ export class SessionRuntime {
    * @returns Whether Setup lets the agent start.
    */
   private async runSetup(): Promise<boolean> {
+    if (this.store.state.session.recoveredWorkspace) return true;
     const workspace = this.scriptWorkspace();
     if (workspace === null) return false;
     const signal = this.attachAbort.signal;
@@ -941,7 +943,7 @@ export class SessionRuntime {
         this.failStorage(error);
       });
     } else {
-      await this.prepareGit(workdir, { checkoutBranch: true });
+      await this.prepareGit(workdir, { checkoutBranch: !state.session.recoveredWorkspace });
     }
     if (
       (await this.prepareAgentCredential()) &&
@@ -949,6 +951,7 @@ export class SessionRuntime {
       (await this.refreshGatewayCredential()) &&
       (await this.startAgent(workdir))
     ) {
+      await this.recordWorkspace(workdir);
       await this.emit({
         type: 'session.ready',
         payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
@@ -1028,16 +1031,24 @@ export class SessionRuntime {
   private async restartAttached(): Promise<void> {
     const { session } = this.store.state;
     const workdir = (session.workdir ??= workspaceRoot(this.deps.dataDir));
-    await this.prepareGit(workdir, { checkoutBranch: true });
+    await this.prepareGit(workdir, { checkoutBranch: !session.recoveredWorkspace });
     void this.checkPush();
     if (
       (await this.prepareAgentCredential()) &&
       (await this.runSetup()) &&
       (await this.refreshGatewayCredential()) &&
       (await this.startAgent(workdir))
-    )
+    ) {
+      await this.recordWorkspace(workdir);
       await this.enableModelReports();
+    }
     this.agentCredential = null;
+  }
+
+  private async recordWorkspace(workdir: string): Promise<void> {
+    await rememberWorkspace(this.deps.dataDir, this.sessionId, workdir).catch((error: unknown) => {
+      this.deps.log.warn('Could not record prepared workspace', { error: errorMessage(error) });
+    });
   }
 
   /**

@@ -16,6 +16,7 @@ import {
   RUNNER_WS_PATH,
   RUNNER_AUTH_HTTP_STATUS,
   RUNNER_CAPABILITIES,
+  SESSION_RECOVERY_CAPABILITY,
   type RunnerAuthError,
   type RunnerAuthErrorCode,
   type RunnerCapability,
@@ -33,6 +34,7 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { EventLogService } from '../events/event-log.service.js';
+import { JobsService } from '../jobs/jobs.service.js';
 import { Metrics } from '../observability/metrics.js';
 import { inSpan } from '../observability/tracing.js';
 import { OrchestratorChannel } from '../orchestrator/orchestrator-channel.js';
@@ -49,6 +51,7 @@ import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { InboundBudget, type InboundHold } from './inbound-budget.js';
+import { recoverSessions } from './recover-sessions.js';
 import type { RunnerLink, RunnerLinkListener } from './runner-link.js';
 import { WorkspaceRequests } from './workspace-requests.js';
 
@@ -185,6 +188,7 @@ export class RunnerGateway {
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(CommandsService) private readonly commands: CommandsService,
+    @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
@@ -846,18 +850,36 @@ export class RunnerGateway {
       return;
     }
     connection.grant = { ...connection.grant, connectionId: connection.id };
+    connection.capabilities = new Set(capabilities);
+    if (
+      connection.capabilities.has(SESSION_RECOVERY_CAPABILITY) &&
+      hello.recoveryWorkspaces !== undefined
+    ) {
+      const changed = await this.trackWrite(
+        connection.sandboxId,
+        recoverSessions(
+          { db: this.db, commands: this.commands, eventLog: this.eventLog, jobs: this.jobs },
+          connection.grant,
+          hello,
+          () => this.isCurrent(connection),
+        ),
+      );
+      for (const sessionId of changed) this.eventLog.notifyAppended(sessionId);
+      if (!this.isCurrent(connection)) return;
+    }
     const sessions = await this.db
       .selectFrom('sessions')
       .select(['id', 'status', 'last_seq', 'role'])
       .where('sandbox_id', '=', connection.sandboxId)
       .execute();
-    if (!this.isCurrent(connection)) return;
     const live = sessions.filter((session) => !isTerminalSessionStatus(session.status));
     const liveIds = new Set(live.map((session) => session.id));
-    const closed = hello.sessions
-      .map((session) => session.sessionId)
-      .filter((sessionId) => !liveIds.has(sessionId));
-    connection.capabilities = new Set(capabilities);
+    const known = new Set([
+      ...hello.sessions.map(({ sessionId }) => sessionId),
+      ...(hello.recoveryWorkspaces ?? []),
+    ]);
+    const closed = [...known].filter((sessionId) => !liveIds.has(sessionId));
+    if (!this.isCurrent(connection)) return;
     if (!connection.capabilities.has('reviews') && live.some(({ role }) => role === 'reviewer')) {
       await this.trackWrite(
         connection.sandboxId,
@@ -1057,9 +1079,12 @@ export class RunnerGateway {
             ((await this.sandboxes.find(connection.sandboxId))?.agent_credential_key ?? null) !==
               null;
           if (!this.isCurrent(connection)) return;
-          const refusal = staleRunner
-            ? STALE_AGENTS_IMAGE_REFUSAL
-            : await this.projectSettings.attachRefusal(command, supports);
+          const refusal =
+            command.recovery && !supports(SESSION_RECOVERY_CAPABILITY)
+              ? 'The runner does not support session recovery. Rebuild the sandbox image.'
+              : staleRunner
+                ? STALE_AGENTS_IMAGE_REFUSAL
+                : await this.projectSettings.attachRefusal(command, supports);
           if (!this.isCurrent(connection)) return;
           if (refusal !== null) {
             this.logger.warn('runner cannot attach the session', {

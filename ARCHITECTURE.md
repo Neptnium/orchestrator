@@ -393,8 +393,9 @@ Who assigns `seq`:
 
 - The **runner** assigns `seq` for events it produces, per session, starting
   at the `nextSeq` given in the `attach` command, and persists its counter.
-- The **server** writes events only while no runner owns the session: before
-  attach (`session.created`) and after a terminal state (`session.stopped`,
+- The **server** writes events while no runner owns the sequence: before
+  attach (`session.created`), when fencing off a lost buffer
+  (`session.recovering`), and when ending the session (`session.stopped`,
   `session.crashed`, `session.failed`), using `max(seq) + 1`. After a terminal
   state, runner events for that session are rejected. This keeps a single
   total order per session without races. When a terminal event may hide
@@ -430,8 +431,29 @@ exactly as a new runner process would: an interrupted turn is closed with
 `runner_restarted` and prompts not yet started run. The runner reconnects to
 retry delivery if the session dropped a command or its replay failed. A prompt
 whose `turn.started` was already written ends with an
-error. A corrupt or missing state file or volume remains outside recovery
-(F15).
+error.
+
+A missing state or log file, an invalid complete record, or a gap in the
+durable buffer makes the runner omit that buffer from its next hello. The
+runner advertises independently recorded workspace directories. After the
+previous connection's writes settle, the server compares this inventory with
+Postgres. For a live session that lost its buffer but still has its prepared
+workspace, one transaction locks the session, retires outstanding commands,
+writes `session.recovering`, and queues a replacement attach at the next
+sequence. The marker clears live turn, permission, queue, browser, script and
+task projections. If the socket drops before the replacement attach is
+applied, the durable command is sent again. Git configuration is refreshed
+in the existing checkout and the agent starts a new conversation there.
+For project orchestrators, the replacement receives the same bounded
+Postgres context as a manual restart. The Postgres transcript remains visible. Uncommitted events and interrupted
+or queued work cannot be reconstructed safely.
+
+A disappeared volume makes a missing container's crash report
+`volume_missing`. A connected runner that cannot verify a workspace after
+buffer loss receives no replacement attach. The server marks the history
+incomplete, ends that session with `workspace_unavailable` and schedules
+cleanup when it was the sandbox's last live session. A pending stop keeps
+ownership of its terminal transition.
 
 On every (re)connection: runner `hello {sessions: [{sessionId, lastSeq}]}` →
 server `welcome {acked: {sessionId: lastStoredSeq}}` → runner resends every
@@ -452,6 +474,15 @@ on the same connection. The input API serializes enqueue with stop and
 tells callers that stop may cancel queued commands. SSE clients resume with
 `Last-Event-ID` (or
 `?after=`): the server replays rows with `seq > id`, then follows live.
+
+## Backups and restore
+
+The Compose backup profile uses `pg_dump` and archives the local blob volume
+under the same backup name. A Postgres table lock excludes blob deletions
+between the dump's database snapshot and the finished archive. Restore starts
+with fresh volumes and a transactional `pg_restore`. See
+[Backups and recovery](docs/backup-recovery.md) for scheduling, retention and
+what happens to sessions that had been running at the time of the backup.
 
 ## Live browser
 
@@ -1134,7 +1165,6 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - **F12 (legacy runners)** Older runners keep a 1,000-id receipt cache and retry pending commands on ordinary reconnects. The server's periodic outbox read works with them.
 - **F13 (rest)** Docker can complete an already accepted mutation after its client request is cancelled. A late mutation can race with reconciliation because container names are reused across provision attempts.
 - **F14 (rest)** A cancel timeout fails the session's agent. A follow-up should restart the driver and resume the agent session. On POSIX, descendants that leave the agent's process group can survive until the sandbox stops. On Windows, cleanup signals the direct child.
-- **F15** A missing or invalid state file, an invalid log line or a lost volume has no recovery protocol; the session is skipped or diverges.
 - **F19 (historical)** A fatal error already stored before failure cleanup was introduced keeps its original history; the server schedules cleanup when it first ingests a fatal error.
 - **F10 (rest)** A connection, acknowledgement or request whose token is of an earlier generation of its sandbox (stopped, crashed, failed, provisioned again or deleted) is refused on every server instance (S8), and so is a connection a newer one replaced, on any server ("Several servers"). Two runner processes sharing one token still replace each other, and `welcome` carries only a seq per session: a runner whose buffer holds a different event at a seq the server already stored treats that event as acknowledged and never sends it.
 - **F23 (rest)** Claude records unfinished tools on cancelled or refused turns as `failed`. Distinct tool outcomes for cancellation and refusal would require extending `tool.result.status`.

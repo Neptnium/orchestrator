@@ -73,6 +73,8 @@ export interface SandboxHandle {
 export interface SandboxState {
   /** Coarse state. */
   status: 'created' | 'running' | 'exited' | 'missing' | 'other';
+  /** When the container is missing, true if its persistent volume is also gone. */
+  volumeMissing?: boolean;
   /** Exit code when `exited`, otherwise null. */
   exitCode: number | null;
   /** True when the kernel OOM killer stopped the main process. */

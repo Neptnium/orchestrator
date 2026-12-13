@@ -422,6 +422,7 @@ export function runningScripts(events: readonly SessionEvent[]): RunningScriptVi
       case 'script.finished':
         runs.delete(event.payload.runId);
         break;
+      case 'session.recovering':
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':

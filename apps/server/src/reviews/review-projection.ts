@@ -19,6 +19,7 @@ const EVENT_TYPES = new Set<SessionEvent['type']>([
   'review.submitted',
   'prompt.cancelled',
   'agent.error',
+  'session.recovering',
   'session.detached',
   'session.failed',
   'session.crashed',
@@ -109,6 +110,8 @@ export class ReviewProjection {
         return this.changed(
           await this.fail(tx, run, event.payload.message || 'The reviewer failed.'),
         );
+      case 'session.recovering':
+        return this.changed(await this.fail(tx, run, 'The reviewer lost its runner buffer.'));
       case 'session.failed':
       case 'session.crashed':
         return this.changed(

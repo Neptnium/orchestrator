@@ -22,7 +22,7 @@ x-orch-labels: &orch-labels
 
 services:
   postgres:
-    image: postgres:17.12-alpine3.25
+    image: &postgres-image postgres:17.12-alpine3.25
     labels: *orch-labels
     restart: unless-stopped
     environment:
@@ -37,6 +37,50 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+
+  backup:
+    profiles: [backup]
+    image: *postgres-image
+    labels: *orch-labels
+    restart: unless-stopped
+    entrypoint: [sh, /ops/backup.sh]
+    command: [schedule]
+    depends_on: &backup-dependencies
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: &backup-connection
+        PGHOST: postgres
+        PGUSER: ${ORCH_POSTGRES_USER:-orch}
+        PGPASSWORD: ${ORCH_POSTGRES_PASSWORD:-change-me-too}
+        PGDATABASE: ${ORCH_POSTGRES_DB:-orch}
+        ORCH_BLOB_STORE: ${ORCH_BLOB_STORE:-local}
+      ORCH_BACKUP_INTERVAL_SECONDS: ${ORCH_BACKUP_INTERVAL_SECONDS:-86400}
+      ORCH_BACKUP_RETENTION_DAYS: ${ORCH_BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ${ORCH_BACKUP_DIR:-./backups}:/backups
+      - ../../scripts/backup.sh:/ops/backup.sh:ro
+      - type: volume
+        source: blobs
+        target: /blobs
+        read_only: true
+        volume:
+          nocopy: true
+    networks: [backend]
+
+  restore:
+    profiles: [restore]
+    image: *postgres-image
+    labels: *orch-labels
+    entrypoint: [sh, /ops/restore.sh]
+    command: [apply]
+    depends_on: *backup-dependencies
+    environment: *backup-connection
+    volumes:
+      - ${ORCH_BACKUP_DIR:-./backups}:/backups:ro
+      - ../../scripts/restore.sh:/ops/restore.sh:ro
+      - blobs:/blobs
+    networks: [backend]
 
   # Only door to the Docker API. Allowlist rationale: docs/docker.md.
   # Exec and attach are denied; host bind mounts are refused. The client it

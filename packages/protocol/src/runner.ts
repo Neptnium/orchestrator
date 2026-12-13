@@ -32,6 +32,11 @@ import {
   MAX_SCRIPT_TITLE_LENGTH,
   RunnerScriptsSchema,
 } from './scripts.js';
+import {
+  RecoveryAttachSchema,
+  RecoveryWorkspacesSchema,
+  SESSION_RECOVERY_CAPABILITY,
+} from './recovery.js';
 import { SessionRoleSchema } from './session-meta.js';
 import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
 
@@ -160,6 +165,7 @@ export const RUNNER_CAPABILITIES = [
   'agent_credential.fetch',
   'model_gateway',
   'network.denied',
+  SESSION_RECOVERY_CAPABILITY,
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */
@@ -196,6 +202,8 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     nextSeq: SeqSchema,
     /** Earlier chat text for the first turn in a replacement orchestrator sandbox. */
     conversationContext: OrchestratorRestartContextSchema.optional(),
+    /** Rebuild the buffer in a workspace that was already prepared. */
+    recovery: RecoveryAttachSchema.optional(),
     /** Model to start with; `null` or absent: the driver's default. */
     model: ModelIdSchema.nullable().optional(),
     /** Effort to start with; `null` or absent: the default. */
@@ -381,6 +389,8 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
     runnerVersion: z.string(),
     /** Highest seq the runner holds for each session it knows. */
     sessions: z.array(z.object({ sessionId: IdSchema, lastSeq: z.int().min(0) })),
+    /** Workspaces that survived independently of the session buffer. */
+    recoveryWorkspaces: RecoveryWorkspacesSchema.optional(),
     /** Features this runner supports, see `RUNNER_CAPABILITIES`; absent: none. */
     capabilities: z.array(z.string().min(1).max(100)).max(100).optional(),
   }),

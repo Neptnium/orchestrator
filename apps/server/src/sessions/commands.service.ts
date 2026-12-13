@@ -75,7 +75,7 @@ export class CommandsService {
     tx: Tx,
     sandboxId: string,
     sessionId: string,
-    reason: Exclude<JobPayloads['sandbox.stop']['reason'], 'history_budget'>,
+    reason: Extract<JobPayloads['sandbox.stop']['reason'], 'user' | 'driver_failed'>,
   ): Promise<boolean> {
     if ((await this.findDetach(tx, sessionId)) !== undefined) return false;
     await this.enqueue(tx, sandboxId, {
@@ -292,15 +292,20 @@ export class CommandsService {
   }
 
   /**
-   * Drops pending commands of a session that ended, so they are never delivered.
+   * Retires pending commands after a session ends or loses its runtime.
    *
    * @param db - Connection or transaction.
    * @param sessionId - Session.
+   * @param error - Recorded reason the commands will not be delivered.
    */
-  async cancelPendingForSession(db: DbOrTx, sessionId: string): Promise<void> {
+  async cancelPendingForSession(
+    db: DbOrTx,
+    sessionId: string,
+    error = 'session ended',
+  ): Promise<void> {
     await db
       .updateTable('runner_commands')
-      .set({ status: 'rejected', error: 'session ended', acked_at: sql<Date>`now()` })
+      .set({ status: 'rejected', error, acked_at: sql<Date>`now()` })
       .where('session_id', '=', sessionId)
       .where('status', '=', 'pending')
       .execute();

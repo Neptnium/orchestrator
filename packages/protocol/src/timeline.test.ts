@@ -410,6 +410,7 @@ describe('capabilities', () => {
       'agent_credential.fetch',
       'model_gateway',
       'network.denied',
+      'session.recovery',
     ]);
   });
 

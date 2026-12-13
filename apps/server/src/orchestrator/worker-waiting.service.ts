@@ -54,6 +54,7 @@ const QUEUE_EVENT_TYPES = [
   'user.message',
   'turn.started',
   'prompt.cancelled',
+  'session.recovering',
   'session.detached',
   'session.stopped',
   'session.crashed',

@@ -68,6 +68,12 @@ import {
 const LIVE_STATUSES = ['starting', 'running'] as const;
 
 /** Sandbox statuses that have no remaining lifecycle work except cleanup. */
+const FAILED_CLEANUP_MESSAGES = {
+  clock_skew: 'A runner event was stamped ahead of the server clock.',
+  history_budget: 'Session history byte budget exceeded.',
+  workspace_unavailable: 'The runner buffer and usable workspace are unavailable.',
+};
+
 const TERMINAL_STATUSES = ['stopped', 'crashed', 'failed'] as const;
 
 /** Seconds within which equal runner token refusals are recorded once in the audit log. */
@@ -606,7 +612,7 @@ export class SandboxesService {
   async stopForSession(data: JobPayloads['sandbox.stop'], job?: Job<unknown>): Promise<void> {
     const { sandboxId, sessionId, reason } = data;
     // Ingest already failed the session: nothing to drain.
-    const failed = reason === 'history_budget' || reason === 'clock_skew';
+    const failed = reason !== 'user' && reason !== 'driver_failed';
     const attempt =
       job === undefined ? undefined : { job, signal: await this.jobs.attemptSignal(this.db, job) };
     const drained = failed || (await this.waitForDetach(sandboxId, sessionId, attempt?.signal));
@@ -641,13 +647,7 @@ export class SandboxesService {
         .executeTakeFirst();
       if (failed) {
         if (other === undefined) {
-          await this.scheduleFailedCleanup(
-            tx,
-            sandboxId,
-            reason === 'clock_skew'
-              ? 'A runner event was stamped ahead of the server clock.'
-              : 'Session history byte budget exceeded.',
-          );
+          await this.scheduleFailedCleanup(tx, sandboxId, FAILED_CLEANUP_MESSAGES[reason]);
         }
         if (attempt !== undefined) await this.jobs.complete(tx, attempt.job, attempt.signal);
         return other === undefined ? 'cleanup scheduled' : undefined;
@@ -1205,15 +1205,19 @@ export class SandboxesService {
   private async recordCrash(sandboxId: string, state: SandboxState): Promise<void> {
     const reason = state.oomKilled
       ? 'oom_killed'
-      : state.status === 'missing'
-        ? 'container_missing'
-        : 'container_exited';
+      : state.volumeMissing
+        ? 'volume_missing'
+        : state.status === 'missing'
+          ? 'container_missing'
+          : 'container_exited';
     const message =
       reason === 'oom_killed'
         ? 'The sandbox was killed because it ran out of memory'
-        : reason === 'container_missing'
-          ? 'The sandbox container disappeared'
-          : `The sandbox container exited with code ${String(state.exitCode)}${state.error ? `: ${state.error}` : ''}`;
+        : reason === 'volume_missing'
+          ? 'The sandbox volume disappeared. Saved history is available. Start or restart a session to continue.'
+          : reason === 'container_missing'
+            ? 'The sandbox container disappeared'
+            : `The sandbox container exited with code ${String(state.exitCode)}${state.error ? `: ${state.error}` : ''}`;
     const ended = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lockForEnd(tx, sandboxId);
       if (

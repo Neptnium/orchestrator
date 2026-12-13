@@ -186,6 +186,7 @@ export class NotificationsService {
     if (
       event.type === 'turn.completed' ||
       event.type === 'session.detached' ||
+      event.type === 'session.recovering' ||
       isTerminalSessionStatus(projection.status)
     ) {
       return this.clearSessionPermissions(tx, session.id);

@@ -300,6 +300,7 @@ export function browserState(events: readonly SessionEvent[]): BrowserStateView 
         if (state.agentBrowsing) state = { ...state, agentBrowsing: false, seq: event.seq };
         break;
       case 'browser.closed':
+      case 'session.recovering':
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':

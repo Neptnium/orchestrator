@@ -112,10 +112,12 @@ const TERMINAL_REASONS: Record<string, string> = {
   container_exited: 'the sandbox container exited',
   oom_killed: 'the sandbox ran out of memory',
   container_missing: 'the sandbox container disappeared',
+  volume_missing: 'the sandbox volume disappeared',
   provision_failed: 'the sandbox could not be created',
   runner_timeout: 'the runner did not connect in time',
   protocol_error: 'protocol error',
   driver_failed: 'the agent hit an error it could not recover from',
+  workspace_unavailable: 'the sandbox workspace could not be verified',
 };
 
 /** How a session ended: the facts of its terminal event that {@link describeTerminal} reads. */

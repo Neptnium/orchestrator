@@ -26,3 +26,6 @@ tmp/
 
 # Local agent worktrees and tool state
 .claude/
+
+# Local Compose backup archives
+/deploy/compose/backups/
