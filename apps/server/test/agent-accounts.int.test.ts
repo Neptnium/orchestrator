@@ -1588,14 +1588,43 @@ describe('CLI sign-in', () => {
     expect(test.provider.specs.get(second.id)?.agentHome).toEqual({ accountId: second.accountId });
   });
 
-  it('caps unfinished accounts per owner and agent while allowing a retry or a new sign-in after completion', async () => {
+  it('bounds accounts and credential volumes after cancelled, failed, and expired sign-ins', async () => {
     const first = await start('codex');
+    await call(test.api, 'POST', `/api/agent-accounts/logins/${first.id}/cancel`);
     const second = await start('codex');
-    await refusal(
-      await test.api.request('POST', '/api/agent-accounts/logins', { agent: 'codex' }),
-      409,
-      'limit_reached',
-    );
+    expect(
+      (await runnerCall(test, second.id, 'result', { outcome: 'failed', failure: 'cli_failed' }))
+        .status,
+    ).toBe(204);
+    await logins.tick();
+    const expiring = await start('codex', first.accountId);
+    await test.db
+      .updateTable('agent_logins')
+      .set({ expires_at: sql<Date>`now() - interval '1 second'` })
+      .where('id', '=', expiring.id)
+      .execute();
+    await logins.tick();
+    expect(await read(first.id)).toMatchObject({ status: 'cancelled' });
+    expect(await read(second.id)).toMatchObject({ status: 'failed' });
+    expect(await read(expiring.id)).toMatchObject({ status: 'expired' });
+    expect((await list(test)).logins).toEqual([]);
+    expect(
+      [first, second, expiring].map(({ id }) => test.provider.specs.get(id)?.agentHome),
+    ).toEqual([
+      { accountId: first.accountId },
+      { accountId: second.accountId },
+      { accountId: first.accountId },
+    ]);
+
+    const provisioned = test.provider.specs.size;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await refusal(
+        await test.api.request('POST', '/api/agent-accounts/logins', { agent: 'codex' }),
+        409,
+        'limit_reached',
+      );
+    }
+    expect(test.provider.specs.size).toBe(provisioned);
     expect((await list(test)).accounts.map(({ id }) => id)).toEqual([
       first.accountId,
       second.accountId,
@@ -1607,7 +1636,6 @@ describe('CLI sign-in', () => {
 
     const retry = await start('codex', first.accountId);
     expect(test.provider.specs.get(retry.id)?.agentHome).toEqual({ accountId: first.accountId });
-    expect(await read(first.id)).toMatchObject({ status: 'cancelled' });
     expect((await runnerCall(test, retry.id, 'result', { outcome: 'succeeded' })).status).toBe(204);
     const next = await start('codex');
     expect(next.accountId).not.toBe(first.accountId);

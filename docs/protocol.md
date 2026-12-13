@@ -5086,13 +5086,11 @@ stay on the account's credential volume.
 
 1. `POST /api/agent-accounts/logins { agent, label?, accountId? }` starts
    sign-in. Omit `accountId` to add an account. Supply an owned account ID
-   to sign in again and replace any active login for that account. The same
-   request under the organization account routes manages an organization
-   login. Each owner can have up to two unfinished sign-in accounts per agent.
-   An unfinished account counts until sign-in completes or its volume is
-   cleaned up. Requests to add another return `409 limit_reached`. Retrying an
-   existing account keeps the same credential volume. Each admitted request
-   inserts an `agent_logins` row (`starting`, expiring
+   to sign in again on its credential volume and replace any active login.
+   The equivalent organization route manages organization accounts. New
+   requests return `409 limit_reached` once an owner has two unfinished accounts
+   for that agent, including any awaiting credential volume cleanup.
+   Each admitted request inserts an `agent_logins` row (`starting`, expiring
    after 15 minutes, `AGENT_LOGIN_TTL_MS`). The server creates a container
    `orch-sbx-<sign-in id>` of the agents image with a random token
    (`ORCH_RUNNER_TOKEN`, only its SHA-256 stored on the row),
