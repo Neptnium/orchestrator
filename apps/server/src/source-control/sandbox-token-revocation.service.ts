@@ -414,8 +414,8 @@ export class SandboxTokenRevocationService implements SandboxTokenRevocations {
   }
 
   /**
-   * Records a provider token on its issuance row and schedules its
-   * revocation at the credential's announced expiry.
+   * Records a provider token and schedules cleanup at its provider expiry
+   * for GitHub or the credential's revocation deadline for GitLab.
    *
    * @param tx - Open transaction.
    * @param issuanceId - The issuance row.
@@ -457,7 +457,7 @@ export class SandboxTokenRevocationService implements SandboxTokenRevocations {
         provider_token_kind: token?.kind ?? GITHUB_TOKEN_KIND,
         provider_project_id: token?.projectId ?? null,
         provider_expires_at: token?.expiresAt ?? credential.expiresAt,
-        token_expires_at: credential.expiresAt,
+        token_expires_at: sql<Date>`coalesce(token_expires_at, ${credential.expiresAt})`,
         token_sha256: hashToken(credential.token),
         ...(connectionId === undefined ? {} : { connection_id: connectionId }),
       })

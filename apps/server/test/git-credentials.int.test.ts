@@ -803,6 +803,45 @@ describe('git credentials on a server with a GitHub App', () => {
     }
   });
 
+  it.each([
+    { aheadMs: 8_000, operation: 'fetch' },
+    { aheadMs: 4 * 60_000, operation: 'push' },
+  ])(
+    'caps the advertised expiry with GitHub’s clock $aheadMs ms ahead',
+    async ({ aheadMs, operation }) => {
+      const from = await worker(`GitHub clock skew during ${operation}`);
+      const hour = 60 * 60_000;
+      const before = Date.now();
+      fake.advance(aheadMs);
+      try {
+        const answer = await credential(from, { operation });
+        expect(answer.status).toBe(200);
+        const issued = GitCredentialResponseSchema.parse(answer.body);
+        const advertisedExpiry = new Date(issued.expiresAt);
+        const hostToken = fake.tokens.find((token) => token.token === issued.token);
+        const providerExpiry = new Date(Math.floor((hostToken?.expiresAt ?? 0) / 1000) * 1000);
+        expect(advertisedExpiry.getTime()).toBeGreaterThanOrEqual(before + hour);
+        expect(advertisedExpiry.getTime()).toBeLessThanOrEqual(Date.now() + hour);
+        expect(providerExpiry.getTime()).toBeGreaterThan(advertisedExpiry.getTime());
+        const [row] = await issuances(from.session.id);
+        expect(row).toMatchObject({
+          token_expires_at: advertisedExpiry,
+          provider_expires_at: providerExpiry,
+          revocation_settled_at: null,
+        });
+        expect(
+          await query(
+            database.url,
+            "select start_after from pgboss.job where name = 'sandbox_token.revoke' and data->>'issuanceId' = $1",
+            [row?.id],
+          ),
+        ).toEqual([{ start_after: providerExpiry }]);
+      } finally {
+        fake.advance(-aheadMs);
+      }
+    },
+  );
+
   it('passes the expiry along, and issues a new credential once the old one is dead', async () => {
     const from = await worker('an hour later');
     const first = GitCredentialResponseSchema.parse((await credential(from)).body);

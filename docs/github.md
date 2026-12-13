@@ -319,6 +319,9 @@ transaction. GitHub expires each token after one hour if revocation
 cannot complete earlier.
 [GitHub installation-token revocation](https://docs.github.com/en/rest/apps/installations#revoke-an-installation-access-token)
 
+When GitHub's clock is ahead, the server caps the expiry advertised to the
+runner at one hour on the server's clock. Cleanup uses GitHub's timestamp.
+
 Installation tokens issued before the server could seal revocation
 credentials keep their original one-hour expiry.
 

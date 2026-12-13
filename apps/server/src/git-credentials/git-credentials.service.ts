@@ -715,14 +715,14 @@ export class GitCredentialsService {
       throw new GitCredentialRefusal('internal');
     }
     const expiry = credential.expiresAt.getTime();
+    const now = Date.now();
     // More than the margin at which a runner stops using a credential, or
     // it would ask again at once.
-    const remaining = expiry - Date.now();
+    const remaining = expiry - now;
     const providerToken = credential.providerToken;
     if (
       !Number.isFinite(remaining) ||
       remaining <= GIT_CREDENTIAL_MIN_VALIDITY_MS ||
-      remaining > MAX_GIT_CREDENTIAL_LIFETIME_MS ||
       (providerToken?.kind === 'deploy_token' && providerToken.expiresAt.getTime() > expiry)
     ) {
       throw new GitCredentialRefusal('host_unavailable');
@@ -731,7 +731,7 @@ export class GitCredentialsService {
       requestId,
       username: credential.username,
       token: credential.token,
-      expiresAt: credential.expiresAt.toISOString(),
+      expiresAt: new Date(Math.min(expiry, now + MAX_GIT_CREDENTIAL_LIFETIME_MS)).toISOString(),
     });
     if (!answer.success) throw new GitCredentialRefusal('host_unavailable');
     return answer.data;
