@@ -560,8 +560,9 @@ compose profile `multi` runs two (docs/docker.md, "Several servers").
   another server.
 - **Kept per server on purpose**: the inbound frame and chunk budgets of
   runner connections (they bound this process's memory), the login and setup
-  checks in flight (CPU), and the caches of git host tokens and answers
-  (rebuildable).
+  checks in flight (CPU), the caches of git host tokens and answers
+  (rebuildable), and the model gateway's requests in flight (the connections
+  this server relays, ended through bus signals and a 15 s re-check).
 
 ## Observability
 
