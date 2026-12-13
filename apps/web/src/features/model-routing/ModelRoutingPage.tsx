@@ -13,7 +13,7 @@ import { Spinner } from '../../ui/Spinner';
 import { Textarea } from '../../ui/Textarea';
 import { TextField } from '../../ui/TextField';
 import { meQuery } from '../auth/queries';
-import { InstanceSettingsLayout } from '../source-control/InstanceSettingsLayout';
+import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { sessionKeys } from '../session/queries';
 
 const queryKey = ['settings', 'model-routing'] as const;

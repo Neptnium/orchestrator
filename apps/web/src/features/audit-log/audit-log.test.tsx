@@ -126,7 +126,13 @@ describe('opening the audit log', () => {
     const links = Array.from(
       document.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Settings sections"] a'),
     ).map((link) => link.textContent.trim());
-    expect(links).toEqual(['Agent accounts', 'Source control', 'Audit log', 'Single sign-on']);
+    expect(links).toEqual([
+      'Agent accounts',
+      'Source control',
+      'Audit log',
+      'Single sign-on',
+      'Model routing',
+    ]);
   });
 });
 
