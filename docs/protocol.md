@@ -4327,8 +4327,8 @@ credential delivery and the CLI sign-in flow.
 | `claude-code` | `anthropic` (Messages) | `ANTHROPIC_AUTH_TOKEN` | `ANTHROPIC_BASE_URL=<server>/api/model-gateway/anthropic`                                        |
 | `codex`       | `openai` (Responses)   | `OPENAI_API_KEY`       | `codex -c model_provider="model_gateway" -c model_providers.model_gateway.base_url=… app-server` |
 
-**Where the key comes from.** Direct routes without a credential alias
-ask the `AgentCredentialProvider` (`apps/server/src/agent-credentials/`),
+**Where the key comes from.** Direct routes using the operator-configured
+base URL without a credential alias ask the `AgentCredentialProvider` (`apps/server/src/agent-credentials/`),
 the interface that also serves the agent credential:
 
 ```ts
@@ -4347,7 +4347,8 @@ it is returned. The server asks when the runner starts the agent (a key: a
 gateway token, and `credentialFor` is not asked) and again at each request
 the gateway relays (no key, or one of another vendor: `key_not_configured`),
 so a changed or removed key takes effect at once. `DatabaseAgentCredentialProvider` (see "Agent accounts") answers the key of the user's default API-key account, and falls back to `EnvAgentCredentialProvider`, the server's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` (registered for redaction at start), when the user has no default account. Configured cloud providers and
-direct credential aliases instead use server environment credentials.
+direct credential aliases instead use server environment credentials. A
+direct route with a different base URL requires a server credential alias.
 
 **The gateway token.** When the runner asks for the agent credential (see
 "Agent credential") of a session that uses the gateway, the server

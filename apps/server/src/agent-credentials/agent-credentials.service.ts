@@ -158,7 +158,7 @@ export class AgentCredentialsService {
         );
       }
       const configured = selection?.upstream ?? null;
-      const useAccount = usesAgentApiKey(configured);
+      const useAccount = api !== null && usesAgentApiKey(this.config, api, configured);
       const apiKey = api !== null && useAccount ? await this.provider.apiKeyFor(subject) : null;
       const gateway =
         configured !== null && !useAccount

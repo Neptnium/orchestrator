@@ -46,6 +46,7 @@ import {
   type ModelRouteSelection,
   readModelRouting,
   residencyAllows,
+  usesAgentApiKey,
 } from './model-routing-settings.js';
 import { ModelProviderRefusal, prepareModelRequest } from './model-provider-request.js';
 import { type ModelProviderResponse, ModelProviderTransport } from './model-provider-transport.js';
@@ -340,20 +341,16 @@ export class ModelGatewayService implements OnModuleDestroy {
     access: ModelGatewayAccess,
   ): Promise<AgentApiKey | null> {
     const { upstream } = selection;
-    if (upstream?.provider === 'bedrock') return null;
-    if (
-      upstream?.provider === 'azure' ||
-      upstream?.provider === 'vertex' ||
-      upstream?.credentialAlias !== undefined
-    ) {
-      const value = this.config.modelGateway.credentials.key(
-        upstream.provider,
-        upstream.credentialAlias,
-      );
-      secrets.add(value);
-      return value === null ? null : { vendor: access.api, value, accountId: null };
+    if (usesAgentApiKey(this.config, access.api, upstream)) {
+      return this.credentials.apiKeyFor({ sessionId: access.sessionId, driver: access.driver });
     }
-    return this.credentials.apiKeyFor({ sessionId: access.sessionId, driver: access.driver });
+    if (upstream === null || upstream.provider === 'bedrock') return null;
+    const value = this.config.modelGateway.credentials.key(
+      upstream.provider,
+      upstream.credentialAlias,
+    );
+    secrets.add(value);
+    return value === null ? null : { vendor: access.api, value, accountId: null };
   }
 
   /**

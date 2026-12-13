@@ -57,6 +57,7 @@ const CAPABILITIES = ['agent_credential.fetch', 'model_gateway'];
 const ANTHROPIC_KEY = `dummy-anthropic-key-${randomUUID()}`;
 const ACCOUNT_KEY = ['sk', 'ant', `api03-Dummy${randomUUID().replaceAll('-', '')}Value`].join('-');
 const OPENAI_KEY = `dummy-openai-key-${randomUUID()}`;
+const ANTHROPIC_ALIAS_KEY = `dummy-anthropic-alias-${randomUUID()}`;
 const AZURE_KEY = `dummy-azure-key-${randomUUID()}`;
 const VERTEX_ACCOUNT = `dummy-vertex-account-${randomUUID()}`;
 const VERTEX_TOKEN = `dummy-vertex-token-${randomUUID()}`;
@@ -88,6 +89,7 @@ beforeAll(async () => {
     ANTHROPIC_API_KEY: ANTHROPIC_KEY,
     ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
     OPENAI_API_KEY: OPENAI_KEY,
+    ORCH_MODEL_GATEWAY_ANTHROPIC_API_KEY_EXAMPLE: ANTHROPIC_ALIAS_KEY,
     ORCH_MODEL_GATEWAY_AZURE_API_KEY_EXAMPLE: AZURE_KEY,
     ORCH_MODEL_GATEWAY_VERTEX_SERVICE_ACCOUNT: VERTEX_ACCOUNT,
     AWS_ACCESS_KEY_ID: AWS_KEY,
@@ -116,6 +118,7 @@ afterAll(async () => {
   for (const secret of [
     ANTHROPIC_KEY,
     ACCOUNT_KEY,
+    ANTHROPIC_ALIAS_KEY,
     OPENAI_KEY,
     SUBSCRIPTION,
     AZURE_KEY,
@@ -1105,6 +1108,14 @@ describe('regional model routing', () => {
       secret: ACCOUNT_KEY,
     });
     modelAccountId = account.id;
+    const originalUpstreams = test.config.modelGateway.upstreams;
+    test.config.modelGateway.upstreams = {
+      ...originalUpstreams,
+      anthropic: 'https://anthropic.example.com/relay',
+    };
+    restore.push(() => {
+      test.config.modelGateway.upstreams = originalUpstreams;
+    });
     await configure(settings);
     const { session, token } = await gatewaySession('claude-code');
     const answer = await gateway('/anthropic/v1/messages?beta=true', token, {
@@ -1148,6 +1159,7 @@ describe('regional model routing', () => {
       anthropic: {
         provider: 'anthropic',
         baseUrl: 'https://anthropic.example.com/redirect',
+        credentialAlias: 'EXAMPLE',
         regions: ['eu'],
         modelMap: {},
       },
@@ -1156,6 +1168,36 @@ describe('regional model routing', () => {
     await anthropicRefusal(redirect, 403, 'residency_denied');
     expect(redirect.headers.get('location')).toBeNull();
     expect(targets).toHaveLength(2);
+    expect(fake.requests[1]?.headers['x-api-key']).toBe(ANTHROPIC_ALIAS_KEY);
+  });
+
+  it('refuses to send a personal API key to an admin-configured base URL', async () => {
+    const { targets } = await providerFakes();
+    const account = await test.api.json<AgentAccount>('POST', '/api/agent-accounts', {
+      agent: 'claude-code',
+      secret: ACCOUNT_KEY,
+    });
+    modelAccountId = account.id;
+    const { session, token } = await gatewaySession('claude-code');
+    await configure({
+      ...defaults,
+      anthropic: {
+        provider: 'anthropic',
+        baseUrl: 'https://custom.example.com',
+        regions: [],
+        modelMap: {},
+      },
+    });
+
+    await anthropicRefusal(
+      await gateway('/anthropic/v1/messages', token, { model: 'requested' }),
+      409,
+      'key_not_configured',
+    );
+    expect(targets).toEqual([]);
+    await expect(credentialOf(session)).rejects.toThrow(/^credential 409:/);
+    const drivers = await test.api.json<DriverInfo[]>('GET', '/api/drivers');
+    expect(drivers.find(({ id }) => id === 'claude-code')?.available).toBe(false);
   });
 
   it('authenticates with Vertex and uses the regional inference and count endpoints', async () => {

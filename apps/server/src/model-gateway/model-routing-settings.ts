@@ -107,12 +107,23 @@ export function residencyAllows({ upstream, allowlists }: ModelRouteSelection): 
 }
 
 /**
- * Tells whether the route uses the session owner's API key through the account provider.
+ * Checks whether a route can use the session owner's API key.
+ * @param config - Server configuration, which pins the trusted direct endpoints.
+ * @param api - The gateway client API.
  * @param upstream - Explicit target, or null for the server default.
- * @returns True for a direct provider without a server credential alias.
+ * @returns True when the route uses the operator-configured endpoint and has no credential alias.
  */
-export function usesAgentApiKey(upstream: ModelUpstream | null): boolean {
-  return upstream === null || ('baseUrl' in upstream && upstream.credentialAlias === undefined);
+export function usesAgentApiKey(
+  config: AppConfig,
+  api: ModelGatewayApi,
+  upstream: ModelUpstream | null,
+): boolean {
+  return (
+    upstream === null ||
+    ('baseUrl' in upstream &&
+      upstream.credentialAlias === undefined &&
+      upstream.baseUrl === config.modelGateway.upstreams[api])
+  );
 }
 
 /**

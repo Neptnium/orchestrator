@@ -93,7 +93,7 @@ export async function driverAvailabilityFor(
     }
     const { upstream } = selection;
     if (upstream !== null) {
-      const available = usesAgentApiKey(upstream)
+      const available = usesAgentApiKey(config, api, upstream)
         ? account === undefined
           ? environmentKey !== null
           : accountReady && account.kind === 'api_key'

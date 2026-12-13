@@ -336,8 +336,11 @@ The settings page stores only routing metadata. A **Credential alias**
 `ORCH_MODEL_GATEWAY_VERTEX_SERVICE_ACCOUNT_EU` or
 `ORCH_MODEL_GATEWAY_AZURE_API_KEY_EU`. The two direct providers use
 `ORCH_MODEL_GATEWAY_ANTHROPIC_API_KEY_<ALIAS>` and
-`ORCH_MODEL_GATEWAY_OPENAI_API_KEY_<ALIAS>`. For Bedrock role assumption,
-the environment identity needs `sts:AssumeRole` on the configured role.
+`ORCH_MODEL_GATEWAY_OPENAI_API_KEY_<ALIAS>`. Direct routes using a different
+base URL from the operator-configured default require an alias. Personal
+API keys are sent only to that default base URL.
+
+For Bedrock role assumption, the environment identity needs `sts:AssumeRole` on the configured role.
 The inference identity needs access to the chosen models, including
 `bedrock:InvokeModelWithResponseStream` and `bedrock:CountTokens` when used.
 AWS and Google authentication calls carry credentials only.

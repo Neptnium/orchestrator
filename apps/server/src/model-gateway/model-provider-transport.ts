@@ -73,7 +73,7 @@ export class ModelProviderTransport {
     }
     const { token } = await client.getAccessToken();
     if (!token) throw new Error('Vertex AI credentials did not return an access token');
-    secrets.add(token);
+    secrets.addExpiring(token, new Date(client.credentials.expiry_date ?? Date.now() + 3_600_000));
     return token;
   }
 

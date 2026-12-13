@@ -286,7 +286,11 @@ function UpstreamFields({
       {provider !== 'default' && provider !== 'bedrock' && (
         <TextField
           label="Credential alias"
-          hint="Optional uppercase suffix for the provider’s server environment variable."
+          hint={
+            provider === 'anthropic' || provider === 'openai'
+              ? 'Use a server credential alias for URLs that differ from the server default. Enter the uppercase suffix of the environment variable.'
+              : 'Optional uppercase suffix for the provider’s server environment variable.'
+          }
           value={draft.credentialAlias}
           onChange={(event) => {
             set('credentialAlias', event.target.value);
