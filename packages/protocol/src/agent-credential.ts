@@ -19,10 +19,11 @@ import { RUNNER_AUTH_ERROR_CODES, RUNNER_AUTH_HTTP_STATUS } from './runner-token
  * Variables an agent credential may set in the agent process's environment.
  *
  * @remarks
- * Every name is one of `SECRET_ENV_NAMES`: the runner strips them from every
- * other child process, and a project variable cannot use them. Adding a name
- * is a protocol change; the drivers apply whatever variables the server
- * sends. A model gateway's base URL is not a variable: the runner builds it
+ * Every name is one of `SECRET_ENV_NAMES`. The runner filters inherited
+ * credentials and passes the sealed values to the agent process.
+ * `GEMINI_API_KEY` can also name an independent project variable. Gemini CLI
+ * always uses the account value from the sealed credential.
+ * The runner builds the base URL from the model gateway grant
  * (`ModelGatewayGrantSchema`).
  */
 export const AGENT_CREDENTIAL_ENV_NAMES = [

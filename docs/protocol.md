@@ -4469,8 +4469,11 @@ What the server adds to these rules (`apps/server/src/git-credentials/`, see
 
 A direct Gemini CLI credential carries `GEMINI_API_KEY` in the same sealed
 payload used by other agents. The runner puts it in the Gemini process
-environment. The server refuses this credential in gateway-only mode or
-under a model data-residency allowlist.
+environment. Existing `GEMINI_API_KEY` and `GOOGLE_API_KEY` project variables
+and MCP references remain valid. The sealed account key takes precedence in
+the Gemini CLI process, which clears its alternate `GOOGLE_API_KEY` variable.
+The server refuses this credential in gateway-only mode or under a model
+data-residency allowlist.
 
 What an agent CLI needs to reach its model (the Claude subscription token
 of `claude-code` sessions, or a model gateway token when the session's agent
