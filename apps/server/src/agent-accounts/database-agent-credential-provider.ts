@@ -73,10 +73,12 @@ export class DatabaseAgentCredentialProvider implements AgentCredentialProvider 
       const variables: AgentCredentialVariable[] =
         account.kind === 'cli_login'
           ? []
-          : [{
-              name: account.agent === 'gemini-cli' ? 'GEMINI_API_KEY' : 'CLAUDE_CODE_OAUTH_TOKEN',
-              value: this.open(account, subject),
-            }];
+          : [
+              {
+                name: account.agent === 'gemini-cli' ? 'GEMINI_API_KEY' : 'CLAUDE_CODE_OAUTH_TOKEN',
+                value: this.open(account, subject),
+              },
+            ];
       await tx
         .insertInto('agent_account_deliveries')
         .values({
@@ -109,7 +111,11 @@ export class DatabaseAgentCredentialProvider implements AgentCredentialProvider 
       return this.fallback.apiKeyFor(subject);
     }
     const vendor = account.provider ?? MODEL_GATEWAY_API_OF_DRIVER[subject.driver];
-    if (account.kind !== 'api_key' || vendor === null || (subject.api !== undefined && vendor !== subject.api))
+    if (
+      account.kind !== 'api_key' ||
+      vendor === null ||
+      (subject.api !== undefined && vendor !== subject.api)
+    )
       return null;
     return { vendor, value: this.open(account, subject), accountId: account.id };
   }
