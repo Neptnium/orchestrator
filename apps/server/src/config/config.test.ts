@@ -3,7 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
+import { MAX_BROWSER_FRAME_RATE } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
+import { LARGEST_BROWSER_FRAME_BYTES } from '../browser/frame-rate-limiter.js';
 import { DEFAULT_GITHUB_API_URL, loadConfig } from './config.js';
 
 const base = {
@@ -107,6 +109,37 @@ describe('config', () => {
     expect(() => loadConfig({ ...base, ORCH_RUNNER_INBOUND_TOTAL_FRAMES: '0' })).toThrow(
       /ORCH_RUNNER_INBOUND_TOTAL_FRAMES/,
     );
+  });
+
+  it('caps the rate of a browser stream by default, as the Compose example says', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    expect(loadConfig(base).browserRelay).toEqual({
+      framesPerSecond: Number(example.ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND),
+      bytesPerSecond: Number(example.ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND),
+    });
+    expect(loadConfig(base).browserRelay).toEqual({
+      framesPerSecond: 2 * MAX_BROWSER_FRAME_RATE,
+      bytesPerSecond: 8 * 1024 ** 2,
+    });
+    expect(
+      loadConfig({
+        ...base,
+        ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: '5',
+        ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: String(LARGEST_BROWSER_FRAME_BYTES),
+      }).browserRelay,
+    ).toEqual({ framesPerSecond: 5, bytesPerSecond: LARGEST_BROWSER_FRAME_BYTES });
+    expect(() => loadConfig({ ...base, ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: '0' })).toThrow(
+      /ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND/,
+    );
+    // Below the largest valid frame, such a frame could never pass.
+    expect(() =>
+      loadConfig({
+        ...base,
+        ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: String(LARGEST_BROWSER_FRAME_BYTES - 1),
+      }),
+    ).toThrow(/ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND/);
   });
 
   it('SEC-09: allows runner clocks 5 minutes ahead by default, as the Compose example says', () => {

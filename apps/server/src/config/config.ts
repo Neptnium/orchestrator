@@ -3,6 +3,12 @@ import { BlockList, isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { MAX_ARTIFACT_BYTES } from '@app/protocol';
 import { z } from 'zod';
+import {
+  DEFAULT_RELAY_BYTES_PER_SECOND,
+  DEFAULT_RELAY_FRAMES_PER_SECOND,
+  type FrameRateLimits,
+  LARGEST_BROWSER_FRAME_BYTES,
+} from '../browser/frame-rate-limiter.js';
 import { type EnvironmentKeys, readEnvironmentKeys } from '../environment/environment-cipher.js';
 import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
 import { loadPushConfig, type PushConfig } from '../notifications/push-config.js';
@@ -179,6 +185,16 @@ const ConfigSchema = z.object({
     .min(1024)
     .default(128 * 1024 ** 2),
   ORCH_RUNNER_INBOUND_TOTAL_FRAMES: z.coerce.number().int().min(1).default(16384),
+  ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(DEFAULT_RELAY_FRAMES_PER_SECOND),
+  ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: z.coerce
+    .number()
+    .int()
+    .min(LARGEST_BROWSER_FRAME_BYTES)
+    .default(DEFAULT_RELAY_BYTES_PER_SECOND),
   ORCH_RUNNER_CLOCK_SKEW_SECONDS: z.coerce.number().int().min(1).default(300),
   ORCH_USAGE_ACCOUNTS_PER_DRIVER: z.coerce.number().int().min(1).default(10),
   ORCH_PUSH_SUBSCRIPTIONS_PER_USER: z.coerce.number().int().min(1).default(10),
@@ -331,6 +347,11 @@ export interface AppConfig {
   runnerChunks: { maxEventBytes: number; maxTotalBytes: number };
   /** Runner frames received and not handled yet, per connection and across connections (SEC-02). */
   runnerInbound: InboundLimits;
+  /**
+   * Most frames, and bytes, of one live browser stream the server relays
+   * per second; the excess is dropped (see `FrameRateLimiter`).
+   */
+  browserRelay: FrameRateLimits;
   /**
    * How far ahead of the server's clock a runner event's `ts` may be, in
    * seconds. A later event fails its session (SEC-09): the runner's `ts`
@@ -485,6 +506,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       connectionFrames: c.ORCH_RUNNER_INBOUND_CONNECTION_FRAMES,
       totalBytes: c.ORCH_RUNNER_INBOUND_TOTAL_BYTES,
       totalFrames: c.ORCH_RUNNER_INBOUND_TOTAL_FRAMES,
+    },
+    browserRelay: {
+      framesPerSecond: c.ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND,
+      bytesPerSecond: c.ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND,
     },
     runnerClockSkewSeconds: c.ORCH_RUNNER_CLOCK_SKEW_SECONDS,
     usage: { maxAccountsPerDriver: c.ORCH_USAGE_ACCOUNTS_PER_DRIVER },

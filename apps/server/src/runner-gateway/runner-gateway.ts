@@ -366,7 +366,8 @@ export class RunnerGateway {
       const frame = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
       if (isBinary) {
         // Browser frames are valid only after a stream starts here. The relay
-        // forwards them immediately to viewers with space in their send buffers.
+        // forwards them immediately, within each stream's rate cap, to viewers
+        // with space in their send buffers.
         // Any frames retained for deferred handling must use the inbound budget.
         const expected =
           connection.ready &&

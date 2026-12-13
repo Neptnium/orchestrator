@@ -26,6 +26,7 @@ import { RunnerGateway } from '../runner-gateway/runner-gateway.js';
 import type { RunnerLink } from '../runner-gateway/runner-link.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { BrowserRequests } from './browser-requests.js';
+import { FrameRateLimiter } from './frame-rate-limiter.js';
 import {
   cookieValue,
   isOwnOrigin,
@@ -41,6 +42,8 @@ const AUTH_POLL_MS = 1000;
 const SAFETY_POLL_MS = 10_000;
 /** Largest message a viewer may send. It has nothing to send: more closes its socket. */
 const VIEWER_MAX_PAYLOAD_BYTES = 1024;
+/** How often the frames a stream's rate cap dropped are logged, at most: one line per stream. */
+const DROPPED_FRAMES_LOG_MS = 10_000;
 
 /** Answer of an instance that does not hold the runner's socket, or while the runner is away. */
 const RUNNER_UNAVAILABLE: BrowserError = {
@@ -82,6 +85,11 @@ interface Watch {
   starting: string | null;
   /** Latest frame of the stream, for a viewer who joins a page that does not change. */
   latest: Uint8Array | null;
+  /**
+   * Rate cap of its frames. One per watched session, kept across the streams
+   * started for it: a runner that reconnects does not get a fresh allowance.
+   */
+  rate: FrameRateLimiter;
 }
 
 /**
@@ -97,6 +105,11 @@ interface Watch {
  * - **Frames flow only while somebody watches.** The first viewer of a
  *   session makes the server send `screencast_start`; the last one leaving,
  *   `screencast_stop`.
+ * - **A runner cannot make the server relay more than a cap.** Every frame
+ *   of a stream passes a rate cap of frames and bytes per second
+ *   (`ORCH_BROWSER_RELAY_MAX_*`, see {@link FrameRateLimiter}) before it is
+ *   kept or relayed. The excess is dropped, never queued, and counted in a
+ *   log line at most every ten seconds per stream.
  * - **A slow viewer drops frames, alone.** A frame is written to a viewer
  *   only while its socket has room (`canSendBrowserFrame`); the others get
  *   every frame, at once.
@@ -155,6 +168,9 @@ export class BrowserRelay implements OnModuleDestroy {
       setInterval(() => {
         for (const sessionId of this.watches.keys()) void this.checkSession(sessionId);
       }, SAFETY_POLL_MS),
+      setInterval(() => {
+        for (const watch of this.watches.values()) this.reportDropped(watch);
+      }, DROPPED_FRAMES_LOG_MS),
     ];
     for (const timer of this.timers) timer.unref();
   }
@@ -279,7 +295,8 @@ export class BrowserRelay implements OnModuleDestroy {
    * watched through this very connection (so it is a session of that
    * runner's sandbox), and its stream is the one this server started for
    * that session. Anything else is dropped: a sandbox cannot show its
-   * pictures to the viewers of another session.
+   * pictures to the viewers of another session. A frame of the stream
+   * above its rate cap is dropped too, before it is kept or relayed.
    *
    * @param link - Connection the frame arrived on.
    * @param data - The frame's bytes.
@@ -296,14 +313,14 @@ export class BrowserRelay implements OnModuleDestroy {
     }
     const watch = this.watches.get(meta.sessionId);
     if (watch === undefined || watch.link !== link) return true;
-    if (meta.streamId === watch.starting) {
-      // The runner's first picture overtook its answer (frames skip the
-      // queue of its messages): kept, and shown right after `ready`.
-      watch.latest = data;
-      return true;
-    }
-    if (meta.streamId !== watch.streamId) return true;
+    const starting = meta.streamId === watch.starting;
+    if (!starting && meta.streamId !== watch.streamId) return true;
+    // The runner limits its rate itself; this server does not rely on it.
+    if (!watch.rate.admit(data.byteLength, performance.now())) return true;
     watch.latest = data;
+    // The runner's first picture overtook its answer (frames skip the queue
+    // of its messages): kept, and shown right after `ready`.
+    if (starting) return true;
     for (const viewer of watch.viewers) this.frame(viewer, data);
     return true;
   }
@@ -395,6 +412,7 @@ export class BrowserRelay implements OnModuleDestroy {
         streamId: null,
         starting: null,
         latest: null,
+        rate: new FrameRateLimiter(this.config.browserRelay, performance.now()),
       };
       this.watches.set(session.id, watch);
     }
@@ -433,6 +451,7 @@ export class BrowserRelay implements OnModuleDestroy {
    * @param watch - The session, already removed from the watched ones.
    */
   private stop(watch: Watch): void {
+    this.reportDropped(watch);
     const { link } = watch;
     const streamId = watch.streamId ?? watch.starting;
     watch.latest = null;
@@ -444,6 +463,25 @@ export class BrowserRelay implements OnModuleDestroy {
       requestId: randomUUID(),
       sessionId: watch.sessionId,
       request: { op: 'screencast_stop', streamId },
+    });
+  }
+
+  /**
+   * Logs how many frames of a stream its rate cap dropped since the last
+   * line, if any: counts and ids only, never a frame or its metadata.
+   *
+   * @param watch - The watched session.
+   */
+  private reportDropped(watch: Watch): void {
+    const dropped = watch.rate.takeDropped();
+    if (dropped === null) return;
+    this.logger.warn('browser frames dropped above the rate cap', {
+      sessionId: watch.sessionId,
+      sandboxId: watch.sandboxId,
+      droppedFrames: dropped.frames,
+      droppedBytes: dropped.bytes,
+      maxFramesPerSecond: this.config.browserRelay.framesPerSecond,
+      maxBytesPerSecond: this.config.browserRelay.bytesPerSecond,
     });
   }
 
@@ -494,7 +532,7 @@ export class BrowserRelay implements OnModuleDestroy {
   private frame(viewer: Viewer, data: Uint8Array): void {
     const { socket } = viewer;
     if (socket.readyState !== socket.OPEN) return;
-    // The rate was limited by the runner: only this socket's buffer decides.
+    // The stream's rate was capped in `onFrame`: only this socket's buffer decides.
     if (!canSendBrowserFrame(socket.bufferedAmount, Infinity)) return;
     socket.send(data, { binary: true });
   }
