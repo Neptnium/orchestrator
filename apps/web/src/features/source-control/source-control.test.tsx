@@ -1001,9 +1001,7 @@ describe('connecting GitLab', () => {
     await waitFor(
       () => sent(app, 'GET', SOURCE_CONTROL_CONNECTIONS_PATH).length === 3 && listIsIdle(),
     );
-    await act(async () => {
-      late.release();
-    });
+    late.release();
     await settle();
     expect(card('gitlab.com').textContent).toContain('Action required');
     expect(hasText('5 connections')).toBe(true);
