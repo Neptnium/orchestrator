@@ -18,6 +18,8 @@ export interface SandboxSpec {
   sandboxId: string;
   /** Container image reference. */
   image: string;
+  /** Configured image reference for diagnostics when creating from a verified ID. */
+  imageReference?: string;
   /** Check that the runner bundle still exists before starting a custom image. */
   verifyRunner?: boolean;
   /** Require this existing workspace volume when recreating the compute unit. */
@@ -162,7 +164,10 @@ export async function createSandbox(
   imageName = spec.image,
 ): Promise<SandboxHandle> {
   const image = await provider.resolveRunnerImage?.(spec.image, agents, signal, imageName);
-  return provider.create(image === undefined ? spec : { ...spec, image }, signal);
+  return provider.create(
+    image === undefined ? spec : { ...spec, image, imageReference: imageName },
+    signal,
+  );
 }
 
 /**

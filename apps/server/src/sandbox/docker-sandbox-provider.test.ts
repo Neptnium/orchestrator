@@ -17,6 +17,7 @@ import {
   sandboxVolumeName,
 } from './docker-sandbox-provider.js';
 import {
+  createSandbox,
   SandboxImageError,
   SandboxImageIncompatibleError,
   SandboxImageMissingError,
@@ -87,6 +88,7 @@ let server: Server;
 let requests: Recorded[] = [];
 let routes: Route[] = [];
 let provider: DockerSandboxProvider;
+const dockerLog = vi.fn<(message: string) => void>();
 
 function route(method: string, path: string | RegExp, reply: Reply): void {
   routes.push((req) => {
@@ -127,6 +129,7 @@ beforeAll(async () => {
     dockerHost: `tcp://127.0.0.1:${port}`,
     network: 'orch-sandboxes',
     instanceId: INSTANCE,
+    logger: { log: dockerLog, warn: vi.fn() },
   });
 });
 
@@ -141,6 +144,7 @@ afterAll(async () => {
 beforeEach(() => {
   requests = [];
   routes = [];
+  dockerLog.mockClear();
 });
 
 describe('runner image compatibility', () => {
@@ -397,14 +401,27 @@ describe('project images (fake Docker API)', () => {
 
 describe('DockerSandboxProvider (fake Docker API)', () => {
   it('creates a labeled volume, then the container, keeping env out of URLs', async () => {
+    const imageId = `sha256:${'a'.repeat(64)}`;
+    route('GET', `/images/${spec.image}/json`, {
+      status: 200,
+      json: {
+        Id: imageId,
+        Config: { Labels: { [SANDBOX_RUNNER_EPOCH_LABEL]: SANDBOX_RUNNER_EPOCH } },
+      },
+    });
     route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
     route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
     route('POST', '/containers/create', { status: 201, json: { Id: 'abc', Warnings: [] } });
 
-    const handle = await provider.create({ ...spec, command: ['sleep', 'infinity'] });
+    const handle = await createSandbox(
+      provider,
+      { ...spec, command: ['sleep', 'infinity'] },
+      false,
+    );
     expect(handle).toEqual({ sandboxId: SANDBOX_ID, providerRef: CONTAINER, volumeRef: VOLUME });
 
     expect(requests.map((r) => `${r.method} ${r.url.split('?')[0] ?? ''}`)).toEqual([
+      `GET /images/${spec.image}/json`,
       'POST /volumes/create',
       `GET /volumes/${VOLUME}`,
       'POST /containers/create',
@@ -413,10 +430,10 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
       expect(r.url).not.toContain(SECRET);
       expect(r.url).not.toContain('ORCH_RUNNER_TOKEN');
     }
-    const create = requests[2]!;
+    const create = requests[3]!;
     expect(new URL(create.url, 'http://x').searchParams.toString()).toBe(`name=${CONTAINER}`);
 
-    const volumeBody = JSON.parse(requests[0]!.body) as Record<string, unknown>;
+    const volumeBody = JSON.parse(requests[1]!.body) as Record<string, unknown>;
     expect(volumeBody).toEqual({ Name: VOLUME, Labels: ownLabels });
 
     const body = JSON.parse(create.body) as {
@@ -428,10 +445,13 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     };
     expect(body).not.toHaveProperty('name');
     expect(body).not.toHaveProperty('_query');
-    expect(body.Image).toBe('orch-sandbox:test');
+    expect(body.Image).toBe(imageId);
     expect(body.Env).toEqual([`ORCH_RUNNER_TOKEN=${SECRET}`, 'ORCH_SERVER_URL=http://server:8080']);
     expect(body.Cmd).toEqual(['sleep', 'infinity']);
-    expect(body.Labels).toEqual(ownLabels);
+    expect(body.Labels).toEqual({ ...ownLabels, 'orch.sandbox.image': spec.image });
+    expect(dockerLog).toHaveBeenCalledWith(
+      `Created sandbox container ${CONTAINER} (image ${spec.image}, ID ${imageId})`,
+    );
     expect(body.HostConfig).toEqual({
       NetworkMode: 'orch-sandboxes',
       CapDrop: ['NET_RAW'],

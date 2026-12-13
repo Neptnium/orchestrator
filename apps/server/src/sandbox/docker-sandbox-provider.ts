@@ -18,6 +18,7 @@ import {
   LABEL_MANAGED,
   LABEL_ROLE,
   LABEL_SANDBOX_ID,
+  LABEL_SANDBOX_IMAGE,
   SANDBOX_DATA_DIR,
   SANDBOX_ID_PATTERN,
 } from './sandbox-resources.js';
@@ -620,7 +621,10 @@ export class DockerSandboxProvider implements SandboxProvider {
     const body: Docker.ContainerCreateOptions = {
       Image: spec.image,
       Env: Object.entries(spec.env).map(([key, value]) => `${key}=${value}`),
-      Labels: labels,
+      Labels:
+        spec.imageReference === undefined
+          ? labels
+          : { ...labels, [LABEL_SANDBOX_IMAGE]: spec.imageReference },
       HostConfig: {
         // A restricted sandbox's network is internal: no route out but the
         // egress proxy and the server, its only other members.
@@ -658,7 +662,11 @@ export class DockerSandboxProvider implements SandboxProvider {
           }),
         signal,
       );
-      this.logger?.log(`Created sandbox container ${handle.providerRef} (image ${spec.image})`);
+      const image =
+        spec.imageReference === undefined || spec.imageReference === spec.image
+          ? spec.image
+          : `${spec.imageReference}, ID ${spec.image}`;
+      this.logger?.log(`Created sandbox container ${handle.providerRef} (image ${image})`);
       return handle;
     } catch (error) {
       if (statusCodeOf(error) !== 409) {
