@@ -62,5 +62,5 @@ export function updateMockScenario(
   options: MockApiOptions,
 ): MockApiOptions {
   const update = (findRoute(request, true) ?? findRoute(request, false))?.route.update;
-  return update === undefined ? options : { ...options, ...update(response) };
+  return update === undefined ? options : { ...options, ...update(response, request, options) };
 }
