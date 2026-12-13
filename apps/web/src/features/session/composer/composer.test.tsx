@@ -360,6 +360,49 @@ describe('composer attachments', () => {
     expect(deletes()).toHaveLength(1);
   });
 
+  it('locks the files of a prompt on its way, so removing one cannot fail it (review: delete race)', async () => {
+    const { upload, uploads } = manualUploader();
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const requests = renderComposer(upload, 'ready', (path) =>
+      path.endsWith('/prompts') ? held : undefined,
+    );
+    const deletes = () =>
+      requests.filter(
+        ({ method, path }) => method === 'DELETE' && path.startsWith('/api/attachments/'),
+      );
+    typeInto(messageBox(), 'Voici la trace.');
+    pickFiles([file('trace-1.gpx')]);
+    await act(async () => {
+      uploads[0]!.resolve(refFor(1, 'trace-1.gpx'));
+      await Promise.resolve();
+    });
+    click(named<HTMLButtonElement>('button', 'Send')!);
+    await waitFor(() => requests.find((request) => request.path.endsWith('/prompts')));
+
+    // The prompt names trace-1.gpx: deleting it now would make the server refuse the prompt.
+    const locked = named<HTMLButtonElement>('button', 'Remove trace-1.gpx')!;
+    expect(locked.disabled).toBe(true);
+    click(locked);
+    // A file added meanwhile stays editable.
+    pickFiles([file('trace-2.gpx')]);
+    await act(async () => {
+      uploads[1]!.resolve(refFor(2, 'trace-2.gpx'));
+      await Promise.resolve();
+    });
+    expect(named<HTMLButtonElement>('button', 'Remove trace-2.gpx')!.disabled).toBe(false);
+    await settle();
+    expect(deletes()).toEqual([]);
+
+    release();
+    await waitFor(() => !hasText('trace-1.gpx'));
+    click(named<HTMLButtonElement>('button', 'Remove trace-2.gpx')!);
+    await waitFor(() => deletes().length === 1);
+    expect(deletes()[0]?.path).toBe(`/api/attachments/${refFor(2, 'trace-2.gpx').id}`);
+  });
+
   it('keeps the settings for when the agent has started (the runner announces them)', async () => {
     const { upload } = manualUploader();
     renderComposer(upload, 'provisioning');
