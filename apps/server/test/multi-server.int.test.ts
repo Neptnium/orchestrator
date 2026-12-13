@@ -15,6 +15,7 @@ import {
   encodeBrowserFrame,
   runnerArtifactUploadPath,
   runnerEnvironmentPath,
+  SESSION_RECOVERY_CAPABILITY,
   type BrowserRequestMessage,
   type BrowserViewerMessage,
   type EventBody,
@@ -1164,6 +1165,54 @@ describe('two servers', () => {
       `/api/artifacts/${page.artifacts[0]?.id ?? ''}/content`,
     );
     expect(Buffer.from(await content.arrayBuffer()).equals(body)).toBe(true);
+  });
+
+  it('recovers a lost runner buffer when the runner reconnects through another server', async () => {
+    const { session, runner: old } = await attached(a, apiB, [SESSION_RECOVERY_CAPABILITY]);
+    const sandboxId = session.sandboxId ?? '';
+    const before = await sandboxRow(sandboxId);
+    expect(before.runner_server_id).toBe(serverId(a));
+
+    const replacement = new FakeRunner(b.url, sandboxId, provider.tokenOf(sandboxId));
+    cleanups.push(() => replacement.close());
+    await replacement.connect([], [SESSION_RECOVERY_CAPABILITY], [session.id]);
+    expect(replacement.acked.get(session.id)).toBe(3);
+    expect(await replacement.nextCommand('session.attach')).toMatchObject({
+      nextSeq: 4,
+      recovery: true,
+    });
+    expect((await sandboxRow(sandboxId)).runner_server_id).toBe(serverId(b));
+    expect(
+      await a.app.get(SandboxesService).runnerGrantRefusal({
+        sandboxId,
+        generation: before.generation,
+        scopes: ['events'],
+        connectionId: before.runner_connection_id ?? '',
+      }),
+    ).toBe('replaced');
+    await waitFor(
+      () => (old.socket?.readyState === WebSocket.CLOSED ? true : undefined),
+      'old runner closed on server A',
+    );
+
+    await replacement.emit(session.id, 4, [
+      {
+        type: 'session.ready',
+        payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 'test' },
+      },
+    ]);
+    const events = await db
+      .selectFrom('session_events')
+      .select(['seq', 'type'])
+      .where('session_id', '=', session.id)
+      .orderBy('seq')
+      .execute();
+    expect(events).toEqual([
+      { seq: 1, type: 'session.created' },
+      { seq: 2, type: 'session.ready' },
+      { seq: 3, type: 'session.recovering' },
+      { seq: 4, type: 'session.ready' },
+    ]);
   });
 
   it('keeps a replaced connection refused after its replacement disconnects', async () => {

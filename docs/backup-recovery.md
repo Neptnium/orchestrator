@@ -81,11 +81,17 @@ Project orchestrators receive a bounded excerpt of their recent history
 with the first new prompt.
 Resend any work that was in progress or still queued.
 
-If the workspace cannot be verified or the sandbox volume disappeared,
-the timeline gives the reason the session ended. Read the saved history
-and start a new session, or restart the project orchestrator. Local work
-lost with the volume can only be
-recovered from copies you kept, such as a push or an artifact.
+Buffer recovery uses the same runner handshake on Docker and Kubernetes.
+It also works when the runner reconnects through another server because
+the current runner connection is recorded in Postgres.
+
+Docker reports a missing named volume explicitly when its container is
+gone. Kubernetes reports a missing Pod as a disappeared sandbox. If a
+connected runner loses its buffer and cannot verify its workspace, the
+session ends on either provider. Read the saved history and start a new
+session, or restart the project orchestrator. Local work lost with the
+volume can only be recovered from copies you kept, such as a push or an
+artifact.
 
 The isolated test uses fake agents and local services, deliberately loses a
 runner buffer and a sandbox volume, and restores a saved timeline and

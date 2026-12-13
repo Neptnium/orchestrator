@@ -734,9 +734,10 @@ and browser. The replacement runner starts at the next seq and writes
 `session.ready` when the new agent is available.
 
 `session.stopped` / `session.crashed` / `session.failed`: terminal, server
-written. A missing sandbox volume uses crash reason `volume_missing`.
-A live runner that lost its buffer and cannot verify its workspace uses
-failure reason `workspace_unavailable`.
+written. Docker reports `volume_missing` if it confirms the volume of a
+missing container is gone. Kubernetes handles a missing Pod as a disappeared
+sandbox. On either provider, a connected runner that lost its buffer and
+cannot verify its workspace uses failure reason `workspace_unavailable`.
 
 ```json
 { "reason": "user" }

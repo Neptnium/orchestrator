@@ -445,15 +445,19 @@ task projections. If the socket drops before the replacement attach is
 applied, the durable command is sent again. Git configuration is refreshed
 in the existing checkout and the agent starts a new conversation there.
 For project orchestrators, the replacement receives the same bounded
-Postgres context as a manual restart. The Postgres transcript remains visible. Uncommitted events and interrupted
-or queued work cannot be reconstructed safely.
+Postgres context as a manual restart. The Postgres transcript remains
+visible. Uncommitted events and interrupted or queued work cannot be
+reconstructed safely. The recovery transaction checks the runner's stored
+connection grant, so the fence also holds when it reconnects through
+another server.
 
-A disappeared volume makes a missing container's crash report
-`volume_missing`. A connected runner that cannot verify a workspace after
-buffer loss receives no replacement attach. The server marks the history
-incomplete, ends that session with `workspace_unavailable` and schedules
-cleanup when it was the sandbox's last live session. A pending stop keeps
-ownership of its terminal transition.
+Docker reports `volume_missing` when it confirms the named volume of a
+missing container is gone. Kubernetes reports a missing Pod through the
+ordinary sandbox crash path. On either provider, when a connected runner
+loses its buffer and cannot verify its workspace, the server marks the
+history incomplete, ends the session with `workspace_unavailable` and
+schedules cleanup if this was the sandbox's last live session. A pending
+stop keeps ownership of its terminal transition.
 
 On every (re)connection: runner `hello {sessions: [{sessionId, lastSeq}]}` →
 server `welcome {acked: {sessionId: lastStoredSeq}}` → runner resends every
