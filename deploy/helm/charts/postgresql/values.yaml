@@ -1,0 +1,15 @@
+image: postgres:17.12-alpine3.25
+auth:
+  user: orch
+  database: orch
+  existingSecret: ''
+  passwordKey: POSTGRES_PASSWORD
+persistence:
+  storageClass: ''
+  size: 10Gi
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    memory: 1Gi

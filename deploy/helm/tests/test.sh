@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+expected_version=v4.3.1
+if ! command -v helm >/dev/null; then
+  if [[ ${CI:-} == true ]]; then
+    printf '%s\n' 'Skipping Helm chart tests: helm is not installed.'
+    exit 0
+  fi
+  printf 'Install Helm %s to run the chart tests.\n' "$expected_version" >&2
+  exit 1
+fi
+
+version=$(helm version --template '{{.Version}}')
+if [[ $version != "$expected_version" ]]; then
+  printf 'Helm chart tests require %s; found %s.\n' "$expected_version" "$version" >&2
+  exit 1
+fi
+
+tests=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+chart="$tests/.."
+kube_version=1.30.0
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+
+for scenario in external bundled; do
+  values="$tests/$scenario.yaml"
+  helm lint "$chart" --strict --kube-version "$kube_version" -f "$values"
+  helm template chart "$chart" --namespace chart-app --kube-version "$kube_version" \
+    -f "$values" > "$temp/$scenario.snap"
+  if [[ ${1:-} == --update ]]; then
+    cp "$temp/$scenario.snap" "$tests/$scenario.snap"
+  else
+    diff -u "$tests/$scenario.snap" "$temp/$scenario.snap"
+  fi
+done
+
+reject() {
+  local scenario=$1 setting=$2 property=$3
+  if helm template chart "$chart" --kube-version "$kube_version" \
+    -f "$tests/$scenario.yaml" --set "$setting" > "$temp/rejection" 2>&1; then
+    printf 'Expected the chart to reject %s.\n' "$property" >&2
+    exit 1
+  fi
+  if ! grep -Fq "$property" "$temp/rejection"; then
+    cat "$temp/rejection" >&2
+    exit 1
+  fi
+}
+
+reject external database.url=inline-value 'additional properties'
+reject external sandbox.enabled=true /sandbox/image
+reject external ingress.enabled=true /ingress/host
+reject bundled postgresql.auth.existingSecret= /postgresql/auth/existingSecret
+printf '%s\n' 'Helm lint, render snapshots and schema checks passed.'

@@ -15,6 +15,9 @@ License: **TODO, not chosen yet.**
 
 ## Quick start
 
+Use the [installer](docs/install.md) to start Docker Compose with generated
+credentials, or follow the manual steps below. The guide also covers Kubernetes.
+
 Requirements: Docker with Compose v2.
 
 ```bash

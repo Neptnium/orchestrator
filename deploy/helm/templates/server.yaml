@@ -1,0 +1,154 @@
+{{- $name := include "orch.serverName" . -}}
+{{- $origin := include "orch.publicOrigin" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orch.serverSelector" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "orch.serverSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "orch.serverSelector" . | nindent 8 }}
+        orch.instance: {{ include "orch.instanceId" . | quote }}
+    spec:
+      {{- if .Values.sandbox.enabled }}
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
+      {{- with .Values.server.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: {{ required "server.image must name the server image" .Values.server.image | quote }}
+          imagePullPolicy: {{ .Values.server.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 3000
+          {{- with .Values.server.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . | quote }}
+          {{- end }}
+          env:
+            - name: ORCH_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "database.existingSecret must contain the database URL" .Values.database.existingSecret | quote }}
+                  key: {{ .Values.database.key | quote }}
+            - name: ORCH_LISTEN_HOST
+              value: '0.0.0.0'
+            - name: ORCH_LISTEN_PORT
+              value: '3000'
+            - name: ORCH_WEB_DIST
+              value: /app/web
+            - name: ORCH_BLOB_DIR
+              value: /var/lib/orch/blobs
+            - name: ORCH_PUBLIC_ORIGIN
+              value: {{ $origin | quote }}
+            - name: ORCH_COOKIE_SECURE
+              value: {{ hasPrefix "https://" $origin | toString | quote }}
+            - name: ORCH_INSTANCE_ID
+              value: {{ include "orch.instanceId" . | quote }}
+            {{- if .Values.sandbox.enabled }}
+            - name: ORCH_SANDBOX_PROVIDER
+              value: kubernetes
+            - name: ORCH_KUBERNETES_NAMESPACE
+              value: {{ include "orch.sandboxNamespace" . | quote }}
+            - name: ORCH_KUBERNETES_SERVER_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: ORCH_KUBERNETES_SERVER_PORT
+              value: '3000'
+            - name: ORCH_RUNNER_SERVER_URL
+              value: {{ printf "ws://%s.%s.svc:3000" $name .Release.Namespace | quote }}
+            - name: ORCH_KUBERNETES_VOLUME_MIB
+              value: {{ .Values.sandbox.volumeMiB | toString | quote }}
+            {{- with .Values.sandbox.storageClass }}
+            - name: ORCH_KUBERNETES_STORAGE_CLASS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.egressCidrs }}
+            - name: ORCH_KUBERNETES_EGRESS_CIDRS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: ORCH_SANDBOX_IMAGE
+              value: {{ .Values.sandbox.image | quote }}
+            {{- with .Values.sandbox.agentsImage }}
+            - name: ORCH_SANDBOX_AGENTS_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: ORCH_SANDBOX_CPUS
+              value: {{ .Values.sandbox.cpus | toString | quote }}
+            - name: ORCH_SANDBOX_MEMORY_MB
+              value: {{ .Values.sandbox.memoryMiB | toString | quote }}
+            - name: ORCH_MAX_SANDBOXES
+              value: {{ .Values.sandbox.maxActive | toString | quote }}
+            {{- else }}
+            - name: ORCH_SANDBOX_PROVIDER
+              value: docker
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /api/health/live
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /api/health/live
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /api/health/ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+          volumeMounts:
+            - name: blobs
+              mountPath: /var/lib/orch/blobs
+      volumes:
+        - name: blobs
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-blob" $name) .Values.server.blobs.existingClaim | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "orch.serverSelector" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "orch.serverSelector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

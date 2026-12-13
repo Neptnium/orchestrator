@@ -1,0 +1,7 @@
+server:
+  image: registry.example.com/orch/server:0.1.0
+  blobs:
+    existingClaim: test-blobs
+database:
+  existingSecret: test-external-db
+  key: url

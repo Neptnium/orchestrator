@@ -1,0 +1,10 @@
+apiVersion: v2
+name: orch
+description: Server and web UI with optional Kubernetes sandboxes and PostgreSQL
+type: application
+version: 0.1.0
+kubeVersion: '>=1.30.0-0'
+dependencies:
+  - name: postgresql
+    version: 0.1.0
+    condition: postgresql.enabled
