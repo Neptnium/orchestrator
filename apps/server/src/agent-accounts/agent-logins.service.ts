@@ -1,0 +1,648 @@
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+import { BlockList, isIP } from 'node:net';
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  ACTIVE_AGENT_LOGIN_STATUSES,
+  AGENT_HOME_DIR,
+  AGENT_HOME_ENV,
+  AGENT_LOGIN_ENV,
+  AGENT_LOGIN_TTL_MS,
+  type AgentAccountAgent,
+  type AgentLogin,
+  type AgentLoginFailureCode,
+  isAgentLoginUrl,
+  type RunnerAgentLoginCodeResponse,
+  type RunnerAgentLoginPrompt,
+  type RunnerAgentLoginResult,
+} from '@app/protocol';
+import { sql } from 'kysely';
+import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
+import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { DATABASE, type Db, type Tx } from '../db/database.js';
+import type { AgentLoginRow } from '../db/schema.js';
+import { SealedValueError } from '../environment/environment-cipher.js';
+import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
+import { bearerToken } from '../sandboxes/runner-tokens.js';
+import { agentAccountError, AgentAccountsService } from './agent-accounts.service.js';
+import { agentLoginView } from './agent-login-view.js';
+
+/** Most sign-ins running at once on the server, every user included. */
+export const MAX_ACTIVE_AGENT_LOGINS = 8;
+
+/** Why a sign-in runner's request is refused. */
+export type AgentLoginRunnerRefusal = 'unauthorized' | 'login_closed';
+
+/** The answer to a sign-in runner presenting its token. */
+export type AgentLoginRunnerAuthorization =
+  | { readonly ok: true; readonly login: AgentLoginRow }
+  | { readonly ok: false; readonly code: AgentLoginRunnerRefusal };
+
+/** Thrown when a sign-in runner's report is not acceptable; answered 400. */
+export class AgentLoginReportRefused extends Error {
+  /**
+   * Builds the refusal.
+   *
+   * @param message - Why, without quoting what the runner sent.
+   */
+  constructor(message: string) {
+    super(message);
+    this.name = 'AgentLoginReportRefused';
+  }
+}
+
+/**
+ * CLI sign-ins of agent accounts (docs/protocol.md, "Agent accounts",
+ * "Signing in with the CLI").
+ *
+ * @remarks
+ * A sign-in is a row of `agent_logins` and a short-lived container
+ * (`orch-sbx-<sign-in id>`, the agents image) that mounts the account's
+ * credential volume. Its runner runs the unmodified CLI's own login and
+ * relays, through the runner routes, only the address the CLI printed (and
+ * Codex's one-time code); it takes the code the user pasted, once, and
+ * reports how the CLI ended. The credentials the CLI writes stay on the
+ * volume: nothing here reads them. Postgres holds every state, so any server
+ * instance answers; a periodic pass provisions sign-ins a crash left behind,
+ * expires them after {@link AGENT_LOGIN_TTL_MS}, fails those whose container
+ * stopped, removes finished containers, and deletes the volumes of removed
+ * accounts once no container uses them.
+ */
+@Injectable()
+export class AgentLoginsService {
+  private readonly logger: JsonLogger;
+  private timer: NodeJS.Timeout | null = null;
+  private ticking = false;
+
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
+    @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
+    @Inject(LOGGER) logger: JsonLogger,
+  ) {
+    this.logger = logger.child('agent-logins');
+  }
+
+  /** Starts the periodic pass (every `ORCH_MONITOR_INTERVAL_MS`). */
+  start(): void {
+    this.timer = setInterval(() => void this.tick(), this.config.sandbox.monitorIntervalMs);
+  }
+
+  /** Stops the periodic pass. */
+  stop(): void {
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  /**
+   * Starts a CLI sign-in for an agent: the user's `cli_login` account of
+   * that agent (created when missing), a new sign-in row, and its container.
+   *
+   * @remarks
+   * A sign-in already running for the account is cancelled: the newest one
+   * wins. A Claude sign-in needs the encryption key, since the code the user
+   * pastes is stored sealed until the runner takes it.
+   *
+   * @param userId - The logged-in user.
+   * @param agent - The agent to sign in.
+   * @returns The sign-in (`starting`, or `failed` when its container could not start).
+   * @throws HttpException `encryption_key_missing` or `limit_reached`.
+   */
+  async begin(userId: string, agent: AgentAccountAgent): Promise<AgentLogin> {
+    if (agent === 'claude-code' && !this.accounts.encryptionAvailable) {
+      throw agentAccountError(
+        'encryption_key_missing',
+        'The server has no ORCH_ENVIRONMENT_KEY, so it cannot relay the sign-in code',
+      );
+    }
+    const loginId = randomUUID();
+    await this.db.transaction().execute(async (tx) => {
+      await this.accounts.lockUser(tx, userId);
+      const { count } = await tx
+        .selectFrom('agent_logins')
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
+        .where('user_id', '<>', userId)
+        .executeTakeFirstOrThrow();
+      if (Number(count) >= MAX_ACTIVE_AGENT_LOGINS) {
+        throw agentAccountError(
+          'limit_reached',
+          'Too many sign-ins are running; try again shortly',
+        );
+      }
+      let account = await tx
+        .selectFrom('agent_accounts')
+        .select('id')
+        .where('user_id', '=', userId)
+        .where('agent', '=', agent)
+        .where('kind', '=', 'cli_login')
+        .where('removing', '=', false)
+        .executeTakeFirst();
+      if (account === undefined) {
+        await this.accounts.assertRoom(tx, userId);
+        account = await tx
+          .insertInto('agent_accounts')
+          .values({
+            id: randomUUID(),
+            user_id: userId,
+            agent,
+            kind: 'cli_login',
+            label: AgentAccountsService.cliLoginLabel(agent),
+            sealed: null,
+            key_id: null,
+            hint: null,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+      }
+      await this.finish(tx, { accountId: account.id }, 'cancelled');
+      await tx
+        .insertInto('agent_logins')
+        .values({
+          id: loginId,
+          user_id: userId,
+          account_id: account.id,
+          agent,
+          status: 'starting',
+          expires_at: sql<Date>`now() + ${`${AGENT_LOGIN_TTL_MS.toString()} milliseconds`}::interval`,
+        })
+        .execute();
+    });
+    this.logger.info('agent sign-in started', { userId, loginId, agent });
+    await this.provision(loginId);
+    return this.get(userId, loginId);
+  }
+
+  /**
+   * Reads one of a user's sign-ins.
+   *
+   * @param userId - The logged-in user.
+   * @param loginId - The sign-in.
+   * @returns `AgentLogin`; never the code the user pasted.
+   * @throws HttpException `not_found`.
+   */
+  async get(userId: string, loginId: string): Promise<AgentLogin> {
+    const row = await this.db
+      .selectFrom('agent_logins')
+      .selectAll()
+      .where('id', '=', loginId)
+      .where('user_id', '=', userId)
+      .executeTakeFirst();
+    if (row === undefined) throw agentAccountError('not_found', 'No such sign-in');
+    return agentLoginView(row);
+  }
+
+  /**
+   * Takes the code the user pasted from Claude's page, for the CLI.
+   *
+   * @remarks
+   * Stored sealed until the runner takes it (once), then erased. One code
+   * per sign-in: a code Claude Code does not accept fails the sign-in, and
+   * the user starts again.
+   *
+   * @param userId - The logged-in user.
+   * @param loginId - The sign-in.
+   * @param code - The code, as checked by `AgentLoginCodeSchema`.
+   * @returns The sign-in, now `verifying`.
+   * @throws HttpException `not_found`, `login_closed` (ended, a Codex
+   *   sign-in, no address shown yet, or a code already sent) or
+   *   `encryption_key_missing`.
+   */
+  async submitCode(userId: string, loginId: string, code: string): Promise<AgentLogin> {
+    secrets.add(code);
+    await this.db.transaction().execute(async (tx) => {
+      const row = await this.lockLogin(tx, loginId, userId);
+      if (row === undefined) throw agentAccountError('not_found', 'No such sign-in');
+      if (
+        row.status !== 'waiting' ||
+        row.agent !== 'claude-code' ||
+        row.code_sealed !== null ||
+        row.code_sent
+      ) {
+        throw agentAccountError('login_closed', 'This sign-in does not wait for a code');
+      }
+      const sealed = this.accounts.sealLoginCode(loginId, code);
+      await tx
+        .updateTable('agent_logins')
+        .set({
+          code_sealed: sealed.sealed,
+          code_key_id: sealed.keyId,
+          status: 'verifying',
+          updated_at: sql<Date>`now()`,
+        })
+        .where('id', '=', loginId)
+        .execute();
+    });
+    return this.get(userId, loginId);
+  }
+
+  /**
+   * Cancels a sign-in: its runner stops the CLI at its next request, and its
+   * container is removed. Cancelling one that ended changes nothing.
+   *
+   * @param userId - The logged-in user.
+   * @param loginId - The sign-in.
+   * @returns The sign-in.
+   * @throws HttpException `not_found`.
+   */
+  async cancel(userId: string, loginId: string): Promise<AgentLogin> {
+    await this.db.transaction().execute(async (tx) => {
+      const row = await this.lockLogin(tx, loginId, userId);
+      if (row === undefined) throw agentAccountError('not_found', 'No such sign-in');
+      await this.finish(tx, { loginId }, 'cancelled');
+    });
+    void this.tick();
+    return this.get(userId, loginId);
+  }
+
+  /**
+   * Checks a sign-in runner's token: it must be the one provisioned for this
+   * sign-in, presented from its container's address (the direct socket
+   * peer), while the sign-in runs.
+   *
+   * @param request - The request: its `Authorization` header and socket.
+   * @param loginId - The sign-in named in the path.
+   * @returns The sign-in, or the refusal.
+   */
+  async authorizeRunner(
+    request: Pick<IncomingMessage, 'headers' | 'socket'>,
+    loginId: string,
+  ): Promise<AgentLoginRunnerAuthorization> {
+    const token = bearerToken(request.headers.authorization);
+    const remoteAddress = request.socket.remoteAddress;
+    const family = remoteAddress === undefined ? 0 : isIP(remoteAddress);
+    if (token === '' || remoteAddress === undefined || family === 0) {
+      return { ok: false, code: 'unauthorized' };
+    }
+    const login = await this.db
+      .selectFrom('agent_logins')
+      .selectAll()
+      .where('id', '=', loginId)
+      .where('token_hash', '=', hashToken(token))
+      .executeTakeFirst();
+    if (login === undefined) return { ok: false, code: 'unauthorized' };
+    if (!(ACTIVE_AGENT_LOGIN_STATUSES as readonly string[]).includes(login.status)) {
+      return { ok: false, code: 'login_closed' };
+    }
+    const addresses = await this.provider.runnerAddresses(loginId, token);
+    const peers = new BlockList();
+    for (const address of addresses) {
+      const kind = isIP(address);
+      if (kind !== 0) peers.addAddress(address, kind === 4 ? 'ipv4' : 'ipv6');
+    }
+    if (!peers.check(remoteAddress, family === 4 ? 'ipv4' : 'ipv6')) {
+      return { ok: false, code: 'unauthorized' };
+    }
+    return { ok: true, login };
+  }
+
+  /**
+   * Records the address the CLI printed (and Codex's one-time code).
+   *
+   * @param login - The authorized sign-in.
+   * @param prompt - What the runner found in the CLI's output.
+   * @returns Whether the sign-in still runs.
+   * @throws AgentLoginReportRefused when the address is not on the agent's
+   *   vendor's site, or Codex's code is missing.
+   */
+  async runnerPrompt(login: AgentLoginRow, prompt: RunnerAgentLoginPrompt): Promise<boolean> {
+    if (!isAgentLoginUrl(login.agent, prompt.url)) {
+      throw new AgentLoginReportRefused('The address is not on the agent vendor’s own site');
+    }
+    if (login.agent === 'codex' && prompt.userCode === null) {
+      throw new AgentLoginReportRefused('A Codex sign-in needs its one-time code');
+    }
+    return this.db.transaction().execute(async (tx) => {
+      const row = await this.lockLogin(tx, login.id);
+      if (row === undefined || !isActive(row)) return false;
+      if (row.status === 'starting') {
+        await tx
+          .updateTable('agent_logins')
+          .set({
+            status: 'waiting',
+            url: prompt.url,
+            user_code: login.agent === 'codex' ? prompt.userCode : null,
+            updated_at: sql<Date>`now()`,
+          })
+          .where('id', '=', row.id)
+          .execute();
+      }
+      return true;
+    });
+  }
+
+  /**
+   * Hands the user's code to the runner, once, and erases it.
+   *
+   * @param login - The authorized sign-in.
+   * @returns The code, `waiting` while there is none, or `closed`.
+   */
+  async runnerCode(login: AgentLoginRow): Promise<RunnerAgentLoginCodeResponse> {
+    return this.db.transaction().execute(async (tx): Promise<RunnerAgentLoginCodeResponse> => {
+      const row = await this.lockLogin(tx, login.id);
+      if (row === undefined || !isActive(row)) return { state: 'closed' };
+      if (row.code_sealed === null || row.code_key_id === null) return { state: 'waiting' };
+      let code: string;
+      try {
+        code = this.accounts.openLoginCode(row.id, {
+          sealed: row.code_sealed,
+          keyId: row.code_key_id,
+        });
+      } catch (error) {
+        if (!(error instanceof SealedValueError)) throw error;
+        await this.finish(tx, { loginId: row.id }, 'failed', 'code_rejected');
+        return { state: 'closed' };
+      }
+      secrets.add(code);
+      await tx
+        .updateTable('agent_logins')
+        .set({
+          code_sealed: null,
+          code_key_id: null,
+          code_sent: true,
+          updated_at: sql<Date>`now()`,
+        })
+        .where('id', '=', row.id)
+        .execute();
+      return { state: 'code', code };
+    });
+  }
+
+  /**
+   * Records how the CLI ended. On success the account is signed in, and
+   * becomes the agent's default when it has none.
+   *
+   * @param login - The authorized sign-in.
+   * @param result - The outcome.
+   * @returns Whether the sign-in was still running (false: it had ended).
+   */
+  async runnerResult(login: AgentLoginRow, result: RunnerAgentLoginResult): Promise<boolean> {
+    const recorded = await this.db.transaction().execute(async (tx) => {
+      await this.accounts.lockUser(tx, login.user_id);
+      const row = await this.lockLogin(tx, login.id);
+      if (row === undefined || !isActive(row)) return false;
+      if (result.outcome === 'failed') {
+        await this.finish(tx, { loginId: row.id }, 'failed', result.failure);
+        return true;
+      }
+      await this.finish(tx, { loginId: row.id }, 'succeeded');
+      if (row.account_id !== null) {
+        const account = await tx
+          .updateTable('agent_accounts')
+          .set({
+            signed_in: true,
+            last_sign_in_at: sql<Date>`now()`,
+            updated_at: sql<Date>`now()`,
+          })
+          .where('id', '=', row.account_id)
+          .where('removing', '=', false)
+          .returning(['id', 'user_id', 'agent'])
+          .executeTakeFirst();
+        if (account !== undefined) await this.accounts.defaultIfNone(tx, account);
+      }
+      return true;
+    });
+    if (recorded) {
+      this.logger.info('agent sign-in ended', {
+        loginId: login.id,
+        agent: login.agent,
+        outcome: result.outcome,
+        ...(result.outcome === 'failed' ? { failure: result.failure } : {}),
+      });
+      void this.tick();
+    }
+    return recorded;
+  }
+
+  /**
+   * One pass of the background work. Public for tests.
+   *
+   * @remarks
+   * Provisions sign-ins left `starting` without a container, expires those
+   * past their deadline, fails those whose container stopped, removes the
+   * containers of finished ones, and deletes the credential volumes of
+   * removed accounts (a volume still in use is tried again at the next pass).
+   */
+  async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      const pending = await this.db
+        .selectFrom('agent_logins')
+        .select('id')
+        .where('status', '=', 'starting')
+        .where('provisioned_at', 'is', null)
+        .execute();
+      for (const { id } of pending) await this.provision(id);
+
+      await this.db.transaction().execute(async (tx) => {
+        const expired = await tx
+          .selectFrom('agent_logins')
+          .select('id')
+          .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
+          .where('expires_at', '<=', sql<Date>`now()`)
+          .forUpdate()
+          .skipLocked()
+          .execute();
+        for (const { id } of expired) await this.finish(tx, { loginId: id }, 'expired');
+      });
+
+      const running = await this.db
+        .selectFrom('agent_logins')
+        .select('id')
+        .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
+        .where('provisioned_at', 'is not', null)
+        .execute();
+      for (const { id } of running) {
+        const state = await this.provider.inspect(id).catch(() => null);
+        if (state?.status !== 'exited' && state?.status !== 'missing') continue;
+        await this.db.transaction().execute(async (tx) => {
+          const row = await this.lockLogin(tx, id);
+          if (row !== undefined && isActive(row)) {
+            await this.finish(tx, { loginId: id }, 'failed', 'sandbox_failed');
+          }
+        });
+      }
+
+      const finished = await this.db
+        .selectFrom('agent_logins')
+        .select(['id', 'provisioned_at'])
+        .where('status', 'not in', ACTIVE_AGENT_LOGIN_STATUSES)
+        .where('cleaned_at', 'is', null)
+        .execute();
+      for (const { id, provisioned_at: provisionedAt } of finished) {
+        try {
+          if (provisionedAt !== null) await this.provider.remove(id, { removeVolume: true });
+          await this.db
+            .updateTable('agent_logins')
+            .set({ cleaned_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
+            .where('id', '=', id)
+            .execute();
+        } catch (error) {
+          this.logger.warn('agent sign-in cleanup failed', { loginId: id, error: String(error) });
+        }
+      }
+
+      const removals = await this.db
+        .selectFrom('agent_accounts')
+        .select('id')
+        .where('removing', '=', true)
+        .execute();
+      for (const { id } of removals) {
+        try {
+          await this.provider.removeAgentHome(id);
+          await this.db
+            .deleteFrom('agent_accounts')
+            .where('id', '=', id)
+            .where('removing', '=', true)
+            .execute();
+          this.logger.info('agent account credential volume removed', { accountId: id });
+        } catch (error) {
+          // Most often a container still mounts it: the next pass tries again.
+          this.logger.debug('agent account credential volume kept for now', {
+            accountId: id,
+            error: String(error),
+          });
+        }
+      }
+    } catch (error) {
+      this.logger.error('agent sign-in pass failed', { error: String(error) });
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  /**
+   * Creates and starts a sign-in's container, unless it has one or ended.
+   *
+   * @param loginId - The sign-in.
+   */
+  private async provision(loginId: string): Promise<void> {
+    await this.db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom('agent_logins')
+        .selectAll()
+        .where('id', '=', loginId)
+        .where('status', '=', 'starting')
+        .where('provisioned_at', 'is', null)
+        .forUpdate()
+        .skipLocked()
+        .executeTakeFirst();
+      if (row === undefined) return;
+      if (row.account_id === null) {
+        await this.finish(tx, { loginId }, 'cancelled');
+        return;
+      }
+      const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
+      secrets.add(token);
+      try {
+        // A container a crashed attempt left behind has another token.
+        await this.provider.remove(loginId, { removeVolume: false });
+        await this.provider.create({
+          sandboxId: loginId,
+          image: this.config.sandbox.agentsImage,
+          env: {
+            ...this.config.sandbox.runnerEnv,
+            ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
+            ORCH_SANDBOX_ID: loginId,
+            ORCH_RUNNER_TOKEN: token,
+            [AGENT_LOGIN_ENV]: row.agent,
+            [AGENT_HOME_ENV]: AGENT_HOME_DIR,
+          },
+          resources: {
+            cpus: this.config.sandbox.cpus,
+            memoryBytes: this.config.sandbox.memoryBytes,
+            pidsLimit: this.config.sandbox.pidsLimit,
+          },
+          agentHome: { accountId: row.account_id },
+        });
+        await this.provider.start(loginId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn('agent sign-in sandbox failed', { loginId, message });
+        await this.finish(
+          tx,
+          { loginId },
+          'failed',
+          /no such image/i.test(message) ? 'cli_unavailable' : 'sandbox_failed',
+        );
+        // The container may exist: the cleanup pass removes it.
+        await tx
+          .updateTable('agent_logins')
+          .set({ provisioned_at: sql<Date>`now()` })
+          .where('id', '=', loginId)
+          .execute();
+        return;
+      }
+      await tx
+        .updateTable('agent_logins')
+        .set({
+          token_hash: hashToken(token),
+          provisioned_at: sql<Date>`now()`,
+          updated_at: sql<Date>`now()`,
+        })
+        .where('id', '=', loginId)
+        .execute();
+    });
+  }
+
+  /**
+   * Locks a sign-in row (of one user when given).
+   *
+   * @param tx - Transaction.
+   * @param loginId - The sign-in.
+   * @param userId - Its user, when the caller acts for one.
+   * @returns The row, or undefined when there is none.
+   */
+  private lockLogin(tx: Tx, loginId: string, userId?: string): Promise<AgentLoginRow | undefined> {
+    let query = tx.selectFrom('agent_logins').selectAll().where('id', '=', loginId);
+    if (userId !== undefined) query = query.where('user_id', '=', userId);
+    return query.forUpdate().executeTakeFirst();
+  }
+
+  /**
+   * Ends the running sign-in of an account or the given sign-in, erasing any
+   * code it still holds. A sign-in that ended is left as it is.
+   *
+   * @param tx - Transaction.
+   * @param target - The sign-in, or the account whose running sign-in ends.
+   * @param status - How it ends.
+   * @param failure - Why, when it failed.
+   */
+  private async finish(
+    tx: Tx,
+    target: { loginId: string } | { accountId: string },
+    status: 'succeeded' | 'failed' | 'cancelled' | 'expired',
+    failure?: AgentLoginFailureCode,
+  ): Promise<void> {
+    let query = tx
+      .updateTable('agent_logins')
+      .set({
+        status,
+        failure: failure ?? null,
+        code_sealed: null,
+        code_key_id: null,
+        finished_at: sql<Date>`now()`,
+        updated_at: sql<Date>`now()`,
+      })
+      .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES);
+    query =
+      'loginId' in target
+        ? query.where('id', '=', target.loginId)
+        : query.where('account_id', '=', target.accountId);
+    await query.execute();
+  }
+}
+
+/**
+ * Tells whether a sign-in still runs.
+ *
+ * @param row - The sign-in.
+ * @returns True while `starting`, `waiting` or `verifying`.
+ */
+function isActive(row: Pick<AgentLoginRow, 'status'>): boolean {
+  return (ACTIVE_AGENT_LOGIN_STATUSES as readonly string[]).includes(row.status);
+}

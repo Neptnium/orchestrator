@@ -472,6 +472,9 @@ export class Runner {
       driverOptions: {
         fakeSpeed: this.options.config.fakeSpeed,
         dataDir: this.options.config.dataDir,
+        ...(this.options.config.agentHome === undefined
+          ? {}
+          : { agentHome: this.options.config.agentHome }),
       },
       agentDeadlines: this.options.config,
       log: this.log.child({ sessionId: store.sessionId }),

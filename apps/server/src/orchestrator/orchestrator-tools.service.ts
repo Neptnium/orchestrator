@@ -40,7 +40,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import { createWorkerChoice } from '../project-settings/session-agent.js';
 import { CommandsService } from '../sessions/commands.service.js';
-import { driverAvailability, sandboxImageForDriver } from '../sessions/drivers.js';
+import { sandboxImageForDriver } from '../sessions/drivers.js';
 import { toSessionSummary } from '../sessions/mappers.js';
 import { selectSessions, type SessionSummaryRow } from '../sessions/session-query.js';
 import { SessionsService } from '../sessions/sessions.service.js';
@@ -456,8 +456,8 @@ export class OrchestratorToolsService implements OnModuleDestroy {
             await this.countLiveWorkers(tx, current.id),
           );
         },
-        beforeProvision: ({ driver }) => {
-          const availability = driverAvailability(this.config).find((entry) => entry.id === driver);
+        beforeProvision: ({ driver }, drivers) => {
+          const availability = drivers.find((entry) => entry.id === driver);
           if (availability?.available !== true) {
             throw new ToolRefusal('driver_unavailable', availability?.reason ?? undefined);
           }

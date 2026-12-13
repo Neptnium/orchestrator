@@ -163,6 +163,7 @@ const TurnStartResult = z.object({
   turn: z.object({ id: Id, status: z.enum(['inProgress', 'completed', 'interrupted', 'failed']) }),
 });
 const EmptyResult = z.object({});
+const ApiKeyLoginResult = z.object({ type: z.literal('apiKey') });
 const DeviceCodeResult = z.object({
   type: z.literal('chatgptDeviceCode'),
   loginId: Id,
@@ -465,7 +466,15 @@ class CodexSession implements AgentSession {
       InitializeResult,
     );
     rpc.notify('initialized', {});
-    const account = await rpc.request('account/read', {}, AccountResult);
+    let account = await rpc.request('account/read', {}, AccountResult);
+    // An OpenAI API key from the user's agent account: `codex app-server`
+    // does not read it from the environment, so it signs in with it, unless
+    // Codex already uses an API key.
+    const apiKey = this.ctx.credential?.OPENAI_API_KEY ?? this.ctx.credential?.CODEX_API_KEY;
+    if (apiKey !== undefined && account.account?.type !== 'apiKey') {
+      await rpc.request('account/login/start', { type: 'apiKey', apiKey }, ApiKeyLoginResult);
+      account = await rpc.request('account/read', {}, AccountResult);
+    }
     this.loggedIn = account.account != null || !account.requiresOpenaiAuth;
     this.account = account.account;
     const started = await rpc.request(

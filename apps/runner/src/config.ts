@@ -1,4 +1,4 @@
-import { AGENT_CREDENTIAL_KEY_ENV, IdSchema } from '@app/protocol';
+import { AGENT_CREDENTIAL_KEY_ENV, AGENT_HOME_ENV, IdSchema } from '@app/protocol';
 import { loadBrowserConfig, type BrowserConfig } from './browser/config.js';
 import { parseAgentCredentialKey } from './environment/agent-credential.js';
 import { LOG_LEVELS, type LogLevel } from './log.js';
@@ -44,6 +44,13 @@ export interface RunnerConfig extends AgentDeadlines {
   agentCredentialKey?: string;
   /** Root of the persistent volume (`/data` in a sandbox). */
   dataDir: string;
+  /**
+   * Mount point of the session owner's agent account credential volume
+   * (`ORCH_AGENT_HOME`), when the server mounted one: the agent CLI's home
+   * (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), where the CLI's own sign-in keeps
+   * its credentials (docs/protocol.md, "Agent accounts").
+   */
+  agentHome?: string;
   /** Multiplier applied to every delay of the fake driver (1 = about 15 s per turn). */
   fakeSpeed: number;
   /** Minimum log level. */
@@ -119,6 +126,11 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
       : env.ORCH_DATA_DIR;
   if (!dataDir.startsWith('/')) problems.push('ORCH_DATA_DIR must be an absolute path');
 
+  const agentHome = env[AGENT_HOME_ENV] ?? '';
+  if (agentHome !== '' && !agentHome.startsWith('/')) {
+    problems.push(`${AGENT_HOME_ENV} must be an absolute path`);
+  }
+
   let fakeSpeed = 1;
   if (env.ORCH_FAKE_SPEED !== undefined && env.ORCH_FAKE_SPEED !== '') {
     fakeSpeed = Number(env.ORCH_FAKE_SPEED);
@@ -181,6 +193,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     runnerToken,
     ...(agentCredentialKey === '' ? {} : { agentCredentialKey }),
     dataDir,
+    ...(agentHome === '' ? {} : { agentHome }),
     fakeSpeed,
     logLevel,
     browser,

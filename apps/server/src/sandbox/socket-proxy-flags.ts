@@ -26,6 +26,13 @@ const V = '(/v1\\.[0-9]+)?';
 const SBX = 'orch-sbx-[0-9a-fA-F-]{36}';
 
 /**
+ * Path segment of an agent account's credential volume: `orch-home-` plus
+ * the account's UUID (docs/protocol.md, "Agent accounts"). Same character
+ * class as {@link SBX}: nothing can follow it.
+ */
+const HOME = 'orch-home-[0-9a-fA-F-]{36}';
+
+/**
  * Request allowlist of the socket proxy, one flag per allowed method + path.
  *
  * @remarks
@@ -48,6 +55,8 @@ export const SOCKET_PROXY_ALLOW_FLAGS: readonly string[] = [
   `-allowGET=${V}/volumes/${SBX}-data`,
   `-allowPOST=${V}/volumes/create`,
   `-allowDELETE=${V}/volumes/${SBX}-data`,
+  `-allowGET=${V}/volumes/${HOME}`,
+  `-allowDELETE=${V}/volumes/${HOME}`,
 ];
 
 /**

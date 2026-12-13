@@ -19,6 +19,12 @@ export const LABEL_PREFIX = 'orch.';
 /** Name prefix of every sandbox container, so proxy and cleanup rules can target them. */
 export const SANDBOX_CONTAINER_PREFIX = 'orch-sbx-';
 
+/**
+ * Name prefix of the credential volume of an agent account signed in with
+ * its CLI (`orch-home-<account id>`), so proxy rules can target them.
+ */
+export const AGENT_HOME_VOLUME_PREFIX = 'orch-home-';
+
 /** Maximum length of a prompt, in characters. */
 export const MAX_PROMPT_LENGTH = 20_000;
 

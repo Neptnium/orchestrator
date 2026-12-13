@@ -10,6 +10,12 @@ export interface DriverOptions {
   fakeSpeed: number;
   /** Runner data directory (the sandbox volume); Codex keeps its login there. */
   dataDir: string;
+  /**
+   * The agent account's credential volume, when the server mounted one: the
+   * CLI's home instead of its default (`CLAUDE_CONFIG_DIR` for Claude Code,
+   * `CODEX_HOME` for Codex).
+   */
+  agentHome?: string;
 }
 
 /**
@@ -33,8 +39,13 @@ export function createDriver(id: AgentDriverId, options: DriverOptions): AgentDr
     case 'fake':
       return new FakeAgentDriver(options.fakeSpeed);
     case 'claude-code':
-      return new ClaudeCodeDriver();
+      return new ClaudeCodeDriver(
+        options.agentHome === undefined ? {} : { configDir: options.agentHome },
+      );
     case 'codex':
-      return new CodexDriver(options.dataDir);
+      return new CodexDriver(
+        options.dataDir,
+        options.agentHome === undefined ? {} : { codexHome: options.agentHome },
+      );
   }
 }

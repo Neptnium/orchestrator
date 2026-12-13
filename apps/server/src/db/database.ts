@@ -27,6 +27,7 @@ import * as sourceControlConnections from './migrations/0023-source-control-conn
 import * as gitHubManifests from './migrations/0024-source-control-github-manifests.js';
 import * as gitlab from './migrations/0025-gitlab.js';
 import * as modelGateway from './migrations/0026-model-gateway.js';
+import * as agentAccounts from './migrations/0905-agent-accounts.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -75,6 +76,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0024-source-control-github-manifests': gitHubManifests,
   '0025-gitlab': gitlab,
   '0026-model-gateway': modelGateway,
+  '0905-agent-accounts': agentAccounts,
 };
 
 /** Connection counts of a database handle's pool, for the metrics. */

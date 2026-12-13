@@ -186,6 +186,12 @@ export interface ClaudeCodeDriverOptions {
   connect?: (workdir: string) => { target: AcpTarget; process: AgentProcess | null };
   /** Environment the agent process inherits (default `process.env`). */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Claude Code's configuration directory (`CLAUDE_CONFIG_DIR`): the agent
+   * account's credential volume, where `claude auth login` left its
+   * credentials. Claude Code's default (`~/.claude`) when absent.
+   */
+  configDir?: string;
 }
 
 const ACP_OPTIONAL_REQUEST = {
@@ -308,6 +314,9 @@ export class ClaudeCodeDriver implements AgentDriver {
       agentEnvironment(this.options.env ?? globalThis.process.env, {
         ...ctx.env,
         ...CLAUDE_CONTAINER_ENV,
+        ...(this.options.configDir === undefined
+          ? {}
+          : { CLAUDE_CONFIG_DIR: this.options.configDir }),
         ...ctx.credential,
         ...claudeGatewayEnvironment(ctx.modelGateway),
       }),
