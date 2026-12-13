@@ -4673,6 +4673,13 @@ started stream.
   (`BROWSER_FRAME_BACKPRESSURE_BYTES`), and a runner at most 10 a second per
   stream (`MAX_BROWSER_FRAME_RATE`). A frame that may not be sent is
   dropped, or kept as the single latest one and replaced by the next.
+- The server does not rely on the runner's rate: it relays at most
+  `ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND` frames (20 by default) and
+  `ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND` bytes (8 MiB) a second per
+  watched session, in bursts of up to one second's worth, and drops the
+  excess (without keeping it). A picture that overtook the answer to
+  `screencast_start` counts when it is shown, with `ready`. The defaults are above what a runner
+  sends, so a runner that follows the rules above never meets them.
 - The server relays the bytes it checked, unchanged, to each viewer whose
   socket is free, and skips the frame for the others. It keeps the latest
   frame of a session in memory while the session has a viewer, to show a
@@ -4693,7 +4700,8 @@ browser has at most 4 viewers (`MAX_BROWSER_VIEWERS_PER_SESSION`).
 the metadata; that `sessionId` is a session attached to the sandbox of that
 connection; that `streamId` is the stream it started for that session.
 Anything else is dropped, so a sandbox cannot show its pictures to the
-viewers of another session.
+viewers of another session. A frame that passes these checks but exceeds the
+stream's rate cap is dropped too; the connection stays open.
 
 **Why the existing connection.** A second connection per sandbox would need
 its own authentication, its own reconnection and its own place in the

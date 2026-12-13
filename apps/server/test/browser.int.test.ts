@@ -8,11 +8,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   BROWSER_ERROR_HTTP_STATUS,
   BROWSER_FRAME_BACKPRESSURE_BYTES,
+  BROWSER_FRAME_MIN_INTERVAL_MS,
   BrowserApiErrorSchema,
   BrowserViewerMessageSchema,
   browserStreamPath,
   decodeBrowserFrame,
   encodeBrowserFrame,
+  MAX_BROWSER_FRAME_BYTES,
   MAX_BROWSER_REQUESTS_IN_FLIGHT,
   MAX_BROWSER_VIEWERS_PER_SESSION,
   type BrowserErrorCode,
@@ -22,11 +24,28 @@ import {
   type EventsPage,
   type SessionDetail,
 } from '@app/protocol';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from 'vitest';
 import WebSocket from 'ws';
 import { hashPassword } from '../src/auth/password.js';
 import { BrowserRelay } from '../src/browser/browser-relay.service.js';
+import {
+  DEFAULT_RELAY_BYTES_PER_SECOND,
+  DEFAULT_RELAY_FRAMES_PER_SECOND,
+  LARGEST_BROWSER_FRAME_BYTES,
+} from '../src/browser/frame-rate-limiter.js';
+import { JsonLogger } from '../src/common/logger.js';
 import { secrets } from '../src/common/secrets.js';
+import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -230,9 +249,26 @@ function runnerOf(target: SessionDetail): FakeRunner {
   return new FakeRunner(server.url, target.sandboxId!, provider.tokenOf(target.sandboxId!));
 }
 
+/**
+ * Restarts the server on the same database with other rate caps for the
+ * relay. Later tests use the new server: the helpers read `server` and `api`.
+ */
+async function restartWith(browserRelay: AppConfig['browserRelay']): Promise<void> {
+  await server.close();
+  server = await startTestServer({ ...config, browserRelay }, provider);
+  api = new ApiClient(server.url);
+  expect((await api.login()).status).toBe(200);
+}
+
 beforeAll(async () => {
   database = await createTestDatabase();
-  config = testConfig(database.url);
+  // Some tests send frames faster than a runner may (to fill a stalled
+  // viewer's socket): the relay's rate cap is raised out of their way here,
+  // and tested in "frame rate cap" below.
+  config = testConfig(database.url, {
+    ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND: '100000',
+    ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND: String(1024 ** 3),
+  });
   server = await startTestServer(config, provider);
   api = new ApiClient(server.url);
   expect((await api.login()).status).toBe(200);
@@ -794,5 +830,214 @@ describe('viewer stream', () => {
     sendFrame(frame(streamId, 1));
     await sleep(200);
     expect(viewer.frames).toEqual([]);
+  });
+});
+
+/** The fields of the relay's log lines about frames its rate cap dropped, for one session. */
+function dropReports(warn: MockInstance<JsonLogger['warn']>, sessionId: string) {
+  return warn.mock.calls
+    .filter(([message]) => message === 'browser frames dropped above the rate cap')
+    .map(([, fields]) => fields as Record<string, unknown>)
+    .filter((fields) => fields.sessionId === sessionId);
+}
+
+/** Sums the counts of a session's drop reports. */
+function droppedTotal(reports: Record<string, unknown>[]): { frames: number; bytes: number } {
+  return {
+    frames: reports.reduce((sum, fields) => sum + Number(fields.droppedFrames), 0),
+    bytes: reports.reduce((sum, fields) => sum + Number(fields.droppedBytes), 0),
+  };
+}
+
+describe('frame rate cap', () => {
+  const caps = {
+    framesPerSecond: DEFAULT_RELAY_FRAMES_PER_SECOND,
+    bytesPerSecond: DEFAULT_RELAY_BYTES_PER_SECOND,
+  };
+  let warn: MockInstance<JsonLogger['warn']>;
+
+  beforeAll(async () => {
+    // The defaults, as a deployment that sets nothing has them.
+    const defaults = testConfig(database.url);
+    await rm(defaults.blob.dir, { recursive: true, force: true });
+    expect(defaults.browserRelay).toEqual(caps);
+    await restartWith(caps);
+  });
+
+  beforeEach(() => {
+    warn = vi.spyOn(JsonLogger.prototype, 'warn');
+  });
+
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  it('drops what a runner floods above the frame rate: the viewers get at most the cap', async () => {
+    await runner.connect([], ['browser']);
+    const viewer = await open();
+    const streamId = await acceptStream();
+    await waitFor(() => viewer.ready[0], 'ready');
+
+    const flood = 10 * caps.framesPerSecond;
+    const sizes = new Map<number, number>();
+    const startedAt = performance.now();
+    for (let seq = 1; seq <= flood; seq++) {
+      const bytes = frame(streamId, seq);
+      sizes.set(seq, bytes.byteLength);
+      sendFrame(bytes);
+    }
+    // Once the allowance has refilled, a frame passes again: the stream goes
+    // on, and every frame of the flood was handled before it.
+    await sleep(1100);
+    sendFrame(frame(streamId, flood + 1));
+    await waitFor(
+      () => (viewer.seqs().includes(flood + 1) ? true : undefined),
+      'the frame after the flood',
+    );
+    const seqs = viewer.seqs().filter((seq) => seq <= flood);
+    const lastAt = viewer.arrivedAt[seqs.length - 1] ?? startedAt;
+    const window = (lastAt - startedAt) / 1000;
+    // A second's worth at once, and what the window refilled, not more.
+    expect(seqs.length).toBeGreaterThanOrEqual(caps.framesPerSecond);
+    expect(seqs.length).toBeLessThanOrEqual(Math.floor(caps.framesPerSecond * (1 + window)) + 1);
+    expect(seqs.length).toBeLessThan(flood / 2);
+    // The first ones, in order: the excess was dropped, never queued for later.
+    expect(seqs.slice(0, caps.framesPerSecond)).toEqual(
+      Array.from({ length: caps.framesPerSecond }, (_, index) => index + 1),
+    );
+    expect([...seqs].sort((a, b) => a - b)).toEqual(seqs);
+    expect(runner.socket?.readyState).toBe(WebSocket.OPEN);
+    expect(viewer.closed).toBeNull();
+
+    // The drops are counted in the log, without the frames' content.
+    await viewer.close();
+    await nextRequest('screencast_stop');
+    const reports = dropReports(warn, session.id);
+    expect(reports.length).toBeGreaterThanOrEqual(1);
+    expect(reports.length).toBeLessThanOrEqual(2);
+    const dropped = [...sizes.keys()].filter((seq) => !seqs.includes(seq));
+    expect(droppedTotal(reports)).toEqual({
+      frames: dropped.length,
+      bytes: dropped.reduce((sum, seq) => sum + (sizes.get(seq) ?? 0), 0),
+    });
+    for (const fields of reports) {
+      expect(Object.keys(fields).sort()).toEqual([
+        'droppedBytes',
+        'droppedFrames',
+        'maxBytesPerSecond',
+        'maxFramesPerSecond',
+        'sandboxId',
+        'sessionId',
+      ]);
+      expect(fields).toMatchObject({
+        sandboxId: session.sandboxId,
+        maxFramesPerSecond: caps.framesPerSecond,
+        maxBytesPerSecond: caps.bytesPerSecond,
+      });
+    }
+  });
+
+  it("relays a stream at the runner's own rate untouched, the largest frames included", async () => {
+    await runner.connect([], ['browser']);
+    const viewer = await open();
+    const streamId = await acceptStream();
+    await waitFor(() => viewer.ready[0], 'ready');
+    const count = 30;
+    const largest = frame(streamId, 1, { bytes: MAX_BROWSER_FRAME_BYTES });
+    expect(largest.byteLength).toBeLessThanOrEqual(LARGEST_BROWSER_FRAME_BYTES);
+    // Three seconds at the runner's rate: more than one second's allowance in
+    // frames and in bytes, so the refill is what lets them through.
+    expect(count * largest.byteLength).toBeGreaterThan(caps.bytesPerSecond);
+    for (let seq = 1; seq <= count; seq++) {
+      sendFrame(frame(streamId, seq, { bytes: MAX_BROWSER_FRAME_BYTES }));
+      await sleep(BROWSER_FRAME_MIN_INTERVAL_MS);
+    }
+    await waitFor(() => (viewer.frames.length === count ? true : undefined), 'every frame', 10_000);
+    expect(viewer.seqs()).toEqual(Array.from({ length: count }, (_, index) => index + 1));
+    await viewer.close();
+    await nextRequest('screencast_stop');
+    expect(dropReports(warn, session.id)).toEqual([]);
+  }, 30_000);
+});
+
+describe('byte cap', () => {
+  // Low enough that a burst of the largest frames meets it long before the
+  // frame cap; with the defaults the frame cap binds first for most bursts.
+  const caps = {
+    framesPerSecond: DEFAULT_RELAY_FRAMES_PER_SECOND,
+    bytesPerSecond: 2 * LARGEST_BROWSER_FRAME_BYTES,
+  };
+  let warn: MockInstance<JsonLogger['warn']>;
+
+  beforeAll(async () => {
+    await restartWith(caps);
+  });
+
+  beforeEach(() => {
+    warn = vi.spyOn(JsonLogger.prototype, 'warn');
+  });
+
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  it('drops what a runner floods above the byte rate, below the frame rate', async () => {
+    await runner.connect([], ['browser']);
+    const viewer = await open();
+    const streamId = await acceptStream();
+    await waitFor(() => viewer.ready[0], 'ready');
+    const count = 12;
+    expect(count).toBeLessThan(caps.framesPerSecond);
+    for (let seq = 1; seq <= count; seq++) {
+      sendFrame(frame(streamId, seq, { bytes: MAX_BROWSER_FRAME_BYTES }));
+    }
+    await sleep(1100);
+    sendFrame(frame(streamId, count + 1));
+    await waitFor(
+      () => (viewer.seqs().includes(count + 1) ? true : undefined),
+      'the frame after the flood',
+    );
+    await viewer.close();
+    await nextRequest('screencast_stop');
+    const dropped = droppedTotal(dropReports(warn, session.id));
+    // Two of them fit the allowance at once; a third and a fourth only if the
+    // flood took the best part of a second to arrive.
+    const passed = count - dropped.frames;
+    expect(passed).toBeGreaterThanOrEqual(2);
+    expect(passed).toBeLessThanOrEqual(4);
+    // The viewer got at most those (its socket may also have skipped one).
+    expect(viewer.seqs().filter((seq) => seq <= count).length).toBeLessThanOrEqual(passed);
+    expect(viewer.seqs().at(-1)).toBe(count + 1);
+    expect(runner.socket?.readyState).toBe(WebSocket.OPEN);
+  });
+});
+
+describe('frame cap of one a second', () => {
+  const caps = { framesPerSecond: 1, bytesPerSecond: DEFAULT_RELAY_BYTES_PER_SECOND };
+
+  beforeAll(async () => {
+    await restartWith(caps);
+  });
+
+  it('charges a picture kept while the stream started to the burst it is shown in', async () => {
+    await runner.connect([], ['browser']);
+    const viewer = await open();
+    const start = await nextRequest('screencast_start');
+    const streamId = start.request.op === 'screencast_start' ? start.request.streamId : '';
+    // The first picture overtakes the answer, which the runner holds back
+    // until a second's allowance has come back.
+    sendFrame(frame(streamId, 1));
+    await sleep(1100);
+    reply(start);
+    await waitFor(() => viewer.frames[0], 'the kept picture, after ready');
+    sendFrame(frame(streamId, 2));
+    // A second after the picture was shown, the allowance is back.
+    await sleep(1100);
+    sendFrame(frame(streamId, 3));
+    await waitFor(() => (viewer.seqs().includes(3) ? true : undefined), 'the frame a second later');
+    // One frame in the second after `ready`, not two: the kept picture was
+    // charged when it was shown.
+    expect(viewer.ready).toHaveLength(1);
+    expect(viewer.seqs()).toEqual([1, 3]);
   });
 });

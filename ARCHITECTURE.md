@@ -343,7 +343,14 @@ acknowledges each picture to Chromium when it sends or drops it. A newer
 picture replaces the one still waiting. The runner sends when the socket has
 at most 256 KiB waiting and 100 ms have passed since the previous frame.
 A picture above 512 KiB is dropped and the stream lowers its
-JPEG quality, then its size. The server relays the bytes it checked,
+JPEG quality, then its size. The server does not rely on the runner's
+pacing: each stream's frames pass a rate cap of frames and bytes per second
+(`ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND`, 20, and
+`ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND`, 8 MiB, in bursts of up to one
+second's worth), set above what a runner sends, so that a misbehaving or
+compromised runner cannot make it relay an unbounded stream. The excess is
+dropped, never queued, and counted in a log line at most every ten seconds
+per stream. The server relays the bytes it checked,
 unchanged, to each viewer whose socket has room and skips the frame for the
 others, so a slow viewer delays nobody. It keeps one frame per watched
 session in memory, only while that session has a viewer.
@@ -359,7 +366,8 @@ agent's environment.
 **Server** (`apps/server/src/browser`). `BrowserRelay` checks every binary
 frame (layout, a session watched through that very runner connection, the
 stream it started) and drops anything else, so a sandbox cannot show its
-pictures to the viewers of another session. At most four viewers per
+pictures to the viewers of another session. Then the stream's rate cap
+(`FrameRateLimiter`). At most four viewers per
 session and eight requests waiting per runner connection.
 
 ## Security model (tonight)
@@ -609,6 +617,14 @@ session and eight requests waiting per runner connection.
     like any event text, in events and in frame metadata. A secret a page
     displays is in the picture: frames are shown to the session's owner and
     never stored.
+  - **What a runner can make the server relay.** A compromised runner can
+    send binary frames as fast as its link allows. The server bounds each
+    frame (8 MiB `maxPayload`, then the browser frame's own limits), each
+    stream's rate (a cap of frames and bytes per second, 20 and 8 MiB by
+    default, see "Live browser"), and what it writes to a viewer (only while
+    the viewer's socket has room). The excess is dropped, never queued.
+    Frames that fail the checks are dropped after their metadata is read and
+    are not counted against the cap.
 - **Project environment variables**: values are write-only. The browser
   sends them and only ever gets names back; they are sealed in Postgres with
   AES-256-GCM under a key derived from `ORCH_ENVIRONMENT_KEY` (no key: no

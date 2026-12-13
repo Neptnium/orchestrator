@@ -347,24 +347,26 @@ once. Existing history is included in the budget on upgrade and remains readable
 If the sandbox has no live sessions left, the server reclaims its container and
 keeps its workspace volume.
 
-| Variable                                 |               Default | Scope                                                                    |
-| ---------------------------------------- | --------------------: | ------------------------------------------------------------------------ |
-| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`        | `268435456` (256 MiB) | JSONL buffer per runner session                                          |
-| `ORCH_RUNNER_CHUNK_MAX_BYTES`            |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                         |
-| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`         |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server        |
-| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`   |   `16777216` (16 MiB) | Bytes of frames one runner connection has waiting to be handled          |
-| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES`  |                `1024` | Frames one runner connection has waiting to be handled                   |
-| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`        | `134217728` (128 MiB) | Bytes of waiting frames across connections on one server                 |
-| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`       |               `16384` | Waiting frames across connections on one server                          |
-| `ORCH_BLOB_MAX_OBJECT_BYTES`             |   `33554432` (32 MiB) | One stored blob                                                          |
-| `ORCH_BLOB_MAX_SESSION_BYTES`            | `536870912` (512 MiB) | All blob bytes in one session namespace                                  |
-| `ORCH_BLOB_MAX_STORE_BYTES`              |  `8589934592` (8 GiB) | All blob bytes under the local store directory                           |
-| `ORCH_ATTACHMENT_MAX_USER_COUNT`         |                 `200` | Composer attachments no prompt used yet, per user                        |
-| `ORCH_ATTACHMENT_MAX_USER_BYTES`         |  `1073741824` (1 GiB) | Bytes of the composer attachments no prompt used yet, per user           |
-| `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`   |               `10000` | Composer attachments one user keeps, used ones included                  |
-| `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`   |  `2147483648` (2 GiB) | Bytes of all the composer attachments one user keeps, used ones included |
-| `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` |                   `6` | Hours an attachment no prompt used is kept after its upload              |
-| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`   |             `0` (off) | Hours an attachment a prompt used is kept after its last use             |
+| Variable                                   |               Default | Scope                                                                              |
+| ------------------------------------------ | --------------------: | ---------------------------------------------------------------------------------- |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`          | `268435456` (256 MiB) | JSONL buffer per runner session                                                    |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`              |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                                   |
+| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`           |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server                  |
+| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`     |   `16777216` (16 MiB) | Bytes of frames one runner connection has waiting to be handled                    |
+| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES`    |                `1024` | Frames one runner connection has waiting to be handled                             |
+| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`          | `134217728` (128 MiB) | Bytes of waiting frames across connections on one server                           |
+| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`         |               `16384` | Waiting frames across connections on one server                                    |
+| `ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND` |                  `20` | Live browser frames relayed per second for one stream                              |
+| `ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND`  |     `8388608` (8 MiB) | Bytes of live browser frames relayed per second for one stream (at least `540676`) |
+| `ORCH_BLOB_MAX_OBJECT_BYTES`               |   `33554432` (32 MiB) | One stored blob                                                                    |
+| `ORCH_BLOB_MAX_SESSION_BYTES`              | `536870912` (512 MiB) | All blob bytes in one session namespace                                            |
+| `ORCH_BLOB_MAX_STORE_BYTES`                |  `8589934592` (8 GiB) | All blob bytes under the local store directory                                     |
+| `ORCH_ATTACHMENT_MAX_USER_COUNT`           |                 `200` | Composer attachments no prompt used yet, per user                                  |
+| `ORCH_ATTACHMENT_MAX_USER_BYTES`           |  `1073741824` (1 GiB) | Bytes of the composer attachments no prompt used yet, per user                     |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`     |               `10000` | Composer attachments one user keeps, used ones included                            |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`     |  `2147483648` (2 GiB) | Bytes of all the composer attachments one user keeps, used ones included           |
+| `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`   |                   `6` | Hours an attachment no prompt used is kept after its upload                        |
+| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`     |             `0` (off) | Hours an attachment a prompt used is kept after its last use                       |
 
 A chunk quota breach closes the runner connection with a protocol error and
 leaves the event unacknowledged. When a blob quota prevents offloading, the server
@@ -417,6 +419,23 @@ connection can hold its limit plus one frame (8 MiB), and the server its
 limits plus about one frame per connected runner. Keep the server-wide
 budgets above `ORCH_MAX_SANDBOXES` times the per-connection ones, so that one
 runner cannot pause the others.
+
+The live browser's relay caps the frames of each stream: at most
+`ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND` frames and
+`ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND` bytes a second per watched session,
+in bursts of up to one second's worth. A runner already sends at most 10
+frames a second of at most 512 KiB each, so the defaults leave a normal
+screencast untouched; they bound what a misbehaving or compromised runner can
+make the server relay. A frame is charged when it is relayed: on arrival, or,
+for the picture kept while a stream starts, when `ready` is sent with it (the
+runner chooses when it answers). A frame above the cap is dropped and not
+kept, never queued, and the connection stays open. The allowance belongs to
+the watched session, not to one stream id: a runner that reconnects does not
+get a fresh one. The drops are counted per stream and logged as one `warn`
+line (`browser frames dropped above the rate cap`: ids and counts, never a
+frame or its metadata) at most every ten seconds, and once more when the last
+viewer leaves. Each of a session's viewers (four at most) gets at most the
+cap.
 
 Migration `0006-blob-deletions` adds a durable queue and the preview digest column. Ingest records a cleanup
 intent for its unique blob prefix before creating files and cancels it in the
