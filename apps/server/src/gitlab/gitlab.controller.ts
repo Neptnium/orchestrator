@@ -28,6 +28,8 @@ import {
   CurrentUser,
   Public,
 } from '../auth/auth.guard.js';
+import { ANONYMOUS_ACTOR, userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { parseInput } from '../common/validation.js';
@@ -54,6 +56,7 @@ export class GitLabController {
     @Inject(GitLabConnections) private readonly gitlab: GitLabConnections,
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('gitlab');
@@ -64,6 +67,7 @@ export class GitLabController {
    *
    * @param user - Authenticated user.
    * @param body - `RegisterGitLabRequest`; the secret is write-only.
+   * @param request - The request, for the audit log.
    * @param response - Receives `Cache-Control: no-store`.
    * @returns The connection (201), `action_required` with `authorization_required`.
    * @throws HttpException `admin_required`, `encryption_key_missing`,
@@ -74,12 +78,28 @@ export class GitLabController {
   async register(
     @CurrentUser() user: Me,
     @Body() body: unknown,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<SourceControlConnection> {
     response.setHeader('Cache-Control', 'no-store');
-    requireAdmin(user);
-    const input = parseInput(RegisterGitLabRequestSchema, body);
-    return this.routed(() => this.gitlab.register(user, input));
+    return this.audit.audited(
+      {
+        action: 'source_control.connection_create',
+        actor: userActor(user),
+        target: { kind: 'source_control_connection', id: null },
+        origin: this.audit.origin(request),
+        metadata: { provider: 'gitlab' },
+      },
+      async () => {
+        requireAdmin(user);
+        const input = parseInput(RegisterGitLabRequestSchema, body);
+        return this.routed(() => this.gitlab.register(user, input));
+      },
+      (connection) => ({
+        target: { kind: 'source_control_connection', id: connection.id },
+        metadata: { baseUrl: connection.baseUrl },
+      }),
+    );
   }
 
   /**
@@ -129,10 +149,11 @@ export class GitLabController {
   ): Promise<void> {
     const origin = browserOrigin(request, this.config.publicOrigin);
     let target: SourceControlRedirectQuery;
+    let user: Me | null = null;
     try {
       if (origin === null) throw new Error('The request has no usable origin');
       const parsed = GitLabCallbackQuerySchema.parse(query ?? {});
-      const user = await this.loggedIn(request);
+      user = await this.loggedIn(request);
       target = await this.gitlab.completeAuthorization({
         userId: user?.admin === true ? user.id : null,
         query: parsed,
@@ -143,6 +164,23 @@ export class GitLabController {
         error: error instanceof Error ? error.message : String(error),
       });
       target = { error: 'internal' };
+    }
+    // A callback that names no flow (a forged or stale state) is not recorded:
+    // anyone can call this public route.
+    if (target.connection !== undefined) {
+      await this.audit.record({
+        action: 'source_control.connection_install',
+        actor: user === null ? ANONYMOUS_ACTOR : userActor(user),
+        target: { kind: 'source_control_connection', id: target.connection },
+        outcome:
+          target.error === undefined
+            ? 'success'
+            : target.error === 'admin_required'
+              ? 'denied'
+              : 'failure',
+        origin: this.audit.origin(request),
+        metadata: { provider: 'gitlab', result: target.outcome ?? target.error },
+      });
     }
     response.setHeader('Cache-Control', 'no-store');
     response.redirect(303, `${origin ?? ''}${sourceControlSettingsUrl(target)}`);

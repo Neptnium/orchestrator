@@ -25,6 +25,7 @@ import type { AppConfig } from './config/config.js';
 import { DATABASE, type Db, migrateToLatest } from './db/database.js';
 import { EnvironmentService } from './environment/environment.service.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
+import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
@@ -156,6 +157,7 @@ export async function startServer(
   await app.get(NotificationsService).start();
   await app.get(PushService).start();
   await app.get(AttachmentRetentionService).start();
+  await app.get(AuditService).start();
   const sandboxTokens = app.get(GitLabTokenRevocations);
   await sandboxTokens.start();
   await app.get(AutomationSchedules).reconcile();

@@ -1,3 +1,4 @@
+import type { AuditEventsTable } from '../audit/audit-tables.js';
 import type { NotificationTables } from '../notifications/notification-tables.js';
 import type { ColumnType, Generated, Selectable } from 'kysely';
 import type {
@@ -629,6 +630,7 @@ export interface Database extends NotificationTables {
   pull_request_actions: PullRequestActionsTable;
   project_environment: ProjectEnvironmentTable;
   cues: CuesTable;
+  audit_events: AuditEventsTable;
 }
 
 /** A selected `sessions` row. */

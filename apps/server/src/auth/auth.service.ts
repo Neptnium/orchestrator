@@ -172,6 +172,8 @@ export class AuthService {
   async resetPassword(email: string, newPassword: string): Promise<PasswordResetResult> {
     const result = await resetUserPassword(this.db, email, newPassword);
     this.logger.info('password reset', { email, revokedSessions: result.revokedSessions });
+    if (!result.audited)
+      this.logger.error('audit event not recorded', { action: 'auth.password_reset' });
     return result;
   }
 

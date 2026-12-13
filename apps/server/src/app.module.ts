@@ -70,6 +70,8 @@ import { MetricsController } from './observability/metrics.controller.js';
 import { MetricsEndpoint } from './observability/metrics-endpoint.js';
 import { traceQuery } from './observability/tracing.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
+import { AuditController } from './audit/audit.controller.js';
+import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
@@ -180,6 +182,7 @@ export class AppModule {
         RunnerAgentLoginController,
         CuesController,
         SourceControlController,
+        AuditController,
         GitHubAppController,
         EgressController,
       ],
@@ -235,6 +238,7 @@ export class AppModule {
         JobsService,
         BlobCleanupService,
         AttachmentRetentionService,
+        AuditService,
         NotificationsService,
         NotificationStream,
         PushService,

@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { type GitHubManifestStart, type Me, StartGitHubAppRequestSchema } from '@app/protocol';
 import type { Request, Response } from 'express';
+import { AuditService } from '../audit/audit.service.js';
 import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { browserOrigin, CurrentUser, Public } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
@@ -36,6 +37,7 @@ export class GitHubAppController {
     @Inject(GitHubAppFlowService) private readonly flow: GitHubAppFlowService,
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   /**
@@ -96,7 +98,15 @@ export class GitHubAppController {
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
-    send(response, await this.flow.callback(await this.user(request), query, this.origin(request)));
+    send(
+      response,
+      await this.flow.callback(
+        await this.user(request),
+        query,
+        this.origin(request),
+        this.audit.origin(request),
+      ),
+    );
   }
 
   /**
@@ -117,7 +127,13 @@ export class GitHubAppController {
   ): Promise<void> {
     send(
       response,
-      await this.flow.setup(await this.user(request), id, query, this.origin(request)),
+      await this.flow.setup(
+        await this.user(request),
+        id,
+        query,
+        this.origin(request),
+        this.audit.origin(request),
+      ),
     );
   }
 

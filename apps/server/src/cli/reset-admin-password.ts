@@ -31,10 +31,12 @@ lines.close();
 
 const db = createDatabase(url, 1);
 try {
-  const { revokedSessions } = await resetUserPassword(db, email, password);
+  const { revokedSessions, audited } = await resetUserPassword(db, email, password);
   process.stdout.write(
     `Password reset for ${email}; ${String(revokedSessions)} login session(s) revoked.\n`,
   );
+  if (!audited)
+    process.stderr.write('Warning: the reset could not be recorded in the audit log.\n');
   process.exitCode = 0;
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

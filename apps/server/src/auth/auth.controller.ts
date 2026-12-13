@@ -1,4 +1,3 @@
-import { type BlockList, isIP } from 'node:net';
 import {
   Body,
   Controller,
@@ -12,6 +11,9 @@ import {
 } from '@nestjs/common';
 import { LoginRequestSchema, type Me } from '@app/protocol';
 import type { Request, Response } from 'express';
+import { ANONYMOUS_ACTOR, userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
+import { clientAddress } from '../common/client-address.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { parseInput } from '../common/validation.js';
 import { type AuthedRequest, BodylessMutation, CurrentUser, Public } from './auth.guard.js';
@@ -21,18 +23,6 @@ import {
   LoginThrottledException,
   SESSION_COOKIE,
 } from './auth.service.js';
-
-function loginAddress(request: Request, trustedProxies: BlockList): string {
-  const peer = request.socket.remoteAddress;
-  const type = peer !== undefined && isIP(peer) === 6 ? 'ipv6' : 'ipv4';
-  const forwarded =
-    peer !== undefined && trustedProxies.check(peer, type)
-      ? request.headers['x-real-ip']
-      : undefined;
-  return typeof forwarded === 'string' && !forwarded.includes('%') && isIP(forwarded) !== 0
-    ? forwarded
-    : (peer ?? 'unknown');
-}
 
 /**
  * Sets the HTTP-only session cookie of a new login session.
@@ -51,12 +41,19 @@ export function setSessionCookie(response: Response, result: LoginResult, secure
   });
 }
 
-/** Login, logout and current user. */
+/** Seconds within which repeated throttled logins from one address and email are recorded once. */
+const THROTTLED_LOGIN_AUDIT_WINDOW_SECONDS = 60;
+
+/**
+ * Login, logout and current user. Logins (successful or refused) and
+ * logouts are recorded in the audit log.
+ */
 @Controller('api/auth')
 export class AuthController {
   constructor(
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   /**
@@ -78,21 +75,51 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<Me> {
     const { email, password } = parseInput(LoginRequestSchema, body);
+    const origin = this.audit.origin(request);
+    const refused = {
+      action: 'auth.login',
+      actor: ANONYMOUS_ACTOR,
+      target: { kind: 'user', id: null },
+      outcome: 'denied',
+      origin,
+    } as const;
     let result;
     try {
       result = await this.auth.login(
         email,
         password,
-        loginAddress(request, this.config.trustedProxies),
+        clientAddress(request, this.config.trustedProxies),
       );
     } catch (error) {
       if (error instanceof LoginThrottledException) {
         response.setHeader('Retry-After', error.retryAfterSeconds);
+        // Anyone can repeat a throttled login: once a minute per address and email.
+        await this.audit.record({
+          ...refused,
+          metadata: { email: email.toLowerCase(), reason: 'throttled' },
+          dedupe: {
+            key: JSON.stringify([origin.ip, email.toLowerCase()]),
+            windowSeconds: THROTTLED_LOGIN_AUDIT_WINDOW_SECONDS,
+          },
+        });
       }
       throw error;
     }
-    if (result === null) throw new UnauthorizedException('Invalid email or password');
+    if (result === null) {
+      await this.audit.record({
+        ...refused,
+        metadata: { email: email.toLowerCase(), reason: 'invalid_credentials' },
+      });
+      throw new UnauthorizedException('Invalid email or password');
+    }
     setSessionCookie(response, result, this.config.cookieSecure);
+    await this.audit.record({
+      action: 'auth.login',
+      actor: userActor(result.user),
+      target: { kind: 'user', id: result.user.id },
+      outcome: 'success',
+      origin,
+    });
     return result.user;
   }
 
@@ -111,7 +138,20 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
-    if (token !== undefined) await this.auth.logout(token);
+    if (token !== undefined && token !== '') {
+      const user = await this.auth.userForToken(token);
+      await this.auth.logout(token);
+      // An unknown or expired token ended nothing: nothing to record.
+      if (user !== null) {
+        await this.audit.record({
+          action: 'auth.logout',
+          actor: userActor(user),
+          target: { kind: 'user', id: user.id },
+          outcome: 'success',
+          origin: this.audit.origin(request),
+        });
+      }
+    }
     response.clearCookie(SESSION_COOKIE, { path: '/' });
   }
 
