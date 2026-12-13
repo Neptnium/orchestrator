@@ -31,8 +31,9 @@ jobs:
           fetch-depth: 2
       # Documentation is any Markdown file and docs/, except what tests read:
       # docs/docker.md (apps/server/src/sandbox/socket-proxy-flags.test.ts reads
-      # it) and a removed file of docs/design/v2/preview
-      # (apps/web/test/screenshots.test.ts checks that the mockups exist).
+      # it) and a file of docs/design/v2/preview removed or turned into a
+      # symlink, or any symlink there (apps/web/test/screenshots.test.ts checks
+      # that the mockups exist).
       # Pushes to main always run everything.
       - id: filter
         name: Tell whether anything but documentation changed
@@ -45,12 +46,14 @@ jobs:
           fi
           # Without renames, a moved file lists its old path too, as removed.
           git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
-          git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD > "$RUNNER_TEMP/removed"
+          # Removed (D) or changed in type (T, such as a file replaced by a symlink).
+          git diff --name-only --no-renames --diff-filter=DT HEAD^1 HEAD > "$RUNNER_TEMP/removed"
           cat "$RUNNER_TEMP/changed"
           if [ -s "$RUNNER_TEMP/changed" ] &&
             ! grep -vqE '\.md$|^docs/' "$RUNNER_TEMP/changed" &&
             ! grep -qx 'docs/docker.md' "$RUNNER_TEMP/changed" &&
-            ! grep -q '^docs/design/v2/preview/' "$RUNNER_TEMP/removed"; then
+            ! grep -q '^docs/design/v2/preview/' "$RUNNER_TEMP/removed" &&
+            ! find docs/design/v2/preview -type l 2> /dev/null | grep -q .; then
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
