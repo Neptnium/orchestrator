@@ -28,6 +28,8 @@ import {
 } from '@app/protocol';
 import express, { type Request, type Response } from 'express';
 import { sql } from 'kysely';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser, RawMutation } from '../auth/auth.guard.js';
 import { secrets } from '../common/secrets.js';
 import { parseInput } from '../common/validation.js';
@@ -84,13 +86,17 @@ function deleteError(code: AttachmentDeleteErrorCode, message: string): HttpExce
   return new HttpException(body, statusCode);
 }
 
-/** Uploads private attachments whose references can be included in prompts, and deletes unused ones. */
+/**
+ * Uploads private attachments whose references can be included in prompts,
+ * and deletes unused ones (each deletion is recorded in the audit log).
+ */
 @Controller('api/attachments')
 export class AttachmentsController {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   /**
@@ -202,21 +208,45 @@ export class AttachmentsController {
    *
    * @param user - Authenticated owner.
    * @param id - Attachment id.
+   * @param request - The request, for the audit log.
    * @throws HttpException 404 `not_found` when the caller has no attachment with this id.
    * @throws HttpException 409 `in_use` when a prompt named it: it stays with the session history.
    */
   @Delete(':id')
   @BodylessMutation()
   @HttpCode(204)
-  async delete(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {
+  async delete(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Req() request: Request,
+  ): Promise<void> {
     const parsed = IdSchema.safeParse(id);
     if (!parsed.success) throw deleteError('not_found', 'No such attachment');
+    await this.audit.audited(
+      {
+        action: 'attachment.delete',
+        actor: userActor(user),
+        target: { kind: 'attachment', id: parsed.data },
+        origin: this.audit.origin(request),
+      },
+      () => this.deleteUnused(user, parsed.data),
+    );
+  }
+
+  /**
+   * Deletes an attachment of the caller that no prompt named.
+   *
+   * @param user - Authenticated owner.
+   * @param id - Attachment id.
+   * @throws HttpException 404 `not_found` or 409 `in_use`, as {@link AttachmentsController.delete}.
+   */
+  private async deleteUnused(user: Me, id: string): Promise<void> {
     // A prompt marks the attachments it names in its own transaction: this
     // delete waits for it, then sees the mark and keeps the row, or the
     // prompt finds the row gone and answers 404.
     const deleted = await this.db
       .deleteFrom('attachments')
-      .where('id', '=', parsed.data)
+      .where('id', '=', id)
       .where('owner_id', '=', user.id)
       .where('referenced_at', 'is', null)
       .returning('id')
@@ -225,7 +255,7 @@ export class AttachmentsController {
     const kept = await this.db
       .selectFrom('attachments')
       .select('id')
-      .where('id', '=', parsed.data)
+      .where('id', '=', id)
       .where('owner_id', '=', user.id)
       .executeTakeFirst();
     throw kept === undefined

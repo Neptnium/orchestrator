@@ -261,6 +261,17 @@ async function desktop() {
       .or(button(settingsMain, 'Connect GitHub')),
   ).toBeVisible();
 
+  step('open the audit log beside it and find this login');
+  await settingsMain
+    .getByRole('navigation', { name: 'Settings sections' })
+    .getByRole('link', { name: 'Audit log', exact: true })
+    .click();
+  await expect(page).toHaveURL(new URL('/settings/audit-log', baseUrl).href);
+  await expect(settingsMain.getByRole('heading', { name: 'Audit log', exact: true })).toBeVisible();
+  await expect(
+    settingsMain.getByRole('cell', { name: 'Login', exact: true }).first(),
+  ).toBeVisible();
+
   step('log out and visit a protected URL');
   await button(nav, 'Log out').click();
   const loginHeading = page.getByRole('heading', { name: 'Log in', exact: true });

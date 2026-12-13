@@ -7,9 +7,9 @@
  * notifications, the orchestrator agent's tools, the live browser, project
  * settings, scripts, environment variables, cues, scheduled automations,
  * artifacts, runner token scopes, the agent credential route, agent
- * accounts, source control connections, GitLab merge requests, and
+ * accounts, source control connections, GitLab merge requests,
  * organizations and access (roles, the authorization matrix, invitations),
- * and restricted network egress.
+ * restricted network egress and the audit log.
  *
  * @packageDocumentation
  */
@@ -22,6 +22,7 @@ export * from './api.js';
 export * from './approval.js';
 export * from './artifacts.js';
 export * from './attachments.js';
+export * from './audit.js';
 export * from './automation.js';
 export * from './board.js';
 export * from './browser.js';

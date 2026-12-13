@@ -552,6 +552,14 @@ Details, the metric list and a dashboard: docs/observability.md.
   to public addresses (checked when the socket connects, so DNS answers
   pointing at loopback, private or link-local ranges are refused), without
   credentials or redirects. `ORCH_REPO_HEAD_LOOKUP=false` disables it.
+- **Audit log**: security-relevant actions (logins and refused ones,
+  logouts, password resets, setup, settings, environment variables by name,
+  agent credential requests, source control connections, projects,
+  permission answers, automations, refused runner tokens, attachment
+  deletions, exports and pruning of the log itself) go to the append-only
+  `audit_events` table, with the actor, the target, the outcome, and the
+  client address and user agent of HTTP actions. Only admins read and export
+  it. No secret reaches it. See "Audit log" below.
 - **Known risks, not solved tonight**:
   - **Container creation with host access remains the main risk.** The proxy
     refuses host bind mounts, but it does not inspect the rest of a create
@@ -776,6 +784,49 @@ Details, the metric list and a dashboard: docs/observability.md.
   gateway tokens and `ghs_…` for GitHub), including after a restart. Older unprefixed runner tokens still
   rely on runner-side redaction. See docs/github.md, "Secrets".
 
+## Audit log
+
+An append-only record of who did what, readable by admins
+(`/settings/audit-log`; routes and event shape in docs/protocol.md, "Audit
+log"; where each action is recorded in apps/server/README.md).
+
+- **One table, append-only.** `audit_events` rows are never changed: a
+  trigger refuses updates and truncation, and deletes outside the
+  retention job's transaction (`orch.audit_prune`). Ids, timestamps and the
+  event's columns come from Postgres. Actor, target and organization ids
+  are not foreign keys: an event outlives the account, project or sandbox it
+  names. `organization_id` stays null until organizations exist.
+- **Recorded where the outcome is known.** Mostly in the controllers,
+  around the service call (`AuditService.audited`: `success`, or `denied`
+  for 401/403/429, `failure` otherwise, with the status and error code).
+  Where only a service knows the outcome (GitHub's callbacks, runner token
+  checks in `SandboxesService.authorizeRunner`, password resets shared with
+  the command), the service records it.
+- **Fails open, except for the log itself.** The audit row is written after
+  the action, in its own statement; a failure to write it is logged and
+  never fails the action (an outage of the audit table must not lock an
+  admin out, and the table lives in the same Postgres as the action, so in
+  practice both fail together). The cost: a server that stops between the
+  action and its event loses the event. Exporting the log fails closed (no
+  export without its record), and pruning deletes and records each batch
+  in one transaction.
+- **No secret.** Metadata holds names, ids, codes and counts: variable
+  names, changed field and section names, permission request ids. It goes
+  through the server's redactor, a credential-named key loses its value,
+  and its size is bounded. Error messages are not recorded, only status and
+  code.
+- **Bounded by what callers can repeat.** Unauthenticated sources are
+  recorded once a minute per key (a refused runner token, a throttled login,
+  a refused setup), from Postgres: no state in memory. Login attempts are
+  already bounded by their quotas, and callbacks without a known flow are
+  not recorded.
+- **Retention.** `ORCH_AUDIT_RETENTION_DAYS` (0 keeps every event, the
+  default); the hourly `audit.retain` job deletes older events in batches
+  and records an `audit.prune` event with each.
+- **Export.** CSV or JSON lines of what the filters select, streamed newest
+  first, with a CSV cell a spreadsheet would run as a formula neutralised
+  (user agents and emails come from whoever made the request).
+
 ## Known limitations
 
 - Workspace previews require the server instance holding the runner WebSocket.
@@ -811,6 +862,12 @@ Details, the metric list and a dashboard: docs/observability.md.
   (`ORCH_BLOB_MAX_STORE_BYTES`) with large tool outputs. The per-user caps
   bound each user, but several users together can still fill the store;
   large tool outputs are then kept as their preview only.
+- The audit log is append-only for the server, not tamper-evident: whoever
+  holds the database credentials (or Postgres superuser) can drop the
+  trigger and edit rows; there is no hash chain or external copy. An event
+  is lost when the server stops between an action and its record. Behind a
+  reverse proxy, client addresses are the proxy's unless it is listed in
+  `ORCH_TRUSTED_PROXIES` and sets `X-Real-IP`.
 - GitLab sandboxes get a push credential only where the server can verify
   that GitLab confines it to one repository; elsewhere workers fetch only.
   Whether GitLab accepts an OAuth token on its project access token

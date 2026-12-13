@@ -1,7 +1,10 @@
-import { Body, Controller, Get, HttpCode, Inject, Post, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
 import type { Me } from '@app/protocol';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { z } from 'zod';
+import { ANONYMOUS_ACTOR, auditFailureOf, userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
+import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { parseInput } from '../common/validation.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { setSessionCookie } from './auth.controller.js';
@@ -30,12 +33,20 @@ export interface SetupStatus {
   needed: boolean;
 }
 
-/** First-run setup: whether it is needed, and creating the first admin. */
+/** Seconds within which refused setups from one address bucket with one status are recorded once. */
+const REFUSED_SETUP_AUDIT_WINDOW_SECONDS = 60;
+
+/**
+ * First-run setup: whether it is needed, and creating the first admin. Each
+ * setup, and each refused one (once a minute per address bucket and status: the
+ * route is public), is recorded in the audit log.
+ */
 @Controller('api/setup')
 export class SetupController {
   constructor(
     @Inject(SetupService) private readonly setup: SetupService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   /**
@@ -54,6 +65,7 @@ export class SetupController {
    * (sets the session cookie, like login).
    *
    * @param body - `{ token, email, password }`.
+   * @param request - Express request, for the audit log.
    * @param response - Express response, to set the cookie.
    * @returns The new admin.
    * @throws BadRequestException for an invalid body or a password that breaks the rules.
@@ -66,9 +78,11 @@ export class SetupController {
   @HttpCode(200)
   async complete(
     @Body() body: unknown,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<Me> {
     const input = parseInput(SetupRequestSchema, body);
+    const origin = this.audit.origin(request);
     let result;
     try {
       result = await this.setup.complete(input);
@@ -76,9 +90,33 @@ export class SetupController {
       if (error instanceof LoginThrottledException) {
         response.setHeader('Retry-After', error.retryAfterSeconds);
       }
+      const failure = auditFailureOf(error);
+      await this.audit.record({
+        action: 'auth.setup',
+        actor: ANONYMOUS_ACTOR,
+        target: { kind: 'instance', id: null },
+        outcome: failure.outcome,
+        origin,
+        metadata: { email: input.email.toLowerCase(), ...failure.metadata },
+        dedupe: {
+          key: JSON.stringify([
+            clientAddressBucket(clientAddress(request, this.config.trustedProxies)),
+            failure.metadata.status,
+          ]),
+          windowSeconds: REFUSED_SETUP_AUDIT_WINDOW_SECONDS,
+        },
+      });
       throw error;
     }
     setSessionCookie(response, result, this.config.cookieSecure);
+    await this.audit.record({
+      action: 'auth.setup',
+      actor: userActor(result.user),
+      target: { kind: 'instance', id: null },
+      outcome: 'success',
+      origin,
+      metadata: { adminId: result.user.id, email: result.user.email },
+    });
     return result.user;
   }
 }

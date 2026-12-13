@@ -18,7 +18,10 @@ import {
 import { sql } from 'kysely';
 import type { Job, JobWithMetadata } from 'pg-boss';
 import { createSandboxCredentialKey } from '../agent-credentials/credential-seal.js';
+import { ANONYMOUS_ACTOR } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -53,6 +56,9 @@ const LIVE_STATUSES = ['starting', 'running'] as const;
 /** Sandbox statuses that have no remaining lifecycle work except cleanup. */
 const TERMINAL_STATUSES = ['stopped', 'crashed', 'failed'] as const;
 
+/** Seconds within which equal runner token refusals are recorded once in the audit log. */
+const RUNNER_REFUSAL_AUDIT_WINDOW_SECONDS = 60;
+
 /**
  * Sandbox lifecycle: provisioning, stopping, crash detection and runner
  * connection state.
@@ -76,6 +82,7 @@ export class SandboxesService {
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('sandboxes');
@@ -729,11 +736,61 @@ export class SandboxesService {
     request: Pick<IncomingMessage, 'headers' | 'socket'>,
     scope: RunnerTokenScope,
   ): Promise<RunnerAuthorization> {
+    const { authorization, sandboxId, reason } = await this.checkRunner(request, scope);
+    if (!authorization.ok) {
+      const origin = this.audit.origin(request);
+      // Anyone who reaches a runner route can repeat a refusal, and a runner
+      // retries while its sandbox starts: once a minute per address bucket
+      // (an IPv6 /64), sandbox, code and scope.
+      await this.audit.record({
+        action: 'runner.token_refused',
+        actor: sandboxId === null ? ANONYMOUS_ACTOR : { kind: 'runner', sandboxId },
+        target: { kind: 'sandbox', id: sandboxId },
+        outcome: 'denied',
+        origin,
+        metadata: { scope, code: authorization.code, reason },
+        dedupe: {
+          key: JSON.stringify([
+            clientAddressBucket(clientAddress(request, this.config.trustedProxies)),
+            sandboxId,
+            authorization.code,
+            scope,
+          ]),
+          windowSeconds: RUNNER_REFUSAL_AUDIT_WINDOW_SECONDS,
+        },
+      });
+    }
+    return authorization;
+  }
+
+  /**
+   * Checks a runner's token; see {@link SandboxesService.authorizeRunner}.
+   *
+   * @param request - The request: its `Authorization` header and socket.
+   * @param scope - The scope this use needs.
+   * @returns The result, the token's sandbox when it is known, and why it
+   *   was refused (for the audit log).
+   * @throws Error if the database or provider lookup fails.
+   */
+  private async checkRunner(
+    request: Pick<IncomingMessage, 'headers' | 'socket'>,
+    scope: RunnerTokenScope,
+  ): Promise<{ authorization: RunnerAuthorization; sandboxId: string | null; reason: string }> {
+    const refuse = (
+      code: RunnerAuthErrorCode,
+      reason: string,
+      sandboxId: string | null = null,
+    ): { authorization: RunnerAuthorization; sandboxId: string | null; reason: string } => ({
+      authorization: { ok: false, code },
+      sandboxId,
+      reason,
+    });
     const token = bearerToken(request.headers.authorization);
     const remoteAddress = request.socket.remoteAddress;
     const remoteFamily = remoteAddress === undefined ? 0 : isIP(remoteAddress);
-    if (token === '' || remoteAddress === undefined || remoteFamily === 0) {
-      return { ok: false, code: 'unauthorized' };
+    if (token === '') return refuse('unauthorized', 'missing_token');
+    if (remoteAddress === undefined || remoteFamily === 0) {
+      return refuse('unauthorized', 'unknown_address');
     }
     const row = await this.db
       .selectFrom('runner_tokens as token')
@@ -742,11 +799,17 @@ export class SandboxesService {
       .select(['token.generation as token_generation', 'token.scopes as token_scopes'])
       .where('token.token_hash', '=', hashToken(token))
       .executeTakeFirst();
-    if (row === undefined) return { ok: false, code: 'unauthorized' };
+    if (row === undefined) return refuse('unauthorized', 'unknown_token');
     const { token_generation: generation, token_scopes: scopes, ...sandbox } = row;
     const grant: RunnerGrant = { sandboxId: sandbox.id, generation, scopes: parseScopes(scopes) };
     const refusal = grantRefusal(sandbox, grant);
-    if (refusal !== null) return { ok: false, code: refusal };
+    if (refusal !== null) {
+      return refuse(
+        refusal,
+        refusal === 'token_superseded' ? 'superseded' : `sandbox_${sandbox.status}`,
+        sandbox.id,
+      );
+    }
     const addresses = await this.provider.runnerAddresses(sandbox.id, token);
     // Node's IP matcher also handles IPv4-mapped IPv6 peers on dual-stack listeners.
     const peers = new BlockList();
@@ -755,10 +818,12 @@ export class SandboxesService {
       if (family !== 0) peers.addAddress(address, family === 4 ? 'ipv4' : 'ipv6');
     }
     if (!peers.check(remoteAddress, remoteFamily === 4 ? 'ipv4' : 'ipv6')) {
-      return { ok: false, code: 'unauthorized' };
+      return refuse('unauthorized', 'wrong_address', sandbox.id);
     }
-    if (!grant.scopes.includes(scope)) return { ok: false, code: 'insufficient_scope' };
-    return { ok: true, sandbox, grant };
+    if (!grant.scopes.includes(scope)) {
+      return refuse('insufficient_scope', 'missing_scope', sandbox.id);
+    }
+    return { authorization: { ok: true, sandbox, grant }, sandboxId: sandbox.id, reason: 'ok' };
   }
 
   /**

@@ -6,6 +6,8 @@ import {
   type SourceControlOptions,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, browserOrigin, CurrentUser } from '../auth/auth.guard.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { sourceControlError, SourceControlService } from './source-control.service.js';
@@ -49,6 +51,7 @@ export class SourceControlController {
   constructor(
     @Inject(SourceControlService) private readonly sourceControl: SourceControlService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   /**
@@ -133,16 +136,31 @@ export class SourceControlController {
 
   /**
    * Removes a connection: out of use at once; its secrets go once its
-   * sandbox tokens are settled.
+   * sandbox tokens are settled. Recorded in the audit log, refusals included.
    *
    * @param user - Authenticated user.
    * @param id - Connection id.
+   * @param request - The request, for the audit log.
    */
   @BodylessMutation()
   @Delete('connections/:id')
   @HttpCode(204)
-  async remove(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {
-    requireAdmin(user);
-    await this.sourceControl.remove(connectionIdOf(id));
+  async remove(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Req() request: Request,
+  ): Promise<void> {
+    await this.audit.audited(
+      {
+        action: 'source_control.connection_remove',
+        actor: userActor(user),
+        target: { kind: 'source_control_connection', id: IdSchema.safeParse(id).data ?? null },
+        origin: this.audit.origin(request),
+      },
+      async () => {
+        requireAdmin(user);
+        await this.sourceControl.remove(connectionIdOf(id));
+      },
+    );
   }
 }

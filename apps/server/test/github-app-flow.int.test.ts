@@ -350,6 +350,33 @@ describe('creating and installing the App', () => {
       await api.json('GET', sourceControlConnectionPath(started.connectionId)),
     );
     expect(installed).toMatchObject({ status: 'connected', statusReason: null });
+    // Both steps are in the audit log, without a secret of the App.
+    const audited = await db
+      .selectFrom('audit_events')
+      .select(['action', 'outcome', 'actor_kind', 'metadata'])
+      .where('target_id', '=', started.connectionId)
+      .orderBy('id')
+      .execute();
+    expect(audited).toMatchObject([
+      {
+        action: 'source_control.connection_create',
+        outcome: 'success',
+        actor_kind: 'user',
+        metadata: { provider: 'github', result: 'created', app: app.name, appId: app.id },
+      },
+      {
+        action: 'source_control.connection_create',
+        outcome: 'failure',
+        metadata: { result: 'state_used' },
+      },
+      {
+        action: 'source_control.connection_install',
+        outcome: 'success',
+        metadata: { provider: 'github', result: 'installed' },
+      },
+    ]);
+    expect(JSON.stringify(audited)).not.toContain(app.clientSecret);
+    expect(JSON.stringify(audited)).not.toContain(keyLine);
     expect(GitHubConnectionDetailsSchema.parse(installed.details).installations).toMatchObject([
       { account: { login: 'acme', type: 'organization' }, repositorySelection: 'selected' },
     ]);
@@ -434,6 +461,25 @@ describe('creating and installing the App', () => {
     expect(settingsQuery((await browse(`${GITHUB_APP_CALLBACK_PATH}?code=x`)).location)).toEqual({
       error: 'state_invalid',
     });
+
+    // Each refusal of a known flow is in the audit log; a state naming none is not.
+    const audited = await db
+      .selectFrom('audit_events')
+      .select(['target_id', 'outcome', 'actor_kind', 'metadata'])
+      .where('action', '=', 'source_control.connection_create')
+      .where('target_id', 'in', [refused.connectionId, failing.connectionId, pending.connectionId])
+      .orderBy('id')
+      .execute();
+    expect(
+      audited.map((row) => [row.target_id, row.outcome, row.actor_kind, row.metadata.result]),
+    ).toEqual([
+      [refused.connectionId, 'failure', 'user', 'conversion_failed'],
+      [failing.connectionId, 'failure', 'user', 'host_unavailable'],
+      // The second refusal (another account, same address) is coalesced: the
+      // state stays usable, so anyone could repeat it.
+      [pending.connectionId, 'denied', 'anonymous', 'admin_required'],
+      [pending.connectionId, 'success', 'user', 'created'],
+    ]);
   });
 
   it('keeps the connection limit when callbacks complete flows started below it', async () => {
@@ -498,9 +544,59 @@ describe('creating and installing the App', () => {
       SourceControlConnectionSchema.parse(await api.json('GET', sourceControlConnectionPath(id))),
     ).toMatchObject({ status: 'action_required', statusReason: 'install_requested' });
 
+    // A setup callback after which GitHub reports no installation, then one
+    // whose check fails: neither is recorded as installed.
+    await browse(`${gitHubAppSetupPath(id)}?installation_id=1&setup_action=install`);
+    fake.failNext({ path: /^\/app\/installations$/, status: 502 });
+    await browse(`${gitHubAppSetupPath(id)}?installation_id=1&setup_action=install`);
+    const installs = await db
+      .selectFrom('audit_events')
+      .select(['outcome', 'metadata'])
+      .where('action', '=', 'source_control.connection_install')
+      .where('target_id', '=', id)
+      .orderBy('id')
+      .execute();
+    // The reason recorded is the one the check stored on the connection; the
+    // second failure, with the same reason from the same address, is
+    // coalesced with the first (a refusal anyone can repeat).
+    const stored = SourceControlConnectionSchema.parse(
+      await api.json('GET', sourceControlConnectionPath(id)),
+    );
+    expect(stored).toMatchObject({ status: 'action_required', statusReason: 'install_requested' });
+    expect(installs.map((row) => [row.outcome, row.metadata.result])).toEqual([
+      ['success', 'install_requested'],
+      ['failure', 'install_requested'],
+    ]);
+
+    // A request whose check fails at GitHub is not a pending request.
+    fake.failNext({ path: /^\/app\/installations$/, status: 502, times: 5 });
+    await browse(`${gitHubAppSetupPath(id)}?setup_action=request`);
+    fake.clearFaults();
+    const failed = await db
+      .selectFrom('audit_events')
+      .select(['outcome', 'metadata'])
+      .where('action', '=', 'source_control.connection_install')
+      .where('target_id', '=', id)
+      .orderBy('id', 'desc')
+      .executeTakeFirstOrThrow();
+    expect([failed.outcome, failed.metadata.result]).toEqual(['failure', 'host_unavailable']);
+
     const reads = fake.requestsTo('GET', /^\/app\/installations$/).length;
     const anonymous = await browse(`${gitHubAppSetupPath(id)}?installation_id=42`, null);
     expect(settingsQuery(anonymous.location)).toEqual({ connection: id, error: 'admin_required' });
+    // The setup URL is public and the connection id is known to project
+    // owners: a repeated refusal is recorded once a minute per address.
+    await browse(`${gitHubAppSetupPath(id)}?installation_id=43`, null);
+    // The same connection spelled in capitals is the same connection.
+    await browse(`${gitHubAppSetupPath(id.toUpperCase())}?installation_id=44`, null);
+    const denied = await db
+      .selectFrom('audit_events')
+      .select('target_id')
+      .where('action', '=', 'source_control.connection_install')
+      .where('outcome', '=', 'denied')
+      .where(sql<boolean>`lower(target_id) = ${id}`)
+      .execute();
+    expect(denied).toEqual([{ target_id: id }]);
     expect(fake.requestsTo('GET', /^\/app\/installations$/)).toHaveLength(reads);
     // An unknown connection: the settings page, nothing more.
     expect(settingsQuery((await browse(gitHubAppSetupPath(randomUUID()))).location)).toEqual({});

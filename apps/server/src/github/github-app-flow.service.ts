@@ -20,6 +20,13 @@ import {
   sourceControlSettingsUrl,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import {
+  type AuditOrigin,
+  ANONYMOUS_ACTOR,
+  repeatableRefusal,
+  userActor,
+} from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -159,6 +166,7 @@ export class GitHubAppFlowService {
     @Inject(SourceControlSecrets) private readonly secretStore: SourceControlSecrets,
     @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
     @Inject(GitHubSourceControlKit) private readonly kit: GitHubSourceControlKit,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('github');
@@ -307,13 +315,40 @@ export class GitHubAppFlowService {
    * exchanges the code, stores the App sealed, and sends the browser to the
    * App's installation page.
    *
+   * Every callback that names a flow is recorded in the audit log
+   * (`source_control.connection_create`), refusals included.
+   *
    * @param user - The logged-in account, or null.
    * @param query - The query, as received.
    * @param publicOrigin - The server's browser-facing origin.
+   * @param origin - Where the request came from, for the audit log.
    * @returns A redirect: GitHub's installation page, or the settings page
    *   with an error.
    */
-  async callback(user: Me | null, query: unknown, publicOrigin: string): Promise<BrowserAnswer> {
+  async callback(
+    user: Me | null,
+    query: unknown,
+    publicOrigin: string,
+    origin: AuditOrigin | null = null,
+  ): Promise<BrowserAnswer> {
+    const recordCreate = (
+      connectionId: string,
+      result: string,
+      metadata: Record<string, unknown> = {},
+    ): Promise<boolean> =>
+      this.audit.record({
+        action: 'source_control.connection_create',
+        actor: user === null ? ANONYMOUS_ACTOR : userActor(user),
+        target: { kind: 'source_control_connection', id: connectionId },
+        outcome:
+          result === 'created' ? 'success' : result === 'admin_required' ? 'denied' : 'failure',
+        origin,
+        metadata: { provider: 'github', result, ...metadata },
+        // A refused callback leaves its state usable: anyone holding it can repeat it.
+        ...(result === 'created'
+          ? {}
+          : { dedupe: repeatableRefusal(origin, connectionId, result) }),
+      });
     const parsed = GitHubAppCallbackQuerySchema.safeParse(query);
     const record =
       typeof query === 'object' && query !== null ? (query as Record<string, unknown>) : {};
@@ -325,6 +360,8 @@ export class GitHubAppFlowService {
       }),
     );
     if (outcome.kind !== 'ok') {
+      // A state that names no flow (forged or stale) is not recorded: the route is public.
+      if ('connectionId' in outcome) await recordCreate(outcome.connectionId, outcome.kind);
       return this.redirect(publicOrigin, {
         error: outcome.kind,
         ...('connectionId' in outcome ? { connection: outcome.connectionId } : {}),
@@ -333,9 +370,12 @@ export class GitHubAppFlowService {
     const flow = outcome.state;
     const connection = flow.connectionId;
     // The state is used now: a malformed code ends the flow there.
-    if (!parsed.success)
+    if (!parsed.success) {
+      await recordCreate(connection, 'conversion_failed');
       return this.redirect(publicOrigin, { connection, error: 'conversion_failed' });
+    }
     if (!this.secretStore.available) {
+      await recordCreate(connection, 'encryption_key_missing');
       return this.redirect(publicOrigin, { connection, error: 'encryption_key_missing' });
     }
     let app: GitHubAppConversion;
@@ -358,6 +398,7 @@ export class GitHubAppFlowService {
         kind: error instanceof GitHostError ? error.kind : 'unknown',
         message: error instanceof Error ? error.message : String(error),
       });
+      await recordCreate(connection, refused ? 'conversion_failed' : 'host_unavailable');
       return this.redirect(publicOrigin, {
         connection,
         error: refused ? 'conversion_failed' : 'host_unavailable',
@@ -381,12 +422,19 @@ export class GitHubAppFlowService {
       });
       const code: SourceControlCallbackErrorCode =
         error instanceof EncryptionKeyMissingError ? 'encryption_key_missing' : 'internal';
+      await recordCreate(connection, code, { app: app.name, appId: app.id });
       return this.redirect(publicOrigin, { connection, error: code });
     }
     this.logger.info('github app connected', {
       connectionId: connection,
       app: app.name,
       appId: app.id,
+      webhooks: app.webhookSecret !== null,
+    });
+    await recordCreate(connection, 'created', {
+      app: app.name,
+      appId: app.id,
+      baseUrl: flow.baseUrl,
       webhooks: app.webhookSecret !== null,
     });
     return { kind: 'redirect', location: installPage(flow.baseUrl, app) };
@@ -397,10 +445,14 @@ export class GitHubAppFlowService {
    * with the admin's login, reads the App's installations with its JWT and
    * stores them. The query is never trusted.
    *
+   * An installation of a known connection is recorded in the audit log
+   * (`source_control.connection_install`), as is a refused one.
+   *
    * @param user - The logged-in account, or null.
    * @param id - The connection id of the path.
    * @param query - The query, as received.
    * @param publicOrigin - The server's browser-facing origin.
+   * @param origin - Where the request came from, for the audit log.
    * @returns A redirect to the settings page.
    */
   async setup(
@@ -408,16 +460,35 @@ export class GitHubAppFlowService {
     id: string,
     query: unknown,
     publicOrigin: string,
+    origin: AuditOrigin | null = null,
   ): Promise<BrowserAnswer> {
     const connectionId = IdSchema.safeParse(id);
     if (!connectionId.success) return this.redirect(publicOrigin, {});
-    const connection = connectionId.data;
-    const record = await this.registry.connection(connection);
+    const record = await this.registry.connection(connectionId.data);
     if (record?.provider !== 'github' || record.source !== 'settings') {
       return this.redirect(publicOrigin, {});
     }
-    if (user?.admin !== true)
+    // The stored id, not the path's spelling (a UUID in any case finds the
+    // same row): one audit target and one once-per-window key per connection.
+    const connection = record.id;
+    const recordInstall = (
+      outcome: 'success' | 'denied' | 'failure',
+      result: string,
+    ): Promise<boolean> =>
+      this.audit.record({
+        action: 'source_control.connection_install',
+        actor: user === null ? ANONYMOUS_ACTOR : userActor(user),
+        target: { kind: 'source_control_connection', id: connection },
+        outcome,
+        origin,
+        metadata: { provider: 'github', result },
+        // The setup URL is public and the connection id known to project owners.
+        ...(outcome === 'success' ? {} : { dedupe: repeatableRefusal(origin, connection, result) }),
+      });
+    if (user?.admin !== true) {
+      await recordInstall('denied', 'admin_required');
       return this.redirect(publicOrigin, { connection, error: 'admin_required' });
+    }
     const parsed = GitHubAppSetupQuerySchema.parse(query ?? {});
     const requested = parsed.setup_action === 'request';
     if (requested) {
@@ -430,10 +501,21 @@ export class GitHubAppFlowService {
         .execute();
     }
     await this.kit.check(connection);
-    return this.redirect(publicOrigin, {
-      connection,
-      outcome: requested ? 'install_requested' : 'installed',
-    });
+    const result = requested ? 'install_requested' : 'installed';
+    // The audit log says what the check found, not what the callback claims:
+    // installed only once GitHub reports an installation; a request only
+    // once the check confirms it pending; anything else (no installation,
+    // GitHub failing) is a failure with the stored reason.
+    const checked = await this.registry.connection(connection);
+    if (checked?.status === 'connected') await recordInstall('success', 'installed');
+    else if (
+      requested &&
+      checked?.status === 'action_required' &&
+      checked.statusReason === 'install_requested'
+    ) {
+      await recordInstall('success', 'install_requested');
+    } else await recordInstall('failure', checked?.statusReason ?? checked?.status ?? 'removed');
+    return this.redirect(publicOrigin, { connection, outcome: result });
   }
 
   /**

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { isIP, SocketAddress } from 'node:net';
 import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Me } from '@app/protocol';
 import { sql } from 'kysely';
+import { clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig, PLACEHOLDER_ADMIN_PASSWORD } from '../config/config.js';
@@ -23,22 +23,6 @@ const FIRST_ACCOUNT = sql`select id from users order by created_at, id limit 1`;
 
 /** Accounts checked for the placeholder password at start when no admin is configured. */
 const PLACEHOLDER_CHECK_LIMIT = 10;
-
-function loginAddressKey(address: string): string {
-  if (isIP(address) !== 6) return address;
-  const canonical = new SocketAddress({ address, family: 'ipv6' }).address;
-  const mappedPrefix = '::ffff:';
-  const mapped = canonical.startsWith(mappedPrefix) ? canonical.slice(mappedPrefix.length) : '';
-  if (isIP(mapped) === 4) return mapped;
-
-  const [start = '', end = ''] = canonical.split('::');
-  const leading = start.split(':').filter(Boolean);
-  const trailing = end.split(':').filter(Boolean);
-  // The final two groups can be rendered as a single dotted IPv4 address.
-  const zeros = 8 - leading.length - trailing.length - Number(end.includes('.'));
-  const groups = [...leading, ...Array<string>(zeros).fill('0'), ...trailing];
-  return `${groups.slice(0, 4).join(':')}::/64`;
-}
 
 /**
  * A login (or first-run setup) request exceeded its quota or the server has
@@ -172,6 +156,8 @@ export class AuthService {
   async resetPassword(email: string, newPassword: string): Promise<PasswordResetResult> {
     const result = await resetUserPassword(this.db, email, newPassword);
     this.logger.info('password reset', { email, revokedSessions: result.revokedSessions });
+    if (!result.audited)
+      this.logger.error('audit event not recorded', { action: 'auth.password_reset' });
     return result;
   }
 
@@ -197,7 +183,11 @@ export class AuthService {
    * @throws LoginThrottledException when a quota or local slot is exhausted.
    */
   async login(email: string, password: string, address: string): Promise<LoginResult | null> {
-    const user = await this.verifyLogin(email.toLowerCase(), password, loginAddressKey(address));
+    const user = await this.verifyLogin(
+      email.toLowerCase(),
+      password,
+      clientAddressBucket(address),
+    );
     if (user === null) return null;
     if (password === PLACEHOLDER_ADMIN_PASSWORD) this.warnPlaceholder(user.email);
     const token = randomToken();

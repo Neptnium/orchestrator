@@ -1,5 +1,6 @@
 import {
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
+  AUDIT_LOG_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
@@ -28,9 +29,10 @@ function SectionLink({ to, icon, label }: { to: string; icon: IconName; label: s
 
 /**
  * The navigation of the settings pages (230px on the left, hidden on phones
- * where the section is alone): the user's own settings ("Agent accounts"),
- * then, for admins, the instance's ("Source control"). An account that is
- * not an admin does not see the instance's section.
+ * where `InstanceSettingsLayout` shows a row of section links instead):
+ * the user's own settings ("Agent accounts"), then, for admins, the
+ * instance's ("Source control", "Audit log"). An account that is not an
+ * admin does not see the instance's sections.
  *
  * @returns The navigation.
  */
@@ -51,6 +53,7 @@ export function SettingsNav() {
             icon="branch"
             label="Source control"
           />
+          <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
         </>
       )}
     </nav>

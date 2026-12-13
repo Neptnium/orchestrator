@@ -10,13 +10,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { errorMessage } from '../../lib/http';
 import { useNow } from '../../lib/use-now';
-import { ContentPanel } from '../../shell/ContentPanel';
-import { TopBar } from '../../shell/TopBar';
 import { Button } from '../../ui/Button';
 import { IconButton } from '../../ui/IconButton';
 import { Spinner } from '../../ui/Spinner';
-import { SettingsNav } from '../agent-accounts/SettingsNav';
 import { meQuery } from '../auth/queries';
+import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { EncryptionKeyHelp } from '../project-settings/EncryptionKeyHelp';
 import { FieldMessage } from '../project-settings/layout';
@@ -67,10 +65,7 @@ export interface SourceControlPageProps {
 
 /**
  * The instance settings page "Source control" (`/settings/source-control`),
- * in the settings modal's visual language (SPEC.md "Modal (project
- * settings)"): the sections' navigation on the left (230px; hidden on
- * phones, where the section is alone), the section on the right with its
- * 20px title. It lists the connections and connects GitHub (a one-click App)
+ * in the instance settings frame (`InstanceSettingsLayout`). It lists the connections and connects GitHub (a one-click App)
  * and GitLab (an OAuth application); every provider callback comes back
  * here with its outcome or error in the URL.
  *
@@ -79,27 +74,12 @@ export interface SourceControlPageProps {
  */
 export function SourceControlPage({ query, onDismissQuery }: SourceControlPageProps) {
   return (
-    <>
-      <TopBar page={{ kind: 'page' }}>
-        <h1 className="text-[18px] font-semibold">Settings</h1>
-      </TopBar>
-      <ContentPanel>
-        <SettingsNav />
-        <div className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
-          <div className="flex max-w-[860px] flex-col gap-[18px] px-7 pt-[22px] pb-7 mobile:px-4 mobile:pt-4 mobile:pb-6">
-            <div className="flex flex-col gap-1.5">
-              <h2 className="m-0 text-[20px]/7 font-semibold">Source control</h2>
-              <p className="m-0 text-ink-2">
-                The GitHub and GitLab accounts that hold your projects’ repositories. Workers clone,
-                push and open pull requests through them: each project uses the connection of its
-                repository’s host.
-              </p>
-            </div>
-            <SourceControlContent query={query} onDismissQuery={onDismissQuery} />
-          </div>
-        </div>
-      </ContentPanel>
-    </>
+    <InstanceSettingsLayout
+      title="Source control"
+      description="The GitHub and GitLab accounts that hold your projects’ repositories. Workers clone, push and open pull requests through them: each project uses the connection of its repository’s host."
+    >
+      <SourceControlContent query={query} onDismissQuery={onDismissQuery} />
+    </InstanceSettingsLayout>
   );
 }
 

@@ -43,6 +43,7 @@ through the socket proxy.
 | `src/model-gateway/`     | Model gateway: relay to the vendor APIs, gateway tokens, retention                                                                                                                          |
 | `src/observability/`     | Prometheus metrics and their endpoints, OpenTelemetry spans and export (docs/observability.md)                                                                                              |
 | `src/health/`            | Liveness and readiness probes                                                                                                                                                               |
+| `src/audit/`             | Audit log: recording (fail open), admin list and export, retention job; `audit-record.ts` is server-free                                                                                    |
 | `test/`                  | Integration harness: test Postgres, stub provider, scripted runner,                                                                                                                         |
 |                          | fake GitHub server (`fake-github.ts`)                                                                                                                                                       |
 
@@ -386,6 +387,7 @@ keeps its workspace volume.
 | `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`     |  `2147483648` (2 GiB) | Bytes of all the composer attachments one user keeps, used ones included           |
 | `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`   |                   `6` | Hours an attachment no prompt used is kept after its upload                        |
 | `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`     |             `0` (off) | Hours an attachment a prompt used is kept after its last use                       |
+| `ORCH_AUDIT_RETENTION_DAYS`                |             `0` (off) | Days the audit log keeps an event; 0 keeps every event                             |
 
 A chunk quota breach closes the runner connection with a protocol error and
 leaves the event unacknowledged. When a blob quota prevents offloading, the server
@@ -522,6 +524,49 @@ session read (the oldest covers the requests made since it), and gives existing 
 from a permission receipt's key, or from its notification while it is shown.
 Permission receipts of deleted sessions are deleted; other receipts whose
 notification is gone keep no session and stay.
+
+## Audit log
+
+Migration `0028-audit-log` adds `audit_events` (docs/protocol.md, "Audit
+log"; ARCHITECTURE.md, "Audit log"). `AuditService.record` writes one event
+after the action it describes and never throws: a row it cannot write is
+logged (`audit event not recorded`, with the action and outcome) and the
+action keeps its result. `AuditService.audited` wraps a controller's call
+and records `success`, or the outcome of what it threw (401, 403 and 429
+are `denied`, anything else `failure`, with the HTTP status and the body's
+`code`, never the message). Two actions fail closed: an export is recorded
+before its first byte and refused (503 `unavailable`) when it cannot be,
+and the retention job deletes and records each batch in one transaction.
+
+Where each action is recorded:
+
+| Action                        | Where                                                                                                                                                                       |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auth.login`, `auth.logout`   | `AuthController` (a throttled login once a minute per address bucket)                                                                                                       |
+| `auth.password_reset`         | `resetUserPassword` (the command and `AuthService`), actor `system`                                                                                                         |
+| `auth.setup`                  | `SetupController` (refusals once a minute per address bucket and status)                                                                                                    |
+| `project.*`                   | `ProjectsController` (`projectChanges`: one event per kind of change)                                                                                                       |
+| `session.config_update`       | `SessionsController.configure`                                                                                                                                              |
+| `permission.approve`, `.deny` | `SessionsController.answerPermission`                                                                                                                                       |
+| `environment.*`               | `EnvironmentController` (names only)                                                                                                                                        |
+| `agent_credential.issue`      | `RunnerAgentCredentialController`                                                                                                                                           |
+| `source_control.*`            | `SourceControlController.remove`, `GitLabController`, `GitHubAppFlowService` (callbacks that name a flow; refusals once a minute per address bucket, connection and result) |
+| `automation.*`                | `AutomationsController` (field names only)                                                                                                                                  |
+| `runner.token_refused`        | `SandboxesService.authorizeRunner` (once a minute per address bucket, sandbox, code and scope)                                                                              |
+| `attachment.delete`           | `AttachmentsController.delete`                                                                                                                                              |
+| `audit.export`, `audit.prune` | `AuditController.export`, `AuditService.prune`                                                                                                                              |
+
+A trigger makes the table append-only: updates and truncation always fail,
+and a delete fails unless its transaction set `orch.audit_prune` to `on`,
+which only `AuditService.prune` does. The `audit.retain` job runs hourly
+(minute 29) and does nothing while `ORCH_AUDIT_RETENTION_DAYS` is 0.
+The address bucket is the login quota's (`clientAddressBucket`: an IPv4
+address, or an IPv6 /64), so a caller cannot get a new key by changing an
+email or an address within its prefix. Metadata goes through
+`sanitizeAuditMetadata` (the server's redactor, a
+credential-named key loses its value, bounded sizes). The
+`reset-admin-password` command records with `insertAuditEvent` directly and
+warns on stderr when it could not.
 
 ## Automation firing receipts
 

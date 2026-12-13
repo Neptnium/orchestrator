@@ -6264,3 +6264,133 @@ and the UTF-8 name), `X-Content-Type-Options: nosniff` and
 `Content-Security-Policy: sandbox`: an HTML or SVG artifact never runs on
 the app's origin. `DELETE /api/artifacts/:id` deletes one with its bytes;
 deleting a session deletes its artifacts.
+
+## Audit log
+
+An append-only record of the security-relevant actions of the instance,
+read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
+(`audit_events`); the API answers each event as an `AuditEvent`:
+
+```json
+{
+  "id": "4182",
+  "occurredAt": "2026-12-13T08:12:40.118Z",
+  "organizationId": null,
+  "actor": { "kind": "user", "userId": "0190c6b2-…", "label": "you@example.com" },
+  "action": "environment.variable_set",
+  "target": { "kind": "project", "id": "7c1d…" },
+  "outcome": "success",
+  "ip": "203.0.113.7",
+  "userAgent": "Mozilla/5.0 …",
+  "metadata": { "name": "GZCTF_TOKEN", "created": true }
+}
+```
+
+- `id`: a decimal integer that grows with each event; the list's cursor.
+- `organizationId`: null until organizations exist; a filter already
+  takes it.
+- `actor`: `user` (its id and its email at the time), `system` (the
+  retention job, or an operator's `reset-admin-password` command), `runner`
+  (the sandbox of the runner token, and the session the request named) or
+  `anonymous` (no account or token the server knows: a refused login, an
+  unknown runner token).
+- `outcome`: `success`; `denied` (refused for who asked: wrong
+  credentials, a refused token, a missing right, a quota; HTTP 401, 403 and
+  429); `failure` (any other refusal or error).
+- `ip` and `userAgent`: for HTTP actions. The address is the socket's, or
+  `X-Real-IP` from a peer in `ORCH_TRUSTED_PROXIES`, as for login quotas.
+  The user agent is redacted and cut to 512 characters.
+- `action` and `target.kind` are read as any short string, so a client
+  keeps parsing a newer server's events and shows an unknown one by its
+  code. The filters take only the values below.
+
+**Actions.**
+
+| Action                                  | Actor              | Target                      | Metadata                                                                                                                                                     |
+| --------------------------------------- | ------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth.login`                            | user / anonymous   | user (null when refused)    | refused: `email`, `reason` (`invalid_credentials`, `throttled`)                                                                                              |
+| `auth.logout`                           | user               | user                        |                                                                                                                                                              |
+| `auth.password_reset`                   | system             | user (null when unknown)    | `email`, `revokedSessions`; refused: `reason`                                                                                                                |
+| `auth.setup`                            | user / anonymous   | instance                    | `email`, `adminId`; refused: `status`                                                                                                                        |
+| `project.create`                        | user               | project                     | `name`, `repoUrl` (origin and path: no query or fragment)                                                                                                    |
+| `project.rename`                        | user               | project                     | `name`, `previousName`                                                                                                                                       |
+| `project.archive`, `project.unarchive`  | user               | project                     |                                                                                                                                                              |
+| `project.settings_update`               | user               | project                     | `sections` (`agents.worker`, `scripts.setup`…, never their content)                                                                                          |
+| `project.update`                        | user               | project                     | `fields`, and the default branch, branch prefix, colour, initial                                                                                             |
+| `session.config_update`                 | user               | session                     | `fields`, and the model, effort, approval mode                                                                                                               |
+| `permission.approve`, `permission.deny` | user               | session                     | `requestId`, the `optionId` queued, `submitted` (the decision asked; the action is the decision queued); never the request's text                            |
+| `environment.variable_set`              | user               | project                     | `name`, `created`                                                                                                                                            |
+| `environment.variable_delete`           | user               | project                     | `name`                                                                                                                                                       |
+| `environment.import`                    | user               | project                     | `names`                                                                                                                                                      |
+| `agent_credential.issue`                | runner             | session                     | `requestId`, `issued`; refused: `code`                                                                                                                       |
+| `source_control.connection_create`      | user / anonymous   | source_control_connection   | `provider`, `result`, the App's name and id, the base URL                                                                                                    |
+| `source_control.connection_install`     | user / anonymous   | source_control_connection   | `provider`, `result` (`installed` once the provider reports an installation, `install_requested`, `authorized`, or the error or the reason the check stored) |
+| `source_control.connection_remove`      | user               | source_control_connection   |                                                                                                                                                              |
+| `automation.create`                     | user               | automation                  | `projectId`                                                                                                                                                  |
+| `automation.update`                     | user               | automation                  | `fields` (never the prompt)                                                                                                                                  |
+| `automation.delete`                     | user               | automation                  |                                                                                                                                                              |
+| `runner.token_refused`                  | runner / anonymous | sandbox (null when unknown) | `scope`, `code` (the runner token refusal), `reason`                                                                                                         |
+| `attachment.delete`                     | user               | attachment                  |                                                                                                                                                              |
+| `audit.export`                          | user               | audit_log                   | `format` and the filters                                                                                                                                     |
+| `audit.prune`                           | system             | audit_log                   | `deleted`, `retentionDays`, `newestDeleted`                                                                                                                  |
+
+An action that fails records its outcome with `status` (the HTTP status)
+and, when the error body has one, `code`; never the error's message.
+
+**What metadata never holds.** A secret: environment variables by name,
+never by value; settings and automations by the names of what changed;
+permission answers by id. On top of that, the server redacts every value
+its redactor knows (keys included), replaces the value of a key that names
+a credential (`isSecretAuditMetadataKey`: `password`, `token`, `secret`,
+`private…`, `credential`, `cookie`, `authorization`, `value`), and bounds
+the object (32 entries, flat values or lists of strings, 1024 characters
+per string).
+
+**When an event is written.** After its action, in its own statement. An
+event that cannot be written never fails its action: the server logs the
+loss as an error (`audit event not recorded`). A server that stops between
+the action and its event loses the event. Two actions fail closed: an
+export is refused (503 `unavailable`) when its own event cannot be
+written, and the retention job's deletion and its `audit.prune` event
+commit together. Actions anyone can repeat are recorded once a minute for
+the same key, built on the login quota's address bucket (an IPv4 address,
+or an IPv6 /64), never on what the request chose: a throttled login (the
+bucket alone, whatever the email), a refused setup (bucket, status), a
+refused runner token (bucket, sandbox, code, scope), a refused GitHub or
+GitLab callback for a known connection (bucket, connection, result: a
+refused state stays usable, and the setup URL is public). A GitHub or GitLab callback is recorded only when its state names a flow.
+
+**Storage.** `audit_events` refuses updates and truncation; a delete
+passes only in the retention job's transaction (`orch.audit_prune`).
+`ORCH_AUDIT_RETENTION_DAYS` (0, every event kept, by default) sets how long
+an event stays: the hourly `audit.retain` job deletes older ones in
+batches. Actor, target and organization ids are not foreign keys: an event
+outlives what it names.
+
+**Routes** (admin only: any other account gets 403 `admin_required`;
+answers carry `Cache-Control: no-store`; errors are `AuditApiError`):
+
+```
+GET /api/audit/events?from=&to=&actorKind=&actorId=&action=&targetKind=&targetId=&outcome=&organizationId=&limit=&cursor=
+GET /api/audit/events/export?format=csv|jsonl&<the same filters>
+```
+
+- Filters (`AuditEventFilterSchema`) combine with "and"; an empty value
+  reads as absent. `from` is inclusive, `to` exclusive (ISO timestamps,
+  `from` before `to`). `actorId` is a user id or a runner's sandbox id.
+  `action` and `outcome` take one value, a repeated key or a
+  comma-separated list. `targetId` needs `targetKind`.
+- The list (`AuditEventPage`) is newest first: `limit` 50 by default, 200
+  at most; `nextCursor` is the `cursor` of the next (older) page, null on
+  the last one.
+- The export streams every event that matches, newest first, as an
+  attachment (`audit-log-<time>.csv` or `.jsonl`, `X-Content-Type-Options:
+nosniff`). JSON lines: one `AuditEvent` per line. CSV
+  (`text/csv; charset=utf-8`, CRLF): the header `AUDIT_CSV_COLUMNS`
+  (`id, occurred_at, organization_id, actor_kind, actor_id, actor_label,
+actor_session_id, action, target_kind, target_id, outcome, ip,
+user_agent, metadata`), metadata as JSON; a cell a spreadsheet would run
+  as a formula (it starts with `=`, `+`, `-`, `@`, a tab or a carriage
+  return) is prefixed with `'` and quoted.
+- The web app's page is `/settings/audit-log`
+  (`AUDIT_LOG_SETTINGS_PAGE_PATH`), in the instance settings.

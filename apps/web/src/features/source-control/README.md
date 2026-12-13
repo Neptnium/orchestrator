@@ -3,10 +3,13 @@
 The instance settings page "Source control" (`/settings/source-control`,
 `SOURCE_CONTROL_SETTINGS_PAGE_PATH`; docs/protocol.md "Source control"): the
 GitHub and GitLab connections of the server, for admins. There is no mockup;
-it reuses the settings modal's visual language (SPEC.md "Modal (project
-settings)"): the sections' navigation on the left (230px, "Instance
-settings"), the section on the right with its 20px title. On phones the
-navigation is hidden (one section).
+it uses the instance settings frame (`InstanceSettingsLayout`, shared with
+the "Audit log" page), in the settings modal's visual language (SPEC.md
+"Modal (project settings)"): the settings navigation on the left
+(`SettingsNav`, 230px: "Your settings", then "Instance settings" for
+admins), the section on the right with its 20px title. On phones, where
+that navigation is hidden, a row of the same section links sits above the
+title.
 
 ## Opening it
 

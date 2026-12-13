@@ -239,6 +239,7 @@ const ConfigSchema = z.object({
     .default(2 * 1024 ** 3),
   ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS: z.coerce.number().int().min(1).default(6),
   ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: z.coerce.number().int().min(0).default(0),
+  ORCH_AUDIT_RETENTION_DAYS: z.coerce.number().int().min(0).max(36_500).default(0),
   ORCH_RUNNER_CHUNK_MAX_BYTES: z.coerce
     .number()
     .int()
@@ -481,6 +482,12 @@ export interface AppConfig {
     unreferencedTtlHours: number;
     referencedTtlHours: number;
   };
+  /**
+   * Days the audit log keeps an event (`ORCH_AUDIT_RETENTION_DAYS`); 0, the
+   * default, keeps every event. The hourly `audit.retain` job deletes older
+   * ones and records that it did.
+   */
+  audit: { retentionDays: number };
   /** UTF-8 byte budgets for chunk reassembly per event and across all connections. */
   runnerChunks: { maxEventBytes: number; maxTotalBytes: number };
   /** Runner frames received and not handled yet, per connection and across connections (SEC-02). */
@@ -714,6 +721,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       unreferencedTtlHours: c.ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS,
       referencedTtlHours: c.ORCH_ATTACHMENT_REFERENCED_TTL_HOURS,
     },
+    audit: { retentionDays: c.ORCH_AUDIT_RETENTION_DAYS },
     runnerChunks: {
       maxEventBytes: c.ORCH_RUNNER_CHUNK_MAX_BYTES,
       maxTotalBytes: c.ORCH_RUNNER_CHUNKS_TOTAL_BYTES,

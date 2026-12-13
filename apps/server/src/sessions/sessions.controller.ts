@@ -32,6 +32,8 @@ import {
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { SessionStreamService } from './session-stream.service.js';
@@ -42,12 +44,17 @@ const LimitSchema = z.coerce.number().int().min(1).max(1000).default(500);
 const SeqParamSchema = z.coerce.number().int().min(1);
 const RequestIdSchema = z.string().min(1).max(200);
 
-/** Sessions REST API and SSE stream. Every route requires a login session. */
+/**
+ * Sessions REST API and SSE stream. Every route requires a login session.
+ * Changes of a live session's settings and answers to permission requests
+ * are recorded in the audit log.
+ */
 @Controller('api/sessions')
 export class SessionsController {
   constructor(
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(SessionStreamService) private readonly stream: SessionStreamService,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   /**
@@ -210,6 +217,7 @@ export class SessionsController {
    * @param user - Authenticated owner.
    * @param id - Session id.
    * @param body - Settings to change.
+   * @param request - The request, for the audit log.
    * @returns The command id (202).
    */
   @Post(':id/config')
@@ -218,11 +226,22 @@ export class SessionsController {
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Body() body: unknown,
+    @Req() request: Request,
   ): Promise<CommandAccepted> {
-    return this.sessions.configure(
-      user,
-      parseInput(IdSchema, id),
-      parseInput(SessionConfigRequestSchema, body),
+    const sessionId = parseInput(IdSchema, id);
+    const config = parseInput(SessionConfigRequestSchema, body);
+    const entries = Object.entries(config) as [string, unknown][];
+    const fields = entries.filter(([, value]) => value !== undefined);
+    return this.audit.audited(
+      {
+        action: 'session.config_update',
+        actor: userActor(user),
+        target: { kind: 'session', id: sessionId },
+        origin: this.audit.origin(request),
+        // Model ids, effort and approval mode: values from closed lists.
+        metadata: { fields: fields.map(([field]) => field), ...Object.fromEntries(fields) },
+      },
+      () => this.sessions.configure(user, sessionId, config),
     );
   }
 
@@ -278,22 +297,38 @@ export class SessionsController {
    * @param id - Session id.
    * @param requestId - Permission request id.
    * @param body - `{ decision, optionId? }`.
+   * @param request - The request, for the audit log.
    * @returns The command id (202).
    */
   @Post(':id/permissions/:requestId')
   @HttpCode(202)
-  answerPermission(
+  async answerPermission(
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Param('requestId') requestId: string,
     @Body() body: unknown,
+    @Req() request: Request,
   ): Promise<CommandAccepted> {
-    return this.sessions.answerPermission(
-      user,
-      parseInput(IdSchema, id),
-      parseInput(RequestIdSchema, requestId),
-      parseInput(PermissionAnswerRequestSchema, body),
+    const sessionId = parseInput(IdSchema, id);
+    const permission = parseInput(RequestIdSchema, requestId);
+    const answer = parseInput(PermissionAnswerRequestSchema, body);
+    const queued = await this.audit.audited(
+      {
+        action: answer.decision === 'allow' ? 'permission.approve' : 'permission.deny',
+        actor: userActor(user),
+        target: { kind: 'session', id: sessionId },
+        origin: this.audit.origin(request),
+        // Ids only: the request's title and description are the agent's text.
+        metadata: { requestId: permission, optionId: answer.optionId, submitted: answer.decision },
+      },
+      () => this.sessions.answerPermission(user, sessionId, permission, answer),
+      // What was queued, which can differ from what was submitted.
+      (queued) => ({
+        action: queued.decision === 'allow' ? 'permission.approve' : 'permission.deny',
+        metadata: { optionId: queued.optionId },
+      }),
     );
+    return queued.accepted;
   }
 
   /**
