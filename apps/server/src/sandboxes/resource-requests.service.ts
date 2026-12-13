@@ -36,7 +36,7 @@ import type { ResourceRequestsTable, SandboxRow } from '../db/schema.js';
 import { JobsService, type JobPayloads } from '../jobs/jobs.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
-import { resourceApprovalCeiling } from '../organizations/policy-checks.js';
+import { resourceApprovalCeiling, sandboxResourcesFor } from '../organizations/policy-checks.js';
 import {
   projectReferenceMembership,
   sessionMembership,
@@ -46,6 +46,7 @@ import {
   SandboxResizeRefused,
   type SandboxProvider,
 } from '../sandbox/sandbox-provider.js';
+import { sandboxResizeMemoryFloor } from '../sandbox/sandbox-resources.js';
 import { checkRunnerGrant, type RunnerGrant } from './runner-tokens.js';
 
 type RequestRow = Selectable<ResourceRequestsTable>;
@@ -79,6 +80,24 @@ function requestView(row: RequestRow): ResourceRequest {
 
 function exceeds(limits: SandboxComputeLimits, ceiling: SandboxComputeLimits): boolean {
   return limits.cpus > ceiling.cpus || limits.memoryBytes > ceiling.memoryBytes;
+}
+
+function limitRefusal(
+  limits: SandboxComputeLimits,
+  maximum: SandboxComputeLimits,
+  startingMemoryBytes: number,
+) {
+  const minimum = sandboxResizeMemoryFloor(startingMemoryBytes);
+  if (limits.memoryBytes < minimum) {
+    return {
+      decision: 'below_memory_floor',
+      message: `The request is below the minimum memory of ${String(minimum)} bytes for this sandbox.`,
+    };
+  }
+  if (exceeds(limits, maximum)) {
+    return { decision: 'hard_maximum', message: 'The request exceeds the hard instance maximum.' };
+  }
+  return null;
 }
 
 /**
@@ -186,8 +205,9 @@ export class ResourceRequestsService {
       const settings =
         session.settings === null ? null : ProjectSettingsSchema.parse(session.settings);
       const ceiling = resourceApprovalCeiling(layers, settings?.sandboxResources, this.config);
-      const overMaximum = exceeds(input, this.config.sandbox.resourceMax);
-      const state = overMaximum ? 'denied' : exceeds(input, ceiling) ? 'pending' : 'applying';
+      const starting = sandboxResourcesFor(layers, settings?.sandboxResources, this.config);
+      const refusal = limitRefusal(input, this.config.sandbox.resourceMax, starting.memoryBytes);
+      const state = refusal !== null ? 'denied' : exceeds(input, ceiling) ? 'pending' : 'applying';
       const row = await tx
         .insertInto('resource_requests')
         .values({
@@ -201,7 +221,7 @@ export class ResourceRequestsService {
           after_seq: session.last_seq,
           expires_at: sql<Date>`clock_timestamp() + make_interval(secs => ${RESOURCE_REQUEST_EXPIRY_SECONDS})`,
           state,
-          message: overMaximum ? 'The request exceeds the hard instance maximum.' : null,
+          message: refusal?.message ?? null,
         })
         .onConflict((conflict) => conflict.column('id').doNothing())
         .returningAll()
@@ -251,9 +271,9 @@ export class ResourceRequestsService {
           {
             action: 'sandbox.resources.decide',
             actor: SYSTEM_ACTOR,
-            outcome: overMaximum ? 'denied' : 'success',
+            outcome: refusal === null ? 'success' : 'denied',
           },
-          { decision: overMaximum ? 'hard_maximum' : 'auto_approve' },
+          { decision: refusal?.decision ?? 'auto_approve' },
         );
         if (state === 'applying') await this.queueApply(tx, row);
       }
@@ -349,23 +369,16 @@ export class ResourceRequestsService {
         sandbox.generation === current.generation &&
         session.status !== 'stopping' &&
         !isTerminalSessionStatus(session.status);
-      const withinMax = !exceeds(requestView(current).limits, this.config.sandbox.resourceMax);
-      if (!active || !withinMax) {
-        return this.settle(
-          tx,
-          sandbox,
-          current,
-          'denied',
-          active
-            ? 'The request exceeds the hard instance maximum.'
-            : 'The requesting sandbox is no longer running.',
-          {
-            action: 'sandbox.resources.decide',
-            outcome: 'denied',
-            actor: userActor(user),
-            origin,
-          },
-        );
+      const refusal = active
+        ? (await this.limitRefusalForSandbox(tx, sandbox.id, requestView(current).limits))?.message
+        : 'The requesting sandbox is no longer running.';
+      if (refusal !== undefined) {
+        return this.settle(tx, sandbox, current, 'denied', refusal, {
+          action: 'sandbox.resources.decide',
+          outcome: 'denied',
+          actor: userActor(user),
+          origin,
+        });
       }
       const updated = await this.settle(tx, sandbox, current, 'applying', null, {
         action: 'sandbox.resources.decide',
@@ -510,15 +523,12 @@ export class ResourceRequestsService {
         { ...actor, outcome: 'failure' },
       );
     }
-    if (exceeds(limits, this.config.sandbox.resourceMax)) {
-      return this.settle(
-        tx,
-        sandbox,
-        row,
-        'denied',
-        'The request exceeds the hard instance maximum.',
-        { ...actor, outcome: 'denied' },
-      );
+    const refusal = await this.limitRefusalForSandbox(tx, sandbox.id, limits);
+    if (refusal !== null) {
+      return this.settle(tx, sandbox, row, 'denied', refusal.message, {
+        ...actor,
+        outcome: 'denied',
+      });
     }
     let resize: Awaited<ReturnType<SandboxProvider['resize']>>;
     try {
@@ -558,6 +568,12 @@ export class ResourceRequestsService {
         : 'The sandbox limits were updated.',
       { ...actor, outcome: 'success' },
     );
+  }
+
+  private async limitRefusalForSandbox(tx: Tx, sandboxId: string, limits: SandboxComputeLimits) {
+    const { layers, settings } = await this.policies.forSandbox(tx, sandboxId, true);
+    const starting = sandboxResourcesFor(layers, settings?.sandboxResources, this.config);
+    return limitRefusal(limits, this.config.sandbox.resourceMax, starting.memoryBytes);
   }
 
   private expire(tx: Tx, sandbox: SandboxRow, row: RequestRow) {

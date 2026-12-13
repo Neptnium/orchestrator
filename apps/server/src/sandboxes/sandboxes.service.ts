@@ -62,6 +62,7 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
+import { sandboxResizeMemoryFloor } from '../sandbox/sandbox-resources.js';
 import { idleCandidates, sleepConfirmed } from './idle-queries.js';
 import { egressProxyEnvironment } from '../egress/egress-environment.js';
 import { EventLogService } from '../events/event-log.service.js';
@@ -531,11 +532,15 @@ export class SandboxesService {
       return { resources: defaults, profile };
     }
     const maximum = this.config.sandbox.resourceMax;
+    const memoryFloor = sandboxResizeMemoryFloor(defaults.memoryBytes);
     return {
       resources: {
         ...defaults,
         cpus: Math.min(sandbox.resource_cpus, maximum.cpus),
-        memoryBytes: Math.min(Number(sandbox.resource_memory_bytes), maximum.memoryBytes),
+        memoryBytes: Math.min(
+          Math.max(Number(sandbox.resource_memory_bytes), memoryFloor),
+          maximum.memoryBytes,
+        ),
       },
       profile,
     };

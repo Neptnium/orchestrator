@@ -144,13 +144,45 @@ async function ageSandbox(sessionId: string, sandboxId: string) {
     .execute();
 }
 
+async function tickServers() {
+  await Promise.all(servers.map((server) => server.app.get(SandboxesService).monitorTick()));
+}
+
+async function sleepSandbox({ sessionId, sandboxId, runner }: Awaited<ReturnType<typeof attach>>) {
+  await ageSandbox(sessionId, sandboxId);
+  await tickServers();
+  const sleep = await runner.nextCommand('sandbox.sleep');
+  await runner.emit(sessionId, 3, [
+    { type: 'session.sleeping', payload: { commandId: sleep.commandId } },
+  ]);
+  await tickServers();
+  return waitFor(async () => {
+    const row = await db
+      .selectFrom('sandboxes')
+      .selectAll()
+      .where('id', '=', sandboxId)
+      .executeTakeFirstOrThrow();
+    return row.status === 'sleeping' ? row : undefined;
+  }, 'sleeping sandbox');
+}
+
+async function wakeSandbox(session: Awaited<ReturnType<typeof attach>>) {
+  const { sessionId, sandboxId } = session;
+  await api.json('POST', `/api/sessions/${sessionId}/prompts`, { text: 'Wake for a build' });
+  await tickServers();
+  await waitFor(
+    () => (provider.tokenOf(sandboxId) === session.token ? undefined : true),
+    'replacement compute',
+  );
+}
+
 function answerPath(sessionId: string, requestId: string) {
   return `/api/sessions/${sessionId}/resource-requests/${requestId}`;
 }
 
 it('auto-approves at the lowest ceiling, deduplicates across replicas, and preserves limits on wake', async () => {
   const session = await attach('Auto approval');
-  const { sessionId, sandboxId, runner } = session;
+  const { sessionId, sandboxId } = session;
   const initial = await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`);
   expect(initial.sandbox?.computeLimits).toEqual({ cpus: 2, memoryBytes: 2 * GIB });
   const input = { id: randomUUID(), cpus: 3, memoryBytes: 5 * GIB, reason: 'Compile the project' };
@@ -168,31 +200,64 @@ it('auto-approves at the lowest ceiling, deduplicates across replicas, and prese
   });
   expect(provider.resizes.filter(({ sandboxId: id }) => id === sandboxId)).toHaveLength(1);
 
-  await ageSandbox(sessionId, sandboxId);
-  const services = servers.map((server) => server.app.get(SandboxesService));
-  await Promise.all(services.map((service) => service.monitorTick()));
-  const sleep = await runner.nextCommand('sandbox.sleep');
-  await runner.emit(sessionId, 3, [
-    { type: 'session.sleeping', payload: { commandId: sleep.commandId } },
-  ]);
-  await Promise.all(services.map((service) => service.monitorTick()));
-  const sleeping = await waitFor(async () => {
-    const row = await db
-      .selectFrom('sandboxes')
-      .selectAll()
-      .where('id', '=', sandboxId)
-      .executeTakeFirstOrThrow();
-    return row.status === 'sleeping' ? row : undefined;
-  }, 'sleeping sandbox');
-  await api.json('POST', `/api/sessions/${sessionId}/prompts`, { text: 'Wake for a build' });
-  await Promise.all(services.map((service) => service.monitorTick()));
-  await waitFor(
-    () => (provider.tokenOf(sandboxId) === session.token ? undefined : true),
-    'replacement compute',
-  );
+  const sleeping = await sleepSandbox(session);
+  await wakeSandbox(session);
   expect(provider.specs.get(sandboxId)).toMatchObject({
     existingVolumeRef: sleeping.volume_ref,
     resources: { cpus: 3, memoryBytes: 5 * GIB },
+  });
+});
+
+it('denies memory below the starting allocation before auto-approval or owner review', async () => {
+  const session = await attach('Unsafe shrink');
+  for (const [cpus, memoryBytes] of [
+    [2, 8],
+    [4, 32 * 1024 ** 2],
+    [2, GIB],
+  ] as const) {
+    const status = await submit(session, { id: randomUUID(), cpus, memoryBytes });
+    expect(status).toMatchObject({
+      limits: { cpus: 2, memoryBytes: 2 * GIB },
+      request: { state: 'denied' },
+    });
+    expect(status.request?.message).toContain('minimum memory');
+  }
+  expect(provider.resizes.some(({ sandboxId }) => sandboxId === session.sandboxId)).toBe(false);
+  const notices = await api.json<NotificationList>('GET', '/api/notifications');
+  expect(
+    notices.notifications.some(
+      ({ sessionId, type }) => sessionId === session.sessionId && type === 'resource_requested',
+    ),
+  ).toBe(false);
+
+  const increase = { id: randomUUID(), cpus: 2, memoryBytes: 3 * GIB };
+  await submit(session, increase);
+  expect((await settled(session, increase.id)).limits?.memoryBytes).toBe(3 * GIB);
+  const release = { id: randomUUID(), cpus: 2, memoryBytes: 2 * GIB };
+  await submit(session, release);
+  expect(await settled(session, release.id)).toMatchObject({
+    limits: { memoryBytes: 2 * GIB },
+    request: { state: 'approved' },
+  });
+});
+
+it('repairs an unsafe persisted memory grant when waking on the retained volume', async () => {
+  const session = await attach('Legacy shrink');
+  const sleeping = await sleepSandbox(session);
+  await db
+    .updateTable('sandboxes')
+    .where('id', '=', session.sandboxId)
+    .set({
+      resources_resized: true,
+      resource_cpus: 3,
+      resource_memory_bytes: 8,
+    })
+    .execute();
+
+  await wakeSandbox(session);
+  expect(provider.specs.get(session.sandboxId)).toMatchObject({
+    existingVolumeRef: sleeping.volume_ref,
+    resources: { cpus: 3, memoryBytes: 2 * GIB },
   });
 });
 

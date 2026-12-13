@@ -17,3 +17,15 @@ export const SANDBOX_DATA_DIR = '/data';
 /** UUID pattern for sandbox ids used in resource names and API paths. */
 export const SANDBOX_ID_PATTERN =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/** Minimum installation memory for a sandbox, in MiB. */
+export const MIN_SANDBOX_MEMORY_MIB = 64;
+
+/**
+ * Gives back only memory above the normal starting allocation.
+ * @param startingMemoryBytes - Memory for a fresh sandbox under its current policy.
+ * @returns The lower bound for live requests and for reusing a saved grant on wake.
+ */
+export function sandboxResizeMemoryFloor(startingMemoryBytes: number): number {
+  return Math.max(startingMemoryBytes, MIN_SANDBOX_MEMORY_MIB * 1024 ** 2);
+}

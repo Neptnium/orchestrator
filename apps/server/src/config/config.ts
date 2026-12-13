@@ -41,6 +41,7 @@ import {
 } from '../observability/observability-config.js';
 import type { InboundLimits } from '../runner-gateway/inbound-budget.js';
 import type { KubernetesSandboxConfig } from '../sandbox/kubernetes-sandbox-provider.js';
+import { MIN_SANDBOX_MEMORY_MIB } from '../sandbox/sandbox-resources.js';
 
 /** Injection token of the validated {@link AppConfig}. */
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -251,7 +252,7 @@ const ConfigSchema = z.object({
   OPENAI_API_KEY: z.string().min(1).optional(),
   ORCH_SANDBOX_IDLE_STOP_MINUTES: z.coerce.number().min(0).max(525600).default(0),
   ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
-  ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(64).default(2048),
+  ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(MIN_SANDBOX_MEMORY_MIB).default(2048),
   ORCH_SANDBOX_RESOURCE_MAX: z.string().optional(),
   ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
   ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),

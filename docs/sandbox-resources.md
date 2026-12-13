@@ -22,8 +22,11 @@ starting limits. The instance policy can set a higher ceiling so compute starts
 small and grows automatically when needed. The organization and project policy
 fields also cap the starting allocation.
 
-An agent request within both ceilings is approved immediately. A request over
-either ceiling waits up to five minutes for the current session owner. The
+An agent can give back extra memory down to the normal starting allocation
+under the current policy, with an absolute minimum of 64 MiB. Requests below
+this floor are denied. A request that meets the floor and fits within both
+ceilings is approved immediately. A request over either ceiling waits up to
+five minutes for the current session owner. The
 owner receives a notification with a link to the session, where the timeline
 card shows the requested limits, the agent's reason and the expiry. The web
 card accepts approval or denial. Every decision is recorded in the audit log.
@@ -48,6 +51,7 @@ and the existing Pod keeps running. See [Kubernetes container resize](https://ku
 
 An open request keeps its sandbox awake until it is settled.
 The session details show the last granted allocation. The next wake on the
-existing volume uses those limits, bounded by the current hard maximum. A
-sandbox created before this feature shows its allocation after its next
-provisioning or successful resize.
+existing volume uses those limits within the current memory floor and hard
+maximum. Wake raises a saved memory grant below the floor to the current
+minimum. A sandbox created before this feature shows its allocation after its
+next provisioning or successful resize.
