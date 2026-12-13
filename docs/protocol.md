@@ -4976,11 +4976,11 @@ accounts for the same agent. Owners can use their personal accounts across
 organizations. Each user can set one default per agent, including an account
 shared with them or available through the organization. If that preference is
 unavailable in the session's organization, the newest usable personal account
-is preselected when one exists. Account IDs
-survive migration, as do sealed keys and sign-in volumes. Rolling back to
-the personal account schema requires personal owners and at most one active
-CLI account per owner and agent. Rollback removes account grants, saved
-selections and per-account turn usage.
+is preselected when one exists. Migration preserves account IDs, sealed keys,
+sign-in volumes and existing default choices, including an unset default.
+Rolling back to the personal account schema requires personal owners and at
+most one active CLI account per owner and agent. Rollback removes account
+grants, saved selections and per-account turn usage.
 
 Gemini CLI takes a pasted Google AI Studio key. OpenCode and Aider take
 Anthropic and OpenAI keys and support one default for each model provider.

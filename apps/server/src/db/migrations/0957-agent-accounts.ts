@@ -32,9 +32,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       primary key (user_id, agent)
     );
     insert into agent_account_defaults (user_id, agent, account_id)
-      select distinct on (user_id, agent) user_id, agent, id
-      from agent_accounts where not removing
-      order by user_id, agent, is_default desc, (kind <> 'cli_login' or signed_in) desc, created_at, id;
+      select user_id, agent, id
+      from agent_accounts where not removing and is_default;
     drop index agent_accounts_one_default;
     alter table agent_accounts drop column is_default;
     alter table sessions
