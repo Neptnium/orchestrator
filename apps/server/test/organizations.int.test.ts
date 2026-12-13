@@ -2,12 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
   type AttachmentRef,
+  type AuditEventPage,
   type CreatedInvitation,
+  type CreatedPersonalToken,
   DEFAULT_ORGANIZATION_NAME,
   DEFAULT_ORGANIZATION_SLUG,
   MAX_PENDING_INVITATIONS,
   type Me,
   OrganizationApiErrorSchema,
+  type OrchestratorHome,
   type OrganizationRole,
   type OrganizationSummary,
   type Project,
@@ -121,9 +124,13 @@ it('keeps the registered Nest routes and authorization table in sync', () => {
     'POST /api/setup',
     'POST /api/auth/login',
     'POST /api/auth/logout',
+    'GET /api/auth/sso',
+    'POST /api/auth/sso/:slug/start',
+    'GET /api/auth/sso/:slug/callback',
     'POST /api/egress/decisions',
     'POST /api/webhooks/github',
     'POST /api/webhooks/github/:id',
+    'POST /api/webhooks/slack/interactions',
     'POST /api/runner/agent-logins/:id/prompt',
     'POST /api/runner/agent-logins/:id/code',
     'POST /api/runner/agent-logins/:id/result',
@@ -524,6 +531,81 @@ it('serves attachments from another project member only after the session prompt
   } finally {
     await runner.close();
   }
+});
+
+it('keeps permanent orchestrator conversations and archives private within a shared project', async () => {
+  const target = await org();
+  const { api } = await member('member', target.id);
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Shared project with personal conversations',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId: target.id,
+  });
+  const path = `/api/projects/${project.id}/orchestrator`;
+  const first = await owner.json<OrchestratorHome>('POST', `${path}/open`, {});
+  const second = await api.json<OrchestratorHome>('POST', `${path}/open`, {});
+  expect(first.session).not.toBeNull();
+  expect(second.session).not.toBeNull();
+  expect(first.session?.id).not.toBe(second.session?.id);
+  await error(api.request('GET', `/api/sessions/${first.session?.id ?? ''}`), 404, 'not_found');
+  const replacement = await api.json<OrchestratorHome>('POST', `${path}/clear`, {
+    sessionId: second.session?.id,
+  });
+  expect(replacement.session?.id).not.toBe(second.session?.id);
+  expect(await api.json('GET', `${path}/archive`)).toMatchObject([{ sessionId: second.session?.id }]);
+  expect(await owner.json('GET', `${path}/archive`)).toEqual([]);
+  expect(await owner.json('GET', path)).toMatchObject({ session: { id: first.session?.id } });
+});
+
+it('rechecks the project membership of a personal access token on requests and open streams', async () => {
+  const target = await org();
+  const { api, me } = await member('viewer', target.id);
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Bearer stream',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId: target.id,
+  });
+  const path = `/api/projects/${project.id}`;
+  const token = await api.json<CreatedPersonalToken>('POST', '/api/auth/tokens', {
+    name: 'Project reader',
+    scopes: ['project.read'],
+    expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+  });
+  const headers = { authorization: `Bearer ${token.token}` };
+  expect((await api.request('GET', path, undefined, headers)).status).toBe(200);
+  const stream = await fetch(`${server.url}${path}/stream`, {
+    headers,
+    signal: AbortSignal.timeout(10_000),
+  });
+  expect(stream.status).toBe(200);
+  await owner.json('DELETE', `/api/organizations/${target.id}/members/${me.id}`, undefined, [204]);
+  await stream.text();
+  await error(api.request('GET', path, undefined, headers), 404, 'not_found');
+});
+
+it('lets organization admins read only their organization’s audit events and protects integration settings', async () => {
+  const target = await org();
+  const unrelated = await org();
+  const admin = await member('admin', target.id);
+  const viewer = await member('viewer', target.id);
+  const createProject = (organizationId: string) => owner.json<Project>('POST', '/api/projects', {
+    name: 'Audited project',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId,
+  });
+  const project = await createProject(target.id);
+  const foreign = await createProject(unrelated.id);
+  const path = `/api/projects/${project.id}`;
+  for (const suffix of ['/issue-tracker', '/notifications/chat', '/sandbox-registry/ghcr.io', '/webhooks']) {
+    await error(viewer.api.request('GET', `${path}${suffix}`), 403, 'role_required');
+  }
+  const { events } = await admin.api.json<AuditEventPage>('GET', '/api/audit/events');
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ action: 'project.create', organizationId: target.id, target: { kind: 'project', id: project.id } }),
+  ]));
+  expect(events.some((event) => event.target.id === foreign.id)).toBe(false);
+  expect((await admin.api.request('GET', `/api/audit/events?organizationId=${unrelated.id}`)).status).toBe(403);
+  expect((await viewer.api.request('GET', '/api/audit/events')).status).toBe(403);
 });
 
 it('limits pending invitations while allowing replacement and preserving an already-member token', async () => {

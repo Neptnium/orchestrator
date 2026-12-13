@@ -1,6 +1,5 @@
 import { Inject, Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
 import { projectMembership } from '../organizations/resource-membership.js';
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   ENVIRONMENT_ERROR_HTTP_STATUS,
   type EnvironmentApiError,

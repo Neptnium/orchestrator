@@ -5,6 +5,7 @@ import {
   type AuditEventPage,
   type AuditEvent,
   cutToLength,
+  IdSchema,
   MAX_AUDIT_USER_AGENT_LENGTH,
 } from '@app/protocol';
 import { type SelectQueryBuilder, type Selectable, sql } from 'kysely';
@@ -119,8 +120,56 @@ export class AuditService {
    * @returns Whether a row was written (false when skipped by `dedupe`).
    * @throws Error when the database refuses the row.
    */
-  recordIn(db: DbOrTx, entry: AuditEntry): Promise<boolean> {
-    return insertAuditEvent(db, entry);
+  async recordIn(db: DbOrTx, entry: AuditEntry): Promise<boolean> {
+    const organizationId =
+      entry.organizationId === undefined
+        ? await this.targetOrganization(db, entry.target)
+        : entry.organizationId;
+    return insertAuditEvent(db, { ...entry, organizationId });
+  }
+
+  private async targetOrganization(
+    db: DbOrTx,
+    { id, kind }: AuditEntry['target'],
+  ): Promise<string | null> {
+    if (!IdSchema.safeParse(id).success || id === null) return null;
+    switch (kind) {
+      case 'project':
+        return (
+          (
+            await db
+              .selectFrom('projects')
+              .select('organization_id')
+              .where('id', '=', id)
+              .executeTakeFirst()
+          )?.organization_id ?? null
+        );
+      case 'automation':
+        return (
+          (
+            await db
+              .selectFrom('automations')
+              .innerJoin('projects', 'projects.id', 'automations.project_id')
+              .select('projects.organization_id')
+              .where('automations.id', '=', id)
+              .executeTakeFirst()
+          )?.organization_id ?? null
+        );
+      case 'session':
+      case 'sandbox':
+        return (
+          (
+            await db
+              .selectFrom('sessions')
+              .innerJoin('projects', 'projects.id', 'sessions.project_id')
+              .select('projects.organization_id')
+              .where(kind === 'session' ? 'sessions.id' : 'sessions.sandbox_id', '=', id)
+              .executeTakeFirst()
+          )?.organization_id ?? null
+        );
+      default:
+        return null;
+    }
   }
 
   /**

@@ -318,8 +318,7 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
       source?.kind === 'worker_waiting' && source.sessionId === worker.id;
     if ((await this.queuedSources(tx, parent.id)).some(noticed)) return null;
     const notificationId =
-      wait.reason === 'needs_input' &&
-      wait.event.type === 'permission.requested'
+      wait.reason === 'needs_input' && wait.event.type === 'permission.requested'
         ? await this.notifications.needsInputNotificationId(tx, {
             workerSessionId: worker.id,
             ownerId: worker.owner_id,

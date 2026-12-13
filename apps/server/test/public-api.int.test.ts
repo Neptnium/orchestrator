@@ -1,6 +1,9 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
   type CreatedPersonalToken,
+  type CreatedInvitation,
+  type Me,
+  type OrganizationSummary,
   type PersonalToken,
   type PersonalTokenScope,
   type ProjectWebhook,
@@ -157,6 +160,15 @@ it('refuses expired tokens and charges a shared quota for admitted Bearer creden
   expect((await call()).status).toBe(401);
 });
 
+it('does not lend an instance administrator’s instance powers to a personal token', async () => {
+  const token = await mint(['source_control.read']);
+  const path = '/api/source-control/connections';
+  expect((await test.api.request('GET', path)).status).toBe(200);
+  expect(
+    (await unauthenticated().request('GET', path, undefined, bearer(token.token))).status,
+  ).toBe(403);
+});
+
 it('calculates the longest supported expiry from the server clock', async () => {
   const request = { name: 'Annual status token', scopes: ['account.read'] };
   const maxExpiryMs = 365 * 86_400_000;
@@ -197,6 +209,19 @@ it('queues selected project events once with the producer transaction', async ()
     403,
   );
   const session = await createSession(test.api, { projectId: project.id });
+  const separate = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
+    name: 'Webhook isolation fixture',
+  });
+  const other = await test.other.json<Me>('GET', '/api/auth/me');
+  const invitation = await test.api.json<CreatedInvitation>(
+    'POST',
+    `/api/organizations/${separate.id}/invitations`,
+    {
+      email: other.email,
+      role: 'owner',
+    },
+  );
+  await test.other.json('POST', '/api/invitations/accept', { token: invitation.token });
   const otherProject = await createProject(test.other);
   await createSession(test.other, { projectId: otherProject.id });
   expect((await test.other.request('GET', path)).status).toBe(404);

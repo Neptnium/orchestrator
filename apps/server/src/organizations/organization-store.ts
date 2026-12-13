@@ -16,7 +16,7 @@ export class DefaultOrganizationSsoProvisioning implements SsoUserProvisioning {
     const organization = await tx
       .selectFrom('organizations')
       .select('id')
-      .where('slug', '=', DEFAULT_ORGANIZATION_SLUG)
+      .where('is_default', '=', true)
       .forKeyShare()
       .executeTakeFirstOrThrow();
     await tx
@@ -85,6 +85,7 @@ export async function createFirstAccount(
       id: organizationId,
       name: DEFAULT_ORGANIZATION_NAME,
       slug: DEFAULT_ORGANIZATION_SLUG,
+      is_default: true,
     })
     .execute();
   await addOwner(tx, organizationId, id);

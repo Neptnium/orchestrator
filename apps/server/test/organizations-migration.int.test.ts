@@ -59,7 +59,7 @@ it('migrates existing accounts and projects once and seeds only their repository
       headers: { location: '/repos/acme/Existing' },
     });
 
-    const name = '0036-organizations';
+    const name = '0039-organizations';
     const migrations = await migrationProvider.getMigrations();
     expect(migrations[name]).toBeDefined();
     const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));

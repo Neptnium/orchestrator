@@ -160,6 +160,7 @@ describe('project sandbox images', () => {
     expect(command.nextSeq).toBe(2);
     expect(readContext).toHaveBeenLastCalledWith(
       REPO,
+      project.organizationId,
       'trunk',
       DOCKERFILE.path,
       test.config.sandbox.image,

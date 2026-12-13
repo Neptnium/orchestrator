@@ -10,8 +10,17 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { type Me, personalTokenRouteScope, ROUTE_ACCESS } from '@app/protocol';
+import {
+  IdSchema,
+  type Me,
+  personalTokenRouteScope,
+  ROUTE_ACCESS,
+  UpdateProjectRequestSchema,
+} from '@app/protocol';
 import type { Request, Response } from 'express';
+import { auditFailureOf, userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
+import { projectChanges } from '../audit/project-changes.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { OrganizationAccess } from '../organizations/organization-access.js';
 import { PersonalTokensService } from '../public-api/personal-tokens.service.js';
@@ -73,6 +82,7 @@ export class AuthGuard implements CanActivate {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(PersonalTokensService) private readonly tokens: PersonalTokensService,
     @Inject(OrganizationAccess) private readonly organizations: OrganizationAccess,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   /**
@@ -110,11 +120,12 @@ export class AuthGuard implements CanActivate {
       const response = context.switchToHttp().getResponse<Response>();
       response.setHeader('Cache-Control', 'no-store');
       try {
-        const { user, tokenId } = await this.tokens.authenticate(
+        const { user: account, tokenId } = await this.tokens.authenticate(
           match[1],
           scope,
           request.socket.remoteAddress ?? 'unknown',
         );
+        const user = { ...account, admin: false };
         await this.authorizeRoute(request, user);
         request.user = user;
         request.bearerStillValid = () => this.tokens.isActive(tokenId, user.id, scope);
@@ -140,7 +151,46 @@ export class AuthGuard implements CanActivate {
     const method = request.method === 'HEAD' ? 'GET' : request.method;
     const rule = routes.get(`${method} ${route.path}`);
     if (rule === undefined) throw new Error(`Missing access rule for ${method} ${route.path}`);
-    await this.organizations.checkRoute(rule, request, user);
+    if (
+      !user.admin &&
+      method === 'DELETE' &&
+      route.path === '/api/source-control/connections/:id'
+    ) {
+      const id = IdSchema.safeParse(request.params['id']);
+      await this.audit.record({
+        action: 'source_control.connection_remove',
+        actor: userActor(user),
+        target: {
+          kind: 'source_control_connection',
+          id: id.success ? id.data : null,
+        },
+        outcome: 'denied',
+        origin: this.audit.origin(request),
+        metadata: { status: 403, code: 'admin_required' },
+      });
+    }
+    try {
+      await this.organizations.checkRoute(rule, request, user);
+    } catch (error) {
+      if (method === 'PATCH' && route.path === '/api/projects/:id') {
+        const id = IdSchema.safeParse(request.params['id']);
+        const update = UpdateProjectRequestSchema.safeParse(request.body);
+        if (id.success && update.success) {
+          const failure = auditFailureOf(error);
+          for (const change of projectChanges(update.data, null)) {
+            await this.audit.record({
+              action: change.action,
+              actor: userActor(user),
+              target: { kind: 'project', id: id.data },
+              outcome: failure.outcome,
+              origin: this.audit.origin(request),
+              metadata: { ...change.metadata, ...failure.metadata },
+            });
+          }
+        }
+      }
+      throw error;
+    }
   }
 }
 

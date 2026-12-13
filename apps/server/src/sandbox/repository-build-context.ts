@@ -73,6 +73,7 @@ export class RepositoryBuildContext {
    * Private repositories use the existing source control connection.
    *
    * @param repoUrl - Project repository HTTPS URL.
+   * @param organizationId - Organization whose grant permits credential use.
    * @param branch - Project's default branch.
    * @param dockerfile - Repository-relative Dockerfile path.
    * @param base - Required official base image.
@@ -81,6 +82,7 @@ export class RepositoryBuildContext {
    */
   async read(
     repoUrl: string,
+    organizationId: string,
     branch: string,
     dockerfile: string,
     base: string,
@@ -139,21 +141,27 @@ export class RepositoryBuildContext {
         await fetch();
       } catch {
         signal.throwIfAborted();
-        await this.sourceControl.useRepository(repoUrl, async ({ provider, repository }) => {
-          if (provider.credentials === null) {
-            throw new GitHostError(
-              'not_configured',
-              'The source control connection cannot fetch this repository',
-            );
-          }
-          const login = await provider.credentials.issueRepositoryCredential({
-            repository,
-            permissions: { contents: 'read' },
-            signal,
-          });
-          const auth = Buffer.from(`${login.username}:${login.token}`).toString('base64');
-          await fetch(`Authorization: Basic ${auth}`);
-        });
+        await this.sourceControl.useRepository(
+          repoUrl,
+          organizationId,
+          async ({ provider, canonical, assertCovered }) => {
+            if (provider.credentials === null) {
+              throw new GitHostError(
+                'not_configured',
+                'The source control connection cannot fetch this repository',
+              );
+            }
+            const login = await provider.credentials.issueRepositoryCredential({
+              repository: canonical,
+              authorizeRepository: assertCovered,
+              permissions: { contents: 'read' },
+              signal,
+            });
+            const auth = Buffer.from(`${login.username}:${login.token}`).toString('base64');
+            await fetch(`Authorization: Basic ${auth}`);
+          },
+          signal,
+        );
       }
 
       const { stdout: context } = await git(

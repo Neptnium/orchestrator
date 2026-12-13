@@ -45,9 +45,7 @@ function present(row: TokenMetadata): PersonalToken {
 /** Owns personal access tokens and shared Bearer rate limits. */
 @Injectable()
 export class PersonalTokensService {
-  constructor(
-    @Inject(DATABASE) private readonly db: Db,
-  ) {}
+  constructor(@Inject(DATABASE) private readonly db: Db) {}
 
   /**
    * Creates a token for the caller and returns its plaintext once.

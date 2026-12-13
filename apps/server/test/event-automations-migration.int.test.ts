@@ -4,8 +4,10 @@
 // restores the one-active-run index.
 import { randomUUID } from 'node:crypto';
 import { type Kysely, sql } from 'kysely';
+import { Migrator } from 'kysely/migration';
 import { afterAll, expect, it } from 'vitest';
-import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
+import { createDatabase, type Db } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import * as migration from '../src/db/migrations/0032-event-automations.js';
 import { createTestDatabase } from './harness.js';
 
@@ -20,9 +22,13 @@ afterAll(async () => {
 it('gives existing automation sessions their chain, and goes down and up again', async () => {
   database = await createTestDatabase();
   db = createDatabase(database.url, 2);
-  await migrateToLatest(db);
+  const migrations = await migrationProvider.getMigrations();
+  const earlier = Object.fromEntries(
+    Object.entries(migrations).filter(([name]) => name < '0032-event-automations'),
+  );
+  const prior = new Migrator({ db, provider: { getMigrations: () => Promise.resolve(earlier) } });
+  expect((await prior.migrateToLatest()).error).toBeUndefined();
   const raw = db as unknown as Kysely<unknown>;
-  await migration.down(raw);
 
   const ownerId = randomUUID();
   const projectId = randomUUID();

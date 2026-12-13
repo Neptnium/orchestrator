@@ -78,11 +78,20 @@ export class SessionStreamService {
   ): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
     const authorized = async (): Promise<boolean> => {
-      const user = request.bearerStillValid !== undefined
-        ? ((await request.bearerStillValid()) ? request.user : undefined)
-        : (token === undefined || token === '' ? undefined : await this.auth.userForToken(token));
+      const user =
+        request.bearerStillValid !== undefined
+          ? (await request.bearerStillValid())
+            ? request.user
+            : undefined
+          : token === undefined || token === ''
+            ? undefined
+            : await this.auth.userForToken(token);
       if (user?.id !== actor.id) return false;
-      await this.organizations.checkSession(user, sessionId, routeAction('/api/sessions/:id/stream'));
+      await this.organizations.checkSession(
+        user,
+        sessionId,
+        routeAction('/api/sessions/:id/stream'),
+      );
       return true;
     };
     if (request.bearerStillValid === undefined && (token === undefined || token === '')) {

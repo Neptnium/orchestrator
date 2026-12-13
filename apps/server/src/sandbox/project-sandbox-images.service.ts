@@ -47,7 +47,7 @@ export class ProjectSandboxImages {
     const project = await this.db
       .selectFrom('sessions')
       .innerJoin('projects', 'projects.id', 'sessions.project_id')
-      .select(['projects.id', 'projects.repo_url'])
+      .select(['projects.id', 'projects.repo_url', 'projects.organization_id'])
       .where('sessions.sandbox_id', '=', sandboxId)
       .executeTakeFirst();
     if (project === undefined) throw new SandboxImageError('The sandbox project no longer exists');
@@ -89,6 +89,7 @@ export class ProjectSandboxImages {
       }
       const context = await this.repository.read(
         project.repo_url,
+        project.organization_id,
         source.branch,
         source.path,
         base,

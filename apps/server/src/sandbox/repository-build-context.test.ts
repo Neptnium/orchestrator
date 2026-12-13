@@ -69,7 +69,14 @@ describe('repository build context fetch', () => {
       useRepository,
     } as unknown as SourceControlRegistry);
     await expect(
-      repository.read(browserUrl, 'main', 'Dockerfile', BASE, new AbortController().signal),
+      repository.read(
+        browserUrl,
+        'organization',
+        'main',
+        'Dockerfile',
+        BASE,
+        new AbortController().signal,
+      ),
     ).resolves.toBe(archive);
     expect(useRepository).not.toHaveBeenCalled();
   });

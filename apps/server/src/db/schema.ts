@@ -81,6 +81,8 @@ export interface OrganizationsTable {
   id: string;
   name: string;
   slug: string;
+  /** Receives accounts provisioned by single sign-on, independent of its slug. */
+  is_default: Generated<boolean>;
   created_at: GeneratedTimestamp;
 }
 

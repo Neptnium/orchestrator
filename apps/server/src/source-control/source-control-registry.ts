@@ -284,8 +284,8 @@ export class SourceControlRegistry {
    * @param repoUrl - Repository URL of a project or session.
    * @param organizationId - The project organization, or null for a personal session.
    * @param use - The operation, given the serving connection.
-   * @param providerKind - Restricts lookup to one provider when supplied.
    * @param signal - Abort signal for canonical resolution.
+   * @param providerKind - Restricts lookup to one provider when supplied.
    * @returns What `use` returned.
    * @throws GitHostError `not_configured` when no connection is on the URL's
    *   host, and whatever `use` threw.
@@ -293,7 +293,12 @@ export class SourceControlRegistry {
   async useRepository<T>(
     repoUrl: string,
     organizationId: string | null,
-    use: (serving: SourceControlServing & { canonical: Repository }) => Promise<T>,
+    use: (
+      serving: SourceControlServing & {
+        canonical: Repository;
+        assertCovered: (repository: SourceControlRepository) => void;
+      },
+    ) => Promise<T>,
     signal?: AbortSignal,
     providerKind?: string,
   ): Promise<T> {
@@ -303,8 +308,8 @@ export class SourceControlRegistry {
     let first: GitHostError | null = null;
     for (const serving of servings) {
       try {
-        const { found } = await this.resolveGranted(serving, organizationId, signal);
-        return await use({ ...serving, canonical: found });
+        const { found, assertCovered } = await this.resolveGranted(serving, organizationId, signal);
+        return await use({ ...serving, canonical: found, assertCovered });
       } catch (error) {
         if (!(error instanceof GitHostError) || !error.notInstalled) throw error;
         first ??= error;

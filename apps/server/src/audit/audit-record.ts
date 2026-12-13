@@ -66,7 +66,7 @@ export interface AuditEntry {
   outcome: AuditOutcome;
   /** Where an HTTP action came from. */
   origin?: AuditOrigin | null;
-  /** The organization of the action; null until organizations exist. */
+  /** Organization of the action, when known and applicable. */
   organizationId?: string | null;
   /**
    * Details: names, codes, counts. Never a secret value; known secrets are

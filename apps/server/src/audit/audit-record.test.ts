@@ -9,7 +9,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { apiError } from '../common/api-error.js';
 import { secrets } from '../common/secrets.js';
-import { projectChanges } from '../projects/projects.controller.js';
+import { projectChanges } from './project-changes.js';
 import { auditFailureOf, sanitizeAuditMetadata } from './audit-record.js';
 import { csvCell, csvLine } from './audit.controller.js';
 

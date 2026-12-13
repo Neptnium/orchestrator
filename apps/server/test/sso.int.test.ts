@@ -5,7 +5,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   type CreateSsoProviderRequest,
+  DEFAULT_ORGANIZATION_SLUG,
   type Me,
+  type OrganizationSummary,
   ssoCallbackPath,
   type SsoLoginOptions,
   type SsoProvider,
@@ -364,7 +366,11 @@ describe('sign-in', () => {
     const browser = new Browser();
     expect(await browser.signIn(fake, 'acme')).toBe('/');
     const me = await browser.me();
-    expect(me).toMatchObject({ email: 'new.user@acme.test', admin: false });
+    expect(me).toMatchObject({
+      email: 'new.user@acme.test',
+      admin: false,
+      currentOrganization: { slug: DEFAULT_ORGANIZATION_SLUG, role: 'member' },
+    });
     const user = await db
       .selectFrom('users')
       .select(['id', 'password_hash'])
@@ -389,6 +395,35 @@ describe('sign-in', () => {
     const again = new Browser();
     await again.signIn(fake, 'acme');
     expect((await again.me())?.id).toBe(user.id);
+  });
+
+  it('provisions into the same default organization after its slug is changed and reused', async () => {
+    const account = await admin.json<Me>('GET', '/api/auth/me');
+    const original = account.currentOrganization;
+    if (original == null) throw new Error('No default organization');
+    const path = `/api/organizations/${original.id}`;
+    await admin.json('PATCH', path, { slug: 'renamed-default' });
+    let separate: OrganizationSummary | undefined;
+    try {
+      separate = await admin.json<OrganizationSummary>('POST', '/api/organizations', {
+        name: 'Separate organization',
+        slug: DEFAULT_ORGANIZATION_SLUG,
+      });
+      fake.signIn({
+        sub: 'jit-after-rename',
+        email: 'new-after-rename@acme.test',
+        emailVerified: true,
+      });
+      const browser = new Browser();
+      expect(await browser.signIn(fake, 'acme')).toBe('/');
+      expect(await browser.me()).toMatchObject({
+        currentOrganization: { id: original.id, slug: 'renamed-default', role: 'member' },
+      });
+    } finally {
+      if (separate !== undefined)
+        await admin.json('DELETE', `/api/organizations/${separate.id}`, undefined, [204]);
+      await admin.json('PATCH', path, { slug: DEFAULT_ORGANIZATION_SLUG });
+    }
   });
 
   it('refuses a new account whose domain is not allowed, with a clear code', async () => {

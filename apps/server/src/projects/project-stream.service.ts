@@ -52,11 +52,21 @@ export class ProjectStreamService {
   ): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
     const authorized = async (): Promise<boolean> => {
-      const user = request.bearerStillValid !== undefined
-        ? ((await request.bearerStillValid()) ? request.user : undefined)
-        : (token === undefined || token === '' ? undefined : await this.auth.userForToken(token));
+      const user =
+        request.bearerStillValid !== undefined
+          ? (await request.bearerStillValid())
+            ? request.user
+            : undefined
+          : token === undefined || token === ''
+            ? undefined
+            : await this.auth.userForToken(token);
       if (user?.id !== actor.id) return false;
-      if (scope !== 'none') await this.organizations.checkProject(user, scope, routeAction('/api/projects/:scope/stream'));
+      if (scope !== 'none')
+        await this.organizations.checkProject(
+          user,
+          scope,
+          routeAction('/api/projects/:scope/stream'),
+        );
       return true;
     };
     if (request.bearerStillValid === undefined && (token === undefined || token === '')) {

@@ -181,6 +181,8 @@ export class OrganizationAccess {
     const { action, resolver } = rule;
     if (action === null) return;
     if (resolver === 'instance') {
+      if ((action === 'instance.sso.read' || action === 'instance.sso.manage') && !user.admin)
+        throw apiError(403, 'Only an admin manages identity providers', { code: 'admin_required' });
       requireAction({ instanceAdmin: user.admin === true, role: null }, action);
       return;
     }
@@ -203,6 +205,18 @@ export class OrganizationAccess {
           selectedOrganization(user, filterId(queryOrganization)),
           action,
         );
+      case 'audit_filter': {
+        const organization = selectedOrganization(user, filterId(queryOrganization));
+        if (user.admin) return;
+        if (
+          organization === null ||
+          !isAllowed(await organizationActor(this.db, organization, user), action)
+        )
+          throw apiError(403, 'An administrator must read the audit log', {
+            code: 'admin_required',
+          });
+        return;
+      }
       case 'project':
         return this.checkProject(user, resourceId(id), action);
       case 'project_scope':
@@ -315,7 +329,12 @@ export class OrganizationAccess {
     const row = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
-      .select(['sessions.project_id', 'sessions.owner_id', 'sessions.role', 'projects.organization_id'])
+      .select([
+        'sessions.project_id',
+        'sessions.owner_id',
+        'sessions.role',
+        'projects.organization_id',
+      ])
       .where('sessions.id', '=', resourceId(sessionId))
       .executeTakeFirst();
     if (row === undefined) throw organizationError('not_found');

@@ -19,6 +19,7 @@ import { IssueCommentDelivery } from '../src/issue-trackers/issue-comment-delive
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
 import type { RunningServer } from '../src/server.js';
 import { FakeGitHub, type FakeIssue, type FakeRepository } from './fake-github.js';
+import { grantTestRepository } from './repository-grant-fixtures.js';
 import {
   ApiClient,
   createTestDatabase,
@@ -206,6 +207,7 @@ beforeAll(async () => {
   });
   cleanups.push(() => rm(config.blob.dir, { recursive: true, force: true }));
   await boot();
+  await grantTestRepository(api);
   cleanups.push(() => server.close());
   await db
     .insertInto('users')

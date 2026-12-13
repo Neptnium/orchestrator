@@ -146,9 +146,13 @@ export class IssueTrackersService {
     const { provider } = request;
     if (provider === 'github') {
       if (
-        !(await this.sourceControl.forRepository(project.repo_url, project.organization_id, 'github')).some(
-          (serving) => serving.provider.issueTracker !== undefined,
-        )
+        !(
+          await this.sourceControl.forRepository(
+            project.repo_url,
+            project.organization_id,
+            'github',
+          )
+        ).some((serving) => serving.provider.issueTracker !== undefined)
       ) {
         throw new ConflictException(
           'Connect a GitHub App that serves the project repository first',
@@ -247,11 +251,11 @@ export class IssueTrackersService {
     const { project, tracker } = await this.link(actor, projectId);
     if (tracker === undefined) throw new NotFoundException('No issue tracker linked');
     const signal = AbortSignal.timeout(TIMEOUT_MS);
-    const issues = await this.use(tracker, project, (client) =>
-      client.search(query, signal),
-    ).catch((error: unknown) => {
-      throw readProblem(error);
-    });
+    const issues = await this.use(tracker, project, (client) => client.search(query, signal)).catch(
+      (error: unknown) => {
+        throw readProblem(error);
+      },
+    );
     return {
       trackerId: tracker.id,
       issues: issues.map((issue) => ({

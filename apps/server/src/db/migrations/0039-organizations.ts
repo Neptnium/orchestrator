@@ -18,8 +18,10 @@ export async function up(db: Db): Promise<void> {
       id uuid primary key,
       name text not null,
       slug text not null unique,
+      is_default boolean not null default false,
       created_at timestamptz not null default now()
     );
+    create unique index organizations_default_idx on organizations (is_default) where is_default;
     create table organization_members (
       organization_id uuid not null references organizations on delete cascade,
       user_id uuid not null references users on delete cascade,
@@ -78,8 +80,8 @@ export async function up(db: Db): Promise<void> {
 
   const id = randomUUID();
   await sql`
-    insert into organizations (id, name, slug)
-    select ${id}, ${DEFAULT_ORGANIZATION_NAME}, ${DEFAULT_ORGANIZATION_SLUG}
+    insert into organizations (id, name, slug, is_default)
+    select ${id}, ${DEFAULT_ORGANIZATION_NAME}, ${DEFAULT_ORGANIZATION_SLUG}, true
     where exists (select 1 from users);
   `.execute(db);
   await sql`

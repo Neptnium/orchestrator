@@ -957,6 +957,12 @@ export const AUTHORIZATION_ACTIONS = [
   'organization.list_all',
   'source_control.read',
   'source_control.manage',
+  'project.integration.read',
+  'project.issues.read',
+  'instance.sso.read',
+  'instance.sso.manage',
+  'instance.model_routing.read',
+  'instance.model_routing.manage',
   'repository_grants.manage',
 ] as const;
 
@@ -1225,6 +1231,48 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     summary:
       'Create, check and remove source control connections (GitHub Apps, GitLab applications)',
   },
+  'project.integration.read': {
+    scope: 'project',
+    minimumRole: 'admin',
+    instanceAdmin: false,
+    writes: false,
+    summary: 'Read protected project integration settings',
+  },
+  'project.issues.read': {
+    scope: 'project',
+    minimumRole: 'member',
+    instanceAdmin: false,
+    writes: false,
+    summary: 'Look up tracker issues to link to a project session',
+  },
+  'instance.sso.read': {
+    scope: 'instance',
+    minimumRole: null,
+    instanceAdmin: true,
+    writes: false,
+    summary: 'Read instance identity provider configuration',
+  },
+  'instance.sso.manage': {
+    scope: 'instance',
+    minimumRole: null,
+    instanceAdmin: true,
+    writes: true,
+    summary: 'Manage instance identity providers',
+  },
+  'instance.model_routing.read': {
+    scope: 'instance',
+    minimumRole: null,
+    instanceAdmin: true,
+    writes: false,
+    summary: 'Read instance model routing settings',
+  },
+  'instance.model_routing.manage': {
+    scope: 'instance',
+    minimumRole: null,
+    instanceAdmin: true,
+    writes: true,
+    summary: 'Manage instance model routing settings',
+  },
   'repository_grants.manage': {
     scope: 'instance',
     minimumRole: null,
@@ -1389,6 +1437,8 @@ export function wouldLeaveNoOwner(
  *   `project_filter`.
  * - `organization_filter`: a list of one organization: `organizationId`,
  *   or the current one.
+ * - `audit_filter`: `organizationId` or the current one for an organization
+ *   administrator. The instance admin can omit the filter for the whole log.
  * - `session`: the path's `:id` (or `:sessionId`) is a session id; its
  *   project's organization. A project-less session belongs to the account
  *   that created it and no one else (no role, no instance admin), and it
@@ -1417,6 +1467,7 @@ export const ORGANIZATION_RESOLVERS = [
   'project_filter',
   'artifact_filter',
   'organization_filter',
+  'audit_filter',
   'session',
   'sandbox',
   'cue',
@@ -1565,6 +1616,58 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('DELETE', '/api/automations/:id', 'automation', 'project.automations.manage'),
   route('GET', '/api/automations/:id/runs', 'automation', 'project.read'),
   route('POST', '/api/automations/:id/run', 'automation', 'session.create'),
+  route('GET', '/api/notifications/chat', 'personal', null),
+  route('PUT', '/api/notifications/chat/:provider', 'personal', null),
+  route('DELETE', '/api/notifications/chat/:provider', 'personal', null),
+  route('POST', '/api/notifications/chat/:provider/test', 'personal', null),
+  route('GET', '/api/projects/:id/notifications/chat', 'project', 'project.integration.read'),
+  route(
+    'PUT',
+    '/api/projects/:id/notifications/chat/:provider',
+    'project',
+    'project.settings.edit',
+  ),
+  route(
+    'DELETE',
+    '/api/projects/:id/notifications/chat/:provider',
+    'project',
+    'project.settings.edit',
+  ),
+  route(
+    'POST',
+    '/api/projects/:id/notifications/chat/:provider/test',
+    'project',
+    'project.settings.edit',
+  ),
+  route('GET', '/api/projects/:id/issue-tracker', 'project', 'project.integration.read'),
+  route('PUT', '/api/projects/:id/issue-tracker', 'project', 'project.settings.edit'),
+  route('DELETE', '/api/projects/:id/issue-tracker', 'project', 'project.settings.edit'),
+  route('GET', '/api/projects/:id/issues', 'project', 'project.issues.read'),
+  route(
+    'GET',
+    '/api/projects/:id/sandbox-registry/:registry',
+    'project',
+    'project.integration.read',
+  ),
+  route('PUT', '/api/projects/:id/sandbox-registry/:registry', 'project', 'project.settings.edit'),
+  route(
+    'DELETE',
+    '/api/projects/:id/sandbox-registry/:registry',
+    'project',
+    'project.settings.edit',
+  ),
+  route('POST', '/api/projects/:id/orchestrator/open', 'project', 'session.create'),
+  route('POST', '/api/projects/:id/orchestrator/clear', 'project', 'session.manage'),
+  route('GET', '/api/projects/:id/orchestrator/archive', 'project', 'project.read'),
+  route('GET', '/api/audit/events', 'audit_filter', 'audit_log.read'),
+  route('GET', '/api/audit/events/export', 'audit_filter', 'audit_log.read'),
+  route('GET', '/api/sso/options', 'instance', 'instance.sso.read'),
+  route('GET', '/api/sso/providers', 'instance', 'instance.sso.read'),
+  route('POST', '/api/sso/providers', 'instance', 'instance.sso.manage'),
+  route('PATCH', '/api/sso/providers/:id', 'instance', 'instance.sso.manage'),
+  route('DELETE', '/api/sso/providers/:id', 'instance', 'instance.sso.manage'),
+  route('GET', '/api/settings/model-routing', 'instance', 'instance.model_routing.read'),
+  route('PUT', '/api/settings/model-routing', 'instance', 'instance.model_routing.manage'),
   // Sessions.
   route('GET', '/api/sessions', 'project_filter', 'session.read'),
   route('POST', '/api/sessions', 'body_project', 'session.create'),

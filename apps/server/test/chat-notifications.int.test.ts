@@ -263,6 +263,19 @@ describe('chat notifications', () => {
     );
     expect((await signedClick(value, { user: 'UOTHER' })).status).toBe(403);
 
+    const account = await api.json<{ id: string }>('GET', '/api/auth/me');
+    const membership = () =>
+      db
+        .updateTable('organization_members')
+        .where('organization_id', '=', project.organizationId ?? '')
+        .where('user_id', '=', account.id);
+    await membership().set({ role: 'viewer' }).execute();
+    try {
+      expect((await signedClick(value)).status).toBe(403);
+    } finally {
+      await membership().set({ role: 'owner' }).execute();
+    }
+
     const route = projectPath(project);
     expect((await api.request('PUT', `${route}/slack`, { kind: 'disabled' })).status).toBe(204);
     expect((await signedClick(value)).status).toBe(403);
