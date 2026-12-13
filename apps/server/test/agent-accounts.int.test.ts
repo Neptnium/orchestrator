@@ -208,6 +208,19 @@ async function resetLogins(test: SettingsTestServer, accountId: string | null): 
     .execute();
 }
 
+/** A gateway token, as the credential route answers an API-key account (never the key). */
+const GATEWAY_TOKEN = expect.stringMatching(/^mgw_/) as string;
+
+/** Marks a session's runner as able to use the model gateway (what its hello would announce). */
+async function gatewayCapable(test: SettingsTestServer, session: SessionDetail): Promise<void> {
+  await waitForSandboxStart(test.api, session.id);
+  await test.db
+    .updateTable('sandboxes')
+    .set({ runner_capabilities: ['agent_credential.fetch', 'model_gateway'] })
+    .where('id', '=', session.sandboxId ?? '')
+    .execute();
+}
+
 async function resetAccounts(test: SettingsTestServer): Promise<void> {
   await test.db.deleteFrom('agent_logins').execute();
   await test.db.deleteFrom('agent_accounts').execute();
@@ -368,8 +381,10 @@ describe('pasted keys and tokens', () => {
     expect(drivers.find(({ id }) => id === 'claude-code')?.available).toBe(false);
 
     const session = await createSession(test.api, { driver: 'claude-code' });
+    await gatewayCapable(test, session);
+    // The key stays on the server: the agent gets a model gateway token.
     expect(await credentialOf(test, session)).toEqual([
-      { name: 'ANTHROPIC_API_KEY', value: ANTHROPIC_KEY },
+      { name: 'ANTHROPIC_AUTH_TOKEN', value: GATEWAY_TOKEN },
     ]);
     // The container never holds it.
     const spec = test.provider.specs.get(session.sandboxId ?? '');
@@ -411,8 +426,9 @@ describe('pasted keys and tokens', () => {
       secret: OPENAI_KEY,
     });
     const session = await createSession(test.api, { driver: 'codex' });
+    await gatewayCapable(test, session);
     expect(await credentialOf(test, session)).toEqual([
-      { name: 'OPENAI_API_KEY', value: OPENAI_KEY },
+      { name: 'OPENAI_API_KEY', value: GATEWAY_TOKEN },
     ]);
     await expect(provider.apiKeyFor({ sessionId: session.id, driver: 'codex' })).resolves.toEqual({
       vendor: 'openai',
@@ -474,9 +490,15 @@ describe('the encryption key', () => {
     const after = await first.db.selectFrom('agent_accounts').select('key_id').executeTakeFirst();
     expect(after?.key_id).not.toBe(before?.key_id);
     const session = await createSession(first.api, { driver: 'claude-code' });
+    await gatewayCapable(first, session);
     expect(await credentialOf(first, session)).toEqual([
-      { name: 'ANTHROPIC_API_KEY', value: ANTHROPIC_KEY },
+      { name: 'ANTHROPIC_AUTH_TOKEN', value: GATEWAY_TOKEN },
     ]);
+    await expect(
+      first.server.app
+        .get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER)
+        .apiKeyFor({ sessionId: session.id, driver: 'claude-code' }),
+    ).resolves.toMatchObject({ value: ANTHROPIC_KEY });
     await stopSettingsServer(first, true);
 
     first = await startSettingsServer(

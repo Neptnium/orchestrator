@@ -6,7 +6,7 @@ import type { DbOrTx } from '../db/database.js';
 
 /** Reason given when a user's `claude-code` sessions have no credential at all. */
 export const CLAUDE_CODE_NO_ACCOUNT =
-  'Claude Code has no account: add one in Settings, Agent accounts (or set CLAUDE_CODE_OAUTH_TOKEN on the server)';
+  'Claude Code has no account: add one in Settings, Agent accounts (or set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN on the server)';
 
 /**
  * Tells which agent drivers sessions can use on this server, and why not.
@@ -44,7 +44,8 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
  * @remarks
  * As {@link driverAvailability}, except that `claude-code` is also
  * available when the user's default Claude Code account is ready (docs/protocol.md,
- * "Agent accounts"): the server's token is then only the fallback.
+ * "Agent accounts"), or the server has an Anthropic API key for the model
+ * gateway: the server's credentials are then only the fallback.
  *
  * @param db - Connection or transaction.
  * @param config - Server configuration.
@@ -64,7 +65,8 @@ export async function driverAvailabilityFor(
     .where('is_default', '=', true)
     .executeTakeFirst();
   const claudeReady =
-    account !== undefined && accountStatus(account, config.environmentKeys) === 'ready';
+    (account !== undefined && accountStatus(account, config.environmentKeys) === 'ready') ||
+    config.agentCredentials.anthropicApiKey !== null;
   return driverAvailability(config).map((driver) => {
     if (driver.id !== 'claude-code') return driver;
     if (claudeReady) return { ...driver, available: true, reason: null };

@@ -109,13 +109,7 @@ reason is the message), `agent_credential_unavailable` otherwise.
 When the server mounted the session owner's agent account credential volume
 (`ORCH_AGENT_HOME`, `/agent-home`), the drivers make it the CLI's home:
 `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex, where the CLI's
-own sign-in left its credentials (the answer is then `null`). With an
-OpenAI API key in the answer, the Codex driver signs `codex app-server` in
-with it (`account/login/start`, `type: "apiKey"`) at every start (Codex
-keeps the key of an earlier one), in a Codex home of its own
-(`<data dir>/codex-home-api-key`): never the account's volume, whose ChatGPT
-credentials other sandboxes use, nor the device sign-in's home, so a key
-whose account was removed is not used again.
+own sign-in left its credentials (the answer is then `null`). An API-key account never sends its key here: the agent gets a model gateway token (docs/protocol.md, "Model gateway"), and a Codex session served that way keeps to the sandbox's own Codex home, off the account's volume.
 
 ## Sign-in mode
 

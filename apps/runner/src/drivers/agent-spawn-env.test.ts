@@ -103,30 +103,21 @@ describe('agent process environment', () => {
     expect(env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
   });
 
-  it("codex: the agent account's credential volume as CODEX_HOME, never with an API key", async () => {
+  it("codex: the agent account's credential volume as CODEX_HOME, but not through the model gateway", async () => {
     const home = join(dir, 'agent-home');
-    const keyHome = join(dir, 'codex-home-api-key');
     const driver = new CodexDriver(dir, { env: RUNNER_ENV, accountHome: home });
     await expect(driver.startSession(context())).rejects.toBeInstanceOf(DriverUnavailableError);
-    // A pasted key (the default changed after the sandbox mounted the
-    // sign-in's volume): Codex would write it to its home, so not the shared one.
+    // The default changed to an API key after the sandbox mounted the
+    // sign-in's volume: the gateway session keeps to the sandbox's own home.
     await expect(
-      driver.startSession(context({ OPENAI_API_KEY: CREDENTIAL })),
+      driver.startSession(
+        context(
+          { OPENAI_API_KEY: GATEWAY_TOKEN },
+          { api: 'openai', baseUrl: 'http://server:3000/api/model-gateway/openai/v1' },
+        ),
+      ),
     ).rejects.toBeInstanceOf(DriverUnavailableError);
-    expect(spawns.map(({ env }) => env.CODEX_HOME)).toEqual([home, keyHome]);
-  });
-
-  it('codex: a served key signs in in a home of its own, which a later start without one does not use', async () => {
-    const driver = new CodexDriver(dir, { env: RUNNER_ENV });
-    await expect(
-      driver.startSession(context({ OPENAI_API_KEY: CREDENTIAL })),
-    ).rejects.toBeInstanceOf(DriverUnavailableError);
-    // The key's account was removed: the device sign-in's home, without the key.
-    await expect(driver.startSession(context())).rejects.toBeInstanceOf(DriverUnavailableError);
-    expect(spawns.map(({ env }) => env.CODEX_HOME)).toEqual([
-      join(dir, 'codex-home-api-key'),
-      join(dir, 'codex-home'),
-    ]);
+    expect(spawns.map(({ env }) => env.CODEX_HOME)).toEqual([home, join(dir, 'codex-home')]);
   });
 
   it('codex: no credential by default, and whatever the server answers when it does', async () => {

@@ -563,8 +563,9 @@ export class AgentAccountsService {
   ): AgentCredentialSource {
     if (row !== undefined && accountStatus(row, this.config.environmentKeys) === 'ready')
       return 'account';
-    if (agent === 'codex') return 'in_session_sign_in';
-    return this.config.agentCredentials.claudeCodeOauthToken === null ? 'none' : 'environment';
+    const { claudeCodeOauthToken, anthropicApiKey, openaiApiKey } = this.config.agentCredentials;
+    if (agent === 'codex') return openaiApiKey === null ? 'in_session_sign_in' : 'environment';
+    return claudeCodeOauthToken === null && anthropicApiKey === null ? 'none' : 'environment';
   }
 
   private summary(

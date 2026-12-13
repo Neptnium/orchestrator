@@ -122,11 +122,10 @@ export interface CodexDriverOptions {
   codexHome?: string;
   /**
    * The agent account's credential volume (`ORCH_AGENT_HOME`), where Codex's
-   * own sign-in keeps the user's ChatGPT credentials: `CODEX_HOME` unless
-   * the server answered an API key. A key signs `codex app-server` in and
-   * Codex writes it to its home, so it goes to a home of its own
-   * (`CODEX_API_KEY_HOME`), never over the credentials other sandboxes of
-   * that account use.
+   * own sign-in keeps the user's ChatGPT credentials: `CODEX_HOME`, unless
+   * the session uses the model gateway (an API-key account: the key never
+   * enters the sandbox); that session keeps to the sandbox's own home, off
+   * the volume other sandboxes of the account use.
    */
   accountHome?: string;
 }
@@ -172,7 +171,6 @@ const TurnStartResult = z.object({
   turn: z.object({ id: Id, status: z.enum(['inProgress', 'completed', 'interrupted', 'failed']) }),
 });
 const EmptyResult = z.object({});
-const ApiKeyLoginResult = z.object({ type: z.literal('apiKey') });
 const DeviceCodeResult = z.object({
   type: z.literal('chatgptDeviceCode'),
   loginId: Id,
@@ -308,13 +306,6 @@ const APPROVAL_OPTIONS: PermissionOption[] = [
 ];
 
 /**
- * Codex home, under the runner's data directory, of a session whose agent
- * account is an API key: Codex stores the key there, apart from the home of
- * its device sign-in, so a removed key is never used again.
- */
-export const CODEX_API_KEY_HOME = 'codex-home-api-key';
-
-/**
  * {@link AgentDriver} for OpenAI Codex, driven through `codex app-server`
  * (JSON-RPC over stdio, protocol v2: threads, turns, items).
  *
@@ -351,14 +342,10 @@ export class CodexDriver implements AgentDriver {
    */
   async startSession(ctx: DriverSessionContext): Promise<AgentSession> {
     ctx.startupSignal?.throwIfAborted();
-    const apiKey = ctx.credential?.OPENAI_API_KEY ?? ctx.credential?.CODEX_API_KEY;
-    // A served key signs in in a home of its own: never the account's shared
-    // volume, nor the home of the device sign-in, which would otherwise keep
-    // using it once the key's account is removed.
-    const codexHome =
-      apiKey !== undefined
-        ? join(this.dataDir, CODEX_API_KEY_HOME)
-        : (this.options.accountHome ?? this.options.codexHome ?? join(this.dataDir, 'codex-home'));
+    const local = this.options.codexHome ?? join(this.dataDir, 'codex-home');
+    // Through the model gateway, Codex needs no login: the account's shared
+    // volume is only for its own sign-in.
+    const codexHome = ctx.modelGateway === undefined ? (this.options.accountHome ?? local) : local;
     let connection = this.options.connect?.(ctx.workdir);
     if (connection === undefined) {
       await prepareCodexHome(codexHome);
@@ -489,16 +476,7 @@ class CodexSession implements AgentSession {
       InitializeResult,
     );
     rpc.notify('initialized', {});
-    let account = await rpc.request('account/read', {}, AccountResult);
-    // An OpenAI API key from the user's agent account: `codex app-server`
-    // does not read it from the environment, so it signs in with it, at every
-    // start: Codex keeps the key of an earlier start, which may be another
-    // (rotated, revoked) one.
-    const apiKey = this.ctx.credential?.OPENAI_API_KEY ?? this.ctx.credential?.CODEX_API_KEY;
-    if (apiKey !== undefined) {
-      await rpc.request('account/login/start', { type: 'apiKey', apiKey }, ApiKeyLoginResult);
-      account = await rpc.request('account/read', {}, AccountResult);
-    }
+    const account = await rpc.request('account/read', {}, AccountResult);
     this.loggedIn = account.account != null || !account.requiresOpenaiAuth;
     this.account = account.account;
     const started = await rpc.request(

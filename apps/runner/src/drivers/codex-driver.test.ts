@@ -587,15 +587,10 @@ describe('CodexDriver (app-server, scripted)', () => {
     }
   });
 
-  it("signs in with the OpenAI API key of the user's agent account", async () => {
-    // A dummy value: real credentials are never used in tests.
-    const apiKey = `dummy-openai-key-${String(Date.now())}`;
+  it('never signs in with the gateway token of an API-key account', async () => {
     const server = new FakeAppServer();
     server.loggedIn = false;
-    server.loginScript = (reply) => {
-      server.accountResponse = { account: { type: 'apiKey' }, requiresOpenaiAuth: true };
-      reply({ type: 'apiKey' });
-    };
+    server.accountResponse = { account: null, requiresOpenaiAuth: false };
     const driver = new CodexDriver(dataDir, {
       connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
     });
@@ -603,42 +598,10 @@ describe('CodexDriver (app-server, scripted)', () => {
       sessionId: 's',
       workdir: '/w',
       log: createLogger('silent'),
-      credential: { OPENAI_API_KEY: apiKey },
+      credential: { OPENAI_API_KEY: 'mgw_dummy-gateway-token-for-tests' },
+      modelGateway: { api: 'openai', baseUrl: 'http://server:3000/api/model-gateway/openai/v1' },
     });
-    const methods = server.received.map((m) => m.method).filter(Boolean);
-    expect(methods.slice(0, 5)).toEqual([
-      'initialize',
-      'initialized',
-      'account/read',
-      'account/login/start',
-      'account/read',
-    ]);
-    expect(server.received.find((m) => m.method === 'account/login/start')?.params).toEqual({
-      type: 'apiKey',
-      apiKey,
-    });
-    await session.close();
-  });
-
-  it('applies the served key even when Codex kept another one', async () => {
-    const server = new FakeAppServer();
-    server.accountResponse = { account: { type: 'apiKey' }, requiresOpenaiAuth: true };
-    server.loginScript = (reply) => {
-      reply({ type: 'apiKey' });
-    };
-    const driver = new CodexDriver(dataDir, {
-      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
-    });
-    const session = await driver.startSession({
-      sessionId: 's',
-      workdir: '/w',
-      log: createLogger('silent'),
-      credential: { OPENAI_API_KEY: 'dummy-openai-key-rotated' },
-    });
-    expect(server.received.find((m) => m.method === 'account/login/start')?.params).toEqual({
-      type: 'apiKey',
-      apiKey: 'dummy-openai-key-rotated',
-    });
+    expect(server.received.some((m) => m.method === 'account/login/start')).toBe(false);
     await session.close();
   });
 

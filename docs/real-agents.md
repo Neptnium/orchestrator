@@ -37,8 +37,7 @@ the one its sessions use (docs/protocol.md, "Agent accounts"):
 - **Paste a key or token.** Claude Code: an Anthropic API key (`sk-ant-api…`,
   billed to the API account) or a token you made yourself with
   `claude setup-token` (`sk-ant-oat…`, your own Claude subscription). Codex:
-  an OpenAI API key (`sk-…`). The server needs `ORCH_ENVIRONMENT_KEY` to store
-  it: it is sealed at rest (the settings encryption), never shown again (only
+  an OpenAI API key (`sk-…`). An API key never enters a sandbox: its sessions reach their model through the server's model gateway (below). The server needs `ORCH_ENVIRONMENT_KEY` to store it: it is sealed at rest (the settings encryption), never shown again (only
   its last four characters), never sent back to the browser. The format is
   checked; a Claude.ai password or session cookie is refused.
 - **Sign in with the agent's own CLI.** "Sign in with Claude" runs the
@@ -353,8 +352,6 @@ The first real run found that the adapter starts sessions in `auto` mode
   reads a code and writes a dummy credential file. If a real CLI prints its
   address differently, the sign-in fails with `no_login_url` and nothing
   else happens; pasting a key or token still works.
-- Codex with a pasted OpenAI API key (`account/login/start` with
-  `type: "apiKey"`) is tested against a scripted app-server only.
 
 - **Codex end to end is untested** (no credential). Verified: the handshake
   against the real `codex app-server` 0.176.0 binary (`initialize`,

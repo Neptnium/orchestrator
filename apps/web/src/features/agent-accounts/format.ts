@@ -90,7 +90,7 @@ export function sourceSentence(
       return { text: `Sessions use ${account?.label ?? 'your default account'}.`, warning: false };
     case 'environment':
       return {
-        text: 'Sessions use the server’s own token (CLAUDE_CODE_OAUTH_TOKEN) until you choose an account.',
+        text: 'Sessions use the server’s own credential, set by whoever runs it, until you choose an account.',
         warning: false,
       };
     case 'in_session_sign_in':

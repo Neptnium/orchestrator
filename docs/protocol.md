@@ -4104,10 +4104,7 @@ sign-in) or there is none; the value is registered with the redactor before
 it is returned. The server asks when the runner starts the agent (a key: a
 gateway token, and `credentialFor` is not asked) and again at each request
 the gateway relays (no key, or one of another vendor: `key_not_configured`),
-so a changed or removed key takes effect at once. Today's implementation,
-`EnvAgentCredentialProvider`, answers the server's `ANTHROPIC_API_KEY` and
-`OPENAI_API_KEY` for every user (registered for redaction at start). The
-agent accounts store (Q2) implements it for each user's accounts.
+so a changed or removed key takes effect at once. `DatabaseAgentCredentialProvider` (see "Agent accounts") answers the key of the user's default API-key account, and falls back to `EnvAgentCredentialProvider`, the server's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` (registered for redaction at start), when the user has no default account.
 
 **The gateway token.** When the runner asks for the agent credential (see
 "Agent credential") of a session the provider has a key for, the server
@@ -4224,10 +4221,10 @@ Each user gives the agents of their own sessions their credentials
 `AgentCredentialProvider` serves the user's default account of the session's
 driver (falling back to the server's environment when there is none):
 
-| Agent         | Paste a key or token                                                                                                                               | Sign in with the CLI                                   |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `claude-code` | an Anthropic API key (`sk-ant-api…`, `ANTHROPIC_API_KEY`), or the user's own `claude setup-token` token (`sk-ant-oat…`, `CLAUDE_CODE_OAUTH_TOKEN`) | `claude auth login` on the account's credential volume |
-| `codex`       | an OpenAI API key (`sk-…`, `OPENAI_API_KEY`; the driver signs `codex app-server` in with it)                                                       | `codex login --device-auth` on the account's volume    |
+| Agent         | Paste a key or token                                                                                                                                     | Sign in with the CLI                                   |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `claude-code` | an Anthropic API key (`sk-ant-api…`, through the model gateway), or the user's own `claude setup-token` token (`sk-ant-oat…`, `CLAUDE_CODE_OAUTH_TOKEN`) | `claude auth login` on the account's credential volume |
+| `codex`       | an OpenAI API key (`sk-…`), through the model gateway                                                                                                    | `codex login --device-auth` on the account's volume    |
 
 An account (`AgentAccountSchema`) has a `kind` (`api_key`, `oauth_token`,
 `cli_login`), a label, a masked `hint` (the format's prefix and the last
@@ -4274,8 +4271,7 @@ POST   /api/agent-accounts/logins/:id/cancel   AgentLogin
   `not_ready` 409, `login_closed` 409, `internal` 500.
 - **Driver availability.** `GET /api/drivers` and session creation take the
   user's accounts into account: `claude-code` is available to a user whose
-  default Claude Code account is ready, or when the server has
-  `CLAUDE_CODE_OAUTH_TOKEN`.
+  default Claude Code account is ready, or when the server has `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
 
 **Secrets at rest.** A pasted secret is sealed like a source control secret
 (AES-256-GCM under a key derived from `ORCH_ENVIRONMENT_KEY` with its own
@@ -4292,17 +4288,14 @@ the session's owner, the account whose volume the session's container
 mounts (`sandboxes.agent_home_account_id`) and the owner's default account
 of the driver:
 
-- a pasted secret: its variable (`ANTHROPIC_API_KEY`,
-  `CLAUDE_CODE_OAUTH_TOKEN` or `OPENAI_API_KEY`);
+- a pasted API key: `apiKeyFor` answers it, so the agent gets a model gateway token, never the key (see "Model gateway"); a pasted `claude setup-token` token: `CLAUDE_CODE_OAUTH_TOKEN`, from `credentialFor` (a subscription never goes through the gateway);
 - a sign-in: no variable (`sealed: null`) when the container mounts that
   account's volume; `not_configured` when the sign-in never completed, or
   when the session started before it became the default ("restart the
   session");
-- no default: the server's environment (`EnvAgentCredentialProvider`).
+- no default: the server's environment (`EnvAgentCredentialProvider`: its API keys through the gateway, else `CLAUDE_CODE_OAUTH_TOKEN`).
 
-For a server-side model gateway, `apiKeyFor(subject)` answers the default
-account's key when it is an API key (`{ vendor, value, accountId }`), null
-otherwise.
+`apiKeyFor(subject)` answers the default account's key when it is an API key (`{ vendor, value, accountId }`), null for a subscription; without a default account it answers what the environment has.
 
 ### Signing in with the CLI
 
@@ -4391,11 +4384,7 @@ carries the pasted code.
 default account for its driver is a completed sign-in, the container mounts
 that account's volume at `/agent-home` and gets `ORCH_AGENT_HOME`; the
 runner points the agent there (`CLAUDE_CONFIG_DIR` for Claude Code,
-`CODEX_HOME` for Codex), and the credential route answers no variable. If
-the default changed to a pasted OpenAI key after the container was
-provisioned, the Codex driver signs in with the key in a Codex home of its
-own in the sandbox (`codex-home-api-key`), never on the shared volume nor in
-the device sign-in's home.
+`CODEX_HOME` for Codex), and the credential route answers no variable. If the default changed to an API key after the container was provisioned, the session goes through the model gateway, and Codex keeps to the sandbox's own home, off the shared volume.
 Several sessions of a user share the volume, as several terminals share
 `~/.claude` on one machine; the agent CLI refreshes its own tokens there.
 
