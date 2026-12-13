@@ -43,13 +43,15 @@ export function browserPanelState(events: readonly SessionEvent[]) {
 export function useBrowserPanelState(sessionId: string) {
   const events = useSessionEvents(sessionId) ?? NO_EVENTS;
   const { data: session } = useQuery({ ...sessionQuery(sessionId), enabled: false });
-  const state = useMemo(
-    () => ({
+  const state = useMemo(() => {
+    const boundary = events.findLast(
+      (event) => event.type === 'session.restarted' || isTerminalEventType(event.type),
+    );
+    return {
       ...browserPanelState(events),
-      ended: events.some((event) => isTerminalEventType(event.type)),
-    }),
-    [events],
-  );
+      ended: boundary !== undefined && isTerminalEventType(boundary.type),
+    };
+  }, [events]);
   return {
     ...state,
     ended: state.ended || (session !== undefined && isTerminalSessionStatus(session.status)),
