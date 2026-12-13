@@ -210,6 +210,15 @@ controller-specific stream timeouts and buffering settings. Verify that
 the controller forwards WebSocket upgrades and supports long-lived SSE
 connections.
 
+For per-client login limits, set `ORCH_TRUSTED_PROXIES` in the Secret named by
+`server.existingSecret`. Use a comma-separated list of the ingress controller's
+peer IP addresses as seen by the server, or dedicated CIDRs covering only
+those peers. Keep sandbox Pods and gateways shared with untrusted clients
+outside the trusted ranges. Configure the controller to overwrite
+`X-Real-IP` with a single verified client IP. By default, login attempts
+through the same proxy share its quota. Restart the server after changing the
+Secret. See the [server's request policy](../apps/server/README.md#http-request-policy).
+
 ### Chart checks
 
 Run `bash deploy/helm/tests/test.sh` with Helm v4.3.1. The checks lint and
