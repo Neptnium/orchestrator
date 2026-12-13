@@ -39,6 +39,7 @@ let databaseConnection: Db;
 let runner: FakeRunner;
 let path: string;
 let organizationId: string;
+let projectId: string;
 
 beforeAll(async () => {
   const database = await createTestDatabase();
@@ -61,6 +62,7 @@ beforeAll(async () => {
     repoUrl: 'https://github.com/example/preview.git',
     defaultBranch: 'main',
   });
+  projectId = project.id;
   const row = await databaseConnection
     .selectFrom('projects')
     .select('organization_id')
@@ -199,26 +201,16 @@ async function redeem(address: URL, server = a): Promise<string> {
   return cookie.split(';')[0] ?? '';
 }
 
-it('keeps grants private, short-lived, single-use and bound to the port, origin and active login', async () => {
-  const anonymous = new ApiClient(b.url);
-  expect((await anonymous.request('GET', `${path}/ports`)).status).toBe(401);
-  expect((await anonymous.request('POST', `${path}/grants`, { port: PORT })).status).toBe(401);
-  expect((await api.request('POST', `${path}/grants`, { port: 9222 })).status).toBe(404);
-
-  const other = new ApiClient(b.url);
+async function previewLogin(email: string) {
+  const id = randomUUID();
   await databaseConnection
     .insertInto('users')
     .values({
-      id: randomUUID(),
-      email: 'outside@example.com',
+      id,
+      email,
       password_hash: null,
     })
     .execute();
-  const { id } = await databaseConnection
-    .selectFrom('users')
-    .select('id')
-    .where('email', '=', 'outside@example.com')
-    .executeTakeFirstOrThrow();
   const token = randomUUID();
   await databaseConnection
     .insertInto('auth_sessions')
@@ -228,7 +220,17 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
       expires_at: new Date(Date.now() + 60_000),
     })
     .execute();
-  const otherHeaders = { cookie: `${SESSION_COOKIE}=${token}` };
+  return { id, headers: { cookie: `${SESSION_COOKIE}=${token}` } };
+}
+
+it('keeps grants private, short-lived, single-use and bound to the port, origin and active login', async () => {
+  const anonymous = new ApiClient(b.url);
+  expect((await anonymous.request('GET', `${path}/ports`)).status).toBe(401);
+  expect((await anonymous.request('POST', `${path}/grants`, { port: PORT })).status).toBe(401);
+  expect((await api.request('POST', `${path}/grants`, { port: 9222 })).status).toBe(404);
+
+  const other = new ApiClient(b.url);
+  const { id, headers: otherHeaders } = await previewLogin('outside@example.com');
   expect((await other.request('GET', `${path}/ports`, undefined, otherHeaders)).status).toBe(404);
   expect((await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders)).status).toBe(
     404,
@@ -341,6 +343,42 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
     .where('cookie_hash', 'is', null)
     .execute();
   expect((await previewRequest(a, expired, expired.pathname + expired.search)).status).toBe(401);
+});
+
+it('requires private project access for discovery, issuance, redemption and cookie use', async () => {
+  const { id, headers } = await previewLogin('private-preview@example.com');
+  await databaseConnection
+    .insertInto('organization_members')
+    .values({ organization_id: organizationId, user_id: id, role: 'member' })
+    .execute();
+  const member = new ApiClient(b.url);
+  const projectAccess = `/api/projects/${projectId}/access`;
+  await api.json('PATCH', projectAccess, { visibility: 'private' });
+  try {
+    const ports = () => member.request('GET', `${path}/ports`, undefined, headers);
+    const grant = () => member.request('POST', `${path}/grants`, { port: PORT }, headers);
+    expect((await ports()).status).toBe(404);
+    expect((await grant()).status).toBe(404);
+
+    await api.json('PATCH', projectAccess, { memberIds: [id] });
+    expect(await (await ports()).json()).toEqual({ ports: [PORT] });
+    const issued = await grant();
+    expect(issued.status).toBe(201);
+    const address = new URL(((await issued.json()) as PreviewGrant).url);
+    const cookie = await redeem(address);
+    expect((await previewRequest(b, address, '/', { cookie })).status).toBe(200);
+    const unused = await grant();
+    expect(unused.status).toBe(201);
+    const pending = new URL(((await unused.json()) as PreviewGrant).url);
+
+    await api.json('PATCH', projectAccess, { memberIds: [] });
+    expect((await ports()).status).toBe(404);
+    expect((await grant()).status).toBe(404);
+    expect((await previewRequest(a, pending, pending.pathname + pending.search)).status).toBe(401);
+    expect((await previewRequest(b, address, '/', { cookie })).status).toBe(401);
+  } finally {
+    await api.json('PATCH', projectAccess, { visibility: 'public', memberIds: [] });
+  }
 });
 
 it('streams previews while the runner control queue is waiting for Postgres', async () => {

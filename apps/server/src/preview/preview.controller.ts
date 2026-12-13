@@ -35,17 +35,19 @@ export class PreviewController {
   ) {}
 
   /** Lists the available preview ports in a readable session.
+   * @param user - Authenticated caller.
    * @param id - Session id checked by the organization guard.
    * @param response - Used to prevent stale cached snapshots.
    * @returns Current port list.
    */
   @Get('ports')
   ports(
+    @CurrentUser() user: Me,
     @Param('id') id: string,
     @Res({ passthrough: true }) response: Response,
   ): Promise<PreviewPorts> {
     response.setHeader('Cache-Control', 'no-store');
-    return this.grants.ports(resourceId(id));
+    return this.grants.ports(resourceId(id), user.id);
   }
 
   /** Issues a short-lived navigation grant for a reported port.
@@ -79,7 +81,7 @@ export class PreviewController {
         origin: this.audit.origin(request),
         metadata: { port },
       },
-      () => this.grants.issue(loginToken, sessionId, port, origin),
+      () => this.grants.issue(loginToken, user.id, sessionId, port, origin),
     );
   }
 }

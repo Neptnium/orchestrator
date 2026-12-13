@@ -71,7 +71,8 @@ outbound WebSocket.
 
 - **Credential theft.** Project previews require the organization member role
   or higher because they expose raw sandbox content and can change sandbox
-  state. Personal session previews require ownership. An authorized user can
+  state. Private projects also require visibility under the project's access
+  settings. Personal session previews require ownership. An authorized user can
   mint a signed navigation grant that expires in 60 seconds and is consumed
   atomically in Postgres. Treat the URL as a bearer credential until it is redeemed.
   Redemption redirects to a clean path and sets a 20-minute host-only,
@@ -95,8 +96,8 @@ outbound WebSocket.
   organization, sandbox generation and active runner connection. A port
   must appear in that connection's current snapshot. Every new request
   rechecks the login and access; long-lived streams also recheck them
-  periodically. Logout, membership removal, a runner replacement and
-  a closed listener interrupt active previews.
+  periodically. Logout, loss of project or organization access, a runner
+  replacement and a closed listener interrupt active previews.
 - **Open proxy.** The runner dials only `127.0.0.1` at the reported port.
   Absolute-form targets, CONNECT, TRACE and non-WebSocket upgrades are
   refused. Target authorization uses the real Host header. Upstream headers

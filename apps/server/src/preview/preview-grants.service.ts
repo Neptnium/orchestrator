@@ -11,6 +11,7 @@ import type { PreviewGrantsTable } from '../db/schema.js';
 import { goneBefore } from '../instances/server-instances.service.js';
 import { OrganizationAccess } from '../organizations/organization-access.js';
 import { readMe } from '../organizations/organization-store.js';
+import { sessionMembership } from '../organizations/resource-membership.js';
 import { PreviewOrigin, type PreviewAddress } from './preview-origin.js';
 
 const GRANT_SECONDS = 60;
@@ -54,14 +55,16 @@ export class PreviewGrants {
 
   /** Reads the connected runner's latest TCP listener snapshot.
    * @param sessionId - Authorized session.
+   * @param userId - Authenticated account whose session visibility is checked.
    * @returns Ports that can currently be requested.
    */
-  async ports(sessionId: string): Promise<PreviewPorts> {
-    return { ports: (await this.target(sessionId))?.preview_ports ?? [] };
+  async ports(sessionId: string, userId: string): Promise<PreviewPorts> {
+    return { ports: (await this.target(sessionId, userId))?.preview_ports ?? [] };
   }
 
-  /** Issues a signed URL for a login with read access to a published port.
+  /** Issues a signed URL for an authorized login and published port.
    * @param loginToken - The app login cookie.
+   * @param userId - Authenticated account whose session visibility is checked.
    * @param sessionId - Authorized session.
    * @param port - Requested preview port.
    * @param appOrigin - The origin allowed to frame the preview.
@@ -70,6 +73,7 @@ export class PreviewGrants {
    */
   async issue(
     loginToken: string,
+    userId: string,
     sessionId: string,
     port: number,
     appOrigin: string,
@@ -78,7 +82,7 @@ export class PreviewGrants {
     if (!this.origins.permits(appOrigin, address)) {
       throw new HttpException('Configure a separate HTTPS preview site for this app origin', 503);
     }
-    const target = await this.target(sessionId);
+    const target = await this.target(sessionId, userId);
     if (!target?.preview_ports.includes(port))
       throw new NotFoundException('Preview port is not available');
     const nonce = randomToken();
@@ -219,7 +223,7 @@ export class PreviewGrants {
         return null;
       throw error;
     }
-    const target = await this.target(address.sessionId);
+    const target = await this.target(address.sessionId, user.id);
     if (
       target === undefined ||
       target.runner_connection_id === null ||
@@ -231,14 +235,15 @@ export class PreviewGrants {
     return { grant, connectionId: target.runner_connection_id, user, organizationId };
   }
 
-  private target(sessionId: string) {
+  private target(sessionId: string, userId: string) {
     return this.db
-      .selectFrom('sessions as s')
-      .innerJoin('sandboxes as b', 'b.id', 's.sandbox_id')
+      .selectFrom('sessions')
+      .innerJoin('sandboxes as b', 'b.id', 'sessions.sandbox_id')
       .innerJoin('server_instances as i', 'i.id', 'b.runner_server_id')
       .select(['b.id as sandbox_id', 'b.preview_ports', 'b.runner_connection_id', 'b.generation'])
-      .where('s.id', '=', sessionId)
-      .where('s.status', 'in', ['ready', 'running', 'waiting_permission'])
+      .where('sessions.id', '=', sessionId)
+      .where(sessionMembership(userId))
+      .where('sessions.status', 'in', ['ready', 'running', 'waiting_permission'])
       .where('b.status', '=', 'running')
       .where('b.runner_connected', '=', true)
       .whereRef('b.preview_ports_connection_id', '=', 'b.runner_connection_id')

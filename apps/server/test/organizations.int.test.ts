@@ -701,6 +701,8 @@ it('hides private project resources on every project and session route', async (
     artifact,
   };
   for (const route of ROUTE_ACCESS) {
+    // The preview suite exercises routes on the separate preview listener.
+    if (route.origin === 'preview') continue;
     const { method, resolver } = route;
     let path = route.path;
     let body: unknown = method === 'GET' ? undefined : {};
