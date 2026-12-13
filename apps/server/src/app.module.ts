@@ -9,6 +9,8 @@ import { AGENT_CREDENTIAL_PROVIDER } from './agent-credentials/agent-credential-
 import { AgentCredentialsService } from './agent-credentials/agent-credentials.service.js';
 import { EnvAgentCredentialProvider } from './agent-credentials/env-agent-credential-provider.js';
 import { ModelGatewayTokensService } from './model-gateway/model-gateway-tokens.service.js';
+import { ModelProviderTransport } from './model-gateway/model-provider-transport.js';
+import { ModelRoutingController } from './model-gateway/model-routing.controller.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { RunnerAgentCredentialController } from './agent-credentials/runner-agent-credential.controller.js';
 import { ArtifactsController } from './artifacts/artifacts.controller.js';
@@ -202,6 +204,7 @@ export class AppModule {
         RunnerAgentCredentialController,
         AgentAccountsController,
         RunnerAgentLoginController,
+        ModelRoutingController,
         CuesController,
         SourceControlController,
         AuditController,
@@ -300,6 +303,7 @@ export class AppModule {
         },
         ModelGatewayTokensService,
         ModelGatewayService,
+        ModelProviderTransport,
         AgentCredentialsService,
         SessionsService,
         SessionStreamService,

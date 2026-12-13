@@ -32,8 +32,9 @@ function SectionLink({ to, icon, label }: { to: string; icon: IconName; label: s
  * The navigation of the settings pages (230px on the left; on phones a row of
  * tabs across the top, without the group labels, so the page's panel stacks:
  * `mobile:flex-col`): the user's own settings ("Agent accounts"), then, for
- * admins, the instance's ("Source control", "Audit log", "Single sign-on").
- * An account that is not an admin does not see the instance's sections.
+ * admins, the instance's ("Source control", "Audit log", "Single sign-on",
+ * "Model routing"). An account that is not an admin does not see the
+ * instance's sections.
  *
  * @returns The navigation.
  */
@@ -58,6 +59,9 @@ export function SettingsNav() {
           />
           <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
           <SectionLink to={SSO_SETTINGS_PAGE_PATH} icon="shield" label="Single sign-on" />
+          {me?.admin === true && (
+            <SectionLink to="/settings/model-routing" icon="globe" label="Model routing" />
+          )}
         </>
       )}
     </nav>

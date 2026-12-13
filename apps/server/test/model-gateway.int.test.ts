@@ -7,8 +7,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { TextDecoder } from 'node:util';
+import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
+import { STSClient } from '@aws-sdk/client-sts';
 import {
   AGENT_CREDENTIAL_KEY_ENV,
+  type AgentAccount,
   agentCredentialAad,
   type AgentCredentialPayload,
   AgentCredentialPayloadSchema,
@@ -16,16 +19,26 @@ import {
   ModelGatewayAnthropicErrorSchema,
   ModelGatewayOpenAiErrorSchema,
   type SessionDetail,
+  MODEL_ROUTING_SETTINGS_PATH,
+  type ModelRoutingSettings,
+  type DriverInfo,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import { EXPIRED_SECRET_RETENTION_MS, secrets } from '../src/common/secrets.js';
+import { ModelProviderTransport } from '../src/model-gateway/model-provider-transport.js';
+import {
+  readModelRouting,
+  residencyAllows,
+  writeModelRouting,
+} from '../src/model-gateway/model-routing-settings.js';
+import { FakeRegionalModelApi, roleCredentials } from './fake-regional-model-api.js';
 import { ModelGatewayService } from '../src/model-gateway/model-gateway.service.js';
 import { ModelGatewayTokensService } from '../src/model-gateway/model-gateway-tokens.service.js';
 import { STALE_RUNNER_FOR_GATEWAY } from '../src/agent-credentials/agent-credentials.service.js';
 import { anthropicStream, FakeModelApi, openAiStream } from './fake-model-api.js';
-import { waitFor, waitForSandboxStart } from './harness.js';
+import { ApiClient, waitFor, waitForSandboxStart } from './harness.js';
 import { openAgentCredential } from './open-agent-credential.js';
 import {
   attach,
@@ -42,7 +55,13 @@ const CAPABILITIES = ['agent_credential.fetch', 'model_gateway'];
 
 // Dummy values: real credentials are never used in tests.
 const ANTHROPIC_KEY = `dummy-anthropic-key-${randomUUID()}`;
+const ACCOUNT_KEY = ['sk', 'ant', `api03-Dummy${randomUUID().replaceAll('-', '')}Value`].join('-');
 const OPENAI_KEY = `dummy-openai-key-${randomUUID()}`;
+const AZURE_KEY = `dummy-azure-key-${randomUUID()}`;
+const VERTEX_ACCOUNT = `dummy-vertex-account-${randomUUID()}`;
+const VERTEX_TOKEN = `dummy-vertex-token-${randomUUID()}`;
+const AWS_KEY = 'test-server-access-id';
+const AWS_SECRET = `dummy-aws-signing-value-${randomUUID()}`;
 const SUBSCRIPTION = `dummy-claude-token-${randomUUID()}`;
 
 /** Everything the server writes to stdout and stderr. */
@@ -67,7 +86,12 @@ beforeAll(async () => {
     CLAUDE_CODE_OAUTH_TOKEN: SUBSCRIPTION,
     ORCH_SANDBOX_AGENTS_IMAGE: 'agents-image:test',
     ANTHROPIC_API_KEY: ANTHROPIC_KEY,
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
     OPENAI_API_KEY: OPENAI_KEY,
+    ORCH_MODEL_GATEWAY_AZURE_API_KEY_EXAMPLE: AZURE_KEY,
+    ORCH_MODEL_GATEWAY_VERTEX_SERVICE_ACCOUNT: VERTEX_ACCOUNT,
+    AWS_ACCESS_KEY_ID: AWS_KEY,
+    AWS_SECRET_ACCESS_KEY: AWS_SECRET,
     ORCH_MODEL_GATEWAY_ANTHROPIC_URL: fake.url,
     ORCH_MODEL_GATEWAY_OPENAI_URL: `${fake.url}/`,
     ORCH_LOG_LEVEL: 'debug',
@@ -89,7 +113,17 @@ afterAll(async () => {
   expect(text).toContain('model request relayed');
   expect(text).toContain('agent credential served');
   // Never written, not even for the redactor to replace.
-  for (const secret of [ANTHROPIC_KEY, OPENAI_KEY, SUBSCRIPTION, ...issued]) {
+  for (const secret of [
+    ANTHROPIC_KEY,
+    ACCOUNT_KEY,
+    OPENAI_KEY,
+    SUBSCRIPTION,
+    AZURE_KEY,
+    VERTEX_ACCOUNT,
+    VERTEX_TOKEN,
+    AWS_SECRET,
+    ...issued,
+  ]) {
     expect(text).not.toContain(secret);
   }
   const gatewayLines = text.split('\n').filter((line) => line.includes('"scope":"model-gateway"'));
@@ -948,5 +982,356 @@ describe('retention and secrecy', () => {
       for (const secret of [ANTHROPIC_KEY, OPENAI_KEY, ...issued])
         expect(text).not.toContain(secret);
     }
+  });
+});
+
+describe('regional model routing', () => {
+  const defaults: ModelRoutingSettings = { anthropic: null, openai: null, allowedRegions: null };
+  let regional: FakeRegionalModelApi | undefined;
+  let modelAccountId: string | undefined;
+  const restore: (() => void)[] = [];
+
+  async function configure(settings: ModelRoutingSettings): Promise<ModelRoutingSettings> {
+    return test.api.json<ModelRoutingSettings>('PUT', MODEL_ROUTING_SETTINGS_PATH, settings);
+  }
+
+  async function providerFakes() {
+    const fake = await FakeRegionalModelApi.start();
+    regional = fake;
+    const transport = test.server.app.get(ModelProviderTransport);
+    const targets: string[] = [];
+    const vertexToken = vi.spyOn(transport, 'vertexToken').mockResolvedValue(VERTEX_TOKEN);
+    const http = vi.spyOn(transport, 'http').mockImplementation((target, options) => {
+      targets.push(target.href);
+      return httpRequest(new URL(target.pathname + target.search, fake.url), options);
+    });
+    const aws = vi
+      .spyOn(transport, 'bedrockClient')
+      .mockImplementation(
+        (options) => new BedrockRuntimeClient({ ...options, endpoint: fake.bedrockUrl }),
+      );
+    const sts = vi
+      .spyOn(transport, 'stsClient')
+      .mockImplementation((options) => new STSClient({ ...options, endpoint: fake.url }));
+    restore.push(() => {
+      http.mockRestore();
+      aws.mockRestore();
+      sts.mockRestore();
+      vertexToken.mockRestore();
+    });
+    return { fake, targets, vertexToken };
+  }
+
+  afterEach(async () => {
+    for (const reset of restore.splice(0)) reset();
+    await regional?.close();
+    regional = undefined;
+    if (modelAccountId !== undefined) {
+      await test.api.json('DELETE', `/api/agent-accounts/${modelAccountId}`, undefined, [204]);
+      modelAccountId = undefined;
+    }
+    await configure(defaults);
+  });
+
+  it('authorizes and persists instance settings and intersects organization residency', async () => {
+    expect(
+      (await new ApiClient(test.server.url).request('GET', MODEL_ROUTING_SETTINGS_PATH)).status,
+    ).toBe(401);
+    expect((await test.other.request('GET', MODEL_ROUTING_SETTINGS_PATH)).status).toBe(403);
+    expect((await test.other.request('PUT', MODEL_ROUTING_SETTINGS_PATH, defaults)).status).toBe(
+      403,
+    );
+    expect(
+      (
+        await test.api.request('PUT', MODEL_ROUTING_SETTINGS_PATH, defaults, {
+          'sec-fetch-site': 'cross-site',
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await test.api.request('PUT', MODEL_ROUTING_SETTINGS_PATH, {
+          ...defaults,
+          anthropic: {
+            provider: 'anthropic',
+            baseUrl: 'https://user@example.com',
+            regions: [],
+            modelMap: {},
+          },
+        })
+      ).status,
+    ).toBe(400);
+    const settings: ModelRoutingSettings = {
+      ...defaults,
+      allowedRegions: ['eu-west-1'],
+      anthropic: { provider: 'bedrock', region: 'eu-west-1', modelMap: {} },
+    };
+    expect(await configure(settings)).toEqual(settings);
+    expect(await test.api.json('GET', MODEL_ROUTING_SETTINGS_PATH)).toEqual(settings);
+    // Concurrent replacements use one row per scope, including the null instance key.
+    await Promise.all([configure(settings), configure(settings)]);
+    const organizationId = randomUUID();
+    await writeModelRouting(test.db, organizationId, {
+      ...defaults,
+      allowedRegions: ['us-east-1', 'eu-west-1'],
+      anthropic: { provider: 'bedrock', region: 'us-east-1', modelMap: {} },
+    });
+    const org = (await readModelRouting(test.db, organizationId)).select('anthropic');
+    expect(org.upstream).toMatchObject({ provider: 'bedrock', region: 'us-east-1' });
+    expect(residencyAllows(org)).toBe(false);
+    const isolated = await readModelRouting(test.db, randomUUID());
+    expect(isolated.select('anthropic').upstream).toEqual(settings.anthropic);
+    expect(residencyAllows(isolated.select('anthropic'))).toBe(true);
+    await writeModelRouting(test.db, organizationId, { ...defaults, allowedRegions: [] });
+    expect(
+      residencyAllows((await readModelRouting(test.db, organizationId)).select('anthropic')),
+    ).toBe(false);
+  });
+
+  it('relays a mapped Anthropic request and refuses a changed policy or redirect before egress', async () => {
+    const { fake, targets } = await providerFakes();
+    const settings: ModelRoutingSettings = {
+      ...defaults,
+      allowedRegions: ['eu'],
+      anthropic: {
+        provider: 'anthropic',
+        baseUrl: 'https://anthropic.example.com/relay',
+        regions: ['eu'],
+        modelMap: { requested: 'mapped' },
+      },
+    };
+    const account = await test.api.json<AgentAccount>('POST', '/api/agent-accounts', {
+      agent: 'claude-code',
+      secret: ACCOUNT_KEY,
+    });
+    modelAccountId = account.id;
+    await configure(settings);
+    const { session, token } = await gatewaySession('claude-code');
+    const answer = await gateway('/anthropic/v1/messages?beta=true', token, {
+      model: 'requested',
+      stream: true,
+    });
+    const expected = anthropicStream('mapped');
+    expect(await answer.text()).toBe(expected.head + expected.tail);
+    expect(targets).toEqual(['https://anthropic.example.com/relay/v1/messages?beta=true']);
+    expect(fake.requests[0]?.headers['x-api-key']).toBe(ACCOUNT_KEY);
+    expect(fake.requests[0]?.headers.authorization).toBeUndefined();
+    expect(JSON.parse(fake.requests[0]?.body.toString() ?? 'null')).toEqual({
+      model: 'mapped',
+      stream: true,
+    });
+    const [row] = await usageOf(session.id, 1);
+    expect(row).toMatchObject({
+      account_id: account.id,
+      model: 'claude-test-mapped',
+      input_tokens: '120',
+      output_tokens: '42',
+    });
+
+    await configure({ ...settings, allowedRegions: ['us'] });
+    await anthropicRefusal(
+      await gateway('/anthropic/v1/messages', token, { model: 'requested' }),
+      403,
+      'residency_denied',
+    );
+    expect(targets).toHaveLength(1);
+    const drivers = await test.api.json<DriverInfo[]>('GET', '/api/drivers');
+    expect(drivers.find(({ id }) => id === 'claude-code')?.available).toBe(false);
+    expect(drivers.find(({ id }) => id === 'codex')?.available).toBe(false);
+    expect(
+      (await test.api.request('POST', '/api/sessions', { name: 'blocked', driver: 'codex' }))
+        .status,
+    ).toBe(409);
+
+    await configure({
+      ...settings,
+      anthropic: {
+        provider: 'anthropic',
+        baseUrl: 'https://anthropic.example.com/redirect',
+        regions: ['eu'],
+        modelMap: {},
+      },
+    });
+    const redirect = await gateway('/anthropic/v1/messages', token, { model: 'requested' });
+    await anthropicRefusal(redirect, 403, 'residency_denied');
+    expect(redirect.headers.get('location')).toBeNull();
+    expect(targets).toHaveLength(2);
+  });
+
+  it('authenticates with Vertex and uses the regional inference and count endpoints', async () => {
+    const { fake, targets, vertexToken } = await providerFakes();
+    await configure({
+      ...defaults,
+      allowedRegions: ['europe-west4'],
+      anthropic: {
+        provider: 'vertex',
+        project: 'project-test',
+        region: 'europe-west4',
+        modelMap: { requested: 'claude-model@20261001' },
+      },
+    });
+    await withoutKey('anthropic', async () => {
+      const { session, token } = await gatewaySession('claude-code');
+      const answer = await gateway('/anthropic/v1/messages?beta=true', token, {
+        model: 'requested',
+        stream: true,
+        messages: [],
+      });
+      const expected = anthropicStream('vertex');
+      expect(await answer.text()).toBe(expected.head + expected.tail);
+      const count = await gateway('/anthropic/v1/messages/count_tokens?beta=true', token, {
+        model: 'requested',
+        messages: [],
+      });
+      expect(await count.json()).toEqual({ input_tokens: 77 });
+      const prefix =
+        'https://europe-west4-aiplatform.googleapis.com/v1/projects/project-test/locations/europe-west4/publishers/anthropic/models';
+      expect(targets).toEqual([
+        `${prefix}/claude-model%4020261001:streamRawPredict`,
+        `${prefix}/count-tokens:rawPredict`,
+      ]);
+      expect(vertexToken).toHaveBeenCalledWith(VERTEX_ACCOUNT);
+      expect(fake.requests[0]?.headers.authorization).toBe(`Bearer ${VERTEX_TOKEN}`);
+      expect(JSON.parse(fake.requests[0]?.body.toString() ?? 'null')).toEqual({
+        stream: true,
+        messages: [],
+        anthropic_version: 'vertex-2023-10-16',
+      });
+      expect(JSON.parse(fake.requests[1]?.body.toString() ?? 'null')).toMatchObject({
+        model: 'claude-model@20261001',
+      });
+      const [inference, counted] = await usageOf(session.id, 2);
+      expect(inference).toMatchObject({ input_tokens: '120', output_tokens: '42' });
+      expect(counted).toMatchObject({
+        operation: 'count_tokens',
+        input_tokens: null,
+        output_tokens: null,
+      });
+    });
+  });
+
+  it('uses the Azure Responses API and maps model IDs to deployments', async () => {
+    const { fake, targets } = await providerFakes();
+    await configure({
+      ...defaults,
+      allowedRegions: ['azure-europe'],
+      openai: {
+        provider: 'azure',
+        endpoint: 'https://resource.openai.azure.com',
+        regions: ['azure-europe'],
+        deployment: 'primary-deployment',
+        credentialAlias: 'EXAMPLE',
+        modelMap: { special: 'other-deployment' },
+      },
+    });
+    await withoutKey('openai', async () => {
+      const { session, token } = await gatewaySession('codex');
+      for (const [client, model] of [
+        ['regular', 'primary-deployment'],
+        ['special', 'other-deployment'],
+      ]) {
+        const answer = await gateway('/openai/v1/responses', token, {
+          model: client,
+          stream: true,
+        });
+        const expected = openAiStream(model ?? '');
+        expect(await answer.text()).toBe(expected.head + expected.tail);
+      }
+      expect(targets).toEqual(
+        Array<string>(2).fill('https://resource.openai.azure.com/openai/v1/responses'),
+      );
+      expect(fake.requests[0]?.headers['api-key']).toBe(AZURE_KEY);
+      expect(fake.requests[0]?.headers.authorization).toBeUndefined();
+      expect(fake.requests.map(({ body }): unknown => JSON.parse(body.toString()))).toEqual([
+        { model: 'primary-deployment', stream: true },
+        { model: 'other-deployment', stream: true },
+      ]);
+      const [inference] = await usageOf(session.id, 2);
+      expect(inference).toMatchObject({ input_tokens: '900', output_tokens: '70' });
+      expect(JSON.stringify(await test.api.json('GET', MODEL_ROUTING_SETTINGS_PATH))).not.toContain(
+        AZURE_KEY,
+      );
+      expect(await databaseHolds(AZURE_KEY)).toBe(false);
+    });
+  });
+
+  it('signs Bedrock requests with environment or assumed role credentials and streams native events', async () => {
+    const { fake } = await providerFakes();
+    const model = 'anthropic.claude-example-20261201-v1:0';
+    const upstream = {
+      provider: 'bedrock' as const,
+      region: 'eu-west-1',
+      modelMap: {
+        requested: model,
+        cross: `global.${model}`,
+        remote: `arn:aws:bedrock:us-east-1::foundation-model/${model}`,
+      },
+    };
+    await configure({ ...defaults, allowedRegions: ['eu-west-1'], anthropic: upstream });
+    await withoutKey('anthropic', async () => {
+      const { session, token } = await gatewaySession('claude-code');
+      const answer = await gateway('/anthropic/v1/messages', token, {
+        model: 'requested',
+        max_tokens: 64,
+        messages: [],
+      });
+      expect(await answer.json()).toMatchObject({ model: 'bedrock' });
+      expect(fake.requests[0]?.headers.authorization).toContain(`Credential=${AWS_KEY}/`);
+      expect(fake.requests[0]?.headers.authorization).toContain('/eu-west-1/bedrock/aws4_request');
+      expect(decodeURIComponent(fake.requests[0]?.url ?? '')).toEqual(`/model/${model}/invoke`);
+      expect(JSON.parse(fake.requests[0]?.body.toString() ?? 'null')).toEqual({
+        max_tokens: 64,
+        messages: [],
+        anthropic_version: 'bedrock-2023-05-31',
+        anthropic_beta: ['test-beta-2026-12-13'],
+      });
+
+      for (const blocked of ['cross', 'remote']) {
+        await anthropicRefusal(
+          await gateway('/anthropic/v1/messages', token, { model: blocked }),
+          403,
+          'residency_denied',
+        );
+      }
+      expect(fake.requests).toHaveLength(1);
+      const roleArn = 'arn:aws:iam::123456789012:role/model-gateway';
+      await configure({
+        ...defaults,
+        allowedRegions: ['eu-west-1'],
+        anthropic: { ...upstream, roleArn },
+      });
+      const stream = await gateway('/anthropic/v1/messages', token, {
+        model: 'requested',
+        stream: true,
+      });
+      expect(stream.headers.get('content-type')).toBe('text/event-stream');
+      const reader = stream.body?.getReader();
+      if (reader === undefined) throw new Error('Missing stream');
+      const decoder = new TextDecoder();
+      const head = await readUntil(reader, 'event: ping', decoder);
+      expect(head).toBe(anthropicStream('bedrock').head);
+      fake.release();
+      expect(await readUntil(reader, 'event: message_stop', decoder)).toContain('Héllo, wörld');
+      while (!(await reader.read()).done) {
+        /* finish the response */
+      }
+      expect(fake.requests[1]?.headers.authorization).toContain('/eu-west-1/sts/aws4_request');
+      expect(new URLSearchParams(fake.requests[1]?.body.toString()).get('RoleArn')).toBe(roleArn);
+      expect(fake.requests[2]?.headers.authorization).toContain(
+        `Credential=${roleCredentials.accessKeyId}/`,
+      );
+      expect(fake.requests[2]?.headers['x-amz-security-token']).toBe(roleCredentials.sessionToken);
+      const counted = await gateway('/anthropic/v1/messages/count_tokens', token, {
+        model: 'requested',
+      });
+      expect(await counted.json()).toEqual({ input_tokens: 77 });
+      expect(decodeURIComponent(fake.requests[4]?.url ?? '')).toBe(`/model/${model}/count-tokens`);
+      const usage = await usageOf(session.id, 5);
+      expect(usage.find((row) => row.model === 'claude-test-bedrock')).toMatchObject({
+        input_tokens: '120',
+        output_tokens: '42',
+        cache_read_input_tokens: '400',
+      });
+    });
   });
 });

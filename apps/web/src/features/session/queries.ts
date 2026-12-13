@@ -39,7 +39,7 @@ export function sessionQuery(sessionId: string) {
 }
 
 /**
- * Query of the available agent drivers (changes only with server config).
+ * Query of the available agent drivers and their model catalogs.
  *
  * @returns Query options for `GET /api/drivers`.
  */

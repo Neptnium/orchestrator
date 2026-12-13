@@ -36,6 +36,8 @@ export interface ModelGatewayAccess {
   tokenHash: string;
   /** The token's session. */
   sessionId: string;
+  /** The tenant derived from the session, null until organization ownership is wired. */
+  organizationId: string | null;
   /** The session's owner, whose API key the request uses. */
   userId: string;
   /** The session's driver, which says whose key (`AgentCredentialProvider.apiKeyFor`). */
@@ -187,6 +189,7 @@ export class ModelGatewayTokensService {
     return {
       tokenHash,
       sessionId: row.session_id,
+      organizationId: null,
       userId: row.owner_id,
       driver: driver.data,
       api: row.api,

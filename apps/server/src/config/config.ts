@@ -1,3 +1,7 @@
+import {
+  modelProviderCredentials,
+  type ModelProviderCredentials,
+} from '../model-gateway/model-provider-credentials.js';
 import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -618,6 +622,8 @@ export interface AppConfig {
   modelGateway: {
     /** Base URL of each vendor API, without a trailing slash (`ORCH_MODEL_GATEWAY_*_URL`). */
     upstreams: Readonly<Record<ModelGatewayApi, string>>;
+    /** Credentials for explicitly configured model providers. */
+    credentials: ModelProviderCredentials;
     /**
      * A gateway token expires after this many seconds without a request
      * (`ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`); its session's end, or its
@@ -833,6 +839,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     },
     environmentKeys,
     modelGateway: {
+      credentials: modelProviderCredentials(env),
       upstreams: {
         anthropic: checkedUpstreamUrl(
           'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',

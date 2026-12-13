@@ -1,3 +1,10 @@
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import {
+  hasModelCredentials,
+  readModelRouting,
+  residencyAllows,
+  usesAgentApiKey,
+} from '../model-gateway/model-routing-settings.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   agentCredentialAad,
@@ -80,6 +87,7 @@ export class AgentCredentialsService {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(AGENT_CREDENTIAL_PROVIDER) private readonly provider: AgentCredentialProvider,
     @Inject(ModelGatewayTokensService) private readonly gatewayTokens: ModelGatewayTokensService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('agent-credentials');
@@ -142,8 +150,27 @@ export class AgentCredentialsService {
     try {
       const subject = { sessionId, driver: driver.data };
       const api = MODEL_GATEWAY_API_OF_DRIVER[driver.data];
-      const apiKey = api === null ? null : await this.provider.apiKeyFor(subject);
-      if (api !== null && apiKey?.vendor === api) {
+      const selection = api === null ? null : (await readModelRouting(this.db, null)).select(api);
+      if (selection !== null && !residencyAllows(selection)) {
+        throw new AgentCredentialNotConfigured(
+          driver.data,
+          'The model upstream is outside the allowed processing regions',
+        );
+      }
+      const configured = selection?.upstream ?? null;
+      const useAccount = usesAgentApiKey(configured);
+      const apiKey = api !== null && useAccount ? await this.provider.apiKeyFor(subject) : null;
+      const gateway =
+        configured !== null && !useAccount
+          ? hasModelCredentials(this.config, configured)
+          : apiKey !== null && apiKey.vendor === api;
+      if (configured !== null && !gateway) {
+        throw new AgentCredentialNotConfigured(
+          driver.data,
+          'The selected model provider has no API credential',
+        );
+      }
+      if (api !== null && gateway) {
         // The key stays here; the agent gets a token for the gateway.
         if (!sandbox.runner_capabilities.includes(MODEL_GATEWAY_CAPABILITY)) {
           throw new AgentCredentialNotConfigured(driver.data, STALE_RUNNER_FOR_GATEWAY);

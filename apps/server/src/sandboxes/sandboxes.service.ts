@@ -7,6 +7,7 @@ import {
   AGENT_HOME_DIR,
   AGENT_HOME_ENV,
   isAgentAccountAgent,
+  MODEL_GATEWAY_API_OF_DRIVER,
   isTerminalSessionStatus,
   RUNNER_TOKEN_SCOPES,
   SERVER_EVENT_TYPES,
@@ -35,6 +36,7 @@ import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
 import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
 import {
   SANDBOX_PROVIDER,
@@ -357,8 +359,8 @@ export class SandboxesService {
   /**
    * Tells which agent account's credential volume a sandbox's container
    * mounts: the session owner's default account for the session's driver,
-   * when it is a CLI sign-in that completed (docs/protocol.md, "Agent
-   * accounts").
+   * when it is a CLI sign-in that completed and the server allows the
+   * subscription path (docs/protocol.md, "Agent accounts").
    *
    * @param tx - Transaction holding the sandbox's lock.
    * @param sandboxId - Sandbox being provisioned.
@@ -372,6 +374,10 @@ export class SandboxesService {
       .orderBy('created_at')
       .executeTakeFirst();
     if (session === undefined || !isAgentAccountAgent(session.driver)) return null;
+    const api = MODEL_GATEWAY_API_OF_DRIVER[session.driver];
+    if (api === null) return null;
+    const selection = (await readModelRouting(tx, null)).select(api);
+    if (selection.upstream !== null || !residencyAllows(selection)) return null;
     // Shared lock: a removal of the account waits until this container
     // exists, so its volume is never deleted (and re-created empty) between
     // this read and the container's creation; Docker then refuses to delete

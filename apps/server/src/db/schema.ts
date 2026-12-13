@@ -35,6 +35,7 @@ import type {
 } from '@app/protocol';
 import type { UsageReportsTable } from '../usage/usage-projection.js';
 import type { UsageModelRequestsTable } from '../usage/usage-model-requests.js';
+import type { ModelRoutingSettingsTable } from '../model-gateway/model-routing-settings.js';
 import type { ModelGatewayTokensTable } from '../model-gateway/model-gateway-tables.js';
 import type {
   PullRequestActionsTable,
@@ -814,6 +815,7 @@ export interface Database extends NotificationTables {
   usage_reports: UsageReportsTable;
   usage_model_requests: UsageModelRequestsTable;
   model_gateway_tokens: ModelGatewayTokensTable;
+  model_routing_settings: ModelRoutingSettingsTable;
   review_runs: ReviewRunsTable;
   git_credential_issuances: GitCredentialIssuancesTable;
   agent_accounts: AgentAccountsTable;

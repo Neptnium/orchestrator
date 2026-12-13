@@ -30,6 +30,7 @@ import { ConnectionCard } from './ConnectionCard';
 import { callbackErrorText, outcomeText, providerLabel } from './format';
 import { GitHubConnectForm } from './GitHubConnectForm';
 import { GitLabConnectForm } from './GitLabConnectForm';
+import { InstanceSettingsLayout } from './InstanceSettingsLayout';
 import { Notice, type NoticeTone } from './parts';
 import {
   sourceControlKeys,
