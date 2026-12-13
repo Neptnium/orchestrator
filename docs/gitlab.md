@@ -10,10 +10,16 @@ plugs into the same `GitHostProvider` interface, and the rules on
 credentials, pull requests and their sync are the same unless this page says
 otherwise.
 
-**Status.** Specified, not built yet: the server implements it next (G2),
-the web app its settings page (G3). The facts about GitLab below come from
-its documentation (December 2026); the points nobody has checked against a
-real GitLab are listed in "Not covered yet".
+**Status.** Built in the server (G2) and tested against a fake GitLab
+(`apps/server/test/fake-gitlab.ts`), never against a real one: registering
+and authorizing an application, the tokens and their refresh, the check,
+the GitLab `GitHostProvider` (merge requests, checks from the head
+pipeline, reviews, sandbox tokens) and the revocation of sandbox tokens
+(`apps/server/src/gitlab/`). Sandbox credentials, the merge request sync and
+opening reach a GitLab connection once those routes choose their connection
+through the source control registry (G1). The web app's settings page is
+G3. The facts about GitLab below come from its documentation (December
+2026); what that documentation leaves open is listed in "Not covered yet".
 
 ## Connect GitLab from the app
 
@@ -83,9 +89,14 @@ grant and token it issued.
 
 One row per connection: the base URL, the application id, the user (id,
 username, name, page), the granted scopes, and sealed in Postgres
-([protocol.md](protocol.md), "Secrets at rest"): the application secret, the
-access token, the refresh token, and the access token's expiry. Nothing of
-it is cached elsewhere; every server instance reads the row.
+([protocol.md](protocol.md), "Secrets at rest"), one secret each so the
+redactor learns each value: the application secret (`application_secret`),
+the access token (`access_token`), the refresh token (`refresh_token`), and
+the access token's expiry with the redirect URI of the grant (`oauth_grant`;
+GitLab's refresh repeats that URI, and a refresh in the background has no
+request to derive it from). Nothing of it is stored elsewhere; every server
+instance reads the row, and keeps at most the current access token in
+memory, which a restart loses at no cost.
 
 **Tokens.** GitLab's access tokens last two hours (7,200 s by default; a
 self-managed admin can change it). The server refreshes one with less than
@@ -247,22 +258,49 @@ with scripted faults and rate limits.
 
 ## Not covered yet
 
-- Not built (see Status), and not run against a real GitLab. To check
-  before relying on it:
-  - that GitLab accepts an OAuth token with `api` to create and delete
-    deploy tokens, and to create, rotate and delete project access tokens.
-    Its docs say the project access token endpoint wants a personal access
-    token. If it refuses an OAuth token, push has no path through this
-    connection: each push request is answered with a deploy token, and the
-    refusal is recorded;
+- Not run against a real GitLab (see Status). What GitLab's documentation
+  says, and what stays to check before relying on it:
+  - **OAuth tokens on the project access token endpoints.** The API docs
+    say of creating one: "You must use a personal access token with this
+    endpoint. You cannot authenticate with a project access token", and
+    describe rotating one with a personal access token too; the REST
+    authentication page accepts OAuth 2.0 tokens on the API without listing
+    exceptions. Nothing settles it, so the server tries, as the contracts
+    define: GitLab's refusal (a 403, or a 401 that survives a refresh while
+    the same OAuth token still reads `GET /user`) is a refusal for the
+    project (`forbidden`). That push request is answered with a deploy
+    token, and the refusal is recorded for an hour. If GitLab refuses OAuth
+    there everywhere, workers of every project fetch only, as on a
+    self-managed GitLab without a confinement.
+  - **The deploy token endpoints** name no token type either, only the
+    Maintainer or Owner role.
+  - **External on a project bot.** The Users API documents `external` for
+    administrators and says nothing about bot users. The server marks each
+    new bot and reads the flag back before handing out the token; a flag
+    that does not stick revokes the token and answers read access, as
+    specified. If it never sticks, each push request of such a GitLab
+    creates and revokes a token (bounded by the credential rate limit of
+    each session).
+  - **`admin_mode` in an OAuth authorization.** The OAuth provider page
+    lists the scope; the token scopes page says it is available to personal
+    tokens. Without it, the check finds no admin rights in use and declares
+    `admin_required`.
+  - **Rotation.** The docs say rotating revokes the previous token at once,
+    keeps the bot user, and that rotating a token that was already revoked
+    answers 401 and revokes every active token of its family. The server
+    therefore rotates only a token it has not revoked, one issuance of a
+    session at a time, and creates a new token when GitLab refuses a
+    rotation.
   - that a project deploy token cannot clone another project, an Internal
     one included (the docs say its "permissions apply only to the project",
     and a deploy token is not a user);
-  - that marking a project bot External sticks, and confines it;
   - that gitlab.com has no Internal projects left from before;
-  - what an `expires_at` of tomorrow means exactly;
-  - whether approvals carry `approved_at`, and the reviewer states on the
-    GitLab versions in use.
+  - what an `expires_at` of tomorrow means exactly (the docs: "the token
+    expires at midnight UTC on that date");
+  - approvals carry `approved_at` (`GET …/approvals`, documented); the
+    reviewer states other than `unreviewed` and `reviewed` appear in no
+    example of the docs. A review without a time is dated when the server
+    first sees it in its state.
 - Webhooks (polling only), a GitLab under a relative URL root, and several
   GitLab connections on one GitLab URL.
 - Pushing from sandboxes on a self-managed or Dedicated GitLab without an
