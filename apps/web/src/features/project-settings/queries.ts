@@ -1,5 +1,7 @@
+import type { Project } from '@app/protocol';
+import { organizationKeys } from '../organizations/access';
 import { queryOptions } from '@tanstack/react-query';
-import { fetchCues, fetchEnvironment } from './api';
+import { fetchCues, fetchEnvironment, fetchInheritedEnvironment } from './api';
 
 /*
  * Queries of the settings modal. The project itself and the driver catalog
@@ -38,5 +40,19 @@ export function cuesQuery(projectId: string) {
   return queryOptions({
     queryKey: settingsKeys.cues(projectId),
     queryFn: () => fetchCues(projectId),
+  });
+}
+
+/**
+ * Query of organization variables inherited by a project.
+ *
+ * @param project - Project and its organization, when supported.
+ * @returns Browser-safe shared variable query options.
+ */
+export function inheritedEnvironmentQuery(project: Project) {
+  return queryOptions({
+    queryKey: [...organizationKeys.secrets(project.organizationId ?? ''), 'inherited', project.id],
+    enabled: project.organizationId !== undefined,
+    queryFn: () => fetchInheritedEnvironment(project.id),
   });
 }

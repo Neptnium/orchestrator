@@ -1,6 +1,6 @@
 import { MAX_ENV_VARIABLES, type EnvironmentVariable, type Project } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { formatRelativeTime } from '../../../lib/format';
 import { errorMessage } from '../../../lib/http';
 import { useNow } from '../../../lib/use-now';
@@ -8,10 +8,8 @@ import { Button } from '../../../ui/Button';
 import { cx } from '../../../ui/cx';
 import { IconButton } from '../../../ui/IconButton';
 import { Spinner } from '../../../ui/Spinner';
-import { TextField } from '../../../ui/TextField';
 import {
   deleteEnvironmentVariable,
-  environmentErrorCode,
   importEnvironment,
   isMissingRoute,
   putEnvironmentVariable,
@@ -19,9 +17,16 @@ import {
 import { ConfirmDialog } from '../ConfirmDialog';
 import { PencilButton } from '../controls';
 import { EncryptionKeyHelp } from '../EncryptionKeyHelp';
-import { newNameProblem, readPaste, valueNote, valueProblem } from '../environment-form';
+import { readPaste } from '../environment-form';
+import {
+  environmentMessage,
+  escapeCancels,
+  isKeyMissing,
+  VALUE_FIELD,
+} from '../environment-fields';
+import { ValueForm } from '../EnvironmentValueForm';
 import { FieldMessage, TabScroll } from '../layout';
-import { environmentQuery, settingsKeys } from '../queries';
+import { environmentQuery, inheritedEnvironmentQuery, settingsKeys } from '../queries';
 import { useUnsavedChanges } from '../unsaved-changes';
 
 /*
@@ -33,36 +38,6 @@ import { useUnsavedChanges } from '../unsaved-changes';
  * query client keeps), and never put in the URL, storage or a log.
  */
 
-/** Look of the value fields: the code font, the mockup's textarea. */
-const VALUE_FIELD =
-  'mono block w-full resize-y rounded-control border bg-surface px-3.5 py-3 text-code text-ink outline-0 placeholder:font-ui placeholder:text-ink-3';
-
-/**
- * Message of a refused environment change.
- *
- * @param error - The error.
- * @returns What to show (the server's messages never quote a value).
- */
-function environmentMessage(error: unknown): string {
-  const code = environmentErrorCode(error);
-  if (code === 'limit_reached') return `Limit reached: ${errorMessage(error)}`;
-  if (code === 'encryption_key_missing') {
-    return 'This server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store values.';
-  }
-  if (isMissingRoute(error)) return 'This server does not store environment variables yet.';
-  return errorMessage(error);
-}
-
-/**
- * Tells whether a refused change means the server has no encryption key.
- *
- * @param error - The error.
- * @returns True for `encryption_key_missing`: the form then shows how to set the key.
- */
-function isKeyMissing(error: unknown): boolean {
-  return environmentErrorCode(error) === 'encryption_key_missing';
-}
-
 /**
  * Puts a variable into a list, by name.
  *
@@ -73,160 +48,6 @@ function isKeyMissing(error: unknown): boolean {
 function upsert(list: readonly EnvironmentVariable[], variable: EnvironmentVariable) {
   return [...list.filter((entry) => entry.name !== variable.name), variable].sort((a, b) =>
     a.name.localeCompare(b.name),
-  );
-}
-
-/**
- * Handles Escape inside a form, cancelling it when a save is idle.
- *
- * @param onCancel - Closes the form.
- * @param pending - Whether a request is being submitted.
- * @returns The keydown handler.
- */
-function escapeCancels(onCancel: () => void, pending: boolean) {
-  return (event: KeyboardEvent<HTMLElement>): void => {
-    if (event.key !== 'Escape') return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (!pending) onCancel();
-  };
-}
-
-/** Props of {@link ValueForm}. */
-interface ValueFormProps {
-  /** Project id. */
-  projectId: string;
-  /** The variable whose value is replaced, or null to add one. */
-  replacing: string | null;
-  /** Names the project already has. */
-  existing: ReadonlySet<string>;
-  /** Called with the saved variable (no value). */
-  onSaved: (variable: EnvironmentVariable) => void;
-  /** Closes the form. */
-  onCancel: () => void;
-}
-
-/**
- * The form that adds a variable or replaces a value: a name (when adding),
- * a value field that starts empty, Save and Cancel. The value is cleared as
- * soon as it is sent.
- *
- * @param props - Project, mode, names and handlers.
- * @returns The form.
- */
-function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueFormProps) {
-  const [name, setName] = useState(replacing ?? '');
-  const [value, setValue] = useState('');
-  const [nameError, setNameError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [keyMissing, setKeyMissing] = useState(false);
-  const [pending, setPending] = useState(false);
-  const valueId = useId();
-  const noteId = useId();
-  const note = valueNote(value);
-  useUnsavedChanges(
-    'environment.form',
-    replacing === null ? 'the new variable' : replacing,
-    value !== '' || (replacing === null && name !== ''),
-  );
-
-  const submit = async (): Promise<void> => {
-    if (pending) return;
-    const problem = replacing === null ? newNameProblem(name, existing) : null;
-    setNameError(problem);
-    const invalid = valueProblem(value);
-    setError(invalid);
-    setKeyMissing(false);
-    if (problem !== null || invalid !== null) return;
-    const sent = value;
-    // The value leaves the form's state now: whatever the answer, it is not kept.
-    setValue('');
-    setPending(true);
-    try {
-      onSaved(await putEnvironmentVariable(projectId, name, sent));
-    } catch (caught) {
-      const noKey = isKeyMissing(caught);
-      setKeyMissing(noKey);
-      setError(
-        `${environmentMessage(caught)} ${noKey ? 'Type the value again once the key is set.' : 'Type the value again to retry.'}`,
-      );
-    } finally {
-      setPending(false);
-    }
-  };
-
-  return (
-    <form
-      noValidate
-      aria-label={replacing === null ? 'Add variable' : `Replace ${replacing}`}
-      onKeyDown={escapeCancels(onCancel, pending)}
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
-      className="flex flex-col gap-3 p-4"
-    >
-      {replacing === null ? (
-        <TextField
-          label="Name"
-          disabled={pending}
-          value={name}
-          error={nameError}
-          autoFocus
-          autoComplete="off"
-          spellCheck={false}
-          placeholder="GZCTF_TOKEN"
-          onChange={(event) => {
-            setName(event.target.value);
-            setNameError(null);
-          }}
-          className="[&_input]:font-code [&_input]:text-mono mobile:[&_input]:h-10"
-        />
-      ) : (
-        <p className="m-0 text-secondary text-ink-2">
-          New value for <span className="mono text-ink">{replacing}</span>. The current value is
-          never shown; saving replaces it.
-        </p>
-      )}
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={valueId} className="text-secondary font-medium text-ink-2">
-          Value
-        </label>
-        <textarea
-          id={valueId}
-          rows={2}
-          disabled={pending}
-          value={value}
-          autoFocus={replacing !== null}
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          placeholder="Written once, never shown again"
-          aria-invalid={error === null ? undefined : true}
-          aria-describedby={note === null && error === null ? undefined : noteId}
-          onChange={(event) => {
-            setValue(event.target.value);
-            setError(null);
-            setKeyMissing(false);
-          }}
-          className={cx(VALUE_FIELD, error === null ? 'border-line-strong' : 'border-red')}
-        />
-        <div id={noteId} className="flex flex-col gap-1">
-          {error !== null && <FieldMessage>{error}</FieldMessage>}
-          {note !== null && <FieldMessage tone={note.tone}>{note.text}</FieldMessage>}
-        </div>
-        {keyMissing && <EncryptionKeyHelp className="text-meta text-ink-2" />}
-      </div>
-      <div className="flex justify-end gap-2">
-        <Button onClick={onCancel} disabled={pending} className="h-[34px] mobile:h-10">
-          Cancel
-        </Button>
-        <Button variant="primary" type="submit" disabled={pending} className="h-[34px] mobile:h-10">
-          {pending ? 'Saving…' : replacing === null ? 'Save variable' : 'Save value'}
-        </Button>
-      </div>
-    </form>
   );
 }
 
@@ -385,6 +206,8 @@ interface VariableRowProps {
   variable: EnvironmentVariable;
   /** Current time, for "Updated 2 hours ago". */
   now: number;
+  /** Whether the user manages the project environment. */
+  canManage: boolean;
   /** No other environment form is open. */
   canReplace: boolean;
   /** Opens the replace form. */
@@ -405,6 +228,7 @@ interface VariableRowProps {
 function VariableRow({
   variable,
   now,
+  canManage,
   canReplace,
   onReplace,
   onDelete,
@@ -435,19 +259,23 @@ function VariableRow({
           </span>
         </span>
       </div>
-      <PencilButton
-        ref={replaceRef}
-        variant="list"
-        label={`Replace ${variable.name}`}
-        disabled={!canReplace}
-        onClick={onReplace}
-      />
-      <IconButton
-        icon="trash"
-        label={`Delete ${variable.name}`}
-        onClick={onDelete}
-        className="size-[30px]! mobile:size-10!"
-      />
+      {canManage && (
+        <>
+          <PencilButton
+            ref={replaceRef}
+            variant="list"
+            label={`Replace ${variable.name}`}
+            disabled={!canReplace}
+            onClick={onReplace}
+          />
+          <IconButton
+            icon="trash"
+            label={`Delete ${variable.name}`}
+            onClick={onDelete}
+            className="size-[30px]! mobile:size-10!"
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -464,9 +292,16 @@ type EnvForm = { kind: 'add' } | { kind: 'paste' } | { kind: 'replace'; name: st
  * @param props - The project.
  * @returns The tab's content.
  */
-export function EnvironmentTab({ project }: { project: Project }) {
+export function EnvironmentTab({
+  project,
+  canManage = true,
+}: {
+  project: Project;
+  canManage?: boolean;
+}) {
   const queryClient = useQueryClient();
   const list = useQuery(environmentQuery(project.id));
+  const inherited = useQuery(inheritedEnvironmentQuery(project));
   const now = useNow();
   const [form, setForm] = useState<EnvForm>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -525,9 +360,10 @@ export function EnvironmentTab({ project }: { project: Project }) {
     );
   } else if (list.data !== undefined) {
     const formCard =
-      form?.kind === 'add' ? (
+      canManage && form?.kind === 'add' ? (
         <ValueForm
-          projectId={project.id}
+          save={(name, input) => putEnvironmentVariable(project.id, name, input)}
+          allowReferences={project.organizationId !== undefined}
           replacing={null}
           existing={existing}
           onSaved={saved}
@@ -535,7 +371,7 @@ export function EnvironmentTab({ project }: { project: Project }) {
             closeForm({ to: 'add' });
           }}
         />
-      ) : form?.kind === 'paste' ? (
+      ) : canManage && form?.kind === 'paste' ? (
         <PastePanel
           projectId={project.id}
           existing={existing}
@@ -559,7 +395,7 @@ export function EnvironmentTab({ project }: { project: Project }) {
         {variables.length === 0 ? (
           formCard === null && (
             <p className="m-0 rounded-card border border-dashed border-line-strong px-4 py-5 text-center text-secondary text-ink-3">
-              No variables yet. Add one, or paste the contents of a .env file.
+              No project variables yet.
             </p>
           )
         ) : (
@@ -569,9 +405,10 @@ export function EnvironmentTab({ project }: { project: Project }) {
           >
             {variables.map((variable) => (
               <li key={variable.name} className="border-b border-line last:border-b-0">
-                {form?.kind === 'replace' && form.name === variable.name ? (
+                {canManage && form?.kind === 'replace' && form.name === variable.name ? (
                   <ValueForm
-                    projectId={project.id}
+                    save={(name, input) => putEnvironmentVariable(project.id, name, input)}
+                    allowReferences={project.organizationId !== undefined}
                     replacing={variable.name}
                     existing={existing}
                     onSaved={saved}
@@ -583,6 +420,7 @@ export function EnvironmentTab({ project }: { project: Project }) {
                   <VariableRow
                     variable={variable}
                     now={now}
+                    canManage={canManage}
                     canReplace={form === null}
                     onReplace={() => {
                       setForm({ kind: 'replace', name: variable.name });
@@ -614,30 +452,34 @@ export function EnvironmentTab({ project }: { project: Project }) {
       </p>
       <div className="flex flex-wrap items-center gap-1">
         <span className="text-secondary text-ink-3">{list.data !== undefined ? count : ''}</span>
-        <Button
-          ref={pasteRef}
-          icon="file"
-          disabled={list.data === undefined || form !== null}
-          onClick={() => {
-            setForm({ kind: 'paste' });
-          }}
-          className="ml-auto h-[34px] mobile:h-10"
-        >
-          Paste .env
-        </Button>
-        <Button
-          ref={addRef}
-          icon="plus"
-          disabled={list.data === undefined || form !== null || full}
-          onClick={() => {
-            setForm({ kind: 'add' });
-          }}
-          className="h-[34px] mobile:h-10"
-        >
-          Add variable
-        </Button>
+        {canManage && (
+          <>
+            <Button
+              ref={pasteRef}
+              icon="file"
+              disabled={list.data === undefined || form !== null}
+              onClick={() => {
+                setForm({ kind: 'paste' });
+              }}
+              className="ml-auto h-[34px] mobile:h-10"
+            >
+              Paste .env
+            </Button>
+            <Button
+              ref={addRef}
+              icon="plus"
+              disabled={list.data === undefined || form !== null || full}
+              onClick={() => {
+                setForm({ kind: 'add' });
+              }}
+              className="h-[34px] mobile:h-10"
+            >
+              Add variable
+            </Button>
+          </>
+        )}
       </div>
-      {full && (
+      {canManage && full && (
         <FieldMessage tone="note">
           {MAX_ENV_VARIABLES} of {MAX_ENV_VARIABLES} variables: delete one to add another.
         </FieldMessage>
@@ -663,6 +505,35 @@ export function EnvironmentTab({ project }: { project: Project }) {
         </div>
       )}
       {body}
+      {inherited.isError && !isMissingRoute(inherited.error) && (
+        <FieldMessage>
+          Could not load inherited variables. {errorMessage(inherited.error)}
+        </FieldMessage>
+      )}
+      {inherited.data !== undefined && inherited.data.length > 0 && (
+        <section aria-labelledby="inherited-environment-heading" className="flex flex-col gap-2">
+          <h3 id="inherited-environment-heading" className="m-0 text-[15px] font-semibold">
+            Inherited from the organization
+          </h3>
+          <ul className="m-0 list-none overflow-hidden rounded-card border border-line bg-surface p-0">
+            {inherited.data.map((variable) => (
+              <li
+                key={variable.name}
+                className="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5 last:border-b-0"
+              >
+                <span className="mono min-w-0 [overflow-wrap:anywhere]">{variable.name}</span>
+                <span className="text-secondary text-ink-3">
+                  {existing.has(variable.name)
+                    ? 'Overridden by project'
+                    : variable.set
+                      ? 'Set'
+                      : 'Not set'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <p className="m-0 text-secondary text-ink-3">
         Running sessions keep the values they started with. Restart a session to pick up a change.
       </p>
@@ -670,7 +541,7 @@ export function EnvironmentTab({ project }: { project: Project }) {
         {announcement}
       </p>
       <ConfirmDialog
-        open={deleting !== null}
+        open={canManage && deleting !== null}
         title={`Delete ${deleting ?? 'variable'}?`}
         description="New sessions will not get it. Running sessions keep the value they started with."
         confirmLabel="Delete"

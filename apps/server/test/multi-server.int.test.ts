@@ -19,6 +19,7 @@ import {
   type BrowserRequestMessage,
   type BrowserViewerMessage,
   type EventBody,
+  type Project,
   type SessionDetail,
   type WorkspaceRequestMessage,
 } from '@app/protocol';
@@ -26,6 +27,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { sql } from 'kysely';
 import WebSocket from 'ws';
 import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
+import { AuditService } from '../src/audit/audit.service.js';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import { RedisEventBus } from '../src/bus/redis-event-bus.js';
@@ -36,6 +38,9 @@ import { DATABASE, type Db, type Tx } from '../src/db/database.js';
 import { EgressService } from '../src/egress/egress.service.js';
 import { parseEnvironmentKey, sealFor, sealValue } from '../src/environment/environment-cipher.js';
 import { EnvironmentService } from '../src/environment/environment.service.js';
+import { organizationSecretScope } from '../src/environment/environment-store.js';
+import { OrganizationSecretsService } from '../src/environment/organization-secrets.service.js';
+import { ExternalSecrets, SealedSecretsProvider } from '../src/environment/secrets-provider.js';
 import { GitLabConnections } from '../src/gitlab/gitlab-connections.service.js';
 import { FORWARDED_BY_HEADER } from '../src/instances/forwarding.js';
 import { ServerInstances } from '../src/instances/server-instances.service.js';
@@ -616,90 +621,126 @@ describe('two servers', () => {
     expect(await tokens.accessToken()).toBe(latest);
   });
 
-  it('redacts a replaced environment value without a wake-up or the key for every snapshot', async () => {
-    const project = await apiA.json<{ id: string }>('POST', '/api/projects', {
-      name: 'Redaction after a missed signal',
-      repoUrl: 'https://example.com/redaction/project.git',
-    });
-    const { session, runner } = await attached(b, apiB, [], project.id);
-    const key = configs[0]?.environmentKeys.current;
-    if (!key) throw new Error('No environment key');
-    const value = `sandbox-environment-${randomUUID()}`;
-    const sealed = sealValue(key, project.id, 'API_TOKEN', value);
-    await db
-      .insertInto('project_environment')
-      .values({
-        project_id: project.id,
+  it.each(['project', 'organization'] as const)(
+    'redacts a replaced %s environment value without a wake-up or the key for every snapshot',
+    async (source) => {
+      const project = await apiA.json<Project>('POST', '/api/projects', {
+        name: 'Redaction after a missed signal',
+        repoUrl: 'https://example.com/redaction/project.git',
+      });
+      const { session, runner } = await attached(b, apiB, [], project.id);
+      const key = configs[0]?.environmentKeys.current;
+      if (!key) throw new Error('No environment key');
+      const value = `sandbox-environment-${randomUUID()}`;
+      const organizationId = project.organizationId;
+      if (organizationId === undefined) throw new Error('Project has no organization');
+      const scope =
+        source === 'organization' ? organizationSecretScope(organizationId) : project.id;
+      const sealed = sealValue(key, scope, 'API_TOKEN', value);
+      const columns = {
         name: 'API_TOKEN',
         value_encrypted: sealed.sealed,
         key_id: sealed.keyId,
         value_length: value.length,
-      })
-      .execute();
-    const add = secrets.add.bind(secrets);
-    const local = vi.spyOn(secrets, 'add').mockImplementation((secret) => {
-      if (secret !== value) add(secret);
-    });
-    const bus = a.app.get<EventBus>(EVENT_BUS);
-    const publish = bus.publish.bind(bus);
-    const messages = vi.spyOn(bus, 'publish').mockImplementation((topic, signal) => {
-      if (topic !== 'project.environment') publish(topic, signal);
-    });
-    try {
-      const response = await apiA.request(
-        'POST',
-        runnerEnvironmentPath(session.id),
-        {
-          requestId: randomUUID(),
-        },
-        { authorization: `Bearer ${provider.tokenOf(session.sandboxId ?? '')}` },
+      };
+      if (source === 'organization') {
+        await db
+          .insertInto('organization_secrets')
+          .values({ organization_id: organizationId, ...columns })
+          .execute();
+        cleanups.push(async () => {
+          await db
+            .deleteFrom('organization_secrets')
+            .where('organization_id', '=', organizationId)
+            .where('name', '=', columns.name)
+            .execute();
+        });
+      } else {
+        await db
+          .insertInto('project_environment')
+          .values({ project_id: project.id, ...columns })
+          .execute();
+      }
+      const add = secrets.add.bind(secrets);
+      const local = vi.spyOn(secrets, 'add').mockImplementation((secret) => {
+        if (secret !== value) add(secret);
+      });
+      const bus = a.app.get<EventBus>(EVENT_BUS);
+      const publish = bus.publish.bind(bus);
+      const messages = vi.spyOn(bus, 'publish').mockImplementation((topic, signal) => {
+        if (topic !== 'project.environment') publish(topic, signal);
+      });
+      try {
+        const response = await apiA.request(
+          'POST',
+          runnerEnvironmentPath(session.id),
+          {
+            requestId: randomUUID(),
+          },
+          { authorization: `Bearer ${provider.tokenOf(session.sandboxId ?? '')}` },
+        );
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ variables: [{ name: 'API_TOKEN', value }] });
+      } finally {
+        messages.mockRestore();
+        local.mockRestore();
+      }
+      const replica = b.app.get<Db>(DATABASE);
+      if (source === 'organization') {
+        const replacement = randomUUID();
+        const sealedReplacement = sealValue(key, scope, columns.name, replacement);
+        await replica
+          .updateTable('organization_secrets')
+          .set({ value_encrypted: sealedReplacement.sealed, value_length: replacement.length })
+          .where('organization_id', '=', organizationId)
+          .where('name', '=', columns.name)
+          .execute();
+      } else {
+        await replica
+          .deleteFrom('project_environment')
+          .where('project_id', '=', project.id)
+          .execute();
+      }
+      const retiredKey = parseEnvironmentKey(randomBytes(32).toString('base64'));
+      const unreadable = sealValue(retiredKey, project.id, 'OLD_VALUE', randomUUID());
+      await db
+        .insertInto('sandbox_environment_redactions')
+        .values({
+          sandbox_id: session.sandboxId ?? '',
+          project_id: project.id,
+          name: 'OLD_VALUE',
+          fingerprint: createHash('sha256').update(unreadable.sealed).digest('hex'),
+          value_encrypted: unreadable.sealed,
+          key_id: unreadable.keyId,
+        })
+        .execute();
+      expect(secrets.redact(value)).toBe(value);
+      runner.send({
+        type: 'events',
+        sessionId: session.id,
+        events: [{ ...toolOutput(value), seq: 3, ts: new Date().toISOString() }],
+      });
+      await waitFor(
+        () =>
+          runner.acked.get(session.id) === 3 || runner.socket?.readyState === WebSocket.CLOSED
+            ? true
+            : undefined,
+        'event acknowledged or socket closed',
       );
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ variables: [{ name: 'API_TOKEN', value }] });
-    } finally {
-      messages.mockRestore();
-      local.mockRestore();
-    }
-    await b.app
-      .get<Db>(DATABASE)
-      .deleteFrom('project_environment')
-      .where('project_id', '=', project.id)
-      .execute();
-    const retiredKey = parseEnvironmentKey(randomBytes(32).toString('base64'));
-    const unreadable = sealValue(retiredKey, project.id, 'OLD_VALUE', randomUUID());
-    await db
-      .insertInto('sandbox_environment_redactions')
-      .values({
-        sandbox_id: session.sandboxId ?? '',
-        project_id: project.id,
-        name: 'OLD_VALUE',
-        fingerprint: createHash('sha256').update(unreadable.sealed).digest('hex'),
-        value_encrypted: unreadable.sealed,
-        key_id: unreadable.keyId,
-      })
-      .execute();
-    expect(secrets.redact(value)).toBe(value);
-    runner.send({
-      type: 'events',
-      sessionId: session.id,
-      events: [{ ...toolOutput(value), seq: 3, ts: new Date().toISOString() }],
-    });
-    await waitFor(
-      () =>
-        runner.acked.get(session.id) === 3 || runner.socket?.readyState === WebSocket.CLOSED
-          ? true
-          : undefined,
-      'event acknowledged or socket closed',
-    );
-    expect(runner.acked.get(session.id)).toBe(3);
-    const event = await db
-      .selectFrom('session_events')
-      .select('payload')
-      .where('session_id', '=', session.id)
-      .where('seq', '=', 3)
-      .executeTakeFirstOrThrow();
-    expect(event.payload).toMatchObject({ output: '[redacted]' });
-  });
+      expect(runner.acked.get(session.id)).toBe(3);
+      const event = await db
+        .selectFrom('session_events')
+        .select('payload')
+        .where('session_id', '=', session.id)
+        .where('seq', '=', 3)
+        .executeTakeFirstOrThrow();
+      expect(
+        JSON.stringify(event.payload).includes(value),
+        'stored output contains the delivered value',
+      ).toBe(false);
+      expect(event.payload).toMatchObject({ output: '[redacted]' });
+    },
+  );
 
   it('preserves same-key edits committed during startup resealing on another replica', async () => {
     const config = configs[1] as AppConfig;
@@ -712,6 +753,10 @@ describe('two servers', () => {
       b.app.get(OrganizationPoliciesService),
       b.app.get<EventBus>(EVENT_BUS),
       new JsonLogger('error'),
+      b.app.get(AuditService),
+      b.app.get(ExternalSecrets),
+      new SealedSecretsProvider(config.environmentKeys),
+      b.app.get(OrganizationSecretsService),
     );
     try {
       const project = await apiA.json<{ id: string }>('POST', '/api/projects', {

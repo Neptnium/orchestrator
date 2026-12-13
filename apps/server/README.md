@@ -340,6 +340,46 @@ stay in the `projects.settings` JSON (docs/protocol.md, "Project settings").
   prompt cue goes through `SessionsService.prompt`; a command cue becomes a
   `session.run_script` built from the cue's row, one at a time per session.
 
+### External environment providers
+
+The organization Secrets page manages variables shared by all projects in
+the organization. The project Environment tab lists inherited names and
+shows where the project overrides them. Both scopes can store a sealed value
+or a reference. Route permissions require a member to list and an admin to
+manage variables. The runner receives values before Setup and agent startup.
+
+The default sealed provider uses `ORCH_ENVIRONMENT_KEY`. During startup
+rotation, `ORCH_ENVIRONMENT_PREVIOUS_KEYS` opens existing project and
+organization ciphertext so both stores can be resealed. External
+references are left as stored.
+
+Configure external providers on the **server**. With Compose, supply
+these variables through its server secrets file (`ORCH_SECRETS_FILE`) and
+recreate the server.
+
+- **Vault KV v2.** Set `ORCH_VAULT_ADDR` to the Vault base URL and
+  `ORCH_VAULT_KV_MOUNT` to the mount name (default `secret`). Set
+  `ORCH_VAULT_TOKEN`, or set both `ORCH_VAULT_ROLE_ID` and
+  `ORCH_VAULT_SECRET_ID` for the default AppRole auth mount. The token must
+  be able to read `<mount>/data/<organization UUID>/*` for the organizations
+  that use the mount. The variable's reference names a path relative to the
+  UUID and a top-level string field. [Vault KV v2 API](https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2)
+  · [AppRole API](https://developer.hashicorp.com/vault/api-docs/auth/approle)
+- **AWS Secrets Manager.** Set `ORCH_AWS_SECRETS_REGION`. The SDK uses the
+  server's workload role or the environment pair `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Grant
+  `secretsmanager:GetSecretValue` for the named secrets and `kms:Decrypt`
+  when the secret uses a customer-managed KMS key. Name the secret
+  `<organization UUID>/<relative path>` in AWS and enter only the relative
+  path in the reference. An optional key selects a top-level JSON string
+  from `SecretString`. [GetSecretValue API](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html)
+  · [AWS SDK credential chain](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html)
+
+A provider outage, missing field, or invalid value prevents startup. The
+session error identifies the external dependency and the audit log records
+the failed variable name. Successful reads can be reused for 30 seconds in
+server memory. Updates apply at the next delivery beyond that cache window.
+
 ## History, runner and blob budgets
 
 The server accepts these limits in bytes, or in frames where the name says so.
@@ -773,7 +813,7 @@ listener, added before the first `await`.
 ## Encryption key
 
 `ORCH_ENVIRONMENT_KEY` (the base64 of 32 random bytes:
-`openssl rand -base64 32`) seals project environment values and the secrets
+`openssl rand -base64 32`) seals project and organization environment values and the secrets
 of source control connections, each under its own key derived with HKDF
 (`src/environment/environment-cipher.ts`). The built-in runner CA also uses
 this key. Supply a CA to enable runner TLS without it (see

@@ -98,6 +98,9 @@ export function SettingsNav() {
           {access('organization.data.read') === null && (
             <SectionLink to={ORGANIZATION_DATA_SETTINGS_PATH} icon="file" label="Data" />
           )}
+          {access('organization.secrets.read') === null && (
+            <SectionLink to="/settings/organization/secrets" icon="key" label="Secrets" />
+          )}
           {!globalAudit && access('audit_log.read') === null && (
             <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
           )}

@@ -210,12 +210,10 @@ export class ServerSecrets {
    *
    * @param value - The secret.
    * @param expiresAt - When the secret stops being usable.
+   * @param retentionMs - How long to keep redacting it after expiry.
    */
-  addExpiring(value: string, expiresAt: Date): void {
-    const dropAt = Math.max(
-      expiresAt.getTime() + EXPIRED_SECRET_RETENTION_MS,
-      this.expiring.get(value) ?? 0,
-    );
+  addExpiring(value: string, expiresAt: Date, retentionMs = EXPIRED_SECRET_RETENTION_MS): void {
+    const dropAt = Math.max(expiresAt.getTime() + retentionMs, this.expiring.get(value) ?? 0);
     this.expiring.set(value, dropAt);
     this.nextDrop = Math.min(this.nextDrop, dropAt);
     this.redactor.add(value);
@@ -377,6 +375,16 @@ export function registerConfigSecrets(config: AppConfig): void {
   secrets.add(config.admin?.password);
   secrets.add(config.push.encryptionKey);
   for (const key of config.environmentKeys.texts) secrets.add(key);
+  const vault = config.externalSecrets.vault?.auth;
+  if (typeof vault === 'string') secrets.add(vault);
+  else if (vault !== undefined) {
+    secrets.add(vault.roleId);
+    secrets.add(vault.secretId);
+  }
+  const aws = config.externalSecrets.aws?.credentials;
+  secrets.add(aws?.accessKeyId);
+  secrets.add(aws?.secretAccessKey);
+  secrets.add(aws?.sessionToken);
   secrets.add(config.metrics?.token);
   for (const value of Object.values(config.tracing?.headers ?? {})) secrets.add(value);
   const url = URL.parse(config.databaseUrl);

@@ -19,6 +19,7 @@ import {
   type RunnerProjectEnvironmentResponse,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
+import { AuditService } from '../audit/audit.service.js';
 import { Public } from '../auth/auth.guard.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
@@ -44,6 +45,7 @@ export class RunnerEnvironmentController {
   constructor(
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(EnvironmentService) private readonly environment: EnvironmentService,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('runner-environment');
@@ -93,6 +95,7 @@ export class RunnerEnvironmentController {
         sandbox.id,
         session.data,
         request.data.includeMcp === true,
+        this.audit.origin(incoming),
       );
       this.logger.debug('environment served', {
         requestId: request.data.requestId,

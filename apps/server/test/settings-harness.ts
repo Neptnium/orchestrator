@@ -15,6 +15,7 @@ import { hashPassword } from '../src/auth/password.js';
 import type { JsonLogger } from '../src/common/logger.js';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import type { ExternalSecretsProviders } from '../src/environment/secrets-provider.js';
 import { type RunningServer, startServer } from '../src/server.js';
 import {
   ApiClient,
@@ -60,6 +61,7 @@ export async function startSettingsServer(
   options: {
     database?: SettingsTestServer['database'];
     logger?: JsonLogger;
+    secretsProviders?: ExternalSecretsProviders;
     /** The provider of a previous server on the database, which knows its sandboxes. */
     provider?: StubSandboxProvider;
   } = {},
@@ -67,7 +69,14 @@ export async function startSettingsServer(
   const database = options.database ?? (await createTestDatabase());
   const config = testConfig(database.url, overrides);
   const provider = options.provider ?? new StubSandboxProvider();
-  const server = await startServer(config, provider, options.logger);
+  const server = await startServer(
+    config,
+    provider,
+    options.logger,
+    undefined,
+    undefined,
+    options.secretsProviders,
+  );
   const db = server.app.get<Db>(DATABASE);
   const api = new ApiClient(server.url);
   await api.login();

@@ -51,6 +51,14 @@ import { ServerInstances } from './instances/server-instances.service.js';
 import { CuesController } from './cues/cues.controller.js';
 import { CuesService } from './cues/cues.service.js';
 import { EnvironmentController } from './environment/environment.controller.js';
+import { OrganizationSecretsController } from './environment/organization-secrets.controller.js';
+import { OrganizationSecretsService } from './environment/organization-secrets.service.js';
+import {
+  ExternalSecrets,
+  type ExternalSecretsProviders,
+  SealedSecretsProvider,
+} from './environment/secrets-provider.js';
+import { externalSecretsProviders } from './environment/external-secrets-config.js';
 import { EnvironmentService } from './environment/environment.service.js';
 import { RunnerEnvironmentController } from './environment/runner-environment.controller.js';
 import { EgressController } from './egress/egress.controller.js';
@@ -176,6 +184,8 @@ export interface AppModuleOptions {
   sandboxProvider: SandboxProvider;
   /** Optional adapter for pull request snapshots. */
   reviewInputs?: ReviewInputs;
+  /** Optional overrides for the external secrets adapters. */
+  secretsProviders?: ExternalSecretsProviders;
 }
 
 /**
@@ -233,6 +243,7 @@ export class AppModule {
         PullRequestsController,
         GitHubWebhookController,
         EnvironmentController,
+        OrganizationSecretsController,
         GitLabController,
         RunnerEnvironmentController,
         RunnerAgentCredentialController,
@@ -387,6 +398,18 @@ export class AppModule {
         RepositoryBuildContext,
         SandboxRegistryService,
         EnvironmentService,
+        OrganizationSecretsService,
+        {
+          provide: SealedSecretsProvider,
+          useFactory: () => new SealedSecretsProvider(config.environmentKeys),
+        },
+        {
+          provide: ExternalSecrets,
+          useFactory: () =>
+            new ExternalSecrets(
+              options.secretsProviders ?? externalSecretsProviders(config.externalSecrets),
+            ),
+        },
         CuesService,
         EgressService,
       ],

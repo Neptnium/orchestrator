@@ -605,10 +605,11 @@ compose profile `multi` runs two (docs/docker.md, "Several servers").
   live issuer's token. Restricted egress uses a shared proxy credential
   file and reserves each denial notice window in Postgres alongside the
   command that reports it.
-- **Redaction.** Configuration secrets are each server's own; issued git
-  tokens are recognised by their format everywhere; serving a project's
-  environment values records their encrypted versions for the sandbox in
-  Postgres before returning them. Ingestion reads them even if the
+- **Redaction.** Configuration secrets are each server's own. Each replica
+  recognizes issued git tokens by their format. Before returning sealed
+  project or inherited organization values, the server snapshots their
+  ciphertext and sealing scope for the sandbox in Postgres. External
+  provider values stay in memory. Ingestion reads the snapshots even if the
   `project.environment` signal was missed or a variable has since been
   replaced. The snapshots are resealed at key rotation and removed with
   the sandbox. If a snapshot cannot be opened, the server logs the count
@@ -1072,15 +1073,17 @@ Details, the metric list and a dashboard: docs/observability.md.
     the viewer's socket has room). The excess is dropped, never queued.
     Frames that fail the checks are dropped after their metadata is read and
     are not counted against the cap.
-- **Project environment variables**: values are write-only. The browser
-  sends them and only ever gets names back; they are sealed in Postgres with
-  AES-256-GCM under a key derived from `ORCH_ENVIRONMENT_KEY` (no key: no
-  value is stored), bound to their project and name. Only a runner token
-  reads them, for a session of its sandbox, over HTTP with `no-store`, never
-  in a runner command, an event or a WebSocket frame. Every value is
-  registered with the redactor before the server stores or serves it. A
-  value shorter than 8 characters cannot be redacted. See
-  apps/server/README.md for rotating or losing the key.
+- **Environment variables**: organization variables are inherited by each
+  project; project definitions override by name. Values are write-only. The
+  built-in provider seals them in Postgres with AES-256-GCM using a key
+  derived from `ORCH_ENVIRONMENT_KEY`, bound to the scope and name. The
+  Vault KV v2 and AWS Secrets Manager providers resolve organization-scoped
+  references at delivery and cache successful reads briefly in memory.
+  Delivery requires the sandbox's runner token, uses HTTP with `no-store`,
+  and records an audit event by name. Provider failures stop startup
+  before Setup or the agent. The runner redacts the delivered values before
+  it starts processes. See apps/server/README.md for configuration and key
+  rotation.
 - **Metrics and traces**: never public by default. `GET /api/metrics` exists
   only with `ORCH_METRICS_TOKEN` and is compared in constant time; the login
   cookie does not open it. The separate metrics listener binds to

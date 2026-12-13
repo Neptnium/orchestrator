@@ -362,11 +362,27 @@ export class DataRetentionWorker {
       ) where u.current_organization_id = ${id}
     `.execute(tx);
     await tx.deleteFrom('projects').where('organization_id', '=', id).execute();
+    const variables = await tx
+      .selectFrom('organization_secrets')
+      .select('name')
+      .where('organization_id', '=', id)
+      .orderBy(sql`name collate "C"`)
+      .execute();
     const deleted = await tx
       .deleteFrom('organizations')
       .where('id', '=', id)
       .returning(['is_default', 'retention'])
       .executeTakeFirstOrThrow();
+    if (variables.length > 0) {
+      await this.audit.recordIn(tx, {
+        action: 'environment.variable_delete',
+        actor: SYSTEM_ACTOR,
+        target: { kind: 'organization', id: null },
+        organizationId: id,
+        outcome: 'success',
+        metadata: { names: variables.map(({ name }) => name) },
+      });
+    }
     if (deleted.is_default) {
       await sql`update organizations set is_default = true where id = (
         select id from organizations where delete_at is null order by created_at, id limit 1
