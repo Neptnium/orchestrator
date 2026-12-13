@@ -2,7 +2,7 @@ import type { AuditActorKind, AuditOutcome } from '@app/protocol';
 import type { ColumnType, GeneratedAlways } from 'kysely';
 
 /**
- * Table `audit_events` (migration `0903-audit-log`): the audit log,
+ * Table `audit_events` (migration `0028-audit-log`): the audit log,
  * append-only (a trigger refuses updates, and deletes outside the retention
  * job's transaction).
  */

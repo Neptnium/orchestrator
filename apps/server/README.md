@@ -527,7 +527,7 @@ notification is gone keep no session and stay.
 
 ## Audit log
 
-Migration `0903-audit-log` adds `audit_events` (docs/protocol.md, "Audit
+Migration `0028-audit-log` adds `audit_events` (docs/protocol.md, "Audit
 log"; ARCHITECTURE.md, "Audit log"). `AuditService.record` writes one event
 after the action it describes and never throws: a row it cannot write is
 logged (`audit event not recorded`, with the action and outcome) and the
