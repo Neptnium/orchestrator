@@ -35,7 +35,7 @@ function provider(value: string) {
 }
 
 /** Owner-scoped APIs for Slack and Teams notification settings. */
-@Controller(['api/notifications/chat', 'api/projects/:projectId/notifications/chat'])
+@Controller(['api/notifications/chat', 'api/projects/:id/notifications/chat'])
 export class ChatNotificationsController {
   constructor(
     @Inject(ChatDestinationsService) private readonly destinations: ChatDestinationsService,
@@ -52,7 +52,7 @@ export class ChatNotificationsController {
   @HttpCode(200)
   status(
     @CurrentUser() user: Me,
-    @Param('projectId') projectId: string | undefined,
+    @Param('id') projectId: string | undefined,
   ): Promise<ChatNotificationSettings> {
     return this.destinations.status(user.id, scope(projectId));
   }
@@ -68,7 +68,7 @@ export class ChatNotificationsController {
   @HttpCode(204)
   async set(
     @CurrentUser() user: Me,
-    @Param('projectId') projectId: string | undefined,
+    @Param('id') projectId: string | undefined,
     @Param('provider') name: string,
     @Body() body: unknown,
   ): Promise<void> {
@@ -88,7 +88,7 @@ export class ChatNotificationsController {
   @BodylessMutation()
   async remove(
     @CurrentUser() user: Me,
-    @Param('projectId') projectId: string | undefined,
+    @Param('id') projectId: string | undefined,
     @Param('provider') name: string,
   ): Promise<void> {
     await this.destinations.remove(user.id, scope(projectId), provider(name));
@@ -105,7 +105,7 @@ export class ChatNotificationsController {
   @BodylessMutation()
   async test(
     @CurrentUser() user: Me,
-    @Param('projectId') projectId: string | undefined,
+    @Param('id') projectId: string | undefined,
     @Param('provider') name: string,
   ): Promise<void> {
     const target = scope(projectId);

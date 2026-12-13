@@ -5162,7 +5162,7 @@ gone: the server deletes it.
 ### Slack and Microsoft Teams
 
 Configure account defaults at `/api/notifications/chat` and per-project
-overrides at `/api/projects/:projectId/notifications/chat`. Both require
+overrides at `/api/projects/:id/notifications/chat`. Both require
 the current user's login. Project routes return 404 for another user's project.
 The DTOs live in `packages/protocol/src/chat-notifications.ts`.
 
