@@ -88,7 +88,7 @@ describe('provider requests', () => {
     displayName: ' Okta ',
     issuer: 'https://acme.okta.com/',
     clientId: 'client-1',
-    clientSecret: 'secret',
+    clientSecret: 'fake-client-secret',
   };
 
   it('fills in the defaults of a new provider', () => {
@@ -97,7 +97,7 @@ describe('provider requests', () => {
       displayName: 'Okta',
       issuer: 'https://acme.okta.com',
       clientId: 'client-1',
-      clientSecret: 'secret',
+      clientSecret: 'fake-client-secret',
       allowedDomains: [],
       passwordLogin: true,
     });

@@ -159,7 +159,7 @@ async function addProvider(
   overrides: Partial<CreateSsoProviderRequest> = {},
 ): Promise<SsoProvider> {
   const clientId = `client-${slug}`;
-  const clientSecret = overrides.clientSecret ?? `secret-${randomUUID()}`;
+  const clientSecret = overrides.clientSecret ?? `fake-client-secret-${randomUUID()}`;
   provider.addClient({
     clientId,
     clientSecret,
@@ -231,7 +231,7 @@ describe('provider settings', () => {
       const discoveryBefore = other.requests.discovery;
       const created = await addProvider(other, 'corp', {
         issuer: `${other.issuer}/`,
-        clientSecret: 'very-secret-value-1',
+        clientSecret: 'fake-client-secret-1',
         allowedDomains: [' Corp.TEST ', 'corp.test'],
       });
       expect(other.requests.discovery).toBe(discoveryBefore + 1);
@@ -248,7 +248,7 @@ describe('provider settings', () => {
       const listed = await admin.request('GET', '/api/sso/providers');
       expect(listed.headers.get('cache-control')).toBe('no-store');
       const text = await listed.text();
-      expect(text).not.toContain('very-secret-value-1');
+      expect(text).not.toContain('fake-client-secret-1');
       expect((JSON.parse(text) as SsoProvider[]).map((provider) => provider.slug)).toContain(
         'corp',
       );
@@ -257,7 +257,7 @@ describe('provider settings', () => {
         .select(['client_secret_sealed', 'client_secret_key_id'])
         .where('slug', '=', 'corp')
         .executeTakeFirstOrThrow();
-      expect(row.client_secret_sealed.includes(Buffer.from('very-secret-value-1'))).toBe(false);
+      expect(row.client_secret_sealed.includes(Buffer.from('fake-client-secret-1'))).toBe(false);
       expect(row.client_secret_key_id).toMatch(/^[0-9a-f]{16}$/);
 
       const options = (await (
@@ -638,10 +638,10 @@ describe('the sign-in flow', () => {
     if (provider === undefined) throw new Error('no provider');
     const secret = client.clientSecret;
     // The provider's secret was renewed there, not here yet.
-    client.clientSecret = 'renewed-secret';
+    client.clientSecret = 'fake-client-secret-renewed';
     expect(await new Browser().signIn(fake, 'acme')).toBe('/login?sso_error=token_invalid');
     await admin.json('PATCH', `/api/sso/providers/${provider.id}`, {
-      clientSecret: 'renewed-secret',
+      clientSecret: 'fake-client-secret-renewed',
     });
     expect(await new Browser().signIn(fake, 'acme')).toBe('/');
     client.clientSecret = secret;

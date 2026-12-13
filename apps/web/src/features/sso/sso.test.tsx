@@ -98,7 +98,7 @@ describe('the single sign-on page', () => {
     expect(hasText('https://orch.example.com/api/auth/sso/google-workspace/callback')).toBe(true);
     typeInto(field<HTMLInputElement>('Issuer URL')!, 'https://accounts.google.com/');
     typeInto(field<HTMLInputElement>('Client ID')!, 'client-123.apps.googleusercontent.com');
-    typeInto(field<HTMLInputElement>('Client secret')!, 'GOCSPX-a-secret');
+    typeInto(field<HTMLInputElement>('Client secret')!, 'fake-client-secret-for-tests');
     typeInto(field<HTMLInputElement>('Allowed email domains')!, 'Example.com, @acme.io acme.io');
     const toggle = document.querySelector<HTMLButtonElement>('form [role="switch"]');
     if (toggle === null) throw new Error('No switch');
@@ -115,12 +115,12 @@ describe('the single sign-on page', () => {
       displayName: 'Google Workspace',
       issuer: 'https://accounts.google.com/',
       clientId: 'client-123.apps.googleusercontent.com',
-      clientSecret: 'GOCSPX-a-secret',
+      clientSecret: 'fake-client-secret-for-tests',
       allowedDomains: ['example.com', 'acme.io'],
       passwordLogin: false,
     });
     expect(document.querySelector('form')).toBeNull();
-    expect(inputValues()).not.toContain('GOCSPX-a-secret');
+    expect(inputValues()).not.toContain('fake-client-secret-for-tests');
     expect(card('Google Workspace').textContent).toContain('Created for example.com, acme.io');
     expect(document.activeElement?.textContent).toBe('Identity providers');
     expect(hasText('Google Workspace added.')).toBe(true);
@@ -161,7 +161,7 @@ describe('the single sign-on page', () => {
     typeInto(field<HTMLInputElement>('Display name')!, 'Google');
     typeInto(field<HTMLInputElement>('Issuer URL')!, 'https://accounts.google.com/x');
     typeInto(field<HTMLInputElement>('Client ID')!, 'client');
-    typeInto(field<HTMLInputElement>('Client secret')!, 'GOCSPX-a-secret');
+    typeInto(field<HTMLInputElement>('Client secret')!, 'fake-client-secret-for-tests');
     click(buttonIn('form', 'Add provider'));
     await waitFor(() => hasText('Enter the client secret again to retry.'));
     expect(
