@@ -171,10 +171,10 @@ describe('chat notifications', () => {
       slack: 'inherited',
       teams: 'inherited',
     });
-    expect((await observer.request('GET', route)).status).toBe(404);
-    expect((await observer.request('PUT', `${route}/slack`, projectSlack)).status).toBe(404);
-    expect((await observer.request('POST', `${route}/slack/test`)).status).toBe(404);
-    expect((await observer.request('DELETE', `${route}/slack`)).status).toBe(404);
+    expect((await observer.request('GET', route)).status).toBe(403);
+    expect((await observer.request('PUT', `${route}/slack`, projectSlack)).status).toBe(403);
+    expect((await observer.request('POST', `${route}/slack/test`)).status).toBe(403);
+    expect((await observer.request('DELETE', `${route}/slack`)).status).toBe(403);
     expect((await api.request('PUT', `${route}/slack`, projectSlack)).status).toBe(204);
     expect((await api.request('PUT', `${route}/teams`, { kind: 'disabled' })).status).toBe(204);
     const rows = await db.selectFrom('chat_notification_destinations').selectAll().execute();

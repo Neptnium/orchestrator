@@ -93,7 +93,7 @@ it('migrates existing accounts and projects once and seeds only their repository
           id: adminId,
           admin: true,
           currentOrganization: {
-            name: DEFAULT_ORGANIZATION_NAME,
+            name: boot === 0 ? DEFAULT_ORGANIZATION_NAME : 'Renamed deployment',
             slug: DEFAULT_ORGANIZATION_SLUG,
             role: 'owner',
           },
@@ -163,10 +163,9 @@ it('migrates existing accounts and projects once and seeds only their repository
         if (boot === 0) {
           expect(
             await admin.json('PATCH', `/api/organizations/${organization}`, {
-              name: DEFAULT_ORGANIZATION_NAME,
-              slug: DEFAULT_ORGANIZATION_SLUG,
+              name: 'Renamed deployment',
             }),
-          ).toMatchObject({ id: organization });
+          ).toMatchObject({ id: organization, slug: DEFAULT_ORGANIZATION_SLUG });
         }
       } finally {
         releaseCanonical();

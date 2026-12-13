@@ -694,7 +694,10 @@ describe('migration 0013-pull-requests', () => {
       values (${old}, 'github', 'acme', 'widgets', 12, 'https://github.example/acme/widgets/pull/12', 'feature', 'main', 'user')
     `.execute(db);
 
-    expect(await migrateToLatest(db)).toContain(name);
+    const migrator = new Migrator({ db, provider: migrationProvider });
+    const up = await migrator.migrateUp();
+    expect(up.error).toBeUndefined();
+    expect(up.results).toEqual([{ migrationName: name, direction: 'Up', status: 'Success' }]);
     const adopted = await sql<{ legacy: string | null }>`
       select to_regclass('session_pull_request_links')::text as legacy
     `.execute(db);
@@ -719,14 +722,8 @@ describe('migration 0013-pull-requests', () => {
         .values({ id: randomUUID(), session_id: old, kind: 'link', key: '1', command_id: null })
         .execute(),
     ).rejects.toThrow(/pull_request_actions_once_idx/);
-    // Keep the server's background queries off this database during the schema changes.
-    const migrator = new Migrator({
-      db,
-      provider: migrationProvider,
-    });
-    const names = Object.keys(migrations).sort();
-    const previous = names[names.indexOf(name) - 1] ?? '';
-    const down = await migrator.migrateTo(previous);
+    // Check this migration's rollback before applying any newer migrations.
+    const down = await migrator.migrateDown();
     expect(down.error).toBeUndefined();
     expect(down.results).toContainEqual({
       migrationName: name,
@@ -745,7 +742,7 @@ describe('migration 0013-pull-requests', () => {
     expect(await db.selectFrom('sessions').select('automation').execute()).toEqual([
       { automation: SESSION_AUTOMATION_OFF },
     ]);
-    expect((await migrator.migrateToLatest()).error).toBeUndefined();
+    expect(await migrateToLatest(db)).toContain(name);
     await db.destroy();
     db = undefined;
 

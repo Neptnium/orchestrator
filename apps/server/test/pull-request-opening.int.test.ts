@@ -7,6 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  type Me,
   type EventBody,
   EventsPageSchema,
   GitCredentialResponseSchema,
@@ -849,10 +850,16 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     try {
       const ownerDb = server.app.get<Db>(DATABASE);
       const observer = await notificationObserver(api, ownerDb);
+      const { id } = await observer.json<Me>('GET', '/api/auth/me');
+      await ownerDb
+        .updateTable('organization_members')
+        .set({ role: 'viewer' })
+        .where('user_id', '=', id)
+        .execute();
       const fresh = await worker('notify about opening');
       push(fresh);
       const path = `/api/sessions/${fresh.id}/pull-request`;
-      expect((await observer.request('POST', path, { title: 'Unauthorized' })).status).toBe(404);
+      expect((await observer.request('POST', path, { title: 'Unauthorized' })).status).toBe(403);
       expect(await notificationsFor(api, fresh.id)).toEqual([]);
 
       const pr = PullRequestDetailSchema.parse(

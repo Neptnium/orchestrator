@@ -2,12 +2,11 @@
 // are ready, those a queued prompt names count as used, and deleting a row
 // queues its blob. Its `down` restores the previous table.
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
-import { type Kysely, sql } from 'kysely';
 import { afterAll, expect, it } from 'vitest';
 import { createDatabase, type Db } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
-import * as attachmentsMigration from '../src/db/migrations/0018-attachments-retention.js';
 import { createTestDatabase } from './harness.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>> | undefined;
@@ -23,10 +22,11 @@ const SHA256 = 'a'.repeat(64);
 it('backfills existing attachments and queues the blob of each deleted row', async () => {
   database = await createTestDatabase();
   db = createDatabase(database.url, 2);
-  const migrator = new Migrator({ db, provider: migrationProvider });
-  expect((await migrator.migrateTo('0018-attachments-retention')).error).toBeUndefined();
-  const raw = db as unknown as Kysely<unknown>;
-  await attachmentsMigration.down(raw);
+  const name = '0018-attachments-retention';
+  const migrations = await migrationProvider.getMigrations();
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));
+  const before = new Migrator({ db, provider: { getMigrations: () => Promise.resolve(earlier) } });
+  expect((await before.migrateToLatest()).error).toBeUndefined();
 
   const ownerId = randomUUID();
   const sandboxId = randomUUID();
@@ -57,7 +57,10 @@ it('backfills existing attachments and queues the blob of each deleted row', asy
       text: 'without files',
     })})`.execute(db);
 
-  await attachmentsMigration.up(raw);
+  const migrator = new Migrator({ db, provider: migrationProvider });
+  const up = await migrator.migrateUp();
+  expect(up.error).toBeUndefined();
+  expect(up.results).toEqual([{ migrationName: name, direction: 'Up', status: 'Success' }]);
   const rows = await db
     .selectFrom('attachments')
     .select(['id', 'state', 'created_at', 'referenced_at'])
@@ -73,4 +76,7 @@ it('backfills existing attachments and queues the blob of each deleted row', asy
   expect(await db.selectFrom('blob_deletions').select('prefix').execute()).toEqual([
     { prefix: `attachments/${ownerId}/${unused}` },
   ]);
+  const down = await migrator.migrateDown();
+  expect(down.error).toBeUndefined();
+  expect(down.results).toEqual([{ migrationName: name, direction: 'Down', status: 'Success' }]);
 });
