@@ -265,6 +265,9 @@ it('counts replayed usage once, blocks queued and new prompts, and exports autho
       expect.objectContaining({ target_kind: 'user', target_id: owner.id, outcome: 'success' }),
     ]),
   );
+
+  // Record this fixture's warnings before the next test configures chat destinations.
+  await primary.server.app.get(BudgetRollups).warn();
 });
 
 it('delivers warnings once per scope across instances using in-app, push, Slack and Teams', async () => {
@@ -311,7 +314,7 @@ it('delivers warnings once per scope across instances using in-app, push, Slack 
     expect(notice).toMatchObject({ sessionId: null, projectId: null, readAt: null });
     await push.expectOne(primary.db, notice);
 
-    // warn() also picks up breached budgets from earlier tests in this database.
+    // Other budget scopes use the same warning title.
     const bodies = [slack, teams].map((destination) =>
       JSON.stringify(chatMessage(destination, { ...notice, url: null })),
     );
