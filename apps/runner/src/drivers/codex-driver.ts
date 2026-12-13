@@ -124,8 +124,9 @@ export interface CodexDriverOptions {
    * The agent account's credential volume (`ORCH_AGENT_HOME`), where Codex's
    * own sign-in keeps the user's ChatGPT credentials: `CODEX_HOME` unless
    * the server answered an API key. A key signs `codex app-server` in and
-   * Codex writes it to its home, so it goes to the sandbox's own home
-   * instead, never over the credentials other sandboxes of that account use.
+   * Codex writes it to its home, so it goes to a home of its own
+   * (`CODEX_API_KEY_HOME`), never over the credentials other sandboxes of
+   * that account use.
    */
   accountHome?: string;
 }
@@ -307,6 +308,13 @@ const APPROVAL_OPTIONS: PermissionOption[] = [
 ];
 
 /**
+ * Codex home, under the runner's data directory, of a session whose agent
+ * account is an API key: Codex stores the key there, apart from the home of
+ * its device sign-in, so a removed key is never used again.
+ */
+export const CODEX_API_KEY_HOME = 'codex-home-api-key';
+
+/**
  * {@link AgentDriver} for OpenAI Codex, driven through `codex app-server`
  * (JSON-RPC over stdio, protocol v2: threads, turns, items).
  *
@@ -344,10 +352,13 @@ export class CodexDriver implements AgentDriver {
   async startSession(ctx: DriverSessionContext): Promise<AgentSession> {
     ctx.startupSignal?.throwIfAborted();
     const apiKey = ctx.credential?.OPENAI_API_KEY ?? ctx.credential?.CODEX_API_KEY;
+    // A served key signs in in a home of its own: never the account's shared
+    // volume, nor the home of the device sign-in, which would otherwise keep
+    // using it once the key's account is removed.
     const codexHome =
-      this.options.accountHome !== undefined && apiKey === undefined
-        ? this.options.accountHome
-        : (this.options.codexHome ?? join(this.dataDir, 'codex-home'));
+      apiKey !== undefined
+        ? join(this.dataDir, CODEX_API_KEY_HOME)
+        : (this.options.accountHome ?? this.options.codexHome ?? join(this.dataDir, 'codex-home'));
     let connection = this.options.connect?.(ctx.workdir);
     if (connection === undefined) {
       await prepareCodexHome(codexHome);
