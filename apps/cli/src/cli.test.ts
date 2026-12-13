@@ -328,9 +328,17 @@ it('strips terminal controls in text and redacts echoed credentials in JSON', as
   expect((await invoke(['whoami'], env)).stdout).toBe('[redacted]\n');
 });
 
-it.each(['git@example.com:team/repo.git', 'ssh://git@example.com:2222/team/repo.git'])(
-  'fetches a matching remote branch via %s and preserves a pre-existing local branch',
-  async (remoteUrl) => {
+const customPortRepoUrl = 'https://example.com:8443/team/repo.git';
+
+it.each([
+  ['git@example.com:team/repo.git', repoUrl],
+  ['ssh://git@example.com:2222/team/repo.git', repoUrl],
+  ['git@example.com:team/repo.git', customPortRepoUrl],
+  ['ssh://git@example.com:2222/team/repo.git', customPortRepoUrl],
+  [customPortRepoUrl, customPortRepoUrl],
+])(
+  'fetches a matching remote branch via %s for %s and preserves a pre-existing local branch',
+  async (remoteUrl, sessionRepoUrl) => {
     const cwd = join(temp, 'local');
     const remotePath = join(temp, 'origin.git');
     await mkdir(cwd);
@@ -350,7 +358,8 @@ it.each(['git@example.com:team/repo.git', 'ssh://git@example.com:2222/team/repo.
     git('config', `url.${remotePath}.insteadOf`, remoteUrl);
     git('remote', 'add', 'upstream', remoteUrl);
     git('push', 'upstream', `HEAD:refs/heads/${branch}`);
-    const url = await serve({ json: session }, { json: session }, { json: session });
+    const reply = { json: { ...session, repoUrl: sessionRepoUrl } };
+    const url = await serve(reply, reply, reply);
     const cliEnv = { ...env, ORCH_URL: url, ORCH_TOKEN: token };
     const args = ['sessions', 'checkout', id, '--remote', 'upstream', '--json'];
     expect(await invoke(args, cliEnv, cwd)).toMatchObject({ exit: 0, stderr: '' });
@@ -365,7 +374,8 @@ it.each(['git@example.com:team/repo.git', 'ssh://git@example.com:2222/team/repo.
     );
     expect(git('rev-parse', 'HEAD')).toBe(localTip);
     expect(git('rev-parse', `refs/remotes/upstream/${branch}`)).not.toBe(localTip);
-    git('remote', 'set-url', 'upstream', 'https://example.com/team/other.git');
+    const wrongUrl = sessionRepoUrl === repoUrl ? 'https://example.com/team/other.git' : repoUrl;
+    git('remote', 'set-url', 'upstream', wrongUrl);
     expect((await invoke(args, cliEnv, cwd)).stderr).toContain('does not match');
     expect(git('rev-parse', 'HEAD')).toBe(localTip);
   },

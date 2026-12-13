@@ -1,20 +1,19 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { repositoryKey, type SessionDetail } from '@app/protocol';
+import { repositoryKey, sameRepository, type SessionDetail } from '@app/protocol';
 
 const exec = promisify(execFile);
 
-function remoteKey(value: string): string | null {
+function remoteRepository(value: string): { url: string; ssh: boolean } {
   const scp = /^(?:[^@/:]+@)?([^/:]+):([^/].+)$/.exec(value);
   if (scp?.[1] !== undefined && scp[2] !== undefined && !value.includes('://')) {
-    return repositoryKey(`https://${scp[1]}/${scp[2]}`);
+    return { url: `https://${scp[1]}/${scp[2]}`, ssh: true };
   }
   const url = URL.parse(value);
-  if (url?.protocol === 'ssh:' && !url.search && !url.hash && !url.password) {
-    // The SSH port selects the transport endpoint for Git.
-    return repositoryKey(`https://${url.hostname}${url.pathname}`);
+  if (url?.protocol === 'ssh:' && url.hostname && !url.search && !url.hash && !url.password) {
+    return { url: `https://${url.hostname}${url.pathname}`, ssh: true };
   }
-  return repositoryKey(value);
+  return { url: value, ssh: false };
 }
 
 /**
@@ -35,8 +34,8 @@ export async function checkout(
   signal?: AbortSignal,
 ): Promise<{ branch: string; remote: string }> {
   const { branch, repoUrl } = session;
-  const expected = repoUrl === null ? null : repositoryKey(repoUrl);
-  if (branch === null || expected === null)
+  const sessionUrl = repoUrl === null ? null : URL.parse(repoUrl);
+  if (branch === null || sessionUrl === null || repositoryKey(sessionUrl.href) === null)
     throw new Error('This session has no repository branch.');
   const gitEnv = { ...env };
   delete gitEnv.ORCH_TOKEN;
@@ -66,7 +65,10 @@ export async function checkout(
     ['config', '--get', `remote.${remote}.url`],
     'The requested Git remote is not configured.',
   );
-  if (remoteKey(remoteUrl) !== expected) {
+  const configured = remoteRepository(remoteUrl);
+  // SSH and HTTPS can use different ports for the same repository.
+  if (configured.ssh) sessionUrl.port = '';
+  if (!sameRepository(sessionUrl.href, configured.url)) {
     throw new Error('The Git remote does not match the session repository.');
   }
   await git(

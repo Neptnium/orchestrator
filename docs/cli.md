@@ -86,10 +86,11 @@ approving or denying it.
 Run checkout in a Git working tree for the session repository. The CLI
 fetches the session branch from the matching local remote (`origin` by
 default). HTTPS and SSH remotes are supported, using Git's existing
-credentials. The branch must be pushed to that remote. Checkout creates a
-branch at the fetched tip if it is missing. If the branch already exists
-locally, the CLI switches to it at its local tip. Git applies its normal
-checks for local changes and branches in other worktrees.
+credentials. SSH remotes match by hostname and repository path. HTTPS remotes
+also match the HTTPS port. The branch must be pushed to that remote.
+Checkout creates a branch at the fetched tip if it is missing. If the branch
+already exists locally, the CLI switches to it at its local tip. Git applies
+its normal checks for local changes and branches in other worktrees.
 
 ### Exit codes
 
