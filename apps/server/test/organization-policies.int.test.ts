@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   ApiErrorSchema,
   EventPayloadSchemas,
@@ -55,6 +55,7 @@ beforeAll(async () => {
     ORCH_GITHUB_API_URL: fake.url,
     ORCH_GITHUB_HOST: 'github.example',
     ORCH_GITHUB_WEBHOOK_SECRET: 'fake-webhook-test',
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
     ORCH_SANDBOX_ALLOWED_REGISTRIES: REGISTRY,
     ORCH_SANDBOX_DOCKERFILE_BUILDS: 'true',
     OPENAI_API_KEY: 'test-only-openai-key',
