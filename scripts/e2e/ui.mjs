@@ -244,6 +244,23 @@ async function desktop() {
   await expect(nav.getByRole('link', { name: projectName, exact: true })).toBeVisible();
   await expect(newProject).toBeHidden();
 
+  step('open the source control settings page');
+  // Admins get a footer link (Me.admin); a server from before source control
+  // has none, and the page answers at its URL with what the server supports.
+  const instanceSettings = nav.getByRole('link', { name: 'Instance settings', exact: true });
+  if ((await instanceSettings.count()) > 0) await instanceSettings.click();
+  else await page.goto(new URL('/settings/source-control', baseUrl).href);
+  await expect(page).toHaveURL(new URL('/settings/source-control', baseUrl).href);
+  const settingsMain = page.getByRole('main');
+  await expect(
+    settingsMain.getByRole('heading', { name: 'Source control', exact: true }),
+  ).toBeVisible();
+  await expect(
+    settingsMain
+      .getByText('This server does not manage source control connections yet.', { exact: true })
+      .or(button(settingsMain, 'Connect GitHub')),
+  ).toBeVisible();
+
   step('log out and visit a protected URL');
   await button(nav, 'Log out').click();
   const loginHeading = page.getByRole('heading', { name: 'Log in', exact: true });

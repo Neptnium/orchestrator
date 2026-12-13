@@ -1,0 +1,58 @@
+# Source control
+
+The instance settings page "Source control" (`/settings/source-control`,
+`SOURCE_CONTROL_SETTINGS_PAGE_PATH`; docs/protocol.md "Source control"): the
+GitHub and GitLab connections of the server, for admins. There is no mockup;
+it reuses the settings modal's visual language (SPEC.md "Modal (project
+settings)"): the sections' navigation on the left (230px, "Instance
+settings"), the section on the right with its 20px title. On phones the
+navigation is hidden (one section).
+
+## Opening it
+
+- The sidebar footer's sliders link ("Instance settings",
+  `InstanceSettingsLink`), shown only when `Me.admin` is true. A server from
+  before source control (no `admin`) shows nothing; the page still answers
+  at its URL ("This server does not manage source control connections yet").
+- Every browser callback of a connection flow ends on the page with
+  `?connection=&outcome=` or `?error=` (`SourceControlRedirectQuerySchema`,
+  lenient: an unknown value reads as absent). The page shows the message
+  above the list, focused, until its close button drops the query.
+
+## Connections
+
+Each row: provider monogram (no other product's logo), name, provider and
+host, status (dot and word) with the reason's sentence (or the server's
+message for a reason this client does not know), what it reaches (a GitHub
+App's installations, a GitLab user), what it offers (capabilities this
+client knows) and what it does not, with why (`limitations`). Actions:
+"Install on GitHub" for an App installed nowhere, "Authorize on GitLab" (or
+"Authorize again"), "Open on GitHub", "Check now", and remove (with a
+confirmation; not for the environment's App, which the `ORCH_GITHUB_*`
+variables manage).
+
+## Connecting
+
+- **GitHub** (`GitHubConnectForm`): owner (personal account or an
+  organization by login), GitHub address (github.com or an Enterprise
+  Server), optional App name. Continue posts `StartGitHubAppRequest`, checks
+  that `postUrl` is on the chosen GitHub, then builds
+  `<form method="post" action="{postUrl}">` with the `manifest` field and
+  submits it (`browserNavigation.postForm`). The browser refuses it under a
+  Content Security Policy whose `form-action` does not allow GitHub: the page
+  listens for that `securitypolicyviolation` and says so.
+- **GitLab** (`GitLabConnectForm`): GitLab address, the redirect URI and
+  scopes to copy into a new OAuth application, application ID, secret,
+  optional name, and on a self-managed GitLab the push through External bots
+  opt-in. Register and authorize posts `RegisterGitLabRequest`, then starts
+  the authorization and sends the browser to `authorizeUrl` once it is
+  checked to be on that GitLab. The secret is write-only: sent with a plain
+  request (not as mutation variables, which the query client keeps), cleared
+  as soon as it is sent, never put in the URL, storage or a log.
+- Back from a provider through the browser's back-forward cache resets the
+  "Opening GitHub…" state (`useBackForwardReset`).
+
+Tests use the mock routes of `test/fixtures/v2/source-control/` (scenarios:
+`sourceControlConnections`, `sourceControlState`, `sourceControlEncryption`,
+`sourceControlWebhooks`; a registered GitLab connection is kept in
+`sourceControlRegistered`).
