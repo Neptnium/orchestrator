@@ -18,15 +18,15 @@ repository root), which compose loads into the server as it is. The token and
 the OTLP headers are secrets: the server registers them with its redactor, so
 they never appear in a log line.
 
-| Variable                     | Default             | Meaning                                                                                                                              |
-| ---------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `ORCH_METRICS_TOKEN`         | unset               | Bearer token of the scraper, 16 printable characters or more. Serves `GET /api/metrics` on the main port.                            |
-| `ORCH_METRICS_PORT`          | unset               | Port of a separate metrics listener serving `GET /metrics`. Asks for the token too when one is set.                                  |
-| `ORCH_METRICS_HOST`          | `127.0.0.1`         | Bind address of that listener: an IP address or `localhost`. `0.0.0.0` or `::` require `ORCH_METRICS_TOKEN`.                         |
-| `ORCH_TRACING_OTLP_ENDPOINT` | unset               | Full URL of the collector's OTLP/HTTP traces endpoint, for example `http://otel-collector:4318/v1/traces`. Unset: no span is made.   |
-| `ORCH_TRACING_OTLP_HEADERS`  | unset               | Extra headers of the export requests, `name=value` pairs separated by commas, values percent-encoded (`Authorization=Bearer%20abc`). |
-| `ORCH_TRACING_SAMPLE_RATIO`  | `1`                 | Share of new traces recorded, from 0 to 1. A child span follows its parent's decision.                                               |
-| `ORCH_TRACING_SERVICE_NAME`  | `<app slug>-server` | `service.name` of the exported spans.                                                                                                |
+| Variable                     | Default             | Meaning                                                                                                                                    |
+| ---------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ORCH_METRICS_TOKEN`         | unset               | Bearer token of the scraper, 16 printable characters or more. Serves `GET /api/metrics` on the main port.                                  |
+| `ORCH_METRICS_PORT`          | unset               | Port of a separate metrics listener serving `GET /metrics`. Asks for the token too when one is set.                                        |
+| `ORCH_METRICS_HOST`          | `127.0.0.1`         | Bind address of that listener: an IP address or `localhost`. A wildcard (`0.0.0.0`, `::`, `::ffff:0.0.0.0`) requires `ORCH_METRICS_TOKEN`. |
+| `ORCH_TRACING_OTLP_ENDPOINT` | unset               | Full URL of the collector's OTLP/HTTP traces endpoint, for example `http://otel-collector:4318/v1/traces`. Unset: no span is made.         |
+| `ORCH_TRACING_OTLP_HEADERS`  | unset               | Extra headers of the export requests, `name=value` pairs separated by commas, values percent-encoded (`Authorization=Bearer%20abc`).       |
+| `ORCH_TRACING_SAMPLE_RATIO`  | `1`                 | Share of new traces recorded, from 0 to 1. A child span follows its parent's decision.                                                     |
+| `ORCH_TRACING_SERVICE_NAME`  | `<app slug>-server` | `service.name` of the exported spans.                                                                                                      |
 
 **Metrics are never public by default.** With neither `ORCH_METRICS_TOKEN`
 nor `ORCH_METRICS_PORT` the server serves no metrics: `GET /api/metrics`

@@ -1,4 +1,4 @@
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { APP_SLUG } from '@app/protocol';
 
 /**
@@ -9,6 +9,15 @@ export const METRICS_TOKEN_MIN_LENGTH = 16;
 
 /** Bind address of the metrics listener when only its port is set. */
 export const DEFAULT_METRICS_HOST = '127.0.0.1';
+
+/**
+ * The addresses that listen on every interface. A `BlockList` also matches
+ * their other spellings, IPv4-mapped IPv6 included (`::ffff:0.0.0.0` binds
+ * `0.0.0.0` on a dual-stack socket).
+ */
+const WILDCARD_ADDRESSES = new BlockList();
+WILDCARD_ADDRESSES.addAddress('0.0.0.0', 'ipv4');
+WILDCARD_ADDRESSES.addAddress('::', 'ipv6');
 
 /**
  * Where and how the Prometheus metrics are served (`ORCH_METRICS_*`).
@@ -181,10 +190,10 @@ function parseHeaders(text: string, problems: string[]): Record<string, string> 
  * Tells whether a bind address listens on every interface.
  *
  * @param host - An IP address.
- * @returns True for `0.0.0.0` and `::`, in any spelling.
+ * @returns True for `0.0.0.0` and `::`, in any spelling, IPv4-mapped included.
  */
 function isWildcard(host: string): boolean {
-  if (isIP(host) === 4) return host.split('.').every((part) => Number(part) === 0);
-  if (isIP(host) === 6) return /^[0:]+$/.test(host);
-  return false;
+  const family = isIP(host);
+  if (family === 0) return false;
+  return WILDCARD_ADDRESSES.check(host, family === 4 ? 'ipv4' : 'ipv6');
 }

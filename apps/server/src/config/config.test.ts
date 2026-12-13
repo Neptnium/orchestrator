@@ -495,7 +495,7 @@ describe('config: observability', () => {
     ).toEqual({ token, listener: { host: '0.0.0.0', port: 9464 } });
   });
 
-  it.each(['0.0.0.0', '::', '0:0::0'])(
+  it.each(['0.0.0.0', '::', '0:0::0', '::ffff:0.0.0.0', '::ffff:0:0', '0:0:0:0:0:ffff:0.0.0.0'])(
     'refuses a metrics listener on every interface (%s) without a token',
     (host) => {
       expect(() =>
