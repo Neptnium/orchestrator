@@ -3,6 +3,7 @@ import {
   ORGANIZATION_DATA_SETTINGS_PATH,
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   AUDIT_LOG_SETTINGS_PAGE_PATH,
+  BUDGETS_SETTINGS_PAGE_PATH,
   MODEL_ROUTING_SETTINGS_PAGE_PATH,
   PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
@@ -100,6 +101,9 @@ export function SettingsNav() {
           )}
           {access('organization.secrets.read') === null && (
             <SectionLink to="/settings/organization/secrets" icon="key" label="Secrets" />
+          )}
+          {access('budgets.read') === null && (
+            <SectionLink to={BUDGETS_SETTINGS_PAGE_PATH} icon="list" label="Usage and budgets" />
           )}
           {!globalAudit && access('audit_log.read') === null && (
             <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />

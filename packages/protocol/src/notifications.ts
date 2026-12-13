@@ -27,6 +27,7 @@ export const NOTIFICATION_TYPES = [
   'review_completed',
   'ci_failed',
   'pr_opened',
+  'budget_threshold',
 ] as const;
 
 /** Schema of a notification type. */
@@ -44,6 +45,7 @@ export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTon
   review_completed: 'success',
   ci_failed: 'fixing',
   pr_opened: 'progress',
+  budget_threshold: 'attention',
 };
 
 /** Longest notification title, in characters. */
@@ -164,6 +166,16 @@ export type NotificationSubject =
       pullRequestNumber: number;
       /** Its base branch. */
       baseRef: string;
+    }
+  | {
+      /** A monthly usage budget reached its warning threshold. */
+      type: 'budget_threshold';
+      /** Organization, project or member budget. */
+      scope: 'organization' | 'project' | 'member';
+      /** The monthly period in UTC. */
+      month: string;
+      /** Configured warning threshold. */
+      percent: number;
     };
 
 /**
@@ -203,6 +215,11 @@ export function notificationText(subject: NotificationSubject): {
       return text(
         `CI failed on PR #${String(subject.pullRequestNumber)}`,
         subject.fixing ? 'A check failed. The agent is fixing it.' : 'A check failed.',
+      );
+    case 'budget_threshold':
+      return text(
+        'Monthly usage budget warning',
+        `The ${subject.scope} budget reached ${String(subject.percent)}% for ${subject.month} (UTC).`,
       );
     case 'pr_opened':
       return text(

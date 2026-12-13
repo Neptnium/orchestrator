@@ -234,6 +234,8 @@ export interface BlobReservationsTable {
 /** Table `sandboxes`. */
 export interface SandboxesTable {
   id: string;
+  /** Tenant whose quota the sandbox occupies, even if its session is replaced. */
+  organization_id: ColumnType<string | null, string | null | undefined, never>;
   owner_id: string;
   status: SandboxStatus;
   provider: string;

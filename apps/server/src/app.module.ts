@@ -170,6 +170,10 @@ import { DriversController } from './sessions/drivers.controller.js';
 import { SessionsController } from './sessions/sessions.controller.js';
 import { WorkspaceController } from './sessions/workspace.controller.js';
 import { SessionsService } from './sessions/sessions.service.js';
+import { BudgetRollups } from './budgets/budget-rollups.service.js';
+import { BudgetsController } from './budgets/budgets.controller.js';
+import { BudgetsService } from './budgets/budgets.service.js';
+import { TurnAdmissionController } from './budgets/turn-admission.controller.js';
 import { UsageController } from './usage/usage.controller.js';
 
 /** Everything the application module needs from its creator. */
@@ -235,6 +239,8 @@ export class AppModule {
         HealthController,
         MetricsController,
         UsageController,
+        BudgetsController,
+        TurnAdmissionController,
         NotificationsController,
         ChatNotificationsController,
         SlackInteractionsController,
@@ -338,6 +344,8 @@ export class AppModule {
         DataRetentionWorker,
         LifecycleSettings,
         NotificationsService,
+        BudgetsService,
+        BudgetRollups,
         ChatDeliveryService,
         ChatDestinationsService,
         ChatTransport,

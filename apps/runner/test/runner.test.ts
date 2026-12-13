@@ -83,6 +83,34 @@ it('F12: settles receipts after both sides restart and applies a pending resend 
 });
 
 describe('attach and turns', () => {
+  it('refuses a queued prompt when the previous turn exhausts its monthly budget', async () => {
+    const sessionId = randomUUID();
+    const first = promptCommand(sessionId);
+    const second = promptCommand(sessionId);
+    const checked: string[] = [];
+    let pending = true;
+    h.server.turnAdmission = (id, { commandId, throughSeq }) => {
+      checked.push(commandId);
+      if (pending || h.storage.lastContiguous(id) < throughSeq) {
+        pending = false;
+        return 409;
+      }
+      return commandId === first.commandId ? 204 : 429;
+    };
+    await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(first);
+    const permission = await h.nth(sessionId, 'permission.requested', 1);
+    h.server.sendCommand(second);
+    await h.nth(sessionId, 'user.message', 2);
+    h.server.sendCommand(permissionCommand(sessionId, permission.payload.requestId, 'allow'));
+    await h.nth(sessionId, 'turn.completed', 1);
+    const cancelled = await h.nth(sessionId, 'prompt.cancelled', 1);
+    expect(cancelled.payload).toEqual({ commandId: second.commandId, reason: 'budget_exhausted' });
+    expect(checked.filter((id) => id === first.commandId).length).toBeGreaterThan(1);
+    expect(h.storage.ofType(sessionId, 'turn.started')).toHaveLength(1);
+  });
+
   it('stores every event of an allowed turn exactly once, contiguous from nextSeq', async () => {
     const sessionId = randomUUID();
     await h.startRunner();

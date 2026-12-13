@@ -191,6 +191,9 @@ export class FakeServer {
   holdAcks = false;
   // Opt in to the receipt exchange; the default represents an older server.
   commandReceipts = false;
+  // Starts turns only after this HTTP handler admits them.
+  turnAdmission?: (sessionId: string, command: { commandId: string; throughSeq: number }) => number;
+
   // Simulates a settlement committed just before losing the response.
   holdReceiptConfirmations = false;
   private readonly heldAcks: { ws: WebSocket; message: ServerMessage }[] = [];
@@ -392,6 +395,16 @@ export class FakeServer {
     const handler = this.storage.credentialHandler;
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
+    const admission = /^\/api\/runner\/sessions\/([^/]+)\/turn-admission$/.exec(route);
+    if (admission && req.method === 'POST' && this.turnAdmission !== undefined) {
+      const authorized = req.headers.authorization === `Bearer ${this.options.token}`;
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        commandId: string;
+        throughSeq: number;
+      };
+      res.writeHead(authorized ? this.turnAdmission(admission[1]!, body) : 401).end();
+      return;
+    }
     const agentCredential = /^\/api\/runner\/sessions\/([^/]+)\/agent-credential$/.exec(route);
     if (agentCredential && req.method === 'POST') {
       const sessionId = agentCredential[1]!;
@@ -532,6 +545,7 @@ export class FakeServer {
             .map((sessionId) => ({ sessionId, lastSeq: storage.lastContiguous(sessionId) })),
           closed: known.filter((id) => storage.closed.has(id)),
           ...(commandReceipts ? { commandReceipts: true } : {}),
+          ...(this.turnAdmission === undefined ? {} : { turnAdmission: true }),
         });
         this.welcomed.add(ws);
         for (const record of storage.commands.values()) {

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import {
+  BUDGETS_SETTINGS_PAGE_PATH,
+  budgetUsagePath,
   CURRENT_ORGANIZATION_PATH,
   INVITATION_ACCEPT_PATH,
   INVITATION_PREVIEW_PATH,
@@ -33,6 +35,7 @@ import {
   team,
 } from '../../../test/fixtures/v2/organizations/data';
 import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
+import { json, noContent } from '../../../test/fixtures/v2/responses';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
 
 const general = '/settings/organization';
@@ -290,6 +293,7 @@ describe('organization switcher and settings', () => {
     expect(named('button', 'Delete organization')).toBeNull();
     expect(named('a', 'Invitations')).toBeNull();
     expect(named('a', 'Provisioning')).toBeNull();
+    expect(named('a', 'Usage and budgets')).toBeNull();
     expect(named('a', 'Members')).not.toBeNull();
   });
 });
@@ -595,6 +599,68 @@ describe('read-only orchestrator', () => {
 });
 
 describe('settings permissions', () => {
+  it('shows consumption and saves organization limits on the shared settings page', async () => {
+    const path = budgetUsagePath(team.id);
+    const saved = `${path}/limits/organization/${team.id}`;
+    const limits = {
+      monthlyTokens: 100,
+      monthlyUsd: null,
+      softPercent: 80,
+      concurrentSessions: 4,
+      concurrentSandboxes: 4,
+    };
+    const app = await renderApp({
+      route: BUDGETS_SETTINGS_PAGE_PATH,
+      mock: { organizationAccount: organizationAccount('admin') },
+      respond: ({ pathname, method }) => {
+        if (pathname === path && method === 'GET')
+          return json(200, {
+            rates: null,
+            rows: [
+              {
+                scope: 'organization',
+                date: '2026-12-01',
+                id: team.id,
+                label: team.name,
+                inputTokens: '60',
+                outputTokens: '40',
+                turns: '1',
+                requests: '0',
+                estimatedUsd: null,
+              },
+            ],
+            targets: [
+              {
+                scope: 'organization',
+                id: team.id,
+                label: team.name,
+                limits,
+                activeSessions: 1,
+                activeSandboxes: 1,
+              },
+            ],
+          });
+        if (pathname === saved && method === 'PUT') return noContent();
+        return undefined;
+      },
+    });
+    await waitFor(() => field('Monthly tokens') !== null);
+    expect(hasText('1 active session')).toBe(true);
+    expect(named('a', 'Export all scopes as CSV')?.getAttribute('href')).toContain(
+      `${path}/export`,
+    );
+    typeInto(input('Monthly tokens'), '125');
+    click(button('Save limits'));
+    await waitFor(() =>
+      app.requests.some(({ path, method }) => path === saved && method === 'PUT'),
+    );
+    expect(app.requests).toContainEqual({
+      path: saved,
+      method: 'PUT',
+      body: { ...limits, monthlyTokens: 125, rates: null },
+    });
+  });
+
   it('shows personal and organization settings to an organization admin', async () => {
     await renderApp({
       route: general,
@@ -607,6 +673,7 @@ describe('settings permissions', () => {
       'Notifications',
       'Members',
       'Invitations',
+      'Usage and budgets',
       'Audit log',
     ]) {
       expect(named(links, label)).not.toBeNull();

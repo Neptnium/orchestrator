@@ -160,6 +160,7 @@ export class Runner {
   private readonly closing = new Set<Promise<void>>();
   private connection: ServerConnection | null = null;
   private welcomed = false;
+  private turnAdmission = false;
   /** Incremented when a socket opens or closes, to invalidate its pending sends. */
   private epoch = 0;
   /** Tail of the command queue. */
@@ -505,6 +506,7 @@ export class Runner {
         serverUrl: serverHttpUrl(this.options.config.serverUrl),
         runnerToken: this.options.config.runnerToken,
       },
+      checkTurnAdmission: () => this.turnAdmission,
       agentCredentialKey: this.agentCredentialKey,
       browser: this.browsers.hooksFor(store.sessionId, this.toolServer !== null),
     });
@@ -751,6 +753,7 @@ export class Runner {
         runner: PROTOCOL_VERSION,
       });
     }
+    this.turnAdmission = message.turnAdmission === true;
     for (const sessionId of message.closed)
       void this.closeSession(sessionId, 'closed by the server');
     const acked = new Map(message.acked.map((entry) => [entry.sessionId, entry.lastSeq]));

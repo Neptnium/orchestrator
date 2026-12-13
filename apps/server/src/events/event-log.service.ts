@@ -28,6 +28,7 @@ import { secrets } from '../common/secrets.js';
 import { ReviewProjection } from '../reviews/review-projection.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { recordBudgetTurns } from '../budgets/budget-accounting.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import {
@@ -312,6 +313,7 @@ export class EventLogService {
         let historyBytes = BigInt(session.history_bytes);
         let projection: SessionProjection | null = null;
         const usageEvents: Extract<SessionEvent, { type: 'usage.updated' }>[] = [];
+        const completedTurns: Extract<SessionEvent, { type: 'turn.completed' }>[] = [];
         let gap = false;
         let notificationOwner: string | null = null;
         let reviewWorkerId: string | null = null;
@@ -371,6 +373,7 @@ export class EventLogService {
           }
           historyBytes += BigInt(bytes);
           if (event.type === 'usage.updated') usageEvents.push(event);
+          if (stored.event.type === 'turn.completed') completedTurns.push(stored.event);
           const review = await this.reviews.apply(tx, session, stored.event);
           reviewWorkerId = review?.workerId ?? reviewWorkerId;
           notificationOwner = review?.notificationOwner ?? notificationOwner;
@@ -444,6 +447,7 @@ export class EventLogService {
             usageEvents,
             this.config.usage.maxAccountsPerDriver,
           );
+          await recordBudgetTurns(tx, session, completedTurns);
           await this.advance(tx, session, lastSeq, historyBytes, projection);
         }
         if (rejected !== null) {

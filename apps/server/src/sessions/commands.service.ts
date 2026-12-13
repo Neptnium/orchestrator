@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
+import { budgetSubject, checkBudget } from '../budgets/budget-accounting.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import {
@@ -108,6 +109,23 @@ export class CommandsService {
    * @returns The stored command, with its new id.
    */
   async enqueue(
+    db: DbOrTx,
+    sandboxId: string,
+    body: NewRunnerCommand,
+    permissionRequestSeq?: number,
+  ): Promise<RunnerCommand> {
+    if (body.kind === 'session.prompt') {
+      const admit = async (tx: Tx) => {
+        const subject = await budgetSubject(tx, body.sessionId);
+        if (subject !== undefined) await checkBudget(tx, subject);
+        return this.insertCommand(tx, sandboxId, body, permissionRequestSeq);
+      };
+      return db.isTransaction ? admit(db as Tx) : db.transaction().execute(admit);
+    }
+    return this.insertCommand(db, sandboxId, body, permissionRequestSeq);
+  }
+
+  private async insertCommand(
     db: DbOrTx,
     sandboxId: string,
     body: NewRunnerCommand,

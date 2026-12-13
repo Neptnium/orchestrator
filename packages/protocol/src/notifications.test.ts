@@ -64,18 +64,20 @@ const needsInput: Notification = {
 };
 
 describe('notifications', () => {
-  it('have the four types of the design, each with its colour', () => {
+  it('have a colour for every notification type', () => {
     expect(NOTIFICATION_TYPES).toEqual([
       'needs_input',
       'review_completed',
       'ci_failed',
       'pr_opened',
+      'budget_threshold',
     ]);
     expect(NOTIFICATION_TYPE_TONES).toEqual({
       needs_input: 'attention',
       review_completed: 'success',
       ci_failed: 'fixing',
       pr_opened: 'progress',
+      budget_threshold: 'attention',
     });
   });
 

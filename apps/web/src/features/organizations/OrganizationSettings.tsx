@@ -23,6 +23,7 @@ import { Members } from './Members';
 import { Policies } from './Policies';
 import { Provisioning } from './Provisioning';
 import { OrganizationSecrets } from './OrganizationSecrets';
+import { UsageBudgets } from './UsageBudgets';
 
 /** Information shared by the settings views for the currently selected organization. */
 export interface OrganizationSettingsProps {
@@ -39,7 +40,7 @@ export interface OrganizationSettingsProps {
 export function OrganizationSettings({
   section,
 }: {
-  section: 'general' | 'members' | 'invitations' | 'policies' | 'provisioning' | 'secrets';
+  section: 'general' | 'members' | 'invitations' | 'policies' | 'provisioning' | 'secrets' | 'usage';
 }) {
   const { data: me } = useQuery(meQuery());
   const current = me?.currentOrganization;
@@ -58,6 +59,7 @@ export function OrganizationSettings({
     policies: 'Policies',
     provisioning: 'Provisioning',
     secrets: 'Secrets',
+    usage: 'Usage and budgets',
   }[section];
   const description = {
     general:
@@ -72,10 +74,15 @@ export function OrganizationSettings({
     provisioning: 'Sync users and groups from your identity provider over SCIM 2.0.',
     secrets:
       'Shared variables for new sessions across the organization’s projects. Project variables take precedence.',
+    usage: 'View organization consumption and set monthly budgets and concurrent resource quotas.',
   }[section];
 
   return (
-    <InstanceSettingsLayout title={title} description={description}>
+    <InstanceSettingsLayout
+      title={title}
+      description={description}
+      maxWidth={section === 'usage' ? 1120 : 860}
+    >
       {organization === null ? (
         <p className="m-0 text-ink-2">
           {current === undefined
@@ -100,6 +107,8 @@ export function OrganizationSettings({
         <Provisioning key={organization.id} organization={organization} actor={actor} />
       ) : section === 'secrets' ? (
         <OrganizationSecrets key={organization.id} organization={organization} actor={actor} />
+      ) : section === 'usage' ? (
+        <UsageBudgets key={organization.id} organization={organization} actor={actor} />
       ) : (
         <Invitations key={organization.id} organization={organization} actor={actor} />
       )}

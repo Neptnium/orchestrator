@@ -207,6 +207,29 @@ allows one non-rejected outbox answer per event. Teams uses a webhook or
 workflow to deliver notifications with session links. See
 [chat notification setup](docs/chat-notifications.md).
 
+## Organization usage, budgets and quotas
+
+The accepted event-log transaction records newly inserted turn usage. The
+gateway records provider totals in the transaction that appends the request
+reading. Both accumulate in Postgres daily counters keyed by UTC date,
+organization, project and user. Usage is attributed when recorded by the
+server. A dirty month marker written with the counters prompts a pg-boss job
+to replace that month's daily and monthly groupings for reporting. Workers
+claim markers with `FOR UPDATE SKIP LOCKED`. A usage write that races the
+refresh leaves a new marker if its totals were not yet visible to the job.
+Pruning raw gateway requests or deleting a session does not remove its
+accounted usage. The budget migration backfills surviving records at their
+recorded dates and can only attribute old requests to an organization if
+their session and project are still known.
+
+A transaction-scoped organization advisory lock orders usage updates, quota
+allocations, admissions and policy edits across server instances. Admission
+reads the current month's counters directly. Concurrency quotas count the
+durable nonterminal session and sandbox rows under the same lock used to
+allocate them. The budget worker uses the existing notification receipts to
+deduplicate soft warnings across workers and restarts. See
+[Organization usage and budgets](docs/protocol.md#organization-usage-and-budgets).
+
 ## Project sandbox images
 
 Session creation snapshots the project's image selection and the Dockerfile

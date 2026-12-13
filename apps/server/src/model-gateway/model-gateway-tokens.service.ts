@@ -38,6 +38,8 @@ export interface ModelGatewayAccess {
   sessionId: string;
   /** The tenant derived from the session, null for project-less sessions. */
   organizationId: string | null;
+  /** Project used to attribute usage even if the session ends during the request. */
+  projectId: string | null;
   /** The session's owner, whose API key the request uses. */
   userId: string;
   /** The session's driver, which says whose key (`AgentCredentialProvider.apiKeyFor`). */
@@ -174,6 +176,7 @@ export class ModelGatewayTokensService {
         't.session_id',
         't.api',
         't.sandbox_id',
+        's.project_id',
         'p.organization_id',
       ])
       .executeTakeFirst();
@@ -199,6 +202,7 @@ export class ModelGatewayTokensService {
       tokenHash,
       sessionId: row.session_id,
       organizationId: row.organization_id,
+      projectId: row.project_id,
       userId: row.owner_id,
       driver: driver.data,
       api: row.api,

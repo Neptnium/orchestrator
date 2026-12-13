@@ -80,6 +80,7 @@ import {
   MAX_EVENT_PAYLOAD_CHARS,
   sliceText,
 } from './event-bounds.js';
+import { admitTurn } from './turn-admission.js';
 import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
 import { rememberWorkspace } from '../store/workspace-recovery.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
@@ -152,6 +153,8 @@ export interface SessionRuntimeDeps {
   attachmentDownloads?: AttachmentDownloads;
   /** Server URL and runner token of the environment and agent credential routes. */
   environmentEndpoint?: EnvironmentEndpoint;
+  /** Whether welcome advertised turn admission for this sandbox. */
+  checkTurnAdmission?: () => boolean;
   /** The sandbox's agent credential key; null or absent: no credential can be opened. */
   agentCredentialKey?: KeyObject | null;
   /** The session's browser, when the sandbox has one (see `browser/`). */
@@ -1709,17 +1712,54 @@ export class SessionRuntime {
     await Promise.all([reported, this.closeAgent()]);
   }
 
+  private canRunTurns(): boolean {
+    return !this.halted && !this.store.state.detached && this.agentFailure === null;
+  }
+
   /** Starts the turn loop if prompts are waiting and it is not running. */
   private kick(): void {
-    if (this.loop !== null || this.halted || this.agentFailure !== null || this.queue.length === 0)
-      return;
+    if (this.loop !== null || !this.canRunTurns() || this.queue.length === 0) return;
     this.loop = (async () => {
       await this.ready;
       for (;;) {
         while (this.configurationWrite !== null) await this.configurationWrite;
-        if (this.halted || this.store.state.detached || this.agentFailure !== null) return;
-        const prompt = this.queue.shift();
+        if (!this.canRunTurns()) return;
+        const prompt = this.queue[0];
         if (prompt === undefined) return;
+        const endpoint = this.deps.environmentEndpoint;
+        const refusal =
+          endpoint !== undefined && this.deps.checkTurnAdmission?.()
+            ? await admitTurn(
+                endpoint,
+                this.store.sessionId,
+                prompt.commandId,
+                this.store.lastSeq,
+                this.attachAbort.signal,
+              )
+            : null;
+        if (!this.canRunTurns()) return;
+        if (this.queue[0] !== prompt) continue;
+        this.queue.shift();
+        if (refusal !== null) {
+          if (
+            !(await this.emit({
+              type: 'prompt.cancelled',
+              payload: { commandId: prompt.commandId, reason: refusal },
+            }))
+          )
+            return;
+          const state = this.store.state;
+          state.queuedPrompts = state.queuedPrompts.filter(
+            ({ commandId }) => commandId !== prompt.commandId,
+          );
+          try {
+            await this.store.save();
+          } catch (error) {
+            this.failStorage(error);
+            return;
+          }
+          continue;
+        }
         await this.runTurn(prompt);
       }
     })()
@@ -1879,7 +1919,15 @@ export class SessionRuntime {
     this.reviews.end(turnId);
     // A push of this turn is reported within it.
     await this.checkPush();
-    await this.emit({ type: 'turn.completed', payload: { turnId, stopReason, usage } });
+    await this.emit({
+      type: 'turn.completed',
+      payload: {
+        turnId,
+        stopReason,
+        usage,
+        ...(this.agentCredential?.modelGateway ? { usageSource: 'gateway' as const } : {}),
+      },
+    });
   }
 
   /**

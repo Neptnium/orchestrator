@@ -85,6 +85,7 @@ import {
   projectSettingsOf,
 } from '../project-settings/project-settings.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
+import { checkQuotas } from '../budgets/budget-accounting.js';
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService, type NewRunnerCommand } from './commands.service.js';
@@ -351,7 +352,13 @@ export class SessionsService {
       project !== null && request.role === 'worker'
         ? await this.uniqueBranch(tx, project, request.name)
         : null;
-    const sandboxId = await this.allocateSandbox(tx, actor.id, agent.driver, sandboxImage);
+    const sandboxId = await this.allocateSandbox(
+      tx,
+      actor.id,
+      project?.organization_id ?? null,
+      agent.driver,
+      sandboxImage,
+    );
     await tx
       .insertInto('sessions')
       .values({
@@ -503,7 +510,13 @@ export class SessionsService {
       await driverAvailabilityFor(tx, this.config, actor.id, project.organization_id),
       agent,
     );
-    const sandboxId = await this.allocateSandbox(tx, actor.id, agent.driver, sandboxImage);
+    const sandboxId = await this.allocateSandbox(
+      tx,
+      actor.id,
+      project.organization_id,
+      agent.driver,
+      sandboxImage,
+    );
     await this.sandboxes.requestWorkspaceRetirement(tx, current.sandbox_id);
     await tx
       .updateTable('sessions')
@@ -567,6 +580,7 @@ export class SessionsService {
   private async allocateSandbox(
     tx: Tx,
     ownerId: string,
+    organizationId: string | null,
     agentDriver: RoleAgent['driver'],
     sandboxImage: PreparedSession['sandboxImage'],
   ): Promise<string> {
@@ -578,10 +592,12 @@ export class SessionsService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
+    await checkQuotas(tx, organizationId, ownerId);
     await tx
       .insertInto('sandboxes')
       .values({
         id: sandboxId,
+        organization_id: organizationId,
         owner_id: ownerId,
         status: 'provisioning',
         provider: this.provider.name,

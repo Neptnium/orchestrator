@@ -179,6 +179,11 @@ export class OrganizationAccess {
    */
   async checkRoute(rule: RouteAccess, req: Request, user: Me): Promise<void> {
     const { action, resolver } = rule;
+    if (resolver === 'runner_token') {
+      throw apiError(401, 'This route requires runner credentials', {
+        code: 'runner_token_required',
+      });
+    }
     if (action === null) return;
     if (resolver === 'instance') {
       if ((action === 'instance.sso.read' || action === 'instance.sso.manage') && !user.admin)

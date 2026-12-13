@@ -32,7 +32,8 @@ import type { NotificationTables } from './notification-tables.js';
 import { prunePushSubscriptions } from './push-subscriptions.js';
 
 type NotificationRow = Selectable<NotificationTables['notifications']>;
-type NotificationSession = Pick<SessionRow, 'id' | 'owner_id' | 'name' | 'title' | 'project_id'> & {
+type NotificationSession = Pick<SessionRow, 'owner_id' | 'name' | 'title' | 'project_id'> & {
+  id: string | null;
   project_name: string | null;
 };
 
@@ -47,7 +48,9 @@ export interface RaiseNotification {
    * The receipt under {@link RaiseNotification.dedupeKey} is still recorded.
    */
   formerDedupeKeys?: readonly string[];
-  subject: Exclude<NotificationSubject, { type: 'needs_input' }> | { type: 'needs_input' };
+  subject:
+    | Exclude<NotificationSubject, { type: 'needs_input' | 'budget_threshold' }>
+    | { type: 'needs_input' };
   /** For `needs_input`: seq of the `permission.requested` that raises it (the alert's anchor). */
   requestSeq?: number;
   pullRequest?: NonNullable<Notification['pullRequest']>;
@@ -116,6 +119,37 @@ export class NotificationsService {
     if (result === null) return null;
     if (tx === undefined) this.signal(result.userId);
     return toNotification(result.row);
+  }
+
+  /**
+   * Adds a budget alert for one eligible recipient, using the existing delivery queues.
+   * @param tx - Transaction holding the recipient's membership.
+   * @param input - Recipient, notification text and period dedupe key.
+   * @returns Whether a notification was inserted.
+   */
+  async raiseBudget(
+    tx: Tx,
+    input: {
+      userId: string;
+      projectId: string | null;
+      label: string;
+      dedupeKey: string;
+      subject: Extract<NotificationSubject, { type: 'budget_threshold' }>;
+    },
+  ): Promise<boolean> {
+    const row = await this.insert(
+      tx,
+      {
+        id: null,
+        owner_id: input.userId,
+        project_id: input.projectId,
+        project_name: input.label,
+        title: null,
+        name: '',
+      },
+      input,
+    );
+    return row !== null;
   }
 
   /**
@@ -464,7 +498,10 @@ export class NotificationsService {
   private async insert(
     tx: Tx,
     session: NotificationSession,
-    input: RaiseNotification,
+    input: Omit<RaiseNotification, 'subject' | 'sessionId'> & {
+      subject:
+        RaiseNotification['subject'] | Extract<NotificationSubject, { type: 'budget_threshold' }>;
+    },
   ): Promise<NotificationRow | null> {
     const userId = session.owner_id;
     // Serialize inserts for one user so simultaneous sources cannot exceed the cap.
@@ -525,10 +562,13 @@ export class NotificationsService {
         session_id: session.id,
         project_id: session.project_id,
         ...text,
-        context: notificationContext(
-          session.project_name === null ? null : secrets.redact(session.project_name),
-          secrets.redact(session.title ?? session.name),
-        ),
+        context:
+          session.id === null
+            ? notificationContext(null, secrets.redact(session.project_name ?? ''))
+            : notificationContext(
+                session.project_name === null ? null : secrets.redact(session.project_name),
+                secrets.redact(session.title ?? session.name),
+              ),
         pull_request_number: input.pullRequest?.number ?? null,
         pull_request_url: input.pullRequest?.url ?? null,
         read_at: null,

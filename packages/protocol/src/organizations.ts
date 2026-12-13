@@ -960,6 +960,8 @@ export const AUTHORIZATION_ACTIONS = [
   'invitations.manage',
   'repository_grants.read',
   'audit_log.read',
+  'budgets.read',
+  'budgets.manage',
   'organization.create',
   'organization.list_all',
   'source_control.read',
@@ -1253,6 +1255,20 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     summary:
       'List the repositories the instance admin lets the organization use (repository grants)',
   },
+  'budgets.read': {
+    scope: 'organization',
+    minimumRole: 'admin',
+    instanceAdmin: false,
+    writes: false,
+    summary: 'Read and export organization usage and limits',
+  },
+  'budgets.manage': {
+    scope: 'organization',
+    minimumRole: 'admin',
+    instanceAdmin: false,
+    writes: true,
+    summary: 'Manage organization usage budgets and concurrency quotas',
+  },
   'audit_log.read': {
     scope: 'organization',
     minimumRole: 'admin',
@@ -1533,6 +1549,8 @@ export function wouldLeaveNoOwner(
  * - `invitation_token`: the organization of the invitation whose token the
  *   body carries.
  * - `external_identity`: SAML browser flow or organization SCIM bearer credential.
+ * - `runner_token`: the session belongs to the sandbox authenticated by a
+ *   current runner token with the required scope.
  */
 export const ORGANIZATION_RESOLVERS = [
   'project',
@@ -1555,6 +1573,7 @@ export const ORGANIZATION_RESOLVERS = [
   'personal',
   'invitation_token',
   'external_identity',
+  'runner_token',
 ] as const;
 
 /** How a route finds its organization, see {@link ORGANIZATION_RESOLVERS}. */
@@ -1562,13 +1581,14 @@ export type OrganizationResolver = (typeof ORGANIZATION_RESOLVERS)[number];
 
 /**
  * Resolvers that check no action of the matrix: the caller acts on their
- * own data or membership, or is admitted by an invitation or directory credential.
+ * own data or membership, or is admitted with an invitation, directory, or runner credential.
  */
 export const SELF_RESOLVERS: readonly OrganizationResolver[] = [
   'own_membership',
   'personal',
   'invitation_token',
   'external_identity',
+  'runner_token',
 ];
 
 /** HTTP methods of {@link ROUTE_ACCESS}. */
@@ -1625,17 +1645,15 @@ function sourceControlCallback(path: string): RouteAccess {
 }
 
 /**
- * The access rule of every route a signed-in browser calls: how it finds
- * its organization and which action it checks.
+ * The access rules for signed-in browser routes and runner turn admission.
  *
  * @remarks
- * Not listed, because their own credential decides: login, logout,
- * first-run setup, health, the runner routes (`/api/runner/...`, a runner
- * token), the routes in MODEL_GATEWAY_ROUTES (session and provider token)
- * and the git host webhooks (a signature). A server route missing
- * here is a bug: the server's tests compare this table with its routes.
+ * The parity test excludes login, logout, setup, health, signed webhooks,
+ * MODEL_GATEWAY_ROUTES and legacy runner routes that check their own credentials.
+ * Runner turn admission uses the sandbox bearer credential directly.
  */
 export const ROUTE_ACCESS: readonly RouteAccess[] = [
+  route('POST', '/api/runner/sessions/:sessionId/turn-admission', 'runner_token', null, 'new'),
   // The account.
   route('GET', '/api/auth/me', 'personal', null),
   route('PUT', '/api/auth/me/organization', 'own_membership', null, 'new'),
@@ -1920,6 +1938,15 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
     '/api/organizations/:id/secrets/:name',
     'organization',
     'organization.secrets.manage',
+    'new',
+  ),
+  route('GET', '/api/organizations/:id/usage', 'organization', 'budgets.read', 'new'),
+  route('GET', '/api/organizations/:id/usage/export', 'organization', 'budgets.read', 'new'),
+  route(
+    'PUT',
+    '/api/organizations/:id/usage/limits/:scope/:scopeId',
+    'organization',
+    'budgets.manage',
     'new',
   ),
   route('GET', '/api/organizations/:id/members', 'organization', 'organization.read', 'new'),

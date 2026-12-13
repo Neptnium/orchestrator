@@ -56,13 +56,12 @@ function row(
     type: subject.type,
     projectId: project.id,
     sessionId: summary.id,
-    pullRequest:
-      subject.type === 'needs_input'
-        ? null
-        : {
-            number: subject.pullRequestNumber,
-            url: `https://git.example.com/you/cctf-2/pull/${subject.pullRequestNumber}`,
-          },
+    pullRequest: !('pullRequestNumber' in subject)
+      ? null
+      : {
+          number: subject.pullRequestNumber,
+          url: `https://git.example.com/you/cctf-2/pull/${subject.pullRequestNumber}`,
+        },
     readAt: unread ? null : FIXTURE_NOW,
     createdAt: fixtureTime(FIXTURE_NOW_MINUTES - minutesAgo),
   });
