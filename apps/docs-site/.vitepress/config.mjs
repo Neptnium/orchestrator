@@ -141,6 +141,7 @@ export default defineConfig({
         collapsed: false,
         items: [
           { text: 'Sessions', link: '/use.html#sessions' },
+          { text: 'Private dev-server preview', link: '/docs/preview.html' },
           { text: 'Reviews', link: '/use.html#reviews' },
           { text: 'Automations', link: '/use.html#automations' },
           { text: 'Orchestrator', link: '/docs/orchestrator.html' },
@@ -156,6 +157,7 @@ export default defineConfig({
           { text: 'Upgrades', link: '/docs/upgrade.html' },
           { text: 'Observability', link: '/docs/observability.html' },
           { text: 'Scaling', link: '/operate.html#scaling' },
+          { text: 'Idle sandboxes', link: '/docs/sandbox-idle.html' },
         ],
       },
       {
