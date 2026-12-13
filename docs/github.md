@@ -1,23 +1,115 @@
-# Git host: GitHub App
+# Git host: GitHub
 
-How the server talks to GitHub: as a GitHub App, with short-lived tokens that
+How the server talks to GitHub: as GitHub Apps, with short-lived tokens that
 are each limited to one repository. Code: `apps/server/src/git-host/` (the
 `GitHostProvider` interface the rest of the server depends on) and
 `apps/server/src/github/` (the GitHub implementation). See also
-ARCHITECTURE.md, "Security model".
+ARCHITECTURE.md, "Security model", [protocol.md](protocol.md), "Source
+control" (providers, connections and their routes), and [gitlab.md](gitlab.md).
 
 **Status.** The server issues short-lived credentials for sandboxes, opens pull
-requests from sessions, and follows linked pull requests through this GitHub
-App integration. Postgres holds the pull request state, checks, reviews and
-mergeability used by the session automation and board.
+requests from sessions, and follows linked pull requests through a GitHub App
+configured with environment variables. Postgres holds the pull request state,
+checks, reviews and mergeability used by the session automation and board.
+Connecting Apps from the app (the one-click flow below) is specified in
+[protocol.md](protocol.md), "Source control"; the server implements it next. Until
+then, the environment variables are the way.
 
 ## Without GitHub
 
-Every setting below is optional. A server without them starts and works as
-before; `GitHostProvider.configured` is `false` and every operation fails with
-a `GitHostError` of kind `not_configured`.
+Everything below is optional. A server without a connection and without the
+variables starts and works as before: no repository has a git host, and every
+operation fails with a `GitHostError` of kind `not_configured`.
 
-## Create the GitHub App
+## Connect GitHub from the app
+
+The way to connect GitHub: one click creates a GitHub App with exactly the
+permissions the server needs, then GitHub's own page installs it.
+
+1. **Settings, Source control, Connect GitHub.** Choose github.com or the URL of
+   a GitHub Enterprise Server, then the account that will own the App: yours,
+   or an organisation you own. The name is optional (a random one is
+   proposed; GitHub App names are unique and at most 34 characters).
+2. **Create GitHub App.** The browser takes you to GitHub with the App
+   described in advance (a "manifest"): its name, its pages on this server,
+   its permissions and events. Check the name and click "Create GitHub App".
+3. **Back on the server.** GitHub sends you back with a one-time code; the
+   server exchanges it for the App's id, private key, client secret and
+   webhook secret, stores the secrets encrypted, and takes you straight to
+   the App's installation page.
+4. **Install.** Choose the account and **selected repositories**: the server
+   can only ever reach the repositories the installation includes. GitHub
+   sends you back to the settings page, where the connection is "connected"
+   and lists its installations. Add or remove repositories on GitHub at any
+   time; the server follows (GitHub calls the setup URL again and sends an
+   `installation_repositories` event).
+
+**What the server needs for it.**
+
+- `ORCH_ENVIRONMENT_KEY` (apps/server/README.md, "Environment values"): the
+  App's secrets are sealed with it. Without it the button explains why it is
+  disabled, and nothing is created on GitHub.
+- The URLs given to GitHub are on the server's public origin:
+  `ORCH_PUBLIC_ORIGIN` when it is set (behind a reverse proxy, set it to the
+  browser-facing `https` origin), else the origin the browser used.
+- Webhooks only on `https`: GitHub cannot deliver to a server reached on
+  plain `http` (a local install). The App is then created with its webhook
+  inactive and the server polls, which only costs time.
+
+**What the App gets.** The permissions of "Least privilege" below and
+nothing more (`GITHUB_APP_PERMISSIONS`):
+
+| Permission      | Level          | Used for                                       |
+| --------------- | -------------- | ---------------------------------------------- |
+| Metadata        | Read           | Always granted by GitHub. Repository lookup.   |
+| Contents        | Read and write | Credentials for clone, fetch and push.         |
+| Pull requests   | Read and write | Open pull requests; read reviews and comments. |
+| Checks          | Read           | Check runs of a commit.                        |
+| Commit statuses | Read           | Combined status of a commit.                   |
+
+Not asked: Actions and Workflows. Nothing in the server uses them, and a
+sandbox's token carries `contents` alone, so a worker cannot push a change
+to `.github/workflows` either way. Events: pull requests, pull request
+reviews, review comments and review threads, check runs, check suites,
+statuses and pushes (`GITHUB_APP_EVENTS`), each covered by one of these
+permissions; GitHub adds installation events to every App.
+
+**Several Apps.** Connect one App per account or organisation, or per GitHub
+Enterprise Server. The App that serves a repository is the one installed on
+that repository itself (all repositories of its owner, or this one among
+the selected). The server keeps each installation's selected repositories
+for this. Between two such Apps, the one connected from the app comes before
+the environment's. When GitHub says the App is not installed on the
+repository, the next App on the same host is tried ([protocol.md](protocol.md),
+"Which connection serves a repository"). So adding an App on a few
+repositories leaves the others to the App that already served them.
+
+**What a connection declares.** A GitHub connection is a source control
+connection of provider `github` and VCS `git`, with every capability
+(fetch and push credentials, branches, change requests, checks, reviews,
+webhooks), but `webhooks` only when GitHub gave the App a webhook secret. An
+installation token is bound to the repository it names, so GitHub declares
+`repository_push`
+([protocol.md](protocol.md), "Providers, VCS and capabilities"). The
+server's `GitHubGitHostProvider` is its git implementation ("The server
+side: `SourceControlProvider` and `GitHostProvider`").
+
+**Removing.** "Remove" in the settings takes the connection out of use at
+once, then deletes it and its secrets once the installation tokens it handed
+to sandboxes have expired (an hour at most: GitHub cannot revoke them by id;
+[protocol.md](protocol.md), "Removing a connection"). The App itself stays on GitHub with its installations: delete it
+there (the App's page, "Advanced", "Delete GitHub App") to revoke it
+entirely.
+
+## Alternative: environment variables
+
+An App created by hand and configured with `ORCH_GITHUB_*` variables keeps
+working. It appears in the settings as a read-only connection, and is the
+fallback when both serve a repository's host: an App connected from the app
+that is installed on the repository's owner wins
+([protocol.md](protocol.md), "The environment's GitHub App").
+
+### Create the GitHub App by hand
 
 1. On GitHub: Settings, Developer settings, GitHub Apps, New GitHub App.
 2. Repository permissions. Grant what you want the server to be able to do;
@@ -31,24 +123,24 @@ a `GitHostError` of kind `not_configured`.
    | Pull requests   | Read and write | Open pull requests; read reviews and comments. |
    | Checks          | Read           | Check runs of a commit.                        |
    | Commit statuses | Read           | Combined status of a commit.                   |
-   | Actions         | Read           | Only if a caller asks credentials for CI logs. |
-   | Workflows       | Write          | Only if workers must change workflow files.    |
+   | Actions         | Read           | Not used by the server today.                  |
+   | Workflows       | Write          | Not used by the server today.                  |
 
 3. Generate a private key (a `.pem` file is downloaded) and note the App id.
 4. Install the App on the account, on **selected repositories**: the server
    can only ever reach repositories the installation includes.
 
-## Configuration
+### Configuration
 
-| Variable                           | Meaning                                                                                                                              |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `ORCH_GIT_HOST`                    | `github` or `none`. Default: `github` when the App id or key is set, otherwise `none`.                                               |
-| `ORCH_GITHUB_APP_ID`               | App id (or client id). Required for GitHub.                                                                                          |
-| `ORCH_GITHUB_APP_PRIVATE_KEY`      | The private key, PEM text. Newlines may be written as `\n` to keep it on one line.                                                   |
-| `ORCH_GITHUB_APP_PRIVATE_KEY_FILE` | Path of the `.pem` file, instead of the variable above. Set one of the two, not both.                                                |
-| `ORCH_GITHUB_API_URL`              | REST API base URL. Default `https://api.github.com`; GitHub Enterprise Server: `https://HOST/api/v3`.                                |
-| `ORCH_GITHUB_HOST`                 | Host of repository URLs (`https://HOST/owner/name`). Default `github.com`, or the host of the API URL when that is not github.com's. |
-| `ORCH_GITHUB_WEBHOOK_SECRET`       | Secret that signs webhook deliveries, 16 characters or more. Optional. Without it the server polls.                                  |
+| Variable                           | Meaning                                                                                                                                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ORCH_GIT_HOST`                    | `github` or `none`: whether the environment configures an App. Default: `github` when the App id or key is set, otherwise `none`. Connections made from the app work either way. |
+| `ORCH_GITHUB_APP_ID`               | App id (or client id). Required for GitHub.                                                                                                                                      |
+| `ORCH_GITHUB_APP_PRIVATE_KEY`      | The private key, PEM text. Newlines may be written as `\n` to keep it on one line.                                                                                               |
+| `ORCH_GITHUB_APP_PRIVATE_KEY_FILE` | Path of the `.pem` file, instead of the variable above. Set one of the two, not both.                                                                                            |
+| `ORCH_GITHUB_API_URL`              | REST API base URL. Default `https://api.github.com`; GitHub Enterprise Server: `https://HOST/api/v3`.                                                                            |
+| `ORCH_GITHUB_HOST`                 | Host of repository URLs (`https://HOST/owner/name`). Default `github.com`, or the host of the API URL when that is not github.com's.                                             |
+| `ORCH_GITHUB_WEBHOOK_SECRET`       | Secret that signs webhook deliveries, 16 characters or more. Optional. Without it the server polls.                                                                              |
 
 The server refuses to start when the configuration is incomplete or the key
 does not parse; the message names the variable and never quotes its value.
@@ -57,15 +149,17 @@ none of them is checked unless GitHub is selected. A plain `http://`
 API URL is accepted (tests use it) with a warning in the logs: tokens would
 travel in clear text.
 
-`ORCH_GITHUB_HOST` decides which repositories are GitHub's: only a URL
+`ORCH_GITHUB_HOST` decides which repositories are this App's: only a URL
 `https://<that host>/<owner>/<name>` (with or without `.git`) designates one
 (`GitHostProvider.repositoryOf`). No subdomain, no other port, no other
 scheme. This is a security boundary, not a convenience: git sends a
 credential to the host of the URL it asked about, so a session whose
 repository is `https://elsewhere.example/acme/widgets` must never be given a
-GitHub token for `acme/widgets`. For such a session the server has no git
-host: no credential, no pull request, and the session works as it does
-without GitHub.
+GitHub token for `acme/widgets`. A connection made from the app follows the
+same rule with the host of its base URL (`selectSourceControlConnection`). For a
+session whose repository no App's host matches, the server has no git host:
+no credential, no pull request, and the session works as it does without
+GitHub.
 
 **With compose**, put these variables in the secrets file (`.env.secrets`,
 see `ORCH_SECRETS_FILE` in `deploy/compose/.env.example`), not in `.env`: the
@@ -167,12 +261,18 @@ enforced by the server; a runner is not trusted to apply any of them.
    sandbox's session, an unknown one and a malformed id get the same answer.
 2. **Which repository.** The one of the session row, which is its project's.
    The repository the request names is only compared with it. And only when
-   that URL is on `ORCH_GITHUB_HOST`.
+   a connection serves that URL ([protocol.md](protocol.md), "Which
+   connection serves a repository"): its host is the App's.
 3. **Which access.** One permission, on the repository's content: read to
    fetch; write to push, for a worker session that has a branch. Never a
    permission on pull requests, workflows or settings. The answer of the git
    host client is checked once more before it leaves: anything but that one
-   permission is not handed out.
+   permission is not handed out. When GitHub refuses the write token (an
+   installation without write access to contents), the same request is
+   answered with a read token, and the refusal is remembered for the
+   repository for an hour (`isPushRefusalActive`). A worker, which asks for
+   write access even to clone, keeps reading the repository
+   ([protocol.md](protocol.md), "Git credentials", "Errors").
 4. **One token per request.** Each answer is a new token, asked `exclusive`.
    Two sandboxes of the same repository never hold the same one, and the
    server never answers a request with a token it issued before. A token
@@ -264,7 +364,7 @@ Code: `apps/server/src/pull-requests/`.
 
 | What happened                                                                 | Code                             |
 | ----------------------------------------------------------------------------- | -------------------------------- |
-| No GitHub App configured, or the repository is not on `ORCH_GITHUB_HOST`      | `not_configured`                 |
+| No connection serves the repository (no App, or not on an App's host)         | `not_configured`                 |
 | The session is not a worker; the App may not write pull requests              | `forbidden`                      |
 | The session has no branch; nothing was pushed to it yet                       | `no_branch`                      |
 | The App is not installed on the repository                                    | `repository_unavailable`         |
@@ -333,7 +433,10 @@ Every failure is a `GitHostError` with a `kind`:
 ## Secrets
 
 - The private key (whole, and line by line) and the webhook secret are
-  registered with the server's redactor at start. Every token is registered
+  registered with the server's redactor at start. Those of an App connected
+  from the app (and its client secret) are registered when GitHub returns
+  them, and at each start when the server opens them; in Postgres they are
+  sealed ([protocol.md](protocol.md), "Secrets at rest"). Every token is registered
   the moment GitHub returns it, before anything else can see it. A log line
   or a stored event that contains one shows `[redacted]`, including an event
   in which an agent printed its git remote.
@@ -384,16 +487,16 @@ A later sync request also searches that branch for a new pull request.
 
 **What one sync reads**, one call after the other:
 
-| Part                     | Call                                       | Token permission      |
-| ------------------------ | ------------------------------------------ | --------------------- |
-| the repository (once)    | `getRepository`                            | `metadata: read`      |
-| the pull request to link | `findPullRequestsByHead` (until linked)    | `pull_requests: read` |
-| state, mergeability      | `getPullRequest`                           | `pull_requests: read` |
-| commits                  | `listPullRequestCommits`                   | `pull_requests: read` |
-| check runs of the head   | `listCheckRuns`                            | `checks: read`        |
-| statuses of the head     | `getCombinedStatus`                        | `statuses: read`      |
-| reviews                  | `listReviews`                              | `pull_requests: read` |
-| review comments          | `listReviewComments`, only with the toggle | `pull_requests: read` |
+| Part                     | Call                                                  | Token permission      |
+| ------------------------ | ----------------------------------------------------- | --------------------- |
+| the repository (once)    | `getRepository`                                       | `metadata: read`      |
+| the pull request to link | `findPullRequestsByHead` (until linked)               | `pull_requests: read` |
+| state, mergeability      | `getPullRequest`                                      | `pull_requests: read` |
+| commits                  | `listPullRequestCommits`                              | `pull_requests: read` |
+| check runs of the head   | `listCheckRuns` (through `listPullRequestChecks`)     | `checks: read`        |
+| statuses of the head     | `getCombinedStatus` (through `listPullRequestChecks`) | `statuses: read`      |
+| reviews                  | `listReviews`                                         | `pull_requests: read` |
+| review comments          | `listReviewComments`, only with the toggle            | `pull_requests: read` |
 
 An App without `Checks` or `Commit statuses` permission still works: that
 part is left out (the checks then read `none`), logged once, and asked again
@@ -471,17 +574,26 @@ transaction back.
 
 ## Webhook
 
-`POST /api/webhooks/github` receives the App's webhook deliveries. It is the
-one route besides login and health that needs no login session: each
-delivery is authenticated by its `X-Hub-Signature-256` header, the HMAC
-SHA-256 of the body keyed with `ORCH_GITHUB_WEBHOOK_SECRET`
-(`verifyWebhookSignature`, constant-time comparison, on the bytes exactly as
-received).
+`POST /api/webhooks/github` receives the deliveries of the `ORCH_GITHUB_*`
+App, and `POST /api/webhooks/github/:connectionId` those of an App connected
+from the app (`gitHubAppWebhookPath`). They are the routes besides login and
+health that need no login session: each delivery is authenticated by its
+`X-Hub-Signature-256` header, the HMAC SHA-256 of the body keyed with the
+App's webhook secret, `ORCH_GITHUB_WEBHOOK_SECRET` or the one GitHub
+generated for a connection (`verifyWebhookSignature`, constant-time
+comparison, on the bytes exactly as received). An unknown connection
+answers 404.
 
-Set it up on the GitHub App: webhook URL `https://YOUR-HOST/api/webhooks/github`,
-content type `application/json`, the secret, and the events "Pull requests",
-"Pull request reviews", "Pull request review comments", "Pull request review
-threads", "Check runs", "Check suites", "Statuses" and "Pushes".
+An App connected from the app has its webhook set up by its manifest. For
+the App of the environment, set it up on GitHub: webhook URL
+`https://YOUR-HOST/api/webhooks/github`, content type `application/json`, the
+secret, and the events "Pull requests", "Pull request reviews", "Pull request
+review comments", "Pull request review threads", "Check runs", "Check
+suites", "Statuses" and "Pushes".
+
+`installation` and `installation_repositories` deliveries (GitHub sends them
+to every App) make the server read the App's installations again, with the
+App's own JWT: like every delivery, a hint, never data.
 
 A delivery is a hint, never data: nothing of it is stored. The server
 selects the followed sessions of the delivery's repository by the pull
@@ -524,6 +636,11 @@ it issue tokens in either form GitHub has used (40 characters, or the
 `node:` modules and runs under plain Node, so a later change can start it as
 its own process for the end-to-end test.
 
+The one-click flow adds to the fake what it calls: the manifest conversion
+(`POST /app-manifests/{code}/conversions`, a code valid once and for an
+hour, a new key pair per App), the App's installations (`GET /app`,
+`GET /app/installations`), and several Apps at once.
+
 The server's side of sandbox credentials and pull requests is tested in
 `apps/server/test/git-credentials.int.test.ts`,
 `apps/server/test/pull-request-opening.int.test.ts` and
@@ -554,6 +671,9 @@ GitHub and scripted runners.
   instances each keep their own, which costs requests, not correctness.
 - Write operations other than opening a pull request (comment, merge, update
   a branch) and the GraphQL API.
+- The one-click flow is specified, not built yet (see Status). Its GitHub
+  Enterprise Server URLs (`/settings/apps/new` and the API under `/api/v3`)
+  follow github.com's and are not confirmed on a real server.
 - Not run against github.com or a GitHub Enterprise Server: every test uses
   the fake. In particular it is not known whether GitHub's ETag changes when
   only the pagination of a list changes, nor whether its 304 carries a `Link`

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { hasDefinedField, IdSchema, RepoUrlSchema, TimestampSchema } from './common.js';
 import { ProjectSettingsPatchSchema, ProjectSettingsSchema } from './project-settings.js';
+import { ProjectSourceControlSchema } from './source-control.js';
 
 /*
  * Projects: a repository and its settings. Sessions belong to a project, or
@@ -104,6 +105,15 @@ export const ProjectSchema = z.object({
   updatedAt: TimestampSchema,
   /** When the project was archived, or null. */
   archivedAt: TimestampSchema.nullable().default(null),
+  /**
+   * The source control connection that serves the repository
+   * (`selectSourceControlConnection`): its provider, VCS, status and
+   * capabilities, or null when none does (no credential, no pull request).
+   * Optional rather than defaulted, so code that builds a `Project` keeps
+   * compiling until it sets the field: absent means the server does not say
+   * (it predates source control connections).
+   */
+  sourceControl: ProjectSourceControlSchema.nullable().optional(),
 });
 
 /** A project as returned by the API. */

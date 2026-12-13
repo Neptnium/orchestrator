@@ -141,7 +141,7 @@ describe('openedPullRequestDetail', () => {
     expect(detailOf({ number: 0 })).toBeNull();
     // A git host the protocol does not know.
     expect(detailOf({}, 'none')).toBeNull();
-    expect(detailOf({}, 'gitlab')).toBeNull();
+    expect(detailOf({}, 'bitbucket')).toBeNull();
   });
 });
 

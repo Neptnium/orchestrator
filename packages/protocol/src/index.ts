@@ -6,7 +6,8 @@
  * requests, session automation, the activity timeline, reviews,
  * notifications, the orchestrator agent's tools, the live browser, project
  * settings, scripts, environment variables, cues, scheduled automations,
- * artifacts, runner token scopes and the agent credential route.
+ * artifacts, runner token scopes, the agent credential route, source
+ * control connections and GitLab merge requests.
  *
  * @packageDocumentation
  */
@@ -26,6 +27,7 @@ export * from './environment.js';
 export * from './events.js';
 export * from './frames.js';
 export * from './git.js';
+export * from './merge-requests.js';
 export * from './naming.js';
 export * from './notifications.js';
 export * from './orchestrator.js';
@@ -42,6 +44,7 @@ export * from './runner-tokens.js';
 export * from './scheduled-automations.js';
 export * from './scripts.js';
 export * from './session-meta.js';
+export * from './source-control.js';
 export * from './status.js';
 export * from './timeline.js';
 export * from './usage.js';

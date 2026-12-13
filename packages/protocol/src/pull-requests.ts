@@ -14,11 +14,14 @@ import {
 } from './board.js';
 import { HttpsUrlSchema, TimestampSchema } from './common.js';
 import { GitCommitSummarySchema, GitRefTextSchema, GitShaSchema } from './git.js';
+import { SOURCE_CONTROL_PROVIDER_PROFILES, SOURCE_CONTROL_PROVIDERS } from './source-control.js';
 
 /*
- * Pull requests: the full DTO of the Info panel, built by the server from
- * what its git host client returns (`GitHostProvider`), and the request to
- * open one. The sidebar and the board keep the minimal
+ * Pull requests: the change requests of source control (GitHub's pull
+ * requests, GitLab's merge requests). The full DTO of the Info panel, built
+ * by the server from what the provider of the session's repository returns
+ * (`GitHostProvider`, see docs/protocol.md, "Source control"), and the
+ * request to open one. The sidebar and the board keep the minimal
  * `SessionPullRequest` of `board.ts`; {@link toSessionPullRequest} maps the
  * full DTO onto it, so both always agree.
  */
@@ -29,8 +32,18 @@ export const MAX_PULL_REQUEST_TITLE_LENGTH = 256;
 /** Longest pull request description, in characters (the git host's limit). */
 export const MAX_PULL_REQUEST_BODY_LENGTH = 65_536;
 
-/** Git hosts a pull request can live on. */
-export const GIT_HOSTS = ['github'] as const;
+/**
+ * Providers a pull request (a change request) can live on: the source
+ * control providers of `source-control.ts`, under the name this field had
+ * when GitHub was the only one.
+ *
+ * @remarks
+ * `gitlab` was added with source control connections: a client that only
+ * knew `github` fails to parse a GitLab merge request, which only a server
+ * with a GitLab connection sends, and the web app ships with its server. A
+ * later provider is added here the same way.
+ */
+export const GIT_HOSTS = SOURCE_CONTROL_PROVIDERS;
 
 /** Schema of a git host. */
 export const GitHostSchema = z.enum(GIT_HOSTS);
@@ -39,7 +52,10 @@ export const GitHostSchema = z.enum(GIT_HOSTS);
 export type GitHost = z.infer<typeof GitHostSchema>;
 
 /** Names of the git hosts, as buttons show them ("View on GitHub"). */
-export const GIT_HOST_LABELS: Readonly<Record<GitHost, string>> = { github: 'GitHub' };
+export const GIT_HOST_LABELS: Readonly<Record<GitHost, string>> = {
+  github: SOURCE_CONTROL_PROVIDER_PROFILES.github.label,
+  gitlab: SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.label,
+};
 
 /**
  * How a pull request came to be linked to a session.
@@ -390,6 +406,43 @@ export function mergeabilityOf(host: {
   if (host.mergeable === false || host.state === 'conflicting') return 'conflicting';
   return host.mergeable === true ? 'mergeable' : 'unknown';
 }
+
+/** Schema of a numeric identifier of the provider (a project, a pipeline), as text. */
+const ProviderNumericIdSchema = z.string().regex(/^\d{1,20}$/, 'Expected a numeric id');
+
+/**
+ * Schema of where the checks of a pull request are read: the provider
+ * reports it with the pull request (`getPullRequest`), and its check lookup
+ * receives it back (`listPullRequestChecks`), so the checks always belong to
+ * that pull request, never to whatever else ran on a commit.
+ *
+ * @remarks
+ * - `commit` (GitHub): the check runs and commit statuses of the head
+ *   commit `sha`.
+ * - `pipeline` (GitLab): the merge request's head pipeline: its project
+ *   (`projectId`, where the pipeline runs), `pipelineId`, and `sha`, the
+ *   commit the pipeline ran on. For a merged-results pipeline, that commit
+ *   is a temporary merge commit, not the head of the source branch.
+ * - `none`: nothing ran for the pull request yet (no head pipeline, or one
+ *   the connection's user cannot see): no checks.
+ *
+ * Server-side: a field of the provider's pull request and the input of its
+ * check lookup, not of a REST body. See docs/protocol.md, "The server
+ * side".
+ */
+export const PullRequestChecksSourceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('commit'), sha: GitShaSchema }),
+  z.object({
+    kind: z.literal('pipeline'),
+    projectId: ProviderNumericIdSchema,
+    pipelineId: ProviderNumericIdSchema,
+    sha: GitShaSchema,
+  }),
+  z.object({ kind: z.literal('none') }),
+]);
+
+/** Where the checks of a pull request are read, see {@link PullRequestChecksSourceSchema}. */
+export type PullRequestChecksSource = z.infer<typeof PullRequestChecksSourceSchema>;
 
 /** Most commits one pull request DTO lists (the git host lists no more). */
 export const MAX_PULL_REQUEST_COMMITS = 250;
