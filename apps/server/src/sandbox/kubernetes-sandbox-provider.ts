@@ -347,6 +347,7 @@ export class KubernetesSandboxProvider implements SandboxProvider {
    * Completes cleanup for this provider, which never creates account credential volumes.
    * @param accountId - Agent account id.
    * @param signal - Cancellation signal of the caller.
+   * @returns A resolved promise if cleanup has not been cancelled.
    * @throws Error if the caller cancelled cleanup.
    */
   removeAgentHome(accountId: string, signal?: AbortSignal): Promise<void> {
@@ -374,6 +375,8 @@ export class KubernetesSandboxProvider implements SandboxProvider {
         automountServiceAccountToken: false,
         enableServiceLinks: false,
         restartPolicy: 'Never',
+        // The Pod sandbox's init process reaps orphaned tool processes.
+        shareProcessNamespace: true,
         schedulingGates: [{ name: START_GATE }],
         securityContext: { fsGroup: 1001, fsGroupChangePolicy: 'OnRootMismatch' },
         volumes: [{ name: DATA_VOLUME, persistentVolumeClaim: { claimName } }],
@@ -618,10 +621,6 @@ export class KubernetesSandboxProvider implements SandboxProvider {
     } catch (error) {
       // Admission responses can quote submitted environment values. Avoid
       // carrying the raw response or request error anywhere outside the client.
-      console.error(
-        error instanceof Error ? error.name : typeof error,
-        error instanceof Error ? error.stack?.split('\n').slice(1, 4) : [],
-      );
       const status = error instanceof ApiException ? error.code : null;
       const message = signal.aborted
         ? 'request cancelled or timed out'

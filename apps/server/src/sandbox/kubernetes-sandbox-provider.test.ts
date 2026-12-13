@@ -1,5 +1,5 @@
 import type { V1NetworkPolicy, V1PersistentVolumeClaim, V1Pod } from '@kubernetes/client-node';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startFakeKubernetes } from '../../test/fake-kubernetes.js';
 import { KubernetesSandboxProvider } from './kubernetes-sandbox-provider.js';
 import type { SandboxSpec } from './sandbox-provider.js';
@@ -107,6 +107,7 @@ describe('KubernetesSandboxProvider over HTTP', () => {
       automountServiceAccountToken: false,
       enableServiceLinks: false,
       restartPolicy: 'Never',
+      shareProcessNamespace: true,
       schedulingGates: [{ name: 'orch.start' }],
       securityContext: { fsGroup: 1001 },
       volumes: [{ name: 'sandbox-data', persistentVolumeClaim: { claimName: volumeRef } }],
@@ -247,9 +248,15 @@ describe('KubernetesSandboxProvider over HTTP', () => {
       response.end(JSON.stringify({ message: token }));
       return true;
     });
-    await expect(provider.create(spec)).rejects.toThrow('HTTP 422');
-    const rejected = await provider.create(spec).catch((error: unknown) => error);
-    expect(String(rejected)).not.toContain(token);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(provider.create(spec)).rejects.toThrow('HTTP 422');
+      const rejected = await provider.create(spec).catch((error: unknown) => error);
+      expect(String(rejected)).not.toContain(token);
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
     const resources = api.store(namespace);
     const priorClaim = [...resources.persistentvolumeclaims.values()][0];
     api.intercept(undefined);

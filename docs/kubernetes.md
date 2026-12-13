@@ -11,8 +11,10 @@ Docker's account credential volumes.
 
 Use a separate database for a separate installation. Before switching an
 existing installation between providers, stop and delete the old provider's
-sandboxes. The selection applies to the whole server and there is no workspace
-migration between Docker volumes and Kubernetes claims.
+sandboxes. Before switching from Docker to Kubernetes, also remove CLI sign-in
+accounts so Docker can delete their credential volumes. The selection applies to
+the whole server and there is no workspace migration between Docker volumes and
+Kubernetes claims.
 
 ## Settings
 
@@ -36,6 +38,9 @@ has no per-Pod PID resource field. Set the sandbox nodes' kubelet
 the installation's `ORCH_SANDBOX_PIDS_LIMIT` value (512 by default). Swap
 behavior is also controlled by the kubelet. `ORCH_MAX_SANDBOXES` still limits
 the number of active sandboxes in Postgres.
+
+The sandbox Pod uses a shared process namespace so the Pod's pause process
+can reap orphaned tool processes. The runner receives shutdown signals directly.
 
 The cluster must support Pod scheduling gates (stable in Kubernetes 1.30),
 enforce Kubernetes NetworkPolicy, and have a working ReadWriteOnce storage
