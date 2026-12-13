@@ -135,6 +135,7 @@ describe('opening the audit log', () => {
       'Agent accounts',
       'Tokens',
       'Notifications',
+      'Data',
       'Source control',
       'Audit log',
       'Single sign-on',
@@ -172,7 +173,7 @@ describe('the table', () => {
     );
   });
 
-  it("shows a newer server's action by its code", async () => {
+  it('uses codes for unknown actions and target kinds', async () => {
     await openPage({
       mock: {
         auditEvents: [
