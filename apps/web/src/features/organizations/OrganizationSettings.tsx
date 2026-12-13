@@ -22,6 +22,7 @@ import {
 import { organizationErrorText, organizationsApi } from './api';
 import { Invitations } from './Invitations';
 import { Members } from './Members';
+import { Policies } from './Policies';
 
 /** Information shared by the settings views for the currently selected organization. */
 export interface OrganizationSettingsProps {
@@ -38,7 +39,7 @@ export interface OrganizationSettingsProps {
 export function OrganizationSettings({
   section,
 }: {
-  section: 'general' | 'members' | 'invitations';
+  section: 'general' | 'members' | 'invitations' | 'policies';
 }) {
   const { data: me } = useQuery(meQuery());
   const current = me?.currentOrganization;
@@ -50,7 +51,12 @@ export function OrganizationSettings({
   );
   const organization =
     current == null ? null : { ...current, name: membership?.name ?? current.name };
-  const title = { general: 'General', members: 'Members', invitations: 'Invitations' }[section];
+  const title = {
+    general: 'General',
+    members: 'Members',
+    invitations: 'Invitations',
+    policies: 'Policies',
+  }[section];
   const description = {
     general:
       organization === null
@@ -59,6 +65,8 @@ export function OrganizationSettings({
     members:
       'Owners manage the organization. Admins manage members, invitations and project settings. Members work in sessions. Viewers can read project activity.',
     invitations: 'Invite people by email and share their invitation link directly.',
+    policies:
+      'Set requirements for projects in this organization. Projects with settings violations cannot start new sessions.',
   }[section];
 
   return (
@@ -77,6 +85,12 @@ export function OrganizationSettings({
         <General key={organization.id} organization={organization} actor={actor} />
       ) : section === 'members' ? (
         <Members key={organization.id} organization={organization} actor={actor} />
+      ) : section === 'policies' ? (
+        <Policies
+          key={organization.id}
+          organizationId={organization.id}
+          canEdit={actionReason(actor, 'organization.policies.manage') === null}
+        />
       ) : (
         <Invitations key={organization.id} organization={organization} actor={actor} />
       )}

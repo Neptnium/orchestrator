@@ -376,13 +376,15 @@ export type RunnerEnvironmentResponse = z.infer<typeof RunnerEnvironmentResponse
  * is refused (see {@link RUNNER_AUTH_ERROR_CODES}); the route needs the
  * `events` scope. `not_found`: no such
  * session, or it is not attached to the token's sandbox (one code for both).
- * `session_closed`: the session ended. `internal`: anything else, for
+ * `session_closed`: the session ended. `policy_violation`: project MCP
+ * settings no longer meet policy. `internal`: anything else, for
  * example a value that cannot be decrypted; the runner may ask again.
  */
 export const RUNNER_ENVIRONMENT_ERROR_CODES = [
   ...RUNNER_AUTH_ERROR_CODES,
   'not_found',
   'session_closed',
+  'policy_violation',
   'internal',
 ] as const;
 
@@ -398,6 +400,7 @@ export const RUNNER_ENVIRONMENT_HTTP_STATUS: Readonly<Record<RunnerEnvironmentEr
     ...RUNNER_AUTH_HTTP_STATUS,
     not_found: 404,
     session_closed: 410,
+    policy_violation: 403,
     internal: 500,
   };
 

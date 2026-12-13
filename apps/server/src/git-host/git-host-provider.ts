@@ -628,6 +628,19 @@ export interface GitHostProvider {
     options?: GitHostCallOptions,
   ): Promise<Branch | null>;
 
+  /**
+   * Verifies that the host requires current-head approval before merging into a branch.
+   * @param repository - Canonical repository.
+   * @param branch - Base branch of worker pull requests.
+   * @param options - Host call deadline.
+   * @returns True when the branch requires approval and allows no bypass.
+   */
+  requiresPullRequestReview?(
+    repository: RepositoryRef,
+    branch: string,
+    options?: GitHostCallOptions,
+  ): Promise<boolean>;
+
   /** Reads one pull request, with its mergeability. */
   getPullRequest(
     repository: RepositoryRef,

@@ -43,6 +43,8 @@ export interface KubernetesSandboxConfig {
   serverPort: number;
   /** Requested capacity of each workspace PVC in MiB. */
   volumeMiB: number;
+  /** Whether the storage provisioner guarantees the requested claim quota. */
+  volumeQuotaEnforced?: boolean;
   /** StorageClass to request. If absent, the cluster chooses its default class. */
   storageClass: string | undefined;
   /** Optional CIDR destinations for additional TCP egress from sandboxes. */
@@ -63,6 +65,17 @@ const EMPTY_STATE = {
   startedAt: null,
   finishedAt: null,
 } satisfies Omit<SandboxState, 'status'>;
+
+// Quantity strings returned for byte requests can be canonicalized to binary or
+// decimal SI. Unknown formats must never be treated as smaller than the cap.
+function storageBytes(quantity: string | undefined): number {
+  const match = /^(\d+)([EPTGMK]i|[EPTGMk])?$/.exec(quantity ?? '');
+  if (match === null) return Infinity;
+  const suffix = match[2];
+  if (suffix === undefined) return Number(match[1]);
+  const exponent = 'KMGTPE'.indexOf(suffix[0]?.toUpperCase() ?? '') + 1;
+  return Number(match[1]) * (suffix.endsWith('i') ? 1024 : 1000) ** exponent;
+}
 
 type Resource = { metadata?: V1ObjectMeta };
 type Operation = 'create' | 'start' | 'stop' | 'inspect' | 'remove' | 'list' | 'remove-agent-home';
@@ -134,6 +147,14 @@ export class KubernetesSandboxProvider implements SandboxProvider {
       // Fail closed: no egress proxy or isolated network exists here yet.
       throw new KubernetesSandboxError('create', sandboxId, RESTRICTED_EGRESS_UNSUPPORTED);
     }
+    const diskBytes = spec.resources.diskBytes;
+    if (diskBytes !== undefined && this.config.volumeQuotaEnforced !== true) {
+      throw new KubernetesSandboxError(
+        'create',
+        sandboxId,
+        'disk policy requires a quota-enforcing storage class',
+      );
+    }
     const pod = this.address('create', sandboxId);
     if (spec.agentHome !== undefined) {
       throw new KubernetesSandboxError(
@@ -147,7 +168,7 @@ export class KubernetesSandboxProvider implements SandboxProvider {
     const existing = await this.readPod('create', sandboxId, signal);
     this.assertAttempt(existing, spec);
 
-    await this.ensure(
+    const claim = await this.ensure(
       sandboxId,
       'persistent volume claim',
       (options) =>
@@ -159,7 +180,14 @@ export class KubernetesSandboxProvider implements SandboxProvider {
               spec: {
                 accessModes: ['ReadWriteOnce'],
                 storageClassName: this.config.storageClass,
-                resources: { requests: { storage: `${String(this.config.volumeMiB)}Mi` } },
+                resources: {
+                  requests: {
+                    storage:
+                      diskBytes === undefined
+                        ? `${String(this.config.volumeMiB)}Mi`
+                        : String(diskBytes),
+                  },
+                },
               },
             },
           },
@@ -168,6 +196,18 @@ export class KubernetesSandboxProvider implements SandboxProvider {
       (options) => this.core.readNamespacedPersistentVolumeClaim(pvc, options),
       signal,
     );
+    if (
+      diskBytes !== undefined &&
+      (storageBytes(claim.spec?.resources?.requests?.['storage']) > diskBytes ||
+        (claim.status?.capacity?.['storage'] !== undefined &&
+          storageBytes(claim.status.capacity['storage']) > diskBytes))
+    ) {
+      throw new KubernetesSandboxError(
+        'create',
+        sandboxId,
+        'workspace claim is above the disk policy limit',
+      );
+    }
     await this.ensure(
       sandboxId,
       'network policy',
@@ -397,6 +437,11 @@ export class KubernetesSandboxProvider implements SandboxProvider {
     const resources = {
       cpu: `${String(Math.round(spec.resources.cpus * 1000))}m`,
       memory: String(spec.resources.memoryBytes),
+      ...(spec.resources.diskBytes === undefined
+        ? {}
+        : {
+            'ephemeral-storage': String(spec.resources.diskBytes),
+          }),
     };
     return {
       metadata: { name, labels },

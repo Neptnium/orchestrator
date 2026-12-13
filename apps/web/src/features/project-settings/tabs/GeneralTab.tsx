@@ -1,5 +1,6 @@
 import {
   BranchPrefixSchema,
+  ProjectSettingsPatchSchema,
   GitBranchNameSchema,
   ProjectNameSchema,
   workerBranchName,
@@ -12,6 +13,7 @@ import { Button } from '../../../ui/Button';
 import { Spinner } from '../../../ui/Spinner';
 import { TextField } from '../../../ui/TextField';
 import { Toggle } from '../../../ui/Toggle';
+import { PolicyResourceFields, readResourceFields } from '../../organizations/PolicyResourceFields';
 import { InlineEditor, PencilButton, SettingRow } from '../controls';
 import { FieldMessage, SectionTitle, TabScroll } from '../layout';
 import { useProjectPatch } from '../project-patch';
@@ -411,6 +413,75 @@ function AutoReviewRow({ project }: RowProps) {
   );
 }
 
+function SandboxLimits({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  const [error, setError] = useState<string | null>(null);
+  const resources = project.settings.sandboxResources;
+  const hosts = project.settings.egress.allowedHosts.join(', ');
+  return (
+    <details className="my-4 rounded-control border border-line p-3">
+      <summary className="cursor-pointer font-medium">
+        Sandbox limits and extra egress hosts
+      </summary>
+      <form
+        key={JSON.stringify([resources, hosts])}
+        className="flex flex-col items-start gap-3 pt-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          const limits = readResourceFields(data);
+          const input = data.get('hosts');
+          const hostText = typeof input === 'string' ? input : '';
+          const candidate = {
+            ...(hostText === hosts
+              ? {}
+              : {
+                  egress: {
+                    allowedHosts: hostText
+                      .split(',')
+                      .map((host) => host.trim())
+                      .filter(Boolean),
+                  },
+                }),
+            ...(JSON.stringify(limits) === JSON.stringify(resources ?? {})
+              ? {}
+              : {
+                  sandboxResources: Object.keys(limits).length === 0 ? null : limits,
+                }),
+          };
+          if (Object.keys(candidate).length === 0) return;
+          const result = ProjectSettingsPatchSchema.safeParse(candidate);
+          if (!result.success) {
+            setError(result.error.issues[0]?.message ?? 'Check the sandbox settings.');
+            return;
+          }
+          setError(null);
+          patch.mutate({ settings: result.data });
+        }}
+      >
+        <fieldset
+          disabled={patch.isPending}
+          className="m-0 flex w-full flex-col gap-3 border-0 p-0"
+        >
+          <PolicyResourceFields limits={resources} />
+          <TextField
+            name="hosts"
+            label="Extra egress hosts"
+            defaultValue={hosts}
+            placeholder="Separate host rules with commas"
+          />
+        </fieldset>
+        {(error !== null || patch.isError) && (
+          <FieldMessage>{error ?? errorMessage(patch.error)}</FieldMessage>
+        )}
+        <Button type="submit" disabled={patch.isPending}>
+          Save sandbox settings
+        </Button>
+      </form>
+    </details>
+  );
+}
+
 /**
  * The General tab.
  *
@@ -431,6 +502,7 @@ export function GeneralTab({ project }: RowProps) {
         <PrefixRow project={project} />
       </section>
       <SandboxImageSection key={project.id} project={project} />
+      <SandboxLimits project={project} />
       <section aria-label="Pull requests">
         <SectionTitle>Pull requests</SectionTitle>
         <AutoReviewRow project={project} />

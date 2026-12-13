@@ -52,6 +52,21 @@ import {
   toReviewComment,
 } from './github-schemas.js';
 
+const ReviewProtectionSchema = z.object({
+  enforce_admins: z.object({ enabled: z.literal(true) }),
+  required_pull_request_reviews: z.object({
+    required_approving_review_count: z.number().int().positive(),
+    dismiss_stale_reviews: z.literal(true),
+    bypass_pull_request_allowances: z
+      .object({
+        users: z.array(z.unknown()).max(0),
+        teams: z.array(z.unknown()).max(0),
+        apps: z.array(z.unknown()).max(0),
+      })
+      .optional(),
+  }),
+});
+
 /**
  * Username git presents with an installation access token over HTTPS. GitHub
  * only looks at the password; this is the name its documentation uses.
@@ -568,6 +583,23 @@ export class GitHubGitHostProvider implements GitHostProvider {
         },
       ),
     );
+  }
+
+  /**
+   * Verifies classic branch protection using repository Administration read access.
+   * @param repository - Canonical repository.
+   * @param branch - The worker pull request's base branch.
+   * @param options - Host call deadline.
+   * @returns True for current-head review requirements without bypass.
+   */
+  async requiresPullRequestReview(
+    repository: RepositoryRef,
+    branch: string,
+    options?: GitHostCallOptions,
+  ): Promise<boolean> {
+    const path = `/branches/${encodeURIComponent(checkedRef(branch))}/protection`;
+    const protection = await this.read(repository, { administration: 'read' }, path, {}, options);
+    return ReviewProtectionSchema.safeParse(protection).success;
   }
 
   private async read(

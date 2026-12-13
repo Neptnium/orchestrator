@@ -123,6 +123,8 @@ export const AUDIT_ACTIONS = [
   'cue.create',
   'cue.update',
   'cue.delete',
+  'organization.policy_update',
+  'instance.policy_defaults_update',
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */

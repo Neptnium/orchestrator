@@ -84,6 +84,7 @@ export interface OrganizationsTable {
   slug: string;
   /** Receives accounts provisioned by single sign-on, independent of its slug. */
   is_default: Generated<boolean>;
+  policy: Generated<unknown>;
   created_at: GeneratedTimestamp;
 }
 
@@ -894,6 +895,7 @@ export interface Database extends NotificationTables {
   artifacts: ArtifactsTable;
   users: UsersTable;
   organizations: OrganizationsTable;
+  instance_policy_defaults: { singleton: Generated<boolean>; policy: Generated<unknown> };
   organization_members: OrganizationMembersTable;
   organization_invitations: OrganizationInvitationsTable;
   repository_grants: RepositoryGrantsTable;

@@ -1,7 +1,10 @@
 import type { V1NetworkPolicy, V1PersistentVolumeClaim, V1Pod } from '@kubernetes/client-node';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startFakeKubernetes } from '../../test/fake-kubernetes.js';
-import { KubernetesSandboxProvider } from './kubernetes-sandbox-provider.js';
+import {
+  KubernetesSandboxProvider,
+  type KubernetesSandboxConfig,
+} from './kubernetes-sandbox-provider.js';
 import type { SandboxSpec } from './sandbox-provider.js';
 
 const namespace = 'sandboxes';
@@ -19,11 +22,12 @@ describe('KubernetesSandboxProvider over HTTP', () => {
   let api: Awaited<ReturnType<typeof startFakeKubernetes>>;
   let provider: KubernetesSandboxProvider;
   let closeApi: (() => Promise<void>) | undefined;
+  let config: KubernetesSandboxConfig;
 
   beforeEach(async () => {
     api = await startFakeKubernetes();
     closeApi = api.close;
-    provider = new KubernetesSandboxProvider({
+    config = {
       namespace,
       kubeconfigPath: api.kubeconfigPath,
       instanceId: 'test',
@@ -32,7 +36,8 @@ describe('KubernetesSandboxProvider over HTTP', () => {
       volumeMiB: 4096,
       storageClass: 'test-storage',
       egressCidrs: ['192.0.2.0/24'],
-    });
+    };
+    provider = new KubernetesSandboxProvider(config);
   });
   afterEach(async () => {
     await closeApi?.();
@@ -56,6 +61,26 @@ describe('KubernetesSandboxProvider over HTTP', () => {
     );
     await expect(provider.sandboxAt('10.0.0.5')).resolves.toBeNull();
     expect(api.calls).toEqual([]);
+  });
+
+  it('requires workspace quota support and applies disk limits to the claim and pod', async () => {
+    const diskBytes = 512 * 1024 ** 2;
+    const capped = { ...spec, resources: { ...spec.resources, diskBytes } };
+    await expect(provider.create(capped)).rejects.toThrow('quota-enforcing storage class');
+    expect(api.calls).toEqual([]);
+
+    provider = new KubernetesSandboxProvider({ ...config, volumeQuotaEnforced: true });
+    const handle = await provider.create(capped);
+    const resources = api.store(namespace);
+    expect(resources.persistentvolumeclaims.get(handle.volumeRef)).toMatchObject({
+      spec: { resources: { requests: { storage: String(diskBytes) } } },
+    });
+    expect(resources.pods.get(handle.providerRef)).toMatchObject({
+      spec: { containers: [{ resources: { limits: { 'ephemeral-storage': String(diskBytes) } } }] },
+    });
+    const claim = resources.persistentvolumeclaims.get(handle.volumeRef) as V1PersistentVolumeClaim;
+    claim.status = { capacity: { storage: '1Gi' } };
+    await expect(provider.create(capped)).rejects.toThrow('above the disk policy limit');
   });
 
   it('creates one gated Pod with limits, a PVC and a scoped policy, then starts once', async () => {

@@ -43,6 +43,8 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'runner.token_refused': 'Runner token refused',
   'attachment.delete': 'Attachment deleted',
   'audit.export': 'Audit log exported',
+  'organization.policy_update': 'Organization policy updated',
+  'instance.policy_defaults_update': 'Instance policy defaults updated',
   'audit.prune': 'Audit log pruned',
   'sso.login': 'Single sign-on',
   'sso.provider_create': 'Identity provider added',
@@ -107,6 +109,7 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
       'access.denied',
     ],
   },
+  { label: 'Policies', actions: ['organization.policy_update', 'instance.policy_defaults_update'] },
   {
     label: 'Projects',
     actions: [

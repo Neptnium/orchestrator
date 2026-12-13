@@ -11,6 +11,7 @@ import {
 
 /** A repository permission of a GitHub App, as the REST API spells it. */
 export type GitHubPermissionName =
+  | 'administration'
   | 'metadata'
   | 'contents'
   | 'issues'

@@ -1,0 +1,282 @@
+import {
+  agentAllowlistViolation,
+  approvalModeRank,
+  parseEgressRule,
+  sandboxImageRegistry,
+  SESSION_ROLES,
+  type EgressRule,
+  type PolicyLayers,
+  type PolicyViolation,
+  type ProjectMcpServer,
+  type ProjectSandboxImage,
+  type ProjectSettings,
+  type RoleAgent,
+  type SandboxResourceLimits,
+} from '@app/protocol';
+import { apiError } from '../common/api-error.js';
+import type { AppConfig } from '../config/config.js';
+import type { SandboxResources } from '../sandbox/sandbox-provider.js';
+
+const RESOURCE_FIELDS = ['cpus', 'memoryBytes', 'diskBytes', 'pidsLimit'] as const;
+
+/**
+ * Reads policy constraints on an agent selection.
+ * @param layers - Applicable policies.
+ * @param agent - The resolved settings or explicitly selected fields.
+ * @returns The constraints that refuse the selection.
+ */
+export function agentPolicyViolations(
+  layers: PolicyLayers,
+  agent: Pick<RoleAgent, 'driver'> & Partial<RoleAgent>,
+): PolicyViolation[] {
+  const violations: PolicyViolation[] = [];
+  if (agent.model !== undefined) {
+    const refusal = agentAllowlistViolation(layers, agent.driver, agent.model);
+    if (refusal !== undefined) violations.push(refusal);
+  }
+  for (const { scope, policy } of layers) {
+    if (
+      agent.approvalMode !== undefined &&
+      policy.maxApprovalMode !== undefined &&
+      approvalModeRank(agent.approvalMode) > approvalModeRank(policy.maxApprovalMode)
+    ) {
+      violations.push({
+        scope,
+        policy: 'maxApprovalMode',
+        field: 'approvalMode',
+        message: `The ${scope} policy caps approval mode at ${policy.maxApprovalMode} (requested ${agent.approvalMode}).`,
+      });
+    }
+  }
+  return violations;
+}
+
+function coversHost(upper: EgressRule, lower: EgressRule): boolean {
+  if (!upper.wildcard) return !lower.wildcard && upper.host === lower.host;
+  return lower.host.endsWith(`.${upper.host}`) || (lower.wildcard && upper.host === lower.host);
+}
+
+function allowedHost(upper: string[], text: string): boolean {
+  const lower = parseEgressRule(text);
+  if (lower === null) return false;
+  const rules = upper.map(parseEgressRule);
+  const ports = lower.port === null ? [80, 443] : [lower.port];
+  return ports.every((port) =>
+    rules.some(
+      (rule) =>
+        rule !== null &&
+        coversHost(rule, lower) &&
+        (rule.port === port || (rule.port === null && (port === 80 || port === 443))),
+    ),
+  );
+}
+
+/**
+ * Filters project egress additions against the current policies, including for running sandboxes.
+ * @param layers - Applicable policies.
+ * @param hosts - Project egress rules.
+ * @returns Rules fully covered at every scope.
+ */
+export function allowedProjectHosts(layers: PolicyLayers, hosts: string[]): string[] {
+  return hosts.filter((host) =>
+    layers.every(
+      ({ policy }) =>
+        policy.allowedExtraHosts === undefined || allowedHost(policy.allowedExtraHosts, host),
+    ),
+  );
+}
+
+/**
+ * Checks the normalized custom image source before any pull or build.
+ * @param layers - Applicable policies.
+ * @param image - Project-supplied source. The installation-managed base is trusted.
+ * @returns The reasons a source is forbidden.
+ */
+export function imagePolicyViolations(
+  layers: PolicyLayers,
+  image: ProjectSandboxImage | null,
+): PolicyViolation[] {
+  return layers.flatMap(({ scope, policy }): PolicyViolation[] => {
+    if (image?.kind === 'dockerfile' && policy.allowDockerfileBuilds === false) {
+      return [
+        {
+          scope,
+          policy: 'allowDockerfileBuilds',
+          field: 'sandboxImage',
+          message: `The ${scope} policy forbids Dockerfile builds (requested ${image.path}).`,
+        },
+      ];
+    }
+    if (image?.kind === 'image' && policy.allowedImageRegistries !== undefined) {
+      const registry = sandboxImageRegistry(image.reference);
+      if (!policy.allowedImageRegistries.includes(registry)) {
+        return [
+          {
+            scope,
+            policy: 'allowedImageRegistries',
+            field: 'sandboxImage',
+            message: `Registry ${registry} for ${image.reference} is outside the ${scope} policy allowlist.`,
+          },
+        ];
+      }
+    }
+    return [];
+  });
+}
+
+/**
+ * Checks MCP declarations against the exact normalized configurations in each allowlist.
+ * @param layers - Applicable policies.
+ * @param servers - Declarations to expose to the runner.
+ * @returns Reasons a declaration is forbidden.
+ */
+export function mcpPolicyViolations(
+  layers: PolicyLayers,
+  servers: readonly ProjectMcpServer[],
+): PolicyViolation[] {
+  return layers.flatMap(({ scope, policy }) => {
+    if (policy.allowedMcpServers === undefined) return [];
+    const allowed = new Set(policy.allowedMcpServers.map((server) => JSON.stringify(server)));
+    return servers
+      .filter((server) => !allowed.has(JSON.stringify(server)))
+      .map(({ name }) => ({
+        scope,
+        policy: 'allowedMcpServers',
+        field: `mcpServers.${name}`,
+        message: `MCP server ${name} and its configuration are outside the ${scope} policy allowlist.`,
+      }));
+  });
+}
+
+/**
+ * Checks stored project settings, including effective role defaults.
+ * @param layers - Applicable policies.
+ * @param settings - Project settings with legacy defaults filled in.
+ * @param config - Deployment capabilities and defaults.
+ * @returns The violations that would block a session.
+ */
+export function projectPolicyViolations(
+  layers: PolicyLayers,
+  settings: ProjectSettings | null,
+  config: AppConfig,
+): PolicyViolation[] {
+  const violations = [
+    ...imagePolicyViolations(layers, settings?.sandboxImage ?? null),
+    ...mcpPolicyViolations(layers, settings?.mcpServers ?? []),
+    ...(settings === null
+      ? []
+      : SESSION_ROLES.flatMap((role) =>
+          agentPolicyViolations(layers, settings.agents[role]).map((violation) => ({
+            ...violation,
+            field: `agents.${role}.${violation.field}`,
+            message: `${role}: ${violation.message}`,
+          })),
+        )),
+  ];
+  for (const { scope, policy } of layers) {
+    if (
+      policy.requireRestrictedEgress === true &&
+      (config.egress.mode !== 'restricted' || config.sandbox.provider !== 'docker')
+    ) {
+      violations.push({
+        scope,
+        policy: 'requireRestrictedEgress',
+        field: 'egress.mode',
+        message: `The ${scope} policy requires the server's restricted egress mode.`,
+      });
+    }
+    const allowed = policy.allowedExtraHosts;
+    for (const host of settings?.egress.allowedHosts ?? []) {
+      if (allowed !== undefined && !allowedHost(allowed, host)) {
+        violations.push({
+          scope,
+          policy: 'allowedExtraHosts',
+          field: 'egress.allowedHosts',
+          message: `Extra host rule ${host} is outside the ${scope} policy allowlist.`,
+        });
+      }
+    }
+    for (const resource of RESOURCE_FIELDS) {
+      const ceiling = policy.sandboxResources?.[resource];
+      if (ceiling === undefined) continue;
+      const requested = settings?.sandboxResources?.[resource];
+      const field = `sandboxResources.${resource}`;
+      if (requested !== undefined && requested > ceiling) {
+        violations.push({
+          scope,
+          policy: 'sandboxResources',
+          field,
+          message: `The ${scope} policy caps ${resource} at ${String(ceiling)} (requested ${String(requested)}).`,
+        });
+      }
+      if (!supportsCap(config, resource)) {
+        violations.push({
+          scope,
+          policy: 'sandboxResources',
+          field,
+          message: `The sandbox provider cannot enforce the ${scope} policy limit on ${resource}.`,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
+/**
+ * Whether this deployment can enforce a per-sandbox resource cap.
+ * @param config - Server configuration.
+ * @param resource - The requested resource.
+ * @returns True when the runtime can apply the cap.
+ */
+export function supportsCap(config: AppConfig, resource: keyof SandboxResourceLimits): boolean {
+  if (resource === 'diskBytes') {
+    return (
+      config.sandbox.provider === 'kubernetes' &&
+      config.sandbox.kubernetes.volumeQuotaEnforced === true
+    );
+  }
+  if (resource === 'pidsLimit') return config.sandbox.provider === 'docker';
+  return true;
+}
+
+/**
+ * Resolves the limits passed to the sandbox provider and custom build.
+ * @param layers - Applicable policies.
+ * @param settings - Optional project overrides.
+ * @param config - Installation resource limits.
+ * @returns The smallest deployment, organization and project limits.
+ */
+export function sandboxResourcesFor(
+  layers: PolicyLayers,
+  settings: SandboxResourceLimits | undefined,
+  config: AppConfig,
+): SandboxResources {
+  const limit = (field: keyof SandboxResourceLimits, fallback: number) =>
+    Math.min(
+      fallback,
+      settings?.[field] ?? Infinity,
+      ...layers.map(({ policy }) => policy.sandboxResources?.[field] ?? Infinity),
+    );
+  const diskBytes = limit('diskBytes', Infinity);
+  return {
+    cpus: limit('cpus', config.sandbox.cpus),
+    memoryBytes: limit('memoryBytes', config.sandbox.memoryBytes),
+    pidsLimit: limit('pidsLimit', config.sandbox.pidsLimit),
+    ...(Number.isFinite(diskBytes)
+      ? { diskBytes: Math.min(diskBytes, config.sandbox.kubernetes.volumeMiB * 1024 ** 2) }
+      : {}),
+  };
+}
+
+/**
+ * Refuses an action with a structured reason identifying the scope and policy.
+ * @param violations - Policy constraints that apply.
+ * @throws HttpException 403 when a policy forbids the action.
+ */
+export function requirePolicy(violations: PolicyViolation[]): void {
+  if (violations.length === 0) return;
+  throw apiError(403, violations.map(({ message }) => message).join(' '), {
+    code: 'policy_violation',
+    violations,
+  });
+}

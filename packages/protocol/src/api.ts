@@ -583,6 +583,8 @@ export const DriverInfoSchema = z.object({
   reason: z.string().nullable(),
   models: z.array(AgentModelSchema).max(MAX_AGENT_MODELS).default([]),
   modelsSource: ModelListSourceSchema.default('static'),
+  /** True when policy requires a named model; models contain only allowed choices. */
+  explicitModelRequired: z.boolean().optional(),
 });
 
 /** An agent driver and whether this server can use it. */

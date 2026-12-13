@@ -394,6 +394,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     const official = await this.officialImage(base, signal);
     const hash = createHash('sha256')
       .update(`v1\0${this.instanceId}\0${spec.projectId}\0${official.Id}\0${spec.dockerfile}\0`)
+      .update(spec.restrictedEgress === true ? 'network:none\0' : '')
       .update(spec.context)
       .digest('hex');
     const tag = `orch-project-sandbox:${hash}`;
@@ -415,6 +416,9 @@ export class DockerSandboxProvider implements SandboxProvider {
             memory: spec.resources.memoryBytes,
             memswap: spec.resources.memoryBytes,
             cpushares: Math.max(2, Math.round(1024 * spec.resources.cpus)),
+            cpuperiod: 1_000_000,
+            cpuquota: Math.max(1000, Math.floor(1_000_000 * spec.resources.cpus)),
+            ...(spec.restrictedEgress === true ? { networkmode: 'none' } : {}),
             labels: {
               [LABEL_MANAGED]: 'true',
               [LABEL_INSTANCE]: this.instanceId,

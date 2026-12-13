@@ -1,0 +1,428 @@
+import { randomUUID } from 'node:crypto';
+import {
+  ApiErrorSchema,
+  EventPayloadSchemas,
+  RunnerEnvironmentErrorSchema,
+  RunnerProjectEnvironmentResponseSchema,
+  PolicyViolationSchema,
+  type CreatedInvitation,
+  type DriverInfo,
+  type Me,
+  type PolicySettings,
+  type Project,
+} from '@app/protocol';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { ProjectSandboxImages } from '../src/sandbox/project-sandbox-images.service.js';
+import { FakeGitHub, type FakeRepository } from './fake-github.js';
+import { ApiClient, waitFor, waitForSandboxStart } from './harness.js';
+import { grantTestRepository } from './repository-grant-fixtures.js';
+import {
+  createProject,
+  createSession,
+  history,
+  startSettingsServer,
+  stopSettingsServer,
+  type SettingsTestServer,
+} from './settings-harness.js';
+
+const GITHUB = 'https://github.example';
+const REGISTRY = 'registry.example.test';
+const DEFAULTS_PATH = '/api/settings/policy-defaults';
+let test: SettingsTestServer;
+let fake: FakeGitHub;
+let repository: FakeRepository;
+let defaultOrganization!: string;
+
+beforeAll(async () => {
+  fake = await FakeGitHub.start({ webOrigin: GITHUB });
+  fake.addInstallation({
+    account: 'acme',
+    permissions: {
+      administration: 'read',
+      metadata: 'read',
+      contents: 'write',
+      pull_requests: 'write',
+      checks: 'read',
+      statuses: 'read',
+    },
+  });
+  repository = fake.addRepository({ owner: 'acme', name: 'widgets' });
+  test = await startSettingsServer({
+    ORCH_GIT_HOST: 'github',
+    ORCH_GITHUB_APP_ID: fake.appId,
+    ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
+    ORCH_GITHUB_API_URL: fake.url,
+    ORCH_GITHUB_HOST: 'github.example',
+    ORCH_GITHUB_WEBHOOK_SECRET: 'fake-webhook-test',
+    ORCH_SANDBOX_ALLOWED_REGISTRIES: REGISTRY,
+    ORCH_SANDBOX_DOCKERFILE_BUILDS: 'true',
+  });
+  const account = await test.api.json<Me>('GET', '/api/auth/me');
+  defaultOrganization = account.currentOrganization?.id ?? '';
+  await grantTestRepository(test.api);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await test.api.json('PUT', DEFAULTS_PATH, {});
+  await test.api.json('PUT', policyPath(defaultOrganization), {});
+});
+
+afterAll(async () => {
+  await stopSettingsServer(test);
+  await fake.close();
+});
+
+function policyPath(id: string): string {
+  return `/api/organizations/${id}/policies`;
+}
+
+function projectPath(project: Project): string {
+  return `/api/projects/${project.id}`;
+}
+
+async function refused(request: Promise<Response>, policy: string) {
+  const response = await request;
+  expect(response.status).toBe(403);
+  const body = (await response.json()) as { code: unknown; violations: unknown };
+  expect(body.code).toBe('policy_violation');
+  expect(
+    PolicyViolationSchema.array()
+      .parse(body.violations)
+      .map((violation) => violation.policy),
+  ).toContain(policy);
+}
+
+it('authorizes organization admins by membership and instance defaults by instance role, and audits both updates', async () => {
+  const organizationId = defaultOrganization;
+  const invitation = await test.api.json<CreatedInvitation>(
+    'POST',
+    `/api/organizations/${organizationId}/invitations`,
+    { email: 'policy-admin@example.test', role: 'admin' },
+  );
+  const editor = new ApiClient(test.server.url);
+  await editor.json('POST', '/api/invitations/register', {
+    token: invitation.token,
+    password: 'policy-fixture-password',
+  });
+  expect((await editor.login(invitation.email, 'policy-fixture-password')).status).toBe(200);
+  expect((await editor.request('GET', policyPath(organizationId))).status).toBe(200);
+  expect((await editor.request('PUT', DEFAULTS_PATH, {})).status).toBe(403);
+  expect((await test.other.request('PUT', policyPath(organizationId), {})).status).toBe(404);
+
+  await editor.json('PUT', policyPath(organizationId), { maxApprovalMode: 'auto' });
+  await test.api.json('PUT', DEFAULTS_PATH, { maxApprovalMode: 'approve_for_me' });
+  expect(await editor.json('GET', policyPath(organizationId))).toMatchObject({
+    policy: { maxApprovalMode: 'auto' },
+    instanceDefaults: { maxApprovalMode: 'approve_for_me' },
+  });
+  const log = await test.db
+    .selectFrom('audit_events')
+    .select(['action', 'outcome', 'organization_id'])
+    .where('action', 'in', ['organization.policy_update', 'instance.policy_defaults_update'])
+    .where('outcome', '=', 'success')
+    .execute();
+  expect(log).toEqual(
+    expect.arrayContaining([
+      { action: 'organization.policy_update', outcome: 'success', organization_id: organizationId },
+      { action: 'instance.policy_defaults_update', outcome: 'success', organization_id: null },
+    ]),
+  );
+});
+
+it('reports legacy settings, lets admins repair them by section and refuses starts until repaired', async () => {
+  const org = await test.api.json<{ id: string }>('POST', '/api/organizations', {
+    name: randomUUID(),
+  });
+  const project = await createProject(test.api, { organizationId: org.id });
+  const other = await createProject(test.api);
+  await test.api.json('PATCH', projectPath(project), {
+    settings: { egress: { allowedHosts: ['*.example.test'] }, sandboxResources: { cpus: 2 } },
+  });
+  const blocked = await test.api.json<PolicySettings>('PUT', policyPath(org.id), {
+    allowedExtraHosts: ['packages.example.test'],
+    sandboxResources: { cpus: 0.75, memoryBytes: 128 * 1024 ** 2, pidsLimit: 80 },
+  });
+  expect(blocked.affectedProjects).toMatchObject([
+    {
+      id: project.id,
+      violations: [{ policy: 'allowedExtraHosts' }, { policy: 'sandboxResources' }],
+    },
+  ]);
+  await refused(
+    test.api.request('POST', '/api/sessions', { name: 'blocked', projectId: project.id }),
+    'allowedExtraHosts',
+  );
+  await refused(
+    test.api.request('PATCH', projectPath(project), {
+      settings: { egress: { allowedHosts: ['packages.example.test:8443'] } },
+    }),
+    'allowedExtraHosts',
+  );
+  await test.api.json('PATCH', projectPath(project), {
+    settings: { egress: { allowedHosts: ['PACKAGES.example.test:443'] } },
+  });
+  await refused(
+    test.api.request('POST', '/api/sessions', { name: 'blocked', projectId: project.id }),
+    'sandboxResources',
+  );
+  await test.api.json('PATCH', projectPath(project), {
+    settings: { sandboxResources: { cpus: 0.5 } },
+  });
+  const session = await createSession(test.api, { projectId: project.id });
+  const unrelated = await createSession(test.api, { projectId: other.id });
+  await waitForSandboxStart(test.api, session.id);
+  await waitForSandboxStart(test.api, unrelated.id);
+  expect(test.provider.specs.get(session.sandboxId ?? '')?.resources).toEqual({
+    cpus: 0.5,
+    memoryBytes: 128 * 1024 ** 2,
+    pidsLimit: 80,
+  });
+  expect(test.provider.specs.get(unrelated.sandboxId ?? '')?.resources.cpus).toBe(
+    test.config.sandbox.cpus,
+  );
+
+  await test.api.json('PUT', policyPath(org.id), { requireRestrictedEgress: true });
+  await refused(
+    test.api.request('POST', '/api/sessions', { name: 'blocked', projectId: project.id }),
+    'requireRestrictedEgress',
+  );
+  expect(test.provider.specs.has(session.sandboxId ?? '')).toBe(true);
+});
+
+it('filters the catalog and checks explicit agent, model and approval choices on starts and configuration', async () => {
+  const project = await createProject(test.api);
+  const existing = await createSession(test.api, { projectId: project.id });
+  await waitForSandboxStart(test.api, existing.id);
+  // A scripted runner would advertise these via hello. There is no external agent.
+  await test.db
+    .updateTable('sandboxes')
+    .set({
+      runner_capabilities: ['session.configure', 'approval_modes'],
+    })
+    .where('id', '=', existing.sandboxId ?? '')
+    .execute();
+  await test.db
+    .updateTable('sessions')
+    .set({ status: 'ready' })
+    .where('id', '=', existing.id)
+    .execute();
+  await test.api.json('PUT', policyPath(defaultOrganization), {
+    allowedAgents: ['fake'],
+    allowedModels: { fake: ['allowed'] },
+    maxApprovalMode: 'approve_for_me',
+  });
+  const catalog = await test.api.json<DriverInfo[]>('GET', `${projectPath(project)}/drivers`);
+  expect(catalog.find(({ id }) => id === 'fake')).toMatchObject({
+    explicitModelRequired: true,
+    models: [{ id: 'allowed', isDefault: false }],
+  });
+  expect(catalog.find(({ id }) => id === 'codex')).toMatchObject({ available: false, models: [] });
+  await refused(
+    test.api.request('POST', `/api/sessions/${existing.id}/config`, { model: 'blocked' }),
+    'allowedModels',
+  );
+  await refused(
+    test.api.request('POST', `/api/sessions/${existing.id}/config`, {
+      approvalMode: 'auto_approve',
+    }),
+    'maxApprovalMode',
+  );
+
+  const agent = { driver: 'fake', model: 'allowed', effort: null, approvalMode: 'approve_for_me' };
+  await test.api.json('PATCH', projectPath(project), {
+    settings: { agents: { worker: agent, orchestrator: agent, reviewer: agent } },
+  });
+  await refused(
+    test.api.request('POST', '/api/sessions', {
+      name: 'blocked',
+      projectId: project.id,
+      model: null,
+    }),
+    'allowedModels',
+  );
+  await refused(
+    test.api.request('POST', '/api/sessions', {
+      name: 'blocked',
+      projectId: project.id,
+      driver: 'codex',
+    }),
+    'allowedAgents',
+  );
+  await refused(
+    test.api.request('POST', '/api/sessions', {
+      name: 'blocked',
+      projectId: project.id,
+      approvalMode: 'auto_approve',
+    }),
+    'maxApprovalMode',
+  );
+  await createSession(test.api, { projectId: project.id });
+});
+
+it('refuses registry and Dockerfile settings and rechecks the captured image before creating the sandbox', async () => {
+  const project = await createProject(test.api);
+  const image = { kind: 'image', reference: `${REGISTRY}/acme/tools:current` };
+  await test.api.json('PATCH', projectPath(project), { settings: { sandboxImage: image } });
+  let markStarted!: () => void;
+  let finish!: (image: string) => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const imageReady = new Promise<string>((resolve) => {
+    finish = resolve;
+  });
+  const images = test.server.app.get(ProjectSandboxImages);
+  const originalPrepare = images.prepare.bind(images);
+  vi.spyOn(images, 'prepare').mockImplementation((...args) => {
+    const source = args[0].image_source;
+    if (source?.kind !== 'image' || source.reference !== image.reference) {
+      return originalPrepare(...args);
+    }
+    markStarted();
+    return imageReady;
+  });
+  const session = await createSession(test.api, { projectId: project.id });
+  try {
+    await started;
+    await test.api.json('PUT', policyPath(defaultOrganization), {
+      allowedImageRegistries: [],
+      allowDockerfileBuilds: false,
+    });
+    const fresh = await createProject(test.api);
+    await refused(
+      test.api.request('PATCH', projectPath(fresh), {
+        settings: { sandboxImage: image },
+      }),
+      'allowedImageRegistries',
+    );
+    await refused(
+      test.api.request('PATCH', projectPath(project), {
+        settings: { sandboxImage: { kind: 'dockerfile', path: 'Dockerfile' } },
+      }),
+      'allowDockerfileBuilds',
+    );
+    await test.api.json('PATCH', projectPath(project), { settings: { sandboxImage: null } });
+  } finally {
+    finish('sha256:unused');
+  }
+  const failed = await waitFor(async () => {
+    const events = await history(test.api, session.id);
+    return events.find(({ type }) => type === 'session.failed');
+  }, 'provisioning refusal');
+  expect(EventPayloadSchemas['session.failed'].parse(failed.payload).message).toContain(
+    'organization policy allowlist',
+  );
+  expect(test.provider.specs.has(session.sandboxId ?? '')).toBe(false);
+});
+
+it('requires verifiable host review protection on the base of worker pull requests', async () => {
+  const project = await createProject(test.api, { repoUrl: `${GITHUB}/acme/widgets` });
+  const worker = await createSession(test.api, { projectId: project.id });
+  const sha = '1'.repeat(40);
+  repository.branches.set(worker.branch ?? '', sha);
+  await test.api.json('PUT', policyPath(defaultOrganization), { requirePullRequestReview: true });
+  const path = `/api/sessions/${worker.id}/pull-request`;
+  const denied = await test.api.request('POST', path, { title: 'Review policy check' });
+  const refusal: unknown = await denied.json();
+  expect(denied.status, JSON.stringify(refusal)).toBe(403);
+  expect(ApiErrorSchema.parse(refusal).message).toContain('requires pull request review');
+  expect(repository.pulls).toHaveLength(0);
+  await waitForSandboxStart(test.api, worker.id);
+  const credentialPath = `/api/runner/sessions/${worker.id}/git-credential`;
+  const sandboxToken = test.provider.tokenOf(worker.sandboxId ?? '');
+  const push = () =>
+    test.api.request(
+      'POST',
+      credentialPath,
+      {
+        requestId: randomUUID(),
+        repoUrl: project.repoUrl,
+        operation: 'push',
+        fresh: false,
+      },
+      { authorization: `Bearer ${sandboxToken}` },
+    );
+  const deniedPush = await push();
+  expect(deniedPush.status).toBe(403);
+  expect(ApiErrorSchema.parse(await deniedPush.json()).message).toContain(
+    'requires pull request review',
+  );
+
+  const reviews = {
+    dismiss_stale_reviews: true,
+    required_approving_review_count: 1,
+    bypass_pull_request_allowances: { users: [], teams: [], apps: [{ slug: 'bypass-app' }] },
+  };
+  repository.branchProtection = new Map([
+    [
+      'main',
+      {
+        enforce_admins: { enabled: true },
+        required_pull_request_reviews: reviews,
+      },
+    ],
+  ]);
+  expect((await test.api.request('POST', path, { title: 'Review policy check' })).status).toBe(403);
+  reviews.bypass_pull_request_allowances.apps = [];
+  expect((await test.api.request('POST', path, { title: 'Review policy check' })).status).toBe(201);
+  expect(repository.pulls).toHaveLength(1);
+  expect((await push()).status).toBe(200);
+});
+
+it('pins complete MCP declarations and refuses delivery if policy changes after sandbox startup', async () => {
+  const declaration = {
+    name: 'docs',
+    type: 'http',
+    url: 'https://tools.example.test/mcp',
+    headers: [],
+  };
+  const path = policyPath(defaultOrganization);
+  await test.api.json('PUT', path, { allowedMcpServers: [declaration] });
+  const project = await createProject(test.api);
+  await refused(
+    test.api.request('PATCH', projectPath(project), {
+      settings: { mcpServers: [{ ...declaration, url: 'https://other.example.test/mcp' }] },
+    }),
+    'allowedMcpServers',
+  );
+  await test.api.json('PATCH', projectPath(project), { settings: { mcpServers: [declaration] } });
+  const session = await createSession(test.api, { projectId: project.id });
+  await waitForSandboxStart(test.api, session.id);
+  const token = test.provider.tokenOf(session.sandboxId ?? '');
+  const environment = () =>
+    test.api.request(
+      'POST',
+      `/api/runner/sessions/${session.id}/environment`,
+      { requestId: randomUUID(), includeMcp: true },
+      { authorization: `Bearer ${token}` },
+    );
+  expect(
+    RunnerProjectEnvironmentResponseSchema.parse(await (await environment()).json()).mcpServers,
+  ).toEqual([declaration]);
+
+  const updated = await test.api.json<PolicySettings>('PUT', path, { allowedMcpServers: [] });
+  expect(updated.affectedProjects).toMatchObject([
+    { id: project.id, violations: [{ policy: 'allowedMcpServers' }] },
+  ]);
+  const denied = await environment();
+  expect(denied.status).toBe(403);
+  const error = RunnerEnvironmentErrorSchema.parse(await denied.json());
+  expect(error.code).toBe('policy_violation');
+  expect(error.message).toContain('organization policy allowlist');
+  await refused(
+    test.api.request('POST', '/api/sessions', {
+      name: 'blocked-mcp',
+      projectId: project.id,
+    }),
+    'allowedMcpServers',
+  );
+  await refused(
+    test.api.request('PATCH', projectPath(project), {
+      settings: { mcpServers: [{ ...declaration, url: 'https://other.example.test/mcp' }] },
+    }),
+    'allowedMcpServers',
+  );
+  await test.api.json('PATCH', projectPath(project), { settings: { mcpServers: [] } });
+  await createSession(test.api, { projectId: project.id });
+});

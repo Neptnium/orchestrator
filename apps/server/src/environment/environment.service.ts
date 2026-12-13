@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { mcpPolicyViolations } from '../organizations/policy-checks.js';
 import { projectMembership } from '../organizations/resource-membership.js';
 import {
   ENVIRONMENT_ERROR_HTTP_STATUS,
@@ -76,9 +78,13 @@ export class RunnerEnvironmentRefusal extends Error {
    * Builds the refusal.
    *
    * @param code - The `RunnerEnvironmentError` code.
+   * @param message - Safe detail about the refusal.
    */
-  constructor(readonly code: RunnerEnvironmentErrorCode) {
-    super(RUNNER_REFUSAL_MESSAGES[code]);
+  constructor(
+    readonly code: RunnerEnvironmentErrorCode,
+    message = RUNNER_REFUSAL_MESSAGES[code],
+  ) {
+    super(message);
     this.name = 'RunnerEnvironmentRefusal';
   }
 }
@@ -90,6 +96,7 @@ const RUNNER_REFUSAL_MESSAGES: Readonly<Record<RunnerEnvironmentErrorCode, strin
   insufficient_scope: 'The runner token lacks the events scope',
   not_found: 'No such session for this runner',
   session_closed: 'The session ended',
+  policy_violation: 'Project MCP servers violate policy',
   internal: 'The environment cannot be read now; ask again',
 };
 
@@ -126,6 +133,7 @@ export class EnvironmentService implements OnModuleDestroy {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
@@ -289,7 +297,8 @@ export class EnvironmentService implements OnModuleDestroy {
    * @param includeMcp - Whether the runner accepts project MCP declarations.
    * @returns The variables, by name, and requested declarations. Every `value` is a secret.
    * @throws RunnerEnvironmentRefusal `not_found` (not this sandbox's
-   *   session), `session_closed` (ended), `internal` (a value no key opens).
+   *   session), `session_closed` (ended), `policy_violation` (MCP declaration
+   *   refused), `internal` (a value no key opens).
    */
   async runnerEnvironment(
     sandboxId: string,
@@ -302,7 +311,7 @@ export class EnvironmentService implements OnModuleDestroy {
       .$if(includeMcp, (query) =>
         query
           .leftJoin('projects', 'projects.id', 'sessions.project_id')
-          .select('projects.settings'),
+          .select(['projects.settings', 'projects.organization_id']),
       )
       .where('sessions.id', '=', sessionId)
       .where('sessions.sandbox_id', '=', sandboxId)
@@ -312,6 +321,20 @@ export class EnvironmentService implements OnModuleDestroy {
       throw new RunnerEnvironmentRefusal('session_closed');
     }
     if (session.project_id === null) return { variables: [] };
+    const mcpServers =
+      session.settings == null
+        ? undefined
+        : projectSettingsOf({ settings: session.settings }).mcpServers;
+    if (mcpServers !== undefined && mcpServers.length > 0) {
+      const layers = await this.policies.layers(this.db, session.organization_id ?? null);
+      const violations = mcpPolicyViolations(layers, mcpServers);
+      if (violations.length > 0) {
+        throw new RunnerEnvironmentRefusal(
+          'policy_violation',
+          violations.map(({ message }) => message).join(' '),
+        );
+      }
+    }
     const rows = await this.db
       .selectFrom('project_environment')
       .select(['project_id', 'name', 'value_encrypted', 'key_id'])
@@ -356,9 +379,7 @@ export class EnvironmentService implements OnModuleDestroy {
     }
     return {
       variables,
-      ...(session.settings == null
-        ? {}
-        : { mcpServers: projectSettingsOf({ settings: session.settings }).mcpServers }),
+      ...(mcpServers === undefined ? {} : { mcpServers }),
     };
   }
 

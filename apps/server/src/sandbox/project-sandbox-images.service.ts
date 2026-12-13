@@ -13,7 +13,12 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
 import { RepositoryBuildContext } from './repository-build-context.js';
-import { SANDBOX_PROVIDER, SandboxImageError, type SandboxProvider } from './sandbox-provider.js';
+import {
+  SANDBOX_PROVIDER,
+  SandboxImageError,
+  type SandboxProvider,
+  type SandboxResources,
+} from './sandbox-provider.js';
 import { SandboxRegistryService, sandboxImageRefusal } from './sandbox-registry.service.js';
 
 /**
@@ -35,6 +40,7 @@ export class ProjectSandboxImages {
    * @param sandbox - Official base and optional image selection captured at session creation.
    * @param signal - Provision attempt signal.
    * @param onBuildLog - Receives the result to persist with the current attempt's lifecycle update.
+   * @param resources - Limits enforced for any build steps.
    * @returns The verified image id or the configured default.
    * @throws SandboxImageError if the server refuses or cannot prepare the image.
    */
@@ -42,6 +48,7 @@ export class ProjectSandboxImages {
     sandbox: Pick<SandboxRow, 'id' | 'image' | 'image_source'>,
     signal: AbortSignal,
     onBuildLog: (log: SandboxBuildLog) => void,
+    resources: SandboxResources = this.config.sandbox,
   ): Promise<string> {
     const { id: sandboxId, image: base, image_source: source } = sandbox;
     if (source === null) return base;
@@ -117,7 +124,8 @@ export class ProjectSandboxImages {
               projectId: project.id,
               context,
               dockerfile: source.path,
-              resources: this.config.sandbox,
+              resources,
+              ...(this.config.egress.mode === 'restricted' ? { restrictedEgress: true } : {}),
               onOutput: append,
             },
             base,

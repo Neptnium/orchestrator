@@ -1,4 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { allowedProjectHosts } from '../organizations/policy-checks.js';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
@@ -94,6 +96,7 @@ export class EgressService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
     @Inject(CommandsService) private readonly commands: CommandsService,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('egress');
@@ -194,7 +197,7 @@ export class EgressService {
     const sessions = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
-      .select(['sessions.id', 'sessions.repo_url', 'projects.settings'])
+      .select(['sessions.id', 'sessions.repo_url', 'projects.settings', 'projects.organization_id'])
       .where('sessions.sandbox_id', '=', sandboxId)
       .where('sessions.status', 'not in', TERMINAL_SESSION_STATUSES)
       .execute();
@@ -203,7 +206,11 @@ export class EgressService {
       const repository = session.repo_url === null ? null : urlHostRule(session.repo_url);
       if (repository !== null) rules.push(repository);
       if (session.settings !== null) {
-        for (const text of projectSettingsOf({ settings: session.settings }).egress.allowedHosts) {
+        const layers = await this.policies.layers(this.db, session.organization_id);
+        for (const text of allowedProjectHosts(
+          layers,
+          projectSettingsOf({ settings: session.settings }).egress.allowedHosts,
+        )) {
           const rule = parseEgressRule(text);
           if (rule !== null) rules.push(rule);
         }
