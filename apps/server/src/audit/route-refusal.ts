@@ -1,0 +1,158 @@
+import {
+  type AuditAction,
+  CreateProjectRequestSchema,
+  ImportEnvironmentRequestSchema,
+  IdSchema,
+  type Me,
+  PermissionAnswerRequestSchema,
+  type RouteAccess,
+  SessionConfigRequestSchema,
+  UpdateAutomationRequestSchema,
+  UpdateProjectRequestSchema,
+} from '@app/protocol';
+import type { Request } from 'express';
+import {
+  type AuditEntry,
+  auditFailureOf,
+  type PendingAuditEntry,
+  userActor,
+} from './audit-record.js';
+import type { AuditService } from './audit.service.js';
+import { projectChanges, repositoryAddress } from './project-changes.js';
+
+const routes: Partial<Record<string, readonly [AuditAction, AuditEntry['target']['kind']]>> = {
+  'PUT /api/projects/:id/environment/:name': ['environment.variable_set', 'project'],
+  'POST /api/projects/:id/environment/import': ['environment.import', 'project'],
+  'DELETE /api/projects/:id/environment/:name': ['environment.variable_delete', 'project'],
+  'POST /api/projects/:id/automations': ['automation.create', 'automation'],
+  'PATCH /api/automations/:id': ['automation.update', 'automation'],
+  'DELETE /api/automations/:id': ['automation.delete', 'automation'],
+  'POST /api/sessions/:id/config': ['session.config_update', 'session'],
+  'DELETE /api/source-control/connections/:id': [
+    'source_control.connection_remove',
+    'source_control_connection',
+  ],
+};
+
+type RefusalEvent = Pick<
+  PendingAuditEntry,
+  'action' | 'target' | 'metadata' | 'projectId' | 'organizationId'
+>;
+
+/**
+ * Records audited writes denied before their handlers run, without logging secret request data.
+ * @param audit - Audit log writer.
+ * @param rule - Access rule checked by the guard.
+ * @param request - HTTP request supplying the operation and its target.
+ * @param user - Authenticated actor.
+ * @param error - Refusal thrown by the access check.
+ */
+export async function recordRouteRefusal(
+  audit: AuditService,
+  rule: RouteAccess,
+  request: Request,
+  user: Me,
+  error: unknown,
+): Promise<void> {
+  const parsedId = IdSchema.safeParse(request.params['id']);
+  const id = parsedId.success ? parsedId.data : null;
+  const events = refusalEvents(`${rule.method} ${rule.path}`, id, request, user);
+  const failure = auditFailureOf(error);
+  for (const event of events) {
+    await audit.record({
+      ...event,
+      actor: userActor(user),
+      outcome: failure.outcome,
+      origin: audit.origin(request),
+      metadata: {
+        ...event.metadata,
+        ...failure.metadata,
+        // Keep the connection removal audit's existing error code.
+        ...(event.action === 'source_control.connection_remove' &&
+        failure.metadata['status'] === 403
+          ? { code: 'admin_required' }
+          : {}),
+      },
+    });
+  }
+}
+
+function refusalEvents(key: string, id: string | null, request: Request, user: Me): RefusalEvent[] {
+  switch (key) {
+    case 'POST /api/projects': {
+      const { data } = CreateProjectRequestSchema.safeParse(request.body);
+      return data === undefined
+        ? []
+        : [
+            {
+              action: 'project.create',
+              target: { kind: 'project', id: null },
+              organizationId: data.organizationId ?? user.currentOrganization?.id ?? null,
+              metadata: { name: data.name, repoUrl: repositoryAddress(data.repoUrl) },
+            },
+          ];
+    }
+    case 'PATCH /api/projects/:id': {
+      const { data } = UpdateProjectRequestSchema.safeParse(request.body);
+      return id === null || data === undefined
+        ? []
+        : projectChanges(data, null).map((change) => ({
+            ...change,
+            target: { kind: 'project', id },
+          }));
+    }
+    case 'POST /api/sessions/:id/permissions/:requestId': {
+      const { data } = PermissionAnswerRequestSchema.safeParse(request.body);
+      const requestId = request.params['requestId'];
+      return data === undefined || typeof requestId !== 'string'
+        ? []
+        : [
+            {
+              action: data.decision === 'allow' ? 'permission.approve' : 'permission.deny',
+              target: { kind: 'session', id },
+              metadata: {
+                requestId,
+                optionId: data.optionId,
+                submitted: data.decision,
+              },
+            },
+          ];
+    }
+    default: {
+      const route = routes[key];
+      if (route === undefined) return [];
+      const [action, kind] = route;
+      if (action === 'automation.create' && id !== null) {
+        return [{ action, target: { kind, id: null }, projectId: id, metadata: { projectId: id } }];
+      }
+      return [{ action, target: { kind, id }, metadata: refusalMetadata(action, request) }];
+    }
+  }
+}
+
+function refusalMetadata(
+  action: AuditAction,
+  request: Request,
+): NonNullable<AuditEntry['metadata']> {
+  switch (action) {
+    case 'environment.variable_set':
+    case 'environment.variable_delete': {
+      const name = request.params['name'];
+      return typeof name === 'string' ? { name } : {};
+    }
+    case 'environment.import': {
+      const { data } = ImportEnvironmentRequestSchema.safeParse(request.body);
+      return data === undefined ? {} : { names: data.variables.map(({ name }) => name) };
+    }
+    case 'automation.update': {
+      const { data } = UpdateAutomationRequestSchema.safeParse(request.body);
+      return data === undefined ? {} : { fields: Object.keys(data) };
+    }
+    case 'session.config_update': {
+      const { data } = SessionConfigRequestSchema.safeParse(request.body);
+      return data === undefined ? {} : { fields: Object.keys(data), ...data };
+    }
+    default:
+      return {};
+  }
+}

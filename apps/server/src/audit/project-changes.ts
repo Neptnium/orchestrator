@@ -61,3 +61,14 @@ export function projectChanges(
   }
   return changes;
 }
+/**
+ * A repository URL as the audit log keeps it: its origin and path. A query
+ * or a fragment can carry a signature, which no redaction rule knows.
+ *
+ * @param repoUrl - The project's repository URL (no credentials: the schema refuses them).
+ * @returns `https://host/path`, or undefined when it is not a URL.
+ */
+export function repositoryAddress(repoUrl: string): string | undefined {
+  const url = URL.parse(repoUrl);
+  return url === null ? undefined : `${url.origin}${url.pathname}`;
+}

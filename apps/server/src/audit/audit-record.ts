@@ -68,6 +68,8 @@ export interface AuditEntry {
   origin?: AuditOrigin | null;
   /** Organization of the action, when known and applicable. */
   organizationId?: string | null;
+  /** Related project when a project-scoped action does not yet have a target id. */
+  projectId?: string;
   /**
    * Details: names, codes, counts. Never a secret value; known secrets are
    * redacted anyway, and the value of a key that names a credential is

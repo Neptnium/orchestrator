@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import {
   type AttachmentRef,
   type AuditEventPage,
+  type Automation,
   type CreatedInvitation,
   type CreatedPersonalToken,
   DEFAULT_ORGANIZATION_NAME,
@@ -622,6 +623,99 @@ it('lets organization admins read only their organization’s audit events and p
     (await admin.api.request('GET', `/api/audit/events?organizationId=${unrelated.id}`)).status,
   ).toBe(403);
   expect((await viewer.api.request('GET', '/api/audit/events')).status).toBe(403);
+});
+
+const auditAutomation = {
+  name: 'Audited schedule',
+  prompt: 'Check the project',
+  schedule: { cron: '0 6 * * *', timeZone: 'UTC' },
+};
+
+it('audits a viewer’s environment, automation and session writes refused by the guard', async () => {
+  const target = await org();
+  const { api, me } = await member('viewer', target.id);
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Audited refusals',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId: target.id,
+  });
+  const projectPath = `/api/projects/${project.id}`;
+  const automation = await owner.json<Automation>(
+    'POST',
+    `${projectPath}/automations`,
+    auditAutomation,
+  );
+  const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Audited session',
+    projectId: project.id,
+  });
+  const sessionPath = `/api/sessions/${session.id}`;
+  const automationPath = `/api/automations/${automation.id}`;
+  const cases = [
+    [
+      'PUT',
+      `${projectPath}/environment/AUDIT_FLAG`,
+      { value: 'sample value' },
+      'environment.variable_set',
+    ],
+    [
+      'POST',
+      `${projectPath}/environment/import`,
+      { variables: [{ name: 'AUDIT_FLAG', value: 'sample value' }] },
+      'environment.import',
+    ],
+    ['DELETE', `${projectPath}/environment/AUDIT_FLAG`, undefined, 'environment.variable_delete'],
+    ['POST', `${projectPath}/automations`, auditAutomation, 'automation.create'],
+    ['PATCH', automationPath, { name: 'Refused name' }, 'automation.update'],
+    ['DELETE', automationPath, undefined, 'automation.delete'],
+    ['POST', `${sessionPath}/config`, { approvalMode: 'auto_approve' }, 'session.config_update'],
+    ['POST', `${sessionPath}/permissions/viewer-test`, { decision: 'allow' }, 'permission.approve'],
+    ['POST', `${sessionPath}/permissions/viewer-test`, { decision: 'deny' }, 'permission.deny'],
+  ] as const;
+  for (const [method, path, body] of cases) {
+    await error(api.request(method, path, body), 403, 'role_required');
+  }
+  const { events } = await owner.json<AuditEventPage>(
+    'GET',
+    `/api/audit/events?organizationId=${target.id}&actorKind=user&actorId=${me.id}`,
+  );
+  for (const [, , , action] of cases) {
+    expect(
+      events.find((event) => event.action === action),
+      action,
+    ).toMatchObject({
+      outcome: 'denied',
+      metadata: { status: 403, code: 'role_required' },
+    });
+  }
+  expect(JSON.stringify(events)).not.toContain('sample value');
+});
+
+it('keeps deleted automation events in the organization log', async () => {
+  const target = await org();
+  const { api } = await member('admin', target.id);
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Audit deletion',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId: target.id,
+  });
+  const automation = await api.json<Automation>(
+    'POST',
+    `/api/projects/${project.id}/automations`,
+    auditAutomation,
+  );
+  await api.json('DELETE', `/api/automations/${automation.id}`, undefined, [204]);
+  const { events } = await api.json<AuditEventPage>(
+    'GET',
+    '/api/audit/events?action=automation.delete',
+  );
+  expect(events).toMatchObject([
+    {
+      organizationId: target.id,
+      outcome: 'success',
+      target: { kind: 'automation', id: automation.id },
+    },
+  ]);
 });
 
 it('limits pending invitations while allowing replacement and preserving an already-member token', async () => {

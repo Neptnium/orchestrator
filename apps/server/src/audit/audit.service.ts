@@ -123,7 +123,12 @@ export class AuditService {
   async recordIn(db: DbOrTx, entry: AuditEntry): Promise<boolean> {
     const organizationId =
       entry.organizationId === undefined
-        ? await this.targetOrganization(db, entry.target)
+        ? await this.targetOrganization(
+            db,
+            entry.target.id === null && entry.projectId !== undefined
+              ? { kind: 'project', id: entry.projectId }
+              : entry.target,
+          )
         : entry.organizationId;
     return insertAuditEvent(db, { ...entry, organizationId });
   }
@@ -188,13 +193,20 @@ export class AuditService {
     work: () => Promise<T>,
     onSuccess?: (result: T) => Partial<PendingAuditEntry>,
   ): Promise<T> {
+    // A destructive action may remove the row that identifies its organization.
+    const previousOrganization =
+      entry.organizationId === undefined && entry.target.id !== null
+        ? await this.targetOrganization(this.db, entry.target).catch(() => undefined)
+        : entry.organizationId;
+    const scopedEntry =
+      previousOrganization == null ? entry : { ...entry, organizationId: previousOrganization };
     let result: T;
     try {
       result = await work();
     } catch (error) {
       const failure = auditFailureOf(error);
       await this.record({
-        ...entry,
+        ...scopedEntry,
         outcome: failure.outcome,
         metadata: { ...entry.metadata, ...failure.metadata },
       });
@@ -202,7 +214,7 @@ export class AuditService {
     }
     const changes = onSuccess?.(result) ?? {};
     await this.record({
-      ...entry,
+      ...scopedEntry,
       ...changes,
       metadata: { ...entry.metadata, ...changes.metadata },
       outcome: 'success',

@@ -10,17 +10,10 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import {
-  IdSchema,
-  type Me,
-  personalTokenRouteScope,
-  ROUTE_ACCESS,
-  UpdateProjectRequestSchema,
-} from '@app/protocol';
+import { type Me, personalTokenRouteScope, ROUTE_ACCESS } from '@app/protocol';
 import type { Request, Response } from 'express';
-import { auditFailureOf, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
-import { projectChanges } from '../audit/project-changes.js';
+import { recordRouteRefusal } from '../audit/route-refusal.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { OrganizationAccess } from '../organizations/organization-access.js';
 import { PersonalTokensService } from '../public-api/personal-tokens.service.js';
@@ -151,44 +144,10 @@ export class AuthGuard implements CanActivate {
     const method = request.method === 'HEAD' ? 'GET' : request.method;
     const rule = routes.get(`${method} ${route.path}`);
     if (rule === undefined) throw new Error(`Missing access rule for ${method} ${route.path}`);
-    if (
-      !user.admin &&
-      method === 'DELETE' &&
-      route.path === '/api/source-control/connections/:id'
-    ) {
-      const id = IdSchema.safeParse(request.params['id']);
-      await this.audit.record({
-        action: 'source_control.connection_remove',
-        actor: userActor(user),
-        target: {
-          kind: 'source_control_connection',
-          id: id.success ? id.data : null,
-        },
-        outcome: 'denied',
-        origin: this.audit.origin(request),
-        metadata: { status: 403, code: 'admin_required' },
-      });
-    }
     try {
       await this.organizations.checkRoute(rule, request, user);
     } catch (error) {
-      if (method === 'PATCH' && route.path === '/api/projects/:id') {
-        const id = IdSchema.safeParse(request.params['id']);
-        const update = UpdateProjectRequestSchema.safeParse(request.body);
-        if (id.success && update.success) {
-          const failure = auditFailureOf(error);
-          for (const change of projectChanges(update.data, null)) {
-            await this.audit.record({
-              action: change.action,
-              actor: userActor(user),
-              target: { kind: 'project', id: id.data },
-              outcome: failure.outcome,
-              origin: this.audit.origin(request),
-              metadata: { ...change.metadata, ...failure.metadata },
-            });
-          }
-        }
-      }
+      await recordRouteRefusal(this.audit, rule, request, user, error);
       throw error;
     }
   }

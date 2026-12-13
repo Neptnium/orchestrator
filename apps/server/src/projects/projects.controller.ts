@@ -29,25 +29,13 @@ import {
 import type { Request, Response } from 'express';
 import { auditFailureOf, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
-import { projectChanges } from '../audit/project-changes.js';
+import { projectChanges, repositoryAddress } from '../audit/project-changes.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { SandboxRegistryService } from '../sandbox/sandbox-registry.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { ProjectStreamService } from './project-stream.service.js';
 import { ProjectsService } from './projects.service.js';
-
-/**
- * A repository URL as the audit log keeps it: its origin and path. A query
- * or a fragment can carry a signature, which no redaction rule knows.
- *
- * @param repoUrl - The project's repository URL (no credentials: the schema refuses them).
- * @returns `https://host/path`, or undefined when it is not a URL.
- */
-export function repositoryAddress(repoUrl: string): string | undefined {
-  const url = URL.parse(repoUrl);
-  return url === null ? undefined : `${url.origin}${url.pathname}`;
-}
 
 /**
  * Projects REST API, board and project stream. Every route requires a login
