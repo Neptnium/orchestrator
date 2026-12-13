@@ -6290,20 +6290,28 @@ of a schedule. Its trigger (`AutomationEventTrigger`):
 }
 ```
 
-| `events` item                    | Recorded when                                                                                                                                                                        | Event id                                            |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
-| `ci.failed`                      | a reading of a session's pull (or merge) request finds every check of its head commit finished, and some failed, while the stored copy did not (another head, or the checks changed) | `ci.failed:<provider>:<repo>#<n>:<head>`            |
-| `ci.passed`                      | the same, every check passed                                                                                                                                                         | `ci.passed:<provider>:<repo>#<n>:<head>`            |
-| `pull_request.opened`            | a pull request is linked to the session (opened by the agent or the user, or found on its branch) while open or draft                                                                | `pull_request.opened:<provider>:<repo>#<n>`         |
-| `pull_request.review_requested`  | it is ready for review: linked open (not a draft), or a draft marked ready                                                                                                           | `…review_requested:<provider>:<repo>#<n>:<head>`    |
-| `pull_request.changes_requested` | a review that requests changes appears (on the git host, or a built-in review)                                                                                                       | `…changes_requested:<provider>:<repo>#<n>:<review>` |
-| `pull_request.merged`            | it is merged (also when it is linked already merged)                                                                                                                                 | `pull_request.merged:<provider>:<repo>#<n>`         |
-| `session.finished`               | a worker session of the project reaches `stopped`                                                                                                                                    | `session.finished:<session>`                        |
-| `session.failed`                 | a worker session of the project reaches `failed` or `crashed`                                                                                                                        | `session.failed:<session>`                          |
-| `automation.run_failed`          | a run of an automation of the project becomes `failed` (`session_not_created`, `session_failed`, `turn_failed`)                                                                      | `automation.run_failed:<run>`                       |
+| `events` item                    | Recorded when                                                                                                                                                                        | Event id                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `ci.failed`                      | a reading of a session's pull (or merge) request finds every check of its head commit finished, and some failed, while the stored copy did not (another head, or the checks changed) | `ci.failed:<provider>:<repo>#<n>:<head>:<checks>`               |
+| `ci.passed`                      | the same, every check passed                                                                                                                                                         | `ci.passed:<provider>:<repo>#<n>:<head>:<checks>`               |
+| `pull_request.opened`            | a pull request is linked to the session (opened by the agent or the user, or found on its branch) while open or draft                                                                | `pull_request.opened:<provider>:<repo>#<n>`                     |
+| `pull_request.review_requested`  | it is ready for review: linked open (not a draft), or a draft marked ready                                                                                                           | `…review_requested:<provider>:<repo>#<n>:<head>:<updated>`      |
+| `pull_request.changes_requested` | a review that requests changes appears (on the git host, or a built-in review)                                                                                                       | `…changes_requested:<provider>:<repo>#<n>:<review>@<submitted>` |
+| `pull_request.merged`            | it is merged (also when it is linked already merged)                                                                                                                                 | `pull_request.merged:<provider>:<repo>#<n>`                     |
+| `session.finished`               | a worker session of the project reaches `stopped`                                                                                                                                    | `session.finished:<session>`                                    |
+| `session.failed`                 | a worker session of the project reaches `failed` or `crashed`                                                                                                                        | `session.failed:<session>`                                      |
+| `automation.run_failed`          | a run of an automation of the project becomes `failed` (`session_not_created`, `session_failed`, `turn_failed`)                                                                      | `automation.run_failed:<run>`                                   |
 
 `<repo>` is `owner/name` as the provider names it; an id longer than 400
-characters has its scope replaced by its SHA-256. "Review requested" is the
+characters has its scope replaced by its SHA-256. The last part names the
+occurrence, the same at every reading of it, so a resync or a redelivery
+finds the same id and a new occurrence gets a new one: `<checks>` is a
+digest of the check runs' ids and the commit statuses' report times
+(`checksOccurrence`: a rerun on the same head commit that fails again is
+another event), `<updated>` the host's last change time, `<submitted>` the
+review's submission time (on GitLab, one review per reviewer, the time its
+state was first seen: a reviewer who requests changes again after an
+approval is another event). "Review requested" is the
 pull request becoming ready for review: the server does not read the
 reviewers a pull request asks for.
 
@@ -6327,23 +6335,27 @@ recorded exactly when its change commits:
    its kind (an archived project's automations rest, as its schedules do),
    in `automation_events`, unique by project and id: the same
    event recorded again (a redelivered webhook, a resync, a retried job)
-   does nothing, and two projects on one repository each keep theirs;
-2. a new row queues one `automation.event` job, which offers it to the
-   enabled event automations of the project, in id order, under each one's
-   row lock: an automation it does not match, or whose own runs led to it,
-   gets nothing;
+   does nothing, and two projects on one repository each keep theirs. The
+   row keeps the automations that listened then (`listeners`);
+2. a new row queues one `automation.event` job, which offers it to those
+   automations only (one created while the job waited does not get it), in
+   id order, under each one's row lock: an automation now disabled, one it
+   no longer matches, or one whose own runs led to it, gets nothing;
 3. an automation it matches records a receipt
    (`automation_event_deliveries`, unique per automation and event: a
    second delivery stops here) and a run with `trigger: "event"`, its
    `scheduledFor` the time the event was observed and `event` the event:
-   `starting`, or `skipped` with `project_archived`, or with `rate_limited`
-   when the automation already started `maxRunsPerHour` runs in the last 60
-   minutes (1 to 20, default 4; counted over admitted starts kept on the
-   automation, whatever the history keeps).
+   `starting`, or `skipped` with `project_archived`, with
+   `previous_run_active` while a manual or scheduled run of the automation
+   is `starting` or `running`, or with `rate_limited` when the automation
+   already started `maxRunsPerHour` runs in the last 60 minutes (1 to 20,
+   default 4; counted over admitted starts kept on the automation, whatever
+   the history keeps).
 
-Event runs may overlap each other: the rate limit bounds them, and the
-minimum interval does not apply. A schedule or manual run is still skipped
-while any run of the automation is `starting` or `running`.
+Event runs may overlap each other, never a manual or scheduled run: the
+rate limit bounds them, and the minimum interval does not apply. A schedule
+or manual run is still skipped while any run of the automation is
+`starting` or `running`.
 
 **Loops.** An automation never runs on an event its own runs led to. Each
 event carries the chain of automations whose runs caused it: the session
@@ -6359,7 +6371,10 @@ details (`renderAutomationPrompt`), cut to 20,000 characters: each
 becomes its value, on one line (control characters become spaces); a
 variable the event has no value for becomes empty; any other `{{…}}` stays
 as written. A value is never read again, so a pull request title holding
-`{{…}}` stays text. A manual run sends the prompt as written.
+`{{…}}` stays text. A manual run sends the prompt as written. A prompt that
+renders empty (only variables the event has no value for) fails the run
+with `session_not_created` before any session is created: a runner refuses
+an empty prompt.
 
 | Variable                                                                                                      | Value                                                    |
 | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |

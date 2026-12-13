@@ -593,9 +593,10 @@ reading), `EventLogService.advance` (a worker's terminal status) and
 an enabled automation of its project (not archived) lists its kind (`automation_events`,
 primary key `(project_id, id)`), and a new row queues `automation.event`.
 That job (`AutomationRunsService.deliver`) offers the event to the
-project's enabled event automations in id order, each under its row lock:
-a receipt in `automation_event_deliveries` (one per automation and event),
-then the run, admitted under the rate limit (`recent_event_starts`, the
+automations that listened when it was recorded (`automation_events.listeners`)
+in id order, each under its row lock: a receipt in
+`automation_event_deliveries` (one per automation and event), then the run,
+admitted under the rate limit (`recent_event_starts`, the
 admitted starts of the last hour). Event runs may overlap, so the unique
 index `automation_runs_active` leaves them out. `automation_sessions`
 keeps the chain of every session a run created; an event carries the chain
