@@ -125,7 +125,11 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
    */
   async recordIssued(
     tx: Tx,
-    input: { issuanceId: string; credential: RepositoryCredential; rotated: ProviderTokenRef | null },
+    input: {
+      issuanceId: string;
+      credential: RepositoryCredential;
+      rotated: ProviderTokenRef | null;
+    },
   ): Promise<void> {
     const token = input.credential.providerToken;
     if (token === undefined) return;
@@ -186,7 +190,11 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
     for (const row of rows) {
       const key = `now:${row.id}`;
       if (await this.jobs.hasPending(db, 'sandbox_token.revoke', key)) continue;
-      await this.jobs.send('sandbox_token.revoke', { issuanceId: row.id }, { db, singletonKey: key });
+      await this.jobs.send(
+        'sandbox_token.revoke',
+        { issuanceId: row.id },
+        { db, singletonKey: key },
+      );
     }
   }
 

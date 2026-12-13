@@ -51,7 +51,11 @@ export interface SandboxTokenRevocations {
    */
   recordIssued(
     tx: Tx,
-    input: { issuanceId: string; credential: RepositoryCredential; rotated: ProviderTokenRef | null },
+    input: {
+      issuanceId: string;
+      credential: RepositoryCredential;
+      rotated: ProviderTokenRef | null;
+    },
   ): Promise<void>;
 
   /**
@@ -61,5 +65,8 @@ export interface SandboxTokenRevocations {
    * @param db - Connection or transaction.
    * @param scope - The session or the connection.
    */
-  revokeOutstanding(db: DbOrTx, scope: { sessionId: string } | { connectionId: string }): Promise<void>;
+  revokeOutstanding(
+    db: DbOrTx,
+    scope: { sessionId: string } | { connectionId: string },
+  ): Promise<void>;
 }

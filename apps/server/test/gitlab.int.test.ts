@@ -13,7 +13,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { secrets } from '../src/common/secrets.js';
 import { GitLabConnections } from '../src/gitlab/gitlab-connections.service.js';
 import { ACCESS, FakeGitLab, type FakeGitLabUser } from './fake-gitlab.js';
-import { type SettingsTestServer, startSettingsServer, stopSettingsServer } from './settings-harness.js';
+import {
+  type SettingsTestServer,
+  startSettingsServer,
+  stopSettingsServer,
+} from './settings-harness.js';
 
 const KEY = randomBytes(32).toString('base64');
 
@@ -60,7 +64,10 @@ async function authorize(
     gitLabAuthorizePath(connectionId),
   );
   const callback = fake.authorize(start.authorizeUrl, user, { deny: options.deny });
-  return { location: await followCallback(callback, options.cookie ?? test.api.cookieHeader), callback };
+  return {
+    location: await followCallback(callback, options.cookie ?? test.api.cookieHeader),
+    callback,
+  };
 }
 
 async function followCallback(callback: string, cookie: string): Promise<URL> {
@@ -215,18 +222,18 @@ describe('authorizing', () => {
     expect(
       (await followCallback(callback, test.other.cookieHeader)).searchParams.get('error'),
     ).toBe('admin_required');
-    expect((await followCallback(callback, test.api.cookieHeader)).searchParams.get('outcome')).toBe(
-      'authorized',
-    );
+    expect(
+      (await followCallback(callback, test.api.cookieHeader)).searchParams.get('outcome'),
+    ).toBe('authorized');
     // Denied on GitLab.
     const denied = await authorize(created.id, svc, { deny: true });
     expect(denied.location.searchParams.get('error')).toBe('denied');
     // A state the server never issued.
     const forged = new URL(callback);
     forged.searchParams.set('state', 'A'.repeat(43));
-    expect((await followCallback(forged.toString(), test.api.cookieHeader)).searchParams.get('error')).toBe(
-      'state_invalid',
-    );
+    expect(
+      (await followCallback(forged.toString(), test.api.cookieHeader)).searchParams.get('error'),
+    ).toBe('state_invalid');
     // A secret GitLab refuses.
     application.secret = `gloas-${randomBytes(32).toString('hex')}`;
     const refused = await authorize(created.id, svc);
@@ -256,7 +263,10 @@ describe('authorizing', () => {
     const root = fake.addUser({ username: 'root', isAdmin: true });
     await authorize(created.id, root);
     row = await connection(created.id);
-    expect(row.details).toMatchObject({ pushConfinement: 'external_bot', user: { username: 'root' } });
+    expect(row.details).toMatchObject({
+      pushConfinement: 'external_bot',
+      user: { username: 'root' },
+    });
     expect(row.capabilities).toContain('repository_push');
     expect(row.limitations).toEqual([]);
   });
@@ -286,7 +296,9 @@ describe('tokens', () => {
     const before = fake.oauthTokens.length;
     fake.advance(3 * 60 * 60 * 1000);
     const repo = { owner: 'acme', name: 'widgets' };
-    const results = await Promise.all(Array.from({ length: 5 }, () => provider.getRepository(repo)));
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => provider.getRepository(repo)),
+    );
     expect(results.every((result) => result.name === 'widgets')).toBe(true);
     const refreshes = fake
       .requestsTo('POST', /^\/oauth\/token$/)
@@ -326,7 +338,10 @@ describe('tokens', () => {
     });
     fake.clearFaults();
     await gitlab.check(created.id);
-    expect(await connection(created.id)).toMatchObject({ status: 'connected', status_reason: null });
+    expect(await connection(created.id)).toMatchObject({
+      status: 'connected',
+      status_reason: null,
+    });
   });
 
   it('revokes the grant on GitLab', async () => {

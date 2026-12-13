@@ -118,9 +118,7 @@ describe('repositories and branches', () => {
   });
 
   it('refuses a path GitLab cannot have before calling', async () => {
-    expect(await kindOf(provider().getRepository({ owner: '../x', name: 'y' }))).toBe(
-      'validation',
-    );
+    expect(await kindOf(provider().getRepository({ owner: '../x', name: 'y' }))).toBe('validation');
   });
 });
 
@@ -183,9 +181,9 @@ describe('merge requests', () => {
     expect(open.map((pull) => pull.number)).toEqual([newer.iid]);
     const all = await gitlab.findPullRequestsByHead(repo, { branch: 'feature/x', state: 'all' });
     expect(all.map((pull) => pull.number)).toEqual([newer.iid, older.iid]);
-    expect(await gitlab.findPullRequestsByHead(repo, { branch: 'feature/x', owner: 'fork' })).toEqual(
-      [],
-    );
+    expect(
+      await gitlab.findPullRequestsByHead(repo, { branch: 'feature/x', owner: 'fork' }),
+    ).toEqual([]);
   });
 
   it('opens a draft with the Draft: prefix, the target commit filled in', async () => {
@@ -245,8 +243,18 @@ describe('checks from the head pipeline', () => {
       ],
       bridges: [{ name: 'downstream', status: 'pending' }],
     });
-    fake.addStatus(project, { sha, name: 'external/scan', status: 'success', pipelineId: mergePipeline.id });
-    fake.addStatus(project, { sha, name: 'external/other', status: 'failed', pipelineId: branchPipeline.id });
+    fake.addStatus(project, {
+      sha,
+      name: 'external/scan',
+      status: 'success',
+      pipelineId: mergePipeline.id,
+    });
+    fake.addStatus(project, {
+      sha,
+      name: 'external/other',
+      status: 'failed',
+      pipelineId: branchPipeline.id,
+    });
     const source = {
       kind: 'pipeline' as const,
       projectId: String(project.id),
@@ -258,7 +266,10 @@ describe('checks from the head pipeline', () => {
 
   it('reads the pipeline statuses from GitLab 17.9', async () => {
     const { source } = scenario();
-    const checks = await provider().listPullRequestChecks(repo, { number: 1, checksSource: source });
+    const checks = await provider().listPullRequestChecks(repo, {
+      number: 1,
+      checksSource: source,
+    });
     const byName = Object.fromEntries(
       (checks.checkRuns ?? []).map((run) => [run.name, [run.status, run.conclusion]]),
     );
@@ -340,11 +351,20 @@ describe('reviews and review comments', () => {
     const merge = fake.addMergeRequest(project, { sourceBranch: 'feature/x' });
     fake.addDiscussion(merge, [{ body: 'open thread' }, { body: 'a reply' }]);
     fake.addDiscussion(merge, [{ body: 'resolved', resolved: true }]);
-    fake.addDiscussion(merge, [{ body: 'general', type: null, position: null, resolvable: false }], true);
+    fake.addDiscussion(
+      merge,
+      [{ body: 'general', type: null, position: null, resolvable: false }],
+      true,
+    );
     const comments = await provider().listReviewComments(repo, merge.iid);
     expect(comments.map((comment) => comment.body)).toEqual(['open thread', 'a reply']);
     expect(comments[1]?.inReplyToId).toBe(comments[0]?.id);
-    expect(comments[0]).toMatchObject({ path: 'src/a.ts', line: 3, side: 'right', commitSha: merge.sha });
+    expect(comments[0]).toMatchObject({
+      path: 'src/a.ts',
+      line: 3,
+      side: 'right',
+      commitSha: merge.sha,
+    });
   });
 });
 
@@ -397,7 +417,10 @@ describe('sandbox credentials', () => {
     const count = fake.requests.length;
     expect(
       await kindOf(
-        provider().issueRepositoryCredential({ repository: repo, permissions: { contents: 'write' } }),
+        provider().issueRepositoryCredential({
+          repository: repo,
+          permissions: { contents: 'write' },
+        }),
       ),
     ).toBe('forbidden');
     expect(fake.requests.length).toBe(count);
@@ -423,7 +446,9 @@ describe('sandbox credentials', () => {
     project.members.set(admin.id, ACCESS.maintainer);
     maintainer = admin;
     grant = fake.grant(admin, ['api', 'admin_mode']);
-    const credential = await provider({ pushConfinement: 'external_bot' }).issueRepositoryCredential({
+    const credential = await provider({
+      pushConfinement: 'external_bot',
+    }).issueRepositoryCredential({
       repository: repo,
       permissions: { contents: 'write' },
     });
@@ -491,7 +516,10 @@ describe('sandbox credentials', () => {
     project.members.set(maintainer.id, ACCESS.developer);
     expect(
       await kindOf(
-        provider().issueRepositoryCredential({ repository: repo, permissions: { contents: 'read' } }),
+        provider().issueRepositoryCredential({
+          repository: repo,
+          permissions: { contents: 'read' },
+        }),
       ),
     ).toBe('forbidden');
   });
@@ -535,7 +563,10 @@ describe('revocation', () => {
     });
     const token = credential.providerToken;
     if (token === undefined) throw new Error('no provider token');
-    expect(await gitlab.revokeRepositoryCredential(token)).toEqual({ deleteStatus: 204, lookup: null });
+    expect(await gitlab.revokeRepositoryCredential(token)).toEqual({
+      deleteStatus: 204,
+      lookup: null,
+    });
     expect(fake.tokenWorks(credential.token)).toBe(false);
     expect(await gitlab.revokeRepositoryCredential(token)).toEqual({
       deleteStatus: 404,

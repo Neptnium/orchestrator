@@ -128,9 +128,9 @@ describe('revoking GitLab sandbox tokens', () => {
       where name = 'sandbox_token.revoke' and data->>'issuanceId' = ${id}
     `.execute(test.db);
     expect(rows).toHaveLength(1);
-    expect(Math.abs((rows[0]?.start_after.getTime() ?? 0) - credential.expiresAt.getTime())).toBeLessThan(
-      2000,
-    );
+    expect(
+      Math.abs((rows[0]?.start_after.getTime() ?? 0) - credential.expiresAt.getTime()),
+    ).toBeLessThan(2000);
   });
 
   it('revokes at once when the connection goes, and settles on GitLab confirmation', async () => {
@@ -225,12 +225,14 @@ describe('revoking GitLab sandbox tokens', () => {
     });
     expect(fake.findUser(project.accessTokens.at(-1)?.userId ?? 0)?.external).toBe(true);
     // Two requests at once: the second rotates the token the first made.
-    const [second, third] = await Promise.all([1, 2].map(() =>
-      revocations.issueExclusive(scope, async (rotate) => {
-        const credential = await push(rotate);
-        return { credential, id: await record(credential, rotate), rotate };
-      }),
-    ));
+    const [second, third] = await Promise.all(
+      [1, 2].map(() =>
+        revocations.issueExclusive(scope, async (rotate) => {
+          const credential = await push(rotate);
+          return { credential, id: await record(credential, rotate), rotate };
+        }),
+      ),
+    );
     expect(second?.credential.rotated).toBe(true);
     expect(third?.credential.rotated).toBe(true);
     expect(third?.rotate?.tokenId).toBe(second?.credential.providerToken?.tokenId);

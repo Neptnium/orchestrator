@@ -96,11 +96,13 @@ export const MergeRequestSchema = z.object({
   has_conflicts: z.boolean().nullish(),
   changes_count: z.string().nullish(),
   diff_refs: z
-    .object({ base_sha: z.string().nullish(), head_sha: z.string().nullish(), start_sha: z.string().nullish() })
+    .object({
+      base_sha: z.string().nullish(),
+      head_sha: z.string().nullish(),
+      start_sha: z.string().nullish(),
+    })
     .nullish(),
-  head_pipeline: z
-    .object({ id: IdSchema, project_id: IdSchema, sha: z.string() })
-    .nullish(),
+  head_pipeline: z.object({ id: IdSchema, project_id: IdSchema, sha: z.string() }).nullish(),
 });
 
 /** A merge request as GitLab answers it. */
@@ -219,7 +221,11 @@ export const ProjectAccessTokenStateSchema = z.object({
  * @returns The validated answer.
  * @throws GitHostError `server` naming the fields at fault, never their values.
  */
-export function parseGitLab<S extends z.ZodType>(schema: S, body: unknown, what: string): z.output<S> {
+export function parseGitLab<S extends z.ZodType>(
+  schema: S,
+  body: unknown,
+  what: string,
+): z.output<S> {
   const parsed = schema.safeParse(body);
   if (parsed.success) return parsed.data;
   const fields = [...new Set(parsed.error.issues.map((issue) => issue.path.join('.') || '(root)'))];
@@ -278,13 +284,18 @@ export function toPullRequest(raw: GitLabMergeRequest, repository: RepositoryRef
     number: raw.iid,
     url: raw.web_url,
     title: raw.title,
-    body: raw.description === null || raw.description === undefined || raw.description === ''
-      ? null
-      : raw.description,
+    body:
+      raw.description === null || raw.description === undefined || raw.description === ''
+        ? null
+        : raw.description,
     state,
     draft: raw.draft ?? raw.work_in_progress ?? false,
     author: raw.author?.username ?? null,
-    head: { ref: raw.source_branch, sha: raw.sha ?? '', repository: sameProject ? repository : null },
+    head: {
+      ref: raw.source_branch,
+      sha: raw.sha ?? '',
+      repository: sameProject ? repository : null,
+    },
     base: {
       ref: raw.target_branch,
       sha: raw.diff_refs?.start_sha ?? raw.diff_refs?.base_sha ?? '',
@@ -462,7 +473,8 @@ export function toReviewComments(
     if (resolvable.length > 0 && resolvable.every((note) => note.resolved === true)) continue;
     const first = notes[0];
     for (const note of notes) {
-      if (note.type !== 'DiffNote' || note.position === null || note.position === undefined) continue;
+      if (note.type !== 'DiffNote' || note.position === null || note.position === undefined)
+        continue;
       const position = note.position;
       const line = position.new_line ?? position.old_line ?? null;
       comments.push({
@@ -473,11 +485,12 @@ export function toReviewComments(
         body: note.body,
         path: position.new_path ?? position.old_path ?? '',
         line,
-        side: position.new_line !== null && position.new_line !== undefined
-          ? 'right'
-          : position.old_line !== null && position.old_line !== undefined
-            ? 'left'
-            : null,
+        side:
+          position.new_line !== null && position.new_line !== undefined
+            ? 'right'
+            : position.old_line !== null && position.old_line !== undefined
+              ? 'left'
+              : null,
         commitSha: position.head_sha ?? '',
         diffHunk: null,
         createdAt: note.created_at,

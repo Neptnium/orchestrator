@@ -292,7 +292,9 @@ export class GitLabConnections implements SourceControlProviderKit {
     };
     const host = repositoryHostOf(input.baseUrl);
     const environmentHost =
-      this.config.gitHost.provider === 'github' ? this.config.gitHost.github.host.toLowerCase() : null;
+      this.config.gitHost.provider === 'github'
+        ? this.config.gitHost.github.host.toLowerCase()
+        : null;
     try {
       const row = await this.db.transaction().execute(async (tx) => {
         await lockConnections(tx);
@@ -342,12 +344,18 @@ export class GitLabConnections implements SourceControlProviderKit {
         await this.store.put(tx, id, APPLICATION_SECRET, input.secret);
         return inserted;
       });
-      this.logger.info('gitlab application registered', { connectionId: id, baseUrl: input.baseUrl });
+      this.logger.info('gitlab application registered', {
+        connectionId: id,
+        baseUrl: input.baseUrl,
+      });
       return toSourceControlConnection(recordOfRow(row));
     } catch (error) {
       if (error instanceof EncryptionKeyMissingError) throw keyMissing();
       if (isUniqueViolation(error)) {
-        throw new GitLabRouteError('already_connected', 'A connection already serves this base URL');
+        throw new GitLabRouteError(
+          'already_connected',
+          'A connection already serves this base URL',
+        );
       }
       throw error;
     }
@@ -491,7 +499,8 @@ export class GitLabConnections implements SourceControlProviderKit {
           .where('removed_at', 'is', null)
           .forUpdate()
           .executeTakeFirst();
-        if (locked === undefined) throw new GitLabRouteError('not_found', 'The connection was removed');
+        if (locked === undefined)
+          throw new GitLabRouteError('not_found', 'The connection was removed');
         await this.writeGrant(tx, connectionId, grant, redirectUri);
         const details: GitLabStoredDetails = {
           ...detailsOf(recordOfRow(locked)),
@@ -530,7 +539,10 @@ export class GitLabConnections implements SourceControlProviderKit {
     return {
       accessToken: async (signal) => {
         const cached = this.cachedTokens.get(connectionId);
-        if (cached !== undefined && cached.expiresAt - Date.now() > GITLAB_TOKEN_REFRESH_MARGIN_MS) {
+        if (
+          cached !== undefined &&
+          cached.expiresAt - Date.now() > GITLAB_TOKEN_REFRESH_MARGIN_MS
+        ) {
           return cached.accessToken;
         }
         return this.currentAccessToken(connectionId, null, signal);
@@ -568,7 +580,8 @@ export class GitLabConnections implements SourceControlProviderKit {
     }
     if (usable(current)) return this.remember(connectionId, current);
 
-    const result = await this.db.transaction().execute(async (tx) => {
+    type Outcome = { kind: 'failed'; error: GitHostError } | { kind: 'ok'; grant: StoredGrant };
+    const result = await this.db.transaction().execute(async (tx): Promise<Outcome> => {
       const row = await tx
         .selectFrom('source_control_connections')
         .selectAll()
@@ -577,14 +590,20 @@ export class GitLabConnections implements SourceControlProviderKit {
         .forUpdate()
         .executeTakeFirst();
       if (row === undefined) {
-        return { error: new GitHostError('unauthorized', 'The GitLab connection is gone') };
+        return {
+          kind: 'failed',
+          error: new GitHostError('unauthorized', 'The GitLab connection is gone'),
+        };
       }
       const locked = await this.readGrant(tx, connectionId);
       if (locked === null) {
-        return { error: new GitHostError('unauthorized', 'The GitLab connection is not authorized') };
+        return {
+          kind: 'failed',
+          error: new GitHostError('unauthorized', 'The GitLab connection is not authorized'),
+        };
       }
       // Another caller (or server) refreshed while this one waited for the lock.
-      if (usable(locked)) return { grant: locked };
+      if (usable(locked)) return { kind: 'ok', grant: locked };
       const application = await this.application(tx, recordOfRow(row), locked.redirectUri);
       let grant: GitLabTokenGrant;
       try {
@@ -595,10 +614,14 @@ export class GitLabConnections implements SourceControlProviderKit {
       } catch (error) {
         if (!(error instanceof GitLabOAuthError)) throw error;
         if (error.code === 'invalid_grant' || error.code === 'invalid_client') {
-          const reason = error.code === 'invalid_grant' ? 'authorization_revoked' : 'credentials_rejected';
+          const reason =
+            error.code === 'invalid_grant' ? 'authorization_revoked' : 'credentials_rejected';
           await setStatus(tx, connectionId, 'error', reason, error.message);
           this.logger.warn('gitlab refused the refresh token', { connectionId, reason });
-          return { error: new GitHostError('unauthorized', `GitLab refused the grant: ${reason}`) };
+          return {
+            kind: 'failed',
+            error: new GitHostError('unauthorized', `GitLab refused the grant: ${reason}`),
+          };
         }
         throw new GitHostError('server', error.message, { status: error.status });
       }
@@ -606,6 +629,7 @@ export class GitLabConnections implements SourceControlProviderKit {
       secrets.addExpiring(grant.refreshToken, grant.expiresAt);
       await this.writeGrant(tx, connectionId, grant, locked.redirectUri);
       return {
+        kind: 'ok',
         grant: {
           accessToken: grant.accessToken,
           refreshToken: grant.refreshToken,
@@ -614,7 +638,7 @@ export class GitLabConnections implements SourceControlProviderKit {
         },
       };
     });
-    if ('error' in result) {
+    if (result.kind === 'failed') {
       this.cachedTokens.delete(connectionId);
       throw result.error;
     }
@@ -622,7 +646,10 @@ export class GitLabConnections implements SourceControlProviderKit {
   }
 
   private remember(connectionId: string, grant: StoredGrant): string {
-    this.cachedTokens.set(connectionId, { accessToken: grant.accessToken, expiresAt: grant.expiresAt });
+    this.cachedTokens.set(connectionId, {
+      accessToken: grant.accessToken,
+      expiresAt: grant.expiresAt,
+    });
     return grant.accessToken;
   }
 
@@ -1006,9 +1033,7 @@ function keyMissing(): GitLabRouteError {
  */
 function isUniqueViolation(error: unknown): boolean {
   return (
-    error !== null &&
-    typeof error === 'object' &&
-    (error as { code?: unknown }).code === '23505'
+    error !== null && typeof error === 'object' && (error as { code?: unknown }).code === '23505'
   );
 }
 

@@ -38,7 +38,13 @@ import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 /** GitLab's access levels. */
-export const ACCESS = { guest: 10, reporter: 20, developer: 30, maintainer: 40, owner: 50 } as const;
+export const ACCESS = {
+  guest: 10,
+  reporter: 20,
+  developer: 30,
+  maintainer: 40,
+  owner: 50,
+} as const;
 
 export interface FakeGitLabUser {
   id: number;
@@ -212,9 +218,7 @@ export interface FakeProjectAccessToken {
  * `allowed`, or a refusal (a gitlab.com Free namespace, a trial namespace
  * that already holds its one token).
  */
-export type FakeAccessTokenPolicy =
-  | 'allowed'
-  | { status: number; message: string };
+export type FakeAccessTokenPolicy = 'allowed' | { status: number; message: string };
 
 export interface FakeProject {
   id: number;
@@ -382,7 +386,12 @@ export class FakeGitLab {
 
   // --- Scripted state -----------------------------------------------------------
 
-  addUser(input: { username: string; name?: string; isAdmin?: boolean; external?: boolean }): FakeGitLabUser {
+  addUser(input: {
+    username: string;
+    name?: string;
+    isAdmin?: boolean;
+    external?: boolean;
+  }): FakeGitLabUser {
     const user: FakeGitLabUser = {
       id: this.id(),
       username: input.username,
@@ -396,7 +405,11 @@ export class FakeGitLab {
     return user;
   }
 
-  addApplication(input: { redirectUri: string; scopes?: string[]; confidential?: boolean }): FakeApplication {
+  addApplication(input: {
+    redirectUri: string;
+    scopes?: string[];
+    confidential?: boolean;
+  }): FakeApplication {
     const application: FakeApplication = {
       uid: randomBytes(32).toString('hex'),
       secret: `gloas-${randomBytes(32).toString('hex')}`,
@@ -468,9 +481,7 @@ export class FakeGitLab {
       hasConflicts: input.hasConflicts ?? false,
       changesCount: input.changesCount ?? '1',
       headPipelineId: input.headPipelineId ?? null,
-      commits: input.commits ?? [
-        { sha, message: 'A change\n', authorName: 'Ada', date: now },
-      ],
+      commits: input.commits ?? [{ sha, message: 'A change\n', authorName: 'Ada', date: now }],
       reviewers: input.reviewers ?? [],
       approvals: input.approvals ?? [],
       discussions: input.discussions ?? [],
@@ -481,7 +492,12 @@ export class FakeGitLab {
 
   addPipeline(
     project: FakeProject,
-    input: { sha: string; status?: string; jobs?: Partial<FakeJob>[]; bridges?: Partial<FakeJob>[] },
+    input: {
+      sha: string;
+      status?: string;
+      jobs?: Partial<FakeJob>[];
+      bridges?: Partial<FakeJob>[];
+    },
   ): FakePipeline {
     const job = (partial: Partial<FakeJob>): FakeJob => ({
       id: this.id(),
@@ -526,7 +542,11 @@ export class FakeGitLab {
     return status;
   }
 
-  addDiscussion(merge: FakeMergeRequest, notes: Partial<FakeNote>[], individualNote = false): FakeDiscussion {
+  addDiscussion(
+    merge: FakeMergeRequest,
+    notes: Partial<FakeNote>[],
+    individualNote = false,
+  ): FakeDiscussion {
     const discussion: FakeDiscussion = {
       id: randomBytes(20).toString('hex'),
       individualNote,
@@ -542,7 +562,13 @@ export class FakeGitLab {
         resolved: note.resolved ?? false,
         position:
           note.position === undefined
-            ? { newPath: 'src/a.ts', oldPath: 'src/a.ts', newLine: 3, oldLine: null, headSha: merge.sha }
+            ? {
+                newPath: 'src/a.ts',
+                oldPath: 'src/a.ts',
+                newLine: 3,
+                oldLine: null,
+                headSha: merge.sha,
+              }
             : note.position,
       })),
     };
@@ -551,8 +577,15 @@ export class FakeGitLab {
   }
 
   /** Grants an OAuth token to a user directly, as if they had authorized `application`. */
-  grant(user: FakeGitLabUser, scopes: string[] = ['api'], application?: FakeApplication): FakeOAuthToken {
-    const app = application ?? this.applications[0] ?? this.addApplication({ redirectUri: 'https://app.example/cb' });
+  grant(
+    user: FakeGitLabUser,
+    scopes: string[] = ['api'],
+    application?: FakeApplication,
+  ): FakeOAuthToken {
+    const app =
+      application ??
+      this.applications[0] ??
+      this.addApplication({ redirectUri: 'https://app.example/cb' });
     return this.issueOAuth(app, user.id, scopes);
   }
 
@@ -619,7 +652,10 @@ export class FakeGitLab {
     if (state !== null) back.searchParams.set('state', state);
     if (options.deny === true) {
       back.searchParams.set('error', 'access_denied');
-      back.searchParams.set('error_description', 'The resource owner or authorization server denied the request.');
+      back.searchParams.set(
+        'error_description',
+        'The resource owner or authorization server denied the request.',
+      );
       return back.toString();
     }
     const code: FakeAuthorizationCode = {
@@ -658,7 +694,7 @@ export class FakeGitLab {
     const text = Buffer.concat(chunks).toString('utf8');
     let malformed = false;
     if (text !== '') {
-      const type = String(incoming.headers['content-type'] ?? '');
+      const type = incoming.headers['content-type'] ?? '';
       if (type.startsWith('application/x-www-form-urlencoded')) {
         request.body = Object.fromEntries(new URLSearchParams(text));
       } else {
@@ -681,7 +717,12 @@ export class FakeGitLab {
 
     let reply: Reply;
     if (fault?.status !== undefined) {
-      reply = { status: fault.status, body: fault.body ?? null, rawBody: fault.rawBody, headers: fault.headers };
+      reply = {
+        status: fault.status,
+        body: fault.body ?? null,
+        rawBody: fault.rawBody,
+        headers: fault.headers,
+      };
     } else if (malformed) {
       reply = { status: 400, body: { error: 'Invalid JSON' } };
     } else if (url.pathname === '/oauth/token' && method === 'POST') {
@@ -722,7 +763,8 @@ export class FakeGitLab {
       ...reply.headers,
     };
     const text =
-      reply.rawBody ?? (reply.body === null || reply.status === 204 ? '' : JSON.stringify(reply.body));
+      reply.rawBody ??
+      (reply.body === null || reply.status === 204 ? '' : JSON.stringify(reply.body));
     request.status = reply.status;
     response.writeHead(reply.status, headers);
     response.end(text);
@@ -748,7 +790,8 @@ export class FakeGitLab {
       },
     };
     const application = this.applications.find((app) => app.uid === body.client_id);
-    if (application === undefined || application.secret !== body.client_secret) return invalidClient;
+    if (application === undefined || application.secret !== body.client_secret)
+      return invalidClient;
 
     if (body.grant_type === 'authorization_code') {
       const code = this.codes.find((candidate) => candidate.code === body.code);
@@ -771,32 +814,46 @@ export class FakeGitLab {
             : verifier;
         if (computed !== code.challenge) return invalidGrant;
       }
-      return { status: 200, body: this.tokenJson(this.issueOAuth(application, code.userId, code.scopes)) };
+      return {
+        status: 200,
+        body: this.tokenJson(this.issueOAuth(application, code.userId, code.scopes)),
+      };
     }
 
     if (body.grant_type === 'refresh_token') {
       const previous = this.oauthTokens.find((token) => token.refreshToken === body.refresh_token);
-      if (previous === undefined || previous.applicationUid !== application.uid) return invalidGrant;
+      if (previous === undefined || previous.applicationUid !== application.uid)
+        return invalidGrant;
       if (previous.refreshed || previous.revoked) return invalidGrant;
       const user = this.findUser(previous.userId);
       if (user === undefined || user.state !== 'active') return invalidGrant;
       previous.refreshed = true;
       previous.revoked = true;
-      return { status: 200, body: this.tokenJson(this.issueOAuth(application, previous.userId, previous.scopes)) };
+      return {
+        status: 200,
+        body: this.tokenJson(this.issueOAuth(application, previous.userId, previous.scopes)),
+      };
     }
     return { status: 400, body: { error: 'unsupported_grant_type' } };
   }
 
   private oauthRevoke(body: Record<string, unknown>): Reply {
     const value = typeof body.token === 'string' ? body.token : '';
-    this.revocations.push({ token: value, clientId: typeof body.client_id === 'string' ? body.client_id : null });
+    this.revocations.push({
+      token: value,
+      clientId: typeof body.client_id === 'string' ? body.client_id : null,
+    });
     for (const token of this.oauthTokens) {
       if (token.accessToken === value || token.refreshToken === value) token.revoked = true;
     }
     return { status: 200, body: {} };
   }
 
-  private issueOAuth(application: FakeApplication, userId: number, scopes: string[]): FakeOAuthToken {
+  private issueOAuth(
+    application: FakeApplication,
+    userId: number,
+    scopes: string[],
+  ): FakeOAuthToken {
     const token: FakeOAuthToken = {
       accessToken: randomBytes(32).toString('hex'),
       refreshToken: randomBytes(32).toString('hex'),
@@ -894,10 +951,13 @@ export class FakeGitLab {
         body: auth.expired
           ? {
               error: 'invalid_token',
-              error_description: 'Token is expired. You can either do re-authorization or token refresh.',
+              error_description:
+                'Token is expired. You can either do re-authorization or token refresh.',
             }
           : { message: '401 Unauthorized' },
-        headers: { 'www-authenticate': 'Bearer realm="Protected by OAuth 2.0", error="invalid_token"' },
+        headers: {
+          'www-authenticate': 'Bearer realm="Protected by OAuth 2.0", error="invalid_token"',
+        },
       };
     }
     const scopes = auth.kind === 'oauth' ? auth.token.scopes : auth.token.scopes;
@@ -905,7 +965,12 @@ export class FakeGitLab {
     if (!scopes.includes('api') && !(scopes.includes('read_api') && !write)) {
       return {
         status: 403,
-        body: { error: 'insufficient_scope', error_description: 'The request requires higher privileges than provided by the access token.', scope: 'api' },
+        body: {
+          error: 'insufficient_scope',
+          error_description:
+            'The request requires higher privileges than provided by the access token.',
+          scope: 'api',
+        },
       };
     }
     const [first, second, third, fourth, fifth, sixth, seventh] = call.segments;
@@ -922,33 +987,69 @@ export class FakeGitLab {
     if (first !== 'projects' || second === undefined) return notFound('404 Not Found');
 
     const project = this.findProject(second);
-    if (project === undefined || !this.canSee(user, project)) return notFound('404 Project Not Found');
+    if (project === undefined || !this.canSee(user, project))
+      return notFound('404 Project Not Found');
     const level = this.levelOf(user, project);
 
-    if (third === undefined && method === 'GET') return { status: 200, body: this.projectJson(project) };
+    if (third === undefined && method === 'GET')
+      return { status: 200, body: this.projectJson(project) };
 
-    if (third === 'repository' && fourth === 'branches' && fifth !== undefined && sixth === undefined && method === 'GET') {
+    if (
+      third === 'repository' &&
+      fourth === 'branches' &&
+      fifth !== undefined &&
+      sixth === undefined &&
+      method === 'GET'
+    ) {
       const sha = project.branches.get(fifth);
       if (sha === undefined) return notFound('404 Branch Not Found');
-      return { status: 200, body: { name: fifth, commit: { id: sha, short_id: sha.slice(0, 8) }, merged: false, protected: false, default: fifth === project.defaultBranch } };
+      return {
+        status: 200,
+        body: {
+          name: fifth,
+          commit: { id: sha, short_id: sha.slice(0, 8) },
+          merged: false,
+          protected: false,
+          default: fifth === project.defaultBranch,
+        },
+      };
     }
 
-    if (third === 'repository' && fourth === 'commits' && fifth !== undefined && sixth === 'statuses' && method === 'GET') {
+    if (
+      third === 'repository' &&
+      fourth === 'commits' &&
+      fifth !== undefined &&
+      sixth === 'statuses' &&
+      method === 'GET'
+    ) {
       return this.page(call, this.commitStatuses(project, fifth, call.request.query));
     }
 
-    if (third === 'pipelines' && fourth !== undefined && (fifth === 'jobs' || fifth === 'bridges') && sixth === undefined && method === 'GET') {
+    if (
+      third === 'pipelines' &&
+      fourth !== undefined &&
+      (fifth === 'jobs' || fifth === 'bridges') &&
+      sixth === undefined &&
+      method === 'GET'
+    ) {
       const pipeline = project.pipelines.find((candidate) => candidate.id === Number(fourth));
       if (pipeline === undefined) return notFound('404 Not found');
       const includeRetried = call.request.query.include_retried === 'true';
-      const jobs = (fifth === 'jobs' ? pipeline.jobs : pipeline.bridges).filter((job) => includeRetried || !job.retried);
-      return this.page(call, jobs.map((job) => this.jobJson(project, pipeline, job)));
+      const jobs = (fifth === 'jobs' ? pipeline.jobs : pipeline.bridges).filter(
+        (job) => includeRetried || !job.retried,
+      );
+      return this.page(
+        call,
+        jobs.map((job) => this.jobJson(project, pipeline, job)),
+      );
     }
 
-    if (third === 'merge_requests') return this.mergeRequests(call, project, level, fourth, fifth, sixth);
+    if (third === 'merge_requests')
+      return this.mergeRequests(call, project, level, fourth, fifth, sixth);
 
     if (third === 'deploy_tokens') return this.deployTokens(call, project, level, fourth, fifth);
-    if (third === 'access_tokens') return this.accessTokens(call, auth, project, level, fourth, fifth, sixth ?? seventh);
+    if (third === 'access_tokens')
+      return this.accessTokens(call, auth, project, level, fourth, fifth, sixth ?? seventh);
 
     return notFound('404 Not Found');
   }
@@ -966,10 +1067,15 @@ export class FakeGitLab {
     return { status: 200, body };
   }
 
-  private adminUser(call: Call, auth: Auth & { kind: 'oauth' | 'project_token' }, id: number): Reply {
+  private adminUser(
+    call: Call,
+    auth: Auth & { kind: 'oauth' | 'project_token' },
+    id: number,
+  ): Reply {
     const target = this.findUser(id);
     const admin =
-      auth.user.isAdmin && (!this.adminMode || (auth.kind === 'oauth' && auth.token.scopes.includes('admin_mode')));
+      auth.user.isAdmin &&
+      (!this.adminMode || (auth.kind === 'oauth' && auth.token.scopes.includes('admin_mode')));
     if (call.request.method === 'PUT') {
       if (!admin) return { status: 403, body: { message: '403 Forbidden' } };
       if (target === undefined) return notFound('404 User Not Found');
@@ -1015,8 +1121,14 @@ export class FakeGitLab {
       if (method === 'GET') {
         const query = call.request.query;
         const items = project.mergeRequests
-          .filter((merge) => query.source_branch === undefined || merge.sourceBranch === query.source_branch)
-          .filter((merge) => query.state === undefined || query.state === 'all' || merge.state === query.state)
+          .filter(
+            (merge) =>
+              query.source_branch === undefined || merge.sourceBranch === query.source_branch,
+          )
+          .filter(
+            (merge) =>
+              query.state === undefined || query.state === 'all' || merge.state === query.state,
+          )
           .sort((a, b) => b.id - a.id)
           .map((merge) => this.mergeJson(project, merge, false));
         return this.page(call, items);
@@ -1116,16 +1228,25 @@ export class FakeGitLab {
     const target = typeof body.target_branch === 'string' ? body.target_branch : '';
     const title = typeof body.title === 'string' ? body.title : '';
     if (title === '' || source === '' || target === '') {
-      return { status: 400, body: { message: { base: ['title, source_branch and target_branch are required'] } } };
+      return {
+        status: 400,
+        body: { message: { base: ['title, source_branch and target_branch are required'] } },
+      };
     }
     if (!project.branches.has(source) || !project.branches.has(target)) {
       return { status: 422, body: { message: ['Source branch does not exist'] } };
     }
-    const open = project.mergeRequests.find((merge) => merge.sourceBranch === source && merge.state === 'opened');
+    const open = project.mergeRequests.find(
+      (merge) => merge.sourceBranch === source && merge.state === 'opened',
+    );
     if (open !== undefined) {
       return {
         status: 409,
-        body: { message: [`Another open merge request already exists for this source branch: !${open.iid}`] },
+        body: {
+          message: [
+            `Another open merge request already exists for this source branch: !${open.iid}`,
+          ],
+        },
       };
     }
     const author = call.auth.kind === 'oauth' ? call.auth.user.username : null;
@@ -1141,7 +1262,11 @@ export class FakeGitLab {
     return { status: 201, body: this.mergeJson(project, merge, true) };
   }
 
-  private commitStatuses(project: FakeProject, sha: string, query: Record<string, string>): unknown[] {
+  private commitStatuses(
+    project: FakeProject,
+    sha: string,
+    query: Record<string, string>,
+  ): unknown[] {
     const filterByPipeline = versionAtLeast(this.version, 17, 9) && query.pipeline_id !== undefined;
     const pipelineId = Number(query.pipeline_id);
     const all: Record<string, unknown>[] = [];
@@ -1210,7 +1335,20 @@ export class FakeGitLab {
       if (typeof body.name !== 'string' || scopes.length === 0) {
         return { status: 400, body: { message: { name: ['is missing'] } } };
       }
-      if (scopes.some((scope) => !['read_repository', 'read_registry', 'write_registry', 'read_package_registry', 'write_package_registry', 'read_virtual_registry', 'write_virtual_registry'].includes(scope))) {
+      if (
+        scopes.some(
+          (scope) =>
+            ![
+              'read_repository',
+              'read_registry',
+              'write_registry',
+              'read_package_registry',
+              'write_package_registry',
+              'read_virtual_registry',
+              'write_virtual_registry',
+            ].includes(scope),
+        )
+      ) {
         return { status: 400, body: { error: 'scopes does not have a valid value' } };
       }
       const expiresAt = typeof body.expires_at === 'string' ? body.expires_at.slice(0, 10) : null;
@@ -1219,7 +1357,10 @@ export class FakeGitLab {
         id,
         projectId: project.id,
         name: body.name,
-        username: typeof body.username === 'string' && body.username !== '' ? body.username : `gitlab+deploy-token-${id}`,
+        username:
+          typeof body.username === 'string' && body.username !== ''
+            ? body.username
+            : `gitlab+deploy-token-${id}`,
         token: `gldt-${randomToken(20)}`,
         scopes,
         expiresAt,
@@ -1274,14 +1415,24 @@ export class FakeGitLab {
     const body = call.request.body ?? {};
     if (idText === undefined && method === 'POST') {
       if (project.accessTokenPolicy !== 'allowed') {
-        return { status: project.accessTokenPolicy.status, body: { message: project.accessTokenPolicy.message } };
+        return {
+          status: project.accessTokenPolicy.status,
+          body: { message: project.accessTokenPolicy.message },
+        };
       }
       const scopes = Array.isArray(body.scopes) ? body.scopes.map(String) : [];
       const expiresAt = typeof body.expires_at === 'string' ? body.expires_at : '';
-      if (typeof body.name !== 'string' || scopes.length === 0 || !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
+      if (
+        typeof body.name !== 'string' ||
+        scopes.length === 0 ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)
+      ) {
         return { status: 400, body: { message: { name: ['is missing'] } } };
       }
-      if (this.dateExpired(expiresAt) || Date.parse(`${expiresAt}T00:00:00Z`) > this.now() + 400 * DAY_MS) {
+      if (
+        this.dateExpired(expiresAt) ||
+        Date.parse(`${expiresAt}T00:00:00Z`) > this.now() + 400 * DAY_MS
+      ) {
         return { status: 400, body: { message: 'Expiration date must be in the future' } };
       }
       const accessLevel = Number(body.access_level ?? ACCESS.maintainer);
@@ -1315,7 +1466,8 @@ export class FakeGitLab {
     if (idText === undefined || extra !== undefined) return notFound('404 Not Found');
     const token = project.accessTokens.find((candidate) => candidate.id === Number(idText));
     if (token === undefined) return notFound('404 Not Found');
-    if (action === undefined && method === 'GET') return { status: 200, body: this.accessJson(token) };
+    if (action === undefined && method === 'GET')
+      return { status: 200, body: this.accessJson(token) };
     if (action === undefined && method === 'DELETE') {
       token.revoked = true;
       return { status: 204, body: null };
@@ -1377,7 +1529,11 @@ export class FakeGitLab {
     };
   }
 
-  private mergeJson(project: FakeProject, merge: FakeMergeRequest, single: boolean): Record<string, unknown> {
+  private mergeJson(
+    project: FakeProject,
+    merge: FakeMergeRequest,
+    single: boolean,
+  ): Record<string, unknown> {
     const body: Record<string, unknown> = {
       id: merge.id,
       iid: merge.iid,
@@ -1408,16 +1564,27 @@ export class FakeGitLab {
       const pipeline =
         merge.headPipelineId === null
           ? undefined
-          : this.projects.flatMap((candidate) => candidate.pipelines).find((candidate) => candidate.id === merge.headPipelineId);
+          : this.projects
+              .flatMap((candidate) => candidate.pipelines)
+              .find((candidate) => candidate.id === merge.headPipelineId);
       body.head_pipeline =
         pipeline === undefined
           ? null
-          : { id: pipeline.id, project_id: pipeline.projectId, sha: pipeline.sha, status: pipeline.status };
+          : {
+              id: pipeline.id,
+              project_id: pipeline.projectId,
+              sha: pipeline.sha,
+              status: pipeline.status,
+            };
     }
     return body;
   }
 
-  private jobJson(project: FakeProject, pipeline: FakePipeline, job: FakeJob): Record<string, unknown> {
+  private jobJson(
+    project: FakeProject,
+    pipeline: FakePipeline,
+    job: FakeJob,
+  ): Record<string, unknown> {
     return {
       id: job.id,
       name: job.name,
@@ -1444,7 +1611,10 @@ export class FakeGitLab {
 
   /** One page of a list, with GitLab's `Link`, `X-Next-Page` and `X-Total` headers. */
   private page(call: Call, items: unknown[]): Reply {
-    const perPage = Math.min(Math.max(Number(call.request.query.per_page ?? 20) || 20, 1), PAGE_LIMIT);
+    const perPage = Math.min(
+      Math.max(Number(call.request.query.per_page ?? 20) || 20, 1),
+      PAGE_LIMIT,
+    );
     const page = Math.max(Number(call.request.query.page ?? 1) || 1, 1);
     const slice = items.slice((page - 1) * perPage, page * perPage);
     const headers: Record<string, string> = {

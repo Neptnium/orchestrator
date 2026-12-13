@@ -1,4 +1,15 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import {
   type GitLabAuthorizationStart,
   GitLabCallbackQuerySchema,
@@ -229,4 +240,3 @@ export class GitLabController {
     }
   }
 }
-

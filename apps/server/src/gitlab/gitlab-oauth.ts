@@ -46,7 +46,8 @@ export interface GitLabTokenGrant {
  * - `host_unavailable`: GitLab failed (5xx), did not answer, or answered
  *   something unusable.
  */
-export type GitLabOAuthErrorCode = 'invalid_grant' | 'invalid_client' | 'rejected' | 'host_unavailable';
+export type GitLabOAuthErrorCode =
+  'invalid_grant' | 'invalid_client' | 'rejected' | 'host_unavailable';
 
 /** Failure of a GitLab OAuth call; its message never quotes a secret. */
 export class GitLabOAuthError extends Error {
@@ -246,7 +247,8 @@ async function post(
   const label = `GitLab POST ${path}`;
   const redact = options.redact ?? ((text: string) => text);
   const timeout = AbortSignal.timeout(OAUTH_TIMEOUT_MS);
-  const signal = options.signal === undefined ? timeout : AbortSignal.any([timeout, options.signal]);
+  const signal =
+    options.signal === undefined ? timeout : AbortSignal.any([timeout, options.signal]);
   let status: number;
   let text: string;
   try {
@@ -276,12 +278,20 @@ async function post(
     try {
       return JSON.parse(text) as unknown;
     } catch {
-      throw new GitLabOAuthError('host_unavailable', `${label} answered a body that is not JSON`, status);
+      throw new GitLabOAuthError(
+        'host_unavailable',
+        `${label} answered a body that is not JSON`,
+        status,
+      );
     }
   }
   const detail = redact(describeErrorBody(text));
   if (status >= 500 || status < 400) {
-    throw new GitLabOAuthError('host_unavailable', `${label} answered ${status}: ${detail}`, status);
+    throw new GitLabOAuthError(
+      'host_unavailable',
+      `${label} answered ${status}: ${detail}`,
+      status,
+    );
   }
   const code = errorCodeOf(text);
   if (code === 'invalid_grant' || code === 'invalid_client') {

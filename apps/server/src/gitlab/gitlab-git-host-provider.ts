@@ -134,7 +134,10 @@ export interface GitLabGitHostProviderOptions {
    */
   onExternalNotConfirmed?: () => void;
   /** Transport limits and its `sleep` seam. */
-  http?: Pick<GitLabHttpOptions, 'timeoutMs' | 'maxRetries' | 'maxRetryWaitMs' | 'maxPages' | 'sleep'>;
+  http?: Pick<
+    GitLabHttpOptions,
+    'timeoutMs' | 'maxRetries' | 'maxRetryWaitMs' | 'maxPages' | 'sleep'
+  >;
   /** Clock, milliseconds since the epoch (tests replace it). */
   now?: () => number;
 }
@@ -429,7 +432,11 @@ export class GitLabGitHostProvider implements GitHostProvider {
       options?.signal,
     );
     options?.onValidator?.(null);
-    return this.details(repository, parseGitLab(MergeRequestSchema, body, 'merge request'), options);
+    return this.details(
+      repository,
+      parseGitLab(MergeRequestSchema, body, 'merge request'),
+      options,
+    );
   }
 
   /**
@@ -499,7 +506,11 @@ export class GitLabGitHostProvider implements GitHostProvider {
         description: input.body,
       },
     );
-    return this.details(repository, parseGitLab(MergeRequestSchema, body, 'merge request'), options);
+    return this.details(
+      repository,
+      parseGitLab(MergeRequestSchema, body, 'merge request'),
+      options,
+    );
   }
 
   /**
@@ -534,7 +545,10 @@ export class GitLabGitHostProvider implements GitHostProvider {
    */
   listCheckRuns(): Promise<CheckRun[]> {
     return Promise.reject(
-      new GitHostError('validation', 'GitLab checks are read per merge request, from its head pipeline'),
+      new GitHostError(
+        'validation',
+        'GitLab checks are read per merge request, from its head pipeline',
+      ),
     );
   }
 
@@ -592,11 +606,19 @@ export class GitLabGitHostProvider implements GitHostProvider {
         );
         return pages
           .flatMap((page) => parseGitLab(z.array(CommitStatusSchema), page, 'commit status list'))
-          .filter((status) => status.pipeline_id === undefined || status.pipeline_id === null || String(status.pipeline_id) === pipeline)
+          .filter(
+            (status) =>
+              status.pipeline_id === undefined ||
+              status.pipeline_id === null ||
+              String(status.pipeline_id) === pipeline,
+          )
           .map((status) => toCheckRun(status, source.sha));
       }
       const jobs = await this.listPath(`/projects/${project}/pipelines/${pipeline}/jobs`, signal);
-      const bridges = await this.listPath(`/projects/${project}/pipelines/${pipeline}/bridges`, signal);
+      const bridges = await this.listPath(
+        `/projects/${project}/pipelines/${pipeline}/bridges`,
+        signal,
+      );
       return [...jobs, ...bridges]
         .flatMap((page) => parseGitLab(z.array(JobSchema), page, 'job list'))
         .map((job) => toCheckRun(job, source.sha));
@@ -693,7 +715,9 @@ export class GitLabGitHostProvider implements GitHostProvider {
   ): Promise<PullRequestDetails> {
     const details = toPullRequestDetails(raw, repository);
     if (details.base.sha === '') {
-      const target = await this.getBranch(repository, details.base.ref, { signal: options?.signal });
+      const target = await this.getBranch(repository, details.base.ref, {
+        signal: options?.signal,
+      });
       if (target !== null) details.base = { ...details.base, sha: target.sha };
     }
     return details;
@@ -921,7 +945,10 @@ export class GitLabGitHostProvider implements GitHostProvider {
    * @param run - The call, given the access token.
    * @returns What `run` returns.
    */
-  private async call<T>(signal: AbortSignal | undefined, run: (token: string) => Promise<T>): Promise<T> {
+  private async call<T>(
+    signal: AbortSignal | undefined,
+    run: (token: string) => Promise<T>,
+  ): Promise<T> {
     const token = await this.tokens.accessToken(signal);
     try {
       return await run(token);
