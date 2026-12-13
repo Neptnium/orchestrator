@@ -476,7 +476,7 @@ function markStreaming(state: FoldState): void {
 }
 
 /**
- * Records the terminal event; only the first one counts (terminal is final).
+ * Records the terminal event of the current sandbox run.
  * The sandbox is gone, so no turn and no task runs any more, and no plan is
  * updated any more.
  *
@@ -706,6 +706,16 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       });
       return;
     }
+    case 'session.restarted':
+      state.terminal = null;
+      push(state, {
+        ...base,
+        kind: 'note',
+        noteKind: 'created',
+        text: 'Sandbox restarting',
+        detail: null,
+      });
+      return;
     case 'session.ready': {
       const { workdir, runnerVersion } = event.payload;
       const detail = `${workdir} · runner ${runnerVersion}`;

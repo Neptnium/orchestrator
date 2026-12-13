@@ -152,7 +152,7 @@ interface FirstPrompt {
 export interface OrchestratorHomeProps {
   /** The project. */
   projectId: string;
-  /** The home: suggestions; `session` is null. */
+  /** The dormant conversation and suggestions. */
   home: OrchestratorHomeData;
   /**
    * The project's orchestrator agent (`projectRoleAgent`, the Agents tab):
@@ -180,10 +180,9 @@ export interface OrchestratorHomeProps {
  * did not change (the picker's agent, model and effort as one choice, the
  * approval mode as another): the server takes it from the project's
  * settings when it creates the session, so settings changed elsewhere are
- * never sent stale. Opening the home starts nothing.
- * Sending creates the session
- * (`POST /api/projects/:id/orchestrator`, which returns the existing one
- * when there is one) and then posts the prompt to it, as to any session. A
+ * never sent stale. Opening the home reserves the conversation.
+ * Sending starts its sandbox
+ * and then posts the prompt to it, as to any session. A
  * suggestion only fills the composer. A prompt with files waits for the
  * session's runner first: the server takes attachments only once the runner
  * announced it handles them. An existing session is returned as it is: when
@@ -238,7 +237,7 @@ export function OrchestratorHome({
         ...(chosenMode === null ? {} : { approvalMode: chosenMode }),
       };
       try {
-        started = await ensureOrchestrator(projectId, choice);
+        started = await ensureOrchestrator(projectId, choice, home.session?.id);
       } catch (error) {
         throw new StartFailure('start', error);
       }

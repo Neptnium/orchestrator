@@ -467,9 +467,9 @@ describe('orchestrator home', () => {
     expect(existing.session).toMatchObject({ model: 'model-x', approvalMode: 'auto' });
     expect((await readHome(project.id)).session?.id).toBe(created.session.id);
 
-    // It is an ordinary session of the project: listed, and not a card of the board.
+    // The conversation has its own home, outside ordinary lists and the board.
     const listed = await api.json<SessionSummary[]>('GET', `/api/sessions?projectId=${project.id}`);
-    expect(listed.map((session) => session.id)).toEqual([created.session.id]);
+    expect(listed).toEqual([]);
     const board = await api.json<{ columns: { cards: unknown[] }[] }>(
       'GET',
       `/api/projects/${project.id}/board`,
@@ -554,49 +554,157 @@ describe('orchestrator home', () => {
     expect(await sessionIds(project.id, 'orchestrator')).toHaveLength(1);
   });
 
-  it('refuses a second orchestrator session, created or unarchived', async () => {
+  it('reserves one dormant conversation on first open, independently for each owner', async () => {
     const project = await createProject();
-    const first = (await ensure(project.id)).session;
+    const theirProject = await createProject({}, other);
+    const openPath = `${homePath(project.id)}/open`;
+    const opens = await Promise.all(
+      Array.from({ length: 8 }, () => api.json('POST', openPath, {})),
+    );
+    const reservations = opens.map((result) => OrchestratorHomeSchema.parse(result).session);
+    const first = reservations[0];
+    expect(first).toMatchObject({ status: 'stopped', sandboxId: null, lastSeq: 0 });
+    expect(new Set(reservations.map((session) => session?.id)).size).toBe(1);
+    expect(await sessionIds(project.id, 'orchestrator')).toEqual([first?.id]);
+    const theirs = OrchestratorHomeSchema.parse(
+      await other.json('POST', `${homePath(theirProject.id)}/open`, {}),
+    );
+    expect(theirs.session?.id).not.toBe(first?.id);
+    expect((await other.request('POST', openPath, {})).status).toBe(404);
+
+    const started = await ensure(project.id, { model: 'chosen-at-first-prompt' });
+    expect(started.status).toBe(200);
+    expect(started.session).toMatchObject({ id: first?.id, model: 'chosen-at-first-prompt' });
+    expect(started.session.sandboxId).not.toBeNull();
+  });
+
+  it('archives the confirmed conversation and keeps its history and workers', async () => {
+    const { project, lead } = await startOrchestrator();
+    const first = await detailOf(lead.sessionId);
+    const child = await createSession({ projectId: project.id, parentSessionId: first.id });
+    const path = `${homePath(project.id)}/clear`;
+    const historyPath = `/api/sessions/${first.id}/events?limit=100`;
+    const history = await api.json<EventsPage>('GET', historyPath);
+
     const duplicate = await api.request('POST', '/api/sessions', {
       name: 'lead',
       projectId: project.id,
       role: 'orchestrator',
     });
     expect(duplicate.status).toBe(409);
+    expect(
+      (await api.request('PATCH', `/api/sessions/${first.id}`, { archived: true })).status,
+    ).toBe(409);
+    expect((await other.request('POST', path, { sessionId: first.id })).status).toBe(404);
+    expect((await api.request('POST', path, { sessionId: child.id })).status).toBe(409);
 
-    // An archived session is no longer the project's orchestrator session.
-    await api.json('PATCH', `/api/sessions/${first.id}`, { archived: true });
-    expect((await readHome(project.id)).session).toBeNull();
-    const second = await ensure(project.id);
-    expect(second.status).toBe(201);
-    expect(second.session.id).not.toBe(first.id);
-    const unarchived = await api.request('PATCH', `/api/sessions/${first.id}`, {
-      archived: false,
-    });
-    expect(unarchived.status).toBe(409);
-
-    // The earlier one stays an ordinary session of the project.
-    const archived = await api.json<SessionSummary[]>(
-      'GET',
-      `/api/sessions?projectId=${project.id}&archived=true`,
+    const replacements = await Promise.all(
+      Array.from(
+        { length: 4 },
+        async () =>
+          OrchestratorHomeSchema.parse(await api.json('POST', path, { sessionId: first.id }))
+            .session,
+      ),
     );
-    expect(archived.map((session) => session.id)).toEqual([first.id]);
-    expect((await detailOf(first.id)).status).toBe('provisioning');
+    const replacement = replacements[0];
+    expect(replacement).toMatchObject({ status: 'stopped', sandboxId: null, lastSeq: 0 });
+    expect(replacement?.id).not.toBe(first.id);
+    expect(new Set(replacements.map((session) => session?.id)).size).toBe(1);
+    expect((await readHome(project.id)).session?.id).toBe(replacement?.id);
+    expect((await detailOf(first.id)).archivedAt).not.toBeNull();
+    expect((await detailOf(child.id)).parentSessionId).toBe(first.id);
+    expect(
+      (await api.json<EventsPage>('GET', historyPath)).events.slice(0, history.events.length),
+    ).toEqual(history.events);
+    expect((await api.request('POST', homePath(project.id), { sessionId: first.id })).status).toBe(
+      409,
+    );
+    expect(
+      (await api.request('PATCH', `/api/sessions/${first.id}`, { archived: false })).status,
+    ).toBe(409);
+    expect((await api.request('DELETE', `/api/sessions/${first.id}`)).status).toBe(409);
+    expect(await api.json('GET', `/api/sessions?projectId=${project.id}&archived=true`)).toEqual(
+      [],
+    );
+    const archivePath = `${homePath(project.id)}/archive`;
+    expect(await api.json('GET', archivePath)).toEqual([
+      { sessionId: first.id, archivedAt: (await detailOf(first.id)).archivedAt },
+    ]);
+    expect((await other.request('GET', archivePath)).status).toBe(404);
+    const all = await api.json<SessionSummary[]>('GET', '/api/sessions');
+    expect(all.some((session) => session.id === first.id || session.id === replacement?.id)).toBe(
+      false,
+    );
+    await lead.runner.nextCommand('session.detach');
+    await lead.emit({ type: 'session.detached', payload: { reason: 'stop_requested' } });
+    await waitForStatus(first.id, 'stopped');
+    expect((await detailOf(child.id)).status).toBe('provisioning');
 
     // Sessions outside a project are not concerned.
     await createSession({ name: 'lead', role: 'orchestrator' });
     await createSession({ name: 'lead', role: 'orchestrator' });
   });
 
-  it('returns no session once it ended, and creates another', async () => {
+  it('restarts the same conversation with an unbroken history and fresh sandbox', async () => {
     const project = await createProject();
-    const first = (await ensure(project.id)).session;
-    await stopAndWait(first.id);
-    expect((await readHome(project.id)).session).toBeNull();
-    const second = await ensure(project.id);
-    expect(second.status).toBe(201);
-    expect(second.session.id).not.toBe(first.id);
-    expect(await sessionIds(project.id, 'orchestrator')).toHaveLength(2);
+    const first = (await ensure(project.id, { model: 'kept' })).session;
+    const original = await start(first);
+    const prompt = await api.json<{ commandId: string }>(
+      'POST',
+      `/api/sessions/${first.id}/prompts`,
+      { text: 'Keep my work' },
+    );
+    const firstCommand = await original.nextPrompt();
+    expect(firstCommand.commandId).toBe(prompt.commandId);
+    await original.emit(
+      userMessage(firstCommand),
+      turnStarted('original', prompt.commandId),
+      {
+        type: 'assistant.delta',
+        payload: { turnId: 'original', messageId: 'm', text: 'I remember.' },
+      },
+      {
+        type: 'turn.completed',
+        payload: { turnId: 'original', stopReason: 'end_turn', usage: null },
+      },
+    );
+    await api.json('POST', `/api/sessions/${first.id}/stop`);
+    await original.runner.nextCommand('session.detach');
+    await original.emit({ type: 'session.detached', payload: { reason: 'stop_requested' } });
+    await waitForStatus(first.id, 'stopped');
+    expect((await readHome(project.id)).session).toMatchObject({ id: first.id, status: 'stopped' });
+    const historyPath = `/api/sessions/${first.id}/events?limit=100`;
+    const before = (await api.json<EventsPage>('GET', historyPath)).events;
+    expect(before.at(-1)?.type).toBe('session.stopped');
+
+    const starts = await Promise.all([
+      ensure(project.id, { sessionId: first.id, model: 'ignored' }),
+      ensure(project.id, { sessionId: first.id }),
+    ]);
+    const [second] = starts;
+    expect(second.status).toBe(200);
+    expect(second.session).toMatchObject({ id: first.id, status: 'provisioning', model: 'kept' });
+    expect(second.session.sandboxId).not.toBe(first.sandboxId);
+    expect(starts[1].session.sandboxId).toBe(second.session.sandboxId);
+    expect(await sessionIds(project.id, 'orchestrator')).toEqual([first.id]);
+    const after = (await api.json<EventsPage>('GET', historyPath)).events;
+    expect(after.slice(0, -1)).toEqual(before);
+    expect(after.at(-1)).toMatchObject({
+      type: 'session.restarted',
+      seq: before.length + 1,
+      payload: { sandboxId: second.session.sandboxId },
+    });
+    const attached = await start(second.session);
+    expect(attached.command.nextSeq).toBe(before.length + 2);
+    expect(attached.command.conversationContext).toBe(
+      JSON.stringify([
+        { role: 'user', text: 'Keep my work' },
+        { role: 'assistant', text: 'I remember.' },
+      ]),
+    );
+    expect((await detailOf(first.id)).status).toBe('ready');
+    await api.json('POST', `/api/sessions/${first.id}/prompts`, { text: 'Continue' });
+    expect(await attached.runner.nextCommand('session.prompt')).toMatchObject({ text: 'Continue' });
   });
 
   it('answers 404 for a project that is not the user’s, and refuses bad requests', async () => {
@@ -1781,7 +1889,9 @@ describe('a worker waits', () => {
       const archivedRunner = await startWorker(archived);
       const prompt = await archivedRunner.nextPrompt();
       await api.json('PATCH', `/api/sessions/${archived.sessionId}`, { archived: true });
-      await api.json('PATCH', `/api/sessions/${next.lead.sessionId}`, { archived: true });
+      await api.json('POST', `${homePath(next.project.id)}/clear`, {
+        sessionId: next.lead.sessionId,
+      });
       await archivedRunner.emit(
         userMessage(prompt),
         turnStarted('archived', prompt.commandId),
@@ -1790,14 +1900,7 @@ describe('a worker waits', () => {
       await settled();
       const archivedNotices = await notificationsFor(api, archived.sessionId);
       expect(archivedNotices).toMatchObject([{ type: 'needs_input', readAt: null }]);
-      expect(await notices(next.lead.sessionId)).toMatchObject([
-        {
-          kind: 'worker_waiting',
-          sessionId: archived.sessionId,
-          reason: 'needs_input',
-          notificationId: archivedNotices[0]?.id,
-        },
-      ]);
+      expect(await notices(next.lead.sessionId)).toEqual([]);
       await subscription.expectOne(db, archivedNotices[0]!);
     } finally {
       await subscription.close(api);

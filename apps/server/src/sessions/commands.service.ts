@@ -46,8 +46,13 @@ export class CommandsService {
   findDetach(db: DbOrTx, sessionId: string) {
     return db
       .selectFrom('runner_commands')
-      .select(['created_at', sql<string>`command->>'reason'`.as('reason')])
-      .where('session_id', '=', sessionId)
+      .innerJoin('sessions', (join) =>
+        join
+          .onRef('sessions.id', '=', 'runner_commands.session_id')
+          .onRef('sessions.sandbox_id', '=', 'runner_commands.sandbox_id'),
+      )
+      .select(['runner_commands.created_at', sql<string>`command->>'reason'`.as('reason')])
+      .where('runner_commands.session_id', '=', sessionId)
       .where('kind', '=', 'session.detach')
       .orderBy('position', 'desc')
       .executeTakeFirst();

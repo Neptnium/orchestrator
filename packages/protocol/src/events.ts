@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SessionRestartedPayloadSchema } from './orchestrator-lifecycle.js';
 import {
   AgentEffortSchema,
   AgentModelSchema,
@@ -128,6 +129,8 @@ export const EventPayloadSchemas = {
     /** Approval mode at creation; absent: `DEFAULT_APPROVAL_MODE`. */
     approvalMode: ApprovalModeSchema.optional(),
   }),
+  /** Written by the server before attaching the conversation to a new sandbox. */
+  'session.restarted': SessionRestartedPayloadSchema,
   /** Written by the runner once the workspace is prepared and the driver started. */
   'session.ready': z.object({
     workdir: z.string(),
@@ -676,13 +679,14 @@ export const SESSION_EVENT_TYPES = Object.keys(EventPayloadSchemas) as SessionEv
  */
 export const SERVER_EVENT_TYPES = [
   'session.created',
+  'session.restarted',
   'session.history_incomplete',
   'session.stopped',
   'session.crashed',
   'session.failed',
 ] as const satisfies readonly SessionEventType[];
 
-/** Event types after which nothing more is appended to a session. */
+/** Event types that end a session's current sandbox run. */
 export const TERMINAL_EVENT_TYPES = [
   'session.stopped',
   'session.crashed',

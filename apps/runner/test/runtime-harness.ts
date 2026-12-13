@@ -36,6 +36,7 @@ export async function runtimeHarness(
     startSession?: (ctx: DriverSessionContext) => Promise<AgentSession>;
     eventPayloadBytes?: number;
     turnFilesDeadlineMs?: number;
+    conversationContext?: string;
   } = {},
 ): Promise<RuntimeHarness> {
   const root = await mkdtemp(join(tmpdir(), 'orch-runtime-'));
@@ -44,7 +45,18 @@ export async function runtimeHarness(
     sessionId,
     commandId: randomUUID(),
     nextSeq: 2,
-    session: { name: 'harness', driver: 'fake', repoUrl: null, workdir: null },
+    session: {
+      name: 'harness',
+      driver: 'fake',
+      repoUrl: null,
+      workdir: null,
+      ...(options.conversationContext === undefined
+        ? {}
+        : {
+            role: 'orchestrator',
+            conversationContext: options.conversationContext,
+          }),
+    },
   });
   const runtime = new SessionRuntime({
     store,

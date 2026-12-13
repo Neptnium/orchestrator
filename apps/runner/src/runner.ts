@@ -1009,6 +1009,9 @@ export class Runner {
           approvalMode: command.approvalMode,
           ...(command.branch === undefined ? {} : { branch: command.branch }),
           ...(command.baseBranch === undefined ? {} : { baseBranch: command.baseBranch }),
+          ...(command.role === 'orchestrator' && command.conversationContext !== undefined
+            ? { conversationContext: command.conversationContext }
+            : {}),
           ...(command.role === undefined ? {} : { role: command.role }),
           ...(command.scripts === undefined ? {} : { scripts: command.scripts }),
         },

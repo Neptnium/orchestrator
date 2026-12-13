@@ -95,6 +95,7 @@ export function nextSessionActivity(
   status: SessionStatus,
   event: EventBody | null,
 ): SessionActivity {
+  if (event?.type === 'session.restarted') return INITIAL_SESSION_ACTIVITY;
   const fatal = event?.type === 'agent.error' && event.payload.fatal;
   switch (status) {
     case 'provisioning':

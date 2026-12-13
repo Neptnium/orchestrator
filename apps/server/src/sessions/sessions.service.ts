@@ -16,10 +16,12 @@ import {
   type DriverInfo,
   type EventPayload,
   type EventsPage,
+  AgentDriverIdSchema,
   GitBranchNameSchema,
   GitRefNameSchema,
   INITIAL_SESSION_ACTIVITY,
   isTerminalSessionStatus,
+  SESSION_ROLE_LABELS,
   NO_PROJECT,
   type PermissionAnswerRequestSchema,
   type PromptRequestSchema,
@@ -34,6 +36,7 @@ import {
   type SessionDetail,
   type SessionListQuerySchema,
   sessionSlug,
+  TERMINAL_SANDBOX_STATUSES,
   TERMINAL_SESSION_STATUSES,
   type SessionSummary,
   type UpdateSessionRequestSchema,
@@ -51,14 +54,18 @@ import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
-import type { Database, ProjectRow } from '../db/schema.js';
+import type { Database, ProjectRow, SessionRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { openSessionPermissions } from '../events/pending-permissions.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { readRestartContext } from '../orchestrator/restart-context.js';
 import { rethrowOrchestratorConflict } from '../orchestrator/orchestrator-session.js';
-import { ProjectSettingsService } from '../project-settings/project-settings.service.js';
+import {
+  type PreparedSession,
+  ProjectSettingsService,
+} from '../project-settings/project-settings.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
@@ -156,6 +163,16 @@ function attachBranches(
   return GitRefNameSchema.safeParse(project.default_branch).success
     ? { branch, baseBranch: project.default_branch }
     : { branch };
+}
+
+function requireAvailableDriver(
+  drivers: readonly DriverInfo[],
+  driverId: RoleAgent['driver'],
+): void {
+  const driver = drivers.find(({ id }) => id === driverId);
+  if (driver?.available !== true) {
+    throw new ConflictException(driver?.reason ?? `Driver ${driverId} is not available`);
+  }
 }
 
 /**
@@ -263,7 +280,6 @@ export class SessionsService {
     beforeProvision?: SessionCreationHooks['beforeProvision'],
   ): Promise<{ sessionId: string; sandboxId: string; projectId: string | null }> {
     const sessionId = randomUUID();
-    const sandboxId = randomUUID();
     const project =
       request.projectId === null ? null : await this.lockProject(tx, actor, request.projectId);
     if (project !== null && request.repoUrl !== null && request.repoUrl !== project.repo_url) {
@@ -290,40 +306,12 @@ export class SessionsService {
       this.projectSettings.prepareSession(project, request.role, choice);
     const drivers = await driverAvailabilityFor(tx, this.config, actor.id);
     beforeProvision?.(agent, drivers);
-    const driver = drivers.find((d) => d.id === agent.driver);
-    if (driver?.available !== true) {
-      throw new ConflictException(driver?.reason ?? `Driver ${agent.driver} is not available`);
-    }
+    requireAvailableDriver(drivers, agent.driver);
     const branch =
       project !== null && request.role === 'worker'
         ? await this.uniqueBranch(tx, project, request.name)
         : null;
-    if ((await this.sandboxes.countActive(tx)) >= this.config.sandbox.maxActive) {
-      throw new HttpException(
-        `At most ${this.config.sandbox.maxActive.toString()} active sandboxes; stop a session first`,
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-    await tx
-      .insertInto('sandboxes')
-      .values({
-        id: sandboxId,
-        owner_id: actor.id,
-        status: 'provisioning',
-        provider: this.provider.name,
-        image: sandboxImageForDriver(this.config, agent.driver),
-        ...(sandboxImage === null ? {} : { image_source: JSON.stringify(sandboxImage) }),
-        provider_ref: null,
-        volume_ref: null,
-        agent_credential_key: null,
-        runner_last_seen_at: null,
-        status_reason: null,
-        exit_code: null,
-        oom_killed: null,
-        started_at: null,
-        ended_at: null,
-      })
-      .execute();
+    const sandboxId = await this.allocateSandbox(tx, actor.id, agent.driver, sandboxImage);
     await tx
       .insertInto('sessions')
       .values({
@@ -349,30 +337,254 @@ export class SessionsService {
         activity: INITIAL_SESSION_ACTIVITY,
       })
       .execute();
-    const created = await this.eventLog.appendServerEvent(tx, sessionId, {
-      type: 'session.created',
-      payload: {
-        name: request.name,
-        repoUrl,
-        driver: agent.driver,
-        sandboxId,
-        ...fields,
-      },
+    await this.attach(tx, {
+      sessionId,
+      sandboxId,
+      name: request.name,
+      repoUrl,
+      agent,
+      fields,
+      scripts,
+      role: request.role,
+      branches: attachBranches(branch, project),
+      restart: false,
     });
+    return { sessionId, sandboxId, projectId: request.projectId };
+  }
+
+  /**
+   * Reserves the project's conversation without allocating a sandbox.
+   * @param tx - Transaction holding the creation lock.
+   * @param actor - Owner.
+   * @param projectId - Project for the conversation.
+   * @returns The dormant session id.
+   */
+  async createDormantOrchestrator(tx: Tx, actor: Actor, projectId: string): Promise<string> {
+    const project = await this.lockProject(tx, actor, projectId);
+    const { agent, automation } = this.projectSettings.prepareSession(project, 'orchestrator', {});
+    const id = randomUUID();
+    await tx
+      .insertInto('sessions')
+      .values({
+        id,
+        owner_id: actor.id,
+        project_id: projectId,
+        sandbox_id: null,
+        role: 'orchestrator',
+        name: SESSION_ROLE_LABELS.orchestrator,
+        repo_url: project.repo_url,
+        driver: agent.driver,
+        model: agent.model,
+        effort: agent.effort,
+        approval_mode: agent.approvalMode,
+        automation: JSON.stringify(automation),
+        status: 'stopped',
+        activity: 'stopped',
+        ended_at: null,
+        title: null,
+        branch: null,
+        parent_session_id: null,
+        pinned_at: null,
+        archived_at: null,
+      })
+      .execute();
+    return id;
+  }
+
+  /**
+   * Starts the runner for a dormant or stopped current orchestrator conversation.
+   * @param tx - Transaction holding the creation lock.
+   * @param actor - Owner.
+   * @param session - Current conversation, selected while holding the creation lock.
+   * @param choice - Choices made for its first start.
+   * @returns The allocated sandbox id, or null if the conversation is already active.
+   */
+  async startOrchestratorIn(
+    tx: Tx,
+    actor: Actor,
+    session: SessionRow,
+    choice: SessionAgentChoice,
+  ): Promise<string | null> {
+    // Match the monitor's sandbox-before-session lock order. A failure can
+    // end the session before the old sandbox's cleanup transaction runs.
+    const previousSandbox =
+      session.sandbox_id === null
+        ? undefined
+        : await tx
+            .selectFrom('sandboxes')
+            .select('status')
+            .where('id', '=', session.sandbox_id)
+            .forKeyShare()
+            .executeTakeFirst();
+    const current = await tx
+      .selectFrom('sessions')
+      .selectAll()
+      .where('id', '=', session.id)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    if (
+      current.status === 'stopping' ||
+      (!isTerminalSessionStatus(current.status) && (await this.commands.findDetach(tx, current.id)))
+    ) {
+      throw new ConflictException('Wait for the orchestrator to finish stopping');
+    }
+    if (!isTerminalSessionStatus(current.status)) return null;
+    if (
+      previousSandbox !== undefined &&
+      !TERMINAL_SANDBOX_STATUSES.includes(previousSandbox.status)
+    ) {
+      throw new ConflictException('Wait for the previous sandbox to finish stopping');
+    }
+    if (current.project_id === null) throw new Error('Orchestrator conversation has no project');
+    const project = await this.lockProject(tx, actor, current.project_id);
+    const restart = current.last_seq > 0;
+    if (BigInt(current.history_bytes) >= BigInt(this.config.history.maxSessionBytes)) {
+      throw new ConflictException(
+        'This conversation reached its history limit. Clear it to start again.',
+      );
+    }
+    const { agent, fields, scripts, automation, sandboxImage } =
+      this.projectSettings.prepareSession(
+        project,
+        'orchestrator',
+        restart
+          ? {
+              driver: AgentDriverIdSchema.parse(current.driver),
+              model: current.model,
+              effort: current.effort,
+              approvalMode: current.approval_mode,
+            }
+          : choice,
+      );
+    requireAvailableDriver(await driverAvailabilityFor(tx, this.config, actor.id), agent.driver);
+    const sandboxId = await this.allocateSandbox(tx, actor.id, agent.driver, sandboxImage);
+    await tx
+      .updateTable('sessions')
+      .set({
+        sandbox_id: sandboxId,
+        driver: agent.driver,
+        model: agent.model,
+        effort: agent.effort,
+        approval_mode: agent.approvalMode,
+        ended_at: null,
+        ...(restart
+          ? {}
+          : {
+              status: 'provisioning',
+              activity: INITIAL_SESSION_ACTIVITY,
+              automation: JSON.stringify(automation),
+            }),
+      })
+      .where('id', '=', current.id)
+      .execute();
+    await this.attach(tx, {
+      sessionId: current.id,
+      sandboxId,
+      name: current.name,
+      repoUrl: current.repo_url,
+      agent,
+      fields,
+      scripts,
+      role: 'orchestrator',
+      branches: {},
+      restart,
+      conversationContext: restart ? await readRestartContext(tx, current.id) : undefined,
+    });
+    return sandboxId;
+  }
+
+  private async allocateSandbox(
+    tx: Tx,
+    ownerId: string,
+    agentDriver: RoleAgent['driver'],
+    sandboxImage: PreparedSession['sandboxImage'],
+  ): Promise<string> {
+    const sandboxId = randomUUID();
+    if ((await this.sandboxes.countActive(tx)) >= this.config.sandbox.maxActive) {
+      throw new HttpException(
+        `At most ${this.config.sandbox.maxActive.toString()} active sandboxes; stop a session first`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    await tx
+      .insertInto('sandboxes')
+      .values({
+        id: sandboxId,
+        owner_id: ownerId,
+        status: 'provisioning',
+        provider: this.provider.name,
+        image: sandboxImageForDriver(this.config, agentDriver),
+        ...(sandboxImage === null ? {} : { image_source: JSON.stringify(sandboxImage) }),
+        provider_ref: null,
+        volume_ref: null,
+        agent_credential_key: null,
+        runner_last_seen_at: null,
+        status_reason: null,
+        exit_code: null,
+        oom_killed: null,
+        started_at: null,
+        ended_at: null,
+      })
+      .execute();
+    return sandboxId;
+  }
+
+  private async attach(
+    tx: Tx,
+    {
+      sessionId,
+      sandboxId,
+      name,
+      repoUrl,
+      agent,
+      fields,
+      scripts,
+      role,
+      branches,
+      restart,
+      conversationContext,
+    }: {
+      sessionId: string;
+      sandboxId: string;
+      name: string;
+      repoUrl: string | null;
+      agent: RoleAgent;
+      fields: ReturnType<ProjectSettingsService['prepareSession']>['fields'];
+      scripts: ReturnType<ProjectSettingsService['prepareSession']>['scripts'];
+      role: SessionRow['role'];
+      branches: ReturnType<typeof attachBranches>;
+      restart: boolean;
+      conversationContext?: string | undefined;
+    },
+  ): Promise<void> {
+    const event = await this.eventLog.appendServerEvent(
+      tx,
+      sessionId,
+      restart
+        ? {
+            type: 'session.restarted',
+            payload: { sandboxId },
+          }
+        : {
+            type: 'session.created',
+            payload: { name, repoUrl, driver: agent.driver, sandboxId, ...fields },
+          },
+    );
+    if (event === null) throw new Error('Cannot attach a terminal conversation');
     await this.commands.enqueue(tx, sandboxId, {
       kind: 'session.attach',
       sessionId,
-      name: request.name,
+      name,
       driver: agent.driver,
       repoUrl,
-      nextSeq: (created?.seq ?? 1) + 1,
-      role: request.role,
+      nextSeq: event.seq + 1,
+      role,
       ...fields,
-      ...attachBranches(branch, project),
+      ...branches,
       ...(scripts === null ? {} : { scripts }),
+      ...(conversationContext === undefined ? {} : { conversationContext }),
     });
     await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
-    return { sessionId, sandboxId, projectId: request.projectId };
   }
 
   /**
@@ -491,6 +703,12 @@ export class SessionsService {
     sessionId: string,
     request: z.output<typeof UpdateSessionRequestSchema>,
   ): Promise<SessionDetail> {
+    if (request.archived !== undefined || request.pinned !== undefined) {
+      const session = await this.requireOwned(actor, sessionId);
+      if (session.role === 'orchestrator' && session.project_id !== null) {
+        throw new ConflictException('Manage this conversation from the project orchestrator');
+      }
+    }
     const changes: UpdateObject<Database, 'sessions'> = { updated_at: sql<Date>`now()` };
     if (request.title !== undefined) changes.title = request.title;
     if (request.automation !== undefined) {
@@ -625,33 +843,22 @@ export class SessionsService {
       return found.ref;
     });
     await this.requireCapability(session, 'prompt.attachments');
-    const sandboxId = session.sandbox_id;
-    if (sandboxId === null) throw new ConflictException('Session has no sandbox');
-    // The use marks commit with the command or not at all. The row locks make
-    // the retention job either delete one first (the prompt then fails) or keep them.
-    const command = await this.db.transaction().execute(async (tx) => {
-      // As in send(): a stop requested since the entry checks wins.
-      if (await this.commands.findDetach(tx, sessionId)) {
-        throw new ConflictException('Session is stopping');
-      }
-      const used = await tx
-        .updateTable('attachments')
-        .set({ referenced_at: sql<Date>`now()` })
-        .where('owner_id', '=', actor.id)
-        .where('id', 'in', attachmentIds)
-        .where('state', '=', 'ready')
-        .executeTakeFirstOrThrow();
-      if (used.numUpdatedRows !== BigInt(attachmentIds.length))
-        throw new NotFoundException('Attachment not found');
-      return this.commands.enqueue(tx, sandboxId, {
-        kind: 'session.prompt',
-        sessionId,
-        text,
-        attachments,
-      });
-    });
-    this.commands.notify(sandboxId);
-    return { commandId: command.commandId, mayBeCancelledOnStop: true };
+    // Keep the attachment use marks and the prompt in the same transaction.
+    return this.send(
+      session,
+      { kind: 'session.prompt', sessionId, text, attachments },
+      async (tx) => {
+        const used = await tx
+          .updateTable('attachments')
+          .set({ referenced_at: sql<Date>`now()` })
+          .where('owner_id', '=', actor.id)
+          .where('id', 'in', attachmentIds)
+          .where('state', '=', 'ready')
+          .executeTakeFirstOrThrow();
+        if (used.numUpdatedRows !== BigInt(attachmentIds.length))
+          throw new NotFoundException('Attachment not found');
+      },
+    );
   }
 
   /**
@@ -944,6 +1151,9 @@ export class SessionsService {
    */
   async delete(actor: Actor, sessionId: string): Promise<void> {
     const session = await this.requireOwned(actor, sessionId);
+    if (session.role === 'orchestrator' && session.project_id !== null) {
+      throw new ConflictException('Manage this conversation from the project orchestrator');
+    }
     if (!isTerminalSessionStatus(session.status)) {
       throw new ConflictException('Stop the session before deleting it');
     }
@@ -1054,7 +1264,11 @@ export class SessionsService {
     scope: ProjectScope | undefined,
     archived: boolean,
   ): Promise<SessionSummary[]> {
-    let select = selectSessions(db).where('sessions.owner_id', '=', actor.id);
+    let select = selectSessions(db)
+      .where('sessions.owner_id', '=', actor.id)
+      .where((eb) =>
+        eb.or([eb('sessions.role', '!=', 'orchestrator'), eb('sessions.project_id', 'is', null)]),
+      );
     if (scope === NO_PROJECT) select = select.where('sessions.project_id', 'is', null);
     else if (scope !== undefined) select = select.where('sessions.project_id', '=', scope);
     select = select.where('sessions.archived_at', archived ? 'is not' : 'is', null);
@@ -1079,6 +1293,9 @@ export class SessionsService {
         'sessions.project_id',
         scope === NO_PROJECT ? 'is' : '=',
         scope === NO_PROJECT ? null : scope,
+      )
+      .where((eb) =>
+        eb.or([eb('sessions.role', '!=', 'orchestrator'), eb('sessions.project_id', 'is', null)]),
       )
       .where('sessions.id', 'in', ids)
       .execute();
@@ -1105,6 +1322,7 @@ export class SessionsService {
       .selectFrom('sessions')
       .where('owner_id', '=', actor.id)
       .where('project_id', scope === NO_PROJECT ? 'is' : '=', scope === NO_PROJECT ? null : scope)
+      .where((eb) => eb.or([eb('role', '!=', 'orchestrator'), eb('project_id', 'is', null)]))
       .where('archived_at', 'is not', null);
     if (maxIds === 0) {
       const row = await inScope
@@ -1127,6 +1345,7 @@ export class SessionsService {
     input:
       | NewRunnerCommand
       | ((tx: Tx, lastSeq: number) => Promise<{ body: NewRunnerCommand; requestSeq: number }>),
+    beforeEnqueue?: (tx: Tx) => Promise<void>,
   ): Promise<CommandAccepted> {
     const sandboxId = session.sandbox_id;
     if (sandboxId === null) throw new ConflictException('Session has no sandbox');
@@ -1154,6 +1373,7 @@ export class SessionsService {
       if (await this.commands.findDetach(tx, session.id)) {
         throw new ConflictException('Session is stopping');
       }
+      await beforeEnqueue?.(tx);
       if (typeof input !== 'function') return this.commands.enqueue(tx, sandboxId, input);
       const { body, requestSeq } = await input(tx, current.last_seq);
       return this.commands.enqueue(tx, sandboxId, body, requestSeq);

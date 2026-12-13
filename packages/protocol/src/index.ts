@@ -38,6 +38,7 @@ export * from './merge-requests.js';
 export * from './naming.js';
 export * from './notifications.js';
 export * from './orchestrator.js';
+export * from './orchestrator-lifecycle.js';
 export * from './organizations.js';
 export * from './permission.js';
 export * from './project-settings.js';

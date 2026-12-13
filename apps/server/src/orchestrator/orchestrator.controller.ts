@@ -1,10 +1,12 @@
-import { Body, Controller, Get, Inject, Param, Post, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Param, Post, Res } from '@nestjs/common';
 import {
   chosenAgentFields,
+  ClearOrchestratorRequestSchema,
   EnsureOrchestratorRequestSchema,
   IdSchema,
   type Me,
   type OrchestratorHome,
+  type OrchestratorArchive,
 } from '@app/protocol';
 import type { Response } from 'express';
 import { CurrentUser } from '../auth/auth.guard.js';
@@ -34,8 +36,8 @@ export class OrchestratorController {
   }
 
   /**
-   * Returns the project's orchestrator session, creating it when there is
-   * none: 201 when created, 200 when it existed.
+   * Starts the project's current orchestrator conversation, creating it if needed.
+   * Returns 201 for a new conversation and 200 otherwise.
    *
    * @remarks
    * Writes the response itself: the status depends on the outcome, and Nest
@@ -58,7 +60,47 @@ export class OrchestratorController {
       user,
       parseInput(IdSchema, id),
       chosenAgentFields(body, request),
+      request.sessionId,
     );
     response.status(created ? 201 : 200).json(home);
+  }
+  /**
+   * Reserves the current conversation on first open, with no sandbox.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @returns The current conversation and suggestions.
+   */
+  @Post(':id/orchestrator/open')
+  @HttpCode(200)
+  open(@CurrentUser() user: Me, @Param('id') id: string): Promise<OrchestratorHome> {
+    return this.orchestrator.open(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Archives the confirmed conversation and returns a fresh one.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @param body - The conversation to clear.
+   * @returns The current conversation and suggestions.
+   */
+  @Post(':id/orchestrator/clear')
+  @HttpCode(200)
+  clear(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<OrchestratorHome> {
+    const { sessionId } = parseInput(ClearOrchestratorRequestSchema, body);
+    return this.orchestrator.clear(user, parseInput(IdSchema, id), sessionId);
+  }
+  /**
+   * Lists the owner's archived conversations for this project.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @returns Archived conversation links.
+   */
+  @Get(':id/orchestrator/archive')
+  archive(@CurrentUser() user: Me, @Param('id') id: string): Promise<OrchestratorArchive> {
+    return this.orchestrator.archive(user, parseInput(IdSchema, id));
   }
 }

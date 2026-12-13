@@ -101,6 +101,7 @@ describe('who writes the new events', () => {
     }
     expect(SERVER_EVENT_TYPES).toEqual([
       'session.created',
+      'session.restarted',
       'session.history_incomplete',
       'session.stopped',
       'session.crashed',

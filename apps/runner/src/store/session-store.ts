@@ -12,6 +12,7 @@ import {
   GitRefNameSchema,
   GitShaSchema,
   ModelIdSchema,
+  OrchestratorRestartContextSchema,
   IdSchema,
   parseSessionEvent,
   PromptSourceSchema,
@@ -64,6 +65,7 @@ export const SessionStateSchema = z.object({
     effort: AgentEffortSchema.nullable().optional(),
     approvalMode: ApprovalModeSchema.optional(),
     role: SessionRoleSchema.optional(),
+    conversationContext: OrchestratorRestartContextSchema.optional(),
     scripts: RunnerScriptsSchema.optional(),
     /** The session's branch (`session.attach`), checked out once the workspace is ready. */
     branch: GitBranchNameSchema.optional(),

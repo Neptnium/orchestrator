@@ -20,7 +20,8 @@ import { activeHome, emptyHome, orchestratorSessions, startedHome } from './data
  * chat; `started`, the session the home just created; `unavailable`, a 404
  * (a server without the orchestrator); `failing`, a 500.
  */
-export type OrchestratorScenario = 'none' | 'active' | 'started' | 'unavailable' | 'failing';
+export type OrchestratorScenario =
+  'none' | 'dormant' | 'active' | 'started' | 'unavailable' | 'failing';
 
 /** The agent settings of an orchestrator session. */
 export interface OrchestratorSettings {
@@ -83,6 +84,17 @@ function scenarioOf(
   return options.orchestrator ?? 'none';
 }
 
+const dormantHome = OrchestratorHomeSchema.parse({
+  ...startedHome,
+  session: {
+    ...startedHome.session,
+    status: 'stopped',
+    activity: 'stopped',
+    sandboxId: null,
+    lastSeq: 0,
+  },
+});
+
 export default {
   samples: [
     { name: 'orchestrator home', schema: OrchestratorHomeSchema, value: emptyHome },
@@ -110,12 +122,23 @@ export default {
             return error(500, 'Internal Server Error', 'The database is not reachable');
           case 'active':
             return json(200, activeHome);
+          case 'dormant':
+            return json(200, dormantHome);
           case 'started':
             return json(200, withSettings(startedHome, options.orchestratorSettings));
           case 'none':
             return json(200, emptyHome);
         }
       },
+    },
+    {
+      method: 'POST',
+      path: /^\/api\/projects\/([^/]+)\/orchestrator\/open$/,
+      respond: (_request, options, match) =>
+        scenarioOf(options, match) === null
+          ? error(404, 'Not Found', 'Project not found')
+          : json(200, dormantHome),
+      update: (response) => (response.status === 200 ? { orchestrator: 'dormant' } : {}),
     },
     {
       method: 'POST',
@@ -133,7 +156,8 @@ export default {
           case 'started':
             // An existing session is returned as it is, whatever the request asks.
             return json(200, withSettings(startedHome, options.orchestratorSettings));
-          case 'none': {
+          case 'none':
+          case 'dormant': {
             // Created as the server does: the fields asked for, the project's orchestrator agent
             // for the others (`chosenAgentFields`, `resolveSessionAgent`).
             const asked = EnsureOrchestratorRequestSchema.safeParse(body ?? {});

@@ -1248,15 +1248,12 @@ export const DEFAULT_ORCHESTRATOR_SUGGESTIONS: readonly OrchestratorSuggestion[]
  * @remarks
  * `session` is the project's orchestrator session: the one session with the
  * `orchestrator` role, of the project and of the signed-in user, that has
- * not ended and is not archived. There is at most one. `null` means none:
- * the app shows the home ("What do you want to work on?") with
- * `suggestions`, and creates the session with `POST` when the user sends
- * the first prompt, so opening the view starts no sandbox. Earlier
- * orchestrator sessions stay ordinary sessions of the project.
+ * not been archived. Opening the home reserves it without allocating a
+ * sandbox. It can be started or restarted on demand and is replaced when cleared.
  */
 export const OrchestratorHomeSchema = z.object({
   projectId: IdSchema,
-  /** The project's live orchestrator session, or null. */
+  /** The current conversation, or null before it has been opened. */
   session: SessionSummarySchema.nullable(),
   /** Suggestions for the home, in display order. */
   suggestions: z.array(OrchestratorSuggestionSchema).max(MAX_ORCHESTRATOR_SUGGESTIONS),
@@ -1266,16 +1263,16 @@ export const OrchestratorHomeSchema = z.object({
 export type OrchestratorHome = z.infer<typeof OrchestratorHomeSchema>;
 
 /**
- * Schema of `POST /api/projects/:id/orchestrator`: returns the project's
- * orchestrator session, creating it when there is none.
+ * Schema of `POST /api/projects/:id/orchestrator`: starts the current
+ * conversation's runner, creating the conversation if needed.
  *
  * @remarks
  * 201 with the {@link OrchestratorHomeSchema} when the session was created,
- * 200 when it existed. The agent settings apply only to a session this call
- * creates; an existing one is returned as it is (change it with
- * `POST /api/sessions/:id/config`). Two calls at once create one session.
+ * 200 when it existed. The agent settings apply only to the first start.
  */
 export const EnsureOrchestratorRequestSchema = z.object({
+  /** When set, refuses to start a different conversation after a concurrent Clear. */
+  sessionId: IdSchema.optional(),
   driver: AgentDriverIdSchema.default('fake'),
   /** Model; null or absent: the driver's default. */
   model: ModelIdSchema.nullish().transform((value) => value ?? null),

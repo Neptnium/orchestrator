@@ -753,6 +753,7 @@ export class SandboxesService {
               .selectFrom('runner_commands')
               .select('id')
               .whereRef('session_id', '=', 'sessions.id')
+              .whereRef('sandbox_id', '=', 'sessions.sandbox_id')
               .where('kind', '=', 'session.detach'),
           ),
         ]),
@@ -1090,25 +1091,14 @@ export class SandboxesService {
       signal?.throwIfAborted();
       const session = await this.db
         .selectFrom('sessions')
-        .select((eb) => [
-          'status',
-          eb
-            .exists(
-              eb
-                .selectFrom('session_events')
-                .select('seq')
-                .whereRef('session_events.session_id', '=', 'sessions.id')
-                .where('type', '=', 'session.detached'),
-            )
-            .as('detached'),
-        ])
+        .select('status')
         .where('id', '=', sessionId)
         .where('sandbox_id', '=', sandboxId)
         .executeTakeFirst();
       // A pending detach can still project a live status. A terminal event
       // during cleanup can queue a separate teardown that needs this worker.
       if (session === undefined || isTerminalSessionStatus(session.status)) return false;
-      if (session.detached) return true;
+      if (session.status === 'stopping') return true;
       if (Date.now() >= deadline) break;
       const sandbox = await this.find(sandboxId);
       if (sandbox === undefined || !sandbox.runner_connected) {
@@ -1141,11 +1131,14 @@ export class SandboxesService {
     // the marker reports.
     const row = await tx
       .selectFrom('sessions')
-      .select('last_seq')
+      .select(['last_seq', 'sandbox_id'])
       .where('id', '=', sessionId)
       .forUpdate()
       .executeTakeFirst();
-    if (row === undefined || !(await this.runnerMayHoldEvents(tx, sessionId, row.last_seq))) {
+    if (
+      row === undefined ||
+      !(await this.runnerMayHoldEvents(tx, sessionId, row.last_seq, row.sandbox_id))
+    ) {
       return;
     }
     await this.eventLog.appendServerEvent(tx, sessionId, {
@@ -1168,14 +1161,30 @@ export class SandboxesService {
    * @param tx - Open transaction.
    * @param sessionId - Session.
    * @param lastSeq - Its highest stored seq.
+   * @param sandboxId - Sandbox of the current run.
    * @returns True when events may be missing.
    */
-  private async runnerMayHoldEvents(tx: Tx, sessionId: string, lastSeq: number): Promise<boolean> {
+  private async runnerMayHoldEvents(
+    tx: Tx,
+    sessionId: string,
+    lastSeq: number,
+    sandboxId: string | null,
+  ): Promise<boolean> {
+    if (sandboxId === null) return false;
+    const restart = await tx
+      .selectFrom('session_events')
+      .select('seq')
+      .where('session_id', '=', sessionId)
+      .where('type', '=', 'session.restarted')
+      .orderBy('seq', 'desc')
+      .executeTakeFirst();
+    const runStart = restart?.seq ?? 0;
     const detached = await tx
       .selectFrom('session_events')
       .select('seq')
       .where('session_id', '=', sessionId)
       .where('type', '=', 'session.detached')
+      .where('seq', '>', runStart)
       .executeTakeFirst();
     if (detached !== undefined) return false;
     const runnerEvents = await tx
@@ -1183,6 +1192,7 @@ export class SandboxesService {
       .select('seq')
       .where('session_id', '=', sessionId)
       .where('seq', '<=', lastSeq)
+      .where('seq', '>', runStart)
       .where('type', 'not in', [...SERVER_EVENT_TYPES])
       .limit(1)
       .executeTakeFirst();
@@ -1191,6 +1201,7 @@ export class SandboxesService {
       .selectFrom('runner_commands')
       .select('id')
       .where('session_id', '=', sessionId)
+      .where('sandbox_id', '=', sandboxId)
       .where('kind', '=', 'session.attach')
       .where('status', '=', 'acked')
       .executeTakeFirst();

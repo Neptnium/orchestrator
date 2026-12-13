@@ -352,6 +352,8 @@ describe('events and messages of the rich timeline, workspace and usage addition
   });
 });
 
+const ORCHESTRATOR_LIFECYCLE_EVENT_TYPES: readonly SessionEventType[] = ['session.restarted'];
+
 describe("today's events, commands and bodies, before the git, pull request, review and notification additions", () => {
   const logs = [
     ...Object.values(stored.logs),
@@ -372,6 +374,7 @@ describe("today's events, commands and bodies, before the git, pull request, rev
       ...ORCHESTRATOR_BROWSER_EVENT_TYPES,
       ...SETTINGS_ARTIFACTS_EVENT_TYPES,
       ...EGRESS_EVENT_TYPES,
+      ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -605,6 +608,7 @@ describe("today's events, commands and bodies, before the orchestrator agent and
       ...ORCHESTRATOR_BROWSER_EVENT_TYPES,
       ...SETTINGS_ARTIFACTS_EVENT_TYPES,
       ...EGRESS_EVENT_TYPES,
+      ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -918,7 +922,11 @@ describe("today's events, commands and bodies, before the project settings, auto
 
   it('cover every event type that existed, and none of the new ones', () => {
     const types = new Set(parsed.flat().map((event) => event.type));
-    const added = [...SETTINGS_ARTIFACTS_EVENT_TYPES, ...EGRESS_EVENT_TYPES];
+    const added = [
+      ...SETTINGS_ARTIFACTS_EVENT_TYPES,
+      ...EGRESS_EVENT_TYPES,
+      ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
+    ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
       SESSION_EVENT_TYPES.filter((type) => !added.includes(type)).sort(),

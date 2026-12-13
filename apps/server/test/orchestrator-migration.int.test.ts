@@ -11,6 +11,7 @@ import type { AppConfig } from '../src/config/config.js';
 import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
 import * as orchestratorMigration from '../src/db/migrations/0012-orchestrator.js';
+import * as permanentMigration from '../src/db/migrations/0033-permanent-orchestrator.js';
 import { ORCHESTRATOR_SESSION_INDEX } from '../src/orchestrator/orchestrator-session.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -91,6 +92,9 @@ it('keeps the newest live orchestrator session of a project and archives the oth
   const theirs = await session(someoneElse, await project(someoneElse));
   // Sessions outside a project are never "the orchestrator of a project".
   const loose = [await session(owner, null), await session(owner, null)];
+  const stoppedProject = await project(owner);
+  const olderStopped = await session(owner, stoppedProject, { status: 'stopped' });
+  const newestStopped = await session(owner, stoppedProject, { status: 'stopped' });
 
   const remaining = Object.keys(migrations)
     .filter((key) => key >= name)
@@ -106,13 +110,14 @@ it('keeps the newest live orchestrator session of a project and archives the oth
 
   const rows = await db.selectFrom('sessions').select(['id', 'archived_at', 'status']).execute();
   const archived = new Set(rows.filter((row) => row.archived_at !== null).map((row) => row.id));
-  // The two older live ones are archived, and nothing else changed.
-  expect(archived).toEqual(new Set([alreadyArchived, oldest, stopping]));
+  expect(archived).toEqual(
+    new Set([alreadyArchived, oldest, stopping, ended, crashed, olderStopped]),
+  );
   const statusOf = new Map(rows.map((row) => [row.id, row.status]));
   // Archiving does not stop them.
   expect(statusOf.get(oldest)).toBe('ready');
   expect(statusOf.get(stopping)).toBe('stopping');
-  for (const id of [newest, ended, crashed, worker, single, theirs, ...loose]) {
+  for (const id of [newest, worker, single, theirs, newestStopped, ...loose]) {
     expect(archived.has(id), id).toBe(false);
   }
 
@@ -122,13 +127,17 @@ it('keeps the newest live orchestrator session of a project and archives the oth
     (error: unknown) => error as { code?: string; constraint?: string },
   );
   expect(violation).toMatchObject({ code: '23505', constraint: ORCHESTRATOR_SESSION_INDEX });
-  await session(owner, crowded, { status: 'stopped' });
+  await expect(session(owner, crowded, { status: 'stopped' })).rejects.toMatchObject({
+    code: '23505',
+  });
   await session(owner, crowded, { archived: true });
   await session(owner, crowded, { role: 'worker' });
   await session(owner, crowded, { role: 'reviewer' });
   await session(owner, null);
-  // Once the live one ended, the next one is accepted.
+  // A stopped conversation still occupies the slot. The rollback restores the old rule.
   await sql`update sessions set status = 'failed' where id = ${newest}`.execute(db);
+  await expect(session(owner, crowded)).rejects.toMatchObject({ code: '23505' });
+  await permanentMigration.down(untyped);
   const next = await session(owner, crowded);
 
   // The tables exist, and go with their session.
@@ -151,6 +160,7 @@ it('keeps the newest live orchestrator session of a project and archives the oth
     where project_id = ${crowded} and role = 'orchestrator' and archived_at is null
       and status not in ('stopped', 'crashed', 'failed')`.execute(db);
   expect(live.rows[0]?.count).toBe('1');
+  await permanentMigration.up(untyped);
 
   // The server starts on the migrated database and finds the project's session.
   config = testConfig(database.url);

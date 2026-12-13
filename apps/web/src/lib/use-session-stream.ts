@@ -66,7 +66,8 @@ function decode(message: MessageEvent<string>): unknown {
  * network error the browser reconnects by itself and sends `Last-Event-ID`;
  * if it gives up (non-200 answer), a new stream is opened after a delay with
  * `?after=<last seq>`. The stream is closed on unmount and after a terminal
- * event. Mount the caller with `key={sessionId}` so a new session starts from
+ * event for ordinary sessions. Project orchestrator streams stay open across
+ * sandbox runs. Mount the caller with `key={sessionId}` so a new session starts from
  * an empty list. The callbacks may change between renders without reopening
  * the stream.
  *
@@ -95,6 +96,7 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
     let pending: SessionEvent[] = [];
     let lastSeq = 0;
     let ended = false;
+    let restartable = false;
 
     const flush = (): void => {
       flushTimer = undefined;
@@ -122,13 +124,15 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
       lastSeq = Math.max(lastSeq, event.seq);
       pending.push(event);
       flushTimer ??= setTimeout(flush, FLUSH_DELAY_MS);
-      if (isTerminalEventType(event.type)) end();
+      if (isTerminalEventType(event.type) && !restartable) end();
     };
 
     const onStatusFrame = (message: MessageEvent<string>): void => {
       const parsed = SessionDetailSchema.safeParse(decode(message));
-      if (parsed.success) onStatus(parsed.data);
-      else console.warn('Ignoring an invalid status frame', message.data, parsed.error);
+      if (parsed.success) {
+        restartable = parsed.data.role === 'orchestrator' && parsed.data.projectId !== null;
+        onStatus(parsed.data);
+      } else console.warn('Ignoring an invalid status frame', message.data, parsed.error);
     };
 
     const connect = (): void => {

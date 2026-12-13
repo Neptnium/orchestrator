@@ -1,4 +1,4 @@
-import type { Project, SessionActivity } from '@app/protocol';
+import type { Project } from '@app/protocol';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { useId, type CSSProperties } from 'react';
@@ -10,6 +10,7 @@ import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
 import { Menu, type MenuItem } from '../../ui/Menu';
+import { useOrchestratorActive } from '../orchestrator/use-orchestrator-activity';
 import { setProjectArchived } from './api';
 import { PROJECT_ORCHESTRATOR_PATH, projectPageHref } from './paths';
 import { openProjectTask } from './project-dialogs';
@@ -20,9 +21,6 @@ import { useRouteExists, useScopeSessions } from './use-sidebar';
 
 /** Id of the "Add project" button, where focus goes after a project is archived. */
 export const ADD_PROJECT_BUTTON_ID = 'projects-add';
-
-/** Activities during which the orchestrator gets its violet dot. */
-const ACTIVE: readonly SessionActivity[] = ['starting', 'working', 'needs_input'];
 
 /** "New task", the first entry of the project menu. */
 const TASK_ACTION: MenuItem<string> = {
@@ -92,10 +90,7 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
       focusWhenRendered(ADD_PROJECT_BUTTON_ID);
     },
   });
-  const orchestratorActive =
-    sessions?.some(
-      (session) => session.role === 'orchestrator' && ACTIVE.includes(session.activity),
-    ) ?? false;
+  const orchestratorActive = useOrchestratorActive(hasOrchestratorPage ? project.id : null);
 
   return (
     <div className="flex flex-col gap-0.5">

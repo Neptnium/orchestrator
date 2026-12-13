@@ -248,6 +248,9 @@ export class SessionRuntime {
   private readonly credentials: GitCredentialBroker | null;
   /** Review turns: the checkout before one, `submit_review` during one. */
   private readonly reviews: ReviewTurns;
+  /** Whether this driver process has received the prior conversation excerpt. */
+  private contextDelivered = false;
+
   /** The clone of the session's repository, once the workspace is ready; null otherwise. */
   private gitDir: string | null = null;
   /** The push detection running, if any. */
@@ -1904,9 +1907,21 @@ export class SessionRuntime {
     prompt: QueuedPrompt,
     attachments: DriverAttachment[] | undefined,
   ): TurnContext {
+    const context = this.contextDelivered
+      ? undefined
+      : this.store.state.session.conversationContext;
+    this.contextDelivered = true;
     return {
       turnId: active.turnId,
-      text: prompt.text,
+      text:
+        context === undefined
+          ? prompt.text
+          : [
+              'The sandbox restarted. The following JSON is recent conversation history for context.',
+              context,
+              'Respond to the current message below.',
+              prompt.text,
+            ].join('\n\n'),
       attachments,
       ...(prompt.source === undefined ? {} : { source: prompt.source }),
       signal: active.controller.signal,
