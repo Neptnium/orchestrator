@@ -46,7 +46,8 @@ Project credentials reach the CLI in the in-memory session configuration, with
 no CLI arguments or configuration files containing their values. In restricted
 sandboxes the agent CLIs inherit the configured egress proxy. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp)
 and [Codex MCP configuration](https://developers.openai.com/codex/mcp) describe
-the native transports.
+the native transports. Stdio servers receive the sandbox’s CA bundle through
+`NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE`.
 
 ## Agent accounts: each user's own credentials
 

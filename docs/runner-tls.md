@@ -50,7 +50,8 @@ expires. Changing just the leaf or re-sealing the same CA preserves trust.
    add it to the application Secret. Keep the existing endpoint and Kubernetes
    Service port reachable for old sandboxes. If you already set
    `ORCH_RUNNER_SERVER_URL`, update it to the new secure endpoint for new
-   sandboxes.
+   sandboxes. If you set `ORCH_KUBERNETES_SERVER_PORT` explicitly, update it to
+   the TLS port on the server Pod so new sandbox NetworkPolicies allow it.
 3. Replace the old sandboxes as sessions allow. New sandboxes use TLS throughout
    compatibility mode. Existing sandboxes keep their original URLs and can
    still reach the legacy plaintext listener. Plaintext runner traffic can

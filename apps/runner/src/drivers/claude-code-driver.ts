@@ -25,6 +25,7 @@ import {
   type AgentEffort,
   type EventPayload,
 } from '@app/protocol';
+import { CHILD_TLS_ENV_NAMES } from '../connection/runner-tls.js';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import {
   type AgentDriver,
@@ -291,8 +292,24 @@ export class ClaudeCodeDriver implements AgentDriver {
    */
   async startSession(ctx: DriverSessionContext): Promise<AgentSession> {
     ctx.startupSignal?.throwIfAborted();
-    const { target, process } = this.options.connect?.(ctx.workdir) ?? this.spawn(ctx);
-    const session = new ClaudeCodeSession(ctx, process);
+    // The token comes from the server at each start. The model gateway
+    // supplies its own token and URL when it handles the Anthropic API.
+    const environment = agentEnvironment(this.options.env ?? globalThis.process.env, {
+      ...ctx.env,
+      ...CLAUDE_CONTAINER_ENV,
+      ...(this.options.configDir === undefined
+        ? {}
+        : { CLAUDE_CONFIG_DIR: this.options.configDir }),
+      ...ctx.credential,
+      ...claudeGatewayEnvironment(ctx.modelGateway),
+    });
+    const mcpTrust: Record<string, string> = {};
+    for (const name of CHILD_TLS_ENV_NAMES) {
+      const value = environment[name];
+      if (value !== undefined) mcpTrust[name] = value;
+    }
+    const { target, process } = this.options.connect?.(ctx.workdir) ?? this.spawn(ctx, environment);
+    const session = new ClaudeCodeSession(ctx, process, mcpTrust);
     try {
       await session.open(target);
       ctx.startupSignal?.throwIfAborted();
@@ -304,23 +321,15 @@ export class ClaudeCodeDriver implements AgentDriver {
     return session;
   }
 
-  private spawn(ctx: DriverSessionContext): { target: AcpTarget; process: AgentProcess } {
+  private spawn(
+    ctx: DriverSessionContext,
+    environment: NodeJS.ProcessEnv,
+  ): { target: AcpTarget; process: AgentProcess } {
     const process = new AgentProcess(
       CLAUDE_ACP_COMMAND,
       [],
       ctx.workdir,
-      // The token comes from the server at each start (`ctx.credential`),
-      // never from the runner's own environment. With the model gateway, it
-      // is a gateway token, and the gateway's URL replaces Anthropic's.
-      agentEnvironment(this.options.env ?? globalThis.process.env, {
-        ...ctx.env,
-        ...CLAUDE_CONTAINER_ENV,
-        ...(this.options.configDir === undefined
-          ? {}
-          : { CLAUDE_CONFIG_DIR: this.options.configDir }),
-        ...ctx.credential,
-        ...claudeGatewayEnvironment(ctx.modelGateway),
-      }),
+      environment,
       ctx.agentStopGraceMs,
     );
     const { input, output } = process.streams();
@@ -357,6 +366,7 @@ class ClaudeCodeSession implements AgentSession {
   constructor(
     private readonly ctx: DriverSessionContext,
     private readonly process: AgentProcess | null,
+    private readonly mcpTrust: Readonly<Record<string, string>>,
   ) {}
 
   /**
@@ -435,7 +445,10 @@ class ClaudeCodeSession implements AgentSession {
             name: server.name,
             command: server.command,
             args: server.args,
-            env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+            env: Object.entries({ ...this.mcpTrust, ...server.env }).map(([name, value]) => ({
+              name,
+              value,
+            })),
           }
         : {
             ...server,

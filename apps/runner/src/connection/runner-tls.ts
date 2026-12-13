@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { RUNNER_CA_CERT_ENV } from '@app/protocol';
 
+/** Variables that carry the public trust bundle to sandbox child processes. */
+export const CHILD_TLS_ENV_NAMES = ['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'] as const;
+
 /**
  * Reads and validates the public CA provisioned with the runner's URL.
  *
@@ -60,8 +63,7 @@ export function configureRunnerTls(certificate: string | undefined): void {
   // Node's fetch and ws both use Node TLS. The extra CA file is only read
   // on startup, so the current process also needs the TLS API.
   setDefaultCACertificates(trusted);
-  process.env.NODE_EXTRA_CA_CERTS = bundle;
-  process.env.SSL_CERT_FILE = bundle;
+  for (const name of CHILD_TLS_ENV_NAMES) process.env[name] = bundle;
 }
 
 function configuredCertificates(file: string | undefined): string[] {
