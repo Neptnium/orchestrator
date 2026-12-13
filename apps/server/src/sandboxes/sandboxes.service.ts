@@ -529,7 +529,9 @@ export class SandboxesService {
       return null;
     const api = MODEL_GATEWAY_API_OF_DRIVER[session.driver];
     if (api === null) return null;
-    const selection = (await readModelRouting(tx, null)).select(api);
+    const routingOrganizationId =
+      session.project_id === null ? null : session.agent_account_organization_id;
+    const selection = (await readModelRouting(tx, routingOrganizationId)).select(api);
     if (selection.upstream !== null || !residencyAllows(selection)) return null;
     await lockAccountPolicy(tx, session.agent_account_organization_id);
     const { account } = await resolveSessionAgentAccount(tx, session);

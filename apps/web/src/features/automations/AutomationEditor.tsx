@@ -205,6 +205,10 @@ function AgentChoice({
       />
       <AccountPicker
         driver={agent.driver ?? worker.driver}
+        model={
+          agent.model ??
+          (agent.driver === undefined || agent.driver === worker.driver ? worker.model : null)
+        }
         organizationId={project.organizationId}
         value={agent.accountId}
         onChange={(accountId) => {

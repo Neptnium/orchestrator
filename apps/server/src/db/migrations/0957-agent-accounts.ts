@@ -28,11 +28,12 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     create table agent_account_defaults (
       user_id uuid not null references users(id) on delete cascade,
       agent text not null,
+      provider text,
       account_id uuid not null references agent_accounts(id) on delete cascade,
-      primary key (user_id, agent)
+      unique nulls not distinct (user_id, agent, provider)
     );
-    insert into agent_account_defaults (user_id, agent, account_id)
-      select user_id, agent, id
+    insert into agent_account_defaults (user_id, agent, provider, account_id)
+      select user_id, agent, provider, id
       from agent_accounts where not removing and is_default;
     drop index agent_accounts_one_default;
     alter table agent_accounts drop column is_default;
@@ -47,7 +48,10 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     update sessions s
       set agent_account_selected_by = s.owner_id, agent_account_id = coalesce(
         (select b.agent_home_account_id from sandboxes b where b.id = s.sandbox_id),
-        (select d.account_id from agent_account_defaults d where d.user_id = s.owner_id and d.agent = s.driver)
+        (select d.account_id from agent_account_defaults d
+         where d.user_id = s.owner_id and d.agent = s.driver
+           and d.provider is not distinct from
+             case when s.driver in ('opencode', 'aider') then s.model_gateway_api end)
       );
     create index sessions_agent_account on sessions (agent_account_id) where agent_account_id is not null;
     create table agent_account_deliveries (
@@ -62,7 +66,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       select b.id, s.id, a.id, b.generation
       from sandboxes b join sessions s on s.sandbox_id = b.id
       join agent_accounts a on a.id = coalesce(b.agent_home_account_id, s.agent_account_id)
-      where a.kind <> 'api_key' and b.status in ('starting', 'running', 'stopping');
+      where (a.kind <> 'api_key' or a.agent = 'gemini-cli')
+        and b.status in ('starting', 'running', 'stopping');
     create index agent_account_deliveries_account on agent_account_deliveries (account_id);
     alter table usage_reports
       add column account_id uuid,
@@ -108,9 +113,10 @@ export async function down(db: Kysely<unknown>): Promise<void> {
     alter table agent_accounts add column is_default boolean not null default false;
     update agent_accounts a set is_default = true
       from agent_account_defaults d
-      where a.id = d.account_id and a.user_id = d.user_id and a.agent = d.agent and not a.removing;
+      where a.id = d.account_id and a.user_id = d.user_id and a.agent = d.agent
+        and a.provider is not distinct from d.provider and not a.removing;
     create unique index agent_accounts_one_default
-      on agent_accounts (user_id, agent) where is_default;
+      on agent_accounts (user_id, agent, coalesce(provider, '')) where is_default;
     alter table agent_accounts add constraint agent_accounts_default_active check (not (is_default and removing));
 
     drop table agent_account_model_catalogs;

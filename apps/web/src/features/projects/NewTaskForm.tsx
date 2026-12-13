@@ -1,5 +1,6 @@
 import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
+  modelProvider,
   CreateSessionRequestSchema,
   MAX_SESSION_TITLE_LENGTH,
   sessionSlug,
@@ -199,7 +200,11 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
           })}
           value={selection}
           onChange={(next) => {
-            if (next.driver !== selection.driver) setAccountId(undefined);
+            if (
+              next.driver !== selection.driver ||
+              modelProvider(next.model) !== modelProvider(selection.model)
+            )
+              setAccountId(undefined);
             setChosen(next);
           }}
           placement="bottom-start"
@@ -212,6 +217,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
       </div>
       <AccountPicker
         driver={selection.driver}
+        model={selection.model}
         organizationId={project.organizationId}
         value={accountId}
         onChange={setAccountId}

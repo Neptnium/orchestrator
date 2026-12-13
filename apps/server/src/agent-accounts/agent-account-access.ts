@@ -1,4 +1,10 @@
-import { isAgentAccountAgent, type AgentAccountAgent, type AgentAccountKind } from '@app/protocol';
+import {
+  agentAccountUsesGateway,
+  isAgentAccountAgent,
+  usesModelProvider,
+  type AgentAccountAgent,
+  type AgentKeyProvider,
+} from '@app/protocol';
 import { sql } from 'kysely';
 import type { DbOrTx, Tx } from '../db/database.js';
 import type { AgentAccountRow, SessionRow } from '../db/schema.js';
@@ -11,15 +17,15 @@ export interface AgentAccountScope {
 
 /**
  * Whether members other than an account's personal owner may use its kind.
- * @param kind - Account credential kind.
+ * @param account - Account agent and credential kind.
  * @param allowSandboxSharing - Organization policy.
  * @returns Whether granting or using shared access is allowed.
  */
 export function mayShareAgentAccount(
-  kind: AgentAccountKind,
+  account: Pick<AgentAccountRow, 'agent' | 'kind'>,
   allowSandboxSharing: boolean,
 ): boolean {
-  return kind === 'api_key' || allowSandboxSharing;
+  return agentAccountUsesGateway(account) || allowSandboxSharing;
 }
 
 /**
@@ -103,7 +109,10 @@ export async function usableAgentAccounts(
   let query = db
     .selectFrom('agent_accounts as account')
     .leftJoin('agent_account_defaults as preference', (join) =>
-      join.onRef('preference.agent', '=', 'account.agent').on('preference.user_id', '=', userId),
+      join
+        .onRef('preference.agent', '=', 'account.agent')
+        .onRef('preference.provider', 'is not distinct from', 'account.provider')
+        .on('preference.user_id', '=', userId),
     )
     .selectAll('account')
     .select('preference.account_id as preferred_account_id')
@@ -151,19 +160,19 @@ export async function usableAgentAccounts(
   ).filter(
     (row) =>
       row.user_id === userId ||
-      mayShareAgentAccount(row.kind, membership?.allow_sandbox_account_sharing === true),
+      mayShareAgentAccount(row, membership?.allow_sandbox_account_sharing === true),
   );
   const ids = new Set(available.map(({ id }) => id));
   const fallback = new Map(
     available
       .filter((row) => row.user_id === userId && (row.kind !== 'cli_login' || row.signed_in))
-      .map((row) => [row.agent, row.id]),
+      .map((row) => [row.preferred_account_id, row.id]),
   );
   return available.map(({ preferred_account_id: preferred, ...row }) => ({
     ...row,
     is_default:
       preferred === row.id ||
-      (preferred !== null && !ids.has(preferred) && fallback.get(row.agent) === row.id),
+      (preferred !== null && !ids.has(preferred) && fallback.get(preferred) === row.id),
   }));
 }
 
@@ -173,6 +182,7 @@ export async function usableAgentAccounts(
  * @param scope - Session user and organization.
  * @param driver - Session agent.
  * @param accountId - An explicit selection, or undefined for the default.
+ * @param provider - Required model provider when the driver supports several.
  * @returns The account when the user may use it and it matches the driver.
  */
 export async function resolveAgentAccount(
@@ -180,6 +190,7 @@ export async function resolveAgentAccount(
   scope: AgentAccountScope,
   driver: string,
   accountId?: string,
+  provider?: AgentKeyProvider | null,
 ): Promise<AgentAccountRow | undefined> {
   if (!isAgentAccountAgent(driver)) return undefined;
   const accounts = await usableAgentAccounts(
@@ -188,7 +199,10 @@ export async function resolveAgentAccount(
     accountId === undefined ? { defaultFor: driver } : { id: accountId },
   );
   return accounts.find(
-    (account) => account.agent === driver && (accountId !== undefined || account.is_default),
+    (account) =>
+      account.agent === driver &&
+      (provider === undefined || account.provider === provider) &&
+      (accountId !== undefined || account.is_default),
   );
 }
 
@@ -205,6 +219,7 @@ export async function resolveSessionAgentAccount(
     SessionRow,
     | 'owner_id'
     | 'driver'
+    | 'model_gateway_api'
     | 'agent_account_id'
     | 'agent_account_organization_id'
     | 'agent_account_selected_by'
@@ -214,13 +229,24 @@ export async function resolveSessionAgentAccount(
     session.agent_account_organization_id === null
       ? await accountScope(db, session.owner_id)
       : { userId: session.owner_id, organizationId: session.agent_account_organization_id };
+  const provider =
+    isAgentAccountAgent(session.driver) && usesModelProvider(session.driver)
+      ? session.model_gateway_api
+      : null;
   if (session.owner_id === session.agent_account_selected_by) {
     const id = session.agent_account_id;
     return {
-      account: id === null ? undefined : await resolveAgentAccount(db, scope, session.driver, id),
+      account:
+        id === null
+          ? undefined
+          : await resolveAgentAccount(db, scope, session.driver, id, provider),
       selected: id !== null,
       scope,
     };
   }
-  return { account: await resolveAgentAccount(db, scope, session.driver), selected: false, scope };
+  return {
+    account: await resolveAgentAccount(db, scope, session.driver, undefined, provider),
+    selected: false,
+    scope,
+  };
 }

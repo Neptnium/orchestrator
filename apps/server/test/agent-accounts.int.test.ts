@@ -354,13 +354,13 @@ describe('pasted keys and tokens', () => {
   });
 
   it('keeps both OpenCode provider defaults and issues a token for the selected model', async () => {
-    const openai = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
-      agent: 'opencode',
-      secret: OPENAI_KEY,
-    });
     const anthropic = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
       agent: 'opencode',
       secret: ANTHROPIC_KEY,
+    });
+    const openai = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'opencode',
+      secret: OPENAI_KEY,
     });
     expect(openai).toMatchObject({ provider: 'openai', isDefault: true });
     expect(anthropic).toMatchObject({ provider: 'anthropic', isDefault: true });
@@ -369,6 +369,9 @@ describe('pasted keys and tokens', () => {
       'openai/gpt-5.2',
       'anthropic/claude-sonnet-4-6',
     ]);
+    expect(await createSession(test.api, { driver: 'opencode' })).toMatchObject({
+      accountId: openai.id,
+    });
     const session = await createSession(test.api, {
       driver: 'opencode',
       model: 'anthropic/claude-sonnet-4-6',
@@ -817,40 +820,44 @@ describe('organization account access', () => {
     await call(test.api, 'DELETE', `${base()}/${account.id}?owner=organization`);
   });
 
-  it('gates subscription grants and detaches sandbox credentials when the policy is disabled', async () => {
-    const policy = `${base()}/policy`;
-    expect(await test.api.json('GET', policy)).toEqual({ allowSandboxSharing: false });
-    const account = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
-      agent: 'claude-code',
-      secret: CLAUDE_TOKEN,
-    });
-    const sharing = `${base()}/${account.id}/sharing`;
-    const grant = { everyone: false, memberIds: [memberId] };
-    expect((await test.api.request('PUT', sharing, grant)).status).toBe(403);
-    await call(test.api, 'PUT', policy, { allowSandboxSharing: true });
-    await call(test.api, 'PUT', sharing, grant);
-    const session = await createSession(test.other, {
-      driver: 'claude-code',
-      accountId: account.id,
-    });
-    expect(session.accountId).toBe(account.id);
-    expect(await credentialOf(test, session, test.other)).toEqual([
-      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: CLAUDE_TOKEN },
-    ]);
-    await call(test.api, 'PUT', policy, { allowSandboxSharing: false });
-    await test.server.app.get(AgentLoginsService).tick();
-    expect(
-      await test.db
-        .selectFrom('runner_commands')
-        .select('command')
-        .where('session_id', '=', session.id)
-        .where('kind', '=', 'session.detach')
-        .executeTakeFirst(),
-    ).toMatchObject({
-      command: { reason: 'agent_account_revoked' },
-    });
-    expect((await options()).accounts).toEqual([]);
-  });
+  it.each([
+    { agent: 'claude-code', secret: CLAUDE_TOKEN, env: 'CLAUDE_CODE_OAUTH_TOKEN' },
+    { agent: 'gemini-cli', secret: GEMINI_KEY, env: 'GEMINI_API_KEY' },
+  ] as const)(
+    'gates $agent grants and detaches sandbox credentials when the policy is disabled',
+    async ({ agent, secret, env }) => {
+      const policy = `${base()}/policy`;
+      expect(await test.api.json('GET', policy)).toEqual({ allowSandboxSharing: false });
+      const account = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+        agent,
+        secret,
+      });
+      const sharing = `${base()}/${account.id}/sharing`;
+      const grant = { everyone: false, memberIds: [memberId] };
+      expect((await test.api.request('PUT', sharing, grant)).status).toBe(403);
+      await call(test.api, 'PUT', policy, { allowSandboxSharing: true });
+      await call(test.api, 'PUT', sharing, grant);
+      const session = await createSession(test.other, {
+        driver: agent,
+        accountId: account.id,
+      });
+      expect(session.accountId).toBe(account.id);
+      expect(await credentialOf(test, session, test.other)).toEqual([{ name: env, value: secret }]);
+      await call(test.api, 'PUT', policy, { allowSandboxSharing: false });
+      await test.server.app.get(AgentLoginsService).tick();
+      expect(
+        await test.db
+          .selectFrom('runner_commands')
+          .select('command')
+          .where('session_id', '=', session.id)
+          .where('kind', '=', 'session.detach')
+          .executeTakeFirst(),
+      ).toMatchObject({
+        command: { reason: 'agent_account_revoked' },
+      });
+      expect((await options()).accounts).toEqual([]);
+    },
+  );
 
   it('mounts a shared CLI sign-in read-only and detaches it after removing the grant', async () => {
     await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: true });

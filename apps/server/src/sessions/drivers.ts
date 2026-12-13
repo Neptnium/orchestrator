@@ -101,9 +101,11 @@ export async function driverAvailabilityFor(
     const selected = driverAccounts.find(({ id }) => id === accountId);
     const accountFor = (provider: (typeof MODEL_GATEWAY_APIS)[number] | null) => {
       const candidates = driverAccounts.filter((row) => row.provider === provider);
-      return (selected?.provider === provider ? selected : undefined) ??
+      return (
+        (selected?.provider === provider ? selected : undefined) ??
         candidates.find(({ is_default }) => is_default) ??
-        (discoverAlternatives ? candidates.find(ready) : undefined);
+        (discoverAlternatives ? candidates.find(ready) : undefined)
+      );
     };
     const account = accountFor(null);
     const accountReady = ready(account);
@@ -126,7 +128,8 @@ export async function driverAvailabilityFor(
     }
     if (usesModelProvider(driver.id)) {
       const apis = MODEL_GATEWAY_APIS.filter((vendor) => {
-        if (selected !== undefined && selected.provider !== vendor) return false;
+        if (!discoverAlternatives && selected !== undefined && selected.provider !== vendor)
+          return false;
         const selection = routing.select(vendor);
         if (!residencyAllows(selection)) return false;
         const row = accountFor(vendor);
@@ -267,37 +270,52 @@ export async function readDriverCatalog(
             options.map((account) => account.id),
           )
           .execute();
-  return (await driverAvailabilityFor(db, config, userId, resolvedScope, accountId, true, routingOrganizationId)).map(
-    (driver) => {
-      if (usesModelProvider(driver.id)) {
-        const models = new Map(driver.models.map((model) => [model.id, model]));
-        let reported = false;
-        const providers = new Set(driver.models.map(({ id }) => modelProvider(id)));
-        for (const provider of providers) {
-          const candidates = options.filter((row) => row.agent === driver.id && row.provider === provider);
-          const selected = candidates.find(({ id }) => id === accountId) ?? candidates[0];
-          const catalog = selected === undefined
+  return (
+    await driverAvailabilityFor(
+      db,
+      config,
+      userId,
+      resolvedScope,
+      accountId,
+      true,
+      routingOrganizationId,
+    )
+  ).map((driver) => {
+    if (usesModelProvider(driver.id)) {
+      const models = new Map(driver.models.map((model) => [model.id, model]));
+      let reported = false;
+      const providers = new Set(driver.models.map(({ id }) => modelProvider(id)));
+      for (const provider of providers) {
+        const candidates = options.filter(
+          (row) => row.agent === driver.id && row.provider === provider,
+        );
+        const selected = candidates.find(({ id }) => id === accountId) ?? candidates[0];
+        const catalog =
+          selected === undefined
             ? catalogs.get(driver.id)
             : accountReports.find((report) => report.account_id === selected.id)?.models;
-          if (catalog === undefined) continue;
-          for (const model of catalog) {
-            if (modelProvider(model.id) !== provider) continue;
-            models.set(model.id, { ...model, isDefault: models.get(model.id)?.isDefault ?? false });
-            reported = true;
-          }
+        if (catalog === undefined) continue;
+        for (const model of catalog) {
+          if (modelProvider(model.id) !== provider) continue;
+          models.set(model.id, { ...model, isDefault: models.get(model.id)?.isDefault ?? false });
+          reported = true;
         }
-        return reported
-          ? { ...driver, models: [...models.values()].slice(0, MAX_AGENT_MODELS), modelsSource: 'reported' }
-          : driver;
       }
-      const selected =
-        options.find((account) => account.agent === driver.id && account.id === accountId) ??
-        options.find((account) => account.agent === driver.id && account.is_default);
-      const models =
-        selected === undefined
-          ? catalogs.get(driver.id)
-          : accountReports.find((report) => report.account_id === selected.id)?.models;
-      return models === undefined ? driver : { ...driver, models, modelsSource: 'reported' };
-    },
-  );
+      return reported
+        ? {
+            ...driver,
+            models: [...models.values()].slice(0, MAX_AGENT_MODELS),
+            modelsSource: 'reported',
+          }
+        : driver;
+    }
+    const selected =
+      options.find((account) => account.agent === driver.id && account.id === accountId) ??
+      options.find((account) => account.agent === driver.id && account.is_default);
+    const models =
+      selected === undefined
+        ? catalogs.get(driver.id)
+        : accountReports.find((report) => report.account_id === selected.id)?.models;
+    return models === undefined ? driver : { ...driver, models, modelsSource: 'reported' };
+  });
 }

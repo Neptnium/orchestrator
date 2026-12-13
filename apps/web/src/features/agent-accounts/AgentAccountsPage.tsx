@@ -105,7 +105,7 @@ function AgentAccountsContent() {
 /**
  * Account management section for an organization administrator.
  * @param props - Organization scope.
- * @returns Grouped organization accounts and the subscription sharing policy.
+ * @returns Grouped organization accounts and the sandbox credential sharing policy.
  */
 export function OrganizationAgentAccounts({ organizationId }: { organizationId: string }) {
   const client = useQueryClient();
@@ -122,9 +122,9 @@ export function OrganizationAgentAccounts({ organizationId }: { organizationId: 
       <h2 className="m-0 text-[18px] font-semibold">Agent accounts</h2>
       {policy.data !== undefined && (
         <div className="flex items-center justify-between gap-3">
-          <span>Allow subscription credentials in member sandboxes</span>
+          <span>Allow shared credentials in member sandboxes</span>
           <Toggle
-            label="Allow subscription sharing"
+            label="Allow sandbox credential sharing"
             checked={policy.data.allowSandboxSharing}
             onCheckedChange={(checked) => {
               if (!changePolicy.isPending) changePolicy.mutate(checked);
@@ -286,25 +286,24 @@ function AgentSection({
       ) : null}
       <div className="grid grid-cols-2 gap-3 mobile:grid-cols-1">
         {loginAgent === undefined ? null : (
-          <SignInPanel
-            agent={loginAgent}
-            running={active[0]}
-            organizationId={orgManagementId}
-          />
+          <SignInPanel agent={loginAgent} running={active[0]} organizationId={orgManagementId} />
         )}
         <PasteSecretForm
           agent={agent}
           encryptionAvailable={list.encryptionAvailable}
           organizationId={orgManagementId}
         />
-        {loginAgent !== undefined && active.slice(1).map((login) => (
-          <SignInPanel
-            key={login.id}
-            agent={loginAgent}
-            running={login}
-            organizationId={orgManagementId}
-          />
-        ))}
+        {loginAgent !== undefined &&
+          active
+            .slice(1)
+            .map((login) => (
+              <SignInPanel
+                key={login.id}
+                agent={loginAgent}
+                running={login}
+                organizationId={orgManagementId}
+              />
+            ))}
       </div>
       {editing !== undefined && organizationId !== undefined && (
         <AccountDetailsDialog

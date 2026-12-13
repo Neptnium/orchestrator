@@ -161,7 +161,8 @@ export class AgentLoginsService {
     await this.db.transaction().execute(async (tx) => {
       await lockAccountPolicy(tx, scope.organizationId, true);
       await this.accounts.lockUser(tx, userId);
-      if (organizationOwned) await this.accounts.requireShareable(tx, scope, 'cli_login');
+      if (organizationOwned)
+        await this.accounts.requireShareable(tx, scope, { agent, kind: 'cli_login' });
       // Serialize admission against all other sign-in starts across replicas.
       await sql`select pg_advisory_xact_lock(hashtext(${ADMISSION_LOCK}))`.execute(tx);
       let accountId = options.accountId;

@@ -1,5 +1,6 @@
 import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
+  modelProvider,
   AGENT_DRIVER_LABELS,
   APPROVAL_MODE_INFO,
   PromptRequestSchema,
@@ -393,7 +394,11 @@ export function OrchestratorHome({
                 })}
                 value={selection}
                 onChange={(next) => {
-                  if (next.driver !== selection.driver) setAccountId(undefined);
+                  if (
+                    next.driver !== selection.driver ||
+                    modelProvider(next.model) !== modelProvider(selection.model)
+                  )
+                    setAccountId(undefined);
                   setChosen(next);
                 }}
                 disabled={sending}
@@ -404,6 +409,7 @@ export function OrchestratorHome({
               />
               <AccountPicker
                 driver={selection.driver}
+                model={selection.model}
                 organizationId={home.session?.accountOrganizationId}
                 value={accountId ?? home.session?.accountId ?? undefined}
                 onChange={setAccountId}

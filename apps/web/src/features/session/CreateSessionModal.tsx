@@ -1,5 +1,6 @@
 import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
+  modelProvider,
   APPROVAL_MODE_INFO,
   CreateSessionRequestSchema,
   DEFAULT_APPROVAL_MODE,
@@ -141,7 +142,11 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
           })}
           value={selection}
           onChange={(next) => {
-            if (next.driver !== selection.driver) setAccountId(undefined);
+            if (
+              next.driver !== selection.driver ||
+              modelProvider(next.model) !== modelProvider(selection.model)
+            )
+              setAccountId(undefined);
             setSelection(next);
           }}
           unknownHint={UNKNOWN_MODELS_HINT}
@@ -150,7 +155,12 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
           }}
         />
       </div>
-      <AccountPicker driver={selection.driver} value={accountId} onChange={setAccountId} />
+      <AccountPicker
+        driver={selection.driver}
+        model={selection.model}
+        value={accountId}
+        onChange={setAccountId}
+      />
       <div className="flex flex-col gap-1.5">
         <span id={approvalLabelId} className="text-secondary font-medium text-ink-2">
           Approval

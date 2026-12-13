@@ -85,8 +85,69 @@ it('preserves a legacy personal account and its session selection outside the cu
       account: { id: account, organization_id: null, signed_in: true },
     });
     expect(await db.selectFrom('agent_account_defaults').selectAll().execute()).toEqual([
-      { user_id: user, agent: 'codex', account_id: account },
+      { user_id: user, agent: 'codex', provider: null, account_id: account },
     ]);
+  } finally {
+    await db.destroy();
+    await database.drop();
+  }
+});
+
+it('preserves independent defaults and saved sessions for both model providers through migration', async () => {
+  const database = await createTestDatabase();
+  const db = createDatabase(database.url);
+  const raw = db as unknown as Kysely<unknown>;
+  try {
+    await migrateToLatest(db);
+    await migration.down(raw);
+    const user = randomUUID();
+    const accounts = (['anthropic', 'openai'] as const).map((provider) => ({
+      provider,
+      account: randomUUID(),
+      session: randomUUID(),
+    }));
+    await db
+      .insertInto('users')
+      .values({ id: user, email: 'legacy-providers@example.test', password_hash: 'fixture' })
+      .execute();
+    for (const { provider, account, session } of accounts) {
+      await sql`insert into agent_accounts (id, user_id, agent, kind, label, provider, sealed, key_id, is_default)
+        values (${account}, ${user}, 'opencode', 'api_key', 'Legacy key', ${provider}, ${Buffer.from('fixture')}, 'fixture', true)`.execute(
+        raw,
+      );
+      await db
+        .insertInto('sessions')
+        .values({
+          id: session,
+          owner_id: user,
+          name: 'Legacy session',
+          driver: 'opencode',
+          model_gateway_api: provider,
+          status: 'ready',
+        })
+        .execute();
+    }
+
+    await migration.up(raw);
+    for (const { provider, account, session } of accounts) {
+      const saved = await db
+        .selectFrom('sessions')
+        .selectAll()
+        .where('id', '=', session)
+        .executeTakeFirstOrThrow();
+      expect(await resolveSessionAgentAccount(db, saved)).toMatchObject({
+        selected: true,
+        account: { id: account, provider },
+      });
+    }
+    await migration.down(raw);
+    expect(
+      (
+        await sql`select id, provider from agent_accounts where is_default order by provider`.execute(
+          raw,
+        )
+      ).rows,
+    ).toEqual(accounts.map(({ account, provider }) => ({ id: account, provider })));
   } finally {
     await db.destroy();
     await database.drop();

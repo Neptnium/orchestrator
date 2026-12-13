@@ -742,10 +742,11 @@ export interface AgentAccountGrantsTable {
   user_id: string;
 }
 
-/** One selected default for a user and agent. */
+/** One selected default for a user and agent, per provider for multi-provider agents. */
 export interface AgentAccountDefaultsTable {
   user_id: string;
   agent: AgentAccountAgent;
+  provider: Generated<AgentKeyProvider | null>;
   account_id: string;
 }
 

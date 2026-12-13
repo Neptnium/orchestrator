@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { type HttpException, Inject, Injectable } from '@nestjs/common';
 import {
   ACTIVE_AGENT_LOGIN_STATUSES,
+  agentAccountUsesGateway,
   AGENT_ACCOUNT_AGENTS,
   AGENT_DRIVER_LABELS,
   type AgentKeyProvider,
@@ -273,11 +274,12 @@ export class AgentAccountsService {
     const result = await this.db.transaction().execute(async (tx) => {
       await lockAccountPolicy(tx, ownerScope.organizationId, true);
       await this.lockUser(tx, userId);
-      if (organizationOwned) await this.requireShareable(tx, ownerScope, format.kind);
+      if (organizationOwned)
+        await this.requireShareable(tx, ownerScope, { agent: request.agent, kind: format.kind });
       const makeDefault =
         !organizationOwned &&
         (request.makeDefault === true ||
-          (await this.preference(tx, userId, request.agent)) === undefined);
+          (await this.preference(tx, userId, request.agent, provider)) === undefined);
       const row = await tx
         .insertInto('agent_accounts')
         .values({
@@ -296,7 +298,7 @@ export class AgentAccountsService {
         })
         .returningAll()
         .executeTakeFirstOrThrow();
-      if (makeDefault) await this.writeDefault(tx, userId, request.agent, id);
+      if (makeDefault) await this.writeDefault(tx, userId, request.agent, id, provider);
       if (organizationOwned) {
         await this.audit(tx, ownerScope, 'agent_account.create', id, {
           agent: row.agent,
@@ -405,7 +407,7 @@ export class AgentAccountsService {
         if (row === undefined || !(await lockActiveAgentAccount(tx, row.id)))
           throw agentAccountError('not_found', 'No such usable agent account');
         if (!this.ready(row)) throw agentAccountError('not_ready', 'This account is not ready');
-        await this.writeDefault(tx, userId, request.agent, row.id);
+        await this.writeDefault(tx, userId, request.agent, row.id, row.provider);
       }
       if (scope !== undefined) {
         await this.audit(tx, ownerScope, 'agent_account.default_update', request.accountId, {
@@ -516,7 +518,7 @@ export class AgentAccountsService {
       const added = memberIds.filter((id) => !previous.memberIds.includes(id));
       const removed = previous.memberIds.filter((id) => !memberIds.includes(id));
       if ((input.everyone && !previous.everyone) || added.length > 0) {
-        await this.requireShareable(tx, scope, row.kind);
+        await this.requireShareable(tx, scope, row);
       }
       if (memberIds.length > 0) {
         const members = await tx
@@ -558,7 +560,11 @@ export class AgentAccountsService {
           )
           .execute();
       }
-      if (row.kind !== 'api_key' && !input.everyone && (previous.everyone || removed.length > 0)) {
+      if (
+        !agentAccountUsesGateway(row) &&
+        !input.everyone &&
+        (previous.everyone || removed.length > 0)
+      ) {
         let affected = tx
           .selectFrom('sessions')
           .select('id')
@@ -627,13 +633,13 @@ export class AgentAccountsService {
         .set({ allow_sandbox_account_sharing: settings.allowSandboxSharing })
         .where('id', '=', this.organizationId(scope.organizationId))
         .execute();
-      if (!mayShareAgentAccount('cli_login', settings.allowSandboxSharing)) {
+      if (!settings.allowSandboxSharing) {
         await sql`
           update agent_account_deliveries d set revoked = true
           from agent_accounts a, sessions s
           where a.id = d.account_id and s.id = d.session_id
             and s.agent_account_organization_id = ${scope.organizationId}
-            and a.kind <> 'api_key' and a.user_id is distinct from s.owner_id
+            and a.user_id is distinct from s.owner_id
         `.execute(tx);
       }
       await this.audit(tx, scope, 'agent_account.policy', scope.organizationId, { ...settings });
@@ -645,15 +651,15 @@ export class AgentAccountsService {
    * Checks the policy before extending access to a shared credential.
    * @param db - Database or transaction.
    * @param scope - Account's organization.
-   * @param kind - Account kind.
+   * @param account - Agent and credential kind.
    * @throws HttpException when sandbox sharing is disabled.
    */
   async requireShareable(
     db: DbOrTx,
     scope: AgentAccountScope,
-    kind: AgentAccountKind,
+    account: Pick<AgentAccountRow, 'agent' | 'kind'>,
   ): Promise<void> {
-    if (!mayShareAgentAccount(kind, (await this.policy(db, scope)).allowSandboxSharing))
+    if (!mayShareAgentAccount(account, (await this.policy(db, scope)).allowSandboxSharing))
       throw apiError(403, 'Sandbox credential sharing is disabled for this organization');
   }
 
@@ -905,6 +911,7 @@ export class AgentAccountsService {
       .where('preference.account_id', '=', removed.id)
       .where('preference.agent', '=', removed.agent)
       .where('account.agent', '=', removed.agent)
+      .whereRef('account.provider', 'is not distinct from', 'preference.provider')
       .where('account.removing', '=', false)
       .orderBy('account.created_at')
       .orderBy('account.id')
@@ -927,12 +934,14 @@ export class AgentAccountsService {
     db: DbOrTx,
     userId: string,
     agent: AgentAccountAgent,
+    provider: AgentKeyProvider | null = null,
   ): Promise<string | undefined> {
     const row = await db
       .selectFrom('agent_account_defaults')
       .select('account_id')
       .where('user_id', '=', userId)
       .where('agent', '=', agent)
+      .where('provider', 'is not distinct from', provider)
       .executeTakeFirst();
     return row?.account_id;
   }
@@ -942,12 +951,13 @@ export class AgentAccountsService {
     userId: string,
     agent: AgentAccountAgent,
     accountId: string,
+    provider: AgentKeyProvider | null = null,
   ): Promise<void> {
     await tx
       .insertInto('agent_account_defaults')
-      .values({ user_id: userId, agent, account_id: accountId })
+      .values({ user_id: userId, agent, provider, account_id: accountId })
       .onConflict((conflict) =>
-        conflict.columns(['user_id', 'agent']).doUpdateSet({ account_id: accountId }),
+        conflict.columns(['user_id', 'agent', 'provider']).doUpdateSet({ account_id: accountId }),
       )
       .execute();
   }

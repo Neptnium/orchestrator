@@ -323,6 +323,7 @@ export function SessionComposer({
             {session?.accountSwitchable === true && !terminal && (
               <AccountPicker
                 driver={driver}
+                model={session.model}
                 organizationId={session.accountOrganizationId}
                 value={session.accountId}
                 onChange={(id) => {

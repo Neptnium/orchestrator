@@ -352,8 +352,20 @@ export class SessionsService {
       project === null
         ? await accountScope(tx, actor.id)
         : { userId: actor.id, organizationId: project.organization_id };
-    const account = await this.accountForChoice(tx, scope, agent.driver, choice.accountId);
-    const drivers = await driverAvailabilityFor(tx, this.config, actor.id, scope, account?.id);
+    const routingOrganizationId = project?.organization_id ?? null;
+    const account = await this.accountForChoice(tx, scope, agent.driver, choice.accountId, {
+      provider: modelProvider(agent.model),
+      routingOrganizationId,
+    });
+    const drivers = await driverAvailabilityFor(
+      tx,
+      this.config,
+      actor.id,
+      scope,
+      account?.id,
+      false,
+      routingOrganizationId,
+    );
     beforeProvision?.(agent, drivers);
     const gatewayApi = requireAvailableAgent(drivers, agent);
     const branch =
@@ -524,13 +536,12 @@ export class SessionsService {
       );
     await this.checkStartPolicy(tx, project, agent);
     const scope = { userId: current.owner_id, organizationId: project.organization_id };
-    const account = await this.accountForChoice(
-      tx,
-      scope,
-      agent.driver,
-      choice.accountId,
-      current.agent_account_selected_by === current.owner_id ? current.agent_account_id : null,
-    );
+    const account = await this.accountForChoice(tx, scope, agent.driver, choice.accountId, {
+      savedAccountId:
+        current.agent_account_selected_by === current.owner_id ? current.agent_account_id : null,
+      provider: modelProvider(agent.model) ?? (restart ? current.model_gateway_api : null),
+      routingOrganizationId: project.organization_id,
+    });
     const gatewayApi = requireAvailableAgent(
       await driverAvailabilityFor(tx, this.config, scope.userId, scope, account?.id),
       agent,
@@ -553,7 +564,7 @@ export class SessionsService {
         agent_account_organization_id: scope.organizationId,
         driver: agent.driver,
         model: agent.model,
-        model_gateway_api: restart ? current.model_gateway_api : gatewayApi,
+        model_gateway_api: gatewayApi,
         effort: agent.effort,
         approval_mode: agent.approvalMode,
         ended_at: null,
@@ -612,22 +623,46 @@ export class SessionsService {
     scope: AgentAccountScope,
     driver: string,
     accountId: string | null | undefined,
-    savedAccountId?: string | null,
+    {
+      savedAccountId,
+      provider,
+      routingOrganizationId,
+    }: {
+      savedAccountId?: string | null;
+      provider: ModelGatewayApi | null;
+      routingOrganizationId: string | null;
+    },
   ): Promise<AgentAccountRow | undefined> {
-    const api = MODEL_GATEWAY_API_OF_DRIVER[AgentDriverIdSchema.parse(driver)];
+    const driverId = AgentDriverIdSchema.parse(driver);
+    let slot = usesModelProvider(driverId) ? (provider ?? undefined) : null;
+    const saved =
+      accountId === undefined && savedAccountId != null
+        ? await resolveAgentAccount(tx, scope, driver, savedAccountId, slot)
+        : undefined;
+    if (slot === undefined && saved === undefined && accountId == null) {
+      const drivers = await driverAvailabilityFor(
+        tx,
+        this.config,
+        scope.userId,
+        scope,
+        undefined,
+        false,
+        routingOrganizationId,
+      );
+      const available = drivers.find(({ id }) => id === driverId);
+      slot = modelProvider(available?.models.find(({ isDefault }) => isDefault)?.id) ?? undefined;
+    }
+    const account =
+      saved ?? (await resolveAgentAccount(tx, scope, driver, accountId ?? undefined, slot));
+    const api = MODEL_GATEWAY_API_OF_DRIVER[driverId] ?? slot ?? account?.provider ?? null;
     if (api !== null) {
-      const selection = (await readModelRouting(tx, null)).select(api);
+      const selection = (await readModelRouting(tx, routingOrganizationId)).select(api);
       if (!usesAgentApiKey(this.config, api, selection.upstream)) {
         if (accountId != null)
           throw new ConflictException('The configured model route does not use agent accounts');
         return undefined;
       }
     }
-    const saved =
-      accountId === undefined && savedAccountId != null
-        ? await resolveAgentAccount(tx, scope, driver, savedAccountId)
-        : undefined;
-    const account = saved ?? (await resolveAgentAccount(tx, scope, driver, accountId ?? undefined));
     if (accountId != null && account === undefined)
       throw new NotFoundException('No usable account of this agent matches the selection');
     if (account !== undefined && accountStatus(account, this.config.environmentKeys) !== 'ready')
@@ -1089,7 +1124,11 @@ export class SessionsService {
         session.agent_account_organization_id === null
           ? await accountScope(tx, actor.id)
           : { userId: actor.id, organizationId: session.agent_account_organization_id };
-      const account = await this.accountForChoice(tx, scope, session.driver, accountId);
+      const routingOrganizationId = session.project_id === null ? null : scope.organizationId;
+      const account = await this.accountForChoice(tx, scope, session.driver, accountId, {
+        provider: session.model_gateway_api,
+        routingOrganizationId,
+      });
       if (account?.id === session.agent_account_id) return;
       const gateway = await tx
         .selectFrom('model_gateway_tokens as token')
@@ -1105,7 +1144,7 @@ export class SessionsService {
         .executeTakeFirst();
       if (account?.kind !== 'api_key' || gateway === undefined)
         throw new ConflictException('Switching requires a gateway session and an API key account');
-      const selection = (await readModelRouting(tx, null)).select(gateway.api);
+      const selection = (await readModelRouting(tx, routingOrganizationId)).select(gateway.api);
       if (!usesAgentApiKey(this.config, gateway.api, selection.upstream))
         throw new ConflictException('The configured model route does not use agent accounts');
       await tx

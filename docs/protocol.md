@@ -4973,8 +4973,8 @@ or reach another route.
 
 An agent account belongs to a user or an organization. Both can add several
 accounts for the same agent. Owners can use their personal accounts across
-organizations. Each user can set one default per agent, including an account
-shared with them or available through the organization. If that preference is
+organizations. Each user can set one default per agent and model provider,
+including an account shared with them or available through the organization. If that preference is
 unavailable in the session's organization, the newest usable personal account
 is preselected when one exists. Migration preserves account IDs, sealed keys,
 sign-in volumes and existing default choices, including an unset default.
@@ -4990,6 +4990,9 @@ Their listed accounts include the key's provider.
 | ------------- | --------------------------------------------------------------------------- | --------------------------- |
 | `claude-code` | Anthropic API key through the gateway, or a token from `claude setup-token` | `claude auth login`         |
 | `codex`       | OpenAI API key through the gateway                                          | `codex login --device-auth` |
+| `gemini-cli`  | Google AI Studio API key delivered to the sandbox                           |                             |
+| `opencode`    | Anthropic or OpenAI API key through the gateway                             |                             |
+| `aider`       | Anthropic or OpenAI API key through the gateway                             |                             |
 
 An account response carries `id`, agent, kind (`api_key`, `oauth_token` or
 `cli_login`), label, status and timestamps. `isDefault` is relative to the
@@ -5050,24 +5053,24 @@ of login requires a new sandbox. `GET /api/drivers` accepts optional
 catalog. The project-scoped `GET /api/projects/:id/drivers?accountId=…` also applies project policies. Catalogs learned with an account are keyed by its ID. The session summary includes `accountSelectionSeq` so clients can ignore model reports from before the last switch.
 
 **Credentials and usage.** Pasted keys and tokens are encrypted using
-`ORCH_ENVIRONMENT_KEY` with the account ID as authenticated data. API keys
-stay on the server. Each gateway request resolves the selected key and records
+`ORCH_ENVIRONMENT_KEY` with the account ID as authenticated data. Gateway API
+keys stay on the server. Each gateway request resolves the selected key and records
 the session user and account ID with vendor-reported usage. Runner-reported
 turn usage also carries both IDs. Account owners can see usage totals by
 member. Account mutations and sessions started with a shared or organization
 account write audit entries.
 
-**Subscription policy and revocation.** `allowSandboxSharing` defaults to
-false. When enabled it permits personal grants and access to organization
-subscription accounts. A session operator has root in the sandbox and can
+**Sandbox credential policy and revocation.** `allowSandboxSharing` defaults to
+false. When enabled it permits personal grants and access to organization accounts
+for sandbox-delivered credentials, including Gemini API keys. A session operator has root in the sandbox and can
 copy a credential delivered there. Consumer subscription terms prohibit
 sharing a personal subscription. Owners see this warning before enabling
 access from the share dialog. Turning the policy off blocks existing
-subscription grants too.
+sandbox credential grants too.
 
 Revoking access or removing an account refuses future delivery and new
 gateway requests. The server records each sandbox that received or mounted
-a subscription credential. Its reconciliation pass queues a durable
+a credential. Its reconciliation pass queues a durable
 `session.detach` with reason `agent_account_revoked`, then stops and removes
 the compute unit through the sandbox provider. The runner closes the agent
 without running project cleanup scripts. If the runner cannot answer, the

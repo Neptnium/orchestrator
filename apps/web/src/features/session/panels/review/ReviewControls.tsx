@@ -1,5 +1,6 @@
 import { AccountPicker } from '../../../agent-accounts/AccountPicker';
 import {
+  modelProvider,
   SESSION_AUTOMATION_INFO,
   reviewRunLabel,
   type ReviewRun,
@@ -397,19 +398,24 @@ export function ReviewControls({ session, reviews, pullRequest, latest }: Review
   const reviewer = choices.find((choice) => choice.key === key) ?? choices[0];
   const [account, setAccount] = useState<{
     driver: typeof reviewer.driver;
+    provider: ReturnType<typeof modelProvider>;
     id: string | undefined;
   }>();
-  const accountId = account?.driver === reviewer.driver ? account.id : undefined;
+  const reviewerModel = reviewer.agent?.model ?? reviews.reviewer.model;
+  const provider = modelProvider(reviewerModel);
+  const accountId =
+    account?.driver === reviewer.driver && account.provider === provider ? account.id : undefined;
   return (
     <ReviewSection title="Review controls">
       <ReviewerRow sessionId={session.id} reviewer={reviews.reviewer} />
       <AccountPicker
         driver={reviewer.driver}
+        model={reviewerModel}
         organizationId={session.accountOrganizationId}
         value={accountId}
         label="Reviewer account"
         onChange={(id) => {
-          setAccount({ driver: reviewer.driver, id });
+          setAccount({ driver: reviewer.driver, provider, id });
         }}
       />
       <AutoReviewRow session={session} />

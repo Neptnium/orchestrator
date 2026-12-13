@@ -84,7 +84,7 @@ export class DriversController {
         : { userId, organizationId: accountOrganizationId };
     const [layers, catalog] = await Promise.all([
       this.policies.layers(this.db, projectOrganizationId),
-      readDriverCatalog(this.db, this.config, userId, scope, accountId),
+      readDriverCatalog(this.db, this.config, userId, scope, accountId, projectOrganizationId),
     ]);
     const modelPolicy = layers.find(({ policy }) => policy.allowedModels !== undefined);
     return catalog.map((driver) => {

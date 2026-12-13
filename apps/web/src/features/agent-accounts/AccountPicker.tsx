@@ -1,4 +1,9 @@
-import { type AgentDriverId, isAgentAccountAgent } from '@app/protocol';
+import {
+  type AgentDriverId,
+  isAgentAccountAgent,
+  modelProvider,
+  usesModelProvider,
+} from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { DropdownTrigger } from '../../ui/DropdownTrigger';
 import { Menu } from '../../ui/Menu';
@@ -14,6 +19,7 @@ const sourceLabels = {
 /** Account picker controls. */
 export interface AccountPickerProps {
   driver: AgentDriverId;
+  model?: string | null;
   organizationId?: string | null | undefined;
   value?: string | null | undefined;
   onChange: (value: string | undefined) => void;
@@ -29,6 +35,7 @@ export interface AccountPickerProps {
  */
 export function AccountPicker({
   driver,
+  model,
   organizationId,
   value,
   onChange,
@@ -40,13 +47,18 @@ export function AccountPicker({
   const scope =
     organizationId ?? (user === undefined ? undefined : (user.currentOrganization?.id ?? null));
   const { data } = useQuery(accountOptionsQuery(isAgentAccountAgent(driver) ? scope : undefined));
-  const options =
+  const usable =
     data?.accounts.filter(
       (account) =>
         account.agent === driver &&
         account.status === 'ready' &&
         (!apiOnly || account.kind === 'api_key'),
     ) ?? [];
+  const provider = usesModelProvider(driver)
+    ? (modelProvider(model) ??
+      (apiOnly ? usable.find((account) => account.id === value)?.provider : null))
+    : null;
+  const options = usable.filter((account) => provider == null || account.provider === provider);
   if (options.length === 0) return null;
   const defaultAccount = options.find((account) => account.isDefault);
   const selected =
@@ -55,7 +67,7 @@ export function AccountPicker({
   const items = options.map((account) => ({
     value: account.id,
     label: account.isDefault ? `${account.label} (default)` : account.label,
-    description: sourceLabels[account.source],
+    description: [sourceLabels[account.source], account.provider].filter(Boolean).join(' · '),
   }));
   if (!apiOnly && defaultAccount === undefined) {
     items.unshift({ value: '', label: 'Use server default', description: 'Agent settings' });

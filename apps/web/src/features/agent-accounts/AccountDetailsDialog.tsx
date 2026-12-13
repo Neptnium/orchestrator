@@ -1,6 +1,7 @@
 import {
   type AgentAccount,
   type AgentAccountSharing,
+  agentAccountUsesGateway,
   SANDBOX_ACCOUNT_SHARING_WARNING,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -106,14 +107,18 @@ function ShareForm({ account, organizationId, organizationOwned, onClose }: Deta
       onClose();
     },
   });
-  const sandboxCredential = account.kind !== 'api_key';
+  const sandboxCredential = !agentAccountUsesGateway(account);
   const canGrant = !sandboxCredential || policy.data?.allowSandboxSharing === true;
   const error = edit.error ?? shares.error ?? members.error ?? policy.error;
   return (
     <div className="flex flex-col gap-4">
       {sandboxCredential &&
         (canGrant ? (
-          <Notice tone="warning">{SANDBOX_ACCOUNT_SHARING_WARNING}</Notice>
+          <Notice tone="warning">
+            {account.kind === 'api_key'
+              ? 'People who use this account have root in their sandbox and can copy its API key. Revoking access cannot recover a copy.'
+              : SANDBOX_ACCOUNT_SHARING_WARNING}
+          </Notice>
         ) : (
           <Notice tone="info">
             Sandbox credential sharing is disabled in this organization. You can revoke existing
