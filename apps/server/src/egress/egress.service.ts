@@ -23,11 +23,13 @@ import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provi
 import { CommandsService } from '../sessions/commands.service.js';
 import { urlHostRule } from './egress-allowlist.js';
 
-/** Seconds the proxy may reuse an allowed or refused destination. */
-export const EGRESS_DECISION_TTL_SECONDS = 10;
-
-/** Seconds the proxy may reuse "unknown sandbox": a sandbox that just started is soon known. */
-export const UNKNOWN_SANDBOX_TTL_SECONDS = 2;
+/**
+ * Seconds the proxy may reuse an answer: none. Docker hands a released
+ * address to the next container, so an answer holds only for the
+ * connection it was asked for; the proxy asks again for each one and
+ * re-checks open tunnels (the answer's `sandbox` names whom it was for).
+ */
+export const EGRESS_DECISION_TTL_SECONDS = 0;
 
 /** At most one denial notice (log line and session event) per sandbox, host and port in this window. */
 export const DENIAL_NOTICE_INTERVAL_MS = 60_000;
@@ -43,9 +45,6 @@ const PROXY_ADDRESS_TTL_MS = 30_000;
  * does not match (a restarted proxy may have a new address), in milliseconds.
  */
 const PROXY_ADDRESS_RETRY_MS = 2_000;
-
-/** How long a sandbox found at an address is reused, in milliseconds. */
-const ADDRESS_CACHE_TTL_MS = 2_000;
 
 /** Resolves a host name to every address (`dns.lookup` with `all: true`). */
 export type ResolveAddresses = (host: string) => Promise<string[]>;
@@ -116,9 +115,11 @@ export class EgressCallerRefused extends Error {
  * installation's (`ORCH_EGRESS_ALLOWLIST`), the configured git hosts (the
  * GitHub App, every source control connection), each session's repository
  * host, and each session's project additions. Everything is read from
- * Postgres and the provider at each decision; the caches here (the proxy's
- * addresses, a sandbox's address for 2 s, the notice throttle) only spare
- * lookups. A refusal is logged and told to the sandbox's sessions through
+ * Postgres and the provider at each decision, the sandbox at an address
+ * included, and answers carry `ttlSeconds` 0 and the sandbox they are for:
+ * Docker hands a released address to the next container. The caches here
+ * (the proxy's own addresses, the notice throttle) decide nothing about a
+ * sandbox. A refusal is logged and told to the sandbox's sessions through
  * the runner (`session.network_denied`), at most once a minute per sandbox,
  * host and port.
  */
@@ -127,10 +128,6 @@ export class EgressService {
   private readonly logger: JsonLogger;
   private readonly throttle = new NoticeThrottle(DENIAL_NOTICE_INTERVAL_MS);
   private proxyAddresses: { addresses: Set<string>; resolvedAt: number } | null = null;
-  private readonly sandboxByAddress = new Map<
-    string,
-    { sandboxId: string | null; expiresAt: number }
-  >();
   /** SHA-256 of the proxy's credential of this start; null before `start` or without a file. */
   private tokenHash: Buffer | null = null;
   /** Replaced by tests: how the proxy's host name is resolved. */
@@ -208,17 +205,30 @@ export class EgressService {
   ): Promise<EgressDecision> {
     if (!this.hasCredential(authorization)) throw new EgressCallerRefused();
     if (peer === undefined || !(await this.isProxy(peer))) throw new EgressCallerRefused();
+    const ttlSeconds = EGRESS_DECISION_TTL_SECONDS;
     const host = normalizeEgressHost(request.host);
     if (host === null || isIP(normalize(request.address)) === 0) {
-      return { allow: false, reason: 'invalid_host', ttlSeconds: EGRESS_DECISION_TTL_SECONDS };
+      return { allow: false, reason: 'invalid_host', ttlSeconds, sandbox: null };
     }
     if (this.config.egress.mode === 'open') {
-      return { allow: true, reason: 'open_mode', ttlSeconds: EGRESS_DECISION_TTL_SECONDS };
+      return { allow: true, reason: 'open_mode', ttlSeconds, sandbox: null };
     }
-    const sandboxId = await this.sandboxAt(normalize(request.address));
-    if (sandboxId === null) {
-      return { allow: false, reason: 'unknown_sandbox', ttlSeconds: UNKNOWN_SANDBOX_TTL_SECONDS };
+    // Looked up for each question: Docker hands a released address to the
+    // next container, so no answer about an address outlives the moment.
+    const sandboxId = await this.provider.sandboxAt(normalize(request.address));
+    const sandbox =
+      sandboxId === null
+        ? undefined
+        : await this.db
+            .selectFrom('sandboxes')
+            .select('generation')
+            .where('id', '=', sandboxId)
+            .where('status', 'in', ['starting', 'running'])
+            .executeTakeFirst();
+    if (sandboxId === null || sandbox === undefined) {
+      return { allow: false, reason: 'unknown_sandbox', ttlSeconds, sandbox: null };
     }
+    const identity = `${sandboxId}:${String(sandbox.generation)}`;
     const sessions = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
@@ -238,7 +248,7 @@ export class EgressService {
       }
     }
     if (egressAllowed(rules, host, request.port)) {
-      return { allow: true, reason: 'allowed', ttlSeconds: EGRESS_DECISION_TTL_SECONDS };
+      return { allow: true, reason: 'allowed', ttlSeconds, sandbox: identity };
     }
     await this.noticeDenial(
       sandboxId,
@@ -252,7 +262,7 @@ export class EgressService {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    return { allow: false, reason: 'not_allowed', ttlSeconds: EGRESS_DECISION_TTL_SECONDS };
+    return { allow: false, reason: 'not_allowed', ttlSeconds, sandbox: identity };
   }
 
   /**
@@ -304,24 +314,6 @@ export class EgressService {
       .execute();
     urls.push(...connections.map((connection) => connection.base_url));
     return urls.flatMap((url) => urlHostRule(url) ?? []);
-  }
-
-  /**
-   * Finds the running sandbox at an address, through a 2-second cache.
-   *
-   * @param address - Normalized client address.
-   * @returns The sandbox id, or null.
-   */
-  private async sandboxAt(address: string): Promise<string | null> {
-    const now = this.now();
-    const cached = this.sandboxByAddress.get(address);
-    if (cached !== undefined && cached.expiresAt > now) return cached.sandboxId;
-    const sandboxId = await this.provider.sandboxAt(address);
-    for (const [key, entry] of this.sandboxByAddress) {
-      if (entry.expiresAt <= now) this.sandboxByAddress.delete(key);
-    }
-    this.sandboxByAddress.set(address, { sandboxId, expiresAt: now + ADDRESS_CACHE_TTL_MS });
-    return sandboxId;
   }
 
   /**

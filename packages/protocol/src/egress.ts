@@ -245,8 +245,18 @@ export const EGRESS_DECISION_REASONS = [
 export const EgressDecisionSchema = z.object({
   allow: z.boolean(),
   reason: z.enum(EGRESS_DECISION_REASONS),
-  /** Seconds the proxy may reuse this answer for the same address, host and port. */
+  /**
+   * Seconds the proxy may reuse this answer for the same address, host and
+   * port. The server answers 0: an address can belong to another sandbox
+   * the next moment.
+   */
   ttlSeconds: z.int().min(0).max(300),
+  /**
+   * The sandbox the answer is for, `<sandbox id>:<generation>`, opaque; null
+   * when no sandbox was looked up (open mode, unknown address, invalid host).
+   * The proxy closes a tunnel when a later answer names another sandbox.
+   */
+  sandbox: z.string().max(100).nullable().default(null),
 });
 
 /** Answer of {@link EGRESS_DECISION_PATH}. */

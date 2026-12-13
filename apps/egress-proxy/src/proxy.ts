@@ -11,7 +11,12 @@ import {
 } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { type EgressDecision, isIpAddress, normalizeEgressHost } from '@app/protocol';
+import {
+  type EgressDecision,
+  type EgressDecisionRequest,
+  isIpAddress,
+  normalizeEgressHost,
+} from '@app/protocol';
 import type { Decide } from './decisions.js';
 import type { ProxyLogger } from './log.js';
 
@@ -29,6 +34,13 @@ export const IDLE_TIMEOUT_MS = 15 * 60_000;
 
 /** At most one log line per client, host and port refused in this window. */
 export const DENIAL_LOG_INTERVAL_MS = 60_000;
+
+/**
+ * How often an open tunnel is checked again with the server, in
+ * milliseconds: it is closed once an answer refuses it (an allowlist change)
+ * or is for another sandbox (its address changed hands).
+ */
+export const TUNNEL_RECHECK_MS = 60_000;
 
 /** Request headers that concern one connection only (RFC 9110, 7.6.1), never forwarded. */
 const HOP_BY_HOP = new Set([
@@ -58,6 +70,8 @@ export interface EgressProxyOptions {
   connectTimeoutMs?: number;
   /** Longest silence on a connection; default {@link IDLE_TIMEOUT_MS}. */
   idleTimeoutMs?: number;
+  /** Interval of the re-check of open tunnels; default {@link TUNNEL_RECHECK_MS}. */
+  recheckMs?: number;
   /** Most client connections at once; default 4096. */
   maxConnections?: number;
 }
@@ -151,6 +165,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       (await lookup(host, { all: true, order: 'verbatim' })).map((entry) => entry.address));
   const connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
   const idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
+  const recheckMs = options.recheckMs ?? TUNNEL_RECHECK_MS;
   const tunnels = new Set<Socket>();
   const deniedLogged = new Map<string, number>();
 
@@ -176,12 +191,12 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
    *
    * @param client - Client address.
    * @param destination - The destination.
-   * @returns The addresses to try, or the refusal.
+   * @returns The addresses to try and the server's answer, or the refusal.
    */
   async function admit(
     client: string,
     destination: Destination,
-  ): Promise<{ addresses: string[] } | Refusal> {
+  ): Promise<{ addresses: string[]; decision: EgressDecision } | Refusal> {
     let decision: EgressDecision;
     try {
       decision = await decide({ address: client, ...destination });
@@ -227,7 +242,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         message: `${destination.host} resolves to a non-public address, which the egress proxy does not reach.`,
       };
     }
-    return { addresses: connectable };
+    return { addresses: connectable, decision };
   }
 
   /**
@@ -290,6 +305,46 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head.length > 0) upstream.write(head);
     relay(client, upstream);
+    recheck(client, { address: client.remoteAddress ?? '', ...destination }, admitted.decision);
+  }
+
+  /**
+   * Asks the server about an open tunnel every {@link TUNNEL_RECHECK_MS}
+   * and closes it when the answer refuses it or is for another sandbox
+   * than the one it was opened for. A failed question keeps the tunnel: a
+   * restarting server must not cut every transfer (new connections are
+   * refused meanwhile).
+   *
+   * @param client - The client's socket; closing it closes the tunnel.
+   * @param question - Client address and destination, as first asked.
+   * @param admitted - The answer the tunnel was opened with.
+   */
+  function recheck(client: Socket, question: EgressDecisionRequest, admitted: EgressDecision) {
+    const timer = setInterval(() => {
+      decide(question).then(
+        (answer) => {
+          if (answer.allow && answer.sandbox === admitted.sandbox) return;
+          log.info('egress tunnel closed', {
+            client: question.address,
+            host: question.host,
+            port: question.port,
+            reason: answer.allow ? 'sandbox_changed' : answer.reason,
+          });
+          client.destroy();
+        },
+        (error: unknown) => {
+          log.warn('egress tunnel re-check failed', {
+            client: question.address,
+            host: question.host,
+            error: (error as Error).message,
+          });
+        },
+      );
+    }, recheckMs);
+    timer.unref();
+    client.once('close', () => {
+      clearInterval(timer);
+    });
   }
 
   /**

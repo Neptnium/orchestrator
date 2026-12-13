@@ -52,8 +52,9 @@ export function serverDecide(
 }
 
 /**
- * Caches the server's answers for the time each one allows (`ttlSeconds`),
- * and shares one question between concurrent connections.
+ * Shares one question between concurrent connections, and keeps an answer
+ * for the time it allows (`ttlSeconds`): none with today's server, which
+ * answers 0 because an address can change hands.
  *
  * @remarks
  * A package manager opens dozens of connections to the same host: one

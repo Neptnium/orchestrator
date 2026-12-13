@@ -9,7 +9,12 @@ import { describe, expect, it } from 'vitest';
 import { DecisionCache, serverDecide } from './decisions.js';
 
 const QUESTION: EgressDecisionRequest = { address: '10.89.0.2', host: 'pypi.org', port: 443 };
-const ALLOWED: EgressDecision = { allow: true, reason: 'allowed', ttlSeconds: 10 };
+const ALLOWED: EgressDecision = {
+  allow: true,
+  reason: 'allowed',
+  ttlSeconds: 10,
+  sandbox: 'sbx-1:1',
+};
 
 describe('DecisionCache', () => {
   it('reuses an answer for its time to live, per client, host and port', async () => {

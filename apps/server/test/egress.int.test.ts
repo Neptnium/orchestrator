@@ -29,6 +29,22 @@ let nextAddress = 10;
 const credentialDir = mkdtempSync(join(tmpdir(), 'orch-egress-'));
 const tokenFile = join(credentialDir, 'proxy-token');
 
+/**
+ * Reads a sandbox's generation.
+ *
+ * @param sandboxId - The sandbox.
+ * @returns Its generation.
+ */
+async function sandboxGeneration(sandboxId: string): Promise<number> {
+  const row = await test.server.app
+    .get<Db>(DATABASE)
+    .selectFrom('sandboxes')
+    .select('generation')
+    .where('id', '=', sandboxId)
+    .executeTakeFirstOrThrow();
+  return row.generation;
+}
+
 /** The proxy credential, as the proxy reads it. */
 function proxyToken(): string {
   return readFileSync(tokenFile, 'utf8').trim();
@@ -114,10 +130,12 @@ describe('the decision route', () => {
     const project = await createProject(test.api);
     const { session, address } = await restrictedSession({ projectId: project.id });
     await attach(test, session);
+    const generation = await sandboxGeneration(session.sandboxId ?? '');
     expect(await decide(address, 'allowed.example')).toEqual({
       allow: true,
       reason: 'allowed',
-      ttlSeconds: 10,
+      ttlSeconds: 0,
+      sandbox: `${session.sandboxId ?? ''}:${String(generation)}`,
     });
     expect((await decide(address, 'Allowed.Example.', 80)).allow).toBe(true);
     expect((await decide(address, 'a.cdn.example', 8443)).allow).toBe(true);
@@ -139,7 +157,8 @@ describe('the decision route', () => {
     expect(await decide('10.89.255.1', 'allowed.example')).toEqual({
       allow: false,
       reason: 'unknown_sandbox',
-      ttlSeconds: 2,
+      ttlSeconds: 0,
+      sandbox: null,
     });
     const { address } = await restrictedSession();
     expect((await decide(address, 'not a host')).reason).toBe('invalid_host');
@@ -199,8 +218,28 @@ describe('the decision route', () => {
     expect(await decide('10.89.255.2', 'anything.example', 25)).toEqual({
       allow: true,
       reason: 'open_mode',
-      ttlSeconds: 10,
+      ttlSeconds: 0,
+      sandbox: null,
     });
+  });
+
+  it('answers for the sandbox at the address now, never for the one that had it before', async () => {
+    const project = await createProject(test.api);
+    await test.api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: { egress: { allowedHosts: ['only-first.example'] } },
+    });
+    const first = await restrictedSession({ projectId: project.id });
+    await attach(test, first.session);
+    const allowed = await decide(first.address, 'only-first.example');
+    expect(allowed.allow).toBe(true);
+    // Docker hands the address to a sandbox of another project at once.
+    const second = await createSession(test.api);
+    await attach(test, second);
+    test.provider.restrictedAddresses.set(first.address, second.sandboxId ?? '');
+    const after = await decide(first.address, 'only-first.example');
+    expect(after).toMatchObject({ allow: false, reason: 'not_allowed', ttlSeconds: 0 });
+    expect(after.sandbox).not.toBe(allowed.sandbox);
+    expect(after.sandbox?.startsWith(`${second.sandboxId ?? ''}:`)).toBe(true);
   });
 
   it('refuses a caller at the proxy address without the proxy credential', async () => {

@@ -213,10 +213,17 @@ for its own outbound requests). The operator can allow networks of their
 own, such as a registry on the LAN: `ORCH_EGRESS_PRIVATE_NETWORKS`
 (CIDR list, on the proxy).
 
-Answers are cached in the proxy for the time the server gives (10 s; 2 s
-for an address that is not a sandbox), per client address, host and port,
-so a package install does not ask the server for each connection. A change
-of the allowlist therefore applies within 10 s.
+**No answer outlives its connection.** Docker hands a released address to
+the next container, so an answer about an address holds only for the
+moment it was given: the server looks the sandbox up for each question
+(one filtered `GET /containers/json` and its row) and answers with
+`ttlSeconds` 0, and the proxy asks for each new connection (concurrent
+identical questions share one answer). Each answer names the sandbox it
+was for (`<id>:<generation>`). An open tunnel is asked about again every
+60 s and closed when the answer refuses it (an allowlist change) or names
+another sandbox; a question that fails keeps the tunnel, so a restarting
+server does not cut transfers in progress. A plain HTTP request is decided
+on its own, even on a kept-alive connection.
 
 Why not a well-known proxy (Squid, tinyproxy): the allowlist is per project
 and lives in Postgres, and a refusal must reach the session. A stock proxy
@@ -313,9 +320,8 @@ is only in the proxy's log.
   fronting on a CDN). The proxy cannot see it.
 - Sandboxes on the restricted network still reach each other and the
   server, as on the open network (ARCHITECTURE.md, "Known risks").
-- Docker can give a released address to a new container: for up to 10 s
-  (the proxy's cache), a new sandbox could get the answers of the sandbox
-  that had its address before.
+- A tunnel opened just before an allowlist change keeps its access until
+  its next re-check (60 s at most).
 
 ## Endpoints the provider calls
 

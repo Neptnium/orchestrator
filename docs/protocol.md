@@ -2691,18 +2691,22 @@ its direct socket peer must be an address of the host of
 
 ```json
 { "address": "172.30.0.5", "host": "pypi.org", "port": 443 }
-{ "allow": true, "reason": "allowed", "ttlSeconds": 10 }
-{ "allow": false, "reason": "not_allowed", "ttlSeconds": 10 }
+{ "allow": true, "reason": "allowed", "ttlSeconds": 0, "sandbox": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71:3" }
+{ "allow": false, "reason": "not_allowed", "ttlSeconds": 0, "sandbox": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71:3" }
 ```
 
 `address` is the client's address as the proxy's socket saw it (the
 sandbox on the restricted network); `host` as the client wrote it. The
 server normalizes the host (`invalid_host` when it is not one), allows
 everything in `open` mode (`open_mode`), finds the running sandbox at the
-address (`unknown_sandbox`, `ttlSeconds` 2), then answers `allowed` or
-`not_allowed`. The proxy may reuse an answer for `ttlSeconds` (at most 300)
-for the same address, host and port, and refuses when the server cannot
-answer.
+address and its live row (`unknown_sandbox`), then answers `allowed` or
+`not_allowed`. `sandbox` names the sandbox the answer is for
+(`<sandbox id>:<generation>`, opaque; null when none was looked up). The
+server answers `ttlSeconds` 0 and looks the address up for each question:
+Docker hands a released address to the next container. The proxy asks for
+each connection, re-asks every 60 s for an open tunnel and closes it when
+the answer refuses it or names another sandbox, and refuses a new
+connection when the server cannot answer.
 
 **Refusals in the session.** On `not_allowed` the server logs the refusal
 and stores a `session.network_denied` command for each session of the

@@ -45,14 +45,14 @@ function decide(question: EgressDecisionRequest): Promise<EgressDecision> {
   if (question.host === 'slow.test') {
     return new Promise((resolve) => {
       releaseSlow = () => {
-        resolve({ allow: true, reason: 'allowed', ttlSeconds: 0 });
+        resolve({ allow: true, reason: 'allowed', ttlSeconds: 0, sandbox: 'sbx-1:1' });
       };
     });
   }
   return Promise.resolve(
     ALLOWED.has(question.host)
-      ? { allow: true, reason: 'allowed', ttlSeconds: 10 }
-      : { allow: false, reason: 'not_allowed', ttlSeconds: 10 },
+      ? { allow: true, reason: 'allowed', ttlSeconds: 0, sandbox: 'sbx-1:1' }
+      : { allow: false, reason: 'not_allowed', ttlSeconds: 0, sandbox: 'sbx-1:1' },
   );
 }
 
@@ -375,6 +375,59 @@ describe('plain HTTP', () => {
     );
     expect(answer.status).toBe(501);
     answer.socket.destroy();
+  });
+});
+
+describe('open tunnels', () => {
+  it('are closed when a re-check refuses them or names another sandbox, and kept when it fails', async () => {
+    let answer: EgressDecision | Error = {
+      allow: true,
+      reason: 'allowed',
+      ttlSeconds: 0,
+      sandbox: 'sbx-a:1',
+    };
+    let checks = 0;
+    const rechecking = createEgressProxy({
+      decide: () => {
+        checks++;
+        return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      },
+      canConnect: () => true,
+      resolve: () => Promise.resolve(['127.0.0.1']),
+      log: jsonLogger('error', () => undefined),
+      recheckMs: 50,
+    });
+    rechecking.server.listen(0, '127.0.0.1');
+    await once(rechecking.server, 'listening');
+    const port = (rechecking.server.address() as AddressInfo).port;
+    const tunnel = async (): Promise<Socket> => {
+      const socket = connect(port, '127.0.0.1');
+      socket.on('error', () => undefined);
+      await once(socket, 'connect');
+      socket.write(`CONNECT allowed.test:${String(echoPort)} HTTP/1.1\r\n\r\n`);
+      const [head] = (await once(socket, 'data')) as [Buffer];
+      expect(head.toString()).toContain(' 200 ');
+      return socket;
+    };
+    try {
+      // The server cannot answer: the tunnel stays, still relaying.
+      const kept = await tunnel();
+      answer = new Error('server restarting');
+      await waitUntil(() => checks >= 3);
+      kept.write('still there');
+      const [echoed] = (await once(kept, 'data')) as [Buffer];
+      expect(echoed.toString()).toBe('still there');
+      // The address now belongs to another sandbox: closed.
+      answer = { allow: true, reason: 'allowed', ttlSeconds: 0, sandbox: 'sbx-b:1' };
+      await once(kept, 'close');
+      // Refused by a later answer (an allowlist change): closed.
+      answer = { allow: true, reason: 'allowed', ttlSeconds: 0, sandbox: 'sbx-a:1' };
+      const refused = await tunnel();
+      answer = { allow: false, reason: 'not_allowed', ttlSeconds: 0, sandbox: 'sbx-a:1' };
+      await once(refused, 'close');
+    } finally {
+      await rechecking.close();
+    }
   });
 });
 
