@@ -480,10 +480,11 @@ class CodexSession implements AgentSession {
     rpc.notify('initialized', {});
     let account = await rpc.request('account/read', {}, AccountResult);
     // An OpenAI API key from the user's agent account: `codex app-server`
-    // does not read it from the environment, so it signs in with it, unless
-    // Codex already uses an API key.
+    // does not read it from the environment, so it signs in with it, at every
+    // start: Codex keeps the key of an earlier start, which may be another
+    // (rotated, revoked) one.
     const apiKey = this.ctx.credential?.OPENAI_API_KEY ?? this.ctx.credential?.CODEX_API_KEY;
-    if (apiKey !== undefined && account.account?.type !== 'apiKey') {
+    if (apiKey !== undefined) {
       await rpc.request('account/login/start', { type: 'apiKey', apiKey }, ApiKeyLoginResult);
       account = await rpc.request('account/read', {}, AccountResult);
     }

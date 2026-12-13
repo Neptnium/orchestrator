@@ -4322,7 +4322,10 @@ mount.
    `ORCH_SANDBOX_ID=<sign-in id>`, `ORCH_AGENT_LOGIN=<agent>` and
    `ORCH_AGENT_HOME=/agent-home`, and the account's credential volume
    `orch-home-<account id>` mounted at `/agent-home` (created at first use,
-   labelled `orch.role=agent-home`, `orch.agent-account.id`).
+   labelled `orch.role=agent-home`, `orch.agent-account.id`). The token is committed before the
+   container starts, since its runner may ask at once. Admissions are
+   serialized (a transaction lock): at most 8 sign-ins run on the server, a
+   sign-in being replaced aside.
 2. The runner sees `ORCH_AGENT_LOGIN` and runs in sign-in mode: no session,
    no WebSocket. It starts `claude auth login` (under a pseudo-terminal,
    `script`, with `CLAUDE_CONFIG_DIR=/agent-home`) or

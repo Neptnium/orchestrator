@@ -620,9 +620,12 @@ describe('CodexDriver (app-server, scripted)', () => {
     await session.close();
   });
 
-  it('keeps an API key Codex already uses', async () => {
+  it('applies the served key even when Codex kept another one', async () => {
     const server = new FakeAppServer();
     server.accountResponse = { account: { type: 'apiKey' }, requiresOpenaiAuth: true };
+    server.loginScript = (reply) => {
+      reply({ type: 'apiKey' });
+    };
     const driver = new CodexDriver(dataDir, {
       connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
     });
@@ -630,9 +633,12 @@ describe('CodexDriver (app-server, scripted)', () => {
       sessionId: 's',
       workdir: '/w',
       log: createLogger('silent'),
-      credential: { OPENAI_API_KEY: 'dummy-openai-key-unchanged' },
+      credential: { OPENAI_API_KEY: 'dummy-openai-key-rotated' },
     });
-    expect(server.received.some((m) => m.method === 'account/login/start')).toBe(false);
+    expect(server.received.find((m) => m.method === 'account/login/start')?.params).toEqual({
+      type: 'apiKey',
+      apiKey: 'dummy-openai-key-rotated',
+    });
     await session.close();
   });
 

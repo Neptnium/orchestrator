@@ -197,6 +197,17 @@ function runnerCall(
   });
 }
 
+/** Ends every sign-in of an account, so it holds no place in the count. */
+async function resetLogins(test: SettingsTestServer, accountId: string | null): Promise<void> {
+  if (accountId === null) return;
+  await test.db
+    .updateTable('agent_logins')
+    .set({ status: 'cancelled', finished_at: sql<Date>`now()` })
+    .where('account_id', '=', accountId)
+    .where('status', 'in', ['starting', 'waiting', 'verifying'])
+    .execute();
+}
+
 async function resetAccounts(test: SettingsTestServer): Promise<void> {
   await test.db.deleteFrom('agent_logins').execute();
   await test.db.deleteFrom('agent_accounts').execute();
@@ -794,6 +805,95 @@ describe('CLI sign-in', () => {
     const missing = await start();
     expect(missing).toMatchObject({ status: 'failed', failure: { code: 'cli_unavailable' } });
     expect(missing.failure?.message).toContain('--profile agents');
+  });
+
+  it('commits the runner token before the sandbox starts, and fails if it cannot start', async () => {
+    const seen: (string | null)[] = [];
+    const original = test.provider.start.bind(test.provider);
+    test.provider.start = async (sandboxId: string) => {
+      // Another connection: what the runner's first request would read.
+      const row = await test.db
+        .selectFrom('agent_logins')
+        .select('token_hash')
+        .where('id', '=', sandboxId)
+        .executeTakeFirst();
+      seen.push(row?.token_hash ?? null);
+      return original(sandboxId);
+    };
+    try {
+      const login = await start();
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatch(/^[0-9a-f]{64}$/);
+      expect((await runnerCall(test, login.id, 'code')).status).toBe(200);
+      test.provider.start = () => Promise.reject(new Error('cannot start'));
+      expect(await start('codex')).toMatchObject({
+        status: 'failed',
+        failure: { code: 'sandbox_failed' },
+      });
+    } finally {
+      test.provider.start = original;
+    }
+  });
+
+  it('removes the container of a sign-in that ended before it was marked provisioned', async () => {
+    const login = await start();
+    // A crash after Docker created the container, before the row said so.
+    await test.db
+      .updateTable('agent_logins')
+      .set({ provisioned_at: null })
+      .where('id', '=', login.id)
+      .execute();
+    await call(test.api, 'POST', `/api/agent-accounts/logins/${login.id}/cancel`);
+    await waitFor(
+      () =>
+        test.provider.removed.some(
+          ({ sandboxId, removeVolume }) => sandboxId === login.id && removeVolume,
+        )
+          ? true
+          : undefined,
+      'sandbox removed',
+    );
+  });
+
+  it('admits at most the instance-wide number of sign-ins, one admission at a time', async () => {
+    const other = await test.db
+      .selectFrom('users')
+      .select('id')
+      .where('email', '=', 'other@example.com')
+      .executeTakeFirstOrThrow();
+    await test.db
+      .insertInto('agent_logins')
+      .values(
+        Array.from({ length: 7 }, () => ({
+          id: randomUUID(),
+          user_id: other.id,
+          account_id: null,
+          agent: 'codex' as const,
+          status: 'waiting' as const,
+          provisioned_at: sql<Date>`now()`,
+          expires_at: sql<Date>`now() + interval '10 minutes'`,
+        })),
+      )
+      .execute();
+    const claude = await start();
+    expect(claude.status).toBe('starting');
+    // Both agents of one user count.
+    await refusal(
+      await test.api.request('POST', '/api/agent-accounts/logins', { agent: 'codex' }),
+      409,
+      'limit_reached',
+    );
+    // A sign-in that replaces one does not.
+    expect((await start()).status).toBe('starting');
+    // Two users at once: one admission at a time, so only one gets the last place.
+    // Without a cancellation: it would run the background pass, which fails
+    // the fillers (they have no container).
+    await resetLogins(test, claude.accountId);
+    const answers = await Promise.all([
+      test.api.request('POST', '/api/agent-accounts/logins', { agent: 'claude-code' }),
+      test.other.request('POST', '/api/agent-accounts/logins', { agent: 'claude-code' }),
+    ]);
+    expect(answers.map(({ status }) => status).sort()).toEqual([201, 409]);
   });
 
   it("removes a signed-in account's volume once no container uses it", async () => {

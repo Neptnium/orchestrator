@@ -32,6 +32,9 @@ import { agentLoginView } from './agent-login-view.js';
 /** Most sign-ins running at once on the server, every user included. */
 export const MAX_ACTIVE_AGENT_LOGINS = 8;
 
+/** Name of the transaction lock that serializes the admission of sign-ins. */
+const ADMISSION_LOCK = 'agent_logins.admission';
+
 /** Why a sign-in runner's request is refused. */
 export type AgentLoginRunnerRefusal = 'unauthorized' | 'login_closed';
 
@@ -121,18 +124,9 @@ export class AgentLoginsService {
     const loginId = randomUUID();
     await this.db.transaction().execute(async (tx) => {
       await this.accounts.lockUser(tx, userId);
-      const { count } = await tx
-        .selectFrom('agent_logins')
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
-        .where('user_id', '<>', userId)
-        .executeTakeFirstOrThrow();
-      if (Number(count) >= MAX_ACTIVE_AGENT_LOGINS) {
-        throw agentAccountError(
-          'limit_reached',
-          'Too many sign-ins are running; try again shortly',
-        );
-      }
+      // Every admission of the instance, one at a time: the count below
+      // holds until this transaction commits.
+      await sql`select pg_advisory_xact_lock(hashtext(${ADMISSION_LOCK}))`.execute(tx);
       let account = await tx
         .selectFrom('agent_accounts')
         .select('id')
@@ -157,6 +151,19 @@ export class AgentLoginsService {
           })
           .returning('id')
           .executeTakeFirstOrThrow();
+      }
+      // The sign-in this one replaces does not count.
+      const { count } = await tx
+        .selectFrom('agent_logins')
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
+        .where((eb) => eb.or([eb('account_id', 'is', null), eb('account_id', '<>', account.id)]))
+        .executeTakeFirstOrThrow();
+      if (Number(count) >= MAX_ACTIVE_AGENT_LOGINS) {
+        throw agentAccountError(
+          'limit_reached',
+          'Too many sign-ins are running; try again shortly',
+        );
       }
       await this.finish(tx, { accountId: account.id }, 'cancelled');
       await tx
@@ -469,13 +476,15 @@ export class AgentLoginsService {
 
       const finished = await this.db
         .selectFrom('agent_logins')
-        .select(['id', 'provisioned_at'])
+        .select('id')
         .where('status', 'not in', ACTIVE_AGENT_LOGIN_STATUSES)
         .where('cleaned_at', 'is', null)
         .execute();
-      for (const { id, provisioned_at: provisionedAt } of finished) {
+      for (const { id } of finished) {
         try {
-          if (provisionedAt !== null) await this.provider.remove(id, { removeVolume: true });
+          // Even when it was never marked provisioned: a crash can leave a
+          // container behind before that commits. Removal is idempotent.
+          await this.provider.remove(id, { removeVolume: true });
           await this.db
             .updateTable('agent_logins')
             .set({ cleaned_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
@@ -521,7 +530,9 @@ export class AgentLoginsService {
    * @param loginId - The sign-in.
    */
   private async provision(loginId: string): Promise<void> {
-    await this.db.transaction().execute(async (tx) => {
+    // The container is created, and its token committed, before it starts:
+    // its runner may ask the server as soon as it runs.
+    const created = await this.db.transaction().execute(async (tx) => {
       const row = await tx
         .selectFrom('agent_logins')
         .selectAll()
@@ -531,10 +542,10 @@ export class AgentLoginsService {
         .forUpdate()
         .skipLocked()
         .executeTakeFirst();
-      if (row === undefined) return;
+      if (row === undefined) return false;
       if (row.account_id === null) {
         await this.finish(tx, { loginId }, 'cancelled');
-        return;
+        return false;
       }
       const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
       secrets.add(token);
@@ -559,7 +570,6 @@ export class AgentLoginsService {
           },
           agentHome: { accountId: row.account_id },
         });
-        await this.provider.start(loginId);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.warn('agent sign-in sandbox failed', { loginId, message });
@@ -575,7 +585,7 @@ export class AgentLoginsService {
           .set({ provisioned_at: sql<Date>`now()` })
           .where('id', '=', loginId)
           .execute();
-        return;
+        return false;
       }
       await tx
         .updateTable('agent_logins')
@@ -586,7 +596,20 @@ export class AgentLoginsService {
         })
         .where('id', '=', loginId)
         .execute();
+      return true;
     });
+    if (!created) return;
+    try {
+      await this.provider.start(loginId);
+    } catch (error) {
+      this.logger.warn('agent sign-in sandbox failed', {
+        loginId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      await this.db.transaction().execute(async (tx) => {
+        await this.finish(tx, { loginId }, 'failed', 'sandbox_failed');
+      });
+    }
   }
 
   /**
