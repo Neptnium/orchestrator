@@ -922,7 +922,7 @@ describe('discovery and the stored copy', () => {
     });
   });
 
-  it('reads a repository again once a connection for its host commits, even one begun before', async () => {
+  it('reads a repository again once a connection serves it, however old its change', async () => {
     const late = await stack.api.json<Project>('POST', '/api/projects', {
       name: 'late host',
       repoUrl: 'https://late.example.org/acme/tool',
@@ -933,8 +933,8 @@ describe('discovery and the stored copy', () => {
     });
     const row = await syncNow(session.id);
     expect(row).toMatchObject({ next_sync_at: null, sync_error_kind: 'unsupported' });
-    // A connection for that host whose transaction began 20 s before the sync
-    // stored its result, and committed after: its `updated_at` is earlier.
+    // A connection for that host, changed long before the result (a transaction
+    // that waited, then committed after the sync read the connections).
     const connectionId = randomUUID();
     await stack.db
       .insertInto('source_control_connections')
@@ -950,19 +950,15 @@ describe('discovery and the stored copy', () => {
         capabilities: JSON.stringify([]),
         limitations: JSON.stringify([]),
         reach: null,
-        created_at: sql<Date>`${row.sync_error_at}::timestamptz - interval '20 seconds'`,
-        updated_at: sql<Date>`${row.sync_error_at}::timestamptz - interval '20 seconds'`,
+        created_at: sql<Date>`${row.sync_error_at}::timestamptz - interval '2 hours'`,
+        updated_at: sql<Date>`${row.sync_error_at}::timestamptz - interval '2 hours'`,
       })
       .execute();
     try {
-      // Within a minute of the result the row waits: a transaction may still commit.
+      // It does not follow change requests: nothing to read.
       await stack.sync.tick();
       expect((await existingRow(session.id)).next_sync_at).toBeNull();
-      // Two minutes later.
-      await sql`update pull_requests set sync_error_at = sync_error_at - interval '2 minutes' where session_id = ${session.id}`.execute(
-        stack.db,
-      );
-      await sql`update source_control_connections set updated_at = updated_at - interval '2 minutes' where id = ${connectionId}`.execute(
+      await sql`update source_control_connections set capabilities = '["change_requests"]' where id = ${connectionId}`.execute(
         stack.db,
       );
       await stack.sync.tick();

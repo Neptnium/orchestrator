@@ -120,11 +120,17 @@ const UNREADABLE = 'unreadable';
 const BACKOFF_JITTER_MS = 5_000;
 
 /**
- * How far a connection's change may precede a row's `unsupported` result and
- * still wake it, in seconds: longer than a transaction that stores a
- * connection.
+ * Stored with `unsupported` when no source control connection served the
+ * repository: such a row is read again as soon as one does
+ * (`wakeUnserved`).
  */
-const UNSERVED_WAKE_MARGIN_SECONDS = 60;
+const UNSERVED_MESSAGE = 'The repository is not on the configured git host';
+
+/** Stored with `unsupported` when the git host placed the repository on another host. */
+const ELSEWHERE_MESSAGE = 'The git host places the repository on another host';
+
+/** Most rows without a serving connection one dispatcher pass looks at. */
+const UNSERVED_BATCH = 500;
 
 /** Longest error text stored with a row, in characters. */
 const MAX_ERROR_LENGTH = 500;
@@ -188,8 +194,10 @@ interface SyncTarget {
 /** What one reading of the git host found. */
 type HostRead =
   | {
-      /** The repository is on another host than the configured git host. */
+      /** Not read: no connection serves the repository, or its host places it elsewhere. */
       kind: 'unsupported';
+      /** True when no connection served it (it is read again once one does). */
+      unserved: boolean;
     }
   | {
       /** The session's branch has no open pull request. */
@@ -279,8 +287,8 @@ interface SyncOutcome {
  * exists (no `ORCH_GITHUB_*` App and none from the settings). Each sync
  * reads through the connection that serves the session's repository now
  * (`SourceControlRegistry.useRepository`); a repository no connection
- * serves is recorded `not_configured`, and is due again as soon as a
- * connection is created or checked after that.
+ * serves is recorded `unsupported` and not read, until a dispatcher pass
+ * finds a connection that serves it.
  */
 @Injectable()
 export class PullRequestSyncService {
@@ -323,13 +331,6 @@ export class PullRequestSyncService {
    * there is none.
    */
   async start(): Promise<void> {
-    // The environment's App may have changed with this start: what no
-    // connection served before is read once more.
-    await sql`
-      update pull_requests
-      set next_sync_at = now()
-      where sync_error_kind = 'unsupported' and repo_owner is not null and next_sync_at is null
-    `.execute(this.db);
     await this.jobs.work('pull_request.sync', (data, job) => this.sync(data, job));
     this.subscriptions.push(
       this.bus.subscribe('session.events', ({ sessionId }) => {
@@ -375,7 +376,7 @@ export class PullRequestSyncService {
     const run = this.ticks.then(async () => {
       try {
         if (!(await this.registry.hasConnections())) return;
-        await this.wakeUnconfigured();
+        await this.wakeUnserved();
         await this.follow();
         await this.noticeToggles();
         await this.projectInFlight();
@@ -432,32 +433,42 @@ export class PullRequestSyncService {
   }
 
   /**
-   * Makes due the rows no connection served at their last read
-   * (`unsupported`), when a connection was created or changed since: it may
-   * serve them now. A read that finds the repository elsewhere again costs
-   * one request.
+   * Makes due the rows no connection served at their last read, when one
+   * serves them now: the head of the ranking for the session's repository
+   * follows change requests.
    *
    * @remarks
-   * A connection's `updated_at` is its transaction's start, which can be
-   * earlier than the time a sync stored `unsupported` while it committed
-   * after the sync read the connections. So the comparison allows
-   * {@link UNSERVED_WAKE_MARGIN_SECONDS}, and a row waits that long after
-   * its result before it is woken: once the margin has passed, its next
-   * result is later than the connection's change, and it is woken once.
+   * The repository is matched against the connections visible now, never
+   * against when they changed: a connection whose transaction began long
+   * before it committed still wakes them. Rows the host placed elsewhere are
+   * left alone.
    */
-  private async wakeUnconfigured(): Promise<void> {
+  private async wakeUnserved(): Promise<void> {
+    const rows = await this.db
+      .selectFrom('pull_requests as pr')
+      .innerJoin('sessions as s', 's.id', 'pr.session_id')
+      .select(['pr.session_id', 's.repo_url'])
+      .where('pr.sync_error_kind', '=', 'unsupported')
+      .where('pr.sync_error', '=', UNSERVED_MESSAGE)
+      .where('pr.repo_owner', 'is not', null)
+      .where('pr.next_sync_at', 'is', null)
+      .where('s.archived_at', 'is', null)
+      .orderBy('pr.sync_error_at')
+      .limit(UNSERVED_BATCH)
+      .execute();
+    if (rows.length === 0) return;
+    const connections = await this.registry.connections();
+    const served = rows.flatMap((row) => {
+      const head = row.repo_url === null ? undefined : rankRecords(row.repo_url, connections)[0];
+      return head?.record.capabilities.includes('change_requests') === true ? [row.session_id] : [];
+    });
+    if (served.length === 0) return;
     await sql`
-      update pull_requests pr
-      set next_sync_at = greatest(now(), coalesce(pr.not_before, now()))
-      where pr.sync_error_kind = 'unsupported'
-        and pr.repo_owner is not null
-        and pr.next_sync_at is null
-        and pr.sync_error_at < now() - make_interval(secs => ${UNSERVED_WAKE_MARGIN_SECONDS})
-        and exists (
-          select 1 from source_control_connections c
-          where c.removed_at is null
-            and c.updated_at > pr.sync_error_at - make_interval(secs => ${UNSERVED_WAKE_MARGIN_SECONDS})
-        )
+      update pull_requests
+      set next_sync_at = greatest(now(), coalesce(not_before, now()))
+      where session_id in (${sql.join(served)})
+        and sync_error_kind = 'unsupported'
+        and next_sync_at is null
     `.execute(this.db);
   }
 
@@ -587,7 +598,7 @@ export class PullRequestSyncService {
       if (!(error instanceof GitHostError)) throw error;
       // No connection on the repository's host (or none that follows change
       // requests): not read, as a repository on another host always was.
-      if (error.kind === 'not_configured') return { kind: 'unsupported' };
+      if (error.kind === 'not_configured') return { kind: 'unsupported', unserved: true };
       return { kind: 'error', error: error.kind, message: error.message, retryAt: error.retryAt };
     }
   }
@@ -627,7 +638,7 @@ export class PullRequestSyncService {
     if (row.repository_checked_at === null) {
       const found = await provider.repositories.getRepository(repository, { signal });
       if (!onSameHost(repoUrl, found.url) && !onSameHost(repoUrl, found.cloneUrl)) {
-        return { kind: 'unsupported' };
+        return { kind: 'unsupported', unserved: false };
       }
       checked = { owner: found.owner, name: found.name };
       repository = checked;
@@ -794,7 +805,7 @@ export class PullRequestSyncService {
       next = null;
       Object.assign(
         patch,
-        failure('unsupported', 'The repository is not on the configured git host', now),
+        failure('unsupported', read.unserved ? UNSERVED_MESSAGE : ELSEWHERE_MESSAGE, now),
       );
     } else if (read.kind === 'error') {
       const failures = row.sync_failures + 1;
