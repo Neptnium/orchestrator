@@ -552,8 +552,12 @@ export const RepositoryGrantPatternSchema = z
  * says which of those an organization may use: a connection serves a
  * project's repository (credentials, pull requests, merge requests) only
  * when the project's organization holds a grant on that connection that
- * covers the repository ({@link grantedSourceControlMatches}). A session
- * without a project never uses a connection.
+ * covers the repository. Two checks: the path named by the URL picks the
+ * connection ({@link grantedSourceControlMatches}), and the repository the
+ * provider resolves that path to (it follows renames and moves) must be
+ * covered too before any credential is minted or any action taken
+ * ({@link isRepositoryGranted}). A session without a project never uses a
+ * connection.
  */
 export const RepositoryGrantSchema = z.object({
   id: IdSchema,
@@ -616,12 +620,60 @@ export function repositoryGrantCovers(
 }
 
 /**
- * Keeps the connections an organization may use for a repository.
+ * Tells whether an organization's grants cover a repository on a
+ * connection.
  *
  * @remarks
- * The server ranks every connection with `rankSourceControlConnections`,
- * then keeps only the matches a grant of the project's organization covers,
- * on the same connection; the first one left serves the project. A session
+ * The authorization check. The server runs it on the canonical repository
+ * the provider resolved (GitHub's `full_name`, GitLab's
+ * `path_with_namespace`, read with {@link repositoryFromPath}) before it
+ * mints a credential or acts on the repository (pull or merge requests,
+ * webhook-driven readings), every time: a provider follows renames and
+ * moves, so the path the URL names can lead to a repository outside every
+ * grant. When it fails, the repository is answered as if no connection
+ * served it (`not_configured`), and the server logs the connection and
+ * both paths.
+ *
+ * @param grants - The organization's grants (connection and pattern).
+ * @param connectionId - The connection that would act.
+ * @param repository - The canonical repository the provider resolved.
+ * @returns True when a grant on that connection covers it.
+ */
+export function isRepositoryGranted(
+  grants: readonly Pick<RepositoryGrant, 'connectionId' | 'pattern'>[],
+  connectionId: string,
+  repository: SourceControlRepository,
+): boolean {
+  return grants.some(
+    (grant) =>
+      grant.connectionId === connectionId && repositoryGrantCovers(grant.pattern, repository),
+  );
+}
+
+/**
+ * Reads a repository's full path as a provider answers it (GitHub's
+ * `full_name`, GitLab's `path_with_namespace`).
+ *
+ * @param path - `owner/name`, or `group/subgroup/name` on GitLab.
+ * @returns The repository (the owner keeps its inner `/`), or null when the
+ *   path has fewer than two segments or an empty one.
+ */
+export function repositoryFromPath(path: string): SourceControlRepository | null {
+  const segments = path.split('/');
+  if (segments.length < 2 || segments.some((segment) => segment === '')) return null;
+  return { owner: segments.slice(0, -1).join('/'), name: segments.at(-1) ?? '' };
+}
+
+/**
+ * Keeps the connections an organization may use for a repository URL.
+ *
+ * @remarks
+ * Selection, not authorization. The server ranks every connection with
+ * `rankSourceControlConnections`, then keeps only the matches a grant of
+ * the project's organization covers, on the same connection; the first one
+ * left is asked. That match is named by the URL: before minting a
+ * credential or acting, the server checks the repository the provider
+ * resolved with {@link isRepositoryGranted}. A session
  * without a project passes no grant and so gets none: it clones without a
  * credential (public repositories only) and has no pull request.
  *
@@ -634,11 +686,7 @@ export function grantedSourceControlMatches<T extends SourceControlCandidate>(
   grants: readonly Pick<RepositoryGrant, 'connectionId' | 'pattern'>[],
 ): SourceControlMatch<T>[] {
   return matches.filter((match) =>
-    grants.some(
-      (grant) =>
-        grant.connectionId === match.connection.id &&
-        repositoryGrantCovers(grant.pattern, match.repository),
-    ),
+    isRepositoryGranted(grants, match.connection.id, match.repository),
   );
 }
 

@@ -1835,6 +1835,16 @@ admin lets one organization use one connection for some repositories.
   the repository is served as when no connection is on its host
   (`not_configured`, `Project.sourceControl` null), and sessions clone it
   without a credential.
+- **Canonical repository**: that first check is on the path the URL
+  names, and only picks the connection. A provider follows renames and
+  moves (GitLab redirects a moved project; GitHub a renamed repository),
+  so before it mints a credential or acts on the repository (pull or
+  merge requests, readings a webhook triggers) the server checks, every
+  time, that a grant on that connection covers the repository the
+  provider resolved (`isRepositoryGranted` on GitHub's `full_name` or
+  GitLab's `path_with_namespace`, read with `repositoryFromPath`). When it
+  does not, the repository is answered as if no connection served it
+  (`not_configured`) and the server logs the connection and both paths.
 - **Sessions without a project** never use a connection: they pass no
   grant. They clone public repositories only, and have no pull request.
 - An organization admin can create a project for any repository URL; until

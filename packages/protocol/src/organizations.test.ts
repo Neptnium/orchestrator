@@ -15,6 +15,8 @@ import {
   CreateRepositoryGrantRequestSchema,
   grantedSourceControlMatches,
   instanceRepositoryGrantPath,
+  isRepositoryGranted,
+  repositoryFromPath,
   organizationRepositoryGrantsPath,
   rankSourceControlConnections,
   repositoryGrantCovers,
@@ -649,6 +651,33 @@ describe('repository grants', () => {
         { connectionId: ID, pattern: 'acme/api' },
       ]).map((match) => match.connection.id),
     ).toEqual([ID, OTHER_ID]);
+  });
+
+  it('authorizes the repository the provider resolved, not only the path the URL names', () => {
+    const grants = [{ connectionId: ID, pattern: 'acme/*' }];
+    // The URL names acme/api: the connection is picked.
+    expect(grantedSourceControlMatches(ranked, grants).map((match) => match.connection.id)).toEqual(
+      [ID],
+    );
+    // The provider follows a move to other/api: no credential, no action.
+    const moved = repositoryFromPath('other/api');
+    expect(moved).toEqual({ owner: 'other', name: 'api' });
+    expect(isRepositoryGranted(grants, ID, moved!)).toBe(false);
+    expect(isRepositoryGranted(grants, ID, repositoryFromPath('Acme/tools/cli')!)).toBe(true);
+    expect(isRepositoryGranted(grants, OTHER_ID, repositoryFromPath('acme/api')!)).toBe(false);
+    expect(isRepositoryGranted([], ID, repositoryFromPath('acme/api')!)).toBe(false);
+  });
+
+  it.each([
+    ['acme/api', { owner: 'acme', name: 'api' }],
+    ['acme/tools/cli', { owner: 'acme/tools', name: 'cli' }],
+    ['acme', null],
+    ['acme/', null],
+    ['/api', null],
+    ['acme//api', null],
+    ['', null],
+  ])('reads the provider path %j', (path, repository) => {
+    expect(repositoryFromPath(path)).toEqual(repository);
   });
 
   it('lets only the instance admin grant repositories, and organization admins read them', () => {
