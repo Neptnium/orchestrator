@@ -72,6 +72,22 @@ describe('socket proxy allowlist', () => {
     expect(allowed(method, path)).toBe(false);
   });
 
+  it('runs the compose stack with exactly these flags', () => {
+    const compose = readFileSync(
+      new URL('../../../../deploy/compose/docker-compose.yml', import.meta.url),
+      'utf8',
+    );
+    for (const flag of SOCKET_PROXY_BASE_FLAGS) {
+      expect(compose, flag).toContain(`- '${flag}'`);
+    }
+    // And allows nothing the provider does not list.
+    const allowed = [
+      ...compose.matchAll(/^\s*- '(-allow(?:GET|HEAD|POST|PUT|DELETE)=[^']*)'$/gm),
+    ].map((match) => match[1]);
+    expect(allowed.length).toBeGreaterThan(0);
+    expect(allowed.filter((flag) => !SOCKET_PROXY_ALLOW_FLAGS.includes(flag ?? ''))).toEqual([]);
+  });
+
   it('lists every flag verbatim in docs/docker.md', () => {
     const doc = readFileSync(new URL('../../../../docs/docker.md', import.meta.url), 'utf8');
     for (const flag of SOCKET_PROXY_BASE_FLAGS) {
