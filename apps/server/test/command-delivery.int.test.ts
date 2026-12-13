@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { rm } from 'node:fs/promises';
-import { type CommandAccepted, type SessionDetail } from '@app/protocol';
+import {
+  type CommandAccepted,
+  parseServerMessage,
+  PROTOCOL_VERSION,
+  RUNNER_WS_PATH,
+  type ServerMessage,
+  type SessionDetail,
+} from '@app/protocol';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -118,9 +126,23 @@ it('F12: redelivers on the same socket after an ack deadline and recovers settle
   expect(restarted.received.some((m) => m.type === 'command')).toBe(false);
 }, 25_000);
 
-it('F12: polls for legacy runners without sending receipt messages', async () => {
-  const { runner, path } = await attached([]);
+it('resumes an older runner after a server restart and polls without sending receipt messages', async () => {
+  const { session, path } = await attached([]);
+  await server.close();
+  await startServer();
+  const sandboxId = session.sandboxId!;
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  runner.runnerVersion = '0.0.0';
+  await runner.connect([{ sessionId: session.id, lastSeq: 3 }]);
+  expect(runner.welcome?.acked).toContainEqual({ sessionId: session.id, lastSeq: 2 });
   expect(runner.welcome?.commandReceipts).toBeUndefined();
+  await runner.emit(session.id, 3, [
+    {
+      type: 'assistant.delta',
+      payload: { turnId: 'legacy', messageId: 'message', text: 'resumed' },
+    },
+  ]);
   vi.spyOn(server.app.get(CommandsService), 'notify').mockImplementation(() => undefined);
   const { commandId } = await api.json<CommandAccepted>('POST', `${path}/prompts`, {
     text: 'legacy runner',
@@ -131,6 +153,38 @@ it('F12: polls for legacy runners without sending receipt messages', async () =>
     'ack',
   );
   expect(confirmations(runner)).toEqual([]);
+});
+
+it('rejects a runner with another wire protocol before welcoming it', async () => {
+  const session = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'protocol' });
+  await waitForSandboxStart(api, session.id);
+  const sandboxId = session.sandboxId!;
+  const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
+    headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+  });
+  const messages: ServerMessage[] = [];
+  socket.on('message', (frame) => {
+    if (Buffer.isBuffer(frame)) messages.push(parseServerMessage(frame.toString('utf8')));
+  });
+  try {
+    await once(socket, 'open');
+    const closed = once(socket, 'close');
+    socket.send(
+      JSON.stringify({
+        type: 'hello',
+        protocolVersion: PROTOCOL_VERSION + 1,
+        sandboxId,
+        runnerVersion: '0.0.0',
+        sessions: [],
+      }),
+    );
+    expect(await closed).toEqual([4001, Buffer.from('protocol_version')]);
+    expect(messages).toEqual([
+      expect.objectContaining({ type: 'error', code: 'protocol_version' }),
+    ]);
+  } finally {
+    socket.terminate();
+  }
 });
 
 it('F12: tells callers stop can cancel queued input and rejects input that loses the stop race', async () => {

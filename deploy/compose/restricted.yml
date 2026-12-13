@@ -23,7 +23,7 @@ services:
       context: ../..
       dockerfile: images/egress-proxy/Dockerfile
       labels: *orch-labels
-    image: ${ORCH_APP_SLUG:-orchestrator}-egress-proxy:local
+    image: ${ORCH_VERSION:+ghcr.io/neptnium/orchestrator-egress-proxy:}${ORCH_VERSION:-${ORCH_APP_SLUG:-orchestrator}-egress-proxy:local}
     labels: *orch-labels
     restart: unless-stopped
     read_only: true

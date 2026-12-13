@@ -3,6 +3,7 @@ import {
   AGENT_ACCOUNTS_API_PATH,
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   AGENT_LOGINS_PATH,
+  PRODUCT_VERSION,
   type AgentLogin,
   agentAccountPath,
   agentLoginCancelPath,
@@ -175,6 +176,7 @@ describe('the entry point', () => {
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => document.querySelector('main h2')?.textContent === 'Agent accounts');
     expect(document.querySelector('h1')?.textContent).toBe('Settings');
+    expect(hasText(`Version ${PRODUCT_VERSION}`)).toBe(true);
     const sections = document.querySelector('nav[aria-label="Settings sections"]');
     expect(sections?.querySelector('a[aria-current="page"]')?.textContent).toBe('Agent accounts');
     // The instance's settings are for admins only.

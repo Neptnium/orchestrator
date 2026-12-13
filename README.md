@@ -15,8 +15,9 @@ License: **TODO, not chosen yet.**
 
 ## Quick start
 
-Use the [installer](docs/install.md) to start Docker Compose with generated
-credentials, or follow the manual steps below. The guide also covers Kubernetes.
+Use the [release installer](docs/install.md) for Docker Compose or Kubernetes
+with Helm. For an existing installation, see [Upgrading](docs/upgrade.md).
+To build from a checkout, follow the manual steps below.
 
 Requirements: Docker with Compose v2.
 

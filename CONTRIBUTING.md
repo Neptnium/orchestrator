@@ -116,6 +116,28 @@ implementation (docs/github.md).
 4. Test against an in-process fake of the host, modelled on
    `apps/server/test/fake-github.ts`. No test may call the real service.
 
+## Preparing a release
+
+1. Set `PRODUCT_VERSION` in `packages/protocol/src/product-version.ts` to the
+   target semantic version (`X.Y.Z`). The tag is `vX.Y.Z`, and the GHCR tags
+   and packaged chart use `X.Y.Z`.
+2. Generate a changelog section from the Conventional Commits subjects with
+   `node scripts/release.mjs changelog vX.Y.Z vPREVIOUS..HEAD`. For the first
+   release, omit the range to include all history. Put the section after
+   `# Changelog` in `CHANGELOG.md`. Add any operator-facing notes under that
+   section and format the file with `pnpm exec prettier --write CHANGELOG.md`.
+   `node scripts/release.mjs notes vX.Y.Z` checks and prints the release body.
+3. Merge the changes and verify the release dry run. The owner tags the chosen
+   commit on `main` and pushes that tag explicitly. For the first release,
+   run `git tag -a v0.1.0 <main-commit> -m 'v0.1.0'` followed by
+   `git push origin refs/tags/v0.1.0`. The workflow publishes the multi-architecture
+   images and attaches the chart and Compose bundle to the GitHub release. A
+   CLI bundle is built when the tagged tree contains `apps/cli`.
+4. On first publication, make the GHCR packages public so installations can
+   pull them anonymously. Check that the release includes the expected
+   assets and that each versioned image has `linux/amd64` and `linux/arm64`
+   manifests.
+
 ## Renaming the project
 
 "Orchestrator" is a working name. The name is defined in two places only:
@@ -131,7 +153,9 @@ Then, by hand, because they are prose or external:
 
 3. The title line of `README.md` and the GitHub repository name.
 4. `typedoc.json` `name`.
-5. Search for leftovers: `git grep -i orchestrator` should only show prose
+5. The public GHCR image references in Compose, Helm, the installer and the
+   package smoke checks, and the GitHub release links in the install guide.
+6. Search for leftovers: `git grep -i orchestrator` should only show prose
    that you choose to keep.
 
 What does not change: npm scope `@app/*`, env prefix `ORCH_`, Docker label

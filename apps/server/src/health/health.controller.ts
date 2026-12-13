@@ -1,4 +1,5 @@
 import { Controller, Get, Inject, ServiceUnavailableException } from '@nestjs/common';
+import { PRODUCT_VERSION } from '@app/protocol';
 import type pg from 'pg';
 import { Public } from '../auth/auth.guard.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -12,6 +13,12 @@ export const READINESS_TIMEOUT_MS = 2_000;
 export interface HealthStatus {
   /** Always `ok`; a failed probe answers 503 instead. */
   status: 'ok';
+}
+
+/** Liveness probe with the semantic version of the process that answered. */
+export interface LiveStatus extends HealthStatus {
+  /** Product version embedded at build time. */
+  version: string;
 }
 
 /**
@@ -59,12 +66,12 @@ export class HealthController {
   /**
    * Liveness: answers as long as the process serves HTTP.
    *
-   * @returns `{ status: 'ok' }`.
+   * @returns The successful probe and this server's version.
    */
   @Public()
   @Get('live')
-  live(): HealthStatus {
-    return { status: 'ok' };
+  live(): LiveStatus {
+    return { status: 'ok', version: PRODUCT_VERSION };
   }
 
   /**

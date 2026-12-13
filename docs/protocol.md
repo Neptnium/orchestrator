@@ -844,6 +844,16 @@ A runner with `session.recovery` omits unreadable or missing buffers from
 workspaces, including any without a usable buffer. An empty array says that
 no workspace can be verified. Omission retains the older handshake.
 
+`runnerVersion` identifies the product build for diagnostics. Both peers
+require the same integer `protocolVersion` in `hello` and `welcome`.
+The server rejects a mismatch with `protocol_version` before `welcome`.
+Keep the baseline frames and behavior compatible while the protocol number
+stays the same. Add optional behavior behind a capability the runner
+advertises or the server confirms in `welcome`, as appropriate. A runner
+from an older image on the same protocol can reconnect, receive its stored
+watermarks and replay outstanding events. See [Upgrading](upgrade.md) for
+the policy when a release changes the wire protocol.
+
 `events`: 1 to 500 consecutive events of one session, in seq order. Runners
 plan frames by encoded size (about 1 MiB, see `planEventFrames`); the server
 refuses frames over 8 MiB. Before an event is written, the runner shortens

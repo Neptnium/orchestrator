@@ -29,6 +29,7 @@ export * from './board.js';
 export * from './browser.js';
 export * from './chat-notifications.js';
 export * from './common.js';
+export * from './product-version.js';
 export * from './cues.js';
 export * from './egress.js';
 export * from './environment.js';

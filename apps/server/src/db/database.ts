@@ -1,3 +1,4 @@
+import { PRODUCT_VERSION } from '@app/protocol';
 import { CompiledQuery, Kysely, type LogConfig, PostgresDialect, type Transaction } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import pg from 'pg';
@@ -120,6 +121,18 @@ export async function migrateToLatest(db: Db): Promise<string[]> {
   if (error !== undefined) {
     const failed = results?.find((result) => result.status === 'Error')?.migrationName;
     const reason = error instanceof Error ? error.message : JSON.stringify(error);
+    // Kysely checks for unknown applied migrations inside its Postgres migration lock.
+    // It reports this check as an Error without results, before it applies any migration.
+    const unknown = /^corrupted migrations: previously executed migration (.+) is missing$/.exec(
+      reason,
+    )?.[1];
+    if (results === undefined && unknown !== undefined) {
+      throw new Error(
+        `Server ${PRODUCT_VERSION} cannot start: database migration ${unknown} is unknown to this build. ` +
+          'Use a server that includes this migration, or restore a compatible backup before downgrading.',
+        { cause: error },
+      );
+    }
     throw new Error(`Migration ${failed ?? '(unknown)'} failed: ${reason}`, {
       cause: error,
     });

@@ -186,8 +186,8 @@ export async function startServer(
     runnerTlsUrl = await runnerTls.listen(tlsServer);
   } catch (error) {
     await runnerTls.close(tlsServer).catch(() => undefined);
-    await app.close();
-    await db.destroy();
+    await app.close().catch(() => undefined);
+    await db.destroy().catch(() => undefined);
     throw error;
   }
   const servers = app.get(ServerInstances);

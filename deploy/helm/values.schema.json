@@ -8,8 +8,7 @@
       "additionalProperties": false,
       "properties": {
         "image": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         },
         "imagePullPolicy": {
           "enum": ["Always", "IfNotPresent", "Never"]
@@ -53,8 +52,7 @@
             }
           }
         }
-      },
-      "required": ["image"]
+      }
     },
     "database": {
       "type": "object",
@@ -225,33 +223,6 @@
                     "$ref": "#/definitions/name"
                   }
                 }
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "sandbox": {
-            "required": ["enabled"],
-            "properties": {
-              "enabled": {
-                "const": true
-              }
-            }
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "sandbox": {
-            "required": ["image"],
-            "properties": {
-              "image": {
-                "type": "string",
-                "minLength": 1
               }
             }
           }

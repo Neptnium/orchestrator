@@ -1,3 +1,4 @@
+import { PRODUCT_VERSION } from '@app/protocol';
 import type { ReactNode } from 'react';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { TopBar } from '../../shell/TopBar';
@@ -34,7 +35,10 @@ export function InstanceSettingsLayout({
 }: InstanceSettingsLayoutProps) {
   return (
     <>
-      <TopBar page={{ kind: 'page' }}>
+      <TopBar
+        page={{ kind: 'page' }}
+        end={<span className="text-meta text-ink-3">Version {PRODUCT_VERSION}</span>}
+      >
         <h1 className="text-[18px] font-semibold">Settings</h1>
       </TopBar>
       <ContentPanel className="mobile:flex-col">
