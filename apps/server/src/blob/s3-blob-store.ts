@@ -74,11 +74,13 @@ interface Multipart {
  * - **Limits across servers.** Usage lives in Postgres: `blob_objects` (what
  *   is stored, per key) and `blob_reservations` (what is being written). A
  *   write reserves its declared bytes under one advisory lock, after summing
- *   both for the store and for its session, and keeps them reserved while
+ *   both for the store and for its session in one statement (one snapshot), and keeps them reserved while
  *   the old object at the key still exists, as the local store does. The
  *   reservation becomes the key's row when the object is stored, and is
  *   removed when the write fails; one its server never removed (a crash)
- *   stops counting after six hours.
+ *   stops counting after six hours. These rows go through a small pool of
+ *   the store's own: the ingest writes a blob while it holds a connection of
+ *   the server's pool, and must never wait for a second one from it.
  * - **Deletion** lists the prefix and deletes in batches, then removes the
  *   rows. Objects written outside this store (a copied bucket) are served
  *   but not counted.
@@ -95,13 +97,16 @@ export class S3BlobStore implements BlobStore, OnModuleDestroy {
    * Creates the store; {@link S3BlobStore.start} checks the bucket.
    *
    * @param config - Bucket, endpoint, region, credentials and key prefix.
-   * @param db - Database holding the usage rows.
+   * @param db - Database holding the usage rows: a pool of the store's own
+   *   in the server (`createBlobStore`), never the one its callers hold.
    * @param limits - Byte budgets per object, per session and for the store.
+   * @param ownsDatabase - Whether the store closes `db` when the server stops.
    */
   constructor(
     config: S3BlobConfig,
     private readonly db: Db,
     private readonly limits: BlobLimits,
+    private readonly ownsDatabase = false,
   ) {
     const options: S3ClientConfig = {
       region: config.region,
@@ -274,9 +279,10 @@ export class S3BlobStore implements BlobStore, OnModuleDestroy {
       .execute();
   }
 
-  /** Closes the client's connections when the server stops. */
-  onModuleDestroy(): void {
+  /** Closes the client's connections, and its own pool, when the server stops. */
+  async onModuleDestroy(): Promise<void> {
     this.client.destroy();
+    if (this.ownsDatabase) await this.db.destroy();
   }
 
   /**
@@ -392,13 +398,11 @@ export class S3BlobStore implements BlobStore, OnModuleDestroy {
         .deleteFrom('blob_reservations')
         .where('expires_at', '<=', sql<Date>`now()`)
         .execute();
-      if (
-        sessionId !== null &&
-        (await usedBytes(tx, sessionId)) + bytes > this.limits.maxSessionBytes
-      ) {
+      const used = await usedBytes(tx, sessionId);
+      if (sessionId !== null && used.session + bytes > this.limits.maxSessionBytes) {
         throw new BlobLimitError('Session blob byte limit exceeded');
       }
-      if ((await usedBytes(tx, null)) + bytes > this.limits.maxStoreBytes) {
+      if (used.store + bytes > this.limits.maxStoreBytes) {
         throw new BlobLimitError('Blob store byte limit exceeded');
       }
       const id = randomUUID();
@@ -456,23 +460,28 @@ export class S3BlobStore implements BlobStore, OnModuleDestroy {
 }
 
 /**
- * Sums the bytes stored and reserved, for the store or one session.
+ * Sums the bytes stored and reserved, for the store and for one session, in
+ * one statement: one snapshot, so a write that moves its bytes from its
+ * reservation to its object meanwhile is counted once, never missed.
  *
  * @param db - The transaction holding the usage lock.
- * @param sessionId - The session, or null for the whole store.
- * @returns The bytes.
+ * @param sessionId - The session, or null for none.
+ * @returns The bytes of the store and of the session.
  */
-async function usedBytes(db: DbOrTx, sessionId: string | null): Promise<number> {
-  const total = sql<string>`coalesce(sum(bytes), 0)::text`.as('bytes');
-  let stored = db.selectFrom('blob_objects').select(total);
-  let reserved = db.selectFrom('blob_reservations').select(total);
-  if (sessionId !== null) {
-    stored = stored.where('session_id', '=', sessionId);
-    reserved = reserved.where('session_id', '=', sessionId);
-  }
-  const objects = await stored.executeTakeFirstOrThrow();
-  const writes = await reserved.executeTakeFirstOrThrow();
-  return Number(objects.bytes) + Number(writes.bytes);
+async function usedBytes(
+  db: DbOrTx,
+  sessionId: string | null,
+): Promise<{ store: number; session: number }> {
+  const { rows } = await sql<{ store: string; session: string }>`
+    select
+      ((select coalesce(sum(bytes), 0) from blob_objects)
+        + (select coalesce(sum(bytes), 0) from blob_reservations))::text as store,
+      ((select coalesce(sum(bytes), 0) from blob_objects where session_id = ${sessionId})
+        + (select coalesce(sum(bytes), 0) from blob_reservations where session_id = ${sessionId}))::text
+        as session
+  `.execute(db);
+  const row = rows[0];
+  return { store: Number(row?.store ?? 0), session: Number(row?.session ?? 0) };
 }
 
 /**

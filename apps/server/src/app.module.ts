@@ -37,7 +37,7 @@ import { EVENT_BUS } from './bus/event-bus.js';
 import { createEventBus } from './bus/create-event-bus.js';
 import { JsonLogger, LOGGER } from './common/logger.js';
 import { APP_CONFIG, type AppConfig } from './config/config.js';
-import { createDatabase, DATABASE, type Db } from './db/database.js';
+import { createDatabase, DATABASE } from './db/database.js';
 import { RunnerForwarding } from './instances/runner-forwarding.service.js';
 import { ServerInstances } from './instances/server-instances.service.js';
 import { CuesController } from './cues/cues.controller.js';
@@ -232,8 +232,7 @@ export class AppModule {
         { provide: EVENT_BUS, useFactory: () => createEventBus(config, logger.child('bus')) },
         {
           provide: BLOB_STORE,
-          inject: [DATABASE],
-          useFactory: (db: Db) => createBlobStore(config, db),
+          useFactory: () => createBlobStore(config, logger.child('blob')),
         },
         { provide: SANDBOX_PROVIDER, useValue: sandboxProvider },
         {

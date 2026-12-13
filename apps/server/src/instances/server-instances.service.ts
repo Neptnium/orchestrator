@@ -103,9 +103,9 @@ export class ServerInstances {
   }
 
   /**
-   * Calls a function each time this server finds its row gone and writes it
-   * again (it was taken for gone, its runners released): what it still holds
-   * is recorded again.
+   * Calls a function each time this server finds it was taken for gone (its
+   * row deleted, or its previous heartbeat already stale), so its runners
+   * may have been released: what it still holds is recorded again.
    *
    * @param handler - The function.
    */
@@ -152,17 +152,24 @@ export class ServerInstances {
     }
   }
 
-  /** Refreshes the heartbeat, writes the row again when it was deleted, forgets old rows. */
+  /**
+   * Refreshes the heartbeat, forgets old rows, and records this server's
+   * runners again when it was taken for gone: its row was deleted, or its
+   * previous heartbeat was already old enough for the other servers to
+   * release its runners (a pause, a database outage).
+   */
   private async heartbeat(): Promise<void> {
     try {
-      const refreshed = await this.db
-        .updateTable('server_instances')
-        .set({ heartbeat_at: sql<Date>`now()` })
-        .where('id', '=', this.id)
-        .executeTakeFirst();
-      if (refreshed.numUpdatedRows === 0n) {
-        await this.write();
-        this.logger.warn('this server was taken for gone; registered again');
+      // The previous heartbeat, read in the same statement as the update.
+      const { rows } = await sql<{ stale: boolean }>`
+        with previous as (select heartbeat_at from server_instances where id = ${this.id})
+        update server_instances set heartbeat_at = now() where id = ${this.id}
+        returning (select heartbeat_at from previous) <= ${goneBefore()} as stale
+      `.execute(this.db);
+      const row = rows[0];
+      if (row === undefined) await this.write();
+      if (row === undefined || row.stale) {
+        this.logger.warn('this server was taken for gone; recording its runners again');
         for (const handler of this.rejoined) handler();
       }
       await this.db

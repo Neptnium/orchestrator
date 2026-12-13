@@ -144,6 +144,8 @@ export function forwardRequest(
  * @param serverId - This server's id, sent in {@link FORWARDED_BY_HEADER}.
  * @param unreachable - Called, with nothing written to the socket yet, when
  *   the other server cannot be reached: the caller answers itself.
+ * @returns A function that closes both sockets, for a server that stops: a
+ *   joined socket is no longer an HTTP connection it would close.
  */
 export function proxyUpgrade(
   target: string,
@@ -152,7 +154,7 @@ export function proxyUpgrade(
   head: Buffer,
   serverId: string,
   unreachable: () => void,
-): void {
+): () => void {
   const headers: Record<string, string | string[]> = {};
   for (const [name, value] of Object.entries(request.headers)) {
     if (value !== undefined && name !== 'content-length' && !NOT_FORWARDED.has(name)) {
@@ -163,6 +165,7 @@ export function proxyUpgrade(
   const url = upstreamUrl(target, request.url ?? '/');
   const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
   let answered = false;
+  let joined: Duplex | null = null;
   const outgoing = send(url, { method: 'GET', headers, timeout: FORWARD_TIMEOUT_MS });
   outgoing.on('timeout', () => {
     outgoing.destroy(new Error('The other server did not answer in time'));
@@ -175,6 +178,7 @@ export function proxyUpgrade(
     answered = true;
     outgoing.setTimeout(0);
     upstream.setTimeout(0);
+    joined = upstream;
     socket.write(statusLine(response) + headerLines(response.rawHeaders) + '\r\n');
     if (upstreamHead.length > 0) socket.write(upstreamHead);
     if (head.length > 0) upstream.write(head);
@@ -197,6 +201,11 @@ export function proxyUpgrade(
     response.pipe(socket);
   });
   outgoing.end();
+  return () => {
+    outgoing.destroy();
+    joined?.destroy();
+    socket.destroy();
+  };
 }
 
 /**

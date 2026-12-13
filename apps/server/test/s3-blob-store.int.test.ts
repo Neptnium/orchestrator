@@ -8,15 +8,26 @@ import {
   ListObjectsV2Command,
   S3Client,
 } from '@aws-sdk/client-s3';
-import { sql } from 'kysely';
+import {
+  type KyselyPlugin,
+  type PluginTransformQueryArgs,
+  type PluginTransformResultArgs,
+  type QueryId,
+  type QueryResult,
+  type RootOperationNode,
+  sql,
+  type UnknownRow,
+} from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { BlobLimits } from '../src/blob/local-disk-blob-store.js';
+import type { BlobStore } from '../src/blob/blob-store.js';
+import { createBlobStore } from '../src/blob/create-blob-store.js';
 import { S3BlobStore } from '../src/blob/s3-blob-store.js';
 import { JsonLogger } from '../src/common/logger.js';
 import type { S3BlobConfig } from '../src/config/config.js';
 import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
 import { MINIO_PASSWORD, MINIO_USER, startMinio, type TestContainer } from './containers.js';
-import { createTestDatabase } from './harness.js';
+import { createTestDatabase, testConfig } from './harness.js';
 
 let minio: TestContainer;
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -51,6 +62,36 @@ async function store(name: string, limits: BlobLimits = LIMITS, prefix = ''): Pr
   return created;
 }
 
+/**
+ * Pauses a query that sums stored bytes alone, after it ran, while the test
+ * does something else: the window between two separate reads.
+ */
+class PauseAfterStoredSum implements KyselyPlugin {
+  meanwhile: (() => Promise<void>) | null = null;
+  private readonly targets = new Set<QueryId>();
+
+  transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
+    const text = JSON.stringify(args.node);
+    if (
+      args.node.kind === 'SelectQueryNode' &&
+      text.includes('"blob_objects"') &&
+      !text.includes('"blob_reservations"')
+    ) {
+      this.targets.add(args.queryId);
+    }
+    return args.node;
+  }
+
+  async transformResult(args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {
+    const meanwhile = this.meanwhile;
+    if (this.targets.delete(args.queryId) && meanwhile !== null) {
+      this.meanwhile = null;
+      await meanwhile();
+    }
+    return args.result;
+  }
+}
+
 async function objectKeys(name: string): Promise<string[]> {
   const page = await s3.send(new ListObjectsV2Command({ Bucket: name }));
   return (page.Contents ?? []).flatMap((object) => (object.Key === undefined ? [] : [object.Key]));
@@ -76,7 +117,7 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  for (const created of stores) created.onModuleDestroy();
+  for (const created of stores) await created.onModuleDestroy();
   s3.destroy();
   await db.destroy();
   await database.drop();
@@ -239,6 +280,70 @@ describe('S3BlobStore', () => {
     } finally {
       resume();
       await uploading.catch(() => undefined);
+    }
+  });
+
+  it('reads stored and reserved bytes in one snapshot', async () => {
+    const name = await bucket();
+    const limits = { maxObjectBytes: 8, maxSessionBytes: 64, maxStoreBytes: 15 };
+    const writer = await store(name, limits);
+    const pause = new PauseAfterStoredSum();
+    const checker = new S3BlobStore(settings(name), db.withPlugin(pause), limits);
+    stores.push(checker);
+    let resume: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    async function* slow(): AsyncGenerator<Buffer> {
+      await paused;
+      yield Buffer.alloc(8);
+    }
+    // 8 bytes reserved by a write in progress on another server.
+    const writing = writer.putStream('attachments/u/first', 8, slow());
+    await sleep(200);
+    // Between a read of the stored bytes and a read of the reserved ones, the
+    // write finishes: its bytes move from one table to the other.
+    pause.meanwhile = async () => {
+      resume();
+      await writing;
+    };
+    try {
+      await expect(checker.put('attachments/u/second', Buffer.alloc(8))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+    } finally {
+      resume();
+      await writing;
+    }
+  });
+
+  it('never needs a second connection from a pool its caller holds', async () => {
+    // The ingest writes a tool output's blob inside its own transaction.
+    const name = await bucket();
+    const config = testConfig(database.url, {
+      ORCH_BLOB_STORE: 's3',
+      ORCH_S3_BUCKET: name,
+      ORCH_S3_ENDPOINT: `http://127.0.0.1:${String(minio.port)}`,
+      ORCH_S3_ACCESS_KEY_ID: MINIO_USER,
+      ORCH_S3_SECRET_ACCESS_KEY: MINIO_PASSWORD,
+    });
+    const pool = createDatabase(database.url, 2, new JsonLogger('error'));
+    const blobs: BlobStore = await createBlobStore(config, new JsonLogger('error'));
+    try {
+      const writes = Promise.all(
+        [0, 1].map((index) =>
+          pool.transaction().execute(async (tx) => {
+            await sql`select 1`.execute(tx);
+            await blobs.put(`sessions/pool/${String(index)}`, Buffer.from('x'));
+          }),
+        ),
+      );
+      expect(await Promise.race([writes.then(() => 'written'), sleep(10_000, 'stalled')])).toBe(
+        'written',
+      );
+    } finally {
+      await (blobs as S3BlobStore).onModuleDestroy();
+      await pool.destroy();
     }
   });
 

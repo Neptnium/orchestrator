@@ -479,6 +479,55 @@ describe('two servers', () => {
     expect(secrets.redact(`token=${value}`)).toBe('token=[redacted]');
   });
 
+  it('records its runners again when its heartbeat recovers after others released them', async () => {
+    const { session } = await attached(a, apiB, []);
+    const sandboxId = session.sandboxId ?? '';
+    // A's heartbeat goes stale (a pause, a database outage): B releases its runner.
+    await waitFor(
+      async () => {
+        await db
+          .updateTable('server_instances')
+          .set({ heartbeat_at: sql<Date>`now() - interval '1 minute'` })
+          .where('id', '=', serverId(a))
+          .execute();
+        await b.app.get(SandboxesService).releaseGoneRunners();
+        return (await sandboxRow(sandboxId)).runner_connected ? undefined : true;
+      },
+      'runner released',
+      15_000,
+    );
+    // A's row is still there; its next heartbeat sees it was stale.
+    await waitFor(
+      async () => {
+        const row = await sandboxRow(sandboxId);
+        return row.runner_connected && row.runner_server_id === serverId(a) ? true : undefined;
+      },
+      'runner recorded again',
+      15_000,
+    );
+  });
+
+  it('closes the viewers it forwarded when it stops', async () => {
+    const { session, runner } = await attached(a, apiB, ['browser']);
+    const front = await startTestServer({ ...(configs[0] as AppConfig) }, provider);
+    let stopped = false;
+    try {
+      const client = new ApiClient(front.url);
+      expect((await client.login()).status).toBe(200);
+      const viewer = new Viewer(front, client, session.id);
+      expect(await viewer.opened).toBe(true);
+      await acceptStream(runner);
+      await waitFor(() => (viewer.ready ? true : undefined), 'ready through the front server');
+      const started = performance.now();
+      await front.close();
+      stopped = true;
+      expect(performance.now() - started).toBeLessThan(5000);
+      await waitFor(() => (viewer.closed ? true : undefined), 'viewer closed');
+    } finally {
+      if (!stopped) await front.close();
+    }
+  });
+
   it('never lets the blob cleanup of B delete what A is still writing', async () => {
     const { session } = await attached(a, apiB, []);
     const blobs = a.app.get<BlobStore>(BLOB_STORE);

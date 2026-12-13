@@ -135,6 +135,8 @@ export class BrowserRelay implements OnModuleDestroy {
   private readonly requests = new WeakMap<RunnerLink, BrowserRequests>();
   /** Connections on which a stream was started: a binary frame is expected there. */
   private readonly streaming = new WeakSet<RunnerLink>();
+  /** Viewers handed over to the server holding their runner: closed when this one stops. */
+  private readonly forwarded = new Set<() => void>();
   private readonly timers: NodeJS.Timeout[];
   private readonly unsubscribe: () => void;
   private readonly logger: JsonLogger;
@@ -209,10 +211,12 @@ export class BrowserRelay implements OnModuleDestroy {
     return this.send(routed.link, session.id, command);
   }
 
-  /** Closes every viewer stream and stops the timers. */
+  /** Closes every viewer stream, the forwarded ones included, and stops the timers. */
   onModuleDestroy(): void {
     for (const timer of this.timers) clearInterval(timer);
     this.unsubscribe();
+    for (const close of this.forwarded) close();
+    this.forwarded.clear();
     for (const watch of this.watches.values()) {
       for (const viewer of watch.viewers) viewer.socket.close(1001, 'server shutting down');
     }
@@ -726,8 +730,15 @@ export class BrowserRelay implements OnModuleDestroy {
         this.attach(ws, session, token);
       });
     };
-    if (target === null) here();
-    else proxyUpgrade(target, request, socket, head, this.forwarding.serverId, here);
+    if (target === null) {
+      here();
+      return;
+    }
+    const close = proxyUpgrade(target, request, socket, head, this.forwarding.serverId, here);
+    this.forwarded.add(close);
+    socket.once('close', () => {
+      this.forwarded.delete(close);
+    });
   }
 }
 
