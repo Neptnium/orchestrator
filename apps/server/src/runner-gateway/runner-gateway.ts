@@ -1269,14 +1269,24 @@ export class RunnerGateway {
   /**
    * Records again the connections this server holds whose record another
    * server released while they stayed open: after this server was taken for
-   * gone (`ServerInstances.onRejoin`), and at every liveness pass.
+   * gone (`ServerInstances.onRejoin`), and at every liveness pass. A close
+   * always wins: a connection that closed before the repair reached Postgres
+   * has its disconnect written again after it.
    */
   private async reassert(): Promise<void> {
-    const grants = [...this.connections.values()]
-      .filter((connection) => this.isCurrent(connection))
-      .map((connection) => connection.grant);
+    const held = [...this.connections.values()].filter((connection) => this.isCurrent(connection));
     try {
-      await this.sandboxes.reassertRunners(grants);
+      const restored = await this.sandboxes.reassertRunners(held.map(({ grant }) => grant));
+      // A connection that closed while the repair was on its way: its
+      // disconnect may have been written first, so the close is written again.
+      for (const connection of held) {
+        if (
+          restored.has(connection.sandboxId) &&
+          (!this.isCurrent(connection) || connection.socket.readyState !== connection.socket.OPEN)
+        ) {
+          await this.sandboxes.runnerDisconnected(connection.grant);
+        }
+      }
     } catch (error) {
       this.logger.warn('could not record the runner connections again', { error: String(error) });
     }

@@ -1100,15 +1100,16 @@ export class SandboxesService {
    *
    * @param grants - Grants of this server's current connections; those
    *   without a connection id (no hello yet) are skipped.
-   * @returns When the rows are written and their sessions told.
+   * @returns The sandboxes whose record was restored, once their sessions
+   *   were told: the caller closes again what closed meanwhile.
    */
-  async reassertRunners(grants: readonly RunnerGrant[]): Promise<void> {
+  async reassertRunners(grants: readonly RunnerGrant[]): Promise<ReadonlySet<string>> {
     const held = grants.flatMap((grant) =>
       grant.connectionId === undefined
         ? []
         : [sql`(${grant.sandboxId}::uuid, ${grant.generation}::int, ${grant.connectionId}::uuid)`],
     );
-    if (held.length === 0) return;
+    if (held.length === 0) return new Set();
     const { rows } = await sql<{ id: string }>`
       update sandboxes
       set runner_connected = true, runner_server_id = ${this.servers.id}
@@ -1118,6 +1119,7 @@ export class SandboxesService {
       returning id
     `.execute(this.db);
     for (const { id } of rows) await this.notifySessions(id);
+    return new Set(rows.map(({ id }) => id));
   }
 
   /**

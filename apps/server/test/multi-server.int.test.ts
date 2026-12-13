@@ -29,6 +29,7 @@ import { DATABASE, type Db } from '../src/db/database.js';
 import { sealValue } from '../src/environment/environment-cipher.js';
 import { FORWARDED_BY_HEADER } from '../src/instances/forwarding.js';
 import { ServerInstances } from '../src/instances/server-instances.service.js';
+import { RunnerGateway } from '../src/runner-gateway/runner-gateway.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -525,6 +526,38 @@ describe('two servers', () => {
       'runner recorded again',
       25_000,
     );
+  });
+
+  it('lets a close win over a repair that captured the connection before it closed', async () => {
+    const { session, runner } = await attached(a, apiB, []);
+    const sandboxId = session.sandboxId ?? '';
+    const sandboxes = a.app.get(SandboxesService);
+    const disconnect = sandboxes.runnerDisconnected.bind(sandboxes);
+    const repair = sandboxes.reassertRunners.bind(sandboxes);
+    const disconnected = new Promise<void>((resolve) => {
+      vi.spyOn(sandboxes, 'runnerDisconnected').mockImplementationOnce(async (grant) => {
+        await disconnect(grant);
+        resolve();
+      });
+    });
+    // The repair took the open connection, then the socket closed and its
+    // disconnect was written before the repair reached Postgres.
+    vi.spyOn(sandboxes, 'reassertRunners').mockImplementationOnce(async (grants) => {
+      await runner.close();
+      await disconnected;
+      return repair(grants);
+    });
+    try {
+      // The repair of a liveness pass (private: called as the timer does).
+      const gateway: unknown = a.app.get(RunnerGateway);
+      await (gateway as { reassert(): Promise<void> }).reassert();
+      expect(await sandboxRow(sandboxId)).toMatchObject({
+        runner_connected: false,
+        runner_server_id: null,
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('closes the viewers it forwarded when it stops', async () => {
