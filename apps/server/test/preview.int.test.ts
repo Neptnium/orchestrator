@@ -15,6 +15,7 @@ import { SESSION_COOKIE } from '../src/auth/auth.service.js';
 import { hashToken } from '../src/common/crypto.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { PreviewRelay } from '../src/preview/preview-relay.service.js';
+import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ApiClient,
@@ -340,6 +341,39 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
     .where('cookie_hash', 'is', null)
     .execute();
   expect((await previewRequest(a, expired, expired.pathname + expired.search)).status).toBe(401);
+});
+
+it('streams previews while the runner control queue is waiting for Postgres', async () => {
+  const address = await issue();
+  const cookie = await redeem(address);
+  const sandboxes = a.app.get(SandboxesService);
+  const checkGrant = sandboxes.runnerGrantRefusal.bind(sandboxes);
+  let release: () => void = () => undefined;
+  const controlCheck = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const check = vi.spyOn(sandboxes, 'runnerGrantRefusal').mockImplementation(async (grant) => {
+    await controlCheck;
+    return checkGrant(grant);
+  });
+  try {
+    runner.send({ type: 'command.receipts', commandIds: [randomUUID()] });
+    await vi.waitFor(() => {
+      expect(check).toHaveBeenCalled();
+    });
+    const response = await previewRequest(
+      b,
+      address,
+      '/while-control-waits',
+      { cookie },
+      'GET',
+      AbortSignal.timeout(3_000),
+    );
+    expect(response).toMatchObject({ status: 200, body: 'sandbox preview' });
+  } finally {
+    check.mockRestore();
+    release();
+  }
 });
 
 it('limits streams and body sizes on the owning server and carries upgrades across replicas', async () => {
