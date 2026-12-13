@@ -162,6 +162,7 @@ export default defineConfig({
         items: [
           { text: 'Security model', link: '/ARCHITECTURE.html#security-model-tonight' },
           { text: 'Audit log', link: '/ARCHITECTURE.html#audit-log' },
+          { text: 'Runner channel TLS', link: '/docs/runner-tls.html' },
           { text: 'Docker sandboxes and socket proxy', link: '/docs/docker.html' },
           { text: 'Kubernetes sandboxes', link: '/docs/kubernetes.html' },
         ],
