@@ -114,12 +114,22 @@ export const ProjectSchema = z.object({
    * (it predates source control connections).
    */
   sourceControl: ProjectSourceControlSchema.nullable().optional(),
+  /**
+   * The organization that owns the project (docs/protocol.md,
+   * "Organizations and access"). Optional rather than defaulted, like
+   * `sourceControl`: absent means a server from before organizations.
+   */
+  organizationId: IdSchema.optional(),
 });
 
 /** A project as returned by the API. */
 export type Project = z.infer<typeof ProjectSchema>;
 
-/** Schema of `GET /api/projects`: the user's projects, by name. */
+/**
+ * Schema of `GET /api/projects`: the projects of one organization, by name
+ * (the query's `organizationId`, else the current organization, see
+ * `OrganizationFilterQuerySchema`).
+ */
 export const ProjectListSchema = z.array(ProjectSchema);
 
 /** Response of `GET /api/projects`. */
@@ -134,9 +144,12 @@ export type ProjectList = z.infer<typeof ProjectListSchema>;
  * (`defaultBranchAuto: true`). With one, it keeps that branch. Without
  * `color` and `initial` it uses {@link defaultProjectColor} and
  * {@link projectInitial}. The project starts with the default settings
- * (`DEFAULT_PROJECT_SETTINGS`).
+ * (`DEFAULT_PROJECT_SETTINGS`). It belongs to the organization
+ * `organizationId` names, else to the caller's current organization; the
+ * caller needs the `project.create` action there (`AUTHORIZATION_MATRIX`).
  */
 export const CreateProjectRequestSchema = z.object({
+  organizationId: IdSchema.optional(),
   name: ProjectNameSchema,
   repoUrl: RepoUrlSchema,
   defaultBranch: GitBranchNameSchema.optional(),

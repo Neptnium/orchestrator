@@ -36,6 +36,11 @@ import { CueErrorCodeSchema } from './cues.js';
 import { EnvironmentErrorCodeSchema, RunnerEnvironmentErrorCodeSchema } from './environment.js';
 import { SessionEventSchema } from './events.js';
 import { GitCredentialErrorCodeSchema } from './git.js';
+import {
+  CurrentOrganizationSchema,
+  OrganizationErrorCodeSchema,
+  OrganizationRoleSchema,
+} from './organizations.js';
 import { AgentSettingProblemSchema } from './project-settings.js';
 import { ProjectScopeSchema } from './projects.js';
 import { PullRequestErrorCodeSchema } from './pull-requests.js';
@@ -80,17 +85,24 @@ export type LoginRequest = z.infer<typeof LoginRequestSchema>;
  * Schema of the authenticated user returned by `GET /api/auth/me` and login.
  *
  * @remarks
- * `admin`: the account manages the instance (the source control
- * connections).
- * The first account (first-run setup, or `ORCH_ADMIN_EMAIL`) is an admin;
- * until invitations exist it is the only account. Optional rather than
+ * `admin`: the account is the instance admin, an instance-level flag
+ * distinct from any organization role (see `AuthorizationActor`): it
+ * manages the source control connections, creates organizations and
+ * governs every organization (`AUTHORIZATION_MATRIX`). The first account
+ * (first-run setup, or `ORCH_ADMIN_EMAIL`) is one. Optional rather than
  * defaulted, so code that builds a `Me` keeps compiling until it sets the
  * flag: absent reads as false, and a client then shows no admin page.
+ *
+ * `currentOrganization`: the organization list and create routes act in
+ * when the request names none, with the caller's role in it; null when the
+ * account belongs to no organization. Optional for the same reason: absent
+ * means a server from before organizations.
  */
 export const MeSchema = z.object({
   id: IdSchema,
   email: z.string(),
   admin: z.boolean().optional(),
+  currentOrganization: CurrentOrganizationSchema.nullable().optional(),
 });
 
 /** The authenticated user. */
@@ -173,10 +185,14 @@ export type SessionConfigRequest = z.input<typeof SessionConfigRequestSchema>;
  * @remarks
  * `projectId`: a project id, or `none` for project-less sessions; absent:
  * every session. `archived`: `true` lists archived sessions only, `false`
- * (the default) the others.
+ * (the default) the others. `organizationId` (with organizations, see
+ * `OrganizationFilterQuerySchema`): without a `projectId`, the sessions of
+ * that organization's projects (absent: the current organization's) plus
+ * the caller's own project-less sessions; ignored with a `projectId`.
  */
 export const SessionListQuerySchema = z.object({
   projectId: ProjectScopeSchema.optional(),
+  organizationId: IdSchema.optional(),
   archived: z.stringbool().default(false),
 });
 
@@ -454,6 +470,20 @@ export const SourceControlApiErrorSchema = ApiErrorSchema.extend({
 
 /** Error body of a refused source control request. */
 export type SourceControlApiError = z.infer<typeof SourceControlApiErrorSchema>;
+
+/**
+ * Schema of the error body of the organization, member and invitation
+ * routes, and of any route an organization role refuses: the usual API
+ * error, plus the code (its HTTP status is `ORGANIZATION_ERROR_HTTP_STATUS`)
+ * and, for `role_required`, the least powerful role that would be allowed.
+ */
+export const OrganizationApiErrorSchema = ApiErrorSchema.extend({
+  code: OrganizationErrorCodeSchema,
+  requiredRole: OrganizationRoleSchema.optional(),
+});
+
+/** Error body of a request refused by an organization rule. */
+export type OrganizationApiError = z.infer<typeof OrganizationApiErrorSchema>;
 
 /**
  * Schema of the error body of the runner's environment route
