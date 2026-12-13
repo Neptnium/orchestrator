@@ -1,5 +1,13 @@
 {{- $name := include "orch.serverName" . -}}
 {{- $origin := include "orch.publicOrigin" . -}}
+{{- $serverImage := .Values.server.image -}}
+{{- $sandboxImage := .Values.sandbox.image -}}
+{{- $agentsImage := .Values.sandbox.agentsImage -}}
+{{- with .Chart.AppVersion -}}
+  {{- $serverImage = default (printf "ghcr.io/neptnium/orchestrator-server:%s" .) $serverImage -}}
+  {{- $sandboxImage = default (printf "ghcr.io/neptnium/orchestrator-sandbox:%s" .) $sandboxImage -}}
+  {{- $agentsImage = default (printf "ghcr.io/neptnium/orchestrator-sandbox-agents:%s" .) $agentsImage -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,7 +47,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: server
-          image: {{ required "server.image must name the server image" .Values.server.image | quote }}
+          image: {{ required "server.image must name the server image" $serverImage | quote }}
           imagePullPolicy: {{ .Values.server.imagePullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -101,8 +109,8 @@ spec:
               value: {{ join "," . | quote }}
             {{- end }}
             - name: ORCH_SANDBOX_IMAGE
-              value: {{ .Values.sandbox.image | quote }}
-            {{- with .Values.sandbox.agentsImage }}
+              value: {{ required "sandbox.image must name the sandbox image" $sandboxImage | quote }}
+            {{- with $agentsImage }}
             - name: ORCH_SANDBOX_AGENTS_IMAGE
               value: {{ . | quote }}
             {{- end }}

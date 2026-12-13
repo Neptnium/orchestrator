@@ -1,0 +1,195 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    name: Validate release metadata and package installers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+      - id: version
+        name: Require matching tag and changelog
+        run: |
+          version=$(node scripts/release.mjs version)
+          tag="v$version"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then tag="$GITHUB_REF_NAME"; fi
+          mkdir -p "$RUNNER_TEMP/release"
+          node scripts/release.mjs notes "$tag" > "$RUNNER_TEMP/release/notes.md"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install pinned Helm
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=helm-v4.3.1-linux-amd64.tar.gz
+          curl --fail --silent --show-error --location "https://get.helm.sh/$archive" -o "$archive"
+          printf '%s  %s\n' 0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b "$archive" | sha256sum --check
+          tar -xzf "$archive" linux-amd64/helm
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+      - name: Build and verify release bundles
+        run: bash scripts/package-release.sh "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push'
+        with:
+          name: release-bundles
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+
+  dry-run:
+    name: Release dry run (${{ matrix.image.name }}, ${{ matrix.platform.arch }})
+    if: github.event_name == 'pull_request'
+    needs: package
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+        image:
+          - { name: server, path: images/server/Dockerfile, target: runtime }
+          - { name: sandbox, path: images/sandbox/Dockerfile, target: runtime }
+          - { name: sandbox-agents, path: images/sandbox/Dockerfile, target: agents }
+          - { name: egress-proxy, path: images/egress-proxy/Dockerfile, target: runtime }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build without registry credentials
+        env:
+          ARCH: ${{ matrix.platform.arch }}
+          DOCKERFILE: ${{ matrix.image.path }}
+          TARGET: ${{ matrix.image.target }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          docker buildx create --use --driver docker-container
+          docker buildx build --platform "linux/$ARCH" --output type=cacheonly \
+            --file "$DOCKERFILE" --target "$TARGET" --build-arg "VERSION=$VERSION" \
+            --build-arg "REVISION=$GITHUB_SHA" .
+
+  image-digests:
+    name: Publish image digest (${{ matrix.image.name }}, ${{ matrix.platform.arch }})
+    if: github.event_name == 'push'
+    needs: package
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+        image:
+          - { name: server, path: images/server/Dockerfile, target: runtime }
+          - { name: sandbox, path: images/sandbox/Dockerfile, target: runtime }
+          - { name: sandbox-agents, path: images/sandbox/Dockerfile, target: agents }
+          - { name: egress-proxy, path: images/egress-proxy/Dockerfile, target: runtime }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Sign in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push by digest
+        env:
+          ARCH: ${{ matrix.platform.arch }}
+          IMAGE: ${{ matrix.image.name }}
+          DOCKERFILE: ${{ matrix.image.path }}
+          TARGET: ${{ matrix.image.target }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-$IMAGE"
+          docker buildx create --use --driver docker-container
+          docker buildx build --platform "linux/$ARCH" \
+            --file "$DOCKERFILE" --target "$TARGET" --build-arg "VERSION=$VERSION" \
+            --build-arg "REVISION=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/build.json" .
+          jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' \
+            "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/$ARCH.digest"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: digest-${{ matrix.image.name }}-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/${{ matrix.platform.arch }}.digest
+          if-no-files-found: error
+
+  image-tags:
+    name: Publish ${{ matrix.image }} version tag
+    if: github.event_name == 'push'
+    needs: [package, image-digests]
+    permissions:
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        image: [server, sandbox, sandbox-agents, egress-proxy]
+    steps:
+      - name: Download amd64 digest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: digest-${{ matrix.image }}-amd64
+          path: ${{ runner.temp }}/digests
+      - name: Download arm64 digest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: digest-${{ matrix.image }}-arm64
+          path: ${{ runner.temp }}/digests
+      - name: Sign in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Create the multi-platform manifest
+        env:
+          IMAGE: ${{ matrix.image }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-$IMAGE"
+          amd64=$(cat "$RUNNER_TEMP/digests/amd64.digest")
+          arm64=$(cat "$RUNNER_TEMP/digests/arm64.digest")
+          docker buildx imagetools create --tag "$image:$VERSION" "$image@$amd64" "$image@$arm64"
+
+  github-release:
+    name: Create GitHub release
+    if: github.event_name == 'push'
+    needs: [package, image-tags]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-bundles
+          path: ${{ runner.temp }}/release
+      - name: Attach bundles and changelog to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          gh release create --repo "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md ./*.tgz ./*.tar.gz

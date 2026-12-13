@@ -284,6 +284,7 @@ export class FakeRunner {
   closedSessions: string[] = [];
   socket: WebSocket | null = null;
   welcome: Extract<ServerMessage, { type: 'welcome' }> | null = null;
+  runnerVersion = 'test';
 
   constructor(
     private readonly serverUrl: string,
@@ -327,7 +328,7 @@ export class FakeRunner {
       type: 'hello',
       protocolVersion: PROTOCOL_VERSION,
       sandboxId: this.sandboxId,
-      runnerVersion: 'test',
+      runnerVersion: this.runnerVersion,
       sessions,
       capabilities,
       recoveryWorkspaces,

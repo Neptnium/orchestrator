@@ -140,7 +140,7 @@ services:
       # agents profile may build.
       target: runtime
       labels: *orch-labels
-    image: &sandbox-image ${ORCH_SANDBOX_IMAGE:-${ORCH_SANDBOX_IMAGE_PREFIX:-orch}-sandbox:local}
+    image: &sandbox-image ${ORCH_SANDBOX_IMAGE:-${ORCH_VERSION:+ghcr.io/neptnium/orchestrator-sandbox:}${ORCH_VERSION:-${ORCH_SANDBOX_IMAGE_PREFIX:-orch}-sandbox:local}}
     entrypoint: ['true']
     restart: 'no'
     network_mode: none
@@ -158,7 +158,7 @@ services:
       dockerfile: images/sandbox/Dockerfile
       target: agents
       labels: *orch-labels
-    image: &agents-image ${ORCH_SANDBOX_AGENTS_IMAGE:-${ORCH_SANDBOX_IMAGE_PREFIX:-orch}-sandbox-agents:local}
+    image: &agents-image ${ORCH_SANDBOX_AGENTS_IMAGE:-${ORCH_VERSION:+ghcr.io/neptnium/orchestrator-sandbox-agents:}${ORCH_VERSION:-${ORCH_SANDBOX_IMAGE_PREFIX:-orch}-sandbox-agents:local}}
     entrypoint: ['true']
     restart: 'no'
     network_mode: none
@@ -171,7 +171,7 @@ services:
       context: ../..
       dockerfile: images/server/Dockerfile
       labels: *orch-labels
-    image: ${ORCH_APP_SLUG:-orchestrator}-server:local
+    image: ${ORCH_VERSION:+ghcr.io/neptnium/orchestrator-server:}${ORCH_VERSION:-${ORCH_APP_SLUG:-orchestrator}-server:local}
     labels: *orch-labels
     restart: unless-stopped
     depends_on:

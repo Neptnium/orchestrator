@@ -2,7 +2,8 @@ apiVersion: v2
 name: orch
 description: Server and web UI with optional Kubernetes sandboxes and PostgreSQL
 type: application
-version: 0.1.0
+# Release packaging sets version and appVersion from PRODUCT_VERSION.
+version: 0.0.0
 kubeVersion: '>=1.30.0-0'
 dependencies:
   - name: postgresql

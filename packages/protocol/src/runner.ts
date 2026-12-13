@@ -482,7 +482,8 @@ export function parseServerMessage(raw: string): ServerMessage {
 }
 
 /**
- * Tells whether a peer's protocol version can talk to this build.
+ * Tells whether a peer's wire protocol can talk to this build.
+ * Product versions are informational. Optional features use advertised capabilities.
  *
  * @param version - Version announced by the peer.
  * @returns True when compatible.

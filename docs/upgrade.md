@@ -1,0 +1,136 @@
+# Upgrading
+
+Choose a target from the [GitHub releases](https://github.com/Neptnium/orchestrator/releases)
+and read the [changelog](../CHANGELOG.md) for all releases you will cross.
+Follow any release-specific steps before starting the new server. Use the same
+product version for the server, sandbox and restricted-egress images and the
+Helm chart. In Settings, **Version** shows the loaded web build. To check a
+server replica directly, request `/api/health/live` and read its `version`.
+
+## Back up first
+
+- For Compose with local blob storage, use the bundled backup script from
+  the installation root. Set `ORCH_BACKUP_DIR` to protected storage and
+  verify the archive by restoring it to a fresh stack.
+
+  ```sh
+  scripts/backup.sh
+  ```
+
+  See [Backups and recovery](backup-recovery.md) for scope and restore steps.
+  For other deployments, back up Postgres and the blob store with your
+  deployment's tools. Pause writes for a consistent recovery point.
+
+- Back up workspace volumes or claims and any agent sign-in volumes you
+  plan to restore. Save the current deployment settings and image references
+  so you can recreate that version.
+- Back up the application's secrets, including `ORCH_ENVIRONMENT_KEY` and any
+  previous keys still needed by your data. Include `.env` and the configured
+  secrets file for Compose, or the backing Kubernetes Secrets for Helm. Keep
+  credentials and backups in protected storage.
+
+## Startup and rolling updates
+
+The server applies pending Kysely migrations at startup, before registering
+as a replica, starting jobs or accepting traffic. Postgres serializes
+migration runs, so replicas starting together share one migration history.
+Wait for `/api/health/ready` before sending traffic to each new server.
+An incoming server that sees an applied migration absent from its build stops
+with the migration name and recovery instructions. A replica already serving
+keeps its readiness during an additive rollout as long as all of the
+migrations it knows remain applied.
+
+Every migration used during a rolling update must support reads and writes by
+both the previous and incoming versions. Add columns or tables first. Give
+new columns a compatible default or allow older writers to omit them. Keep
+old names, types, constraints, and data formats readable and writable. When a
+backfill or dual write is needed, complete the transition before a later
+release removes old schema or behavior. Bound locks on hot tables so old
+replicas can serve during startup. Apply the same compatibility rule to
+persisted jobs and events. A release that cannot follow this rule must
+document a maintenance window and upgrade with all old servers stopped.
+
+For a deployed replica set, keep the same Postgres, Redis event bus, shared
+blob store, and installation identity. Replace one replica at a time in the
+load balancer. Let it pass readiness and verify runner connections before
+replacing the next one. Once a new migration commits, a previously serving old
+replica can keep running, but a fresh process of that version will refuse to
+start. Plan enough capacity to finish the rollout on the new version.
+
+## Sessions on older sandbox images
+
+Changing a configured image selects it for new sandboxes. Existing Docker
+containers and Kubernetes Pods keep their image and workspace. They can stay
+running as the server rolls when the runner and server speak the same wire
+protocol and the server still accepts the runner's configured transport.
+On reconnect the runner resumes from the server's stored event
+watermarks. New behavior that depends on a capability is available only to
+runners that advertise support. The product version reported in `hello` is
+diagnostic and independent from the protocol number.
+
+When upgrading an installation with plaintext runner connections to `0.1.0`,
+follow the [runner TLS transition](runner-tls.md#upgrade-existing-sandboxes)
+before first startup. Keep compatibility mode during replacement of those
+sandboxes and switch to required TLS once they have drained. If several
+replicas share a runner endpoint, wait for the secure listener on every
+replica before provisioning new sandboxes on that endpoint.
+
+For a release that changes the wire protocol, finish or stop incompatible
+sessions before the update and start them on the new sandbox image after it.
+Check release notes for session changes beyond protocol compatibility, such as
+the earlier [real-agent credential changes](real-agents.md#upgrading). Update
+custom sandbox images to the target release's base for new provisioning.
+
+## Docker Compose
+
+1. Back up the installation. Use the target release's Compose files in the
+   existing installation directory. Keep the project name, env files, network
+   names and volumes. Review and update any pinned sandbox image overrides.
+2. Set `ORCH_VERSION` in `deploy/compose/.env` to the target version without
+   its leading `v`. Run from `deploy/compose`, using the same profile or
+   `-f` options on every command if your deployment uses an overlay.
+
+   ```sh
+   docker compose pull
+   docker compose up -d --no-build --wait --wait-timeout 180
+   ```
+
+3. Check health and the server logs. Confirm that existing sessions reconnect
+   and that a new session uses the selected sandbox image.
+
+The single-server stack has an interruption during recreation. For the
+`multi` profile, first pull with the active profiles, then replace each of
+`server` and `server-b` separately with
+`docker compose --profile multi up -d --no-deps --no-build --wait <service>`.
+Finish by bringing the whole profile up with `--no-build`. The sample profile
+is for testing. Use your production load balancer's drain and health controls
+for a production replica set.
+
+## Helm
+
+Download the chart archive for the target release and upgrade the existing
+release with its reviewed values file. Keep its namespace and PVCs. Remove
+old image overrides to use the packaged defaults, or update each override to
+the target release in your registry.
+
+```sh
+version=0.1.0 # Set to the target release version.
+helm upgrade trial "./orch-$version.tgz" --namespace orch-system \
+  -f values.yaml --wait --timeout 10m
+kubectl -n orch-system rollout status deployment/orch-trial
+```
+
+The supplied chart uses one replica and the `Recreate` strategy because the
+default blob claim is ReadWriteOnce. Deployments with a custom rolling setup
+and shared storage must follow the compatibility rule above. Keep the
+previous values file and chart with the backup.
+
+## Downgrade and recovery
+
+Use the previous release with a matching pre-upgrade backup of Postgres,
+storage and secrets. Stop all servers before restoring to avoid writes to the
+partially restored installation. Updates made after the backup will be lost
+on this recovery path. Helm rollback and switching an image tag revert the
+deployment configuration only. Never remove migration ledger rows to get an
+older server to start. An in-place image rollback requires explicit support
+in the release notes for the schema and data written by the newer release.

@@ -1,4 +1,4 @@
-import type { EventBody, SessionDetail } from '@app/protocol';
+import { PRODUCT_VERSION, type EventBody, type SessionDetail } from '@app/protocol';
 import { connect, createServer, type Socket } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -189,11 +189,32 @@ describe('metrics endpoint', () => {
 });
 
 describe('health probes', () => {
+  it('keeps a serving replica ready but refuses a startup after a newer migration', async () => {
+    const client = new pg.Client({ connectionString: database.url });
+    const name = '9999-future-release';
+    await client.connect();
+    try {
+      await client.query('insert into kysely_migration (name, timestamp) values ($1, $2)', [
+        name,
+        new Date().toISOString(),
+      ]);
+      expect((await fetch(`${server.url}/api/health/ready`)).status).toBe(200);
+      await expect(
+        startTestServer(config, provider).then((unexpected) => unexpected.close()),
+      ).rejects.toThrow(`Server ${PRODUCT_VERSION} cannot start: database migration ${name}`);
+    } finally {
+      await client.query('delete from kysely_migration where name = $1', [name]);
+      await client.end();
+    }
+  });
+
   it('answers live and ready, then not ready (only) while a migration is missing', async () => {
     for (const path of ['/api/health/live', '/api/health/ready', '/api/health']) {
       const response = await fetch(`${server.url}${path}`);
       expect(response.status, path).toBe(200);
-      expect(await response.json()).toEqual({ status: 'ok' });
+      expect(await response.json()).toEqual(
+        path.endsWith('/live') ? { status: 'ok', version: PRODUCT_VERSION } : { status: 'ok' },
+      );
     }
     const client = new pg.Client({ connectionString: database.url });
     await client.connect();

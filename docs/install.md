@@ -2,14 +2,33 @@
 
 ## Docker Compose
 
-Install Docker Engine or Docker Desktop with Buildx and Compose 2.24 or newer,
-and have OpenSSL available on the host. Clone the repository and run:
+Install Docker Engine or Docker Desktop with Compose 2.24 or newer, and have
+OpenSSL available on the host. Pick a version from the
+[GitHub releases](https://github.com/Neptnium/orchestrator/releases) and run:
 
 ```sh
-bash scripts/install.sh
+version=0.1.0
+curl -fLO "https://github.com/Neptnium/orchestrator/releases/download/v$version/orch-compose-$version.tar.gz"
+mkdir orch-release
+tar -xzf "orch-compose-$version.tar.gz" -C orch-release
+cd orch-release
+bash scripts/install.sh --version "$version"
 ```
 
-On a fresh checkout the installer writes a random PostgreSQL password to
+The installer pulls the tagged images from GHCR, waits for readiness, and
+prints the app URL (normally `http://localhost:8080`). A fresh release bundle
+defaults to its own version if `--version` is omitted. Enable the agents
+image with `COMPOSE_PROFILES=agents bash scripts/install.sh --version "$version"`.
+For standalone Compose commands, set `ORCH_VERSION` in `deploy/compose/.env`
+and run `docker compose up -d --no-build --pull missing` from that directory.
+Add `-f docker-compose.yml -f restricted.yml` before `up` to include the
+released egress proxy. See [Upgrading](upgrade.md) before changing versions.
+
+To develop from a checkout, install the Buildx plugin and run
+`bash scripts/install.sh` with `ORCH_VERSION` unset and absent from the
+Compose settings. The installer then builds the images from the working tree.
+
+On a fresh installation the installer writes a random PostgreSQL password to
 `deploy/compose/.env` and a base64-encoded 32-byte `ORCH_ENVIRONMENT_KEY` to
 `.env.secrets` at the repository root. It creates both files with mode 600
 and keeps existing files. The key encrypts project environment values,
@@ -23,15 +42,15 @@ to override detection on a fresh install. For an existing Linux Engine
 installation, set it in `deploy/compose/.env` using the output of
 `stat -Lc '%g' /var/run/docker.sock`, then rerun the installer.
 
-The installer builds the images, waits for the server to become ready and
-prints the app URL (normally `http://localhost:8080`). You can set
-`ORCH_HTTP_PORT` and `ORCH_PUBLIC_ORIGIN` in `deploy/compose/.env` and rerun
-the installer. The default published port listens on the Docker host's
+You can set `ORCH_HTTP_PORT` and `ORCH_PUBLIC_ORIGIN` in `deploy/compose/.env`
+and rerun the installer. The default published port listens on the Docker host's
 interfaces. Set `ORCH_COOKIE_SECURE=true` when you configure an HTTPS reverse
 proxy and see the [server's request policy](../apps/server/README.md#http-request-policy).
 
 If `deploy/compose/.env` already exists, the installer uses the existing
-configuration. To enable encryption on an older install or restore a key
+configuration. On those installations `--version` overrides `ORCH_VERSION`
+for the current run. Set `ORCH_VERSION` in the settings file to keep the
+selection for later runs. To enable encryption on an older install or restore a key
 from backup, follow the [encryption key guide](../README.md#encryption-key).
 To keep existing sandboxes connected while upgrading, follow
 [Runner channel TLS](runner-tls.md) before restarting the server.
@@ -55,17 +74,18 @@ and complete setup before making the instance public. With the Compose
 ## Kubernetes with Helm
 
 Use Kubernetes 1.30 or newer, Helm 4, and a ReadWriteOnce storage
-provisioner for the server's blobs. The server image built from
-`images/server/Dockerfile` includes the web UI and serves it alongside the
-API. Build the image from the checkout you want to deploy, then publish it
-to a registry your cluster can pull from. Use a unique tag or digest.
-For example, set the repository and tag for your registry:
+provisioner for the server's blobs. Download the chart for your chosen
+release. Its `appVersion` pins the server and sandbox images to that version.
 
 ```sh
-server_image=registry.example.com/orch/server:0.1.0
-docker build -f images/server/Dockerfile -t "$server_image" .
-docker push "$server_image"
+version=0.1.0
+curl -fLO "https://github.com/Neptnium/orchestrator/releases/download/v$version/orch-$version.tgz"
 ```
+
+To deploy directly from a checkout, use `deploy/helm` as the chart path and
+set `server.image` to an image built from `images/server/Dockerfile` and pushed
+to a registry the cluster can pull from. Packaged charts also accept image
+overrides for mirrors and digests.
 
 ### Database and application Secrets
 
@@ -104,8 +124,7 @@ or your secret manager.
 With the two Secrets above, this installs release `trial`:
 
 ```sh
-helm upgrade --install trial deploy/helm --namespace orch-system \
-  --set-string server.image="$server_image" \
+helm upgrade --install trial "./orch-$version.tgz" --namespace orch-system \
   --set-string server.existingSecret=orch-app \
   --set-string database.existingSecret=orch-db \
   --wait --timeout 10m
@@ -159,20 +178,17 @@ using the same `database.existingSecret` reference.
 
 ### Kubernetes sandboxes
 
-Enable the provider only with a server image built from a revision that
-includes the [Kubernetes SandboxProvider](https://github.com/Neptnium/orchestrator/pull/107).
-With `sandbox.enabled` disabled, you can deploy the API and web UI with an
-older image, but session provisioning is unavailable in this chart. The
-chart does not deploy a Docker socket or socket proxy.
+Enable the Kubernetes provider for session provisioning. The chart deploys
+the API and web UI with `sandbox.enabled` off by default.
 
-Build and publish the sandbox image from the same revision using
-`docker build --target runtime -f images/sandbox/Dockerfile`, and set the
-image reference in a values file:
+The packaged chart uses the sandbox images from the release. For the source
+chart, build and publish the sandbox image from the same revision using
+`docker build --target runtime -f images/sandbox/Dockerfile`, and set
+`sandbox.image` to its registry reference. Enable the provider in your values:
 
 ```yaml
 sandbox:
   enabled: true
-  image: registry.example.com/orch/sandbox:0.1.0
 ```
 
 The default sandbox namespace is the release namespace. For a separate
@@ -189,8 +205,8 @@ for network and storage requirements, including node-level PID limits.
 
 Use `sandbox.cpus`, `sandbox.memoryMiB` and `sandbox.maxActive` to size the
 workload. If you supply `sandbox.instanceId`, keep it stable and unique
-among releases sharing the sandbox namespace. Use `sandbox.agentsImage`
-for the optional image built with the `agents` target. Configure pull
+among releases sharing the sandbox namespace. Override `sandbox.agentsImage`
+to supply your own image built with the `agents` target. Configure pull
 credentials for private server images through `server.imagePullSecrets`.
 Sandbox image pulls use the sandbox namespace's default service account;
 configure its pull credentials separately if required.

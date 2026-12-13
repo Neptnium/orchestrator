@@ -1,4 +1,5 @@
 import { createServer, type Socket } from 'node:net';
+import { PRODUCT_VERSION } from '@app/protocol';
 import { ServiceUnavailableException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../config/config.js';
@@ -13,11 +14,11 @@ describe('HealthController', () => {
   it('is live but not ready when Postgres refuses connections', async () => {
     // Nothing listens on port 1.
     const health = new HealthController(config('postgres://orch:unused@127.0.0.1:1/none'));
-    expect(health.live()).toEqual({ status: 'ok' });
+    expect(health.live()).toEqual({ status: 'ok', version: PRODUCT_VERSION });
     await expect(health.ready()).rejects.toThrow(ServiceUnavailableException);
     await expect(health.ready()).rejects.toThrow('Database unavailable');
     await expect(health.check()).rejects.toThrow('Database unavailable');
-    expect(health.live()).toEqual({ status: 'ok' });
+    expect(health.live()).toEqual({ status: 'ok', version: PRODUCT_VERSION });
   });
 
   it('is not ready when Postgres accepts the connection and never answers', async () => {

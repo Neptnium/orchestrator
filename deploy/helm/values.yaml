@@ -1,5 +1,5 @@
 server:
-  # Image from images/server/Dockerfile. It also serves the web UI.
+  # Override the release's server image. Required when using the source chart.
   image: ''
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
@@ -29,6 +29,7 @@ postgresql:
 sandbox:
   # Enable only with a server image containing the Kubernetes SandboxProvider.
   enabled: false
+  # Override the release's sandbox images. Set image when using the source chart.
   image: ''
   agentsImage: ''
   # Defaults to the release namespace. Create a separate namespace before installing.
