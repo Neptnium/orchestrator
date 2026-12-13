@@ -69,6 +69,22 @@ export class CommandsService {
   }
 
   /**
+   * Checks whether a continuation has fenced the source session against prompts.
+   * @param tx - Transaction holding a lock on the session that conflicts with handoff.
+   * @param sessionId - Session that might be continuing.
+   * @returns True once a successor starts, or when the handoff has completed.
+   */
+  async isContinuing(tx: DbOrTx, sessionId: string): Promise<boolean> {
+    const continuation = await tx
+      .selectFrom('session_continuations')
+      .select('source_id')
+      .where('source_id', '=', sessionId)
+      .where('status', 'in', ['starting', 'continued'])
+      .executeTakeFirst();
+    return continuation !== undefined;
+  }
+
+  /**
    * Requests detach and schedules cleanup once, without taking the runner's event sequence.
    *
    * @param tx - Transaction holding the session row lock.
@@ -150,13 +166,7 @@ export class CommandsService {
       .where('id', '=', body.sessionId)
       .forShare()
       .executeTakeFirst();
-    const continuation = await tx
-      .selectFrom('session_continuations')
-      .select('source_id')
-      .where('source_id', '=', body.sessionId)
-      .where('status', 'in', ['starting', 'continued'])
-      .executeTakeFirst();
-    if (continuation !== undefined)
+    if (await this.isContinuing(tx, body.sessionId))
       throw new ConflictException('This session is continuing in a new session');
     const subject = await budgetSubject(tx, body.sessionId);
     const refusal = subject === undefined ? null : await findBudgetRefusal(tx, subject);

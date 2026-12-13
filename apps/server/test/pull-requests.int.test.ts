@@ -68,6 +68,7 @@ import {
   notificationsFor,
   subscribeToTestPush,
 } from './notification-fixtures.js';
+import { startHandoffContinuation } from './settings-harness.js';
 
 const WEB = 'https://github.example';
 const REPO_URL = `${WEB}/acme/widgets`;
@@ -1806,6 +1807,29 @@ describe('Automatically fix CI failures', () => {
       expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
     } finally {
       await clear();
+      await worker.runner.close();
+    }
+  });
+
+  it('stores failed checks without an automatic prompt while a successor starts', async () => {
+    const worker = await startWorker('ci during continuation');
+    try {
+      await startHandoffContinuation(stack.api, worker.runner, worker.id, worker.seq);
+      const pull = openPull(worker.branch);
+      fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+
+      expect(await syncNow(worker.id)).toMatchObject({
+        checks_state: 'failing',
+        ci_fix_attempts: 0,
+        auto_fix_command_id: null,
+      });
+      // Only the handoff note request is in the prompt outbox.
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+      expect(await actionsOf(worker.id)).toEqual([{ kind: 'link', key: String(pull.number) }]);
+      expect(await notificationsFor(stack.api, worker.id)).toMatchObject([
+        { type: 'ci_failed', description: 'A check failed.' },
+      ]);
+    } finally {
       await worker.runner.close();
     }
   });
