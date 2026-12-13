@@ -46,6 +46,7 @@ import {
   accountScope,
   lockAccountPolicy,
   lockActiveAgentAccount,
+  lockAgentAccountRemoval,
   mayShareAgentAccount,
   resolveAgentAccount,
   usableAgentAccounts,
@@ -90,8 +91,6 @@ const INVALID_SECRET: Readonly<Record<AgentAccountAgent, string>> = {
   opencode: 'Paste an Anthropic or OpenAI API key',
   aider: 'Paste an Anthropic or OpenAI API key',
 };
-
-const ACCOUNT_REMOVAL_LOCK = 'agent_accounts.removal';
 
 /**
  * Builds the additional authenticated data of an account's secret.
@@ -340,7 +339,7 @@ export class AgentAccountsService {
     const ownerScope = scope ?? (await accountScope(this.db, userId));
     await this.db.transaction().execute(async (tx) => {
       // Other removals may target accounts we need as replacements.
-      await sql`select pg_advisory_xact_lock(hashtext(${ACCOUNT_REMOVAL_LOCK}))`.execute(tx);
+      await lockAgentAccountRemoval(tx);
       await lockAccountPolicy(tx, ownerScope.organizationId, true);
       await this.lockUser(tx, userId);
       const row = await this.managed(tx, ownerScope, accountId, organizationOwned);
@@ -889,7 +888,12 @@ export class AgentAccountsService {
     return accountStatus(row, this.config.environmentKeys) === 'ready';
   }
 
-  private async replaceRemovedDefaults(
+  /**
+   * Restores personal defaults before deleting an account marked as removing.
+   * @param tx - Transaction holding the account removal lock.
+   * @param removed - Retiring account.
+   */
+  async replaceRemovedDefaults(
     tx: Tx,
     removed: Pick<AgentAccountRow, 'id' | 'agent'>,
   ): Promise<void> {

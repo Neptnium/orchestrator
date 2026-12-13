@@ -37,6 +37,7 @@ import {
   type AgentCredentialProvider,
 } from '../src/agent-credentials/agent-credential-provider.js';
 import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
+import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
 import { CLAUDE_CODE_NO_ACCOUNT } from '../src/sessions/drivers.js';
 import {
   SandboxImageIncompatibleError,
@@ -881,24 +882,38 @@ describe('organization account access', () => {
     expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded' })).ok).toBe(true);
     const accountId = login.accountId ?? '';
 
-    async function expectDeletionRefused(): Promise<void> {
-      const response = await test.api.request('DELETE', orgPath);
-      expect(response.status).toBe(409);
-      expect(await response.json()).toMatchObject({ code: 'organization_has_agent_accounts' });
-    }
-
-    await expectDeletionRefused();
+    const worker = test.server.app.get(DataRetentionWorker);
+    await test.api.json('DELETE', orgPath, undefined, [204]);
+    await worker.sweep();
+    expect(await test.api.json('GET', orgPath)).toMatchObject({ id: org.id });
+    await test.db
+      .updateTable('organizations')
+      .set({ delete_at: sql<Date>`now() - interval '1 minute'` })
+      .where('id', '=', org.id)
+      .execute();
     test.provider.failRemoveHomeWith = new Error('test volume still in use');
     try {
-      await call(test.api, 'DELETE', `${orgAccounts}/${accountId}?owner=organization`);
-      await test.server.app.get(AgentLoginsService).tick();
-      await expectDeletionRefused();
+      await worker.sweep();
+      expect((await test.api.request('GET', orgPath)).status).toBe(404);
+      await worker.cleanup();
+      expect(test.provider.removedHomes).not.toContain(accountId);
+      expect(
+        await test.db
+          .selectFrom('lifecycle_resource_deletions')
+          .select(['id', 'kind'])
+          .where('id', '=', accountId)
+          .executeTakeFirst(),
+      ).toEqual({ id: accountId, kind: 'agent_home' });
     } finally {
       test.provider.failRemoveHomeWith = null;
     }
-    await test.server.app.get(AgentLoginsService).tick();
+    await test.db
+      .updateTable('lifecycle_resource_deletions')
+      .set({ retry_at: sql<Date>`now()` })
+      .where('id', '=', accountId)
+      .execute();
+    await worker.cleanup();
     expect(test.provider.removedHomes).toContain(accountId);
-    await test.api.json('DELETE', orgPath, undefined, [204]);
     expect((await list(test)).accounts).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: personal.id })]),
     );

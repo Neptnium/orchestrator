@@ -1,4 +1,5 @@
 import { isAgentAccountAgent, type AgentAccountAgent, type AgentAccountKind } from '@app/protocol';
+import { sql } from 'kysely';
 import type { DbOrTx, Tx } from '../db/database.js';
 import type { AgentAccountRow, SessionRow } from '../db/schema.js';
 
@@ -50,6 +51,14 @@ export async function lockAccountPolicy(
   if (organizationId === null) return;
   const query = tx.selectFrom('organizations').select('id').where('id', '=', organizationId);
   await (write ? query.forNoKeyUpdate() : query.forShare()).execute();
+}
+
+/**
+ * Serializes removal across organizations before any organization or account lock.
+ * @param tx - Transaction retiring accounts or erasing their owner.
+ */
+export async function lockAgentAccountRemoval(tx: Tx): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtext('agent_accounts.removal'))`.execute(tx);
 }
 
 /**
