@@ -49,7 +49,8 @@ next sign-in.
 
 Removing a provider removes its button and its account links. The accounts
 stay: those with a password can still use it; those created by a sign-in have
-no password and cannot log in until a provider links them again.
+no password and cannot log in until a provider links them again. Sessions the
+provider already opened last until they expire or the user logs out.
 
 ## Accounts
 

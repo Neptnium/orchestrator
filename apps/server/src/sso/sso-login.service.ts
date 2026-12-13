@@ -51,7 +51,8 @@ function randomValue(): string {
 }
 
 /**
- * Tells whether a text is a value made by {@link randomValue}.
+ * Tells whether a text has the shape of a `state`, a `nonce` or a browser
+ * binding: 256 random bits in base64url (43 characters).
  *
  * @param text - Any text, or undefined.
  * @returns True when it has the shape.
