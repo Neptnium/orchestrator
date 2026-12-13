@@ -4,21 +4,25 @@ import {
   decideGitCredential,
   GIT_CREDENTIAL_FRESH_INTERVAL_MS,
   GIT_CREDENTIAL_MIN_VALIDITY_MS,
+  ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
   type GitCredentialErrorCode,
   type GitCredentialRequest,
   type GitCredentialResponse,
   GitCredentialResponseSchema,
+  grantableRepositoryAccess,
+  hasSourceControlCapability,
+  pushCredentialFailureScope,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { GitHostError, type RepositoryCredential } from '../git-host/git-host-provider.js';
+import { isPushRefused, recordPushRefusal } from '../source-control/push-refusals.js';
 import {
-  GIT_HOST_PROVIDER,
-  GitHostError,
-  type GitHostProvider,
-  type RepositoryCredential,
-} from '../git-host/git-host-provider.js';
+  SourceControlRegistry,
+  type SourceControlServing,
+} from '../source-control/source-control-registry.js';
 
 /**
  * Most credentials the server asks of the git host for one session within
@@ -119,9 +123,17 @@ export function refusalOfGitHostError(error: unknown): GitCredentialRefusal {
 interface PreparedIssuance {
   /** Id of the row written in `git_credential_issuances`. */
   issuanceId: string;
-  /** Repository of the session row, on the git host. */
+  /** Repository of the session row, as the first serving connection names it. */
   repository: { owner: string; name: string };
-  /** Access to the repository's content. */
+  /** Access to the repository's content `decideGitCredential` allowed. */
+  access: 'read' | 'write';
+  /** The connections that may serve the repository, best first (never empty). */
+  servings: SourceControlServing[];
+}
+
+/** A credential and the access it carries, from one connection. */
+interface IssuedCredential {
+  credential: RepositoryCredential;
   access: 'read' | 'write';
 }
 
@@ -134,9 +146,15 @@ interface PreparedIssuance {
  * - the session must be attached to the sandbox of the runner token;
  * - `decideGitCredential` says whether it may have a credential and with
  *   which access (read to fetch; write to push, for a worker with a branch);
- * - the credential is for the repository of the session row, and only when
- *   that URL is on the server's git host (`GitHostProvider.repositoryOf`):
- *   git sends a credential to the host of the URL it asked about;
+ * - the credential is for the repository of the session row, and only from
+ *   a source control connection on that URL's host
+ *   (`SourceControlRegistry.forRepository`): git sends a credential to the
+ *   host of the URL it asked about. The next connection of the host is
+ *   tried only when the first is not installed on the repository;
+ * - its access is capped by what the connection declares
+ *   (`grantableRepositoryAccess`), and a refused push credential is
+ *   answered with a read credential, the refusal being remembered for the
+ *   repository for an hour when it concerns the repository;
  * - it carries one permission, on the repository's content, nothing else;
  * - it is the session's own: asked `exclusive`, so the git host client
  *   neither caches it nor hands it to anyone else;
@@ -159,7 +177,7 @@ export class GitCredentialsService {
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
-    @Inject(GIT_HOST_PROVIDER) private readonly gitHost: GitHostProvider,
+    @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('git-credentials');
@@ -196,18 +214,14 @@ export class GitCredentialsService {
     }
     const repository = `${prepared.repository.owner}/${prepared.repository.name}`;
     let answer: GitCredentialResponse;
+    let served: { connectionId: string; access: 'read' | 'write' };
     try {
-      const credential = await this.gitHost.issueRepositoryCredential({
-        repository: prepared.repository,
-        permissions: { contents: prepared.access },
-        fresh: request.fresh,
-        exclusive: true,
-        signal: AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS),
-      });
+      const issued = await this.issueFromConnections(prepared, request, fields);
       // Before anything else can see it. The provider registers it too: a
       // provider that forgot would otherwise leave it readable in events.
-      secrets.addExpiring(credential.token, credential.expiresAt);
-      answer = this.checked(request.requestId, credential, prepared.access);
+      secrets.addExpiring(issued.credential.token, issued.credential.expiresAt);
+      answer = this.checked(request.requestId, issued.credential, issued.access);
+      served = { connectionId: issued.connectionId, access: issued.access };
     } catch (error) {
       const refusal = error instanceof GitCredentialRefusal ? error : refusalOfGitHostError(error);
       this.logger.warn('git credential not issued', {
@@ -230,14 +244,129 @@ export class GitCredentialsService {
     }
     // Recorded before it is handed out: a token whose record could not be
     // completed is not answered (it is never used and expires).
-    await this.settle(prepared.issuanceId, { outcome: 'issued', expiresAt: answer.expiresAt });
+    const live = await this.settle(prepared.issuanceId, {
+      outcome: 'issued',
+      expiresAt: answer.expiresAt,
+      connectionId: served.connectionId,
+      access: served.access,
+    });
+    if (!live) {
+      // Removed while the provider issued it: recorded (the removal waits for
+      // it), never handed out.
+      this.logger.warn('git credential not handed out: its connection was removed', {
+        ...fields,
+        repository,
+        connectionId: served.connectionId,
+      });
+      throw new GitCredentialRefusal('not_configured');
+    }
     this.logger.info('git credential issued', {
       ...fields,
       repository,
-      access: prepared.access,
+      connectionId: served.connectionId,
+      access: served.access,
       expiresAt: answer.expiresAt,
     });
     return answer;
+  }
+
+  /**
+   * Asks the connections that serve the repository for a credential, the
+   * first one first, and the next one only when the first is not installed
+   * on the repository.
+   *
+   * @param prepared - The allowed request and its connections.
+   * @param request - The runner's request.
+   * @param fields - Log fields of the request.
+   * @returns The credential, its access and the connection that issued it.
+   * @throws GitCredentialRefusal `not_configured` when the connection
+   *   declares no credential; GitHostError as the connection answered (the
+   *   first refusal when every one is not installed).
+   */
+  private async issueFromConnections(
+    prepared: PreparedIssuance,
+    request: GitCredentialRequest,
+    fields: Record<string, unknown>,
+  ): Promise<IssuedCredential & { connectionId: string }> {
+    let first: GitHostError | null = null;
+    for (const serving of prepared.servings) {
+      try {
+        const issued = await this.issueFrom(serving, prepared.access, request, fields);
+        return { ...issued, connectionId: serving.provider.connectionId };
+      } catch (error) {
+        if (!(error instanceof GitHostError) || !error.notInstalled) throw error;
+        first ??= error;
+      }
+    }
+    throw first ?? new GitCredentialRefusal('not_configured');
+  }
+
+  /**
+   * Asks one connection for a credential, within what it declares.
+   *
+   * @remarks
+   * `write` needs `repository_push` and no active refusal for the
+   * repository; otherwise the credential is a read one
+   * (`grantableRepositoryAccess`). When the provider refuses a push
+   * credential (`pushCredentialFailureScope`), the same request is answered
+   * with a read credential; a refusal of the repository is recorded for an
+   * hour. "Not installed" is never a refusal: the caller tries the next
+   * connection.
+   *
+   * @param serving - The connection and the repository on it.
+   * @param asked - The access `decideGitCredential` allowed.
+   * @param request - The runner's request.
+   * @param fields - Log fields of the request.
+   * @returns The credential and its access.
+   * @throws GitCredentialRefusal `not_configured` when the connection
+   *   declares no credential; GitHostError as the provider answered.
+   */
+  private async issueFrom(
+    serving: SourceControlServing,
+    asked: 'read' | 'write',
+    request: GitCredentialRequest,
+    fields: Record<string, unknown>,
+  ): Promise<IssuedCredential> {
+    const { provider } = serving;
+    const repository = { owner: serving.repository.owner, name: serving.repository.name };
+    const pushRefused =
+      asked === 'write' && (await isPushRefused(this.db, provider.connectionId, repository));
+    const access = grantableRepositoryAccess(asked, provider, { pushRefused });
+    const credentials = provider.credentials;
+    if (access === null || credentials === null) throw new GitCredentialRefusal('not_configured');
+    const ask = (level: 'read' | 'write'): Promise<RepositoryCredential> =>
+      credentials.issueRepositoryCredential({
+        repository,
+        permissions: { contents: level },
+        fresh: request.fresh,
+        exclusive: true,
+        signal: AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS),
+      });
+    try {
+      return { credential: await ask(access), access };
+    } catch (error) {
+      if (access !== 'write' || !(error instanceof GitHostError) || error.notInstalled) throw error;
+      const scope = pushCredentialFailureScope(error.kind);
+      if (scope === null || !hasSourceControlCapability(provider, 'repository_fetch')) throw error;
+      const message = secrets.redact(error.message);
+      if (scope === 'repository') {
+        await recordPushRefusal(this.db, {
+          connectionId: provider.connectionId,
+          repository,
+          reason: error.kind,
+          message,
+        });
+      }
+      this.logger.warn('push credential refused; answering with read access', {
+        ...fields,
+        connectionId: provider.connectionId,
+        repository: `${repository.owner}/${repository.name}`,
+        kind: error.kind,
+        scope,
+        reason: message,
+      });
+      return { credential: await ask('read'), access: 'read' };
+    }
   }
 
   /**
@@ -251,11 +380,23 @@ export class GitCredentialsService {
    * @throws GitCredentialRefusal when the request is not served; nothing is
    *   recorded then.
    */
-  private prepare(
+  private async prepare(
     sandboxId: string,
     sessionId: string,
     request: GitCredentialRequest,
   ): Promise<PreparedIssuance> {
+    // The connections are read before the transaction: reading them inside
+    // it would hold one pooled connection while waiting for another, and a
+    // burst of requests could exhaust the pool. A session's repository never
+    // changes, and the transaction checks it is still the one ranked here.
+    const known = await this.db
+      .selectFrom('sessions')
+      .select('repo_url')
+      .where('id', '=', sessionId)
+      .where('sandbox_id', '=', sandboxId)
+      .executeTakeFirst();
+    const servings =
+      known?.repo_url == null ? [] : await this.registry.forRepository(known.repo_url);
     return this.db.transaction().execute(async (tx) => {
       const session = await tx
         .selectFrom('sessions')
@@ -275,11 +416,11 @@ export class GitCredentialsService {
         request,
       );
       if (!decision.allowed) throw new GitCredentialRefusal(decision.code);
-      // The repository of the session row, and only on the server's own git
-      // host: never what the request names.
-      const repository =
-        session.repo_url === null ? null : this.gitHost.repositoryOf(session.repo_url);
-      if (repository === null) throw new GitCredentialRefusal('not_configured');
+      // The repository of the session row, and only from a connection on its
+      // URL's host: never what the request names.
+      const head = session.repo_url === known?.repo_url ? servings[0] : undefined;
+      if (head === undefined) throw new GitCredentialRefusal('not_configured');
+      const repository = { owner: head.repository.owner, name: head.repository.name };
 
       // One request of a session at a time: the counts below and the row
       // inserted after them cannot interleave with another request's.
@@ -334,7 +475,8 @@ export class GitCredentialsService {
           sandbox_id: sandboxId,
           owner_id: session.owner_id,
           project_id: session.project_id,
-          git_host: this.gitHost.name,
+          git_host: head.provider.provider,
+          connection_id: head.provider.connectionId,
           repository: `${repository.owner}/${repository.name}`,
           operation: request.operation,
           access: decision.access,
@@ -344,7 +486,7 @@ export class GitCredentialsService {
           completed_at: null,
         })
         .execute();
-      return { issuanceId, repository, access: decision.access };
+      return { issuanceId, repository, access: decision.access, servings };
     });
   }
 
@@ -392,24 +534,52 @@ export class GitCredentialsService {
    * Completes the record of a request once the git host answered.
    *
    * @param issuanceId - Row written by {@link GitCredentialsService.prepare}.
-   * @param result - How the request ended.
+   * @param result - How the request ended; an issued credential also names the
+   *   connection that issued it and the access it carries.
+   * @returns False when an issued credential's connection was removed
+   *   meanwhile: the token is recorded but must not be handed out.
    */
   private async settle(
     issuanceId: string,
     result:
-      | { outcome: 'issued'; expiresAt: string }
+      | {
+          outcome: 'issued';
+          expiresAt: string;
+          connectionId: string;
+          access: 'read' | 'write';
+        }
       | { outcome: 'failed'; errorCode: GitCredentialErrorCode },
-  ): Promise<void> {
-    await this.db
-      .updateTable('git_credential_issuances')
-      .set({
-        outcome: result.outcome,
-        error_code: result.outcome === 'failed' ? result.errorCode : null,
-        token_expires_at: result.outcome === 'issued' ? result.expiresAt : null,
-        completed_at: sql<Date>`now()`,
-      })
-      .where('id', '=', issuanceId)
-      .execute();
+  ): Promise<boolean> {
+    return this.db.transaction().execute(async (tx) => {
+      // The serving connection's row, shared-locked: a removal (an update of
+      // that row) either committed before, and the token is not handed out,
+      // or waits for this transaction and then counts the issued token as
+      // outstanding. The environment's App has no row and is never removed.
+      const live =
+        result.outcome !== 'issued' ||
+        result.connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID ||
+        (await tx
+          .selectFrom('source_control_connections')
+          .select('id')
+          .where('id', '=', result.connectionId)
+          .where('removed_at', 'is', null)
+          .forShare()
+          .executeTakeFirst()) !== undefined;
+      await tx
+        .updateTable('git_credential_issuances')
+        .set({
+          outcome: result.outcome,
+          error_code: result.outcome === 'failed' ? result.errorCode : null,
+          token_expires_at: result.outcome === 'issued' ? result.expiresAt : null,
+          completed_at: sql<Date>`now()`,
+          ...(result.outcome === 'issued'
+            ? { connection_id: result.connectionId, access: result.access }
+            : {}),
+        })
+        .where('id', '=', issuanceId)
+        .execute();
+      return live;
+    });
   }
 }
 

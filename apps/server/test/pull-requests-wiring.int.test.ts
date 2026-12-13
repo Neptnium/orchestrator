@@ -63,6 +63,8 @@ function githubEnv(
     ORCH_GITHUB_APP_ID: fake.appId,
     ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
     ORCH_GITHUB_API_URL: fake.url,
+    // The host of the repositories: only a connection on it serves them.
+    ORCH_GITHUB_HOST: 'github.example',
     ...(secret === null ? {} : { ORCH_GITHUB_WEBHOOK_SECRET: secret }),
   };
 }

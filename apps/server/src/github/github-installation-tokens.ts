@@ -306,11 +306,24 @@ export class GitHubInstallationTokens {
     remember: boolean,
   ): Promise<InstallationToken> {
     const path = `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
-    const found = await this.http.request({
-      method: 'GET',
-      path: `${path}/installation`,
-      auth: this.appAuth(),
-    });
+    let found: Awaited<ReturnType<GitHubHttp['request']>>;
+    try {
+      found = await this.http.request({
+        method: 'GET',
+        path: `${path}/installation`,
+        auth: this.appAuth(),
+      });
+    } catch (error) {
+      // GitHub's own way of saying the App is not installed on the repository:
+      // the one failure after which another App of the same host may be tried.
+      if (error instanceof GitHostError && error.kind === 'not_found') {
+        throw new GitHostError('not_found', error.message, {
+          status: error.status,
+          notInstalled: true,
+        });
+      }
+      throw error;
+    }
     const installation = parseGitHub(InstallationSchema, found.body, 'installation');
     const lacking = lackingPermission(permissions, installation.permissions);
     if (lacking !== null) {

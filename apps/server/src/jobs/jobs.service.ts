@@ -40,6 +40,16 @@ export interface JobPayloads {
   'pull_request.sync': { sessionId: string };
   /** Delete attachments nothing will use, with their blobs (`AttachmentRetentionService`). */
   'attachments.retain': Record<string, never>;
+  /**
+   * Check source control connections with the provider (`SourceControlService`):
+   * `scan`, every connection not checked for an hour; or one connection.
+   */
+  'source_control.check': { stage: 'scan' } | { connectionId: string };
+  /**
+   * Delete removed source control connections whose sandbox tokens are
+   * settled (`SourceControlService`): every one, or one.
+   */
+  'source_control.cleanup': { stage: 'scan' } | { connectionId: string };
 }
 
 /** Name of a job queue. */
@@ -65,6 +75,8 @@ const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> =
   'pull_request.open': { retryLimit: 3, expireInSeconds: 180 },
   'pull_request.sync': { retryLimit: 2, expireInSeconds: 120 },
   'attachments.retain': { retryLimit: 3, expireInSeconds: 120 },
+  'source_control.check': { retryLimit: 2, expireInSeconds: 600 },
+  'source_control.cleanup': { retryLimit: 5, expireInSeconds: 300 },
 };
 
 /**
@@ -104,6 +116,8 @@ export class JobsService {
     await boss.schedule('notifications.retain', '17 * * * *', {});
     await boss.schedule('attachments.retain', '*/5 * * * *', {});
     await boss.schedule('automations.retain', '43 * * * *', {});
+    await boss.schedule('source_control.check', '*/15 * * * *', { stage: 'scan' });
+    await boss.schedule('source_control.cleanup', '*/15 * * * *', { stage: 'scan' });
     this.boss = boss;
   }
 

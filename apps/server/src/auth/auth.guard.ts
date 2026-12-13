@@ -112,6 +112,23 @@ function assertSameOrigin(request: Request, publicOrigin: string | null): void {
   }
 }
 
+/**
+ * Returns the browser-facing origin of a request: the configured public
+ * origin, else the origin the request itself was made to.
+ *
+ * @remarks
+ * What the server puts in the URLs it gives a provider (a GitHub App's
+ * pages, a GitLab redirect URI). The request policy has already checked a
+ * write's `Origin` against the same value.
+ *
+ * @param request - The request.
+ * @param publicOrigin - `ORCH_PUBLIC_ORIGIN`, or null.
+ * @returns The origin, or null when the request's host header is unusable.
+ */
+export function browserOrigin(request: Request, publicOrigin: string | null): string | null {
+  return publicOrigin ?? directOrigin(request) ?? null;
+}
+
 function directOrigin(request: Request): string | undefined {
   const host = request.headers.host;
   if (host === undefined || /[/\\?#@,\s]/.test(host)) return undefined;

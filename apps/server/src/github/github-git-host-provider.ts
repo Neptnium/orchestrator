@@ -9,6 +9,8 @@ import {
   type GitHostProvider,
   type NewPullRequest,
   type PullRequest,
+  type PullRequestChecks,
+  type PullRequestChecksOptions,
   type PullRequestCommit,
   type PullRequestDetails,
   type PullRequestHeadQuery,
@@ -449,6 +451,43 @@ export class GitHubGitHostProvider implements GitHostProvider {
     return toCombinedStatus(
       pages.map((page) => parseGitHub(CombinedStatusSchema, page, 'combined status')),
     );
+  }
+
+  /**
+   * Reads the checks of a pull request: the check runs and the combined
+   * status of its head commit (`checksSource` of kind `commit`), one after
+   * the other, as the sync always did.
+   *
+   * @param repository - The repository.
+   * @param pullRequest - The pull request just read, with its checks source.
+   * @param options - Abort signal, validators, and the part reader that
+   *   leaves out a part the App may not read.
+   * @returns The check runs and the status; both null for a source of kind
+   *   `none`.
+   */
+  async listPullRequestChecks(
+    repository: RepositoryRef,
+    pullRequest: Pick<PullRequestDetails, 'number' | 'checksSource'>,
+    options: PullRequestChecksOptions = {},
+  ): Promise<PullRequestChecks> {
+    const source = pullRequest.checksSource;
+    if (source.kind !== 'commit') return { checkRuns: null, status: null };
+    const readPart =
+      options.readPart ??
+      (<T>(_part: 'checkRuns' | 'statuses', read: () => Promise<T>): Promise<T | null> => read());
+    const checkRuns = await readPart('checkRuns', () =>
+      this.listCheckRuns(repository, source.sha, {
+        signal: options.signal,
+        onValidator: options.onCheckRunsValidator,
+      }),
+    );
+    const status = await readPart('statuses', () =>
+      this.getCombinedStatus(repository, source.sha, {
+        signal: options.signal,
+        onValidator: options.onStatusValidator,
+      }),
+    );
+    return { checkRuns, status };
   }
 
   /**

@@ -40,6 +40,17 @@ import { GitCredentialsService } from './git-credentials/git-credentials.service
 import { RunnerGitController } from './git-credentials/runner-git.controller.js';
 import { createGitHostProvider } from './git-host/create-git-host-provider.js';
 import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
+import { GitHubAppController } from './github/github-app.controller.js';
+import { GitHubAppFlowService } from './github/github-app-flow.service.js';
+import { GitHubSourceControlKit } from './github/github-source-control-kit.js';
+import {
+  SOURCE_CONTROL_PROVIDER_KITS,
+  type SourceControlProviderKit,
+} from './source-control/source-control-kit.js';
+import { SourceControlRegistry } from './source-control/source-control-registry.js';
+import { SourceControlController } from './source-control/source-control.controller.js';
+import { SourceControlService } from './source-control/source-control.service.js';
+import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { HealthController } from './health/health.controller.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
@@ -147,6 +158,8 @@ export class AppModule {
         RunnerEnvironmentController,
         RunnerAgentCredentialController,
         CuesController,
+        SourceControlController,
+        GitHubAppController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: config },
@@ -165,6 +178,18 @@ export class AppModule {
           provide: GIT_HOST_PROVIDER,
           useFactory: () => createGitHostProvider(config.gitHost, logger.child('git-host')),
         },
+        GitHubSourceControlKit,
+        GitHubAppFlowService,
+        {
+          provide: SOURCE_CONTROL_PROVIDER_KITS,
+          inject: [GitHubSourceControlKit],
+          useFactory: (github: GitHubSourceControlKit): readonly SourceControlProviderKit[] => [
+            github,
+          ],
+        },
+        SourceControlSecrets,
+        SourceControlRegistry,
+        SourceControlService,
         { provide: APP_GUARD, useClass: AuthGuard },
         AuthService,
         SetupService,

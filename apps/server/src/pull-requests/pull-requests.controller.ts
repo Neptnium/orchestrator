@@ -83,26 +83,32 @@ export class PullRequestsController {
    * @returns The `PullRequestDetail`.
    * @throws NotFoundException when the session is absent or owned by someone
    *   else, or has no pull request.
-   * @throws HttpException 501 with the code `not_configured` when the server
-   *   has no git host.
+   * @throws HttpException 501 with the code `not_configured` when the
+   *   session has no stored pull request and no source control connection
+   *   serves its repository.
    */
   @Get(':id/pull-request')
   async get(@CurrentUser() user: Me, @Param('id') id: string): Promise<PullRequestDetail> {
     const sessionId = parseInput(IdSchema, id);
     await this.sessions.get(user, sessionId);
-    if (!this.pullRequests.configured) {
+    // The stored copy if there is one, whichever connection serves it now.
+    const detail = await this.pullRequests.detail(sessionId);
+    if (detail !== null) return detail;
+    const served = await this.pullRequests.servesSession(sessionId);
+    if (served !== 'served') {
       const statusCode = PULL_REQUEST_ERROR_HTTP_STATUS.not_configured;
       const body: PullRequestApiError = {
         statusCode,
         error: 'Not Implemented',
-        message: 'No git host is configured on this server',
+        message:
+          served === 'no_connection'
+            ? 'No git host is configured on this server'
+            : "No source control connection serves this session's repository",
         code: 'not_configured',
       };
       throw new HttpException(body, statusCode);
     }
-    const detail = await this.pullRequests.detail(sessionId);
-    if (detail === null) throw new NotFoundException('The session has no pull request');
-    return detail;
+    throw new NotFoundException('The session has no pull request');
   }
 
   /**

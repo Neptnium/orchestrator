@@ -1,3 +1,5 @@
+import type { PullRequestChecksSource } from '@app/protocol';
+
 /** Injection token of the configured {@link GitHostProvider}. */
 export const GIT_HOST_PROVIDER = Symbol('GIT_HOST_PROVIDER');
 
@@ -201,6 +203,12 @@ export interface PullRequestDetails extends PullRequest {
   deletions: number | null;
   /** Files changed; null when the host does not report it. */
   changedFiles: number | null;
+  /**
+   * Where the checks of this pull request are read
+   * ({@link GitHostProvider.listPullRequestChecks}): its head commit on
+   * GitHub, its head pipeline on GitLab, or none.
+   */
+  checksSource: PullRequestChecksSource;
 }
 
 /** Selects pull requests by their head branch. */
@@ -312,6 +320,38 @@ export interface CombinedStatus {
   statuses: CommitStatus[];
 }
 
+/**
+ * The checks of a pull request, read from its {@link PullRequestChecksSource}.
+ *
+ * @remarks
+ * The shapes of a commit's checks: check runs and the combined commit
+ * status. A part is null when the server's identity may not read it (a
+ * permission the host refused), so the caller leaves it out instead of
+ * failing the whole read.
+ */
+export interface PullRequestChecks {
+  /** The latest check run of each name; null when they could not be read. */
+  checkRuns: CheckRun[] | null;
+  /** The combined commit status; null when it could not be read. */
+  status: CombinedStatus | null;
+}
+
+/** Options of {@link GitHostProvider.listPullRequestChecks}. */
+export interface PullRequestChecksOptions {
+  /** Aborts the reads. */
+  signal?: AbortSignal;
+  /** Receives the validator of the check runs answer (see {@link GitHostCallOptions.onValidator}). */
+  onCheckRunsValidator?: (validator: string | null) => void;
+  /** Receives the validator of the commit statuses answer. */
+  onStatusValidator?: (validator: string | null) => void;
+  /**
+   * Reads one part, or skips it: called with the part and its read; returns
+   * the part's value, or null to leave it out (a permission the server's
+   * identity lacks). Without it every part is read and every failure thrown.
+   */
+  readPart?: <T>(part: 'checkRuns' | 'statuses', read: () => Promise<T>) => Promise<T | null>;
+}
+
 /** A review of a pull request. */
 export interface Review {
   /** Host identifier. */
@@ -408,18 +448,29 @@ export class GitHostError extends Error {
    *
    * @param kind - Failure category.
    * @param message - Human-readable reason, free of credentials.
-   * @param details - HTTP status and retry time, when known.
+   * @param details - HTTP status and retry time, when known, and whether the
+   *   host said the identity is not installed on the repository.
    */
+  /**
+   * True when the host said that the server's identity is not installed on
+   * the repository (GitHub's 404 to `GET /repos/{owner}/{repo}/installation`,
+   * with `kind` `not_found`): the server may then try the next connection of
+   * the same host (docs/protocol.md, "Which connection serves a
+   * repository"). Any other failure is that connection's answer.
+   */
+  readonly notInstalled: boolean;
+
   constructor(
     kind: GitHostErrorKind,
     message: string,
-    details: { status?: number | null; retryAt?: Date | null } = {},
+    details: { status?: number | null; retryAt?: Date | null; notInstalled?: boolean } = {},
   ) {
     super(message);
     this.name = 'GitHostError';
     this.kind = kind;
     this.status = details.status ?? null;
     this.retryAt = details.retryAt ?? null;
+    this.notInstalled = details.notInstalled ?? false;
   }
 }
 
@@ -526,6 +577,22 @@ export interface GitHostProvider {
     ref: string,
     options?: GitHostCallOptions,
   ): Promise<CombinedStatus>;
+
+  /**
+   * Reads the checks of a pull request from its `checksSource`
+   * ({@link PullRequestDetails.checksSource}): the head commit's check runs
+   * and statuses on GitHub, the head pipeline's jobs on GitLab. Both parts
+   * are null for a source of kind `none`.
+   *
+   * @remarks
+   * The pull request sync calls it with the pull request it just read, never
+   * with a branch's head alone (docs/protocol.md, "The server side").
+   */
+  listPullRequestChecks(
+    repository: RepositoryRef,
+    pullRequest: Pick<PullRequestDetails, 'number' | 'checksSource'>,
+    options?: PullRequestChecksOptions,
+  ): Promise<PullRequestChecks>;
 
   /** Lists the reviews of a pull request, oldest first. */
   listReviews(

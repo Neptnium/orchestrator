@@ -10,8 +10,23 @@ import { GitHostError, type GitHostProvider } from './git-host-provider.js';
  * `not_configured` {@link GitHostError}.
  */
 export class UnconfiguredGitHostProvider implements GitHostProvider {
-  readonly name = 'none';
-  readonly configured = false;
+  readonly name: string;
+  readonly configured: boolean;
+  private readonly failure: () => GitHostError;
+
+  /**
+   * Builds the provider.
+   *
+   * @param options - `name` (default `none`) and `configured` (default
+   *   false) as the provider reports them, and `failure`, the error every
+   *   operation rejects with (default `not_configured`). A connection whose
+   *   client cannot be built uses another failure.
+   */
+  constructor(options: { name?: string; configured?: boolean; failure?: () => GitHostError } = {}) {
+    this.name = options.name ?? 'none';
+    this.configured = options.configured ?? false;
+    this.failure = options.failure ?? notConfigured;
+  }
 
   /**
    * No URL designates a repository of a host that is not configured.
@@ -28,7 +43,7 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   issueRepositoryCredential(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -37,7 +52,7 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   getRepository(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -46,7 +61,7 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   getBranch(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -55,7 +70,7 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   getPullRequest(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -64,7 +79,7 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   findPullRequestsByHead(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -73,7 +88,7 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   createPullRequest(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -82,7 +97,7 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   listPullRequestCommits(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -91,7 +106,7 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   listCheckRuns(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -100,7 +115,16 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   getCombinedStatus(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
+  }
+
+  /**
+   * Always fails.
+   *
+   * @returns Never resolves.
+   */
+  listPullRequestChecks(): Promise<never> {
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -109,7 +133,7 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   listReviews(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 
   /**
@@ -118,12 +142,18 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   listReviewComments(): Promise<never> {
-    return refuse();
+    return Promise.reject(this.failure());
   }
 }
 
-function refuse(): Promise<never> {
-  return Promise.reject(
-    new GitHostError('not_configured', 'No git host is configured on this server (ORCH_GIT_HOST)'),
+/**
+ * Builds the error of a server without a git host.
+ *
+ * @returns A `not_configured` error.
+ */
+function notConfigured(): GitHostError {
+  return new GitHostError(
+    'not_configured',
+    'No git host is configured on this server (ORCH_GIT_HOST)',
   );
 }

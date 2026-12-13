@@ -1,0 +1,292 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  rankSourceControlConnections,
+  type SourceControlCoverage,
+  type SourceControlRepository,
+} from '@app/protocol';
+import { JsonLogger, LOGGER } from '../common/logger.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { GitHostError, type GitHostProvider } from '../git-host/git-host-provider.js';
+import { UnconfiguredGitHostProvider } from '../git-host/unconfigured-git-host-provider.js';
+import {
+  SOURCE_CONTROL_PROVIDER_KITS,
+  type SourceControlProviderKit,
+} from './source-control-kit.js';
+import { gitSourceControlProvider, type SourceControlProvider } from './source-control-provider.js';
+import {
+  candidateOf,
+  recordOfRow,
+  type SourceControlConnectionRecord,
+} from './source-control-records.js';
+
+/** A connection that may serve a repository, with the repository on its provider. */
+export interface SourceControlServing {
+  /** The connection's provider. */
+  provider: SourceControlProvider;
+  /** The repository, as the connection's provider names it. */
+  repository: SourceControlRepository;
+  /** How well the connection is known to reach it. */
+  coverage: SourceControlCoverage;
+}
+
+/** A connection that may serve a repository, before its client is built. */
+export interface SourceControlRecordMatch {
+  /** The connection. */
+  record: SourceControlConnectionRecord;
+  /** The repository, as the connection's provider names it. */
+  repository: SourceControlRepository;
+  /** How well the connection is known to reach it. */
+  coverage: SourceControlCoverage;
+}
+
+/**
+ * Orders connections for a repository URL, best first, without building
+ * their clients (`rankSourceControlConnections`).
+ *
+ * @param repoUrl - Repository URL of a project or session.
+ * @param records - Connections, from {@link SourceControlRegistry.connections}.
+ * @returns The connections of the URL's host, best first.
+ */
+export function rankRecords(
+  repoUrl: string,
+  records: readonly SourceControlConnectionRecord[],
+): SourceControlRecordMatch[] {
+  return rankSourceControlConnections(
+    repoUrl,
+    records.map((record) => ({ ...candidateOf(record), record })),
+  ).map((match) => ({
+    record: match.connection.record,
+    repository: match.repository,
+    coverage: match.coverage,
+  }));
+}
+
+/** Message of the error a repository without a connection gets. */
+const NOT_CONFIGURED_MESSAGE = 'No source control connection serves this repository';
+
+/**
+ * Chooses which connection serves a repository, and builds its client.
+ *
+ * @remarks
+ * Replaces the single `GIT_HOST_PROVIDER` (docs/protocol.md, "The server
+ * side"). Each use reads the connections from Postgres, adds the ones the
+ * kits declare from the environment (the `ORCH_GITHUB_*` App), and ranks
+ * them with `rankSourceControlConnections`: same host or nothing, then
+ * coverage of the repository itself, then the settings before the
+ * environment, then the oldest. The choice is never stored. Clients are
+ * cached per connection id and `updatedAt`, which only holds rebuildable
+ * state (tokens, ETags).
+ */
+@Injectable()
+export class SourceControlRegistry {
+  private readonly logger: JsonLogger;
+  private readonly kits: ReadonlyMap<string, SourceControlProviderKit>;
+  private readonly clients = new Map<string, { key: number; git: Promise<GitHostProvider> }>();
+
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(SOURCE_CONTROL_PROVIDER_KITS) kits: readonly SourceControlProviderKit[],
+    @Inject(LOGGER) logger: JsonLogger,
+  ) {
+    this.logger = logger.child('source-control');
+    this.kits = new Map(kits.map((kit) => [kit.provider, kit]));
+  }
+
+  /**
+   * Returns the kit of a provider.
+   *
+   * @param provider - The provider.
+   * @returns Its kit, or null when this server has none (a provider it does not know).
+   */
+  kit(provider: string): SourceControlProviderKit | null {
+    return this.kits.get(provider) ?? null;
+  }
+
+  /**
+   * Lists the connections in use: the stored ones that are not removed, and
+   * the environment's, oldest first.
+   *
+   * @param db - Connection or transaction; the registry's own by default.
+   * @returns The connections.
+   */
+  async connections(db: DbOrTx = this.db): Promise<SourceControlConnectionRecord[]> {
+    const rows = await db
+      .selectFrom('source_control_connections')
+      .selectAll()
+      .where('removed_at', 'is', null)
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
+    const stored = rows.map(recordOfRow);
+    const environment = [...this.kits.values()].flatMap(
+      (kit) => kit.environmentConnections?.() ?? [],
+    );
+    return [...stored, ...environment].sort(
+      (a, b) =>
+        a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+  }
+
+  /**
+   * Reads one connection in use.
+   *
+   * @param id - Connection id.
+   * @param db - Connection or transaction; the registry's own by default.
+   * @returns The connection, or null when there is none (or it was removed).
+   */
+  async connection(
+    id: string,
+    db: DbOrTx = this.db,
+  ): Promise<SourceControlConnectionRecord | null> {
+    for (const kit of this.kits.values()) {
+      const found = kit.environmentConnections?.().find((record) => record.id === id);
+      if (found !== undefined) return found;
+    }
+    const row = await db
+      .selectFrom('source_control_connections')
+      .selectAll()
+      .where('id', '=', id)
+      .where('removed_at', 'is', null)
+      .executeTakeFirst();
+    return row === undefined ? null : recordOfRow(row);
+  }
+
+  /**
+   * Tells whether any connection is in use, so the pull request sync knows
+   * whether there is anything to follow.
+   *
+   * @returns True when one is.
+   */
+  async hasConnections(): Promise<boolean> {
+    for (const kit of this.kits.values()) {
+      if ((kit.environmentConnections?.().length ?? 0) > 0) return true;
+    }
+    const row = await this.db
+      .selectFrom('source_control_connections')
+      .select('id')
+      .where('removed_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /**
+   * Orders the connections that may serve a repository URL, best first,
+   * with their providers.
+   *
+   * @param repoUrl - Repository URL of a project or session.
+   * @returns The connections of the URL's host; empty when none is
+   *   (`not_configured`).
+   */
+  async forRepository(repoUrl: string): Promise<SourceControlServing[]> {
+    const servings: SourceControlServing[] = [];
+    for (const match of rankRecords(repoUrl, await this.connections())) {
+      servings.push({
+        provider: await this.provider(match.record),
+        repository: match.repository,
+        coverage: match.coverage,
+      });
+    }
+    return servings;
+  }
+
+  /**
+   * Runs an operation on the connection that serves a repository, moving to
+   * the next one only when the provider says the connection is not
+   * installed on the repository (`GitHostError.notInstalled`).
+   *
+   * @remarks
+   * Any other failure is that connection's answer: no silent switch on an
+   * outage. When every connection is refused, the first one's refusal is
+   * thrown (`repository_unavailable`, which says more than
+   * `not_configured`).
+   *
+   * @param repoUrl - Repository URL of a project or session.
+   * @param use - The operation, given the serving connection.
+   * @returns What `use` returned.
+   * @throws GitHostError `not_configured` when no connection is on the URL's
+   *   host, and whatever `use` threw.
+   */
+  async useRepository<T>(
+    repoUrl: string,
+    use: (serving: SourceControlServing) => Promise<T>,
+  ): Promise<T> {
+    const servings = await this.forRepository(repoUrl);
+    if (servings.length === 0) throw new GitHostError('not_configured', NOT_CONFIGURED_MESSAGE);
+    let first: GitHostError | null = null;
+    for (const serving of servings) {
+      try {
+        return await use(serving);
+      } catch (error) {
+        if (!(error instanceof GitHostError) || !error.notInstalled) throw error;
+        first ??= error;
+        this.logger.info('connection not installed on the repository; trying the next one', {
+          connectionId: serving.provider.connectionId,
+          repository: `${serving.repository.owner}/${serving.repository.name}`,
+        });
+      }
+    }
+    throw first ?? new GitHostError('not_configured', NOT_CONFIGURED_MESSAGE);
+  }
+
+  /**
+   * Builds (or reuses) the provider of a connection.
+   *
+   * @param record - The connection.
+   * @returns Its provider. A connection whose kit is missing or whose client
+   *   cannot be built answers every operation with a `GitHostError`.
+   */
+  async provider(record: SourceControlConnectionRecord): Promise<SourceControlProvider> {
+    return gitSourceControlProvider(record, await this.git(record));
+  }
+
+  /**
+   * Builds (or reuses) the provider of a connection by id.
+   *
+   * @param id - Connection id.
+   * @returns Its provider, or null when the connection is not in use.
+   */
+  async providerById(id: string): Promise<SourceControlProvider | null> {
+    const record = await this.connection(id);
+    return record === null ? null : this.provider(record);
+  }
+
+  /**
+   * Forgets the client of a connection, so the next use builds it again.
+   *
+   * @param id - Connection id.
+   */
+  forget(id: string): void {
+    this.clients.delete(id);
+  }
+
+  private async git(record: SourceControlConnectionRecord): Promise<GitHostProvider> {
+    const key = record.updatedAt.getTime();
+    const cached = this.clients.get(record.id);
+    if (cached?.key === key) return cached.git;
+    const kit = this.kits.get(record.provider);
+    const git =
+      kit === undefined
+        ? Promise.resolve<GitHostProvider>(new UnconfiguredGitHostProvider())
+        : kit.build(record).catch((error: unknown) => {
+            this.logger.warn('source control connection cannot be used', {
+              connectionId: record.id,
+              provider: record.provider,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            // Not cached: the next use tries again (a key restored, a secret replaced).
+            this.clients.delete(record.id);
+            return new UnconfiguredGitHostProvider({
+              name: record.provider,
+              configured: true,
+              failure: () =>
+                new GitHostError(
+                  'unauthorized',
+                  'The server cannot open the secrets of this source control connection',
+                ),
+            });
+          });
+    this.clients.set(record.id, { key, git });
+    return git;
+  }
+}

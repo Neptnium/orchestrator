@@ -1,3 +1,4 @@
+import { GitShaSchema } from '@app/protocol';
 import { z } from 'zod';
 import {
   type CheckRun,
@@ -282,6 +283,10 @@ export function toPullRequestDetails(
     additions: raw.additions ?? null,
     deletions: raw.deletions ?? null,
     changedFiles: raw.changed_files ?? null,
+    // GitHub's checks belong to the head commit (docs/protocol.md, "The server side").
+    checksSource: GitShaSchema.safeParse(raw.head.sha).success
+      ? { kind: 'commit', sha: raw.head.sha }
+      : { kind: 'none' },
   };
 }
 

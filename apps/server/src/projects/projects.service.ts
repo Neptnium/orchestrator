@@ -22,6 +22,8 @@ import {
 } from '../project-settings/project-settings.service.js';
 import type { Actor } from '../sessions/sessions.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
+import { describeSourceControl } from '../source-control/project-source-control.js';
+import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import { DefaultBranchResolver } from './default-branch.js';
 import { toProject } from './mappers.js';
 
@@ -45,7 +47,32 @@ export class ProjectsService {
     @Inject(DefaultBranchResolver) private readonly branches: DefaultBranchResolver,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(ProjectSettingsService) private readonly settings: ProjectSettingsService,
+    @Inject(SourceControlRegistry) private readonly sourceControl: SourceControlRegistry,
   ) {}
+
+  /**
+   * Adds to projects the connection that serves each repository
+   * (`Project.sourceControl`), as the ranking stands now.
+   *
+   * @param projects - Projects as stored.
+   * @returns The same projects with `sourceControl`.
+   */
+  private async withSourceControl(projects: Project[]): Promise<Project[]> {
+    const described = await describeSourceControl(
+      this.db,
+      this.sourceControl,
+      projects.map((project) => project.repoUrl),
+    );
+    return projects.map((project) => ({
+      ...project,
+      sourceControl: described.get(project.repoUrl) ?? null,
+    }));
+  }
+
+  private async oneWithSourceControl(project: Project): Promise<Project> {
+    const [described] = await this.withSourceControl([project]);
+    return described ?? project;
+  }
 
   /**
    * Creates a project.
@@ -81,7 +108,7 @@ export class ProjectsService {
       .returningAll()
       .executeTakeFirstOrThrow();
     this.bus.publish('project.changed', { projectId: row.id });
-    return toProject(row);
+    return this.oneWithSourceControl(toProject(row));
   }
 
   /**
@@ -101,9 +128,11 @@ export class ProjectsService {
       .selectAll()
       .where('owner_id', '=', actor.id)
       .execute();
-    return rows
-      .sort((a, b) => NAME_ORDER.compare(a.name, b.name) || a.id.localeCompare(b.id))
-      .map(toProject);
+    return this.withSourceControl(
+      rows
+        .sort((a, b) => NAME_ORDER.compare(a.name, b.name) || a.id.localeCompare(b.id))
+        .map(toProject),
+    );
   }
 
   /**
@@ -115,7 +144,7 @@ export class ProjectsService {
    * @throws NotFoundException when absent or owned by someone else.
    */
   async get(actor: Actor, projectId: string): Promise<Project> {
-    return toProject(await this.requireOwned(actor, projectId));
+    return this.oneWithSourceControl(toProject(await this.requireOwned(actor, projectId)));
   }
 
   /**
@@ -193,7 +222,7 @@ export class ProjectsService {
       return updated;
     });
     this.bus.publish('project.changed', { projectId });
-    return toProject(row);
+    return this.oneWithSourceControl(toProject(row));
   }
 
   /**

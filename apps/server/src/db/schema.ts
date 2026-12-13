@@ -16,6 +16,8 @@ import type {
   SessionAutomation,
   SessionRole,
   SessionStatus,
+  SourceControlAccountReach,
+  SourceControlLimitation,
 } from '@app/protocol';
 import type { UsageReportsTable } from '../usage/usage-projection.js';
 import type {
@@ -279,6 +281,116 @@ export interface GitCredentialIssuancesTable {
   token_expires_at: NullableTimestamp;
   created_at: GeneratedTimestamp;
   completed_at: NullableTimestamp;
+  /** Source control connection that issued the token; null before `0023` or without one. */
+  connection_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The provider's own id of the token, when the provider can revoke it by id. */
+  provider_token_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The provider's kind of token (for example a deploy token), with `provider_token_id`. */
+  provider_token_kind: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The provider's project the token belongs to, with `provider_token_id`. */
+  provider_project_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** When the provider itself stops accepting the token, when it differs from `token_expires_at`. */
+  provider_expires_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  /** When the token became unusable for sure (revoked, confirmed absent, or expired). */
+  revocation_settled_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+}
+
+/**
+ * Table `source_control_connections`: the provider accounts connected from
+ * the settings (migration `0023-source-control-connections`).
+ *
+ * @remarks
+ * `details` is the provider-specific part without a secret and without its
+ * `provider` field; `reach` is what the connection is known to reach
+ * (`SourceControlAccountReach[]`), null when it reaches whatever its user
+ * can. JSON columns are written as JSON text and read parsed.
+ */
+export interface SourceControlConnectionsTable {
+  id: string;
+  provider: string;
+  vcs: string;
+  base_url: string;
+  display_name: string;
+  status: 'connected' | 'action_required' | 'error';
+  status_reason: string | null;
+  status_message: string | null;
+  details: ColumnType<Record<string, unknown>, string, string>;
+  capabilities: ColumnType<string[], string, string>;
+  limitations: ColumnType<SourceControlLimitation[], string, string>;
+  reach: ColumnType<SourceControlAccountReach[] | null, string | null, string | null>;
+  created_by: string | null;
+  created_at: GeneratedTimestamp;
+  /** Changes when the configuration or the secrets change, not at each check. */
+  updated_at: GeneratedTimestamp;
+  checked_at: NullableTimestamp;
+  /** Out of use since then; deleted once its sandbox tokens are settled. */
+  removed_at: NullableTimestamp;
+}
+
+/** Table `source_control_secrets`: one sealed secret per connection and name. */
+export interface SourceControlSecretsTable {
+  connection_id: string;
+  name: string;
+  /** Envelope of `environment-cipher.ts` (purpose `source_control`). */
+  sealed: Buffer;
+  /** Id of the key that sealed it. */
+  key_id: string;
+  updated_at: GeneratedTimestamp;
+}
+
+/** Table `source_control_states`: the single-use states of connection flows. */
+export interface SourceControlStatesTable {
+  /** SHA-256 of the state; the state itself is never stored. */
+  state_hash: Buffer;
+  /** The admin who started the flow. */
+  user_id: string;
+  provider: string;
+  /** The connection the flow is about (reserved before its row exists for a GitHub App). */
+  connection_id: string;
+  base_url: string;
+  /** GitHub organisation that will own the App; null for the admin's own account. */
+  organization: string | null;
+  /** Sealed PKCE verifier (GitLab), with the id of its key. */
+  verifier_sealed: Buffer | null;
+  verifier_key_id: string | null;
+  expires_at: Timestamp;
+  /** When a callback consumed it; null while unused. */
+  used_at: NullableTimestamp;
+  created_at: GeneratedTimestamp;
+}
+
+/**
+ * Table `github_manifest_forms`: the manifest of each GitHub App creation
+ * in progress, served once as the form posted to GitHub (migration
+ * `0024-source-control-github-manifests`).
+ */
+export interface GitHubManifestFormsTable {
+  /** The flow's state (`source_control_states.state_hash`). */
+  state_hash: Buffer;
+  /** The manifest, as `buildGitHubAppManifest` wrote it. */
+  manifest: ColumnType<Record<string, unknown>, string, string>;
+  /** When the form page was served; null before. */
+  served_at: NullableTimestamp;
+}
+
+/** Table `source_control_push_refusals`: the last refusal of push credentials per repository. */
+export interface SourceControlPushRefusalsTable {
+  connection_id: string;
+  /** `owner/name`, lowercase. */
+  repository: string;
+  refused_at: Timestamp;
+  /** `GitHostError.kind` of the refusal. */
+  reason: string;
+  /** The provider's words, redacted; null when none. */
+  message: string | null;
 }
 
 /**
@@ -429,6 +541,11 @@ export interface Database extends NotificationTables {
   usage_reports: UsageReportsTable;
   review_runs: ReviewRunsTable;
   git_credential_issuances: GitCredentialIssuancesTable;
+  source_control_connections: SourceControlConnectionsTable;
+  source_control_secrets: SourceControlSecretsTable;
+  source_control_states: SourceControlStatesTable;
+  source_control_push_refusals: SourceControlPushRefusalsTable;
+  github_manifest_forms: GitHubManifestFormsTable;
   session_branches: SessionBranchesTable;
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;
   orchestrator_requests: OrchestratorRequestsTable;

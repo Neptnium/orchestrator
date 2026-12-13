@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
+  ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
   type EventBody,
   EventsPageSchema,
   GIT_CREDENTIAL_FRESH_INTERVAL_MS,
@@ -23,7 +24,10 @@ import {
   GIT_CREDENTIAL_RATE_WINDOW_MS,
 } from '../src/git-credentials/git-credentials.service.js';
 import { secrets } from '../src/common/secrets.js';
+import { GIT_HOST_PROVIDER, type GitHostProvider } from '../src/git-host/git-host-provider.js';
+import { GitHubSourceControlKit } from '../src/github/github-source-control-kit.js';
 import type { RunningServer } from '../src/server.js';
+import { SourceControlService } from '../src/source-control/source-control.service.js';
 import { FakeGitHub, type FakeRepository } from './fake-github.js';
 import {
   ApiClient,
@@ -749,10 +753,12 @@ describe('git credentials on a server with a GitHub App', () => {
     expect((rows[0]?.completed_at as Date).getTime()).toBeGreaterThan(before - 5000);
     expect((rows[0]?.token_expires_at as Date).toISOString()).toBe(issued.expiresAt);
     expect(rows[1]).toMatchObject({ operation: 'push', access: 'write', fresh: true });
-    // The record has no place for a token.
+    // The record has no place for a token: the provider_* columns hold the
+    // provider's own id, kind, project and expiry of a token it can revoke.
     expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
       'access',
       'completed_at',
+      'connection_id',
       'created_at',
       'error_code',
       'fresh',
@@ -762,12 +768,20 @@ describe('git credentials on a server with a GitHub App', () => {
       'outcome',
       'owner_id',
       'project_id',
+      'provider_expires_at',
+      'provider_project_id',
+      'provider_token_id',
+      'provider_token_kind',
       'repository',
       'request_id',
+      'revocation_settled_at',
       'sandbox_id',
       'session_id',
       'token_expires_at',
     ]);
+    // Issued by the environment's App.
+    expect(rows[0]?.connection_id).toBe(ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID);
+    expect(rows[0]?.provider_token_id).toBeNull();
   });
 
   it('redacts an issued token from the events its sandbox sends', async () => {
@@ -1018,6 +1032,123 @@ describe('git credentials on a server with a GitHub App', () => {
 
   // After every test that needs a credential: a rate limit of the host holds
   // back every later request of the App until it ends, as the client intends.
+  it('answers a refused push with read access, remembers the refusal and shows it', async () => {
+    // An installation that may read the content of its repositories, not write it.
+    fake.addInstallation({
+      account: 'readers',
+      permissions: { metadata: 'read', contents: 'read', pull_requests: 'write' },
+    });
+    const tool = fake.addRepository({ owner: 'readers', name: 'tool' });
+    const toolUrl = 'https://github.example/readers/tool';
+    const readers = await api.json<Project>('POST', '/api/projects', {
+      name: 'Tool',
+      repoUrl: toolUrl,
+      defaultBranch: 'main',
+    });
+    expect(readers.sourceControl).toMatchObject({
+      connectionId: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+      provider: 'github',
+      vcs: 'git',
+    });
+    expect(readers.sourceControl?.capabilities).toContain('repository_push');
+    const from = await attached({ name: 'push to a reader', projectId: readers.id });
+
+    const first = await credential(from, { repoUrl: toolUrl });
+    expect(first.status).toBe(200);
+    expect(fake.tokens.find((token) => token.token === first.body.token)).toMatchObject({
+      repositoryIds: [tool.id],
+      permissions: { contents: 'read', metadata: 'read' },
+    });
+    const refusals = await query(
+      database.url,
+      'select connection_id, repository, reason from source_control_push_refusals',
+      [],
+    );
+    expect(refusals).toEqual([
+      {
+        connection_id: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+        repository: 'readers/tool',
+        reason: 'forbidden',
+      },
+    ]);
+
+    // While the refusal holds, a push request gets read access without
+    // asking GitHub for write access first.
+    const lookups = fake.requestsTo('GET', /^\/repos\/readers\/tool\/installation$/).length;
+    const second = await credential(from, { repoUrl: toolUrl });
+    expect(second.status).toBe(200);
+    expect(fake.tokens.find((token) => token.token === second.body.token)?.permissions).toEqual({
+      contents: 'read',
+      metadata: 'read',
+    });
+    expect(fake.requestsTo('GET', /^\/repos\/readers\/tool\/installation$/)).toHaveLength(
+      lookups + 1,
+    );
+    const rows = await issuances(from.session.id);
+    expect(rows.map((row) => [row.operation, row.access, row.outcome])).toEqual([
+      ['push', 'read', 'issued'],
+      ['push', 'read', 'issued'],
+    ]);
+
+    // The project says its workers cannot push, and why.
+    const shown = await api.json<Project>('GET', `/api/projects/${readers.id}`);
+    expect(shown.sourceControl?.capabilities).not.toContain('repository_push');
+    expect(shown.sourceControl?.limitations).toContainEqual(
+      expect.objectContaining({ capability: 'repository_push', reason: 'push_refused' }),
+    );
+  });
+
+  it('hands out no credential of a connection removed while its token was being issued', async () => {
+    // A connection from the settings on the same host, served (in this test)
+    // by the fake App's client: it ranks before the environment's App.
+    const connectionId = randomUUID();
+    await query(
+      database.url,
+      `insert into source_control_connections
+         (id, provider, vcs, base_url, display_name, status, details, capabilities, limitations, reach)
+       values ($1, 'github', 'git', 'https://github.example', 'Stored', 'connected', '{}',
+         '["repository_fetch", "repository_push"]', '[]', '[{"account": "acme", "repositories": "all"}]')`,
+      [connectionId],
+    );
+    const environment = server.app.get<GitHostProvider>(GIT_HOST_PROVIDER);
+    const build = vi
+      .spyOn(server.app.get(GitHubSourceControlKit), 'build')
+      .mockImplementation(() => Promise.resolve(environment));
+    try {
+      const from = await worker('removed meanwhile');
+      // The token request takes a while; the admin removes the connection meanwhile.
+      const asked = fake.requestsTo('POST', /\/access_tokens$/).length;
+      fake.failNext({ method: 'POST', path: /\/access_tokens$/, delayMs: 800 });
+      const pending = credential(from);
+      await waitFor(
+        () => (fake.requestsTo('POST', /\/access_tokens$/).length > asked ? true : undefined),
+        'the token request',
+      );
+      expect(
+        (await api.request('DELETE', `/api/source-control/connections/${connectionId}`)).status,
+      ).toBe(204);
+      const answer = await pending;
+      expect(answer.status).toBe(501);
+      expect(GitCredentialErrorSchema.parse(answer.body)).toMatchObject({ code: 'not_configured' });
+      // The token exists at the host: recorded as issued, so the removal waits for it.
+      const rows = await issuances(from.session.id);
+      expect(rows.map((row) => [row.outcome, row.connection_id])).toEqual([
+        ['issued', connectionId],
+      ]);
+      await server.app.get(SourceControlService).runCleanup({ connectionId });
+      expect(
+        await query(database.url, 'select id from source_control_connections where id = $1', [
+          connectionId,
+        ]),
+      ).toHaveLength(1);
+    } finally {
+      build.mockRestore();
+      await query(database.url, 'delete from source_control_connections where id = $1', [
+        connectionId,
+      ]);
+    }
+  });
+
   it('answers the failures of the git host with their codes, and records them', async () => {
     const from = await worker('host failures');
     const cases: [Parameters<FakeGitHub['failNext']>[0], number, string][] = [

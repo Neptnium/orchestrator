@@ -7,6 +7,7 @@ import {
   type Automation,
   EnvironmentApiErrorSchema,
   type EventBody,
+  ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
   type EnvironmentVariable,
   EnvironmentVariableListSchema,
   EnvironmentVariableSchema,
@@ -507,6 +508,7 @@ describe('with a key', () => {
       if (path.startsWith('/api/cues')) return cue.id;
       if (path.startsWith('/api/automations')) return automation.id;
       if (path.startsWith('/api/artifacts')) return artifact.id;
+      if (path.startsWith('/api/source-control')) return ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID;
       throw new Error(`No id for ${path}`);
     };
     const params: Record<string, (path: string) => string> = {

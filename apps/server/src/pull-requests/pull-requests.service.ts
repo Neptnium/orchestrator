@@ -21,9 +21,7 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import {
-  GIT_HOST_PROVIDER,
   GitHostError,
-  type GitHostProvider,
   type PullRequestDetails,
   type RepositoryRef,
 } from '../git-host/git-host-provider.js';
@@ -32,6 +30,8 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { CommandsService, type NewRunnerCommand } from '../sessions/commands.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
+import type { SourceControlChangeRequestOperations } from '../source-control/source-control-provider.js';
+import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import { openedPullRequestDetail } from './pull-request-detail.js';
 
 import type { ActionKey } from './pull-request-automation.js';
@@ -41,6 +41,7 @@ import {
   type PullRequestChange,
   pullRequestChanges,
   type PullRequestCopy,
+  repositoryOf,
   toPullRequestCopy,
   toPullRequestDetail,
   UnusablePullRequestError,
@@ -161,6 +162,8 @@ export function pullRequestFailureOf(error: unknown, repository: string): PullRe
 interface Opened {
   /** False when the branch already had an open pull request. */
   created: boolean;
+  /** Provider of the connection that served the repository, for example `github`. */
+  host: string;
   /** Repository of the session, on the git host. */
   repository: RepositoryRef;
   /** The pull request, as the git host answered. */
@@ -216,6 +219,8 @@ export function checksFailedNotificationKey(
 export interface PullRequestLink {
   /** The session. */
   sessionId: string;
+  /** Provider of the connection the pull request was read with, for example `github`. */
+  host: string;
   /** The repository holding the pull request, as the git host names it. */
   repository: RepositoryRef;
   /** How it came to be linked. */
@@ -300,7 +305,7 @@ export class PullRequestsService {
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
-    @Inject(GIT_HOST_PROVIDER) private readonly provider: GitHostProvider,
+    @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
@@ -313,9 +318,26 @@ export class PullRequestsService {
     this.logger = logger.child('pull-requests');
   }
 
-  /** False when no git host is configured: pull requests are then never read. */
-  get configured(): boolean {
-    return this.provider.configured;
+  /**
+   * Tells whether a connection serves a session's repository, for the
+   * answer of a session without a stored pull request (`not_configured`).
+   *
+   * @param sessionId - Session id.
+   * @returns `served` when a source control connection is on its
+   *   repository's host, `not_served` when none is, `no_connection` when the
+   *   server has no connection at all.
+   */
+  async servesSession(sessionId: string): Promise<'served' | 'not_served' | 'no_connection'> {
+    if (!(await this.registry.hasConnections())) return 'no_connection';
+    const session = await this.db
+      .selectFrom('sessions')
+      .select('repo_url')
+      .where('id', '=', sessionId)
+      .executeTakeFirst();
+    if (session?.repo_url == null) return 'not_served';
+    return (await this.registry.forRepository(session.repo_url)).length > 0
+      ? 'served'
+      : 'not_served';
   }
 
   /**
@@ -451,7 +473,8 @@ export class PullRequestsService {
     { projectId, before }: LockedLink,
   ): Promise<() => void> {
     let announced: (() => void)[] = [];
-    const same = before !== undefined && this.sameLink(before, link.repository, link.pull.number);
+    const same =
+      before !== undefined && this.sameLink(before, link.host, link.repository, link.pull.number);
     if (same && before.state !== null) {
       // The opening request has no check, commit or review lists. Keep the
       // complete snapshot while a fresh reading of it is scheduled.
@@ -492,7 +515,7 @@ export class PullRequestsService {
               review_change_pending: true,
             }
           : linkColumns(link.pull.number, origin, copy, now)),
-        host: this.provider.name,
+        host: link.host,
         linked_at: same ? (before.linked_at ?? now) : now,
         repo_owner: link.repository.owner,
         repo_name: link.repository.name,
@@ -615,7 +638,7 @@ export class PullRequestsService {
     }
     await this.linkOpened(session, opened, opened.created ? 'user' : 'detected', null);
     const pullRequest = openedPullRequestDetail({
-      host: this.provider.name,
+      host: opened.host,
       repository: opened.repository,
       details: opened.details,
       readAt: new Date(),
@@ -710,12 +733,6 @@ export class PullRequestsService {
    * @throws PullRequestFailure or GitHostError; see {@link pullRequestFailureOf}.
    */
   private async open(session: SessionRow, input: PullRequestInput): Promise<Opened> {
-    if (!this.provider.configured) {
-      throw new PullRequestFailure(
-        'not_configured',
-        'This server has no git host configured: it cannot open pull requests',
-      );
-    }
     if (session.role !== 'worker') {
       throw new PullRequestFailure('forbidden', 'Only a worker session opens a pull request');
     }
@@ -733,57 +750,67 @@ export class PullRequestsService {
         'This session has no branch: only a worker of a project has one',
       );
     }
-    // Only on the server's own git host, as for credentials.
-    const repository =
-      session.repo_url === null ? null : this.provider.repositoryOf(session.repo_url);
-    if (repository === null) {
+    if (session.repo_url === null) {
       throw new PullRequestFailure(
         'not_configured',
-        "The server's git host does not serve this session's repository",
+        "No source control connection serves this session's repository",
       );
     }
     const head = session.branch;
     const base = project.default_branch;
     const signal = AbortSignal.timeout(PULL_REQUEST_OPEN_TIMEOUT_MS);
-
-    const existing = await this.findOpen(repository, head, base, signal);
-    if (existing !== null) return { created: false, repository, details: existing };
-    if ((await this.provider.getBranch(repository, head, { signal })) === null) {
-      throw new PullRequestFailure(
-        'no_branch',
-        `Branch ${head} is not on the git host yet: push it, then ask again`,
-      );
-    }
-    // What leaves for the git host is redacted here, whatever redacted it
-    // before: a stored event is, but one stored by an older server, or the
-    // user's own text, may still quote a credential.
-    const title = cutToLength(secrets.redact(input.title), MAX_PULL_REQUEST_TITLE_LENGTH);
-    const body = cutToLength(secrets.redact(input.body), MAX_PULL_REQUEST_BODY_LENGTH);
-    try {
-      const details = await this.provider.createPullRequest(
-        repository,
-        {
-          title,
-          head,
-          base,
-          body: body === '' ? undefined : body,
-          draft: input.draft,
-        },
-        { signal },
-      );
-      return { created: true, repository, details };
-    } catch (error) {
-      if (!(error instanceof GitHostError) || error.kind !== 'validation') throw error;
-      // Refused: perhaps because another request opened it a moment ago.
-      const raced = await this.findOpen(repository, head, base, signal);
-      if (raced === null) throw error;
-      return { created: false, repository, details: raced };
-    }
+    // Only through a connection on the repository's own host, as for
+    // credentials; the next one only when the first is not installed there.
+    return this.registry.useRepository(session.repo_url, async (serving): Promise<Opened> => {
+      const { changeRequests, branches } = serving.provider;
+      if (changeRequests === null || branches === null) {
+        throw new PullRequestFailure(
+          'not_configured',
+          'The source control connection of this repository cannot open pull requests',
+        );
+      }
+      const host = serving.provider.provider;
+      const repository = { owner: serving.repository.owner, name: serving.repository.name };
+      const existing = await this.findOpen(changeRequests, repository, head, base, signal);
+      if (existing !== null) return { created: false, host, repository, details: existing };
+      if ((await branches.getBranch(repository, head, { signal })) === null) {
+        throw new PullRequestFailure(
+          'no_branch',
+          `Branch ${head} is not on the git host yet: push it, then ask again`,
+        );
+      }
+      // What leaves for the git host is redacted here, whatever redacted it
+      // before: a stored event is, but one stored by an older server, or the
+      // user's own text, may still quote a credential.
+      const title = cutToLength(secrets.redact(input.title), MAX_PULL_REQUEST_TITLE_LENGTH);
+      const body = cutToLength(secrets.redact(input.body), MAX_PULL_REQUEST_BODY_LENGTH);
+      try {
+        const details = await changeRequests.createPullRequest(
+          repository,
+          {
+            title,
+            head,
+            base,
+            body: body === '' ? undefined : body,
+            draft: input.draft,
+          },
+          { signal },
+        );
+        return { created: true, host, repository, details };
+      } catch (error) {
+        if (!(error instanceof GitHostError) || error.kind !== 'validation') throw error;
+        // Refused: perhaps because another request opened it a moment ago.
+        const raced = await this.findOpen(changeRequests, repository, head, base, signal);
+        if (raced === null) throw error;
+        return { created: false, host, repository, details: raced };
+      }
+    });
   }
 
   /**
    * Reads an open pull request whose head belongs to the session repository.
    *
+   * @param changeRequests - The change request operations of the serving connection.
    * @param repository - The repository.
    * @param head - The session's branch.
    * @param base - The project's default branch.
@@ -791,12 +818,13 @@ export class PullRequestsService {
    * @returns The one that targets `base`, else the newest; null without any.
    */
   private async findOpen(
+    changeRequests: SourceControlChangeRequestOperations,
     repository: RepositoryRef,
     head: string,
     base: string,
     signal: AbortSignal,
   ): Promise<PullRequestDetails | null> {
-    const pulls = await this.provider.findPullRequestsByHead(
+    const pulls = await changeRequests.findPullRequestsByHead(
       repository,
       { branch: head, state: 'open' },
       { signal },
@@ -814,7 +842,7 @@ export class PullRequestsService {
     const pull =
       sameRepository.find((candidate) => candidate.base.ref === base) ?? sameRepository[0];
     if (pull === undefined) return null;
-    return this.provider.getPullRequest(repository, pull.number, { signal });
+    return changeRequests.getPullRequest(repository, pull.number, { signal });
   }
 
   /**
@@ -833,11 +861,11 @@ export class PullRequestsService {
     origin: PullRequestLinkOrigin,
     requestId: string | null,
   ): Promise<void> {
-    const { details, repository } = opened;
+    const { details, repository, host } = opened;
     const outcome = await this.db.transaction().execute(async (tx) => {
       const current = await this.lockLink(tx, session.id);
       const { before } = current;
-      const same = before !== undefined && this.sameLink(before, repository, details.number);
+      const same = before !== undefined && this.sameLink(before, host, repository, details.number);
       // An agent's request always gets its answer. The user's shows in the
       // timeline when the link is new: asking twice does not write it twice.
       const target = requestId === null && same ? null : await this.runnerOf(tx, session.id);
@@ -863,6 +891,7 @@ export class PullRequestsService {
         tx,
         {
           sessionId: session.id,
+          host,
           repository,
           origin,
           pull: details,
@@ -875,7 +904,7 @@ export class PullRequestsService {
         ? await this.notifications.raise(
             {
               sessionId: session.id,
-              dedupeKey: pullRequestNotificationKey(this.provider.name, repository, details.number),
+              dedupeKey: pullRequestNotificationKey(host, repository, details.number),
               subject: {
                 type: 'pr_opened',
                 pullRequestNumber: details.number,
@@ -904,11 +933,12 @@ export class PullRequestsService {
 
   private sameLink(
     row: Pick<PullRequestRow, 'host' | 'repo_owner' | 'repo_name' | 'number'>,
+    host: string,
     repository: RepositoryRef,
     number: number,
   ): boolean {
     return (
-      row.host === this.provider.name &&
+      row.host === host &&
       row.number === number &&
       row.repo_owner?.toLowerCase() === repository.owner.toLowerCase() &&
       row.repo_name?.toLowerCase() === repository.name.toLowerCase()
@@ -1092,8 +1122,7 @@ export class PullRequestsService {
         error: error instanceof Error ? error.message : 'unknown error',
       });
     }
-    const repository =
-      session.repo_url === null ? null : this.provider.repositoryOf(session.repo_url);
+    const repository = session.repo_url === null ? null : repositoryOf(session.repo_url);
     return pullRequestFailureOf(
       error,
       repository === null ? 'the repository' : `${repository.owner}/${repository.name}`,

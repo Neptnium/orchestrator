@@ -2375,6 +2375,7 @@ flow. The webhooks need no login, because each delivery is signed.
 | `POST /api/source-control/connections/:id/check`                          |                         | `SourceControlConnection`, after asking the provider (reach, capabilities, status)                                                              |
 | `DELETE /api/source-control/connections/:id`                              |                         | 204: out of use at once; cleanup of its sandbox tokens continues ("Removing a connection"); 409 `environment_managed`                           |
 | `POST /api/source-control/github/manifest`                                | `StartGitHubAppRequest` | 201 `GitHubManifestStart`; 409 `encryption_key_missing`, `limit_reached`                                                                        |
+| `GET /api/source-control/github/manifest/form?state=`                     | (browser, from the app) | 200 a page that posts the manifest to GitHub (its own CSP), once per state; or 303 to the settings page with an error                           |
 | `GET /api/source-control/github/callback?code=&state=`                    | (browser, from GitHub)  | 303 to GitHub's installation page, or to the settings page with an error                                                                        |
 | `GET /api/source-control/github/:id/setup?installation_id=&setup_action=` | (browser, from GitHub)  | 303 to the settings page                                                                                                                        |
 | `POST /api/source-control/gitlab/applications`                            | `RegisterGitLabRequest` | 201 `SourceControlConnection` (`action_required`, `authorization_required`); 409 `already_connected`, `encryption_key_missing`, `limit_reached` |
@@ -2458,7 +2459,9 @@ its authorization until the sandbox tokens it issued can no longer be used.
    token under the row lock as usual when it is needed.
    - **Outstanding:** every row of `git_credential_issuances` of that
      connection whose token is neither confirmed revoked nor past the
-     provider's own expiry. On GitLab that expiry is the `expires_at` date;
+     provider's own expiry, and every request of it still `pending` (the
+     provider may be issuing its token) for an hour after it was asked. A
+     token issued after the removal is recorded but never handed out. On GitLab that expiry is the `expires_at` date;
      on GitHub it is the hour of an installation token, which GitHub cannot
      revoke by id, so its rows simply wait for that hour.
    - **The retry:** each revocation is a pg-boss job, retried with backoff
@@ -2581,11 +2584,28 @@ The GitHub App Manifest flow
    }
    ```
 
-   The browser builds a form, `<form method="post" action="{postUrl}">`,
-   with one field `manifest` holding `JSON.stringify(manifest)`, and submits
-   it. `postUrl` comes from `gitHubAppManifestPostUrl`: either
-   `<baseUrl>/settings/apps/new?state=…` or
-   `<baseUrl>/organizations/<org>/settings/apps/new?state=…`.
+   The server keeps the manifest with the state. The browser then
+   **navigates** to the server's own form page,
+   `GET /api/source-control/github/manifest/form?state=<state>`. That page
+   holds `<form method="post" action="{postUrl}">` with one field `manifest`
+   (`JSON.stringify(manifest)`) and submits it at once with a nonce'd inline
+   script (a button without JavaScript). `postUrl` comes from
+   `gitHubAppManifestPostUrl`: either `<baseUrl>/settings/apps/new?state=…`
+   or `<baseUrl>/organizations/<org>/settings/apps/new?state=…`. Why a page
+   of the server: the web app's Content-Security-Policy allows
+   `form-action 'self'` only, so the app cannot post to GitHub itself.
+   - **Its own policy:** `default-src 'none'`, `script-src 'nonce-…'` (a new
+     nonce per answer), `form-action` limited to the flow's GitHub base URL
+     (`https://github.com` or the GitHub Enterprise Server's origin),
+     `base-uri 'none'`, `frame-ancestors 'none'`, and
+     `Cache-Control: no-store`. Every other answer keeps the app's strict
+     policy.
+   - **Single use, bound to the admin:** it answers once per state, to the
+     login of the admin who started the flow, before the state expires. Its
+     failures redirect (303) to the settings page like a callback:
+     `admin_required` (another login, or none), `state_invalid`,
+     `state_expired`, and `state_used` once the page was served. The state
+     itself stays valid for GitHub's callback.
 
 2. **The manifest** (`buildGitHubAppManifest`, `GitHubAppManifestSchema`):
    - **URLs:** every URL is on the server's public origin, which is
@@ -2801,13 +2821,13 @@ Each use then checks the capability it needs: for example, the pull request
 sync never asks for checks on a connection without `checks`. Only a
 repository that matches no connection's host is **not configured**:
 
-| Where                                                 | Without a connection for the repository                                        |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------ |
-| git credential route                                  | `not_configured` (501): git goes on without a credential (public repositories) |
-| `POST /api/sessions/:id/pull-request`, agent          | `not_configured` (501, or `session.fail_pull_request`)                         |
-| `GET /api/sessions/:id/pull-request`                  | the stored copy if any, else 501 `not_configured`                              |
-| pull request sync                                     | not read; a connection created later for the host makes it due                 |
-| `Project.sourceControl`, `SessionSummary.pullRequest` | null                                                                           |
+| Where                                                 | Without a connection for the repository                                                                                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| git credential route                                  | `not_configured` (501): git goes on without a credential (public repositories)                                                              |
+| `POST /api/sessions/:id/pull-request`, agent          | `not_configured` (501, or `session.fail_pull_request`)                                                                                      |
+| `GET /api/sessions/:id/pull-request`                  | the stored copy if any, else 501 `not_configured`                                                                                           |
+| pull request sync                                     | not read; looked at again after 1 min doubling to 1 h (no provider asked), and read at the next dispatcher pass once a connection serves it |
+| `Project.sourceControl`, `SessionSummary.pullRequest` | null                                                                                                                                        |
 
 The choice is made at each use, from Postgres (and the environment's App),
 and never stored in a project. A new installation, a new connection or a

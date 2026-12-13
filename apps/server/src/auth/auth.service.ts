@@ -18,6 +18,9 @@ const EMAIL_ATTEMPT_LIMIT = 5;
 const ADDRESS_ATTEMPT_LIMIT = 10;
 /** Password checks (login) or setup checks one server runs at once, each. */
 export const MAX_ACTIVE_LOGIN_CHECKS = 4;
+/** The admin: the first account, by creation time then id. */
+const FIRST_ACCOUNT = sql`select id from users order by created_at, id limit 1`;
+
 /** Accounts checked for the placeholder password at start when no admin is configured. */
 const PLACEHOLDER_CHECK_LIMIT = 10;
 
@@ -219,7 +222,11 @@ export class AuthService {
       .deleteFrom('auth_sessions')
       .where('expires_at', '<', sql<Date>`now()`)
       .execute();
-    return { user: { id: user.id, email: user.email }, token, expiresAt };
+    return {
+      user: { id: user.id, email: user.email, admin: await this.isAdmin(user.id) },
+      token,
+      expiresAt,
+    };
   }
 
   /**
@@ -233,10 +240,29 @@ export class AuthService {
       .selectFrom('auth_sessions')
       .innerJoin('users', 'users.id', 'auth_sessions.user_id')
       .select(['users.id', 'users.email'])
+      .select(sql<boolean>`users.id = (${FIRST_ACCOUNT})`.as('admin'))
       .where('auth_sessions.token_hash', '=', hashToken(token))
       .where('auth_sessions.expires_at', '>', sql<Date>`now()`)
       .executeTakeFirst();
     return row ?? null;
+  }
+
+  /**
+   * Tells whether an account is an admin.
+   *
+   * @remarks
+   * The first account is the admin (docs/protocol.md, "Who manages them"):
+   * the one the first-run setup created or `ORCH_ADMIN_EMAIL` seeded. Until
+   * invitations exist it is the only account.
+   *
+   * @param userId - Account id.
+   * @returns True for the first account.
+   */
+  async isAdmin(userId: string): Promise<boolean> {
+    const row = await this.db
+      .selectNoFrom(sql<boolean>`${userId}::uuid = (${FIRST_ACCOUNT})`.as('admin'))
+      .executeTakeFirstOrThrow();
+    return row.admin;
   }
 
   /**
