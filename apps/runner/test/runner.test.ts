@@ -151,6 +151,7 @@ describe('attach and turns', () => {
     expect(results[1]!.payload.output).toContain('hello from the sandbox');
     const completed = h.storage.ofType(sessionId, 'turn.completed')[0]!;
     expect(completed.payload.stopReason).toBe('end_turn');
+    expect(completed.payload.usageSource).toBe('driver');
     expect(completed.payload.usage?.outputTokens).toBeGreaterThan(0);
     const text = h.storage
       .ofType(sessionId, 'assistant.delta')

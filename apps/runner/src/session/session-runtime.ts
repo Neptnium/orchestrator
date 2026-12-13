@@ -213,6 +213,7 @@ export class SessionRuntime {
   private readonly tasks = new Map<string, ActiveTask>();
   private lastUsage: EventPayload<'usage.updated'> | null = null;
   private agent: AgentSession | null = null;
+  private agentUsesGateway = false;
   private closingAgent: Promise<void> | null = null;
   private readonly agentDeadlines: AgentDeadlines;
   private approvalMode: ApprovalMode | undefined;
@@ -1439,20 +1440,17 @@ export class SessionRuntime {
       const gateway = this.agentCredential?.modelGateway ?? null;
       const endpoint = this.deps.environmentEndpoint;
       this.agentCredential = null;
+      const modelGateway =
+        gateway === null || endpoint === undefined
+          ? undefined
+          : { api: gateway.api, baseUrl: modelGatewayBaseUrl(endpoint.serverUrl, gateway.api) };
       const unavailableMcp: string[] = [];
       const projectEnvironment = this.projectEnvironment;
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
         credential,
-        ...(gateway === null || endpoint === undefined
-          ? {}
-          : {
-              modelGateway: {
-                api: gateway.api,
-                baseUrl: modelGatewayBaseUrl(endpoint.serverUrl, gateway.api),
-              },
-            }),
+        ...(modelGateway === undefined ? {} : { modelGateway }),
         ...(projectEnvironment === null || projectEnvironment.mcpServers.length === 0
           ? {}
           : {
@@ -1501,6 +1499,7 @@ export class SessionRuntime {
         },
       });
       this.agent = agent;
+      this.agentUsesGateway = modelGateway !== undefined;
       startupSignal.throwIfAborted();
       for (const message of unavailableMcp) {
         await this.emit({
@@ -1786,6 +1785,7 @@ export class SessionRuntime {
    */
   private async runTurn(prompt: QueuedPrompt): Promise<void> {
     const settings = this.settings;
+    const usageSource = this.agentUsesGateway ? 'gateway' : 'driver';
     const turnId = turnIdFor(prompt.commandId);
     const active: ActiveTurn = {
       turnId,
@@ -1926,12 +1926,7 @@ export class SessionRuntime {
     await this.checkPush();
     await this.emit({
       type: 'turn.completed',
-      payload: {
-        turnId,
-        stopReason,
-        usage,
-        ...(this.agentCredential?.modelGateway ? { usageSource: 'gateway' as const } : {}),
-      },
+      payload: { turnId, stopReason, usage, usageSource },
     });
   }
 
@@ -2420,6 +2415,7 @@ export class SessionRuntime {
   /** Closes the driver session once and shares cleanup with concurrent callers. */
   private async closeAgent(): Promise<void> {
     const agent = this.agent;
+    this.agentUsesGateway = false;
     if (agent !== null) {
       this.agent = null;
       this.closingAgent = Promise.resolve()
