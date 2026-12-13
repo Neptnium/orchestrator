@@ -63,7 +63,8 @@ variables manage).
   connection was removed); only a registration adds one. While a row's
   authorization is pending (its own, or the connect form's for the
   connection it just registered), or the browser is leaving for GitLab, its
-  Check now and Authorize wait; an action resets only the other's finished
+  Check now, Authorize and Remove wait (a removal would drop the OAuth state
+  the browser is about to use); an action resets only the other's finished
   error.
 
 Tests use the mock routes of `test/fixtures/v2/source-control/` (scenarios:

@@ -106,6 +106,12 @@ export function ConnectionCard({
       browserNavigation.assign(start.authorizeUrl);
     },
   });
+  // A GitLab authorization in progress for this connection: this row's, the
+  // connect form's (handoff), or the browser leaving for GitLab. Its OAuth
+  // state lives on the server, so the row's other actions wait: a second
+  // authorization, a check, and a removal (which would drop that state while
+  // the browser still goes to GitLab).
+  const authorizing = authorize.isPending || leaving || handoff;
   const actionError =
     authorizeError ??
     (authorize.isError ? sourceControlErrorText(authorize.error) : null) ??
@@ -225,10 +231,7 @@ export function ConnectionCard({
         <Button
           icon="refresh"
           aria-label={`Check ${connection.displayName} now`}
-          // While an authorization is pending (this row's, or the connect
-          // form's for it), or the browser is leaving for GitLab, the row's
-          // other actions wait.
-          disabled={check.isPending || authorize.isPending || leaving || handoff}
+          disabled={check.isPending || authorizing}
           onClick={() => {
             // Only a finished authorization's error, never a pending request.
             if (authorize.isError) authorize.reset();
@@ -244,6 +247,7 @@ export function ConnectionCard({
             icon="trash"
             label={`Remove ${connection.displayName}`}
             aria-haspopup="dialog"
+            disabled={authorizing}
             onClick={(event) => {
               event.currentTarget.focus();
               onRemove();

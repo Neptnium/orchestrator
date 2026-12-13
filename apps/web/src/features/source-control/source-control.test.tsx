@@ -640,8 +640,11 @@ describe('the connections', () => {
     await waitFor(() => sent(app, 'POST', gitLabAuthorizePath(GITLAB_PENDING_ID)).length === 1);
     expect(button('Check gitlab.com now').disabled).toBe(true);
     expect(button('Authorize gitlab.com on GitLab').disabled).toBe(true);
+    expect(button('Remove gitlab.com').disabled).toBe(true);
     click(button('Check gitlab.com now'));
     click(button('Authorize gitlab.com on GitLab'));
+    click(button('Remove gitlab.com'));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     // Another row's actions stay available.
     expect(button('Check cctf-ci now').disabled).toBe(false);
     releaseAuthorize();
@@ -650,8 +653,10 @@ describe('the connections', () => {
     expect(sent(app, 'POST', gitLabAuthorizePath(GITLAB_PENDING_ID))).toHaveLength(1);
     expect(sent(app, 'POST', sourceControlCheckPath(GITLAB_PENDING_ID))).toHaveLength(0);
     expect(assign).toHaveBeenCalledTimes(1);
-    // The browser is leaving: the row stays disabled.
+    // The browser is leaving: the row stays disabled, and nothing was removed.
     expect(button('Check gitlab.com now').disabled).toBe(true);
+    expect(button('Remove gitlab.com').disabled).toBe(true);
+    expect(app.requests.some((request) => request.method === 'DELETE')).toBe(false);
   });
 
   it('lets a failed authorization be retried, and a check clears its error', async () => {
@@ -665,6 +670,7 @@ describe('the connections', () => {
     click(button('Authorize gitlab.com on GitLab'));
     await waitFor(() => card('gitlab.com').textContent.includes('Limit reached: 10 flows started'));
     expect(button('Check gitlab.com now').disabled).toBe(false);
+    expect(button('Remove gitlab.com').disabled).toBe(false);
     refuse = false;
     click(button('Check gitlab.com now'));
     await waitFor(() => !card('gitlab.com').textContent.includes('Limit reached'));
@@ -929,7 +935,10 @@ describe('connecting GitLab', () => {
     expect(rowAuthorize.disabled).toBe(true);
     expect(rowAuthorize.textContent).toBe('Opening GitLab…');
     expect(button('Check gitlab.com now').disabled).toBe(true);
+    expect(button('Remove gitlab.com').disabled).toBe(true);
     click(rowAuthorize);
+    click(button('Remove gitlab.com'));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     releaseAuthorize();
     await waitFor(() => assign.mock.calls.length === 1);
     await settle();
@@ -986,6 +995,7 @@ describe('connecting GitLab', () => {
     // The form gave up: the row can authorize again.
     expect(button('Authorize gitlab.com on GitLab').disabled).toBe(false);
     expect(button('Check gitlab.com now').disabled).toBe(false);
+    expect(button('Remove gitlab.com').disabled).toBe(false);
     expect(assign).not.toHaveBeenCalled();
     expect(focused()).toBe(button('Connect GitLab'));
   });
