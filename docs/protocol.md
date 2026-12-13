@@ -1831,13 +1831,27 @@ Authorization: Bearer <runner token>
   starts (so the prompt leaves the queue), the runner writes a non-fatal
   `agent.error` with code `attachment_unavailable` naming the file, and the
   turn ends with `error` without running the agent.
-- **Where.** The runner keeps the bytes outside the workspace (under its
-  session directory on the volume, so they are never committed by accident).
+- **Where.** The runner keeps the bytes outside the workspace (in an
+  `attachments` directory under its session directory on the volume, so they
+  are never committed by accident), until the session closes. An attachment
+  named again in the same session reuses the file already there when its
+  size and digest still match the reference (an agent may have changed it),
+  without downloading it again. A download is written under a temporary
+  name and renamed once verified; a runner that starts removes the
+  temporary files a crash left. Before downloading a prompt's files, the
+  runner deletes the least recently used files of the session that the
+  prompt does not name until the session's files, the new ones included,
+  fit in `MAX_STAGED_ATTACHMENT_BYTES` (500 MiB).
   For Claude Code, the runner uses ACP `image` or `resource` content blocks
-  for supported files within the inline limits. Larger files and formats
-  that Claude Code cannot embed use an ACP `resource_link` to the verified
-  local file. For Codex, the prompt lists each attachment's name and local
-  file path and includes a `localImage` input for each image.
+  for supported files within the inline limits. Inline files stay in the
+  agent's conversation and are sent again with every later request, so the
+  limits bound each file, each prompt and the whole session (as much as one
+  prompt in all, and at most 20 image and PDF blocks); an image is embedded
+  only when its header gives its dimensions and neither exceeds 8000 pixels.
+  Larger files, files beyond these limits and formats that Claude Code
+  cannot embed use an ACP `resource_link` to the verified local file. For
+  Codex, the prompt lists each attachment's name and local file path and
+  includes a `localImage` input for each image.
 - **Capability.** `prompt.attachments`: a runner announcing it handles
   `attachments` on `session.prompt` and downloads them this way. The server
   sends attachments only to such runners, so no new capability is needed.

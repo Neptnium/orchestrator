@@ -107,6 +107,18 @@ export const MAX_CONCURRENT_ATTACHMENT_DOWNLOADS = 3;
 export const MAX_ATTACHMENT_DOWNLOAD_ATTEMPTS = 3;
 
 /**
+ * Most bytes of verified attachment files a runner keeps for one session
+ * (500 MiB: the files of a full prompt, and as much again of earlier ones).
+ *
+ * @remarks
+ * A runner reuses the file it already verified for an attachment named again
+ * in the same session. Before downloading a prompt's files, it deletes the
+ * least recently used files the prompt does not name until the session's
+ * files, the new ones included, fit in this bound.
+ */
+export const MAX_STAGED_ATTACHMENT_BYTES = 2 * MAX_PROMPT_ATTACHMENT_BYTES;
+
+/**
  * Error codes of the attachment download route.
  *
  * @remarks
