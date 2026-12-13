@@ -34,6 +34,7 @@ import {
   SANDBOX_WAKE_SESSION_ENV,
   SERVER_EVENT_TYPES,
   TERMINAL_SANDBOX_STATUSES,
+  TERMINAL_SESSION_STATUSES,
   type RunnerAuthErrorCode,
   type RunnerTokenScope,
   type SandboxBuildLog,
@@ -340,7 +341,7 @@ export class SandboxesService {
       // runner asks for it; the private half never leaves the container env.
       const credentialKey = createSandboxCredentialKey();
       const wakeAttemptId = resume ? randomUUID() : null;
-      const agentHome = await this.agentHomeFor(tx, sandboxId);
+      const agentHome = await this.agentHomeFor(tx, sandbox);
       const agentHomeAccountId = agentHome?.accountId ?? null;
       const restrictedEgress = this.config.egress.mode === 'restricted';
       const runnerEnv: Record<string, string> = {
@@ -468,6 +469,9 @@ export class SandboxesService {
           .selectFrom('sessions')
           .select(['id', 'owner_id'])
           .where('sandbox_id', '=', sandboxId)
+          .$if(sandbox.has_shared_sessions, (query) =>
+            query.where('status', 'not in', TERMINAL_SESSION_STATUSES),
+          )
           .execute();
         if (sessions.length > 0)
           await tx
@@ -560,31 +564,30 @@ export class SandboxesService {
     };
   }
 
-  /**
-   * Tells which agent account's credential volume a sandbox's container
-   * mounts when a provisioned session uses a completed CLI sign-in.
-   * Shared homes are read-only; the runner uses a private, disposable copy.
-   *
-   * @param tx - Transaction holding the sandbox's lock.
-   * @param sandboxId - Sandbox being provisioned.
-   * @returns The account ID and optional file to copy, or null to mount none.
-   */
-  private async agentHomeFor(
-    tx: Tx,
-    sandboxId: string,
-  ): Promise<{ accountId: string; sharedFile?: string } | null> {
-    const session = await tx
-      .selectFrom('sessions')
-      .selectAll()
-      .where('sandbox_id', '=', sandboxId)
+  private async agentHomeFor(tx: Tx, sandbox: SandboxRow) {
+    const source = tx.selectFrom('sessions').selectAll().where('sandbox_id', '=', sandbox.id);
+    const session = await (
+      sandbox.has_shared_sessions
+        ? source.where('status', 'not in', TERMINAL_SESSION_STATUSES)
+        : source
+    )
       .orderBy('created_at')
       .executeTakeFirst();
-    if (
-      this.config.modelGateway.only ||
-      session === undefined ||
-      !isAgentAccountAgent(session.driver)
-    )
-      return null;
+    return session === undefined ? null : this.requiredAgentHome(tx, session);
+  }
+
+  /**
+   * Determines which CLI sign-in volume a session needs before provisioning or joining.
+   * Shared account homes are read-only and the runner uses a private, disposable copy.
+   * @param tx - Transaction holding the sandbox's lifecycle lock.
+   * @param session - The session's saved account choice and model routing context.
+   * @returns The account ID and optional file to copy, or null to mount none.
+   */
+  async requiredAgentHome(
+    tx: Tx,
+    session: Parameters<typeof resolveSessionAgentAccount>[1] & { project_id: string | null },
+  ): Promise<{ accountId: string; sharedFile?: string } | null> {
+    if (this.config.modelGateway.only || !isAgentAccountAgent(session.driver)) return null;
     const api = MODEL_GATEWAY_API_OF_DRIVER[session.driver];
     if (api === null) return null;
     const routingOrganizationId =
@@ -594,7 +597,7 @@ export class SandboxesService {
     await lockAccountPolicy(tx, session.agent_account_organization_id);
     const { account } = await resolveSessionAgentAccount(tx, session);
     if (account?.kind !== 'cli_login' || !account.signed_in) return null;
-    // Keep the credential volume from being retired during provisioning.
+    // Keep the credential volume from being retired during provisioning or a join.
     if (!(await lockActiveAgentAccount(tx, account.id))) return null;
     if (account.user_id === session.owner_id) return { accountId: account.id };
     const sharedFile = account.agent === 'claude-code' ? '.credentials.json' : 'auth.json';

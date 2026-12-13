@@ -734,3 +734,64 @@ it('joins a sleeping sandbox, then requires all members to quiesce and only the 
     });
   }
 });
+
+it.each(['codex', 'claude-code'] as const)(
+  'requires the selected %s CLI sign-in mount before sharing a sandbox',
+  async (driver) => {
+    const projectId = await createProject(`sharing with a ${driver} CLI sign-in`);
+    const unmounted = await attached('unmounted primary', { projectId, driver: 'codex' });
+    expect((await sandbox(unmounted.sandboxId)).agent_home_account_id).toBeNull();
+
+    const { id: ownerId } = await api.json<{ id: string }>('GET', '/api/auth/me');
+    const accountId = randomUUID();
+    await db
+      .insertInto('agent_accounts')
+      .values({
+        id: accountId,
+        user_id: ownerId,
+        agent: driver,
+        kind: 'cli_login',
+        label: 'Fixture sign-in',
+        signed_in: true,
+        sealed: null,
+        key_id: null,
+        hint: null,
+      })
+      .execute();
+    try {
+      // A same-driver default change and an explicit choice on another driver
+      // both need the mount in the sandbox the join targets.
+      if (driver === 'codex') {
+        await db
+          .insertInto('agent_account_defaults')
+          .values({ user_id: ownerId, agent: driver, account_id: accountId })
+          .execute();
+      }
+      const choice = { projectId, driver, ...(driver === 'codex' ? {} : { accountId }) };
+      const guest = { name: 'shared worker', ...choice };
+      const refused = await api.request('POST', '/api/sessions', {
+        ...guest,
+        shareSandboxWithSessionId: unmounted.id,
+      });
+      expect(refused.status).toBe(409);
+      expect(await refused.text()).toContain('credential mount');
+
+      const mounted = await attached('mounted primary', choice);
+      expect((await sandbox(mounted.sandboxId)).agent_home_account_id).toBe(accountId);
+      const accepted = await api.json<SessionDetail>('POST', '/api/sessions', {
+        ...guest,
+        shareSandboxWithSessionId: mounted.id,
+      });
+      expect(accepted.sandboxId).toBe(mounted.sandboxId);
+      expect(
+        await db
+          .selectFrom('agent_account_deliveries')
+          .select('account_id')
+          .where('session_id', '=', accepted.id)
+          .executeTakeFirst(),
+      ).toEqual({ account_id: accountId });
+    } finally {
+      await db.deleteFrom('agent_accounts').where('id', '=', accountId).execute();
+    }
+  },
+);

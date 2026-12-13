@@ -7743,8 +7743,9 @@ Migration `0060-shared-sandboxes` stores shared membership history and wake targ
 `POST /api/sessions` accepts an optional `shareSandboxWithSessionId`.
 The source must name an active session of the caller in the same project.
 The server verifies the organization, current sandbox membership, runner
-capability and image before joining. A sandbox that is stopping or has
-ended cannot accept a join. An idle-stopping sandbox can complete its
+capability, image and CLI sign-in mount before joining. The required
+credential mount must match the sandbox's existing mount. A sandbox that
+is stopping or has ended cannot accept a join. An idle-stopping sandbox can complete its
 sleep and wake for the new session. A sleeping sandbox wakes on its
 existing volume. The session quota still applies. The installation limit
 `ORCH_MAX_SESSIONS_PER_SANDBOX` defaults to 4, accepts 1 through 32 and

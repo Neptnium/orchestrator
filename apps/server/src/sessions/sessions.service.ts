@@ -25,6 +25,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
@@ -84,9 +85,16 @@ import {
 } from '../automations/automation-schedules.service.js';
 import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
-import type { AgentAccountRow, Database, ProjectRow, SandboxRow, SessionRow } from '../db/schema.js';
+import type {
+  AgentAccountRow,
+  Database,
+  ProjectRow,
+  SandboxRow,
+  SessionRow,
+} from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { openSessionPermissions } from '../events/pending-permissions.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
@@ -402,18 +410,27 @@ export class SessionsService {
       routingOrganizationId,
     );
     beforeProvision?.(agent, drivers);
-    const gatewayApi = requireAvailableAgent(drivers, agent);
+    const sessionAccount = {
+      owner_id: actor.id,
+      driver: agent.driver,
+      agent_account_id: account?.id ?? null,
+      agent_account_organization_id: scope.organizationId,
+      agent_account_selected_by: actor.id,
+      model_gateway_api: requireAvailableAgent(drivers, agent),
+      project_id: project?.id ?? null,
+    };
     const sandboxId =
       shared && joinedSandbox !== null
-        ? await this.joinSandbox(tx, joinedSandbox, project, shareWith, agent.driver, sandboxImage, policies)
-        : await this.allocateSandbox(
+        ? await this.joinSandbox(
             tx,
-            actor.id,
+            joinedSandbox,
             project,
-            policies,
-            agent.driver,
+            shareWith,
+            sessionAccount,
             sandboxImage,
-          );
+            policies,
+          )
+        : await this.allocateSandbox(tx, actor.id, project, policies, agent.driver, sandboxImage);
     const branch =
       project !== null && request.role === 'worker'
         ? await this.uniqueBranch(tx, project, request.name, shared ? sandboxId : null)
@@ -428,22 +445,16 @@ export class SessionsService {
       .insertInto('sessions')
       .values({
         id: sessionId,
-        owner_id: actor.id,
+        ...sessionAccount,
         sandbox_id: sandboxId,
         name: request.name,
-        driver: agent.driver,
-        agent_account_id: account?.id ?? null,
-        agent_account_organization_id: scope.organizationId,
-        agent_account_selected_by: actor.id,
         repo_url: repoUrl,
         model: agent.model,
-        model_gateway_api: gatewayApi,
         effort: agent.effort,
         approval_mode: agent.approvalMode,
         automation: JSON.stringify(automation),
         status: 'provisioning',
         ended_at: null,
-        project_id: project?.id ?? null,
         role: request.role,
         title: request.title,
         branch,
@@ -453,6 +464,18 @@ export class SessionsService {
         activity: INITIAL_SESSION_ACTIVITY,
       })
       .execute();
+    if (joinedSandbox?.agent_home_account_id != null) {
+      await tx
+        .insertInto('agent_account_deliveries')
+        .values({
+          session_id: sessionId,
+          sandbox_id: sandboxId,
+          account_id: joinedSandbox.agent_home_account_id,
+          user_id: actor.id,
+          generation: joinedSandbox.generation,
+        })
+        .execute();
+    }
     await this.auditSharedAccount(tx, scope, sessionId, account);
     await this.attach(tx, {
       sessionId,
@@ -780,13 +803,13 @@ export class SessionsService {
     sandbox: SandboxRow,
     project: ProjectRow,
     sourceId: string,
-    driver: RoleAgent['driver'],
+    session: Parameters<SandboxesService['requiredAgentHome']>[1] & { driver: RoleAgent['driver'] },
     image: PreparedSession['sandboxImage'],
     policies: Awaited<ReturnType<OrganizationPoliciesService['layers']>>,
   ): Promise<string> {
     const source = await tx
       .selectFrom('sessions')
-      .select(['driver', 'status', 'archived_at'])
+      .select(['status', 'archived_at'])
       .where('id', '=', sourceId)
       .where('sandbox_id', '=', sandbox.id)
       .where('owner_id', '=', sandbox.owner_id)
@@ -818,9 +841,10 @@ export class SessionsService {
       throw new ConflictException('This sandbox runner does not support shared sessions');
     }
     if (
-      (sandbox.agent_home_account_id !== null && source.driver !== driver) ||
       !isDeepStrictEqual(sandbox.image_source, image) ||
-      sandbox.image !== sandboxImageForDriver(this.config, driver)
+      sandbox.image !== sandboxImageForDriver(this.config, session.driver) ||
+      sandbox.agent_home_account_id !==
+        ((await this.sandboxes.requiredAgentHome(tx, session))?.accountId ?? null)
     ) {
       throw new ConflictException(
         'This session requires a different sandbox image or credential mount',
