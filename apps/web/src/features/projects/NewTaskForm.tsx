@@ -9,6 +9,8 @@ import {
   type DriverInfo,
   type Project,
   type SessionDetail,
+  type SessionIssueSelection,
+  type TrackerIssueSummary,
   type SessionSummary,
 } from '@app/protocol';
 import {
@@ -26,6 +28,7 @@ import { Button } from '../../ui/Button';
 import { DropdownTrigger } from '../../ui/DropdownTrigger';
 import { Menu, type MenuItem } from '../../ui/Menu';
 import { TextField } from '../../ui/TextField';
+import { IssuePicker } from '../issue-trackers/IssuePicker';
 import { createProjectSession } from './api';
 import { upsertActiveSession } from './project-stream';
 import { ProjectAvatar } from './ProjectAvatar';
@@ -132,6 +135,10 @@ export interface NewTaskFormProps {
  */
 export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFormProps) {
   const [title, setTitle] = useState('');
+  const [issue, setIssue] = useState<{
+    selection: SessionIssueSelection;
+    summary: TrackerIssueSummary;
+  } | null>(null);
   const [driver, setDriver] = useState<AgentDriverId>(DEFAULT_DRIVER);
   const [titleError, setTitleError] = useState<string | null>(null);
   const drivers = useQuery(projectDriversQuery());
@@ -146,6 +153,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
       projectId: project.id,
       role: 'worker',
       driver,
+      issue: issue?.selection,
     });
     if (!parsed.success || title.trim() === '') {
       setTitleError(`Describe the task (up to ${MAX_SESSION_TITLE_LENGTH} characters).`);
@@ -153,7 +161,14 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
     }
     setTitleError(null);
     const { name, title: validTitle, projectId, role, driver: validDriver } = parsed.data;
-    mutation.mutate({ name, title: validTitle, projectId, role, driver: validDriver });
+    mutation.mutate({
+      name,
+      title: validTitle,
+      projectId,
+      role,
+      driver: validDriver,
+      ...(issue === null ? {} : { issue: issue.selection }),
+    });
   };
 
   const items = driverItems(drivers.data ?? FALLBACK_DRIVERS);
@@ -165,6 +180,21 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
         <ProjectAvatar project={project} />
         <span className="clip font-medium">{project.name}</span>
       </div>
+      <IssuePicker
+        projectId={project.id}
+        selected={issue?.summary ?? null}
+        disabled={mutation.isPending}
+        onSelect={(selection, summary) => {
+          setIssue({ selection, summary });
+          setTitle(summary.title.slice(0, MAX_SESSION_TITLE_LENGTH));
+          setTitleError(null);
+          titleRef.current?.focus();
+        }}
+        onClear={() => {
+          setIssue(null);
+          titleRef.current?.focus();
+        }}
+      />
       <TextField
         ref={titleRef}
         label="Task"

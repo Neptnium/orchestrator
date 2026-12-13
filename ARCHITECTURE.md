@@ -207,6 +207,32 @@ Optional: everything here is off without a git host (`ORCH_GIT_HOST`).
 
 Details, periods and failure handling: docs/github.md.
 
+## Issue tracker intake
+
+A project has one active link in `project_issue_trackers`. GitHub Issues
+uses the ranked GitHub App connections for the project's repository, with
+repository-scoped Issues tokens. Jira Cloud and Linear use API tokens; the
+server encrypts these credentials separately from project environment values
+and source control credentials. A link scopes issue reads to the repository,
+Jira project, or Linear team.
+
+The composer polls the active search every 30 seconds. On session creation,
+the server fetches the selected issue again and commits the `session_issues`
+association and initial prompt alongside the normal attach and provision
+commands. Replacing the tracker scope or unlinking removes its delivery
+associations. Updating credentials for the same scope preserves them.
+
+The issue comment dispatcher polls the `pull_requests` projection every
+15 seconds, claims one pending `session_issues` row at a time with
+`FOR UPDATE SKIP LOCKED`, and performs a bounded provider call. It stores
+the provider comment id and delivered text when the call succeeds, backs
+off on failures and edits the comment when the PR URL, state or checks
+change. Several updates between polls can collapse into the latest status.
+The external comment create and the local commit are separate, so losing a
+successful create response can leave a duplicate after retry. The worker
+uses the same persisted projection for webhook-triggered and periodic PR
+updates.
+
 ## The pluggable interfaces
 
 Each interface lives with its implementations and is selected by configuration

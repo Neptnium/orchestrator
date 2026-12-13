@@ -46,6 +46,8 @@ import { PullRequestSyncService } from './pull-requests/pull-request-sync.servic
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
+import { IssueCommentDelivery } from './issue-trackers/issue-comment-delivery.service.js';
+import { IssueTrackersService } from './issue-trackers/issue-trackers.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { EgressService } from './egress/egress.service.js';
 import { SourceControlService } from './source-control/source-control.service.js';
@@ -158,6 +160,7 @@ export async function startServer(
   await app.get(AgentAccountsService).start();
   await app.get(EgressService).start();
   await app.get(ChatDestinationsService).start();
+  await app.get(IssueTrackersService).start();
   const jobs = app.get(JobsService);
   await jobs.start();
   await modelGateway.start();
@@ -192,6 +195,8 @@ export async function startServer(
   gateway.attach(server);
   const blobCleanup = app.get(BlobCleanupService);
   blobCleanup.start();
+  const issueComments = app.get(IssueCommentDelivery);
+  issueComments.start();
   const address = server.address() as AddressInfo;
   const host = config.listenHost === '0.0.0.0' ? '127.0.0.1' : config.listenHost;
   const url = `http://${host}:${address.port.toString()}`;
@@ -211,6 +216,7 @@ export async function startServer(
         await blobCleanup.stop();
         await reviews.stop();
         pullRequests.stop();
+        await issueComments.stop();
         sandboxTokens.stop();
         await automationRuns.stop();
         await jobs.stop();

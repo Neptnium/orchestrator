@@ -21,6 +21,7 @@ import { AgentsTab } from './tabs/AgentsTab';
 import { CuesTab } from './tabs/CuesTab';
 import { EnvironmentTab } from './tabs/EnvironmentTab';
 import { GeneralTab } from './tabs/GeneralTab';
+import { IssueTrackerTab } from './tabs/IssueTrackerTab';
 import { ScriptsTab } from './tabs/ScriptsTab';
 
 /** Icon of each tab in the navigation, as the mockups draw them. */
@@ -31,6 +32,7 @@ const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
   environment: <Icon name="key" />,
   cues: <Icon name="cue" />,
   notifications: <Icon name="bell" />,
+  'issue-tracker': <Icon name="list" />,
 };
 
 /** Props of {@link SettingsModal}. */
@@ -283,6 +285,8 @@ function TabContent({ tab, project }: TabContentProps) {
           <ChatSettings projectId={project.id} />
         </TabScroll>
       );
+    case 'issue-tracker':
+      return <IssueTrackerTab projectId={project.id} />;
   }
 }
 

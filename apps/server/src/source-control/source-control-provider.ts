@@ -1,5 +1,6 @@
 import { hasSourceControlCapability, type SourceControlCapability } from '@app/protocol';
-import type { GitHostProvider } from '../git-host/git-host-provider.js';
+import type { GitHostProvider, RepositoryRef } from '../git-host/git-host-provider.js';
+import type { IssueTrackerProvider } from '../issue-trackers/issue-tracker-provider.js';
 import type { SourceControlConnectionRecord } from './source-control-records.js';
 
 /** Operations every connection offers. */
@@ -56,6 +57,8 @@ export interface SourceControlProvider {
    * @returns True when declared.
    */
   has(capability: SourceControlCapability): boolean;
+  /** The repository issue tracker when the connected provider supports it. */
+  readonly issueTracker?: (repository: RepositoryRef) => IssueTrackerProvider;
   /** Every connection: read a repository. */
   readonly repositories: SourceControlRepositoryOperations;
   /** `repository_fetch` or `repository_push`: sandbox credentials. */
@@ -90,6 +93,7 @@ export function gitSourceControlProvider(
     vcs: connection.vcs,
     capabilities: connection.capabilities,
     has,
+    ...(git.issueTracker === undefined ? {} : { issueTracker: git.issueTracker.bind(git) }),
     repositories: { getRepository: (...args) => git.getRepository(...args) },
     credentials:
       has('repository_fetch') || has('repository_push')

@@ -1114,12 +1114,14 @@ export function sourceControlSettingsUrl(query: SourceControlRedirectQuery): str
  * @remarks
  * `contents: write` for sandbox credentials (fetch and push),
  * `pull_requests: write` to open pull requests and read reviews and
- * comments, `checks` and `statuses` to read CI results, `metadata` (GitHub
+ * comments, `issues: write` for issue intake and comments, `checks` and
+ * `statuses` to read CI results, `metadata` (GitHub
  * always grants it). Neither `actions` nor `workflows`: nothing asks for
  * them, and a sandbox's token carries `contents` alone, so a worker cannot
  * push a change to `.github/workflows` either way.
  */
 export const GITHUB_APP_PERMISSIONS = {
+  issues: 'write',
   contents: 'write',
   pull_requests: 'write',
   checks: 'read',
@@ -1214,6 +1216,7 @@ export const GitHubAppManifestSchema = z.strictObject({
   setup_on_update: z.literal(true),
   request_oauth_on_install: z.literal(false),
   default_permissions: z.strictObject({
+    issues: z.literal(GITHUB_APP_PERMISSIONS.issues),
     contents: z.literal(GITHUB_APP_PERMISSIONS.contents),
     pull_requests: z.literal(GITHUB_APP_PERMISSIONS.pull_requests),
     checks: z.literal(GITHUB_APP_PERMISSIONS.checks),

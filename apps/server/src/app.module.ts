@@ -63,6 +63,9 @@ import {
 import { SourceControlRegistry } from './source-control/source-control-registry.js';
 import { SourceControlController } from './source-control/source-control.controller.js';
 import { SourceControlService } from './source-control/source-control.service.js';
+import { IssueCommentDelivery } from './issue-trackers/issue-comment-delivery.service.js';
+import { IssueTrackersController } from './issue-trackers/issue-trackers.controller.js';
+import { IssueTrackersService } from './issue-trackers/issue-trackers.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { HealthController } from './health/health.controller.js';
 import { Metrics } from './observability/metrics.js';
@@ -190,6 +193,7 @@ export class AppModule {
         CuesController,
         SourceControlController,
         AuditController,
+        IssueTrackersController,
         GitHubAppController,
         EgressController,
       ],
@@ -235,6 +239,8 @@ export class AppModule {
           ): readonly SourceControlProviderKit[] => [github, gitlab],
         },
         SourceControlSecrets,
+        IssueTrackersService,
+        IssueCommentDelivery,
         SourceControlRegistry,
         SourceControlService,
         { provide: APP_GUARD, useClass: AuthGuard },

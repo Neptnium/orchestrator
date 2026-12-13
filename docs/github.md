@@ -124,6 +124,7 @@ that is installed on the repository's owner wins
    | Metadata        | Read           | Always granted by GitHub. Repository lookup.   |
    | Contents        | Read and write | Credentials for clone, fetch and push.         |
    | Pull requests   | Read and write | Open pull requests; read reviews and comments. |
+   | Issues          | Read and write | Read issues and post PR status comments.       |
    | Checks          | Read           | Check runs of a commit.                        |
    | Commit statuses | Read           | Combined status of a commit.                   |
    | Actions         | Read           | Not used by the server today.                  |
@@ -237,6 +238,8 @@ permission it needs:
 | `getPullRequest`, `findPullRequestsByHead`        | `pull_requests: read`  |
 | `listPullRequestCommits`, `listReviews`, comments | `pull_requests: read`  |
 | `createPullRequest`                               | `pull_requests: write` |
+| Search and read issues                            | `issues: read`         |
+| Create or edit an issue status comment            | `issues: write`        |
 | `listCheckRuns`                                   | `checks: read`         |
 | `getCombinedStatus`                               | `statuses: read`       |
 | `issueRepositoryCredential`                       | what the caller names  |

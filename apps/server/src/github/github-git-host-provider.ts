@@ -22,6 +22,8 @@ import {
   type Review,
   type ReviewComment,
 } from '../git-host/git-host-provider.js';
+import type { IssueTrackerProvider } from '../issue-trackers/issue-tracker-provider.js';
+import { githubIssues } from './github-issues.js';
 import {
   type GitHubAuth,
   GitHubHttp,
@@ -529,6 +531,30 @@ export class GitHubGitHostProvider implements GitHostProvider {
     return pages
       .flatMap((page) => parseGitHub(z.array(ReviewCommentSchema), page, 'review comment list'))
       .map(toReviewComment);
+  }
+
+  /**
+   * Builds issue operations using tokens confined to the same repository as Git operations.
+   *
+   * @param repository - Repository selected by the source control connection.
+   * @returns The repository's issue tracker.
+   */
+  issueTracker(repository: RepositoryRef): IssueTrackerProvider {
+    return githubIssues(repository, (permissions, { search, ...request }) =>
+      this.call(
+        repository,
+        permissions,
+        { signal: request.signal },
+        async (auth, repositoryPath) => {
+          const response = await this.http.request({
+            ...request,
+            path: search === true ? request.path : `${repositoryPath}${request.path}`,
+            auth,
+          });
+          return response.body;
+        },
+      ),
+    );
   }
 
   private async read(

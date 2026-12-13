@@ -641,6 +641,7 @@ describe('the GitHub App manifest flow', () => {
 
   it('asks the permissions the product uses and no more, and only events they cover', () => {
     expect(manifest.default_permissions).toEqual({
+      issues: 'write',
       contents: 'write',
       pull_requests: 'write',
       checks: 'read',
