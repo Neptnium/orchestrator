@@ -6,13 +6,13 @@ import {
   type OrchestratorHome as OrchestratorHomeData,
   type OrchestratorSuggestion,
   type RoleAgent,
+  type SessionAgentChoice,
   type SessionSummary,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../lib/http';
 import { Icon, type IconName } from '../../ui/Icon';
-import { useProjectStream } from '../projects/use-project-stream';
 import { ApprovalMenu } from '../session/composer/ApprovalMenu';
 import { AttachmentChips } from '../session/composer/AttachmentChips';
 import { sendComposedPrompt } from '../session/composer/api';
@@ -48,7 +48,9 @@ type StartStage = 'start' | 'settings' | 'wait' | 'send';
 type AgentSettings = ModelSelection & { approvalMode: ApprovalMode };
 
 /**
- * The session runs with settings that differ from what the composer shows.
+ * The session runs with settings that differ from what the composer shows:
+ * it existed with other settings, or the project's settings changed since
+ * the home read them.
  */
 class OtherSettings extends Error {
   /**
@@ -57,7 +59,7 @@ class OtherSettings extends Error {
    * @param settings - What the session runs with.
    */
   constructor(readonly settings: AgentSettings) {
-    super('The orchestrator already exists with other settings');
+    super('The orchestrator runs with other settings than the composer shows');
   }
 }
 
@@ -96,9 +98,9 @@ class StartFailure extends Error {
   /**
    * Wraps the error of one of the two requests.
    *
-   * @param stage - `start`: creating the session; `settings`: it exists
-   *   with other settings; `wait`: waiting for its runner (a prompt with
-   *   files); `send`: posting the prompt.
+   * @param stage - `start`: creating the session; `settings`: it runs
+   *   with other settings than shown; `wait`: waiting for its runner (a
+   *   prompt with files); `send`: posting the prompt.
    * @param cause - The request's error.
    */
   constructor(
@@ -121,9 +123,10 @@ function failureText(error: unknown): string {
   if (error.stage === 'settings' && error.cause instanceof OtherSettings) {
     const { driver, approvalMode } = error.cause.settings;
     return (
-      `The orchestrator already exists, with ${AGENT_DRIVER_LABELS[driver]} in ` +
-      `${APPROVAL_MODE_INFO[approvalMode].label}: your message was not sent. The composer now ` +
-      'shows its settings; send again to use them, or change them in its chat.'
+      `The orchestrator runs with ${AGENT_DRIVER_LABELS[driver]} in ` +
+      `${APPROVAL_MODE_INFO[approvalMode].label}, not the settings shown: your message was not ` +
+      'sent. The composer now shows its settings; send again to use them, or change them in its ' +
+      'chat.'
     );
   }
   if (error.stage === 'wait' && error.cause instanceof RunnerWaitError) return error.message;
@@ -173,10 +176,11 @@ export interface OrchestratorHomeProps {
  * @remarks
  * The composer starts with the project's orchestrator agent, model, effort
  * and approval mode, and follows a change of them until the user picks
- * another agent (or mode) in the composer. The home follows the project's
- * stream for that: the sidebar opens none on this route (the chat holds a
- * session stream), and a change made elsewhere must not be sent stale.
- * Opening the home starts nothing.
+ * another agent (or mode) in the composer. Sending leaves out what the user
+ * did not change (the picker's agent, model and effort as one choice, the
+ * approval mode as another): the server takes it from the project's
+ * settings when it creates the session, so settings changed elsewhere are
+ * never sent stale. Opening the home starts nothing.
  * Sending creates the session
  * (`POST /api/projects/:id/orchestrator`, which returns the existing one
  * when there is one) and then posts the prompt to it, as to any session. A
@@ -204,8 +208,6 @@ export function OrchestratorHome({
   onDraftChange,
 }: OrchestratorHomeProps) {
   const queryClient = useQueryClient();
-  // Its `project` frames update the project, so `agent`, while the home is up.
-  useProjectStream(projectId);
   const drivers = useQuery(driversQuery());
   const drafts = useAttachmentDrafts();
   const [text, setText] = useState('');
@@ -230,8 +232,13 @@ export function OrchestratorHome({
     mutationFn: async (prompt: FirstPrompt) => {
       let started: Awaited<ReturnType<typeof ensureOrchestrator>>;
       const asked: AgentSettings = { ...selection, approvalMode };
+      // Only what the user changed: the server resolves the rest from the project's settings now.
+      const choice: SessionAgentChoice = {
+        ...chosen,
+        ...(chosenMode === null ? {} : { approvalMode: chosenMode }),
+      };
       try {
-        started = await ensureOrchestrator(projectId, asked);
+        started = await ensureOrchestrator(projectId, choice);
       } catch (error) {
         throw new StartFailure('start', error);
       }

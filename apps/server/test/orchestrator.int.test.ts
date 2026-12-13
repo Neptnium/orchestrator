@@ -516,6 +516,29 @@ describe('orchestrator home', () => {
     });
   });
 
+  it('creates the session with the settings the project has when the request comes', async () => {
+    // What the home sends when the user changed nothing: every field from the settings, read
+    // at creation, so a change made after the home loaded applies.
+    const project = await createProject();
+    const orchestrator = { driver: 'fake', model: 'lead', effort: 'high', approvalMode: 'auto' };
+    await api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: { agents: { orchestrator: { ...orchestrator, approvalMode: 'auto_approve' } } },
+    });
+    await api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: { agents: { orchestrator } },
+    });
+    const { status, session } = await ensure(project.id, {});
+    expect(status).toBe(201);
+    expect(session).toMatchObject(orchestrator);
+    const { events } = await api.json<{ events: { type: string; payload: unknown }[] }>(
+      'GET',
+      `/api/sessions/${session.id}/events?limit=10`,
+    );
+    const created = events[0];
+    expect(created?.type).toBe('session.created');
+    expect(created?.payload).toMatchObject({ model: 'lead', effort: 'high', approvalMode: 'auto' });
+  });
+
   it('creates one session for requests that arrive at once', async () => {
     const project = await createProject();
     const responses = await Promise.all(

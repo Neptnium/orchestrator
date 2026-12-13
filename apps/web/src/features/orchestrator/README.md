@@ -28,11 +28,15 @@ V2MobileSession.html).
   (`projectRoleAgent`, the Agents tab of the project settings: agent, model,
   effort, approval mode) and follows a change of it until the user picks
   another agent or mode, so the page shows the home only once the project
-  is read too. The home follows the project's stream while it is shown (the
-  sidebar opens none on this route), so a change made in another tab or on
-  another device reaches the composer before a send. Sending calls
-  `POST /api/projects/:id/orchestrator` (which returns the existing session
-  when there is one), then posts the prompt to that session. A prompt with
+  is read too. The project is read again when the window regains the focus;
+  the home opens no project stream (the chat that replaces it keeps one
+  connection). Sending calls `POST /api/projects/:id/orchestrator` (which
+  returns the existing session when there is one) with only what the user
+  changed in the composer (the picker's agent, model and effort as one
+  choice, the approval mode as another): the server takes the rest from the
+  project's settings when it creates the session, so a change made in
+  another tab or on another device is never sent stale. Then it posts the
+  prompt to that session. A prompt with
   files first waits for the session's runner (`waitForRunner`, cancelled
   with its check in flight when the home is left or after 3 minutes): the
   server takes attachments only once the runner announces `prompt.attachments`.
