@@ -26,7 +26,7 @@ import {
   toSessionPullRequest,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
@@ -1615,6 +1615,10 @@ describe('cost and failures', () => {
   });
 
   it('backs off until the rate limit ends, keeps the copy, and recovers', async () => {
+    onTestFailed(async () => {
+      fake.rateLimit.remaining = fake.rateLimit.limit;
+      await restart();
+    });
     const session = await createSession('rate limited');
     const pull = openPull(session.branch ?? '');
     fake.addCheckRun(widgets, pull.head.sha, { name: 'build' });
@@ -1626,7 +1630,8 @@ describe('cost and failures', () => {
     fake.rateLimit.remaining = 0;
     fake.rateLimit.resetAt = resetAt;
     fake.addCheckRun(widgets, pull.head.sha, { name: 'lint', conclusion: 'failure' });
-    const requests = callsAbout(pull).length;
+    const requests = fake.requests.length;
+    const pullRequests = callsAbout(pull).length;
     const limited = await syncNow(session.id);
     expect(limited).toMatchObject({
       sync_error_kind: 'rate_limited',
@@ -1640,12 +1645,12 @@ describe('cost and failures', () => {
     const wait = (limited.next_sync_at?.getTime() ?? 0) - limited.updated_at.getTime();
     expect(wait).toBeGreaterThan(590_000);
     expect(wait).toBeLessThan(615_000);
-    // One refused request told the client; it does not ask again before the end.
-    expect(
-      callsAbout(pull)
-        .slice(requests)
-        .map((request) => request.status),
-    ).toEqual([403]);
+    // Authorization resolves the repository first. One refusal there
+    // starts the backoff before the server can ask about the pull request.
+    expect(fake.requests.slice(requests).map(({ path, status }) => [path, status])).toEqual([
+      ['/repos/acme/widgets', 403],
+    ]);
+    expect(callsAbout(pull)).toHaveLength(pullRequests);
     const asked = fake.requests.length;
     expect((await sessionOf(session.id)).pullRequest?.checks).toBe('passing');
 
