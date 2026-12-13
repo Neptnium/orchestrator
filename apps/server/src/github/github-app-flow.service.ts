@@ -442,6 +442,8 @@ export class GitHubAppFlowService {
    *
    * @param input - The reserved id, the GitHub, the admin and the App.
    * @throws EncryptionKeyMissingError when the key went away meanwhile.
+   * @throws Error when the connection limit was reached since the flow
+   *   started (recounted under the connections lock).
    */
   private async storeApp(input: {
     connectionId: string;
@@ -453,6 +455,13 @@ export class GitHubAppFlowService {
     const { capabilities, limitations } = gitHubCapabilities(app.webhookSecret !== null);
     await this.db.transaction().execute(async (tx) => {
       await lockSourceControlConnections(tx);
+      // Counted again under the lock: other flows (of any provider) may have
+      // stored connections since this one started.
+      if ((await countActiveConnections(tx)) >= MAX_SOURCE_CONTROL_CONNECTIONS) {
+        throw new Error(
+          `At most ${String(MAX_SOURCE_CONTROL_CONNECTIONS)} source control connections: the limit was reached meanwhile`,
+        );
+      }
       await tx
         .insertInto('source_control_connections')
         .values({

@@ -14,6 +14,7 @@ import {
   gitHubAppSetupPath,
   gitHubAppWebhookPath,
   MAX_PENDING_SOURCE_CONTROL_STATES,
+  MAX_SOURCE_CONTROL_CONNECTIONS,
   SourceControlApiErrorSchema,
   SourceControlConnectionSchema,
   sourceControlConnectionPath,
@@ -433,6 +434,57 @@ describe('creating and installing the App', () => {
     expect(settingsQuery((await browse(`${GITHUB_APP_CALLBACK_PATH}?code=x`)).location)).toEqual({
       error: 'state_invalid',
     });
+  });
+
+  it('keeps the connection limit when callbacks complete flows started below it', async () => {
+    const started = await start();
+    const code = createOnGitHub(started);
+    // Meanwhile the server reached its limit (another flow, another provider).
+    const active = await db
+      .selectFrom('source_control_connections')
+      .select((eb) => eb.fn.countAll<string>().as('count'))
+      .where('removed_at', 'is', null)
+      .executeTakeFirstOrThrow();
+    const fillers = Array.from(
+      { length: MAX_SOURCE_CONTROL_CONNECTIONS - Number(active.count) },
+      () => randomUUID(),
+    );
+    for (const id of fillers) {
+      await db
+        .insertInto('source_control_connections')
+        .values({
+          id,
+          provider: 'github',
+          vcs: 'git',
+          base_url: 'https://filler.example.com',
+          display_name: 'filler',
+          status: 'action_required',
+          status_reason: 'install_required',
+          details: JSON.stringify({}),
+          capabilities: JSON.stringify([]),
+          limitations: JSON.stringify([]),
+          reach: JSON.stringify([]),
+        })
+        .execute();
+    }
+    try {
+      const callback = await browse(
+        `${GITHUB_APP_CALLBACK_PATH}?code=${code}&state=${started.state}`,
+      );
+      expect(settingsQuery(callback.location)).toEqual({
+        connection: started.connectionId,
+        error: 'internal',
+      });
+      expect(
+        await db
+          .selectFrom('source_control_connections')
+          .select('id')
+          .where('id', '=', started.connectionId)
+          .execute(),
+      ).toEqual([]);
+    } finally {
+      await db.deleteFrom('source_control_connections').where('id', 'in', fillers).execute();
+    }
   });
 
   it('records a pending installation request, and reads nothing without a login', async () => {
