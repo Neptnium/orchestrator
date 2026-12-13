@@ -4314,24 +4314,22 @@ gateway API) or an event.
 
 ## Model gateway
 
-A session whose agent account is an API key reaches its model through the
-server: the agent process gets the gateway's URL and a short-lived token,
-never the key, and the server relays each request to the vendor with the key
+A session with a configured model upstream or an API key reaches its model
+through the server. The agent gets the gateway's URL and a short-lived token.
+The server authenticates and relays each request to the selected provider
 (`packages/protocol/src/model-gateway.ts`, `apps/server/src/model-gateway/`).
-Subscription logins never go through it: Anthropic's terms forbid a third
-party to route requests through Claude.ai credentials (DECISIONS.md, "Q2"),
-so a `claude-code` session without an Anthropic API key gets
-`CLAUDE_CODE_OAUTH_TOKEN` as before (see "Agent credential"), and a `codex`
-one without an OpenAI key logs in with a device code inside its sandbox.
+Subscription logins still use the default account flow when no explicit
+upstream or residency restriction applies. See "Agent accounts" for
+credential delivery and the CLI sign-in flow.
 
 | Driver        | API                    | Token variable         | Points the CLI at the gateway with                                                               |
 | ------------- | ---------------------- | ---------------------- | ------------------------------------------------------------------------------------------------ |
 | `claude-code` | `anthropic` (Messages) | `ANTHROPIC_AUTH_TOKEN` | `ANTHROPIC_BASE_URL=<server>/api/model-gateway/anthropic`                                        |
 | `codex`       | `openai` (Responses)   | `OPENAI_API_KEY`       | `codex -c model_provider="model_gateway" -c model_providers.model_gateway.base_url=… app-server` |
 
-**Where the key comes from.** The server stores no key of its own: it asks
-the `AgentCredentialProvider` (`apps/server/src/agent-credentials/`), the
-interface that also serves the agent credential:
+**Where the key comes from.** Direct routes using the operator-configured
+base URL without a credential alias ask the `AgentCredentialProvider` (`apps/server/src/agent-credentials/`),
+the interface that also serves the agent credential:
 
 ```ts
 interface AgentApiKey {
@@ -4344,15 +4342,16 @@ apiKeyFor(subject: { sessionId: string; driver: AgentDriverId }): Promise<AgentA
 
 It answers the key of the session owner's default account for the driver
 (`claude-code`: Anthropic, `codex`: OpenAI) when that account is an API key,
-and null when it is a subscription (a pasted `claude setup-token`, a CLI
-sign-in) or there is none; the value is registered with the redactor before
+and null when it is a subscription or there is no key; the value is registered with the redactor before
 it is returned. The server asks when the runner starts the agent (a key: a
 gateway token, and `credentialFor` is not asked) and again at each request
 the gateway relays (no key, or one of another vendor: `key_not_configured`),
-so a changed or removed key takes effect at once. `DatabaseAgentCredentialProvider` (see "Agent accounts") answers the key of the user's default API-key account, and falls back to `EnvAgentCredentialProvider`, the server's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` (registered for redaction at start), when the user has no default account.
+so a changed or removed key takes effect at once. `DatabaseAgentCredentialProvider` (see "Agent accounts") answers the key of the user's default API-key account, and falls back to `EnvAgentCredentialProvider`, the server's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` (registered for redaction at start), when the user has no default account. Configured cloud providers and
+direct credential aliases instead use server environment credentials. A
+direct route with a different base URL requires a server credential alias.
 
 **The gateway token.** When the runner asks for the agent credential (see
-"Agent credential") of a session the provider has a key for, the server
+"Agent credential") of a session that uses the gateway, the server
 issues a token, `mgw_` then 32 random bytes in base64url,
 and answers it sealed, with `modelGateway`. It stores only the SHA-256
 (`model_gateway_tokens`) with what the token is bound to: the session, the
@@ -4394,10 +4393,30 @@ Those are what the CLIs call with a custom base URL
 learn.chatgpt.com/docs/enterprise/gateway-compatibility.md). Claude Code's
 connection-warming `HEAD /api/hello` and its opt-in model discovery
 (`GET /v1/models`) get `not_found`, which it tolerates. The query string
-(`?beta=true`) is relayed as it is, to `ORCH_MODEL_GATEWAY_ANTHROPIC_URL` or
-`ORCH_MODEL_GATEWAY_OPENAI_URL` (the vendors' APIs by default).
+(`?beta=true`) is relayed to the direct providers, including the default
+`ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`.
 
-**What is relayed.** The body unchanged, and the headers as an open list
+**Admin settings.** `GET /api/settings/model-routing` reads and
+`PUT /api/settings/model-routing` replaces a `ModelRoutingSettings`
+document (`packages/protocol/src/model-routing.ts`). Both require an admin
+session. The `anthropic` and `openai` fields select one provider for each
+client API, or `null` for the server default. Each provider has a
+`modelMap` from client model IDs to provider IDs, plus the endpoint and
+credential reference fields specific to that provider. No secret is part of
+the document. Postgres stores one document per scope. The organization id
+is an internal seam, currently resolved to the instance scope. When a
+server-resolved organization id is available, a missing or null route
+inherits the instance route and both allowlists apply.
+
+`allowedRegions: null` disables the list for that scope.
+`allowedRegions: []` blocks every upstream. Any enabled list must include
+all processing locations for the selected provider before the gateway
+relays a request. Unclassified defaults, global routes and Bedrock
+cross-region model selections are denied. A denied route does not fall
+back to another provider or subscription. See [regional routing setup](real-agents.md#regional-model-routing-and-data-residency).
+
+**What is relayed.** Direct providers receive the body unchanged unless a
+model is mapped, and the headers as an open list
 (vendors add `anthropic-*` headers and `anthropic-beta` values with each
 release) minus hop-by-hop headers, `Authorization`, `x-api-key`, cookies,
 `Origin`, `Referer` and the forwarding headers; `Accept-Encoding: identity`
@@ -4406,12 +4425,15 @@ header: `x-api-key` for Anthropic, `Authorization: Bearer` for OpenAI. The
 answer comes back with its status, its body unchanged and its headers
 (`retry-after`, `x-should-retry`, `anthropic-ratelimit-*`, `request-id`…),
 minus hop-by-hop headers and `Set-Cookie`, with `Cache-Control: no-store`.
-An error of the vendor is relayed as it is, so the CLI retries or reports it
-as it would a direct call.
+Vertex and Azure receive provider-native requests with server credentials.
+Bedrock receives SigV4-signed inference or count requests. Its event-stream
+frames and errors are adapted to the Anthropic API. HTTP redirects are
+refused while a residency policy is in effect.
 
-**Streaming and limits.** Request and response bodies are streamed with
-back-pressure, chunk by chunk, never buffered: an SSE event reaches the CLI
-as soon as the vendor sends it (`ping` events included). A request body
+**Streaming and limits.** Direct requests without a model map stream
+upstream with back-pressure. Request conversion buffers bounded JSON.
+Response events stream with back-pressure as they arrive, including
+`ping` events. A request body
 over `MAX_MODEL_GATEWAY_REQUEST_BYTES` (32 MiB) or slower than 60 s is
 refused; a response is cut after 64 MiB, 10 minutes without its headers, 10
 minutes without a byte, or an hour in all. At most 32 requests per session
@@ -4434,8 +4456,10 @@ Anthropic routes (`ModelGatewayAnthropicErrorSchema`), `{ "error": {
 Codes (`MODEL_GATEWAY_ERROR_CODES`): `unauthorized` 401 (every token
 refusal, one code for all), `not_found` 404, `payload_too_large` 413,
 `request_timeout` 408, `too_many_requests` 429 (with `retry-after: 1`),
-`key_not_configured` 409 (the owner's key was removed, or cannot be
-opened), `upstream_unavailable` 502, `upstream_timeout` 504 and `internal` 500. No message quotes a value.
+`key_not_configured` 409 (the selected provider lacks credentials),
+`residency_denied` 403, `invalid_request` 400 (unsupported request body for
+a configured upstream), `upstream_unavailable` 502, `upstream_timeout` 504
+and `internal` 500. No message quotes a value.
 
 **Usage.** Each relayed request is a row of `usage_model_requests`: the
 user, the session (kept after the session is deleted), the API and

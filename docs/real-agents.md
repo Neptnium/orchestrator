@@ -281,12 +281,10 @@ model requests to the vendor with the key (docs/protocol.md, "Model
 gateway"). The key never enters the sandbox, so the agent and the commands
 it runs cannot read it, unlike a subscription token (SEC-01).
 
-1. Put the key in the secrets file the server loads (`.env.secrets`, see
-   `deploy/compose/.env.example`): `ANTHROPIC_API_KEY=...` for Claude Code,
-   `OPENAI_API_KEY=...` for Codex. Today such a key serves every user and
-   takes precedence over `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code; the
-   agent accounts page (Q2) will store keys per user, through the same
-   `AgentCredentialProvider.apiKeyFor`.
+1. Set a default API key in **Settings → Agent accounts**, or set
+   `ANTHROPIC_API_KEY` for Claude Code or `OPENAI_API_KEY` for Codex in the
+   server's secrets file to provide a fallback for users without a default
+   account.
 2. Rebuild the agents image from the same version as the server (its runner
    must announce `model_gateway`; an older one makes such a session fail
    with a reason that says so), restart the server, and start a session as
@@ -316,6 +314,71 @@ Each request is recorded with the tokens the vendor reported
 (`usage_model_requests`), for budgets. Subscriptions never go through the
 gateway: Anthropic's terms forbid relaying Claude.ai credentials (see "Terms
 of use"), so a session without an API key keeps today's delivery.
+
+### Regional model routing and data residency
+
+Open **Instance settings → Model routing** as an admin. Choose an upstream
+for each CLI. Existing installations start with **Server default**. The
+`ORCH_MODEL_GATEWAY_ANTHROPIC_URL` and `ORCH_MODEL_GATEWAY_OPENAI_URL`
+environment variables still control those fallback URLs.
+
+| Provider         | Settings                                                                  | Server credentials                                                           |
+| ---------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Anthropic direct | HTTPS base URL before `/v1`, declared processing regions                  | Default API-key account or `ANTHROPIC_API_KEY`                               |
+| Amazon Bedrock   | AWS region, optional IAM role ARN                                         | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`   |
+| Google Vertex AI | Google Cloud project and location                                         | `ORCH_MODEL_GATEWAY_VERTEX_SERVICE_ACCOUNT`, a service account JSON document |
+| Azure OpenAI     | HTTPS resource origin, default deployment and declared processing regions | `AZURE_OPENAI_API_KEY` or `ORCH_MODEL_GATEWAY_AZURE_API_KEY`                 |
+| OpenAI direct    | HTTPS base URL before `/v1`, declared processing regions                  | Default API-key account or `OPENAI_API_KEY`                                  |
+
+Set server credentials in the server environment or its compose secrets file.
+The settings page stores only routing metadata. A **Credential alias**
+(e.g. `EU`) selects the matching server variable, such as
+`ORCH_MODEL_GATEWAY_VERTEX_SERVICE_ACCOUNT_EU` or
+`ORCH_MODEL_GATEWAY_AZURE_API_KEY_EU`. The two direct providers use
+`ORCH_MODEL_GATEWAY_ANTHROPIC_API_KEY_<ALIAS>` and
+`ORCH_MODEL_GATEWAY_OPENAI_API_KEY_<ALIAS>`. Direct routes using a different
+base URL from the operator-configured default require an alias. Personal
+API keys are sent only to that default base URL.
+
+For Bedrock role assumption, the environment identity needs `sts:AssumeRole` on the configured role.
+The inference identity needs access to the chosen models, including
+`bedrock:InvokeModelWithResponseStream` and `bedrock:CountTokens` when used.
+AWS and Google authentication calls carry credentials only.
+
+Enter one `client-model=provider-model` per line in **Model ID mapping**.
+Unmapped IDs pass through for direct providers, Bedrock and Vertex. For
+Azure, an unmapped ID uses the default deployment. Bedrock converts its
+binary event stream into Anthropic SSE, while Vertex and Azure stream their
+native SSE responses. Token counting depends on model and location support.
+See [Bedrock token counting](https://docs.aws.amazon.com/bedrock/latest/userguide/count-tokens.html),
+[Claude on Vertex AI](https://cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude),
+and [Azure OpenAI Responses](https://learn.microsoft.com/en-us/azure/ai-services/openai/quickstart).
+
+When **Restrict model requests to allowed processing regions** is on, every
+processing location of the upstream must appear in the allowlist. An empty
+allowlist blocks every route. The built-in direct endpoints, Vertex
+`global`, and Bedrock inference profiles are ineligible under a policy.
+Use a regional Bedrock Claude foundation-model ID or its ARN in the same
+AWS region. Vertex supports regional locations and the documented `eu` and
+`us` multi-regions, which are distinct allowlist entries. [Bedrock inference
+profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html)
+and [Vertex multi-regions](https://cloud.google.com/blog/products/ai-machine-learning/multi-region-endpoints-for-claude-available-on-vertex-ai).
+
+For a custom direct endpoint or an Azure deployment, declare the processing
+locations covered by the deployment contract. Azure Standard and Regional
+Provisioned deployments can process within the deployment's Azure geography,
+while a Global deployment can process anywhere. Include every location for
+all mapped Azure deployments and use the same identifiers in the allowlist
+(e.g. `azure-europe` for the Europe geography). If the provider cannot
+establish a processing scope, leave its region list empty. [Azure deployment
+types](https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/deployment-types).
+
+A refused route sends no model request to an alternative provider.
+Changes take effect on the next gateway request and on the next agent
+start. Restart existing subscription sessions when switching them to the
+gateway. The setting controls model traffic relayed by this server;
+sandbox network egress, previously started subscription sessions, storage
+and backups have their own controls.
 
 ## What was verified tonight against the real Claude Code
 

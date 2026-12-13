@@ -3,10 +3,9 @@ import {
   type IncomingHttpHeaders,
   type IncomingMessage,
   type OutgoingHttpHeaders,
-  request as httpRequest,
+  type ClientRequest,
   type ServerResponse,
 } from 'node:http';
-import { request as httpsRequest } from 'node:https';
 import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import {
   findModelGatewayRoute,
@@ -33,6 +32,7 @@ import {
   type AgentCredentialProvider,
 } from '../agent-credentials/agent-credential-provider.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { secrets } from '../common/secrets.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
@@ -42,6 +42,14 @@ import {
   type ModelGatewayAccess,
   ModelGatewayTokensService,
 } from './model-gateway-tokens.service.js';
+import {
+  type ModelRouteSelection,
+  readModelRouting,
+  residencyAllows,
+  usesAgentApiKey,
+} from './model-routing-settings.js';
+import { ModelProviderRefusal, prepareModelRequest } from './model-provider-request.js';
+import { type ModelProviderResponse, ModelProviderTransport } from './model-provider-transport.js';
 import { type UsageReading, UsageObserver } from './usage-observer.js';
 
 /** Messages of the gateway's refusals; none quotes a value. */
@@ -51,7 +59,9 @@ const MESSAGES: Readonly<Record<ModelGatewayErrorCode, string>> = {
   payload_too_large: 'The request body is too large',
   request_timeout: 'The request body did not arrive in time',
   too_many_requests: 'Too many model requests in flight for this session',
-  key_not_configured: "The session's agent account has no API key for this API any more",
+  key_not_configured: 'The selected model provider has no API credential',
+  residency_denied: 'The model upstream is outside the allowed processing regions',
+  invalid_request: 'Expected a supported JSON model request',
   upstream_unavailable: 'The model API could not be reached',
   upstream_timeout: 'The model API did not answer in time',
   internal: 'The model gateway failed',
@@ -82,6 +92,9 @@ const DROPPED_REQUEST_HEADERS = new Set([
   'expect',
   'authorization',
   'x-api-key',
+  'api-key',
+  'x-goog-api-key',
+  'x-amz-security-token',
   'cookie',
   'accept-encoding',
   'origin',
@@ -126,9 +139,8 @@ interface InFlight {
 }
 
 /**
- * The model gateway: relays an agent CLI's model requests to the vendor's
- * API with the session owner's API key, streaming the answer back as it
- * comes.
+ * Relays an agent CLI's model requests to its selected provider with
+ * server-side authentication and streams responses as they arrive.
  *
  * @remarks
  * docs/protocol.md, "Model gateway". One request at a time per call of
@@ -140,13 +152,11 @@ interface InFlight {
  *    address it was issued to.
  * 3. At most `MAX_MODEL_GATEWAY_REQUESTS_PER_SESSION` in flight per session
  *    (on this server instance).
- * 4. The owner's API key is opened (registered for redaction) and set in the
- *    vendor's own header, replacing the caller's token. Other headers and the
- *    body pass unchanged, except hop-by-hop headers, cookies and forwarding
- *    headers.
- * 5. The body is streamed to the vendor, at most
- *    `MAX_MODEL_GATEWAY_REQUEST_BYTES`, within
- *    `MODEL_GATEWAY_REQUEST_BODY_TIMEOUT_MS`; the response is streamed back
+ * 4. Resolve the configured upstream and residency policy, then authenticate
+ *    on the server. Direct requests that need no rewriting stream unchanged.
+ *    Other requests adapt the bounded JSON to the selected provider.
+ * 5. Accept at most `MAX_MODEL_GATEWAY_REQUEST_BYTES` within
+ *    `MODEL_GATEWAY_REQUEST_BODY_TIMEOUT_MS`; stream the response back
  *    chunk by chunk with back-pressure (no buffering, so SSE events reach the
  *    CLI as they come), at most `MAX_MODEL_GATEWAY_RESPONSE_BYTES`, with
  *    headers, idle and total deadlines.
@@ -174,6 +184,7 @@ export class ModelGatewayService implements OnModuleDestroy {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(ModelGatewayTokensService) private readonly tokens: ModelGatewayTokensService,
+    @Inject(ModelProviderTransport) private readonly transport: ModelProviderTransport,
     @Inject(AGENT_CREDENTIAL_PROVIDER) private readonly credentials: AgentCredentialProvider,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(JobsService) private readonly jobs: JobsService,
@@ -298,25 +309,48 @@ export class ModelGatewayService implements OnModuleDestroy {
       refuse(req, res, shape, 'payload_too_large');
       return;
     }
+    let selection: ModelRouteSelection;
     let apiKey: AgentApiKey | null;
     try {
-      apiKey = await this.credentials.apiKeyFor({
-        sessionId: access.sessionId,
-        driver: access.driver,
-      });
-    } catch (error) {
-      this.logger.error('model gateway key lookup failed', { error: errorText(error) });
+      // The token supplies the session identity. The organization id will come
+      // from its persisted session when organizations land.
+      selection = (await readModelRouting(this.db, access.organizationId)).select(route.api);
+      if (!residencyAllows(selection)) {
+        refuse(req, res, route.api, 'residency_denied');
+        return;
+      }
+      apiKey = await this.providerKey(selection, access);
+    } catch {
+      this.logger.error('model gateway upstream lookup failed');
       refuse(req, res, shape, 'internal');
       return;
     }
-    // Read at each request: a key changed, removed or turned into a
-    // subscription takes effect at once.
-    if (apiKey?.vendor !== route.api) {
+    const bedrock = selection.upstream?.provider === 'bedrock';
+    if (
+      bedrock ? this.config.modelGateway.credentials.aws === null : apiKey?.vendor !== route.api
+    ) {
       refuse(req, res, shape, 'key_not_configured');
       return;
     }
 
-    await this.relay(req, res, route, url.search, access, apiKey, startedAt);
+    await this.relay(req, res, route, url.search, access, selection, apiKey, startedAt);
+  }
+
+  private async providerKey(
+    selection: ModelRouteSelection,
+    access: ModelGatewayAccess,
+  ): Promise<AgentApiKey | null> {
+    const { upstream } = selection;
+    if (usesAgentApiKey(this.config, access.api, upstream)) {
+      return this.credentials.apiKeyFor({ sessionId: access.sessionId, driver: access.driver });
+    }
+    if (upstream === null || upstream.provider === 'bedrock') return null;
+    const value = this.config.modelGateway.credentials.key(
+      upstream.provider,
+      upstream.credentialAlias,
+    );
+    secrets.add(value);
+    return value === null ? null : { vendor: access.api, value, accountId: null };
   }
 
   /**
@@ -325,9 +359,10 @@ export class ModelGatewayService implements OnModuleDestroy {
    * @param req - The agent's request.
    * @param res - Its response.
    * @param route - The route.
-   * @param search - The query string, relayed as it is.
+   * @param search - The query string, relayed to direct providers.
    * @param access - What the token allows.
-   * @param apiKey - The owner's API key, and its account.
+   * @param selection - Effective upstream and regional policy.
+   * @param apiKey - The direct API key or cloud credential, if this provider needs one.
    * @param startedAt - When the request arrived.
    */
   private async relay(
@@ -336,7 +371,8 @@ export class ModelGatewayService implements OnModuleDestroy {
     route: ModelGatewayRoute,
     search: string,
     access: ModelGatewayAccess,
-    apiKey: AgentApiKey,
+    selection: ModelRouteSelection,
+    apiKey: AgentApiKey | null,
     startedAt: Date,
   ): Promise<void> {
     // Checked and taken with no `await` in between, so the limit is exact.
@@ -358,10 +394,7 @@ export class ModelGatewayService implements OnModuleDestroy {
       );
     });
     // Changed by `stop` and callbacks: read through `isStopped`, never narrowed.
-    const state: { reason: StopReason | null; bodySent: boolean } = {
-      reason: null,
-      bodySent: false,
-    };
+    const state: { reason: StopReason | null } = { reason: null };
     const isStopped = (): boolean => state.reason !== null;
     let status: number | null = null;
     let observer: UsageObserver | null = null;
@@ -395,44 +428,64 @@ export class ModelGatewayService implements OnModuleDestroy {
     if (res.destroyed || req.socket.destroyed) stop('client_closed');
     timer(MODEL_GATEWAY_MAX_DURATION_MS, 'max_duration');
 
+    let answer: ModelProviderResponse | undefined;
     try {
-      const target = new URL(
-        `${this.config.modelGateway.upstreams[route.api]}${route.path}${search}`,
-      );
-      const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
-      const upstream = send(target, {
-        method: route.method,
-        headers: upstreamHeaders(req.headers, route.api, apiKey.value),
-        signal: controller.signal,
-      });
-      upstream.on('error', ignore);
-      const responded = new Promise<IncomingMessage>((resolve, reject) => {
-        upstream.once('response', resolve);
-        upstream.once('error', reject);
-      });
-      // Never an unhandled rejection: awaited below, or the request was refused first.
-      responded.catch(() => undefined);
-
       const bodyTimer = timer(MODEL_GATEWAY_REQUEST_BODY_TIMEOUT_MS, 'body_timeout');
       const headersTimer = timer(MODEL_GATEWAY_HEADERS_TIMEOUT_MS, 'headers_timeout');
-      const sending = sendBody(req, upstream, stopped, isStopped, () => {
-        stop('body_too_large');
-      }).then(() => {
-        state.bodySent = true;
+      const bodyDone = (): void => {
         clearTimeout(bodyTimer);
+      };
+      const chunks = requestChunks(req, stopped, isStopped, () => {
+        stop('body_too_large');
       });
-      sending.catch(() => undefined);
-      // A vendor may answer (an error) before the whole body is sent.
-      const answer = await Promise.race([responded, sending.then(() => responded)]);
+      const { upstream } = selection;
+      if (
+        upstream === null ||
+        ('baseUrl' in upstream && Object.keys(upstream.modelMap).length === 0)
+      ) {
+        const target = new URL(
+          `${upstream?.baseUrl ?? this.config.modelGateway.upstreams[route.api]}${route.path}${search}`,
+        );
+        const outgoing = this.transport.http(target, {
+          method: route.method,
+          headers: upstreamHeaders(req.headers, route.api, apiKey?.value ?? ''),
+          signal: controller.signal,
+        });
+        answer = await openHttp(outgoing, sendBody(chunks, outgoing, stopped).then(bodyDone));
+      } else {
+        const parts: Buffer[] = [];
+        for await (const chunk of chunks) parts.push(chunk);
+        bodyDone();
+        const opened = this.openConfigured(
+          req,
+          route,
+          search,
+          selection,
+          apiKey?.value,
+          Buffer.concat(parts),
+          controller.signal,
+        );
+        // Aborting a request must also release the relay while credentials are exchanged.
+        answer = await Promise.race([
+          opened,
+          stopped.then(() => {
+            throw new Error('Request stopped');
+          }),
+        ]);
+      }
       clearTimeout(headersTimer);
+      if (isStopped()) throw new Error('Request stopped');
+      if (selection.allowlists.length > 0 && answer.status >= 300 && answer.status < 400) {
+        throw new ModelProviderRefusal('residency_denied');
+      }
 
-      status = answer.statusCode ?? 502;
+      status = answer.status;
       res.writeHead(status, responseHeaders(answer.headers));
       res.flushHeaders();
       observer = new UsageObserver(route.api, route.operation, answer.headers['content-type']);
       let bytes = 0;
       let idle = timer(MODEL_GATEWAY_IDLE_TIMEOUT_MS, 'idle_timeout');
-      for await (const chunk of answer as AsyncIterable<Buffer>) {
+      for await (const chunk of answer.body) {
         clearTimeout(idle);
         timers.delete(idle);
         bytes += chunk.length;
@@ -453,32 +506,34 @@ export class ModelGatewayService implements OnModuleDestroy {
       }
     } catch (error) {
       const reason = state.reason;
-      if (reason === null) {
+      if (reason === null && !(error instanceof ModelProviderRefusal)) {
+        // SDK errors can include the request, its authentication, or an upstream response.
         this.logger.warn('model gateway request failed', {
           sessionId: access.sessionId,
           api: route.api,
-          error: errorText(error),
         });
       }
       if (!res.headersSent && !res.writableEnded && reason !== 'client_closed') {
         const code: ModelGatewayErrorCode =
-          reason === 'headers_timeout'
-            ? 'upstream_timeout'
-            : reason === 'body_too_large'
-              ? 'payload_too_large'
-              : reason === 'body_timeout'
-                ? 'request_timeout'
-                : reason === 'revoked'
-                  ? 'unauthorized'
-                  : 'upstream_unavailable';
+          error instanceof ModelProviderRefusal
+            ? error.code
+            : reason === 'headers_timeout'
+              ? 'upstream_timeout'
+              : reason === 'body_too_large'
+                ? 'payload_too_large'
+                : reason === 'body_timeout'
+                  ? 'request_timeout'
+                  : reason === 'revoked'
+                    ? 'unauthorized'
+                    : 'upstream_unavailable';
         refuse(req, res, route.api, code);
       } else if (!res.writableEnded) {
         res.destroy();
       }
     } finally {
       for (const handle of timers) clearTimeout(handle);
-      // A body still being sent (the vendor answered first) is abandoned.
-      if (!state.bodySent) controller.abort();
+      answer?.dispose?.();
+      controller.abort();
       res.off('close', onClose);
       sessionRequests.delete(entry);
       if (sessionRequests.size === 0 && this.inFlight.get(access.sessionId) === sessionRequests) {
@@ -489,8 +544,73 @@ export class ModelGatewayService implements OnModuleDestroy {
         outcome = 'cancelled';
       }
       const usage = observer?.finish() ?? null;
-      await this.record(access, apiKey.accountId, route, status, outcome, usage, startedAt, reason);
+      await this.record(
+        access,
+        apiKey?.accountId ?? null,
+        route,
+        status,
+        outcome,
+        usage,
+        startedAt,
+        reason,
+      );
     }
+  }
+
+  private async openConfigured(
+    req: IncomingMessage,
+    route: ModelGatewayRoute,
+    search: string,
+    selection: ModelRouteSelection,
+    credential: string | undefined,
+    body: Buffer,
+    signal: AbortSignal,
+  ): Promise<ModelProviderResponse> {
+    const { upstream, allowlists } = selection;
+    if (upstream === null) throw new Error('Expected a configured upstream');
+    const prepared = prepareModelRequest(
+      upstream,
+      route,
+      search,
+      body,
+      req.headers,
+      allowlists.length > 0,
+    );
+    signal.throwIfAborted();
+    if (prepared.kind === 'bedrock' && upstream.provider === 'bedrock') {
+      const credentials = this.config.modelGateway.credentials.aws;
+      if (credentials === null) throw new Error('Missing AWS credentials');
+      return this.transport.bedrock(
+        {
+          ...prepared,
+          region: upstream.region,
+          roleArn: upstream.roleArn,
+          credentials,
+        },
+        signal,
+      );
+    }
+    if (prepared.kind !== 'http' || credential === undefined)
+      throw new Error('Missing HTTP credential');
+    const headers =
+      upstream.provider === 'anthropic' || upstream.provider === 'openai'
+        ? upstreamHeaders(req.headers, route.api, credential)
+        : { 'accept-encoding': 'identity', ...prepared.headers };
+    if (upstream.provider === 'azure') headers['api-key'] = credential;
+    if (upstream.provider === 'vertex') {
+      headers.authorization = `Bearer ${await this.transport.vertexToken(credential)}`;
+    }
+    signal.throwIfAborted();
+    headers['content-type'] = 'application/json';
+    headers['content-length'] = prepared.body.length;
+    delete headers['content-encoding'];
+    const outgoing = this.transport.http(prepared.url, { method: route.method, headers, signal });
+    return openHttp(
+      outgoing,
+      Promise.resolve().then(() => {
+        outgoing.end(prepared.body);
+      }),
+    );
   }
 
   /**
@@ -690,49 +810,73 @@ function connectionNames(value: string | undefined): Set<string> {
 const STOPPED = Symbol('stopped');
 
 /**
- * Streams the agent's request body to the vendor, with back-pressure.
- *
- * @remarks
- * Every wait (the next chunk of the agent, room on the vendor's side) is
- * raced against `stopped`, so a stopped request never waits for a client
- * that stalls.
- *
- * @param req - The agent's request.
- * @param upstream - The vendor request.
- * @param stopped - Resolves when the request is stopped.
- * @param isStopped - Tells whether the request was stopped.
- * @param tooLarge - Called when the body exceeds the limit.
- * @throws Error when the request is stopped or the body is too large.
+ * Reads the agent body within the relay's size and cancellation limits.
+ * @param req - Incoming model request.
+ * @param stopped - Resolves when the relay is stopped.
+ * @param isStopped - Whether a stop has been requested.
+ * @param tooLarge - Stops the relay when its byte limit is exceeded.
  */
-async function sendBody(
+async function* requestChunks(
   req: IncomingMessage,
-  upstream: ReturnType<typeof httpRequest>,
   stopped: Promise<void>,
   isStopped: () => boolean,
   tooLarge: () => void,
-): Promise<void> {
+): AsyncGenerator<Buffer> {
   const halted = stopped.then((): typeof STOPPED => STOPPED);
   const chunks = (req as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
   let bytes = 0;
-  for (;;) {
-    if (isStopped()) throw new Error('Request stopped');
-    const read = chunks.next();
-    // Left behind when the request stops first: its rejection (the agent's
-    // connection closing) must not go unhandled.
-    read.catch(ignore);
-    const next = await Promise.race([read, halted]);
-    if (next === STOPPED) throw new Error('Request stopped');
-    if (next.done === true) break;
-    const chunk = next.value;
-    bytes += chunk.length;
+  while (!isStopped()) {
+    const next = await Promise.race([chunks.next(), halted]);
+    if (next === STOPPED || isStopped()) break;
+    if (next.done === true) return;
+    bytes += next.value.length;
     if (bytes > MAX_MODEL_GATEWAY_REQUEST_BYTES) {
       tooLarge();
       throw new Error('Request body too large');
     }
+    yield next.value;
+  }
+  throw new Error('Request stopped');
+}
+
+/**
+ * Writes a request with back-pressure, even when the vendor initially stops reading.
+ * @param chunks - Bounded agent request body.
+ * @param upstream - Request to the vendor.
+ * @param stopped - Resolves when the relay is stopped.
+ */
+async function sendBody(
+  chunks: AsyncIterable<Buffer>,
+  upstream: ClientRequest,
+  stopped: Promise<void>,
+): Promise<void> {
+  for await (const chunk of chunks) {
     if (!upstream.write(chunk)) await Promise.race([once(upstream, 'drain'), stopped]);
   }
-  if (isStopped()) throw new Error('Request stopped');
   upstream.end();
+}
+
+/**
+ * Waits for either the vendor's reply or a request write failure.
+ * @param outgoing - Request to the vendor.
+ * @param sending - Pending write of the request body.
+ */
+async function openHttp(
+  outgoing: ClientRequest,
+  sending: Promise<void>,
+): Promise<ModelProviderResponse> {
+  outgoing.on('error', ignore);
+  const responded = new Promise<IncomingMessage>((resolve, reject) => {
+    outgoing.once('response', resolve);
+    outgoing.once('error', reject);
+  });
+  // An upstream may answer before the agent finishes sending its body.
+  const answer = await Promise.race([responded, sending.then(() => responded)]);
+  return {
+    status: answer.statusCode ?? 502,
+    headers: answer.headers,
+    body: answer as AsyncIterable<Buffer>,
+  };
 }
 
 /**

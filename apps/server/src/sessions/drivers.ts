@@ -1,8 +1,19 @@
-import { AGENT_DRIVER_IDS, type AgentDriverId, type DriverInfo } from '@app/protocol';
+import {
+  AGENT_DRIVER_IDS,
+  MODEL_GATEWAY_API_OF_DRIVER,
+  type AgentDriverId,
+  type DriverInfo,
+} from '@app/protocol';
 import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
 import { CLAUDE_TOKEN_NOT_CONFIGURED } from '../agent-credentials/env-agent-credential-provider.js';
 import type { AppConfig } from '../config/config.js';
 import type { DbOrTx } from '../db/database.js';
+import {
+  hasModelCredentials,
+  readModelRouting,
+  residencyAllows,
+  usesAgentApiKey,
+} from '../model-gateway/model-routing-settings.js';
 
 /** Reason given when a user's `claude-code` sessions have no credential at all. */
 export const CLAUDE_CODE_NO_ACCOUNT =
@@ -42,10 +53,8 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
  * Tells which agent drivers a user's sessions can use, and why not.
  *
  * @remarks
- * As {@link driverAvailability}, except that `claude-code` is also
- * available when the user's default Claude Code account is ready (docs/protocol.md,
- * "Agent accounts"), or the server has an Anthropic API key for the model
- * gateway: the server's credentials are then only the fallback.
+ * Explicit gateway routes require an eligible upstream and the selected
+ * credential. Server default routes preserve account-based availability.
  *
  * @param db - Connection or transaction.
  * @param config - Server configuration.
@@ -57,19 +66,47 @@ export async function driverAvailabilityFor(
   config: AppConfig,
   userId: string,
 ): Promise<DriverInfo[]> {
-  const account = await db
+  const routing = await readModelRouting(db, null);
+  const accounts = await db
     .selectFrom('agent_accounts')
-    .select(['kind', 'signed_in', 'key_id'])
+    .select(['agent', 'kind', 'signed_in', 'key_id'])
     .where('user_id', '=', userId)
-    .where('agent', '=', 'claude-code')
     .where('is_default', '=', true)
-    .executeTakeFirst();
-  const claudeReady =
-    (account !== undefined && accountStatus(account, config.environmentKeys) === 'ready') ||
-    config.agentCredentials.anthropicApiKey !== null;
+    .execute();
   return driverAvailability(config).map((driver) => {
+    const api = MODEL_GATEWAY_API_OF_DRIVER[driver.id];
+    if (api === null) return driver;
+    const selection = routing.select(api);
+    const account = accounts.find(({ agent }) => agent === driver.id);
+    const accountReady =
+      account !== undefined && accountStatus(account, config.environmentKeys) === 'ready';
+    const environmentKey =
+      api === 'anthropic'
+        ? config.agentCredentials.anthropicApiKey
+        : config.agentCredentials.openaiApiKey;
+    if (!residencyAllows(selection)) {
+      return {
+        ...driver,
+        available: false,
+        reason: 'The model upstream is outside the allowed processing regions',
+      };
+    }
+    const { upstream } = selection;
+    if (upstream !== null) {
+      const available = usesAgentApiKey(config, api, upstream)
+        ? account === undefined
+          ? environmentKey !== null
+          : accountReady && account.kind === 'api_key'
+        : hasModelCredentials(config, upstream);
+      return {
+        ...driver,
+        available,
+        reason: available ? null : 'The selected model provider has no API credential',
+      };
+    }
     if (driver.id !== 'claude-code') return driver;
-    if (claudeReady) return { ...driver, available: true, reason: null };
+    if (accountReady || environmentKey !== null)
+      return { ...driver, available: true, reason: null };
     return driver.available ? driver : { ...driver, reason: CLAUDE_CODE_NO_ACCOUNT };
   });
 }

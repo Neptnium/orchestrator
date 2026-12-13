@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useMatchRoute } from '@tanstack/react-router';
 import { Tooltip } from '../../ui/Tooltip';
 import { meQuery } from '../auth/queries';
 import { SourceControlIcon } from './SourceControlIcon';
@@ -13,6 +13,8 @@ import { SourceControlIcon } from './SourceControlIcon';
  * @returns The link, or nothing.
  */
 export function InstanceSettingsLink() {
+  const matchRoute = useMatchRoute();
+  const selected = matchRoute({ to: '/settings/model-routing' }) !== false;
   const { data: me } = useQuery(meQuery());
   if (me?.admin !== true) return null;
   return (
@@ -22,7 +24,7 @@ export function InstanceSettingsLink() {
           {...tooltip}
           to="/settings/source-control"
           aria-label="Instance settings"
-          className="hov inline-flex size-7 flex-none items-center justify-center rounded-control text-ink-3 no-underline mobile:size-10"
+          className={`hov inline-flex size-7 flex-none items-center justify-center rounded-control text-ink-3 no-underline mobile:size-10 ${selected ? 'bg-surface-2 text-ink!' : ''}`}
           activeProps={{ className: 'bg-surface-2 text-ink!' }}
         >
           <SourceControlIcon name="sliders" />
