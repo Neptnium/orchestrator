@@ -15,7 +15,7 @@ import {
 import type { IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Inject, Injectable } from '@nestjs/common';
+import { HttpException, Inject, Injectable } from '@nestjs/common';
 import {
   AGENT_CREDENTIAL_KEY_ENV,
   AGENT_ACCOUNT_REVOKED,
@@ -50,6 +50,11 @@ import { createSandboxCredentialKey } from '../agent-credentials/credential-seal
 import { ANONYMOUS_ACTOR, SYSTEM_ACTOR } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import {
+  checkQuotas,
+  countActiveSandboxes,
+  lockSandboxCapacity,
+} from '../budgets/budget-accounting.js';
 import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -219,18 +224,12 @@ export class SandboxesService {
   }
 
   /**
-   * Counts sandboxes that are not terminal, for the concurrency limit.
-   *
+   * Counts active sandbox reservations across the installation.
    * @param db - Connection or transaction.
    * @returns Number of active sandboxes.
    */
-  async countActive(db: Db | Tx = this.db): Promise<number> {
-    const row = await db
-      .selectFrom('sandboxes')
-      .select((eb) => eb.fn.countAll<string>().as('count'))
-      .where('status', 'not in', TERMINAL_STATUSES)
-      .executeTakeFirstOrThrow();
-    return Number(row.count);
+  countActive(db: Db | Tx = this.db): Promise<number> {
+    return countActiveSandboxes(db);
   }
 
   /**
@@ -1055,15 +1054,17 @@ export class SandboxesService {
 
     const transitions = await this.db
       .selectFrom('sandboxes')
-      .select('id')
+      .select(['id', 'status'])
       .where('status', 'in', ['idle_stopping', 'sleeping', 'waking', 'wake_failed'])
       .execute();
-    for (const { id } of transitions) {
+    for (const { id, status } of transitions) {
+      const canWake = status === 'sleeping' || status === 'wake_failed';
       const changed = await this.db.transaction().execute(async (tx) => {
+        if (canWake) await lockSandboxCapacity(tx);
         const sandbox = await this.lock(tx, id, true);
         if (sandbox === undefined) return false;
         if (sandbox.status === 'idle_stopping') return this.reconcileSleep(tx, sandbox);
-        if (sandbox.status === 'sleeping' || sandbox.status === 'wake_failed')
+        if (canWake && (sandbox.status === 'sleeping' || sandbox.status === 'wake_failed'))
           return this.queueWake(tx, sandbox);
         if (
           sandbox.status === 'waking' &&
@@ -1180,6 +1181,37 @@ export class SandboxesService {
         .$if(failed, (qb) => qb.where('created_at', '>', since))
         .executeTakeFirst();
       if (pending === undefined) return false;
+    }
+    try {
+      await checkQuotas(
+        tx,
+        {
+          organizationId: sandbox.organization_id,
+          projectId: sandbox.project_id,
+          userId: sandbox.owner_id,
+        },
+        await this.policies.layers(tx, sandbox.organization_id, true),
+        this.config.sandbox.maxActive,
+        'wake',
+      );
+    } catch (error) {
+      if (!(error instanceof HttpException) || error.getStatus() !== 429) throw error;
+      await tx
+        .updateTable('sandboxes')
+        .set({
+          status: 'wake_failed',
+          status_reason: error.message,
+          updated_at: sql<Date>`clock_timestamp()`,
+        })
+        .where('id', '=', sandbox.id)
+        .execute();
+      await this.audit.recordIn(tx, {
+        action: 'sandbox.wake',
+        actor: SYSTEM_ACTOR,
+        target: { kind: 'sandbox', id: sandbox.id },
+        outcome: 'denied',
+      });
+      return true;
     }
     await tx
       .updateTable('sandboxes')

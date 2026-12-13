@@ -5,6 +5,7 @@ import {
   budgetUsagePath,
   type CommandAccepted,
   type Me,
+  type PolicySettings,
   NotificationListSchema,
   type SessionDetail,
   turnAdmissionPath,
@@ -148,6 +149,116 @@ it('serializes competing organization quota admissions across servers and releas
     'member',
     'sandbox',
   );
+});
+
+it('shares project and per-user sandbox limits across concurrent replicas', async () => {
+  const project = await createProject(primary.api, { organizationId: organization });
+  const otherProject = await createProject(primary.api, { organizationId: organization });
+  await primary.api.json('PUT', `/api/organizations/${organization}/policies`, {
+    sandboxConcurrency: { perUser: 1, perProject: 2 },
+  });
+  expect((await limit('project', project.id, { concurrentSandboxes: 1 })).status).toBe(204);
+
+  const projectRace = await Promise.all([
+    primary.api.request('POST', '/api/sessions', { name: 'owner', projectId: project.id }),
+    secondary.other.request('POST', '/api/sessions', { name: 'member', projectId: project.id }),
+  ]);
+  expect(projectRace.map(({ status }) => status).sort()).toEqual([201, 429]);
+  const projectRefusal = projectRace.find(({ status }) => status === 429)!;
+  const projectError = (await projectRefusal.json()) as { message: string };
+  expect(projectError).toMatchObject({
+    code: 'quota_exhausted',
+    scope: 'project',
+    resource: 'sandbox',
+    limit: 1,
+  });
+  expect(projectError.message).toContain('limit 1');
+  const occupiedByOwner = projectRace[0].status === 201;
+  const [blocked, available] = await Promise.all([
+    (occupiedByOwner ? secondary.api : primary.other).request('POST', '/api/sessions', {
+      name: 'same user elsewhere',
+      projectId: otherProject.id,
+    }),
+    (occupiedByOwner ? secondary.other : primary.api).request('POST', '/api/sessions', {
+      name: 'different user',
+      projectId: otherProject.id,
+    }),
+  ]);
+  await refusal(blocked, 'quota_exhausted', 'member', 'sandbox');
+  expect(available.status).toBe(201);
+  const usage = BudgetUsageSchema.parse(await primary.api.json('GET', usagePath('month')));
+  expect(usage.targets.find(({ id }) => id === project.id)?.activeSandboxes).toBe(1);
+  const created = [projectRace.find(({ status }) => status === 201)!, available];
+  const clients = occupiedByOwner ? [primary.api, primary.other] : [primary.other, primary.api];
+  for (const [index, response] of created.entries()) {
+    const session = (await response.json()) as SessionDetail;
+    const client = clients[index]!;
+    expect((await client.request('POST', `/api/sessions/${session.id}/stop`)).ok).toBe(true);
+    await waitForStatus(client, session.id, 'stopped');
+  }
+
+  const memberRace = await Promise.all([
+    primary.api.request('POST', '/api/sessions', { name: 'first project', projectId: project.id }),
+    secondary.api.request('POST', '/api/sessions', {
+      name: 'second project',
+      projectId: otherProject.id,
+    }),
+  ]);
+  expect(memberRace.map(({ status }) => status).sort()).toEqual([201, 429]);
+  await refusal(
+    memberRace.find(({ status }) => status === 429)!,
+    'quota_exhausted',
+    'member',
+    'sandbox',
+  );
+  const winner = (await memberRace.find(({ status }) => status === 201)!.json()) as SessionDetail;
+  expect((await primary.api.request('POST', `/api/sessions/${winner.id}/stop`)).ok).toBe(true);
+  await waitForStatus(primary.api, winner.id, 'stopped');
+});
+
+it('honors lower instance sandbox caps when organization caps are higher', async () => {
+  const project = await createProject(primary.api, { organizationId: organization });
+  const otherProject = await createProject(primary.api, { organizationId: organization });
+  const session = await createSession(primary.api, { projectId: project.id });
+  const defaultsPath = '/api/settings/policy-defaults';
+  const { policy } = await primary.api.json<PolicySettings>('GET', defaultsPath);
+  try {
+    await primary.api.json('PUT', defaultsPath, {
+      ...policy,
+      sandboxConcurrency: { perUser: 1, perProject: 1 },
+    });
+    await primary.api.json('PUT', `/api/organizations/${organization}/policies`, {
+      sandboxConcurrency: { perUser: 10, perProject: 10 },
+    });
+
+    const [userRefusal, projectRefusal] = await Promise.all([
+      secondary.api.request('POST', '/api/sessions', {
+        name: 'same user in another project',
+        projectId: otherProject.id,
+      }),
+      secondary.other.request('POST', '/api/sessions', {
+        name: 'another user in the same project',
+        projectId: project.id,
+      }),
+    ]);
+    expect([userRefusal.status, projectRefusal.status]).toEqual([429, 429]);
+    expect(await userRefusal.json()).toMatchObject({
+      code: 'quota_exhausted',
+      scope: 'member',
+      resource: 'sandbox',
+      limit: 1,
+    });
+    expect(await projectRefusal.json()).toMatchObject({
+      code: 'quota_exhausted',
+      scope: 'project',
+      resource: 'sandbox',
+      limit: 1,
+    });
+  } finally {
+    await primary.api.json('PUT', defaultsPath, policy);
+    expect((await primary.api.request('POST', `/api/sessions/${session.id}/stop`)).ok).toBe(true);
+    await waitForStatus(primary.api, session.id, 'stopped');
+  }
 });
 
 it('counts replayed usage once, blocks queued and new prompts, and exports authorized day/month breakdowns', async () => {

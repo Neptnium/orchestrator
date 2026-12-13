@@ -1,6 +1,8 @@
 import {
   type BudgetRates,
   type BudgetScope,
+  type PolicyLayers,
+  type SandboxStatus,
   type SessionEvent,
   TERMINAL_SANDBOX_STATUSES,
   TERMINAL_SESSION_STATUSES,
@@ -252,61 +254,167 @@ export async function checkBudget(tx: Tx, subject: BudgetSubject): Promise<void>
   if (refusal !== null) throw budgetRefusalError(refusal);
 }
 
+/** Sandbox states that do not occupy a capacity slot. */
+export const INACTIVE_SANDBOX_STATUSES: readonly SandboxStatus[] = [
+  ...TERMINAL_SANDBOX_STATUSES,
+  'sleeping',
+  'wake_failed',
+];
+
 /**
- * Reads live concurrent usage by member, including stopping resources.
+ * Counts sandbox reservations across the installation, using the same states as scoped quotas.
+ * @param db - Connection or transaction.
+ * @returns Number of active sandbox reservations.
+ */
+export async function countActiveSandboxes(db: DbOrTx): Promise<number> {
+  const { count } = await db
+    .selectFrom('sandboxes')
+    .select((eb) => eb.fn.countAll<string>().as('count'))
+    .where('status', 'not in', INACTIVE_SANDBOX_STATUSES)
+    .executeTakeFirstOrThrow();
+  return Number(count);
+}
+
+/**
+ * Serializes every transaction that can increase sandbox usage, including personal chats.
+ * @param tx - Allocation, wake or transfer transaction, before locking resource rows.
+ */
+export async function lockSandboxCapacity(tx: Tx): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtext('orch.sandbox.create'))`.execute(tx);
+}
+
+/**
+ * Reads live concurrent usage by member and project, including stopping resources.
  * @param db - Connection or transaction.
  * @param organizationId - Tenant.
- * @returns Session and sandbox counts keyed by owner.
+ * @returns Session and sandbox counts keyed by owner and project.
  */
 export async function activeBudgetUsage(db: DbOrTx, organizationId: string) {
-  const result = await sql<{ user_id: string; sessions: number; sandboxes: number }>`
-    select user_id, sum(sessions)::int as sessions, sum(sandboxes)::int as sandboxes
+  const result = await sql<{
+    user_id: string;
+    project_id: string | null;
+    sessions: number;
+    sandboxes: number;
+  }>`
+    select user_id, project_id, sum(sessions)::int as sessions, sum(sandboxes)::int as sandboxes
     from (
-      select s.owner_id as user_id, count(*) as sessions, 0 as sandboxes
+      select s.owner_id as user_id, s.project_id, count(*) as sessions, 0 as sandboxes
       from sessions s join projects p on p.id = s.project_id
       where p.organization_id = ${organizationId}
         and s.status not in (${sql.join(TERMINAL_SESSION_STATUSES)})
-      group by s.owner_id
+      group by s.owner_id, s.project_id
       union all
-      select b.owner_id, 0, count(*)
+      select b.owner_id, b.project_id, 0, count(*)
       from sandboxes b
       where b.organization_id = ${organizationId}
-        and b.status not in (${sql.join(TERMINAL_SANDBOX_STATUSES)})
-      group by b.owner_id
-    ) counts group by user_id
+        and b.status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
+      group by b.owner_id, b.project_id
+    ) counts group by user_id, project_id
   `.execute(db);
   return result.rows;
 }
 
 /**
- * Reserves a session/sandbox slot by locking the policy until the caller inserts both rows.
- * @param tx - The allocation transaction.
- * @param organizationId - Organization of the session, or null for a personal chat.
- * @param userId - Session owner.
+ * Checks the slots occupied by the caller's next state change.
+ * @param tx - Transaction holding the sandbox capacity lock through the write.
+ * @param subject - Persisted organization, project and owner of the sandbox.
+ * @param layers - Applicable instance and organization policies.
+ * @param maxActive - Installation-wide cap.
+ * @param operation - Wake consumes only a sandbox slot; transfer changes only member usage.
+ * @param active - Whether a transferred sandbox already occupies a slot.
  * @throws HttpException when an applicable quota is full.
  */
 export async function checkQuotas(
   tx: Tx,
-  organizationId: string | null,
-  userId: string,
+  { organizationId, projectId, userId }: BudgetSubject,
+  layers: PolicyLayers,
+  maxActive: number,
+  operation: 'create' | 'wake' | 'transfer',
+  active = true,
 ): Promise<void> {
-  if (organizationId === null) return;
-  await lockBudget(tx, organizationId);
-  const { rows } = await sql<StoredBudget>`
-    select scope, scope_id, settings from budget_limits
-    where organization_id = ${organizationId} and (
-      scope = 'organization' or (scope = 'member' and scope_id = ${userId})
-    ) and (settings->>'concurrentSessions' is not null or settings->>'concurrentSandboxes' is not null)
-  `.execute(tx);
-  if (rows.length === 0) return;
-  const usage = await activeBudgetUsage(tx, organizationId);
-  for (const { scope, settings } of rows) {
-    const counts = scope === 'member' ? usage.filter((row) => row.user_id === userId) : usage;
-    const sessions = counts.reduce((total, row) => total + row.sessions, 0);
-    const sandboxes = counts.reduce((total, row) => total + row.sandboxes, 0);
-    checkQuota(scope, 'session', sessions, settings.concurrentSessions);
-    checkQuota(scope, 'sandbox', sandboxes, settings.concurrentSandboxes);
+  if (organizationId !== null) await lockBudget(tx, organizationId);
+  const transfers = operation === 'transfer';
+  if (!transfers) {
+    if ((await countActiveSandboxes(tx)) >= maxActive) {
+      throw apiError(
+        429,
+        `Server active sandbox limit (${maxActive}) reached. Stop a session to free capacity.`,
+        {
+          code: 'sandbox_limit_reached',
+        },
+      );
+    }
   }
+
+  const rows =
+    organizationId === null
+      ? []
+      : (
+          await sql<StoredBudget>`
+        select scope, scope_id, settings from budget_limits
+        where organization_id = ${organizationId} and (
+          scope = 'organization' or (scope = 'member' and scope_id = ${userId})
+          or (scope = 'project' and scope_id = ${projectId})
+        ) and (settings->>'concurrentSessions' is not null or settings->>'concurrentSandboxes' is not null)
+      `.execute(tx)
+        ).rows;
+
+  if (rows.length > 0 && organizationId !== null) {
+    const usage = await activeBudgetUsage(tx, organizationId);
+    for (const { scope, settings } of rows) {
+      if (transfers && scope !== 'member') continue;
+      const counts = usage.filter(
+        (row) =>
+          scope === 'organization' ||
+          (scope === 'member' ? row.user_id === userId : row.project_id === projectId),
+      );
+      if (operation !== 'wake') {
+        checkQuota(
+          scope,
+          'session',
+          counts.reduce((total, row) => total + row.sessions, 0),
+          settings.concurrentSessions,
+        );
+      }
+      if (active) {
+        checkQuota(
+          scope,
+          'sandbox',
+          counts.reduce((total, row) => total + row.sandboxes, 0),
+          settings.concurrentSandboxes,
+        );
+      }
+    }
+  }
+
+  if (!active) return;
+  const [instance, organization] = layers.map(({ policy }) => policy.sandboxConcurrency);
+  const userLimit = lowerSandboxCap(instance?.perUser, organization?.perUser);
+  const projectLimit =
+    transfers || projectId === null
+      ? null
+      : lowerSandboxCap(instance?.perProject, organization?.perProject);
+  if (userLimit === null && projectLimit === null) return;
+  const {
+    rows: [counts],
+  } = await sql<{ member: number; project: number }>`
+    select
+      count(*) filter (where owner_id = ${userId})::int as member,
+      count(*) filter (where project_id = ${projectId})::int as project
+    from sandboxes where status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
+  `.execute(tx);
+  if (counts === undefined) throw new Error('Missing active sandbox counts');
+  checkQuota('member', 'sandbox', counts.member, userLimit);
+  checkQuota('project', 'sandbox', counts.project, projectLimit);
+}
+
+function lowerSandboxCap(
+  instanceLimit: number | undefined,
+  organizationLimit: number | undefined,
+): number | null {
+  if (instanceLimit === undefined) return organizationLimit ?? null;
+  if (organizationLimit === undefined) return instanceLimit;
+  return Math.min(instanceLimit, organizationLimit);
 }
 
 function checkQuota(
@@ -318,11 +426,12 @@ function checkQuota(
   if (limit === null || used < limit) return;
   throw apiError(
     429,
-    `The ${scope} concurrent ${resource} quota is full. Stop a session to free capacity.`,
+    `The ${scope} concurrent ${resource} quota is full (limit ${limit}). Stop a session to free capacity.`,
     {
       code: 'quota_exhausted',
       scope,
       resource,
+      limit,
     },
   );
 }

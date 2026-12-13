@@ -1,5 +1,20 @@
 # Install
 
+## Sandbox capacity
+
+`ORCH_MAX_SANDBOXES` caps active session sandboxes across the installation
+(default 5). Instance and organization policies expose `sandboxConcurrency`
+with optional `perUser` and `perProject` caps. For each field, the lower cap
+applies if both policies set it. Organization settings inherit unset fields
+from the instance policy. A cap left unset at both levels adds no restriction.
+For multi-user installations, a recommended per-user
+cap is about 80% of the global cap (4 with the stock cap of 5). A per-project
+cap of 8 is a starting point for installations with a higher global cap.
+Usage settings can also set stricter sandbox quotas for the organization,
+a project, or a member. The per-user policy cap includes the user's
+project-less sandboxes. Sleeping sandboxes are exempt until they wake. A
+wake refused at capacity can be retried after a slot frees up.
+
 ## Docker Compose
 
 Install Docker Engine or Docker Desktop with Compose 2.24 or newer, and have

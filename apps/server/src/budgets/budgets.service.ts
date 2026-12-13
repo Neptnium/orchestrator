@@ -87,7 +87,7 @@ export class BudgetsService {
                 ? active
                 : scope === 'member'
                   ? active.filter(({ user_id }) => user_id === id)
-                  : [];
+                  : active.filter(({ project_id }) => project_id === id);
             const stored = policies.find(
               (policy) => policy.scope === scope && policy.scope_id === id,
             )?.settings;
@@ -128,12 +128,9 @@ export class BudgetsService {
       await lockOrganization(tx, organizationId);
       requireAction(await organizationActor(tx, organizationId, user), 'budgets.manage');
       await lockBudgetTarget(tx, organizationId, scope, id);
-      if (
-        scope === 'project' &&
-        (input.concurrentSessions !== null || input.concurrentSandboxes !== null)
-      ) {
+      if (scope === 'project' && input.concurrentSessions !== null) {
         throw new BadRequestException(
-          'Concurrency quotas are available for the organization and its members',
+          'Session quotas are available for the organization and its members',
         );
       }
       if (scope !== 'organization' && input.rates !== undefined) {

@@ -29,6 +29,8 @@ import {
 import { sql } from 'kysely';
 import { lockAccountPolicy, resolveAgentAccount } from '../agent-accounts/agent-account-access.js';
 import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
+import { checkQuotas, INACTIVE_SANDBOX_STATUSES } from '../budgets/budget-accounting.js';
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -71,6 +73,7 @@ export class SessionHandoffService {
     @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
   ) {}
 
   /** Registers the durable job that finishes a continuation as soon as its successor is ready. */
@@ -148,6 +151,7 @@ export class SessionHandoffService {
     input: TransferSessionRequest,
   ): Promise<CommandAccepted> {
     const result = await this.db.transaction().execute(async (tx) => {
+      await this.sessions.lockCreation(tx);
       const source = await this.idle(tx, user, sessionId);
       const receiver = await this.eligible(tx, source)
         .where('users.id', '=', input.receiverId)
@@ -160,7 +164,7 @@ export class SessionHandoffService {
       }
       const sandbox = await tx
         .selectFrom('sandboxes')
-        .select(['agent_home_account_id', 'runner_capabilities'])
+        .select(['agent_home_account_id', 'runner_capabilities', 'status'])
         .where('id', '=', source.sandbox_id)
         .executeTakeFirstOrThrow();
       const scope = { userId: receiver.id, organizationId: source.organization_id };
@@ -209,6 +213,18 @@ export class SessionHandoffService {
         await this.receiverDrivers(tx, source, receiver.id),
         source.driver,
         '. Add a usable agent account for the teammate or choose Continue in a new session.',
+      );
+      await checkQuotas(
+        tx,
+        {
+          organizationId: source.organization_id,
+          projectId: source.project_id,
+          userId: receiver.id,
+        },
+        await this.policies.layers(tx, source.organization_id, true),
+        this.config.sandbox.maxActive,
+        'transfer',
+        !INACTIVE_SANDBOX_STATUSES.includes(sandbox.status),
       );
       const previous = await tx
         .selectFrom('users')

@@ -743,6 +743,11 @@ Details, the metric list and a dashboard: docs/observability.md.
   The login address comes from the socket by default. A reverse proxy can
   overwrite `X-Real-IP` with the client address. The server accepts that
   header only from a socket peer matching `ORCH_TRUSTED_PROXIES`.
+- **Sandbox capacity**: the existing Postgres allocation lock orders new
+  sandboxes, wakes and owner transfers across replicas. The allocation
+  transaction checks the global limit and any configured organization,
+  project and user caps. The project attribution is stored on the sandbox. Starting, waking and
+  stopping occupy a slot. Sleeping and failed wake attempts release it.
 - **First admin**: set `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` together
   (automated installs, the e2e) and the admin is seeded on the first start
   (compose fills in one left out with its former default, so older `.env`

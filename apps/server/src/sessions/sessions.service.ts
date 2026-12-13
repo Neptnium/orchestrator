@@ -21,7 +21,6 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
@@ -80,7 +79,6 @@ import {
 } from '../automations/automation-schedules.service.js';
 import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
-import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { AgentAccountRow, Database, ProjectRow, SessionRow } from '../db/schema.js';
@@ -98,7 +96,7 @@ import {
   projectSettingsOf,
 } from '../project-settings/project-settings.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
-import { checkQuotas } from '../budgets/budget-accounting.js';
+import { checkQuotas, lockSandboxCapacity } from '../budgets/budget-accounting.js';
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService, type NewRunnerCommand } from './commands.service.js';
@@ -306,7 +304,7 @@ export class SessionsService {
    * @param tx - Creation transaction, before taking project or session locks.
    */
   async lockCreation(tx: Tx): Promise<void> {
-    await sql`select pg_advisory_xact_lock(hashtext('orch.sandbox.create'))`.execute(tx);
+    await lockSandboxCapacity(tx);
   }
 
   /**
@@ -352,7 +350,7 @@ export class SessionsService {
     const repoUrl = project?.repo_url ?? request.repoUrl;
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, request.role, choice);
-    await this.checkStartPolicy(tx, project, agent);
+    const policies = await this.checkStartPolicy(tx, project, agent);
     const scope =
       project === null
         ? await accountScope(tx, actor.id)
@@ -380,7 +378,8 @@ export class SessionsService {
     const sandboxId = await this.allocateSandbox(
       tx,
       actor.id,
-      project?.organization_id ?? null,
+      project,
+      policies,
       agent.driver,
       sandboxImage,
     );
@@ -539,7 +538,7 @@ export class SessionsService {
             }
           : choice,
       );
-    await this.checkStartPolicy(tx, project, agent);
+    const policies = await this.checkStartPolicy(tx, project, agent);
     const scope = { userId: current.owner_id, organizationId: project.organization_id };
     const account = await this.accountForChoice(tx, scope, agent.driver, choice.accountId, {
       savedAccountId:
@@ -554,7 +553,8 @@ export class SessionsService {
     const sandboxId = await this.allocateSandbox(
       tx,
       actor.id,
-      project.organization_id,
+      project,
+      policies,
       agent.driver,
       sandboxImage,
     );
@@ -611,6 +611,7 @@ export class SessionsService {
       ),
     );
     requirePolicy(agentPolicyViolations(layers, agent));
+    return layers;
   }
 
   private async requireActiveOwner(tx: Tx, ownerId: string): Promise<void> {
@@ -696,25 +697,28 @@ export class SessionsService {
   private async allocateSandbox(
     tx: Tx,
     ownerId: string,
-    organizationId: string | null,
+    project: ProjectRow | null,
+    policies: Awaited<ReturnType<OrganizationPoliciesService['layers']>>,
     agentDriver: RoleAgent['driver'],
     sandboxImage: PreparedSession['sandboxImage'],
   ): Promise<string> {
     await this.requireActiveOwner(tx, ownerId);
     const sandboxId = randomUUID();
-    if ((await this.sandboxes.countActive(tx)) >= this.config.sandbox.maxActive) {
-      throw apiError(
-        HttpStatus.TOO_MANY_REQUESTS,
-        `At most ${this.config.sandbox.maxActive.toString()} active sandboxes; stop a session first`,
-        { code: 'sandbox_limit_reached' },
-      );
-    }
-    await checkQuotas(tx, organizationId, ownerId);
+    const organizationId = project?.organization_id ?? null;
+    const projectId = project?.id ?? null;
+    await checkQuotas(
+      tx,
+      { organizationId, projectId, userId: ownerId },
+      policies,
+      this.config.sandbox.maxActive,
+      'create',
+    );
     await tx
       .insertInto('sandboxes')
       .values({
         id: sandboxId,
         organization_id: organizationId,
+        project_id: projectId,
         owner_id: ownerId,
         status: 'provisioning',
         provider: this.provider.name,
