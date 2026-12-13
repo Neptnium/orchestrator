@@ -743,9 +743,26 @@ describe('CLI sign-in', () => {
     );
   });
 
-  it('starting again replaces the running sign-in', async () => {
+  it('starting again replaces the running sign-in, whose container goes before the new one mounts the volume', async () => {
     const first = await start();
-    const second = await start();
+    const removedBeforeCreate: boolean[] = [];
+    const original = test.provider.create.bind(test.provider);
+    test.provider.create = (spec: SandboxSpec) => {
+      removedBeforeCreate.push(
+        test.provider.removed.some(
+          ({ sandboxId, removeVolume }) => sandboxId === first.id && removeVolume,
+        ),
+      );
+      return original(spec);
+    };
+    let second: AgentLogin;
+    try {
+      second = await start();
+    } finally {
+      test.provider.create = original;
+    }
+    // The superseded CLI (which may have its code) never shares the volume.
+    expect(removedBeforeCreate).toEqual([true]);
     expect(second.accountId).toBe(first.accountId);
     expect(await read(first.id)).toMatchObject({ status: 'cancelled' });
     expect((await list(test)).logins.map(({ id }) => id)).toEqual([second.id]);

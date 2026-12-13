@@ -566,6 +566,25 @@ export class AgentLoginsService {
       const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
       secrets.add(token);
       try {
+        // A sign-in this one replaced may still run its CLI (one that got its
+        // code no longer asks the server): it is removed before this one
+        // mounts the same credential volume, so it can never write there.
+        const superseded = await tx
+          .selectFrom('agent_logins')
+          .select('id')
+          .where('account_id', '=', row.account_id)
+          .where('id', '<>', loginId)
+          .where('status', 'not in', ACTIVE_AGENT_LOGIN_STATUSES)
+          .where('cleaned_at', 'is', null)
+          .execute();
+        for (const { id } of superseded) {
+          await this.provider.remove(id, { removeVolume: true });
+          await tx
+            .updateTable('agent_logins')
+            .set({ cleaned_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
+            .where('id', '=', id)
+            .execute();
+        }
         // A container a crashed attempt left behind has another token.
         await this.provider.remove(loginId, { removeVolume: false });
         await this.provider.create({
