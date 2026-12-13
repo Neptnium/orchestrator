@@ -31,6 +31,10 @@ import { type Kysely, sql } from 'kysely';
  *   are still outstanding (`provider_*`: the provider's own id, kind,
  *   project and expiry of a token it can revoke; `revocation_settled_at`
  *   once it can no longer be used).
+ * - The pull requests an earlier release left `unsupported` because no git
+ *   host of the server served their repository (`next_sync_at` null, never
+ *   read again) are made due once: the sync reads them through a connection
+ *   that serves them, or gives them its backed-off look when none does yet.
  *
  * @param db - Database to migrate.
  */
@@ -108,11 +112,19 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     create index git_credential_issuances_outstanding_idx
       on git_credential_issuances (connection_id)
       where connection_id is not null and revocation_settled_at is null;
+
+    update pull_requests
+    set next_sync_at = now()
+    where sync_error_kind = 'unsupported'
+      and sync_error = 'The repository is not on the configured git host'
+      and next_sync_at is null
+      and repo_owner is not null;
   `.execute(db);
 }
 
 /**
- * Removes the tables and columns.
+ * Removes the tables and columns. The pull requests made due stay due: the
+ * earlier release reads them as it did.
  *
  * @param db - Database to migrate back.
  */
