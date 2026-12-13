@@ -690,6 +690,12 @@ session and eight requests waiting per runner connection.
   (`ORCH_BLOB_MAX_STORE_BYTES`) with large tool outputs. The per-user caps
   bound each user, but several users together can still fill the store;
   large tool outputs are then kept as their preview only.
+- GitLab sandboxes get a push credential only where the server can verify
+  that GitLab confines it to one repository; elsewhere workers fetch only.
+  Whether GitLab accepts an OAuth token on its project access token
+  endpoints is undocumented and was never checked on a real GitLab, so
+  GitLab workers may only fetch until it is (docs/gitlab.md, "Not covered
+  yet").
 
 Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
