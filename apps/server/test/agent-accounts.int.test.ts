@@ -23,10 +23,12 @@ import {
   AgentCredentialPayloadSchema,
   AgentCredentialResponseSchema,
   type DriverInfo,
+  RUNNER_WS_PATH,
   type SessionDetail,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 import {
   AGENT_CREDENTIAL_PROVIDER,
   type AgentCredentialProvider,
@@ -34,8 +36,17 @@ import {
 import { CLAUDE_TOKEN_NOT_CONFIGURED } from '../src/agent-credentials/env-agent-credential-provider.js';
 import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
 import { CLAUDE_CODE_NO_ACCOUNT } from '../src/sessions/drivers.js';
-import type { SandboxSpec } from '../src/sandbox/sandbox-provider.js';
-import { StubSandboxProvider, waitFor, waitForSandboxStart } from './harness.js';
+import {
+  SandboxImageIncompatibleError,
+  SandboxImageMissingError,
+  type SandboxSpec,
+} from '../src/sandbox/sandbox-provider.js';
+import {
+  RUNNER_EPOCH_HEADERS,
+  StubSandboxProvider,
+  waitFor,
+  waitForSandboxStart,
+} from './harness.js';
 import { openAgentCredential } from './open-agent-credential.js';
 import {
   createSession,
@@ -195,14 +206,39 @@ function runnerCall(
   route: 'prompt' | 'code' | 'result',
   payload: unknown = {},
   token: string | null = test.provider.tokenOf(loginId),
+  currentImage = true,
 ): Promise<Response> {
   return fetch(`${test.server.url}/api/runner/agent-logins/${loginId}/${route}`, {
     method: 'POST',
     headers: {
+      ...(currentImage ? RUNNER_EPOCH_HEADERS : {}),
       'content-type': 'application/json',
       ...(token === null ? {} : { authorization: `Bearer ${token}` }),
     },
     body: JSON.stringify(payload),
+  });
+}
+
+/** Dials the event channel as a runner built before sign-in mode and epoch negotiation. */
+function oldRunnerUpgrade(
+  test: SettingsTestServer,
+  sandboxId: string,
+): Promise<number | undefined> {
+  const socket = new WebSocket(`${test.server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
+    headers: { authorization: `Bearer ${test.provider.tokenOf(sandboxId)}` },
+  });
+  return new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.once('open', () => {
+      socket.close();
+      reject(new Error('The old runner was admitted'));
+    });
+    socket.once('unexpected-response', (_request, response) => {
+      response.resume();
+      response.once('end', () => {
+        resolve(response.statusCode);
+      });
+    });
   });
 }
 
@@ -657,6 +693,7 @@ describe('CLI sign-in', () => {
   beforeEach(async () => {
     await resetAccounts(test);
     test.provider.failCreateWith = null;
+    test.provider.imageRefusals.clear();
     test.provider.failRemoveHomeWith = null;
     test.provider.runnerAddress = '127.0.0.1';
   });
@@ -669,6 +706,133 @@ describe('CLI sign-in', () => {
     call<AgentLogin>(test.api, 'POST', '/api/agent-accounts/logins', { agent });
   const read = (id: string): Promise<AgentLogin> =>
     call<AgentLogin>(test.api, 'GET', `/api/agent-accounts/logins/${id}`);
+
+  it('refuses an outdated provider image before creating either kind of sandbox', async () => {
+    const message =
+      'The sandbox image agents-image:test is older than the server. Rebuild with --profile agents.';
+    test.provider.imageRefusals.set(
+      'agents-image:test',
+      new SandboxImageIncompatibleError(message),
+    );
+    const login = await start();
+    expect(login).toMatchObject({
+      status: 'failed',
+      failure: { code: 'image_incompatible' },
+    });
+    expect(login.failure?.message).toContain('agents-image:test');
+    expect(login.failure?.message).toContain('--profile agents');
+    expect(test.provider.specs.has(login.id)).toBe(false);
+
+    const session = await createSession(test.api, { driver: 'claude-code' });
+    await waitFor(async () => {
+      const current = await test.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return current.sandbox?.status === 'failed' ? current : undefined;
+    }, 'session image refusal');
+    expect((await history(test.api, session.id)).at(-1)).toMatchObject({
+      type: 'session.failed',
+      payload: { reason: 'provision_failed', message },
+    });
+    expect(test.provider.specs.has(session.sandboxId ?? '')).toBe(false);
+  });
+
+  it('warns once at startup for configured images that are missing or incompatible', async () => {
+    const provider = new StubSandboxProvider();
+    provider.imageRefusals.set('base:test', new SandboxImageMissingError('base:test is missing'));
+    provider.imageRefusals.set(
+      'agents:test',
+      new SandboxImageIncompatibleError('agents:test is incompatible'),
+    );
+    const firstLine = output.length;
+    const started = await startSettingsServer(
+      {
+        ORCH_SANDBOX_IMAGE: 'base:test',
+        ORCH_SANDBOX_AGENTS_IMAGE: 'agents:test',
+        ORCH_LOG_LEVEL: 'warn',
+      },
+      { provider },
+    );
+    try {
+      const warnings = output
+        .slice(firstLine)
+        .filter((line) => line.includes('Sandbox images need attention'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('base:test is missing');
+      expect(warnings[0]).toContain('agents:test is incompatible');
+    } finally {
+      await stopSettingsServer(started);
+    }
+  });
+
+  it('fails a starting sign-in as soon as its old runner is refused on the event channel', async () => {
+    const login = await start();
+    test.provider.runnerAddress = '192.0.2.1';
+    expect(await oldRunnerUpgrade(test, login.id)).toBe(401);
+    expect((await read(login.id)).status).toBe('starting');
+    test.provider.runnerAddress = '127.0.0.1';
+    expect(await oldRunnerUpgrade(test, login.id)).toBe(401);
+    const failed = await read(login.id);
+    expect(failed).toMatchObject({
+      status: 'failed',
+      failure: { code: 'image_incompatible' },
+    });
+    expect(failed.failure?.message).toContain('agents-image:test');
+    expect(
+      await test.db
+        .selectFrom('audit_events')
+        .select('metadata')
+        .where('action', '=', 'runner.token_refused')
+        .where('target_id', '=', login.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      metadata: {
+        scope: 'events',
+        code: 'unauthorized',
+        reason: 'sign_in_runner_on_events_channel',
+      },
+    });
+    await logins.tick();
+    expect(test.provider.states.has(login.id)).toBe(false);
+  });
+
+  it('refuses a sign-in runner that knows its routes but does not declare the current epoch', async () => {
+    const login = await start();
+    const token = test.provider.tokenOf(login.id);
+    const prompt = { url: CLAUDE_URL, userCode: null };
+    expect((await runnerCall(test, login.id, 'prompt', prompt, token, false)).status).toBe(410);
+    expect(await read(login.id)).toMatchObject({
+      status: 'failed',
+      failure: { code: 'image_incompatible' },
+    });
+  });
+
+  it('fails a regular session as soon as its outdated runner reaches the event channel', async () => {
+    const session = await createSession(test.api, {});
+    await waitForSandboxStart(test.api, session.id);
+    expect(await oldRunnerUpgrade(test, session.sandboxId ?? '')).toBe(401);
+    const event = (await history(test.api, session.id)).at(-1);
+    expect(event).toMatchObject({
+      type: 'session.failed',
+      payload: { reason: 'provision_failed' },
+    });
+    expect(JSON.stringify(event?.payload)).toContain('Rebuild it with up --build');
+  });
+
+  it('times out a silent sign-in during startup without waiting for user authorization expiry', async () => {
+    const login = await start();
+    await test.db
+      .updateTable('agent_logins')
+      .set({ created_at: sql<Date>`now() - interval '4 minutes'` })
+      .where('id', '=', login.id)
+      .execute();
+    await logins.tick();
+    const failed = await read(login.id);
+    expect(failed).toMatchObject({
+      status: 'failed',
+      failure: { code: 'runner_timeout' },
+    });
+    expect(failed.failure?.message).toContain('in time');
+    expect(test.provider.states.has(login.id)).toBe(false);
+  });
 
   it('runs the CLI in a sandbox on the account volume, relays the address and the code, and signs the account in', async () => {
     const login = await start();

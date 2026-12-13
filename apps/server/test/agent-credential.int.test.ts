@@ -22,7 +22,6 @@ import { waitForSandboxStart } from './harness.js';
 import { openAgentCredential } from './open-agent-credential.js';
 import {
   attach,
-  connectRunner,
   createSession,
   history,
   READY,
@@ -255,26 +254,7 @@ describe('with the Claude token configured', () => {
     await refusal(await credentialRequest(test, session.id, ownToken), 410, 'session_closed');
   });
 
-  it('fails a claude-code session rather than attach it to a runner that cannot fetch the credential', async () => {
-    const session = await createSession(test.api, { driver: 'claude-code' });
-    // An agents image older than the server: its runner only reads the
-    // container environment, which no longer holds the token.
-    const runner = await connectRunner(test, session, ['session.configure', 'scripts']);
-    const failed = await waitForStatus(test.api, session.id, 'failed');
-    expect(failed.sandbox?.status).toBe('failed');
-    const last = (await history(test.api, session.id)).at(-1);
-    expect(last?.type).toBe('session.failed');
-    expect(last?.payload).toMatchObject({ reason: 'provision_failed' });
-    expect(JSON.stringify(last?.payload)).toContain('agent_credential.fetch');
-    expect(JSON.stringify(last?.payload)).toContain('rebuild the agents image');
-    expect(runner.received.some((m) => m.type === 'command')).toBe(false);
-    // A fake session needs no credential: any runner attaches it.
-    const fake = await createSession(test.api, {});
-    const { command } = await attach(test, fake, ['session.configure']);
-    expect(command.driver).toBe('fake');
-  });
-
-  it('still attaches a claude-code sandbox provisioned before keys to its old runner', async () => {
+  it('still attaches a Claude Code sandbox provisioned before credential keys', async () => {
     // Created by the previous server: no key on its row, the token in its
     // container environment, which its old runner reads.
     const session = await createSession(test.api, { driver: 'claude-code' });

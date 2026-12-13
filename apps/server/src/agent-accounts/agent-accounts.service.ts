@@ -158,7 +158,7 @@ export class AgentAccountsService {
     return {
       accounts: rows.map((row) => this.view(row)),
       agents: AGENT_ACCOUNT_AGENTS.map((agent) => this.summary(agent, rows)),
-      logins: logins.map((row): AgentLogin => agentLoginView(row)),
+      logins: logins.map((row): AgentLogin => agentLoginView(row, this.config.sandbox.agentsImage)),
       encryptionAvailable: this.encryptionAvailable,
     };
   }

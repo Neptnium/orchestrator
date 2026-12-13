@@ -1,6 +1,8 @@
 import {
   FRAME_BUDGET_BYTES,
   parseServerMessage,
+  SANDBOX_RUNNER_EPOCH,
+  SANDBOX_RUNNER_EPOCH_HEADER,
   type RunnerMessage,
   type ServerMessage,
 } from '@app/protocol';
@@ -184,7 +186,10 @@ export class ServerConnection {
     const { url, token, timings, log } = this.options;
     log.info('Connecting to the server', { url, attempt: this.attempts + 1 });
     const socket = new WebSocket(url, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        [SANDBOX_RUNNER_EPOCH_HEADER]: SANDBOX_RUNNER_EPOCH,
+      },
       handshakeTimeout: timings.handshakeTimeoutMs,
       perMessageDeflate: false,
     });

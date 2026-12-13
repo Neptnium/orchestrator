@@ -819,6 +819,32 @@ next frame on any instance, and otherwise within one outbox read or 15 s
 liveness pass. It refuses the token from then on: at the upgrade and at
 `hello`, before `welcome`.
 
+### Sandbox image compatibility
+
+The base and agents images declare the bundled runner's compatibility epoch
+in the `orch.runner.epoch` image label. Both runner modes send the same
+epoch in `X-Orch-Runner-Epoch`: on the WebSocket upgrade for sessions and
+on the three runner HTTP routes for CLI sign-in. An absent value or a value
+different from the server's epoch is incompatible. The epoch changes when
+older images can no longer start reliably. It is independent of the wire
+protocol version and of the optional capabilities negotiated in `hello`.
+
+Docker checks the label of the selected image before creating the sandbox
+and uses its immutable image ID. At server startup it inspects the two
+configured references and writes one warning if either requires attention.
+Kubernetes relies on the authenticated runner request. An incompatible
+upgrade from a new sandbox ends its sessions with `session.failed`
+(`provision_failed`). Sessions that already started can reconnect during
+an upgrade. The existing runner-connect deadline covers attempts where
+no runner can be authenticated.
+
+Pre-sign-in images can mistake CLI sign-in for a regular session and dial
+the WebSocket. A refusal with a starting sign-in's token from its verified
+sandbox address ends that sign-in with `image_incompatible`; the upgrade
+still returns 401, and the audit reason is
+`sign_in_runner_on_events_channel`. A token from an unrelated address
+cannot fail a sign-in or session.
+
 ### Runner → server
 
 `hello`: first frame after connecting. `lastSeq` is the highest seq the
@@ -4718,13 +4744,8 @@ Content-Type: application/json
   by an older server; a new session gets a new container with one) and
   `internal` 500. A body that is not a request answers a plain 400.
 - **Capability.** A runner that fetches the credential announces
-  `agent_credential.fetch`. In a sandbox it provisioned with a key, the
-  server never attaches a `claude-code` session to a runner without it (an
-  agents image older than the server, whose runner only reads the container
-  environment): the sandbox fails with `provision_failed` and a reason that
-  says to rebuild the agents image. A sandbox without a key (provisioned by
-  an older server, the token in its container environment) is attached as
-  before.
+  `agent_credential.fetch`. The sandbox image compatibility check applies
+  before a new sandbox attaches any session.
 
 **The sandbox key and the seal.** When the server creates a sandbox's
 container it creates an X25519 key pair for it, and delivers the private
@@ -5133,7 +5154,9 @@ mount.
    and the code is handed out once only).
 
 6. The server's background pass (every `ORCH_MONITOR_INTERVAL_MS`) expires
-   sign-ins past their deadline, fails those whose container stopped,
+   sign-ins past their deadline, fails those whose container stopped or
+   which remained `starting` for `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS`
+   (`runner_timeout`),
    removes the container and its data volume of every sign-in that ended
    (never the credential volume), and provisions sign-ins a crash left
    without a container.
@@ -5141,7 +5164,9 @@ mount.
 The three runner routes take only the token provisioned for that sign-in,
 from its container's address (the direct socket peer), while it runs;
 `unauthorized` 401 otherwise, `login_closed` 410 once it ended (the runner
-stops the CLI and exits), `internal` 500 (`RunnerAgentLoginError`). They
+stops the CLI and exits), `internal` 500 (`RunnerAgentLoginError`). A
+runner with a valid token and address but an incompatible epoch ends the
+sign-in with `image_incompatible` and receives the closed response. They
 ignore login cookies and answer `Cache-Control: no-store`. Cancelling
 (`POST …/cancel`) ends it at once; the runner learns it at its next request,
 and the container is removed. `GET /api/agent-accounts/logins/:id` never

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import type { RunningServer } from '../src/server.js';
 import {
+  RUNNER_EPOCH_HEADERS,
   ApiClient,
   createTestDatabase,
   StubSandboxProvider,
@@ -43,7 +44,7 @@ function runnerHeaders() {
 
 function upgradeStatus(): Promise<number | undefined> {
   const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
-    headers: runnerHeaders(),
+    headers: { ...RUNNER_EPOCH_HEADERS, ...runnerHeaders() },
   });
   return new Promise((resolve, reject) => {
     socket.once('error', reject);

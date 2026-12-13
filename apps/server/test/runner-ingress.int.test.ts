@@ -20,6 +20,7 @@ import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
 import {
+  RUNNER_EPOCH_HEADERS,
   ApiClient,
   createTestDatabase,
   FakeRunner,
@@ -104,7 +105,7 @@ async function stack(overrides: Record<string, string>) {
    */
   async function open(sandboxId: string) {
     const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
-      headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+      headers: { ...RUNNER_EPOCH_HEADERS, authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
     });
     cleanups.push(() => {
       socket.terminate();

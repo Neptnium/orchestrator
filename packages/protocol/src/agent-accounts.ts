@@ -7,6 +7,7 @@ import {
 import { type AgentDriverId, IdSchema, TimestampSchema } from './common.js';
 import type { AgentCredentialEnvName } from './agent-credential.js';
 import { RUNNER_AUTH_HTTP_STATUS, type RunnerAuthErrorCode } from './runner-tokens.js';
+import { SANDBOX_SIGN_IN_FAILURE_CODES } from './sandbox-compatibility.js';
 
 /*
  * Agent accounts: the credentials each user gives the agents of their
@@ -317,6 +318,8 @@ export function isFinishedAgentLogin(status: AgentLoginStatus): boolean {
  * - `code_lost`: the code was handed to the runner but never reached it
  *   (the runner asked again); it is handed out once only, so the user
  *   starts again.
+ * - `image_incompatible`: the image predates the required runner epoch or is incompatible.
+ * - `runner_timeout`: the sandbox did not report sign-in progress in time.
  */
 export const AGENT_LOGIN_FAILURE_CODES = [
   'cli_unavailable',
@@ -325,6 +328,7 @@ export const AGENT_LOGIN_FAILURE_CODES = [
   'cli_failed',
   'sandbox_failed',
   'code_lost',
+  ...SANDBOX_SIGN_IN_FAILURE_CODES,
 ] as const;
 
 /** Schema of a sign-in failure code. */

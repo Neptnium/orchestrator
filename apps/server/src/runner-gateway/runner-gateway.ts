@@ -61,15 +61,6 @@ const PING_INTERVAL_MS = 15_000;
 const DEAD_AFTER_MS = 45_000;
 /** A runner must send `hello` within this delay after connecting. */
 const HELLO_TIMEOUT_MS = 10_000;
-/**
- * Why a claude-code session is not attached to a runner that does not fetch
- * the agent credential, in a sandbox this server provisioned: an agents image
- * older than the server, whose runner only reads the token from the container
- * environment, which the server no longer sets (docs/real-agents.md,
- * "Upgrading").
- */
-const STALE_AGENTS_IMAGE_REFUSAL =
-  "The session uses Claude Code, and the sandbox's runner cannot receive its credential (it does not announce agent_credential.fetch): rebuild the agents image (ORCH_SANDBOX_AGENTS_IMAGE) from the same version as the server";
 const COMMAND_POLL_MS = 2_000;
 const COMMAND_ACK_TIMEOUT_MS = 10_000;
 
@@ -355,7 +346,7 @@ export class RunnerGateway {
       return;
     }
     const auth = await this.sandboxes
-      .authorizeRunner(request, 'events')
+      .authorizeRunner(request, 'events', 'upgrade')
       .catch(() => ({ ok: false, code: 'unauthorized' }) as const);
     if (!auth.ok) {
       this.metrics.runnerUpgradesRefused.inc({ reason: auth.code });
@@ -888,15 +879,16 @@ export class RunnerGateway {
       return;
     }
     if (!isCompatibleProtocol(hello.protocolVersion)) {
-      this.closeWithError(
-        connection,
-        'protocol_version',
-        `Server speaks protocol ${PROTOCOL_VERSION.toString()}, runner ${hello.protocolVersion.toString()}`,
-      );
+      const message = `The server speaks runner protocol ${PROTOCOL_VERSION.toString()}, but the sandbox speaks ${hello.protocolVersion.toString()}. Rebuild the sandbox image from the same version as the server.`;
+      this.closeWithError(connection, 'protocol_version', message);
+      await this.sandboxes.failRunnerStart(connection.grant, message);
       return;
     }
     if (hello.sandboxId !== connection.sandboxId) {
-      this.closeWithError(connection, 'unauthorized', 'Token does not belong to this sandbox');
+      const message =
+        'The sandbox runner reported an ID that does not match its token. Restart the session to provision a new sandbox.';
+      this.closeWithError(connection, 'unauthorized', message);
+      await this.sandboxes.failRunnerStart(connection.grant, message);
       return;
     }
     // An ingest started by an earlier connection of this sandbox (replaced,
@@ -1155,26 +1147,13 @@ export class RunnerGateway {
             delete command.baseBranch;
             delete command.recoveryBranch;
           }
-          // A session that needs scripts, an environment or (for Claude Code)
-          // the agent credential is never started without them: it fails
-          // instead (docs/protocol.md, "Capabilities"). Only a sandbox this
-          // server provisioned (it has a credential key) lacks the token in
-          // its environment: an older one's runner still reads it there.
-          const staleRunner =
-            command.driver === 'claude-code' &&
-            !supports('agent_credential.fetch') &&
-            ((await this.sandboxes.find(connection.sandboxId))?.agent_credential_key ?? null) !==
-              null;
-          if (!this.isCurrent(connection)) return;
           const refusal =
             command.recovery && !supports(SESSION_RECOVERY_CAPABILITY)
               ? 'The runner does not support session recovery. Rebuild the sandbox image.'
-              : staleRunner
-                ? STALE_AGENTS_IMAGE_REFUSAL
-                : command.requireBranch === true &&
-                    (!supports('session.transfer') || !supports('git.branches'))
-                  ? 'The runner image does not support session continuation.'
-                  : await this.projectSettings.attachRefusal(command, supports);
+              : command.requireBranch === true &&
+                  (!supports('session.transfer') || !supports('git.branches'))
+                ? 'The runner image does not support session continuation.'
+                : await this.projectSettings.attachRefusal(command, supports);
           if (!this.isCurrent(connection)) return;
           if (refusal !== null) {
             this.logger.warn('runner cannot attach the session', {

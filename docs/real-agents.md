@@ -198,25 +198,22 @@ it.
 
 ### Upgrading
 
-To use agent accounts signed in with the CLI, rebuild the agents image
-(`--profile agents up --build`): the sign-in mode of the runner, the `claude`
-command it starts and the `/agent-home` mount point are baked into it. An
-older agents image cannot run a sign-in (it fails with `cli_unavailable` or
-`sandbox_failed`), and its runner ignores the credential volume of a
-session. Pasted keys and tokens work with any runner that fetches the agent
-credential.
+After pulling an update, rebuild with the same Compose profiles you use.
+For real agents, run
+`docker compose -f deploy/compose/docker-compose.yml --profile agents up --build`.
+The agents image contains the runner, the CLI and the `/agent-home` mount
+point used by CLI sign-in. If you pin either sandbox image, select an image
+built from the same version as the server. Docker warns at server startup
+about missing or incompatible images. A sandbox started with an
+incompatible image fails with a message naming the image and how to rebuild.
+After rebuilding an agents image, use **Start again** in the sign-in panel.
 
 From a version that passed the Claude token in the container environment,
 before you start the upgraded server:
 
-1. **Rebuild the agents image** (required). The runner is baked into it, and
-   an older image's runner only reads the token from the container
-   environment, which the server no longer sets. The upgraded server refuses
-   to start a Claude Code session on such a runner: the session fails with a
-   reason that says to rebuild the agents image. `--profile agents up
---build` (as in "Run a real Claude Code session") rebuilds it; if
-   `ORCH_SANDBOX_AGENTS_IMAGE` names a prebuilt or pinned image, replace it
-   with one built from the same version as the server.
+1. **Rebuild the agents image** (required) as above. The runner receives the
+   Claude token over the runner channel. Earlier runners expected it in
+   the container environment.
 2. **Stop the sessions whose sandbox predates the `NET_RAW` drop (#60)**
    (required). Such a container keeps raw sockets until it is recreated
    (Docker applies capabilities at creation). It cannot open a credential

@@ -17,7 +17,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { WebhookDispatcher } from '../src/webhooks/webhook-dispatcher.js';
 import { WebhookTransport } from '../src/webhooks/webhook-transport.js';
-import { ApiClient } from './harness.js';
+import { RUNNER_EPOCH_HEADERS, ApiClient } from './harness.js';
 import {
   createProject,
   createSession,
@@ -60,7 +60,7 @@ function unauthenticated() {
 
 function runnerUpgrade(token: string): Promise<number | undefined> {
   const socket = new WebSocket(`${test.server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
-    headers: bearer(token),
+    headers: { ...RUNNER_EPOCH_HEADERS, ...bearer(token) },
   });
   return new Promise((resolve, reject) => {
     socket.once('error', reject);

@@ -60,6 +60,7 @@ export function SignInPanel({ agent, running }: SignInPanelProps) {
       </div>
       {loginId === null ? null : (
         <LoginProgress
+          key={loginId}
           agent={agent}
           loginId={loginId}
           onRestart={() => {

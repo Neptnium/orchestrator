@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import {
   createServer,
   type IncomingHttpHeaders,
@@ -6,6 +7,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { SANDBOX_RUNNER_EPOCH, SANDBOX_RUNNER_EPOCH_LABEL } from '@app/protocol';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   DockerSandboxError,
@@ -14,7 +16,12 @@ import {
   sandboxContainerName,
   sandboxVolumeName,
 } from './docker-sandbox-provider.js';
-import { SandboxImageError, type SandboxSpec } from './sandbox-provider.js';
+import {
+  SandboxImageError,
+  SandboxImageIncompatibleError,
+  SandboxImageMissingError,
+  type SandboxSpec,
+} from './sandbox-provider.js';
 
 /** A request received by the fake Docker API. */
 interface Recorded {
@@ -134,6 +141,39 @@ afterAll(async () => {
 beforeEach(() => {
   requests = [];
   routes = [];
+});
+
+describe('runner image compatibility', () => {
+  it('stamps the same epoch for base and agents images', async () => {
+    const dockerfile = await readFile(
+      new URL('../../../../images/sandbox/Dockerfile', import.meta.url),
+      'utf8',
+    );
+    expect(dockerfile.split('FROM runtime AS agents')[0]).toContain(
+      `${SANDBOX_RUNNER_EPOCH_LABEL}="${SANDBOX_RUNNER_EPOCH}"`,
+    );
+  });
+
+  it('rejects missing and unstamped images and selects a current image by ID', async () => {
+    const imageId = `sha256:${'a'.repeat(64)}`;
+    route('GET', '/images/test:old/json', { status: 200, json: { Id: imageId } });
+    route('GET', '/images/test:missing/json', { status: 404 });
+    route('GET', '/images/test:current/json', {
+      status: 200,
+      json: {
+        Id: imageId,
+        Config: { Labels: { [SANDBOX_RUNNER_EPOCH_LABEL]: SANDBOX_RUNNER_EPOCH } },
+      },
+    });
+    await expect(provider.resolveRunnerImage('test:old', true)).rejects.toBeInstanceOf(
+      SandboxImageIncompatibleError,
+    );
+    await expect(provider.resolveRunnerImage('test:missing', false)).rejects.toBeInstanceOf(
+      SandboxImageMissingError,
+    );
+    await expect(provider.resolveRunnerImage('test:current', false)).resolves.toBe(imageId);
+    expect(requests.map(({ method }) => method)).toEqual(['GET', 'GET', 'GET']);
+  });
 });
 
 describe('project images (fake Docker API)', () => {

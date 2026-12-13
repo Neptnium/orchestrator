@@ -351,16 +351,19 @@ describe('signing in with the CLI', () => {
     expect(field('2. Paste the code the page shows')).toBeNull();
   });
 
-  it('shows why a sign-in failed, and starts again', async () => {
+  it('shows the rebuild command for a stale sign-in sandbox, and starts again', async () => {
     const server = signInServer('claude-code');
     const app = await openPage({ respond: server.respond });
     click(buttonIn(section('Claude Code'), 'Sign in with Claude'));
     await waitFor(() => hasText('Starting a sign-in sandbox…', section('Claude Code')));
+    const message =
+      'The sandbox image agents:test is incompatible. Rebuild it with --profile agents up --build.';
     server.set({
       status: 'failed',
-      failure: { code: 'code_rejected', message: 'Claude Code did not accept the code.' },
+      failure: { code: 'image_incompatible', message },
     });
-    await waitFor(() => hasText('Claude Code did not accept the code.'), 3000);
+    await waitFor(() => hasText(message), 3000);
+    expect(hasText('Starting a sign-in sandbox…', section('Claude Code'))).toBe(false);
     click(buttonIn(section('Claude Code'), 'Start again'));
     await waitFor(() => sent(app, 'POST', AGENT_LOGINS_PATH).length === 2);
   });
