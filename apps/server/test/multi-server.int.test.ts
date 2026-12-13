@@ -614,7 +614,7 @@ describe('two servers', () => {
     expect(await tokens.accessToken()).toBe(latest);
   });
 
-  it('redacts a replaced environment value without a Redis wake-up', async () => {
+  it('redacts a replaced environment value without a wake-up or the key for every snapshot', async () => {
     const project = await apiA.json<{ id: string }>('POST', '/api/projects', {
       name: 'Redaction after a missed signal',
       repoUrl: 'https://example.com/redaction/project.git',
@@ -663,8 +663,33 @@ describe('two servers', () => {
       .deleteFrom('project_environment')
       .where('project_id', '=', project.id)
       .execute();
+    const retiredKey = parseEnvironmentKey(randomBytes(32).toString('base64'));
+    const unreadable = sealValue(retiredKey, project.id, 'OLD_VALUE', randomUUID());
+    await db
+      .insertInto('sandbox_environment_redactions')
+      .values({
+        sandbox_id: session.sandboxId ?? '',
+        project_id: project.id,
+        name: 'OLD_VALUE',
+        fingerprint: createHash('sha256').update(unreadable.sealed).digest('hex'),
+        value_encrypted: unreadable.sealed,
+        key_id: unreadable.keyId,
+      })
+      .execute();
     expect(secrets.redact(value)).toBe(value);
-    await runner.emit(session.id, 3, [toolOutput(value)]);
+    runner.send({
+      type: 'events',
+      sessionId: session.id,
+      events: [{ ...toolOutput(value), seq: 3, ts: new Date().toISOString() }],
+    });
+    await waitFor(
+      () =>
+        runner.acked.get(session.id) === 3 || runner.socket?.readyState === WebSocket.CLOSED
+          ? true
+          : undefined,
+      'event acknowledged or socket closed',
+    );
+    expect(runner.acked.get(session.id)).toBe(3);
     const event = await db
       .selectFrom('session_events')
       .select('payload')

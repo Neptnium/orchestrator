@@ -574,7 +574,8 @@ compose profile `multi` runs two (docs/docker.md, "Several servers").
   Postgres before returning them. Ingestion reads them even if the
   `project.environment` signal was missed or a variable has since been
   replaced. The snapshots are resealed at key rotation and removed with
-  the sandbox.
+  the sandbox. If a snapshot cannot be opened, the server logs the count
+  and continues redacting the values it can open.
 - **Kept per server on purpose**: the inbound frame and chunk budgets of
   runner connections (they bound this process's memory), the login and setup
   checks in flight (CPU), and rebuildable git host ETags and GitHub

@@ -364,8 +364,9 @@ export class EnvironmentService implements OnModuleDestroy {
 
   /**
    * Registers the environment versions the sandbox actually received, before its events are stored.
+   * Continues with the values this replica can open when a snapshot is unreadable.
    * @param sandboxId - Sandbox that sent the events.
-   * @throws SealedValueError if a stored value cannot be opened, preventing unredacted ingestion.
+   * @throws Error if the database read fails.
    */
   async registerSandboxValues(sandboxId: string): Promise<void> {
     const rows = await this.db
@@ -373,7 +374,21 @@ export class EnvironmentService implements OnModuleDestroy {
       .select(['project_id', 'name', 'value_encrypted', 'key_id'])
       .where('sandbox_id', '=', sandboxId)
       .execute();
-    for (const row of rows) secrets.add(this.open(row));
+    let unreadable = 0;
+    for (const row of rows) {
+      try {
+        secrets.add(this.open(row));
+      } catch (error) {
+        if (!(error instanceof SealedValueError)) throw error;
+        unreadable++;
+      }
+    }
+    if (unreadable > 0) {
+      this.logger.warn('sandbox environment redactions could not be opened', {
+        sandboxId,
+        count: unreadable,
+      });
+    }
   }
 
   private async resealRedactions(): Promise<void> {
