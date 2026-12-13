@@ -240,7 +240,21 @@ export function agentEnvironment(
   extra: Record<string, string> = {},
   keep: readonly string[] = [],
 ): NodeJS.ProcessEnv {
-  return { ...sandboxEnvironment(base, keep), NO_BROWSER: '1', ...extra };
+  const inherited = sandboxEnvironment(base, keep);
+  if (base.ORCH_RESTRICTED_EGRESS !== '1') return { ...inherited, NO_BROWSER: '1', ...extra };
+  // Only the provisioned proxy settings reach the CLI in a restricted sandbox.
+  const proxyKeys = new Set([
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'ALL_PROXY',
+    'NO_PROXY',
+    'NODE_USE_ENV_PROXY',
+  ]);
+  const overrides = Object.fromEntries(
+    Object.entries(extra).filter(([name]) => !proxyKeys.has(name.toUpperCase())),
+  );
+  const { ALL_PROXY: _allProxy, all_proxy: _allProxyLower, ...restricted } = inherited;
+  return { ...restricted, NO_BROWSER: '1', ...overrides };
 }
 
 /**

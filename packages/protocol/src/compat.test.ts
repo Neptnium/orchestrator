@@ -1075,8 +1075,9 @@ describe('events, commands and bodies of the project settings, automations and a
 
   it('parse the bodies unchanged, but for the defaults of later fields', () => {
     const project = ProjectSchema.parse(bodies.project);
-    const { sandboxImage, ...settings } = project.settings;
+    const { sandboxImage, mcpServers, ...settings } = project.settings;
     expect(sandboxImage).toBeNull();
+    expect(mcpServers).toEqual([]);
     expect({ ...project, settings }).toEqual(
       withDefaultEgress(bodies.project as { settings: object }),
     );

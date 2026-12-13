@@ -107,6 +107,8 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  *   before the agent starts, Cleanup when detached), handles the
  *   `session.run_script` and `session.stop_script` commands, and emits
  *   `script.started` and `script.finished`.
+ * - `project.mcp`: the runner requests project MCP declarations with the
+ *   environment and gives them to the agent driver.
  * - `environment`: the runner gets the project's environment variables from
  *   the server (`runnerEnvironmentPath`) before the setup and the agent
  *   start, registers each value for redaction, hands them to the agent's
@@ -151,6 +153,7 @@ export const RUNNER_CAPABILITIES = [
   'redaction.stream',
   'scripts',
   'environment',
+  'project.mcp',
   'artifacts',
   'automation.prompts',
   'command.receipts',

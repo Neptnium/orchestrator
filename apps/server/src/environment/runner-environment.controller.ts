@@ -16,7 +16,7 @@ import {
   type RunnerEnvironmentError,
   type RunnerEnvironmentErrorCode,
   RunnerEnvironmentRequestSchema,
-  type RunnerEnvironmentResponse,
+  type RunnerProjectEnvironmentResponse,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { Public } from '../auth/auth.guard.js';
@@ -67,7 +67,7 @@ export class RunnerEnvironmentController {
     @Body() body: unknown,
     @Req() incoming: Request,
     @Res({ passthrough: true }) response: Response,
-  ): Promise<RunnerEnvironmentResponse> {
+  ): Promise<RunnerProjectEnvironmentResponse> {
     response.setHeader('Cache-Control', 'no-store');
     // Echoed in errors when it can be read, even before the request is checked.
     const requestId = IdSchema.safeParse((body as { requestId?: unknown } | null)?.requestId);
@@ -89,13 +89,17 @@ export class RunnerEnvironmentController {
       );
     }
     try {
-      const variables = await this.environment.runnerEnvironment(sandbox.id, session.data);
+      const environment = await this.environment.runnerEnvironment(
+        sandbox.id,
+        session.data,
+        request.data.includeMcp === true,
+      );
       this.logger.debug('environment served', {
         requestId: request.data.requestId,
         sessionId: session.data,
-        count: variables.length,
+        count: environment.variables.length,
       });
-      return { requestId: request.data.requestId, variables };
+      return { requestId: request.data.requestId, ...environment };
     } catch (error) {
       if (error instanceof RunnerEnvironmentRefusal) throw fail(error.code);
       this.logger.error('environment request failed', {

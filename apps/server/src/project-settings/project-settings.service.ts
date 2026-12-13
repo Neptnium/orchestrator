@@ -226,6 +226,7 @@ export class ProjectSettingsService {
    * @remarks
    * A runner without `scripts` gets no `scripts`; when the session has
    * Setup steps it must not start the agent without them, so it is refused.
+   * A runner without `project.mcp` is refused a project with MCP servers.
    * A runner without `environment` is refused a session whose project has a
    * set variable (read now: the variables are fetched at session start).
    * docs/protocol.md, "Capabilities".
@@ -256,6 +257,17 @@ export class ProjectSettingsService {
         .executeTakeFirst();
       if (variable !== undefined) {
         return "The project has environment variables, and the sandbox's runner cannot receive them (it does not announce environment): use a newer sandbox image";
+      }
+    }
+    if (!supports('project.mcp')) {
+      const project = await this.db
+        .selectFrom('sessions')
+        .innerJoin('projects', 'projects.id', 'sessions.project_id')
+        .select('projects.settings')
+        .where('sessions.id', '=', command.sessionId)
+        .executeTakeFirst();
+      if (project !== undefined && projectSettingsOf(project).mcpServers.length > 0) {
+        return "The project has MCP servers, and the sandbox's runner cannot configure them: use a newer sandbox image";
       }
     }
     return null;

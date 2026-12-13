@@ -1,8 +1,11 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { text as streamText } from 'node:stream/consumers';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import { describe, expect, it } from 'vitest';
 import { createLogger } from '../log.js';
@@ -63,6 +66,7 @@ interface AgentOptions {
   stopWithOpenTool?: acp.StopReason;
   timeline?: boolean;
   systemPrompt?: boolean;
+  mcp?: boolean;
 }
 
 function scriptedAgent(options: AgentOptions = {}) {
@@ -72,6 +76,7 @@ function scriptedAgent(options: AgentOptions = {}) {
     prompts: [] as string[],
     promptBlocks: [] as acp.ContentBlock[][],
     cwd: '',
+    mcpServers: [] as acp.McpServer[],
     capabilities: undefined as acp.ClientCapabilities | undefined,
     systemPrompt: undefined as acp.SystemPrompt | null | undefined,
     stopped: [] as string[],
@@ -115,6 +120,7 @@ function scriptedAgent(options: AgentOptions = {}) {
       return {
         protocolVersion: acp.PROTOCOL_VERSION,
         agentCapabilities: {
+          ...(options.mcp === true ? { mcpCapabilities: { http: true, sse: true } } : {}),
           ...(options.timeline === true ? { auth: { status: {} }, quota: {} } : {}),
           ...(options.systemPrompt === true ? { sessionCapabilities: { systemPrompt: {} } } : {}),
         },
@@ -158,6 +164,7 @@ function scriptedAgent(options: AgentOptions = {}) {
         throw acp.RequestError.authRequired();
       }
       seen.cwd = params.cwd;
+      seen.mcpServers = params.mcpServers;
       seen.systemPrompt = params.systemPrompt;
       const catalog = options.modes ?? 'auto-with-manual';
       if (catalog === 'absent') return { sessionId: 'acp-1' };
@@ -228,6 +235,57 @@ function scriptedAgent(options: AgentOptions = {}) {
           sessionId: params.sessionId,
           update,
         });
+      if (options.mcp === true) {
+        const server = seen.mcpServers.find((entry) => entry.name === 'fixture');
+        if (server === undefined || !('command' in server))
+          throw new Error('Missing stdio MCP server');
+        await update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'ping-1',
+          title: 'fixture: ping',
+          rawInput: {},
+          _meta: { claudeCode: { toolName: 'mcp__fixture__ping' } },
+        });
+        const child = spawn(server.command, server.args, {
+          cwd: seen.cwd,
+          env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])),
+          signal: AbortSignal.timeout(2000),
+        });
+        const closed: Promise<unknown[]> = once(child, 'close');
+        child.stdin.end(
+          [
+            {
+              id: 1,
+              method: 'initialize',
+              params: {
+                protocolVersion: '2025-03-26',
+                capabilities: {},
+                clientInfo: { name: 'fixture-client', version: '1' },
+              },
+            },
+            { method: 'notifications/initialized' },
+            { id: 2, method: 'tools/list' },
+            { id: 3, method: 'tools/call', params: { name: 'ping', arguments: {} } },
+          ]
+            .map((request) => JSON.stringify({ jsonrpc: '2.0', ...request }))
+            .join('\n') + '\n',
+        );
+        const [stdout, [exit]] = await Promise.all([streamText(child.stdout), closed]);
+        expect(exit).toBe(0);
+        const replies = stdout
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as unknown);
+        expect(replies[1]).toMatchObject({ result: { tools: [{ name: 'ping' }] } });
+        const reply = replies[2] as { result: { content: { type: 'text'; text: string }[] } };
+        await update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'ping-1',
+          status: 'completed',
+          content: reply.result.content.map((content) => ({ type: 'content', content })),
+        });
+        return { stopReason: 'end_turn' as const };
+      }
       if (options.timeline === true) {
         const entry = {
           content: 'Write a note',
@@ -1159,4 +1217,60 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       driver.startSession({ sessionId: 's', workdir: '/', log: createLogger('silent') }),
     ).rejects.toThrow();
   });
+});
+
+it('passes MCP connections through ACP and projects a real local stdio tool call', async () => {
+  const agent = scriptedAgent({ mcp: true });
+  const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+  const events: DriverEvent[] = [];
+  const session = await driver.startSession({
+    sessionId: 's',
+    workdir: process.cwd(),
+    log: createLogger('silent'),
+    mcp: {
+      servers: [
+        {
+          name: 'fixture',
+          type: 'stdio',
+          command: process.execPath,
+          args: [fileURLToPath(new URL('../../test/fixtures/mcp-stdio.mjs', import.meta.url))],
+          env: [{ name: 'FIXTURE_MODE', from: 'LOCAL_MODE' }],
+        },
+        {
+          name: 'events',
+          type: 'sse',
+          url: 'https://tools.example.test/events',
+          headers: [{ name: 'X-Mode', from: 'LOCAL_MODE' }],
+        },
+      ],
+      variables: { LOCAL_MODE: 'ready' },
+      directHosts: [],
+      unavailable: () => expect.unreachable('both servers can be configured'),
+    },
+  });
+  try {
+    expect(agent.seen.mcpServers[0]).not.toHaveProperty('type');
+    expect(agent.seen.mcpServers[1]).toEqual({
+      name: 'events',
+      type: 'sse',
+      url: 'https://tools.example.test/events',
+      headers: [{ name: 'X-Mode', value: 'ready' }],
+    });
+    await session.runTurn({
+      turnId: 'mcp-turn',
+      text: 'Call ping',
+      signal: new AbortController().signal,
+      emit: (event) => events.push(event),
+      requestPermission: () => Promise.resolve({ decision: 'deny', optionId: null }),
+    });
+    expect(events).toMatchObject([
+      { type: 'tool.call', payload: { toolCallId: 'ping-1', name: 'mcp__fixture__ping' } },
+      {
+        type: 'tool.result',
+        payload: { toolCallId: 'ping-1', status: 'completed', output: 'pong' },
+      },
+    ]);
+  } finally {
+    await session.close();
+  }
 });

@@ -8,7 +8,7 @@ import {
   type RunnerScriptStep,
 } from '@app/protocol';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FakeAgentDriver } from '../src/drivers/fake-agent-driver.js';
+import { FAKE_MCP_LIST_PROMPT, FakeAgentDriver } from '../src/drivers/fake-agent-driver.js';
 import type { DriverSessionContext } from '../src/drivers/agent-driver.js';
 import { EVENTS_FILE, STATE_FILE, SessionStore, sessionsRoot } from '../src/store/session-store.js';
 import {
@@ -453,4 +453,36 @@ it('finishes interrupted Cleanup on reload without replaying it or starting late
   expect(h.storage.ofType(sessionId, 'script.started')).toHaveLength(1);
   expect(h.storage.environmentRequests).toHaveLength(1);
   expectCompleteLog(h.storage, sessionId);
+});
+
+it('delivers the project MCP declarations to the fake driver without listing values', async () => {
+  const value = randomUUID();
+  h.storage.environmentHandler = (_session, { requestId }) => ({
+    status: 200,
+    body: {
+      requestId,
+      variables: [{ name: 'MCP_AUTH', value }],
+      mcpServers: [
+        { name: 'local', type: 'stdio', command: 'fixture-does-not-exist' },
+        {
+          name: 'remote',
+          type: 'http',
+          url: 'https://tools.example.test/mcp',
+          headers: [{ name: 'X-Auth', from: 'MCP_AUTH' }],
+        },
+      ],
+    },
+  });
+  await h.startRunner();
+  await h.attach(sessionId);
+  h.server.sendCommand({ ...promptCommand(sessionId), text: FAKE_MCP_LIST_PROMPT });
+  await h.nth(sessionId, 'turn.completed', 1);
+  expect(h.storage.environmentRequests[0]?.body.includeMcp).toBe(true);
+  expect(
+    h.storage
+      .ofType(sessionId, 'assistant.delta')
+      .map(({ payload }) => payload.text)
+      .join(''),
+  ).toBe('local\nremote');
+  expect(JSON.stringify(h.storage.list(sessionId))).not.toContain(value);
 });

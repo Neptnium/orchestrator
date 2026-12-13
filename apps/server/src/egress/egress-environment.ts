@@ -25,6 +25,7 @@ export function egressProxyEnvironment(
     .filter((host, index, all) => host !== '' && all.indexOf(host) === index)
     .join(',');
   return {
+    ORCH_RESTRICTED_EGRESS: '1',
     HTTP_PROXY: proxyUrl,
     HTTPS_PROXY: proxyUrl,
     http_proxy: proxyUrl,

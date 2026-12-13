@@ -82,6 +82,7 @@ describe('egressProxyEnvironment', () => {
       NO_PROXY: 'localhost,127.0.0.1,::1,server',
       no_proxy: 'localhost,127.0.0.1,::1,server',
       NODE_USE_ENV_PROXY: '1',
+      ORCH_RESTRICTED_EGRESS: '1',
     });
     expect(egressProxyEnvironment('http://p:1', 'ws://localhost:3000').NO_PROXY).toBe(
       'localhost,127.0.0.1,::1',

@@ -20,6 +20,7 @@ import { SETTINGS_TAB_LABELS, SETTINGS_TABS, type SettingsTab } from './settings
 import { AgentsTab } from './tabs/AgentsTab';
 import { CuesTab } from './tabs/CuesTab';
 import { EnvironmentTab } from './tabs/EnvironmentTab';
+import { McpTab } from './tabs/McpTab';
 import { GeneralTab } from './tabs/GeneralTab';
 import { IssueTrackerTab } from './tabs/IssueTrackerTab';
 import { WebhooksTab } from './tabs/WebhooksTab';
@@ -31,6 +32,7 @@ const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
   agents: <SettingsIcon name="bot" />,
   scripts: <Icon name="wrench" />,
   environment: <Icon name="key" />,
+  mcp: <Icon name="wrench" />,
   cues: <Icon name="cue" />,
   notifications: <Icon name="bell" />,
   'issue-tracker': <Icon name="list" />,
@@ -299,6 +301,8 @@ function TabContent({ tab, project }: TabContentProps) {
       return <ScriptsTab project={project} />;
     case 'environment':
       return <EnvironmentTab project={project} />;
+    case 'mcp':
+      return <McpTab key={project.id} project={project} />;
     case 'cues':
       return <CuesTab project={project} />;
     case 'notifications':

@@ -3,9 +3,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   environmentLength,
   MAX_ENV_TOTAL_LENGTH,
+  MAX_PROJECT_MCP_CONFIG_LENGTH,
+  type ProjectMcpServer,
   MAX_RUNNER_ENVIRONMENT_ATTEMPTS,
   RUNNER_ENVIRONMENT_TIMEOUT_MS,
-  RunnerEnvironmentResponseSchema,
+  RunnerProjectEnvironmentResponseSchema,
   runnerEnvironmentPath,
 } from '@app/protocol';
 import { secrets } from '../secrets.js';
@@ -16,8 +18,16 @@ export interface EnvironmentEndpoint {
   runnerToken: string;
 }
 
+/** In-memory project settings fetched with the session's project environment. */
+export interface ProjectEnvironment {
+  /** Project environment variable values, registered for redaction. */
+  variables: Record<string, string>;
+  /** MCP declarations containing references to these variables. */
+  mcpServers: ProjectMcpServer[];
+}
+
 /** Largest JSON response, allowing six escaped bytes per character and space for the envelope. */
-const MAX_RESPONSE_BYTES = MAX_ENV_TOTAL_LENGTH * 6 + 16 * 1024;
+const MAX_RESPONSE_BYTES = (MAX_ENV_TOTAL_LENGTH + MAX_PROJECT_MCP_CONFIG_LENGTH) * 6 + 16 * 1024;
 
 /** Delay before the first retry, doubled for subsequent retries. */
 const INITIAL_RETRY_DELAY_MS = 1_000;
@@ -30,14 +40,14 @@ const INITIAL_RETRY_DELAY_MS = 1_000;
  * @param sessionId - Session being started.
  * @param signal - Aborted by detach or runner shutdown.
  * @param allowMissingRoute - Whether this session can come from an older server.
- * @returns Project variables with their values registered for redaction, or null if unavailable.
+ * @returns The project environment snapshot, or null when unavailable.
  */
 export async function fetchProjectEnvironment(
   endpoint: EnvironmentEndpoint,
   sessionId: string,
   signal: AbortSignal,
   allowMissingRoute: boolean,
-): Promise<Record<string, string> | null> {
+): Promise<ProjectEnvironment | null> {
   const path = runnerEnvironmentPath(sessionId);
   for (let attempt = 0; attempt < MAX_RUNNER_ENVIRONMENT_ATTEMPTS && !signal.aborted; attempt++) {
     try {
@@ -53,7 +63,7 @@ export async function fetchProjectEnvironment(
           'content-type': 'application/json',
           accept: 'application/json',
         },
-        body: JSON.stringify({ requestId }),
+        body: JSON.stringify({ requestId, includeMcp: true }),
         cache: 'no-store',
         redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(RUNNER_ENVIRONMENT_TIMEOUT_MS)]),
@@ -68,11 +78,12 @@ export async function fetchProjectEnvironment(
       if (response.status === 404) {
         // Nest's default routing error. The new route has its own error body
         // with a code, including when the runner cannot see the session.
-        if (allowMissingRoute && isMissingRoute(body, path)) return {};
+        if (allowMissingRoute && isMissingRoute(body, path))
+          return { variables: {}, mcpServers: [] };
         continue;
       }
 
-      const parsed = RunnerEnvironmentResponseSchema.safeParse(body);
+      const parsed = RunnerProjectEnvironmentResponseSchema.safeParse(body);
       if (!parsed.success) continue;
       const { variables } = parsed.data;
       for (const { value } of variables) secrets.add(value);
@@ -81,9 +92,12 @@ export async function fetchProjectEnvironment(
         environmentLength(variables) > MAX_ENV_TOTAL_LENGTH
       )
         continue;
-      return Object.fromEntries(
-        variables.filter(({ value }) => value !== '').map(({ name, value }) => [name, value]),
-      );
+      return {
+        variables: Object.fromEntries(
+          variables.filter(({ value }) => value !== '').map(({ name, value }) => [name, value]),
+        ),
+        mcpServers: parsed.data.mcpServers ?? [],
+      };
     } catch {
       // A transport or JSON error can include the response. Keep it in memory.
     }

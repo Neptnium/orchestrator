@@ -49,6 +49,7 @@ import { DriverUnavailableError } from '../drivers/agent-process.js';
 import { fetchAgentCredential } from '../environment/agent-credential.js';
 import {
   fetchProjectEnvironment,
+  type ProjectEnvironment,
   type EnvironmentEndpoint,
 } from '../environment/project-environment.js';
 import { SessionScripts, type ScriptWorkspace } from '../scripts/session-scripts.js';
@@ -227,7 +228,7 @@ export class SessionRuntime {
   /** Aborts Cleanup and cues when the runtime halts, including during detach. */
   private readonly haltAbort = new AbortController();
   private readonly scripts: SessionScripts;
-  private projectEnvironment: Record<string, string> | null = null;
+  private projectEnvironment: ProjectEnvironment | null = null;
   /**
    * The agent credential, from just before Setup until the driver started
    * (or failed to): memory only. Fetched before Setup so its values are
@@ -650,7 +651,7 @@ export class SessionRuntime {
   private scriptWorkspace(): ScriptWorkspace | null {
     const { workdir, branch } = this.store.state.session;
     if (workdir === null || this.projectEnvironment === null) return null;
-    return { workdir, branch, environment: this.projectEnvironment };
+    return { workdir, branch, environment: this.projectEnvironment.variables };
   }
 
   /** Fetches the project environment before preparing or restarting the agent. */
@@ -661,7 +662,7 @@ export class SessionRuntime {
     const endpoint = this.deps.environmentEndpoint;
     this.projectEnvironment =
       endpoint === undefined
-        ? {}
+        ? { variables: {}, mcpServers: [] }
         : await fetchProjectEnvironment(
             endpoint,
             this.sessionId,
@@ -1410,6 +1411,8 @@ export class SessionRuntime {
       const gateway = this.agentCredential?.modelGateway ?? null;
       const endpoint = this.deps.environmentEndpoint;
       this.agentCredential = null;
+      const unavailableMcp: string[] = [];
+      const projectEnvironment = this.projectEnvironment;
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
@@ -1422,9 +1425,28 @@ export class SessionRuntime {
                 baseUrl: modelGatewayBaseUrl(endpoint.serverUrl, gateway.api),
               },
             }),
+        ...(projectEnvironment === null || projectEnvironment.mcpServers.length === 0
+          ? {}
+          : {
+              mcp: {
+                servers: projectEnvironment.mcpServers,
+                variables: projectEnvironment.variables,
+                directHosts:
+                  process.env.ORCH_RESTRICTED_EGRESS !== '1'
+                    ? []
+                    : (process.env.NO_PROXY ?? '')
+                        .toLowerCase()
+                        .split(',')
+                        .map((host) => host.trim().replace(/\.$/, ''))
+                        .filter(Boolean),
+                unavailable: (name: string, reason: string) => {
+                  unavailableMcp.push(`MCP server ${name} skipped because ${reason}`);
+                },
+              },
+            }),
         browserInstructions: this.deps.browser?.toolInstructions,
         env: {
-          ...this.projectEnvironment,
+          ...this.projectEnvironment?.variables,
           ...(this.deps.git === undefined
             ? GIT_NO_PROMPT_ENV
             : agentToolEnvironment(
@@ -1451,6 +1473,12 @@ export class SessionRuntime {
       });
       this.agent = agent;
       startupSignal.throwIfAborted();
+      for (const message of unavailableMcp) {
+        await this.emit({
+          type: 'agent.error',
+          payload: { turnId: null, fatal: false, code: 'mcp_configuration', message },
+        });
+      }
       // The driver can have finished opening its process while its settings
       // request is still blocked. Keep that request within the startup budget.
       let rejectOnAbort!: (error: Error) => void;
