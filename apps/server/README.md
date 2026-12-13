@@ -590,7 +590,7 @@ about: `PullRequestSyncService.storeFound` and `PullRequestsService`'s link
 (the events `pull-request-events` finds between the stored copy and the
 reading), `EventLogService.advance` (a worker's terminal status) and
 `AutomationRunsService` (a run marked failed). An event is kept only when
-an enabled automation of its project lists its kind (`automation_events`,
+an enabled automation of its project (not archived) lists its kind (`automation_events`,
 primary key `(project_id, id)`), and a new row queues `automation.event`.
 That job (`AutomationRunsService.deliver`) offers the event to the
 project's enabled event automations in id order, each under its row lock:

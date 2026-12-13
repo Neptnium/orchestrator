@@ -6324,7 +6324,8 @@ pull request copy, the session status, the run) records it, so it is
 recorded exactly when its change commits:
 
 1. it is kept only when an enabled event automation of its project lists
-   its kind, in `automation_events`, unique by project and id: the same
+   its kind (an archived project's automations rest, as its schedules do),
+   in `automation_events`, unique by project and id: the same
    event recorded again (a redelivered webhook, a resync, a retried job)
    does nothing, and two projects on one repository each keep theirs;
 2. a new row queues one `automation.event` job, which offers it to the

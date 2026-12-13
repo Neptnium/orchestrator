@@ -312,9 +312,7 @@ describe('event triggers', () => {
       event: { events: ['ci.failed'], branchPattern: 'orch/**', providers: ['github'] },
       nextRunAt: null,
     });
-    expect((await jobs().automationSchedules()).map((row) => row.key)).not.toContain(
-      automation.id,
-    );
+    expect((await jobs().automationSchedules()).map((row) => row.key)).not.toContain(automation.id);
 
     const base = { name: 'Bad', prompt: 'Bad', agent: { driver: 'fake' } };
     for (const body of [
@@ -324,9 +322,7 @@ describe('event triggers', () => {
       { ...base, event: { events: ['ci.failed'], maxRunsPerHour: 21 } },
       { ...base, event: { events: ['ci.failed'], branchPattern: 'a b' } },
     ]) {
-      expect((await api.request('POST', `/api/projects/${id}/automations`, body)).status).toBe(
-        400,
-      );
+      expect((await api.request('POST', `/api/projects/${id}/automations`, body)).status).toBe(400);
     }
     expect(
       (
@@ -372,7 +368,10 @@ describe('event triggers', () => {
     pull.draft = false;
     await syncNow(session.id);
     fake.addCheckRun(widgets, pull.head.sha, { name: 'lint', conclusion: 'success' });
-    const build = fake.addCheckRun(widgets, pull.head.sha, { name: 'build', status: 'in_progress' });
+    const build = fake.addCheckRun(widgets, pull.head.sha, {
+      name: 'build',
+      status: 'in_progress',
+    });
     await syncNow(session.id);
     await quiesce();
     expect((await eventRunsOf(automation.id)).map((run) => run.event?.kind)).toEqual([
@@ -395,8 +394,7 @@ describe('event triggers', () => {
       const before = (await rowOf(session.id))?.updated_at.getTime();
       await deliver('check_run', checkRun, delivery);
       await waitFor(
-        async () =>
-          (await rowOf(session.id))?.updated_at.getTime() === before ? undefined : true,
+        async () => ((await rowOf(session.id))?.updated_at.getTime() === before ? undefined : true),
         'the sync the delivery asked for',
       );
       await settle(session.id);
@@ -543,6 +541,27 @@ describe('event triggers', () => {
     );
   });
 
+  it('rest while their project is archived, as schedules do', async () => {
+    const project = await newProject();
+    const automation = await createAutomation(project.id, { events: ['session.finished'] });
+    const session = await createSession(project.id, 'archived');
+    await api.json('PATCH', `/api/projects/${project.id}`, { archived: true });
+    await db.transaction().execute(async (tx) => {
+      await server.app.get(EventLogService).appendServerEvent(tx, session.id, {
+        type: 'session.stopped',
+        payload: { reason: 'user' },
+      });
+    });
+    await quiesce();
+    expect(await runsOf(automation.id)).toEqual([]);
+    const events = await db
+      .selectFrom('automation_events')
+      .select('id')
+      .where('project_id', '=', project.id)
+      .execute();
+    expect(events).toEqual([]);
+  });
+
   it('start an automation once per event, whatever delivers it again', async () => {
     const project = await newProject();
     const automation = await createAutomation(project.id, { events: ['session.finished'] });
@@ -632,7 +651,10 @@ describe('event triggers', () => {
       const found = (await runsOf(creator.id)).find((r) => r.id === run.id);
       return found?.sessionId == null ? undefined : found;
     }, 'the creator run to start');
-    const created = await api.json<SessionDetail>('GET', `/api/sessions/${started.sessionId ?? ''}`);
+    const created = await api.json<SessionDetail>(
+      'GET',
+      `/api/sessions/${started.sessionId ?? ''}`,
+    );
     openPull(created.branch ?? '');
     await syncNow(created.id);
     await quiesce();

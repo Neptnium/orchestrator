@@ -108,11 +108,11 @@ type EventSession = Pick<SessionRow, 'id' | 'project_id' | 'title' | 'branch' | 
  * Each `record*` method runs in the transaction that changed the state the
  * event is about (the pull request copy, the session status, the run), so
  * an event is recorded exactly when its change commits. An event is kept
- * only when an enabled automation of its project listens to its kind; its
- * row is unique by project and id, so the same event recorded again does
- * nothing (two projects on one repository each keep theirs), and a new row
- * queues one `automation.event` job that offers it to the project's
- * automations (`AutomationRunsService`). Recording never fails the caller:
+ * only when an enabled automation of its project, not archived, listens to
+ * its kind; its row is unique by project and id, so the same event recorded
+ * again does nothing (two projects on one repository each keep theirs), and
+ * a new row queues one `automation.event` job that offers it to the
+ * project's automations (`AutomationRunsService`). Recording never fails the caller:
  * an event the protocol cannot carry is logged and dropped.
  */
 @Injectable()
@@ -308,13 +308,16 @@ export class AutomationEventsService {
       });
       return;
     }
+    // An archived project's automations rest, as its schedules do.
     const listener = await tx
       .selectFrom('automations')
-      .select('id')
-      .where('project_id', '=', projectId)
-      .where('enabled', '=', true)
-      .where('event_trigger', 'is not', null)
-      .where(sql<boolean>`event_trigger -> 'events' ? ${event.kind}`)
+      .innerJoin('projects', 'projects.id', 'automations.project_id')
+      .select('automations.id')
+      .where('automations.project_id', '=', projectId)
+      .where('projects.archived_at', 'is', null)
+      .where('automations.enabled', '=', true)
+      .where('automations.event_trigger', 'is not', null)
+      .where(sql<boolean>`automations.event_trigger -> 'events' ? ${event.kind}`)
       .limit(1)
       .executeTakeFirst();
     if (listener === undefined) return;
