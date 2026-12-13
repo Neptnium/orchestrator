@@ -397,6 +397,32 @@ describe('tokens', () => {
     });
   });
 
+  it('revokes the current grant even while a refresh replaces it', async () => {
+    const { created, gitlab, provider } = await connected();
+    fake.advance(3 * 60 * 60 * 1000);
+    // GitLab applies the refresh at once, but its answer is late.
+    fake.failNext({ method: 'POST', path: /^\/oauth\/token$/, delayResponseMs: 1500 });
+    const reading = provider.getRepository({ owner: 'acme', name: 'widgets' }).catch(() => null);
+    await waitFor(
+      () =>
+        fake
+          .requestsTo('POST', /^\/oauth\/token$/)
+          .some((request) => request.body?.grant_type === 'refresh_token')
+          ? true
+          : undefined,
+      'the refresh to reach GitLab',
+    );
+    await gitlab.revokeGrant(created.id);
+    await reading;
+    expect(fake.liveOAuthTokens()).toHaveLength(0);
+    const stored = await test.db
+      .selectFrom('source_control_secrets')
+      .select('name')
+      .where('connection_id', '=', created.id)
+      .execute();
+    expect(stored.map((row) => row.name)).toEqual(['application_secret']);
+  });
+
   it('revokes the grant on GitLab', async () => {
     const { created, gitlab } = await connected();
     const live = fake.liveOAuthTokens()[0];

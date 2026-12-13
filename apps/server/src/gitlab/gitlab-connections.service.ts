@@ -218,25 +218,42 @@ export class GitLabConnections implements SourceControlProviderKit {
    * Revokes the grant of a removed connection (`POST /oauth/revoke` for its
    * access and refresh tokens) before its secrets are deleted.
    *
+   * @remarks
+   * Under the connection's row lock, the lock a refresh holds while GitLab
+   * replaces the pair: a refresh in flight finishes first, and the pair
+   * revoked is the current one. Once GitLab confirmed both revocations the
+   * stored pair is deleted in the same transaction, so a refresh that comes
+   * after finds no grant and asks GitLab nothing. When a revocation fails the
+   * transaction rolls back and keeps the pair for the cleanup's next attempt.
+   *
    * @param connectionId - The removed connection.
    * @throws GitLabOAuthError when GitLab refuses or fails: the cleanup retries.
    */
   async revokeGrant(connectionId: string): Promise<void> {
-    const row = await this.db
-      .selectFrom('source_control_connections')
-      .selectAll()
-      .where('id', '=', connectionId)
-      .where('provider', '=', 'gitlab')
-      .executeTakeFirst();
-    if (row === undefined) return;
-    const grant = await this.readGrant(this.db, connectionId);
-    if (grant === null) return;
-    const application = await this.application(this.db, recordOfRow(row), grant.redirectUri);
-    for (const token of [grant.accessToken, grant.refreshToken]) {
-      await revokeGitLabToken(application, token, { redact: (text) => secrets.redact(text) });
-    }
+    const revoked = await this.db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom('source_control_connections')
+        .selectAll()
+        .where('id', '=', connectionId)
+        .where('provider', '=', 'gitlab')
+        .forUpdate()
+        .executeTakeFirst();
+      if (row === undefined) return false;
+      const grant = await this.readGrant(tx, connectionId);
+      if (grant === null) return false;
+      const application = await this.application(tx, recordOfRow(row), grant.redirectUri);
+      for (const token of [grant.accessToken, grant.refreshToken]) {
+        await revokeGitLabToken(application, token, { redact: (text) => secrets.redact(text) });
+      }
+      await tx
+        .deleteFrom('source_control_secrets')
+        .where('connection_id', '=', connectionId)
+        .where('name', 'in', [ACCESS_TOKEN, REFRESH_TOKEN, OAUTH_GRANT])
+        .execute();
+      return true;
+    });
     this.cachedTokens.delete(connectionId);
-    this.logger.info('gitlab grant revoked', { connectionId });
+    if (revoked) this.logger.info('gitlab grant revoked', { connectionId });
   }
 
   /**

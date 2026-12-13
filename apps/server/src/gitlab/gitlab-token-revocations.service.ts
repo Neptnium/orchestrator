@@ -270,6 +270,30 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
   }
 
   /**
+   * Runs work under a session's token lock, in one transaction, after a slot.
+   *
+   * @param input - The session and the deadline for the waits.
+   * @param run - The work.
+   * @returns What `run` returns.
+   * @throws GitHostError `timeout` when the deadline passes before it holds
+   *   a slot and the lock.
+   */
+  withSessionLock<R>(
+    input: { sessionId: string; deadline?: number },
+    run: (tx: Tx) => Promise<R>,
+  ): Promise<R> {
+    const { deadline } = input;
+    return this.slots.run(
+      () =>
+        this.db.transaction().execute(async (tx) => {
+          await lockSessionTokens(tx, input.sessionId, deadline);
+          return run(tx);
+        }),
+      deadline === undefined ? undefined : AbortSignal.timeout(Math.max(0, deadline - Date.now())),
+    );
+  }
+
+  /**
    * Records an issued credential's provider token and schedules its
    * revocation, unless {@link GitLabTokenRevocations.issueExclusive} already
    * did.

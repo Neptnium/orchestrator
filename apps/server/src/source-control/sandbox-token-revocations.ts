@@ -50,6 +50,24 @@ export interface SandboxTokenRevocations {
   ): Promise<T>;
 
   /**
+   * Runs work in a transaction that holds a session's token lock, the lock
+   * its issuances and rotations hold from the provider's call to their
+   * bookkeeping: the settlement of a push credential, which must see any
+   * rotation of its token in flight once it is recorded.
+   *
+   * @param input - The session, and the deadline (milliseconds since the
+   *   epoch) after which it stops waiting for a slot and for the lock.
+   * @param run - The work, given the transaction.
+   * @returns What `run` returns.
+   * @throws GitHostError `timeout` when the deadline passes before it holds
+   *   the lock; whatever `run` throws.
+   */
+  withSessionLock<R>(
+    input: { sessionId: string; deadline?: number },
+    run: (tx: Tx) => Promise<R>,
+  ): Promise<R>;
+
+  /**
    * Records an issued credential's provider token on its issuance row and
    * schedules its revocation at the credential's `expiresAt`, unless
    * {@link SandboxTokenRevocations.issueExclusive} already did. Nothing for a

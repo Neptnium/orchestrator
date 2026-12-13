@@ -264,7 +264,10 @@ export interface FakeFault {
   headers?: Record<string, string>;
   body?: unknown;
   rawBody?: string;
+  /** Wait before handling the request. */
   delayMs?: number;
+  /** Handle the request at once, then wait before answering (GitLab applied it, the answer is late). */
+  delayResponseMs?: number;
   hang?: boolean;
   reset?: boolean;
 }
@@ -751,6 +754,7 @@ export class FakeGitLab {
     } else {
       reply = { status: 404, body: { error: '404 Not Found' } };
     }
+    if (fault?.delayResponseMs !== undefined) await sleep(fault.delayResponseMs);
     this.send(response, request, reply);
   }
 

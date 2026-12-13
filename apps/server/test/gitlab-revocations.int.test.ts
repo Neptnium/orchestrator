@@ -7,6 +7,8 @@ import type { SessionDetail } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
+import type { Tx } from '../src/db/database.js';
+import { settleIssuance } from '../src/git-credentials/git-credentials.service.js';
 import type { ProviderTokenRef, RepositoryCredential } from '../src/git-host/git-host-provider.js';
 import {
   GitLabTokenRevocations,
@@ -340,6 +342,94 @@ describe('revoking GitLab sandbox tokens', () => {
       () => Promise.resolve({ credential: plain(), ok: true }),
     );
     expect(again.ok).toBe(true);
+  });
+
+  /** Holds a session's token lock in another transaction, as a rotation in flight does. */
+  function holdSessionLock(sessionId: string, beforeRelease?: (tx: Tx) => Promise<void>) {
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let locked = (): void => undefined;
+    const taken = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const done = test.db.transaction().execute(async (tx) => {
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.sandbox_tokens.${sessionId}`}, 0))`.execute(
+        tx,
+      );
+      locked();
+      await held;
+      await beforeRelease?.(tx);
+    });
+    return { taken, release, done };
+  }
+
+  async function issuedPush(): Promise<{ id: string; credential: RepositoryCredential }> {
+    const id = await pending('push');
+    const { credential } = await revocations.issueExclusive(
+      { sessionId: session.id, connectionId: connected.connection.id, issuanceId: id },
+      async () => ({
+        credential: await connected.provider.issueRepositoryCredential({
+          repository: repo,
+          permissions: { contents: 'write' },
+        }),
+      }),
+    );
+    return { id, credential };
+  }
+
+  it('settles a push credential only after a rotation in flight has recorded itself', async () => {
+    await setUp({ pushThroughExternalBots: true, admin: true });
+    const { id, credential } = await issuedPush();
+    // A newer request is rotating this token at GitLab: it holds the
+    // session's lock, and settles this row when its bookkeeping commits.
+    const rotation = holdSessionLock(session.id, async (tx) => {
+      await tx
+        .updateTable('git_credential_issuances')
+        .set({ revocation_settled_at: new Date() })
+        .where('id', '=', id)
+        .execute();
+    });
+    await rotation.taken;
+    let decided: string | null = null;
+    const settling = settleIssuance(test.db, revocations, id, {
+      outcome: 'issued',
+      expiresAt: credential.expiresAt.toISOString(),
+      connectionId: connected.connection.id,
+      sessionId: session.id,
+      access: 'write',
+      credential,
+    }).then((value) => {
+      decided = value;
+      return value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(decided).toBeNull();
+    rotation.release();
+    await rotation.done;
+    expect(await settling).toBe('superseded');
+  });
+
+  it('withholds and revokes a push credential when the session lock stays taken', async () => {
+    await setUp({ pushThroughExternalBots: true, admin: true });
+    const { id, credential } = await issuedPush();
+    const busy = holdSessionLock(session.id);
+    await busy.taken;
+    const decided = await settleIssuance(test.db, revocations, id, {
+      outcome: 'issued',
+      expiresAt: credential.expiresAt.toISOString(),
+      connectionId: connected.connection.id,
+      sessionId: session.id,
+      access: 'write',
+      credential,
+    });
+    expect(decided).toBe('busy');
+    expect(await issuance(id)).toMatchObject({ outcome: 'failed', error_code: 'host_unavailable' });
+    busy.release();
+    await busy.done;
+    await settled(id);
+    expect(fake.tokenWorks(credential.token)).toBe(false);
   });
 
   it('records each rotation before the next one starts, even when settlement comes later', async () => {
