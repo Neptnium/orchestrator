@@ -6,7 +6,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   DockerSandboxError,
   DockerSandboxProvider,
@@ -30,6 +30,7 @@ interface Reply {
   json?: unknown;
   headers?: Record<string, string>;
   stream?: string;
+  startStream?: (response: ServerResponse) => void;
 }
 
 type Route = (req: Recorded) => Reply | undefined;
@@ -109,7 +110,8 @@ beforeAll(async () => {
         }
       }
       res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers });
-      res.end(reply.stream ?? (reply.json === undefined ? '' : JSON.stringify(reply.json)));
+      if (reply.startStream !== undefined) reply.startStream(res);
+      else res.end(reply.stream ?? (reply.json === undefined ? '' : JSON.stringify(reply.json)));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -194,6 +196,72 @@ describe('project images (fake Docker API)', () => {
     await expect(provider.pullImage(reference, base, login, signal())).rejects.toThrow(
       `Could not pull sandbox image ${reference}. Check the reference and registry login.`,
     );
+  });
+
+  it.each([
+    { operation: 'pull', deadlineMs: 120_000, abort: 'deadline', message: /pull.*2-minute limit/i },
+    {
+      operation: 'build',
+      deadlineMs: 180_000,
+      abort: 'deadline',
+      message: /build.*3-minute limit/i,
+    },
+    {
+      operation: 'build',
+      deadlineMs: 180_000,
+      abort: 'attempt',
+      message: /Dockerfile build failed/,
+    },
+  ])('reports $operation $abort correctly', async ({ operation, deadlineMs, abort, message }) => {
+    const deadline = new AbortController();
+    const attempt = new AbortController();
+    const originalTimeout = AbortSignal.timeout;
+    const timeout = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation((ms) => (ms === deadlineMs ? deadline.signal : originalTimeout(ms)));
+    onTestFinished(() => {
+      timeout.mockRestore();
+    });
+    const isBuild = operation === 'build';
+    const path = isBuild ? '/build' : '/images/create';
+    if (isBuild) route('GET', buildTag, { status: 404 });
+    const started = new Promise<ServerResponse>((resolve) => {
+      route('POST', path, {
+        status: 200,
+        startStream: (res) => {
+          res.write('{"stream":"Installing tools\\n"}\n');
+          resolve(res);
+        },
+      });
+    });
+    const onOutput = vi.fn();
+    const pending = isBuild
+      ? provider.buildImage(
+          {
+            projectId: SANDBOX_ID,
+            context: Buffer.from('fake archive'),
+            dockerfile: 'Dockerfile',
+            resources: spec.resources,
+            onOutput,
+          },
+          base,
+          attempt.signal,
+        )
+      : provider.pullImage(reference, base, login, attempt.signal);
+    const error = pending.catch((error: unknown) => error);
+    const response = await started;
+    const closed = once(response, 'close');
+    (abort === 'deadline' ? deadline : attempt).abort();
+    await closed;
+    await expect(error).resolves.toMatchObject({
+      name: 'SandboxImageError',
+      message: expect.stringMatching(message),
+    });
+    if (isBuild && abort === 'deadline') {
+      expect(onOutput).toHaveBeenCalledWith(expect.stringMatching(/build.*3-minute limit/i));
+    } else {
+      expect(onOutput).not.toHaveBeenCalledWith(expect.stringMatching(/minute limit/i));
+    }
   });
 
   it('builds once, keeps output, and scopes the cache to the project and build context', async () => {

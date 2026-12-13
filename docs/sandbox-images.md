@@ -32,6 +32,8 @@ At startup the server pulls the reference, checks its layer ancestry and
 runner configuration, and checks for the runner file before Docker starts the
 container. If the official base changes, rebuild and publish the custom
 image from the new base. The session shows the reason for a rejected image.
+Docker has two minutes to pull an image. If the limit is reached, the
+session reports a pull timeout.
 Only use images from publishers you trust to run code in your project's
 sandbox.
 
@@ -66,5 +68,7 @@ The build receives no project environment values or registry logins. Its
 The server reuses the built image when the same project starts with the
 same context, Dockerfile path and official base image. Docker also caches
 unchanged build steps. Open **Info → Session → Sandbox build log** to see
-the result and the last 16,384 characters of retained build output. If a
-build fails, commit the fix and start a new session.
+the result and the last 16,384 characters of retained build output. Docker
+has three minutes to build the image after the repository context is ready.
+If the limit is reached, the session and build log report the timeout. For
+builds that need longer, publish a prebuilt registry image.

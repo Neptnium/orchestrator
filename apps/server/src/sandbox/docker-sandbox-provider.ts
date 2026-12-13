@@ -128,6 +128,13 @@ const IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
 const IMAGE_PULL_TIMEOUT_MS = 120_000;
 const IMAGE_BUILD_TIMEOUT_MS = 180_000;
 
+/** A Docker request exceeded its own deadline. */
+class DockerRequestDeadlineError extends Error {
+  constructor() {
+    super('Docker request deadline exceeded');
+  }
+}
+
 /** Fields used from Docker image inspection, including omitted OCI metadata. */
 interface ImageInfo {
   Id: string;
@@ -360,7 +367,12 @@ export class DockerSandboxProvider implements SandboxProvider {
         signal,
         IMAGE_PULL_TIMEOUT_MS,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof DockerRequestDeadlineError) {
+        throw new SandboxImageError(
+          `The pull for sandbox image ${reference} stopped at the ${IMAGE_PULL_TIMEOUT_MS / 60_000}-minute limit.`,
+        );
+      }
       // Docker errors can contain registry-provided text and auth details.
       throw new SandboxImageError(refusal);
     }
@@ -414,7 +426,12 @@ export class DockerSandboxProvider implements SandboxProvider {
         signal,
         IMAGE_BUILD_TIMEOUT_MS,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof DockerRequestDeadlineError) {
+        const message = `The sandbox Dockerfile build stopped at the ${IMAGE_BUILD_TIMEOUT_MS / 60_000}-minute limit.`;
+        spec.onOutput(`\n${message}\n`);
+        throw new SandboxImageError(`${message} Open the build log in session Info.`);
+      }
       throw new SandboxImageError(refusal);
     }
     return {
@@ -1133,9 +1150,9 @@ export class DockerSandboxProvider implements SandboxProvider {
     const aborted = new Promise<never>((_resolve, reject) => {
       onAbort = () => {
         reject(
-          new Error(
-            deadline.aborted ? 'Docker request deadline exceeded' : 'Docker request cancelled',
-          ),
+          deadline.aborted
+            ? new DockerRequestDeadlineError()
+            : new Error('Docker request cancelled'),
         );
       };
       signal.addEventListener('abort', onAbort, { once: true });
