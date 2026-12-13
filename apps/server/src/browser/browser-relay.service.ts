@@ -106,10 +106,11 @@ interface Watch {
  *   session makes the server send `screencast_start`; the last one leaving,
  *   `screencast_stop`.
  * - **A runner cannot make the server relay more than a cap.** Every frame
- *   of a stream passes a rate cap of frames and bytes per second
- *   (`ORCH_BROWSER_RELAY_MAX_*`, see {@link FrameRateLimiter}) before it is
- *   kept or relayed. The excess is dropped, never queued, and counted in a
- *   log line at most every ten seconds per stream.
+ *   of a stream is charged to a rate cap of frames and bytes per second
+ *   (`ORCH_BROWSER_RELAY_MAX_*`, see {@link FrameRateLimiter}) when it is
+ *   relayed: on arrival, or for the one picture kept while a stream starts,
+ *   when `ready` is sent. The excess is dropped (and not kept), never
+ *   queued, and counted in a log line at most every ten seconds per stream.
  * - **A slow viewer drops frames, alone.** A frame is written to a viewer
  *   only while its socket has room (`canSendBrowserFrame`); the others get
  *   every frame, at once.
@@ -295,8 +296,10 @@ export class BrowserRelay implements OnModuleDestroy {
    * watched through this very connection (so it is a session of that
    * runner's sandbox), and its stream is the one this server started for
    * that session. Anything else is dropped: a sandbox cannot show its
-   * pictures to the viewers of another session. A frame of the stream
-   * above its rate cap is dropped too, before it is kept or relayed.
+   * pictures to the viewers of another session. A frame of the started
+   * stream above its rate cap is dropped too, and not kept. A frame of a
+   * stream still starting is kept, the latest one only, and charged to the
+   * cap when {@link BrowserRelay.start} shows it.
    *
    * @param link - Connection the frame arrived on.
    * @param data - The frame's bytes.
@@ -313,14 +316,18 @@ export class BrowserRelay implements OnModuleDestroy {
     }
     const watch = this.watches.get(meta.sessionId);
     if (watch === undefined || watch.link !== link) return true;
-    const starting = meta.streamId === watch.starting;
-    if (!starting && meta.streamId !== watch.streamId) return true;
+    if (meta.streamId === watch.starting) {
+      // The runner's first picture overtook its answer (frames skip the
+      // queue of its messages): kept, and shown right after `ready`. It is
+      // charged to the rate cap then, when it is relayed: the runner chooses
+      // when it answers.
+      watch.latest = data;
+      return true;
+    }
+    if (meta.streamId !== watch.streamId) return true;
     // The runner limits its rate itself; this server does not rely on it.
     if (!watch.rate.admit(data.byteLength, performance.now())) return true;
     watch.latest = data;
-    // The runner's first picture overtook its answer (frames skip the queue
-    // of its messages): kept, and shown right after `ready`.
-    if (starting) return true;
     for (const viewer of watch.viewers) this.frame(viewer, data);
     return true;
   }
@@ -355,8 +362,14 @@ export class BrowserRelay implements OnModuleDestroy {
     }
     watch.starting = null;
     watch.streamId = streamId;
-    // Set by `onFrame` while the runner answered: its first picture, if it overtook the answer.
-    const first = latestFrame(watch);
+    // Set by `onFrame` while the runner answered: its first picture, if it
+    // overtook the answer. Charged now, in the same burst as the frames that
+    // follow it; one that does not fit is dropped like them.
+    let first = latestFrame(watch);
+    if (first !== null && !watch.rate.admit(first.byteLength, performance.now())) {
+      first = null;
+      watch.latest = null;
+    }
     for (const viewer of watch.viewers) {
       this.text(viewer, { type: 'ready', sessionId: watch.sessionId, streamId });
       if (first !== null) this.frame(viewer, first);

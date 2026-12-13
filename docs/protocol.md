@@ -3618,7 +3618,8 @@ started stream.
   `ORCH_BROWSER_RELAY_MAX_FRAMES_PER_SECOND` frames (20 by default) and
   `ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND` bytes (8 MiB) a second per
   watched session, in bursts of up to one second's worth, and drops the
-  excess before it keeps or relays it. The defaults are above what a runner
+  excess (without keeping it). A picture that overtook the answer to
+  `screencast_start` counts when it is shown, with `ready`. The defaults are above what a runner
   sends, so a runner that follows the rules above never meets them.
 - The server relays the bytes it checked, unchanged, to each viewer whose
   socket is free, and skips the frame for the others. It keeps the latest

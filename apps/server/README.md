@@ -426,8 +426,10 @@ The live browser's relay caps the frames of each stream: at most
 in bursts of up to one second's worth. A runner already sends at most 10
 frames a second of at most 512 KiB each, so the defaults leave a normal
 screencast untouched; they bound what a misbehaving or compromised runner can
-make the server relay. A frame above the cap is dropped before it is kept or
-relayed, never queued, and the connection stays open. The allowance belongs to
+make the server relay. A frame is charged when it is relayed: on arrival, or,
+for the picture kept while a stream starts, when `ready` is sent with it (the
+runner chooses when it answers). A frame above the cap is dropped and not
+kept, never queued, and the connection stays open. The allowance belongs to
 the watched session, not to one stream id: a runner that reconnects does not
 get a fresh one. The drops are counted per stream and logged as one `warn`
 line (`browser frames dropped above the rate cap`: ids and counts, never a

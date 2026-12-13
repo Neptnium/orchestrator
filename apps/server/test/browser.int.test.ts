@@ -1011,3 +1011,33 @@ describe('byte cap', () => {
     expect(runner.socket?.readyState).toBe(WebSocket.OPEN);
   });
 });
+
+describe('frame cap of one a second', () => {
+  const caps = { framesPerSecond: 1, bytesPerSecond: DEFAULT_RELAY_BYTES_PER_SECOND };
+
+  beforeAll(async () => {
+    await restartWith(caps);
+  });
+
+  it('charges a picture kept while the stream started to the burst it is shown in', async () => {
+    await runner.connect([], ['browser']);
+    const viewer = await open();
+    const start = await nextRequest('screencast_start');
+    const streamId = start.request.op === 'screencast_start' ? start.request.streamId : '';
+    // The first picture overtakes the answer, which the runner holds back
+    // until a second's allowance has come back.
+    sendFrame(frame(streamId, 1));
+    await sleep(1100);
+    reply(start);
+    await waitFor(() => viewer.frames[0], 'the kept picture, after ready');
+    sendFrame(frame(streamId, 2));
+    // A second after the picture was shown, the allowance is back.
+    await sleep(1100);
+    sendFrame(frame(streamId, 3));
+    await waitFor(() => (viewer.seqs().includes(3) ? true : undefined), 'the frame a second later');
+    // One frame in the second after `ready`, not two: the kept picture was
+    // charged when it was shown.
+    expect(viewer.ready).toHaveLength(1);
+    expect(viewer.seqs()).toEqual([1, 3]);
+  });
+});
