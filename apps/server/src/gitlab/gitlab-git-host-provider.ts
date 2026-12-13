@@ -57,6 +57,7 @@ import {
   toRepository,
   toReviewComments,
   toReviews,
+  VersionSchema,
 } from './gitlab-schemas.js';
 
 /**
@@ -664,6 +665,16 @@ export class GitLabGitHostProvider implements GitHostProvider {
    */
   async currentUser(signal?: AbortSignal): Promise<z.output<typeof CurrentUserSchema>> {
     return parseGitLab(CurrentUserSchema, await this.read('/user', signal), 'user');
+  }
+
+  /**
+   * Reads GitLab's version (`GET /version`).
+   *
+   * @param signal - Abort signal.
+   * @returns The version, for example `17.9.2-ee`.
+   */
+  async instanceVersion(signal?: AbortSignal): Promise<string> {
+    return parseGitLab(VersionSchema, await this.read('/version', signal), 'version').version;
   }
 
   /**
