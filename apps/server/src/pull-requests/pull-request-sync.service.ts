@@ -866,7 +866,10 @@ export class PullRequestSyncService {
         let copy: PullRequestCopy | null = null;
         let unusable = '';
         try {
-          copy = toPullRequestCopy(read.snapshot, builtInReviews);
+          copy = toPullRequestCopy(read.snapshot, builtInReviews, {
+            previousReviews: row.reviews,
+            now,
+          });
         } catch (error) {
           if (!(error instanceof UnusablePullRequestError)) throw error;
           unusable = error.message;
