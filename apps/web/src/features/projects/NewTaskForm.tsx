@@ -107,11 +107,8 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
     summary: TrackerIssueSummary;
   } | null>(null);
   const worker = project.settings.agents.worker;
-  const [selection, setSelection] = useState<ModelSelection>({
-    driver: worker.driver,
-    model: worker.model,
-    effort: worker.effort,
-  });
+  const [chosen, setChosen] = useState<ModelSelection | null>(null);
+  const selection = chosen ?? { driver: worker.driver, model: worker.model, effort: worker.effort };
   const [titleError, setTitleError] = useState<string | null>(null);
   const drivers = useQuery(driversQuery(project.id));
   const agentLabelId = useId();
@@ -119,12 +116,13 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const choice = chosen ?? { driver: worker.driver };
     const parsed = CreateSessionRequestSchema.safeParse({
       name: slug,
       title,
       projectId: project.id,
       role: 'worker',
-      ...selection,
+      ...choice,
       issue: issue?.selection,
     });
     if (!parsed.success || title.trim() === '') {
@@ -138,7 +136,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
       title: validTitle,
       projectId,
       role,
-      ...selection,
+      ...choice,
       ...(issue === null ? {} : { issue: issue.selection }),
     });
   };
@@ -194,7 +192,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
             include: selection.driver,
           })}
           value={selection}
-          onChange={setSelection}
+          onChange={setChosen}
           placement="bottom-start"
           variant="field"
           disabled={mutation.isPending}

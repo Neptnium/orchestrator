@@ -172,7 +172,10 @@ export function agentChoices({
       !info.available &&
       (lockedDriver === undefined || info.explicitModelRequired === true)
     ) {
-      disabledReason = info.reason ?? 'Unavailable on this server.';
+      disabledReason =
+        info.explicitModelRequired === true && info.reason !== null
+          ? info.reason
+          : `Not configured on this server${info.reason === null ? '' : `: ${info.reason}`}`;
     }
     return {
       id,
