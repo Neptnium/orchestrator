@@ -84,6 +84,7 @@ export function trackSessionPermissions(pending: Set<string>, event: EventBody):
       break;
     }
     case 'session.created':
+    case 'session.restarted':
     case 'session.ready':
     case 'turn.started':
     case 'turn.completed':
@@ -104,7 +105,7 @@ export function trackSessionPermissions(pending: Set<string>, event: EventBody):
  * @remarks
  * Shared by the server (which stores the projection in `sessions.status` in
  * the same transaction as the event) and the web app (which can recompute it
- * from history). Terminal statuses never change, and `stopping` is only left
+ * from history). Only a server restart event can leave a terminal status. `stopping` is only left
  * for a terminal status, so a late runner event cannot revive a session.
  *
  * @param current - Status before the event.
@@ -117,6 +118,7 @@ export function nextSessionStatus(
   type: SessionEventType,
   permissionsPending = type === 'permission.requested',
 ): SessionStatus {
+  if (type === 'session.restarted' && isTerminalSessionStatus(current)) return 'provisioning';
   if (isTerminalSessionStatus(current)) return current;
   switch (type) {
     case 'session.detached':

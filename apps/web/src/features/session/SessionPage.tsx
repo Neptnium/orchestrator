@@ -99,6 +99,8 @@ interface PhoneHeaderProps {
   driver: AgentDriverId | undefined;
   /** Whether the panel sheet is open. */
   sheetOpen: boolean;
+  /** Optional actions shown beside the panel button. */
+  actions?: ReactNode;
   /** Opens the panel sheet. */
   onOpenSheet: () => void;
   /** Ref of the panel button, where focus returns from the sheet. */
@@ -119,6 +121,7 @@ function PhoneHeader({
   activity,
   driver,
   sheetOpen,
+  actions,
   onOpenSheet,
   panelButtonRef,
 }: PhoneHeaderProps) {
@@ -131,17 +134,20 @@ function PhoneHeader({
         </Link>
       }
       end={
-        <button
-          ref={panelButtonRef}
-          type="button"
-          aria-label="Show the session panel"
-          aria-haspopup="dialog"
-          aria-expanded={sheetOpen}
-          onClick={onOpenSheet}
-          className={cx(PHONE_BUTTON_CLASSES, sheetOpen && 'bg-surface-2 text-ink')}
-        >
-          <Icon name="panel-right" size={18} />
-        </button>
+        <>
+          {actions}
+          <button
+            ref={panelButtonRef}
+            type="button"
+            aria-label="Show the session panel"
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen}
+            onClick={onOpenSheet}
+            className={cx(PHONE_BUTTON_CLASSES, sheetOpen && 'bg-surface-2 text-ink')}
+          >
+            <Icon name="panel-right" size={18} />
+          </button>
+        </>
       }
     >
       <div className="flex min-w-0 flex-1 flex-col">
@@ -217,6 +223,10 @@ function SessionViewport({ mobile, children }: { mobile: boolean; children: Reac
 export interface SessionPageProps {
   /** Session to show; mount with `key={sessionId}`. */
   sessionId: string;
+  /** Optional actions beside the panel controls. */
+  headerActions?: ReactNode;
+  /** A failure to show above the conversation. */
+  notice?: string | undefined;
 }
 
 /**
@@ -227,13 +237,15 @@ export interface SessionPageProps {
  * @param props - Session id.
  * @returns The page.
  */
-export function SessionPage({ sessionId }: SessionPageProps) {
+export function SessionPage({ sessionId, headerActions, notice }: SessionPageProps) {
   const { session, error, events, replayThrough, timeline, status, activity, streamState } =
     useLiveSession(sessionId);
   useWorkspaceAutoRefresh(sessionId);
   // The server refuses input from a stop request on, before the status says
   // `stopping`: the composer and the task strip follow the request.
-  const controlStatus: SessionStatus = useStopRequested(sessionId, status) ? 'stopping' : status;
+  const controlStatus: SessionStatus = useStopRequested(sessionId, status, session?.sandboxId)
+    ? 'stopping'
+    : status;
   const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelButtonRef = useRef<HTMLButtonElement>(null);
@@ -284,13 +296,22 @@ export function SessionPage({ sessionId }: SessionPageProps) {
       activity={activity}
       driver={session?.driver}
       sheetOpen={sheetOpen}
+      actions={headerActions}
       onOpenSheet={() => {
         setSheetOpen(true);
       }}
       panelButtonRef={panelButtonRef}
     />
   ) : (
-    <TopBar page={{ kind: 'session', sessionId }} end={<SidePanelSwitches sessionId={sessionId} />}>
+    <TopBar
+      page={{ kind: 'session', sessionId }}
+      end={
+        <>
+          {headerActions}
+          <SidePanelSwitches sessionId={sessionId} />
+        </>
+      }
+    >
       <SessionTab
         title={title}
         agent={session?.role === 'orchestrator' ? 'orchestrator' : session?.driver}
@@ -331,6 +352,11 @@ export function SessionPage({ sessionId }: SessionPageProps) {
               Session status: {SESSION_STATUS_LABELS[status]}
             </p>
             <StreamIndicator state={streamState} />
+            {notice !== undefined && (
+              <p role="alert" className="px-7 text-red">
+                {notice}
+              </p>
+            )}
             <div
               ref={scrollRef}
               tabIndex={-1}
@@ -351,6 +377,9 @@ export function SessionPage({ sessionId }: SessionPageProps) {
               <div className="relative mx-auto w-full max-w-chat mobile:flex mobile:min-h-0 mobile:flex-col">
                 {unseen && <JumpToLatest onJump={jumpToLatest} />}
                 <SessionComposer
+                  key={
+                    session?.role === 'orchestrator' ? (session.sandboxId ?? sessionId) : sessionId
+                  }
                   sessionId={sessionId}
                   session={session}
                   status={controlStatus}

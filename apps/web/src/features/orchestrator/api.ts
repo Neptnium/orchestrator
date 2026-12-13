@@ -1,5 +1,8 @@
 import {
+  ClearOrchestratorRequestSchema,
   OrchestratorHomeSchema,
+  OrchestratorArchiveSchema,
+  type OrchestratorArchive,
   SessionAgentChoiceSchema,
   SessionSummarySchema,
   type OrchestratorHome,
@@ -37,9 +40,27 @@ export function fetchOrchestratorHome(projectId: string): Promise<OrchestratorHo
 }
 
 /**
- * `POST /api/projects/:id/orchestrator`: returns the project's orchestrator
- * session, creating it when there is none (201), or as it is when it exists
- * (200). Two calls at once create one session.
+ * Reserves the project's conversation on first open.
+ * @param projectId - Project id.
+ * @returns The home with its current conversation.
+ */
+export function openOrchestrator(projectId: string): Promise<OrchestratorHome> {
+  return apiJson('POST', `${homePath(projectId)}/open`, OrchestratorHomeSchema, {});
+}
+
+/**
+ * Archives the confirmed conversation and returns a fresh one.
+ * @param projectId - Project id.
+ * @param sessionId - Conversation the owner confirmed clearing.
+ * @returns The new home.
+ */
+export function clearOrchestrator(projectId: string, sessionId: string): Promise<OrchestratorHome> {
+  const body = ClearOrchestratorRequestSchema.parse({ sessionId });
+  return apiJson('POST', `${homePath(projectId)}/clear`, OrchestratorHomeSchema, body);
+}
+
+/**
+ * Starts or restarts the project's current orchestrator conversation.
  *
  * @remarks
  * Sends only the fields of `choice`: the server resolves an absent one
@@ -49,7 +70,8 @@ export function fetchOrchestratorHome(projectId: string): Promise<OrchestratorHo
  * choices.
  *
  * @param projectId - Project id.
- * @param choice - Agent fields chosen for a session this call creates.
+ * @param choice - Agent fields chosen for the first start.
+ * @param sessionId - Expected conversation id, when known.
  * @returns The home, whose `session` is set.
  * @throws ZodError when the settings are invalid; ApiRequestError when the
  *   request fails, or when the answer has no session (status 0).
@@ -57,14 +79,27 @@ export function fetchOrchestratorHome(projectId: string): Promise<OrchestratorHo
 export async function ensureOrchestrator(
   projectId: string,
   choice: SessionAgentChoice,
+  sessionId?: string,
 ): Promise<OrchestratorHome & { session: SessionSummary }> {
-  const body = SessionAgentChoiceSchema.parse(choice);
+  const body = {
+    ...SessionAgentChoiceSchema.parse(choice),
+    ...(sessionId === undefined ? {} : { sessionId }),
+  };
   const home = await apiJson('POST', homePath(projectId), OrchestratorHomeSchema, body);
   const { session } = home;
   if (session === null) {
     throw new ApiRequestError('The server did not return the orchestrator session', 0);
   }
   return { ...home, session };
+}
+
+/**
+ * Fetches archived conversation links for the project owner.
+ * @param projectId - Project id.
+ * @returns The archived conversations.
+ */
+export function fetchOrchestratorArchive(projectId: string): Promise<OrchestratorArchive> {
+  return apiJson('GET', `${homePath(projectId)}/archive`, OrchestratorArchiveSchema);
 }
 
 /**

@@ -1,18 +1,16 @@
 import { ConflictException } from '@nestjs/common';
-import { TERMINAL_SESSION_STATUSES } from '@app/protocol';
 import type { DbOrTx } from '../db/database.js';
 import { selectSessions, type SessionSummaryRow } from '../sessions/session-query.js';
 
 /**
- * Name of the unique index that allows one live orchestrator session per
- * project and owner (migration `0012-orchestrator`).
+ * Name of the unique index that allows one current orchestrator conversation per
+ * project and owner.
  */
 export const ORCHESTRATOR_SESSION_INDEX = 'sessions_project_orchestrator_idx';
 
 /**
- * Thrown when a write would give a project a second live orchestrator
- * session: a creation with the `orchestrator` role, or the unarchiving of an
- * older one. Answered as 409.
+ * Thrown when a write would give a project a second current orchestrator
+ * conversation. Answered as 409.
  */
 export class OrchestratorSessionExistsError extends ConflictException {
   constructor() {
@@ -43,8 +41,7 @@ export function rethrowOrchestratorConflict(error: unknown): never {
 
 /**
  * Reads the orchestrator session of a project: the one session with the
- * `orchestrator` role, of the project and of the owner, that has not ended
- * and is not archived.
+ * `orchestrator` role, of the project and of the owner, that is not archived.
  *
  * @param db - Connection or transaction.
  * @param ownerId - The user.
@@ -61,6 +58,5 @@ export function findOrchestratorSession(
     .where('sessions.owner_id', '=', ownerId)
     .where('sessions.role', '=', 'orchestrator')
     .where('sessions.archived_at', 'is', null)
-    .where('sessions.status', 'not in', TERMINAL_SESSION_STATUSES)
     .executeTakeFirst();
 }

@@ -117,7 +117,7 @@ export class EventLogService {
    * @param tx - Open transaction.
    * @param sessionId - Session to append to.
    * @param body - Event type and payload.
-   * @returns The stored event, or null when the session is already terminal.
+   * @returns The stored event, or null when the session is terminal and the event is not a restart.
    * @throws Error when the session does not exist or the type is not server-written.
    */
   async appendServerEvent(
@@ -130,7 +130,7 @@ export class EventLogService {
     }
     const session = await this.lockSession(tx, sessionId);
     if (session === undefined) throw new Error(`Session ${sessionId} not found`);
-    if (isTerminalSessionStatus(session.status)) return null;
+    if (isTerminalSessionStatus(session.status) && body.type !== 'session.restarted') return null;
     const event = parseSessionEvent({
       seq: session.last_seq + 1,
       type: body.type,

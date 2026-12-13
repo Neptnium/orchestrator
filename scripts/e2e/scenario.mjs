@@ -411,9 +411,8 @@ async function projectsFlow(client) {
 }
 
 /**
- * Orchestrator home: nothing starts before the first POST, which creates the
- * project's one orchestrator session; the real runner attaches it (its attach
- * command names the role); once it ended the project has none again.
+ * A permanent project conversation survives the fake agent's sandbox stop
+ * and restart. Clear archives its transcript and reserves a dormant chat.
  */
 async function orchestratorFlow(client) {
   const project = await client.json('POST', '/api/projects', {
@@ -423,34 +422,36 @@ async function orchestratorFlow(client) {
   });
   const path = `/api/projects/${project.id}/orchestrator`;
   const empty = await client.json('GET', path);
-  assert(empty.projectId === project.id && empty.session === null, 'no session before a POST');
+  assert(empty.projectId === project.id && empty.session === null, 'no session before open');
   assert(
     empty.suggestions.length === 4 && empty.suggestions.every((s) => s.id && s.label && s.prompt),
     'the home lists the suggestions',
   );
-  const stream = new ProjectStream(client, project.id);
-  await waitFor(() => stream.of('snapshot').length === 1, 'orchestrator project snapshot');
-  assert(stream.of('snapshot')[0].sessions.length === 0, 'reading the home starts no session');
 
-  const first = await client.request('POST', path, { approvalMode: 'auto' });
-  assert(first.status === 201, `the first POST creates the session: ${first.status}`);
-  const created = (await first.json()).session;
+  const opened = await client.json('POST', `${path}/open`, {});
+  const reserved = opened.session;
   assert(
-    created.role === 'orchestrator' && created.projectId === project.id && created.branch === null,
-    'orchestrator session of the project',
+    reserved.role === 'orchestrator' &&
+      reserved.projectId === project.id &&
+      reserved.sandboxId === null &&
+      reserved.lastSeq === 0,
+    'first open reserves a dormant conversation',
   );
-  assert(created.approvalMode === 'auto', 'settings of the call that creates it');
-  const second = await client.request('POST', path, { approvalMode: 'auto_approve' });
-  assert(second.status === 200, `the second POST returns it: ${second.status}`);
-  const returned = (await second.json()).session;
-  assert(returned.id === created.id && returned.approvalMode === 'auto', 'returned as it is');
+  const first = await client.json('POST', path, {
+    sessionId: reserved.id,
+    approvalMode: 'auto',
+  });
+  const created = first.session;
+  assert(
+    created.id === reserved.id && created.sandboxId !== null && created.approvalMode === 'auto',
+    'start uses the reserved id and the first prompt settings',
+  );
   const duplicate = await client.request('POST', '/api/sessions', {
     name: 'second lead',
     projectId: project.id,
     role: 'orchestrator',
   });
-  assert(duplicate.status === 409, `a second orchestrator session is refused: ${duplicate.status}`);
-  log(`orchestrator: session ${created.id} created once, returned again, a second one refused`);
+  assert(duplicate.status === 409, `a second conversation is refused: ${duplicate.status}`);
 
   await waitFor(
     async () => (await client.session(created.id)).status === 'ready',
@@ -458,26 +459,57 @@ async function orchestratorFlow(client) {
     180_000,
     500,
   );
-  await waitFor(
-    () => stream.session(created.id, (frame) => frame.session.activity === 'idle'),
-    'orchestrator idle on the project stream',
-  );
+  const stream = new ProjectStream(client, project.id);
+  await waitFor(() => stream.of('snapshot').length === 1, 'orchestrator project snapshot');
+  assert(stream.of('snapshot')[0].sessions.length === 0, 'project stream omits the conversation');
   const board = await client.json('GET', `/api/projects/${project.id}/board`);
-  assert(boardCards(board).length === 0, 'the orchestrator session is not a card of the board');
-  const home = await client.json('GET', path);
-  assert(home.session.id === created.id && home.session.status === 'ready', 'home, live session');
+  assert(boardCards(board).length === 0, 'the conversation is absent from the board');
+  stream.close();
 
   await client.json('POST', `/api/sessions/${created.id}/stop`);
   await waitFor(
     async () => (await client.session(created.id)).status === 'stopped',
-    'orchestrator session stopped',
+    'orchestrator sandbox stopped',
     90_000,
   );
-  assert((await client.json('GET', path)).session === null, 'an ended session is not returned');
-  assert((await client.request('DELETE', `/api/sessions/${created.id}`)).status === 204, 'delete');
+  const stopped = (await client.json('GET', path)).session;
+  assert(stopped.id === created.id && stopped.status === 'stopped', 'stop keeps the conversation');
+  const restarted = (await client.json('POST', path, { sessionId: created.id })).session;
+  assert(
+    restarted.id === created.id && restarted.sandboxId !== created.sandboxId,
+    'same conversation restarts',
+  );
+  await waitFor(
+    async () => (await client.session(created.id)).status === 'ready',
+    'orchestrator ready in the replacement sandbox',
+    180_000,
+    500,
+  );
+  const historyPath = `/api/sessions/${created.id}/events`;
+  const before = (await client.json('GET', historyPath)).events;
+  assert(
+    before.some((event) => event.type === 'session.restarted'),
+    'restart is in the event log',
+  );
+  const cleared = (await client.json('POST', `${path}/clear`, { sessionId: created.id })).session;
+  assert(
+    cleared.id !== created.id && cleared.sandboxId === null,
+    'clear opens a fresh dormant chat',
+  );
+  const archive = await client.json('GET', `${path}/archive`);
+  assert(archive[0]?.sessionId === created.id, 'cleared conversation appears in History');
+  const after = (await client.json('GET', historyPath)).events;
+  assert(
+    JSON.stringify(after.slice(0, before.length)) === JSON.stringify(before),
+    'archived history is retained',
+  );
+  await waitFor(
+    async () => (await client.session(created.id)).status === 'stopped',
+    'archived conversation sandbox stopped',
+    90_000,
+  );
   await client.json('PATCH', `/api/projects/${project.id}`, { archived: true });
-  stream.close();
-  log('orchestrator: attached by the real runner, on the stream and off the board, then removed');
+  log('orchestrator: reserved, started, restarted, and archived one project conversation');
 }
 
 /**

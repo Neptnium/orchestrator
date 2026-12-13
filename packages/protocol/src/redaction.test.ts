@@ -151,6 +151,7 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
   // One valid payload per event type, using the longest enum values.
   const samples: Record<SessionEventType, unknown> = {
     'session.created': { name: 'n', repoUrl: null, driver: 'claude-code', sandboxId: UUID },
+    'session.restarted': { sandboxId: UUID },
     'session.ready': { workdir: '/w', driver: 'claude-code', runnerVersion: '1' },
     'session.configured': {
       commandId: UUID,

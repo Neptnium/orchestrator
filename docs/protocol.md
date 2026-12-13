@@ -80,6 +80,7 @@ A session's history is an append-only list of events, stored in
 | Type                         | Writer | Status after (see `nextSessionStatus`) |
 | ---------------------------- | ------ | -------------------------------------- |
 | `session.created`            | server | provisioning                           |
+| `session.restarted`          | server | provisioning after a terminal status   |
 | `session.ready`              | runner | ready                                  |
 | `session.configured`         | runner | unchanged                              |
 | `agent.models`               | runner | unchanged                              |
@@ -124,8 +125,8 @@ A session's history is an append-only list of events, stored in
 | `session.crashed`            | server | crashed (terminal)                     |
 | `session.failed`             | server | failed (terminal)                      |
 
-A terminal status never changes. While `stopping`, only a terminal event
-changes the status.
+Only a server-written `session.restarted` can leave a terminal status.
+While `stopping`, only a terminal event changes the status.
 
 Permission state is folded by `(turnId, requestId)`. A matching resolution
 removes just that request. The session keeps `waiting_permission` and
@@ -144,7 +145,8 @@ prompt has always worked (`session.prompt` gives `user.message`), and how the
 pull request and review events work (see "Branches, pushes and pull
 requests"). The orchestrator's events follow the same rule (see
 "Orchestrator agent"). What the server learns about a session that ended is
-kept in its own rows only: nothing is appended after a terminal event.
+kept in its own rows. An explicit orchestrator restart appends
+`session.restarted` to open the next sandbox run.
 
 ### Stop and driver failure
 
@@ -1271,48 +1273,51 @@ With organizations, a route that acts on a project or one of its resources
 also needs a role in the project's organization (see "Organizations and
 access").
 
-| Method and path                                  | Body                                | Response                                                                        |
-| ------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------- |
-| `GET /api/health`                                |                                     | `{ "status": "ok" }`, as `/api/health/ready`                                    |
-| `GET /api/health/live`                           |                                     | `{ "status": "ok" }`; never reads the database                                  |
-| `GET /api/health/ready`                          |                                     | `{ "status": "ok" }`; 503 when Postgres is down or a migration is missing       |
-| `GET /api/metrics`                               |                                     | Prometheus text, with `Authorization: Bearer`; 404 without `ORCH_METRICS_TOKEN` |
-| `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                                           |
-| `POST /api/auth/logout`                          |                                     | 204                                                                             |
-| `GET /api/auth/me`                               |                                     | `Me`                                                                            |
-| `GET /api/setup`                                 |                                     | `{ needed }`: true while no account exists                                      |
-| `POST /api/setup`                                | `{ token, email, password }`        | `Me`, sets the cookie; 403 wrong or expired token; 409 once an account exists   |
-| `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver                          |
-| `GET /api/projects`                              |                                     | `Project[]` (`ProjectListSchema`), by name, archived ones included              |
-| `POST /api/projects`                             | `CreateProjectRequest`              | 201 `Project`                                                                   |
-| `GET /api/projects/:id`                          |                                     | `Project`                                                                       |
-| `PATCH /api/projects/:id`                        | `UpdateProjectRequest`              | `Project`                                                                       |
-| `GET /api/projects/:id/board`                    |                                     | `Board` (`buildBoard`)                                                          |
-| `GET /api/projects/:scope/stream`                |                                     | SSE, see "Project stream"; `:scope` is a project id or `none`                   |
-| `GET /api/projects/:id/orchestrator`             |                                     | `OrchestratorHome`, see "Orchestrator agent"                                    |
-| `POST /api/projects/:id/orchestrator`            | `EnsureOrchestratorRequest`         | 201 `OrchestratorHome` when the session was created, 200 when it existed        |
-| `GET /api/sessions?projectId=&archived=`         | query: `SessionListQuery`           | `SessionSummary[]`, newest first, at most 500                                   |
-| `POST /api/sessions`                             | `CreateSessionRequest`              | 201 `SessionDetail`                                                             |
-| `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                                 |
-| `PATCH /api/sessions/:id`                        | `UpdateSessionRequest`              | `SessionDetail`                                                                 |
-| `GET /api/sessions/:id/pull-request`             |                                     | `PullRequestDetail`; 404 when the session has none, 501 when no host serves it  |
-| `GET /api/sessions/:id/activity?limit=`          |                                     | `ActivityEntry[]`, see "Activity"                                               |
-| `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                    |
-| `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                             |
-| `GET /api/usage`                                 |                                     | `UsageReport[]` for the signed-in user, see "Usage meters"                      |
-| `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `CommandAccepted`                                                           |
-| `DELETE /api/sessions/:id/prompts/:commandId`    |                                     | 202 `CommandAccepted`; 409 when the prompt is not queued                        |
-| `POST /api/sessions/:id/config`                  | `SessionConfigRequest`              | 202 `CommandAccepted` (`session.configure`)                                     |
-| `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `CommandAccepted`; 409 when `optionId` is unknown or contradicts `decision` |
-| `POST /api/sessions/:id/cancel`                  |                                     | 202 `CommandAccepted`                                                           |
-| `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                                                             |
-| `POST /api/sessions/:id/pull-request`            | `OpenPullRequestRequest`            | 201 `PullRequestDetail`, 200 when it existed (see "Opening a pull request")     |
-| `POST /api/runner/sessions/:id/git-credential`   | `GitCredentialRequest`              | `GitCredentialResponse`; runner token only (see "Git credentials")              |
-| `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                                 |
-| `POST /api/attachments`                          | file bytes, see "Attachments"       | 201 `AttachmentRef`                                                             |
-| `DELETE /api/attachments/:id`                    |                                     | 204; 404 `not_found`, 409 `in_use` once a prompt named it (see "Attachments")   |
-| `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                                |
-| `POST /api/webhooks/github`                      | a signed GitHub webhook delivery    | 202; for the `ORCH_GITHUB_*` App, see [github.md](github.md), "Webhook"         |
+| Method and path                                  | Body                                | Response                                                                          |
+| ------------------------------------------------ | ----------------------------------- | --------------------------------------------------------------------------------- |
+| `GET /api/health`                                |                                     | `{ "status": "ok" }`, as `/api/health/ready`                                      |
+| `GET /api/health/live`                           |                                     | `{ "status": "ok" }`; never reads the database                                    |
+| `GET /api/health/ready`                          |                                     | `{ "status": "ok" }`; 503 when Postgres is down or a migration is missing         |
+| `GET /api/metrics`                               |                                     | Prometheus text, with `Authorization: Bearer`; 404 without `ORCH_METRICS_TOKEN`   |
+| `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                                             |
+| `POST /api/auth/logout`                          |                                     | 204                                                                               |
+| `GET /api/auth/me`                               |                                     | `Me`                                                                              |
+| `GET /api/setup`                                 |                                     | `{ needed }`: true while no account exists                                        |
+| `POST /api/setup`                                | `{ token, email, password }`        | `Me`, sets the cookie; 403 wrong or expired token; 409 once an account exists     |
+| `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver                            |
+| `GET /api/projects`                              |                                     | `Project[]` (`ProjectListSchema`), by name, archived ones included                |
+| `POST /api/projects`                             | `CreateProjectRequest`              | 201 `Project`                                                                     |
+| `GET /api/projects/:id`                          |                                     | `Project`                                                                         |
+| `PATCH /api/projects/:id`                        | `UpdateProjectRequest`              | `Project`                                                                         |
+| `GET /api/projects/:id/board`                    |                                     | `Board` (`buildBoard`)                                                            |
+| `GET /api/projects/:scope/stream`                |                                     | SSE, see "Project stream"; `:scope` is a project id or `none`                     |
+| `GET /api/projects/:id/orchestrator`             |                                     | `OrchestratorHome`, see "Orchestrator agent"                                      |
+| `POST /api/projects/:id/orchestrator/open`       |                                     | 200 `OrchestratorHome`                                                            |
+| `POST /api/projects/:id/orchestrator`            | `EnsureOrchestratorRequest`         | Starts the sandbox. 201 `OrchestratorHome` for a new conversation, 200 otherwise. |
+| `POST /api/projects/:id/orchestrator/clear`      | `ClearOrchestratorRequest`          | 200 `OrchestratorHome` for the fresh conversation                                 |
+| `GET /api/projects/:id/orchestrator/archive`     |                                     | `OrchestratorArchive` with archived conversation links                            |
+| `GET /api/sessions?projectId=&archived=`         | query: `SessionListQuery`           | `SessionSummary[]`, newest first, at most 500                                     |
+| `POST /api/sessions`                             | `CreateSessionRequest`              | 201 `SessionDetail`                                                               |
+| `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                                   |
+| `PATCH /api/sessions/:id`                        | `UpdateSessionRequest`              | `SessionDetail`                                                                   |
+| `GET /api/sessions/:id/pull-request`             |                                     | `PullRequestDetail`; 404 when the session has none, 501 when no host serves it    |
+| `GET /api/sessions/:id/activity?limit=`          |                                     | `ActivityEntry[]`, see "Activity"                                                 |
+| `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                      |
+| `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                               |
+| `GET /api/usage`                                 |                                     | `UsageReport[]` for the signed-in user, see "Usage meters"                        |
+| `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `CommandAccepted`                                                             |
+| `DELETE /api/sessions/:id/prompts/:commandId`    |                                     | 202 `CommandAccepted`; 409 when the prompt is not queued                          |
+| `POST /api/sessions/:id/config`                  | `SessionConfigRequest`              | 202 `CommandAccepted` (`session.configure`)                                       |
+| `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `CommandAccepted`; 409 when `optionId` is unknown or contradicts `decision`   |
+| `POST /api/sessions/:id/cancel`                  |                                     | 202 `CommandAccepted`                                                             |
+| `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                                                               |
+| `POST /api/sessions/:id/pull-request`            | `OpenPullRequestRequest`            | 201 `PullRequestDetail`, 200 when it existed (see "Opening a pull request")       |
+| `POST /api/runner/sessions/:id/git-credential`   | `GitCredentialRequest`              | `GitCredentialResponse`; runner token only (see "Git credentials")                |
+| `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                                   |
+| `POST /api/attachments`                          | file bytes, see "Attachments"       | 201 `AttachmentRef`                                                               |
+| `DELETE /api/attachments/:id`                    |                                     | 204; 404 `not_found`, 409 `in_use` once a prompt named it (see "Attachments")     |
+| `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                                  |
+| `POST /api/webhooks/github`                      | a signed GitHub webhook delivery    | 202; for the `ORCH_GITHUB_*` App, see [github.md](github.md), "Webhook"           |
 
 Login returns `429 Too Many Requests` with `Retry-After: 60` after five
 admitted attempts per case-insensitive email in a fixed 60-second window.
@@ -5246,55 +5251,45 @@ approvals in the web app. See [setting up chat notifications](chat-notifications
 
 ## Orchestrator agent
 
-A project has one orchestrator: a session with the `orchestrator` role, whose
-agent creates worker sessions and talks to them
-(`packages/protocol/src/orchestrator.ts`). It is an ordinary session (same
-events, same composer, same stream) with three additions: a home, tools for
-its agent, and a few lines in two timelines.
+Each project owner has one current conversation with the `orchestrator`
+role. Its agent creates worker sessions and talks to them. It uses the same
+event log and composer as a worker.
 
 ### Home
 
-| Route                                 | Effect                                                                                      |
-| ------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `GET /api/projects/:id/orchestrator`  | `OrchestratorHome`: the project's orchestrator session, or `null`, and the suggestions      |
-| `POST /api/projects/:id/orchestrator` | returns that session, creating it when there is none: 201 when created, 200 when it existed |
+| Route                                        | Effect                                                                                                                |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/projects/:id/orchestrator`         | `OrchestratorHome`: the current conversation (null before first open) and suggestions.                                |
+| `POST /api/projects/:id/orchestrator/open`   | Reserves the conversation without starting a sandbox. Returns `OrchestratorHome` (200).                               |
+| `POST /api/projects/:id/orchestrator`        | Starts the sandbox on demand and returns `OrchestratorHome` (201 if it also created the conversation, 200 otherwise). |
+| `POST /api/projects/:id/orchestrator/clear`  | Accepts `{ "sessionId": "…" }`. Archives that conversation and returns a fresh dormant one (200).                     |
+| `GET /api/projects/:id/orchestrator/archive` | Returns up to 500 `{ sessionId, archivedAt }` entries for the owner's archived conversations, newest first.           |
 
-```json
-{
-  "projectId": "7c1d…",
-  "session": null,
-  "suggestions": [
-    {
-      "id": "add-tests",
-      "label": "Add tests",
-      "prompt": "Find the parts of this project that lack tests and add tests for them."
-    }
-  ]
-}
-```
+- A dormant conversation has `sandboxId: null`, `lastSeq: 0` and `status:
+"stopped"`. The first prompt starts its sandbox and writes `session.created`
+  at seq 1. Opening the page or choosing a suggestion leaves it dormant.
+- The start request takes the usual driver, model, effort and approval mode
+  choices for the first start. An optional `sessionId` guards against starting
+  a different conversation when a concurrent Clear replaced it (409).
+- After a stop or crash, start allocates a fresh sandbox, appends the
+  server-written `session.restarted` event (payload `{ sandboxId }`), and
+  attaches the runner at the following seq. The existing session ID, history
+  and agent choices carry forward. The optional `conversationContext` field
+  on `session.attach` is a bounded excerpt of prior chat text for the new
+  agent's first turn. The server reads recent user prompts and their replies
+  and removes the previous workspace after the sandbox stops. Current clients
+  keep the event stream open through a sandbox stop and restart.
+- Clear requires the confirmed conversation ID. Archiving, requesting its
+  stop and workspace removal, and reserving the replacement commit together.
+  Retrying Clear for an
+  already archived conversation returns the current one. Workers continue
+  with their existing parent linkage and archived history remains readable
+  at its original session URL.
+- Ordinary active and archived session lists, project session streams, and
+  the board omit the project's orchestrator conversations. The activity dot
+  reads the home. Use the archive endpoint for previous conversations.
 
-- **The project's orchestrator session** is the one session with the
-  `orchestrator` role, of the project and of the signed-in user, that has not
-  ended and is not archived. There is at most one, and two `POST` at once
-  create one. Earlier orchestrator sessions stay ordinary sessions of the
-  project. The server refuses a second one through `POST /api/sessions`.
-- **`session: null`** shows the home ("What do you want to work on?"). The
-  app creates the session with `POST` when the user sends the first prompt,
-  then posts the prompt as to any session, so opening the view starts no
-  sandbox.
-- **`EnsureOrchestratorRequest`**: `driver` (default `fake`), `model` and
-  `effort` (null or absent: defaults) and `approvalMode` (default
-  `approve_for_me`), as for any session. They apply only to a session the
-  call creates; an existing one is returned as it is.
-- **Suggestions** are static: the server returns
-  `DEFAULT_ORCHESTRATOR_SUGGESTIONS` ("Review my changes", "Add tests",
-  "Trace a request", "Simplify my code") for every project, at most 8. A
-  suggestion has an `id`, a `label` (60 characters) and a `prompt`; choosing
-  one puts the prompt in the composer, where the user can still change it.
-  They travel in the response so that a project's own list can come later
-  without a change of contract.
-- The "Orchestrator" button's activity dot needs no route: the orchestrator
-  session is one of the sessions of the project stream.
+See [Project orchestrator](orchestrator.md) for the UI.
 
 ### Tools
 

@@ -151,6 +151,8 @@ export interface SandboxesTable {
   runner_capabilities: Generated<string[]>;
   /** Whether a failed sandbox still needs its container removed. */
   cleanup_pending: Generated<boolean>;
+  /** A replaced or cleared orchestrator workspace to release once terminal. */
+  workspace_retirement_requested: Generated<boolean>;
   runner_last_seen_at: NullableTimestamp;
   status_reason: string | null;
   exit_code: number | null;

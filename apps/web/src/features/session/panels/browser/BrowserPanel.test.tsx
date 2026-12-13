@@ -215,6 +215,49 @@ describe('Browser side panel', () => {
     expect(address().disabled).toBe(true);
   });
 
+  it('reconnects the browser viewer after the orchestrator sandbox restarts', async () => {
+    const fixture = browserFixture();
+    const status = { ...fixture.status, role: 'orchestrator' as const };
+    const app = await renderApp({
+      route: `/sessions/${sessionId}`,
+      streams: { [sessionId]: { ...fixture, status } },
+    });
+    click(button('Browser'));
+    await waitFor(() => address().value !== '');
+    const socket = currentSocket();
+    const stream = app.streams[0]!;
+    const stopped = makeEvent(status.lastSeq + 1, 'session.stopped', { reason: 'user' });
+    act(() => {
+      stream.emit(stopped);
+    });
+    await waitFor(() => document.body.textContent.includes('Session ended.'));
+    expect(socket.close).toHaveBeenCalledOnce();
+
+    const sandboxId = fixtureId(24, 2);
+    const restarted = makeEvent(stopped.seq + 1, 'session.restarted', { sandboxId });
+    act(() => {
+      stream.send('status', {
+        ...status,
+        status: 'provisioning',
+        activity: 'starting',
+        sandboxId,
+        lastSeq: restarted.seq,
+      });
+      stream.emit(restarted);
+    });
+    await waitFor(() => currentSocket() !== socket);
+    const replacement = currentSocket();
+    ready();
+    expect(document.body.textContent).toContain('No browser open yet.');
+    expect(app.streams).toHaveLength(1);
+
+    act(() => {
+      stream.emit(makeEvent(restarted.seq + 1, 'session.stopped', { reason: 'user' }));
+    });
+    await waitFor(() => document.body.textContent.includes('Session ended.'));
+    expect(replacement.close).toHaveBeenCalledOnce();
+  });
+
   it.each(['open', 'empty'] as const)(
     'follows agent navigation after focusing an untouched address with the browser %s',
     async (scenario) => {

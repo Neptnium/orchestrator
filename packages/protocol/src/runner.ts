@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OrchestratorRestartContextSchema } from './orchestrator-lifecycle.js';
 import { AgentEffortSchema, ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AttachmentListSchema } from './attachments.js';
 import { PromptSourceSchema } from './automation.js';
@@ -190,6 +191,8 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     repoUrl: z.string().nullable(),
     /** First seq the runner must use for this session (the server wrote the ones before). */
     nextSeq: SeqSchema,
+    /** Earlier chat text for the first turn in a replacement orchestrator sandbox. */
+    conversationContext: OrchestratorRestartContextSchema.optional(),
     /** Model to start with; `null` or absent: the driver's default. */
     model: ModelIdSchema.nullable().optional(),
     /** Effort to start with; `null` or absent: the default. */

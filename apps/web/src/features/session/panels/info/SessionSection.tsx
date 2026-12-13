@@ -111,9 +111,10 @@ function SessionFacts({ session }: { session: SessionDetail }) {
  */
 function SessionLifecycle({ session }: { session: SessionDetail }) {
   const [confirm, setConfirm] = useState<'stop' | 'delete' | null>(null);
-  const stop = useStopSession(session.id);
+  const stop = useStopSession(session.id, session.sandboxId);
   const remove = useDeleteSession(session.id);
-  const requested = useStopRequested(session.id, session.status);
+  const requested = useStopRequested(session.id, session.status, session.sandboxId);
+  const permanent = session.role === 'orchestrator' && session.projectId !== null;
   const ended = isTerminalSessionStatus(session.status);
   const stopping = requested || session.status === 'stopping';
   const canStop = !ended && !stopping;
@@ -125,7 +126,7 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
           stopping
             ? 'Stopping the agent, then removing the sandbox.'
             : ended
-              ? 'The session has ended.'
+              ? 'The sandbox has stopped.'
               : 'Stops the agent and removes the sandbox. The workspace is kept.'
         }
         control={({ labelId, descriptionId }) => (
@@ -145,32 +146,40 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
           </Button>
         )}
       />
-      <SettingsRow
-        label="Delete session"
-        description={
-          ended ? 'Deletes the session and its workspace.' : 'Available once the session has ended.'
-        }
-        className="border-b-0"
-        control={({ labelId, descriptionId }) => (
-          <Button
-            aria-labelledby={labelId}
-            aria-describedby={descriptionId}
-            aria-haspopup="dialog"
-            disabled={!ended}
-            onClick={() => {
-              remove.reset();
-              setConfirm('delete');
-            }}
-            className="border border-line-raised! bg-surface! text-red! disabled:text-ink-4! mobile:h-10"
-          >
-            Delete
-          </Button>
-        )}
-      />
+      {!permanent && (
+        <SettingsRow
+          label="Delete session"
+          description={
+            ended
+              ? 'Deletes the session and its workspace.'
+              : 'Available once the session has ended.'
+          }
+          className="border-b-0"
+          control={({ labelId, descriptionId }) => (
+            <Button
+              aria-labelledby={labelId}
+              aria-describedby={descriptionId}
+              aria-haspopup="dialog"
+              disabled={!ended}
+              onClick={() => {
+                remove.reset();
+                setConfirm('delete');
+              }}
+              className="border border-line-raised! bg-surface! text-red! disabled:text-ink-4! mobile:h-10"
+            >
+              Delete
+            </Button>
+          )}
+        />
+      )}
       <ConfirmDialog
         open={confirm === 'stop'}
         title="Stop this session?"
-        description="The agent is stopped and the sandbox removed. The workspace is kept until you delete the session."
+        description={
+          permanent
+            ? 'The agent and sandbox stop. Your conversation stays in the project orchestrator.'
+            : 'The agent is stopped and the sandbox removed. The workspace is kept until you delete the session.'
+        }
         confirmLabel="Stop session"
         pendingLabel="Stopping…"
         pending={stop.isPending}

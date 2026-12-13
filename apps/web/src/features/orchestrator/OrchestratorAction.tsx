@@ -75,7 +75,7 @@ function SessionOrchestratorButton({ sessionId }: { sessionId: string }) {
   const { data: session } = useQuery(sessionQuery(sessionId));
   const projectId = session?.projectId ?? null;
   const own = session?.role === 'orchestrator';
-  const polledActive = useOrchestratorActive(own ? null : projectId, false);
+  const polledActive = useOrchestratorActive(own ? null : projectId);
   if (projectId === null) return null;
   const active = own ? ACTIVE_ORCHESTRATOR_ACTIVITIES.includes(session.activity) : polledActive;
   return <OrchestratorButton projectId={projectId} current={own} active={active} />;
@@ -92,7 +92,7 @@ function ProjectOrchestratorButton({ projectId }: { projectId: string }) {
   const matchRoute = useMatchRoute();
   const current =
     matchRoute({ to: '/projects/$projectId/orchestrator', params: { projectId } }) !== false;
-  const active = useOrchestratorActive(projectId, !current);
+  const active = useOrchestratorActive(projectId);
   return <OrchestratorButton projectId={projectId} current={current} active={active} />;
 }
 

@@ -67,9 +67,18 @@ waiting_permission → stopping → stopped`, or `crashed` / `failed`. It may
   `needs_input`, `idle`, `failed`, `stopping`, `stopped`). The activity and
   the last activity time are a projection like the status, stored with it
   in the transaction of each event (`nextSessionActivity`).
-- **Orchestrator session**: a project has at most one session with the
-  `orchestrator` role that has not ended and is not archived (a unique
-  index decides), created on demand by `POST /api/projects/:id/orchestrator`.
+- **Orchestrator session**: each project owner has one current conversation,
+  reserved on first open. Postgres enforces uniqueness across sandbox statuses.
+  The first prompt starts a sandbox. Restart keeps the conversation ID and
+  appends `session.restarted` before attaching a new runner at the next seq.
+  The replacement agent receives an excerpt of earlier turns. Clear atomically
+  archives the old conversation, requests its sandbox stop, and reserves a
+  fresh conversation. Restart and Clear mark the replaced workspace for
+  removal after its sandbox is terminal. The crash monitor reconciles this
+  durable request and keeps the conversation log. The archive is available
+  from the project home. Workers
+  keep their original parent link. Ordinary session lists and the board omit
+  the project's orchestrator conversations.
   Its agent's tools (list, create, message and stop the project's workers,
   read their recent output) run in its sandbox and ask the server over the
   runner WebSocket: one `orchestrator.request`, one `orchestrator.response`.
@@ -987,10 +996,6 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
 - Invitations for other accounts (the first admin comes from the first-run
   setup page, or from the environment).
-- The orchestrator as a permanent session per project and per person, which
-  its owner can clear to start a fresh conversation. Today it is an ordinary
-  session, one live per project and user (owner, 2026-12-12; recorded, not
-  built).
 - Several sessions per sandbox, one session using several sandboxes, stopping
   idle sandboxes with restart on demand.
 - Custom sandbox image per project.

@@ -8,8 +8,7 @@ export const orchestratorKeys = {
 };
 
 /**
- * Query of a project's orchestrator home. The page decides when to refresh
- * it based on the session's stream and the scoped session list.
+ * Read-only query of a project's orchestrator home, shared by its page and activity indicators.
  *
  * @param projectId - Project id.
  * @returns Query options for `GET /api/projects/:id/orchestrator`.
