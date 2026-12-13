@@ -46,14 +46,32 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
 }
 
 /**
- * Tells whether a session's runner has started: connected, past
- * provisioning, so the server knows the capabilities it announced.
+ * Tells whether the server can check the runner's attachment capability,
+ * either from a connected runner or from its last connection before sleep.
  *
  * @param session - The session as `GET /api/sessions/:id` returns it.
- * @returns True once its runner is up.
+ * @returns True when the home can submit a prompt with files for validation.
  */
 export function runnerStarted(session: SessionDetail): boolean {
-  return session.status !== 'provisioning' && session.sandbox?.runnerConnected === true;
+  const { status, sandbox } = session;
+  if (
+    sandbox === null ||
+    status === 'provisioning' ||
+    status === 'stopping' ||
+    isTerminalSessionStatus(status)
+  ) {
+    return false;
+  }
+  switch (sandbox.status) {
+    case 'idle_stopping':
+    case 'sleeping':
+    case 'waking':
+    case 'wake_failed':
+      return true;
+    default:
+      // Initial startup has a provisioning session. A later startup can queue the prompt.
+      return sandbox.runnerConnected || sandbox.status === 'starting';
+  }
 }
 
 /** What the home says when the runner takes too long. */
@@ -61,14 +79,15 @@ const STILL_STARTING =
   'The orchestrator is still starting. Send again in a moment: your message and files are kept.';
 
 /**
- * Waits until a session's runner has started, asking `GET /api/sessions/:id`
- * at growing intervals (250 ms, doubled up to 2 s).
+ * Waits until the home can submit a prompt with attachments, asking
+ * `GET /api/sessions/:id` at growing intervals (250 ms, doubled up to 2 s).
  *
  * @remarks
  * The server takes a prompt with attachments only once the runner announced
  * `prompt.attachments` (409 before), and a new session's runner announces it
- * when it connects. A prompt without files needs no wait: the server queues
- * it while the session provisions.
+ * when it connects. Sleeping sessions retain that capability, and the
+ * prompt itself wakes the sandbox. The server can queue prompts without
+ * files while the session provisions.
  *
  * Leaving the home and the deadline both cancel the check in flight, and an
  * answer that arrives after either is not taken as readiness: no prompt is
@@ -78,7 +97,7 @@ const STILL_STARTING =
  * @param sessionId - The session.
  * @param signal - Stops waiting (the home was left).
  * @param timeoutMs - How long to wait at most, checks included.
- * @returns The session once its runner is up.
+ * @returns The session once the server can validate attachment support.
  * @throws RunnerWaitError when the session stops or fails first, or the time
  *   runs out; ApiRequestError when a check fails; DOMException (`AbortError`)
  *   when the home was left.
