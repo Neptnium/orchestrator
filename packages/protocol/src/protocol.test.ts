@@ -25,6 +25,18 @@ const SHA2 = `065ae1e${'0'.repeat(33)}`;
 /** One valid example payload per event type; also used by docs/protocol.md review. */
 const EXAMPLES: Record<SessionEventType, unknown> = {
   'session.created': { name: 'Fix bug', repoUrl: null, driver: 'fake', sandboxId: ID2 },
+  'session.transferred': {
+    commandId: ID,
+    actorId: ID,
+    fromUserId: ID,
+    toUserId: ID2,
+    fromEmail: 'owner@example.test',
+    toEmail: 'teammate@example.test',
+    actorEmail: 'owner@example.test',
+    note: 'Please finish the tests.',
+  },
+  'session.continued_from': { sessionId: ID },
+  'session.continued_in': { sessionId: ID2 },
   'session.restarted': { sandboxId: ID2 },
   'session.sleeping': { commandId: ID },
   'session.resume_result': { attemptId: ID, error: 'Could not load conversation' },
