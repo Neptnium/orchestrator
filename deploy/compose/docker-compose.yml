@@ -259,9 +259,15 @@ networks:
     labels: *orch-labels
   # Server, egress proxy ↔ sandboxes in restricted egress mode. Internal: no
   # route out; the egress proxy is the sandboxes' only way to the internet.
+  # Isolated gateway: the bridge gets no address of the Docker host, so a host
+  # service listening on 0.0.0.0 cannot answer a sandbox there (an engine
+  # without this mode refuses to create the network; see docs/docker.md).
   sandboxes-restricted:
     name: *restricted-network
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
     labels: *orch-labels
   # The egress proxy's route out; nothing else is attached.
   egress:

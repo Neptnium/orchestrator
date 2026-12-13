@@ -32,6 +32,17 @@ for (const kind of ['networks', 'volumes']) {
   }
 }
 
+// Restricted sandboxes: no route out, and no address of the Docker host on
+// their bridge (a host service on 0.0.0.0 would answer there, outside the
+// egress proxy). docs/docker.md, "Network egress".
+const restricted = model.networks['sandboxes-restricted'];
+for (const family of ['ipv4', 'ipv6']) {
+  const option = `com.docker.network.bridge.gateway_mode_${family}`;
+  if (restricted?.internal !== true || restricted.driver_opts?.[option] !== 'isolated') {
+    errors.push(`networks.sandboxes-restricted needs internal: true and ${option}: isolated`);
+  }
+}
+
 if (errors.length) {
   process.stderr.write(`e2e: invalid Compose isolation\n${errors.join('\n')}\n`);
   process.exitCode = 1;

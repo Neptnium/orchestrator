@@ -813,6 +813,7 @@ async function agentCredentialFlow(client) {
 // servers only: the allowlist replaces the default one.
 async function restrictedEgressFlow(client) {
   const web = `${PROJECT}-egress-web`;
+  const hostListener = `${PROJECT}-egress-host`;
   const egressNetwork = `${PROJECT}_egress`;
   const restrictedNetwork = `${PROJECT}-sandboxes-restricted`;
   const restricted = {
@@ -898,6 +899,52 @@ async function restrictedEgressFlow(client) {
        s.on('error', (e) => { console.log('no route', e.code); process.exit(0); });`,
     );
     assert(direct.startsWith('no route'), `no direct route out: ${direct}`);
+    // No address of the Docker host on the restricted bridge: a service in
+    // the host's network namespace, listening on every address, is out of
+    // reach (Linux engines give an internal bridge such an address unless
+    // its gateway mode is isolated).
+    const options = JSON.parse(
+      docker('network', 'inspect', '-f', '{{json .Options}}', restrictedNetwork),
+    );
+    assert(
+      options['com.docker.network.bridge.gateway_mode_ipv4'] === 'isolated',
+      'restricted network has an isolated gateway',
+    );
+    const gateways = JSON.parse(
+      docker('network', 'inspect', '-f', '{{json .IPAM.Config}}', restrictedNetwork),
+    );
+    const subnet = gateways[0]?.Subnet ?? '';
+    const firstHost = subnet.replace(/\.0\/\d+$/, '.1');
+    docker(
+      'run',
+      '-d',
+      '--name',
+      hostListener,
+      '--label',
+      'orch.managed=true',
+      '--label',
+      `orch.instance=${PROJECT}`,
+      '--label',
+      'orch.role=e2e-egress-target',
+      '--network',
+      'host',
+      '--entrypoint',
+      'node',
+      `${PROJECT}-sandbox:local`,
+      '-e',
+      "const s = require('node:http').createServer((q, r) => r.end('host')); s.listen(0, '0.0.0.0', () => console.log(s.address().port));",
+    );
+    const hostPort = await waitFor(() => docker('logs', hostListener).trim(), 'host listener port');
+    const toHost = run(
+      `const s = require('node:net').connect(${hostPort}, '${firstHost}');
+       s.setTimeout(3000, () => { console.log('unreachable timeout'); process.exit(0); });
+       s.on('connect', () => { console.log('reached'); process.exit(0); });
+       s.on('error', (e) => { console.log('unreachable', e.code); process.exit(0); });`,
+    );
+    assert(
+      toHost.startsWith('unreachable'),
+      `host listener out of reach at ${firstHost}: ${toHost}`,
+    );
     const decisionStatus = run(
       `fetch('http://server:3000/api/egress/decisions', { method: 'POST', headers: { 'content-type': 'application/json' },
          body: JSON.stringify({ address: '10.0.0.1', host: 'allowed.e2e.test', port: 8080 }) }).then((r) => console.log(r.status))`,
@@ -930,7 +977,7 @@ async function restrictedEgressFlow(client) {
       'delete',
     );
   } finally {
-    dockerOk('rm', '-f', web);
+    dockerOk('rm', '-f', web, hostListener);
     compose(...up);
     await waitHealthy();
   }

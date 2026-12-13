@@ -531,8 +531,9 @@ Details, the metric list and a dashboard: docs/observability.md.
   drop `NET_RAW` from the capability bounding set, including for root.
 - **Network egress** (`ORCH_EGRESS_MODE`): `open` by default (direct, as
   above). In `restricted` mode new sandboxes join an internal network
-  (`ORCH_SANDBOX_RESTRICTED_NETWORK`, no route out) shared with the server
-  and the egress proxy only. The proxy (HTTP CONNECT by host name, plain
+  (`ORCH_SANDBOX_RESTRICTED_NETWORK`, no route out, isolated gateway so the
+  bridge has no address of the Docker host) shared with the server and the
+  egress proxy only. The proxy (HTTP CONNECT by host name, plain
   HTTP by URL host, no TLS interception) asks the server for each
   destination; the server finds the sandbox by its address on that network
   and allows the installation's list (`ORCH_EGRESS_ALLOWLIST`, a built-in

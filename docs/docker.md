@@ -145,7 +145,19 @@ Networks in `restricted` mode:
 ```
 
 The egress proxy is the only container on the restricted network and on a
-network with a route out (`egress`, where nothing else is attached). The
+network with a route out (`egress`, where nothing else is attached).
+
+The restricted network is `internal` (no default route) and its bridge's
+gateway mode is `isolated` for IPv4 and IPv6
+(`com.docker.network.bridge.gateway_mode_ipv4/6`): the bridge gets no
+address of the Docker host. Without it, a Linux engine gives an internal
+bridge a host address (the subnet's `.1`), and any host service listening
+on that address or on `0.0.0.0` answers a sandbox directly, outside the
+proxy and its address policy (reproduced on Docker Engine 29.1.3; the e2e
+checks that a listener in the host's network namespace is out of reach).
+The mode needs an engine that supports it (tested on 29.1.3; older engines
+were not tried). Check an installation with `docker network inspect <network>`: its `Options` show
+`isolated` and its IPAM config has no gateway address. The
 server is on the restricted network too (alias `server`), as on the open
 one, so runners dial it directly as before: the server still checks their
 direct address. It forwards nothing.
@@ -270,6 +282,8 @@ is only in the proxy's log.
   fronting on a CDN). The proxy cannot see it.
 - Sandboxes on the restricted network still reach each other and the
   server, as on the open network (ARCHITECTURE.md, "Known risks").
+- On an engine older than the one tested, check that the restricted
+  network really has no gateway address (see "Modes").
 - Docker can give a released address to a new container: for up to 10 s
   (the proxy's cache), a new sandbox could get the answers of the sandbox
   that had its address before.
