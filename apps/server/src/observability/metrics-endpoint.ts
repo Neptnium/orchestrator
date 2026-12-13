@@ -4,14 +4,23 @@ import type { AddressInfo } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
 import { SANDBOX_STATUSES, SESSION_STATUSES } from '@app/protocol';
 import { sql } from 'kysely';
+import { Gauge, Registry } from 'prom-client';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, poolStats } from '../db/database.js';
-import { JobsService } from '../jobs/jobs.service.js';
+import { JobsService, type QueueCounts } from '../jobs/jobs.service.js';
 import { Metrics } from './metrics.js';
 
 /** Longest a scrape waits for one source (Postgres, pg-boss) before leaving it out. */
 export const COLLECT_TIMEOUT_MS = 5_000;
+
+/** What one scrape read from Postgres. */
+interface DatabaseReadings {
+  sandboxes: Map<string, number>;
+  sessions: Map<string, number>;
+  outboxPending: number;
+  outboxOldestAge: number;
+}
 
 /** A serialised scrape. */
 export interface MetricsPayload {
@@ -79,18 +88,25 @@ export class MetricsEndpoint {
   /**
    * Reads the scrape-time sources and serialises every metric.
    *
+   * @remarks
+   * The installation gauges are built for this scrape only, from what this
+   * scrape read: a source that failed or missed its deadline has no sample
+   * at all (never a stale value or a zero), and overlapping scrapes, or a
+   * read that ends after its deadline, cannot change each other's values.
+   *
    * @returns The Prometheus text.
    */
   async render(): Promise<MetricsPayload> {
-    await Promise.all([
-      this.collect('database', () => this.collectDatabase()),
-      this.collect('jobs', () => this.collectJobs()),
+    const [database, queues] = await Promise.all([
+      this.read('database', () => this.readDatabase()),
+      this.read('jobs', () => this.jobs.queueCounts()),
     ]);
+    const scrape = new Registry();
+    if (database !== null) addDatabaseGauges(scrape, database);
+    if (queues !== null) addJobGauges(scrape, queues);
     this.collectPool();
-    return {
-      contentType: this.metrics.registry.contentType,
-      body: await this.metrics.registry.metrics(),
-    };
+    const registry = Registry.merge([this.metrics.registry, scrape]);
+    return { contentType: registry.contentType, body: await registry.metrics() };
   }
 
   /**
@@ -171,16 +187,17 @@ export class MetricsEndpoint {
   }
 
   /**
-   * Reads one source; on failure or timeout its gauges are left out of this
-   * scrape and the failure is counted.
+   * Reads one source within {@link COLLECT_TIMEOUT_MS}; on failure or timeout
+   * the failure is counted and the source is left out of this scrape.
    *
    * @param source - Name of the source, the label of the error counter.
-   * @param read - Sets the source's gauges.
+   * @param read - Reads the source.
+   * @returns What it read, or null.
    */
-  private async collect(source: 'database' | 'jobs', read: () => Promise<void>): Promise<void> {
+  private async read<T>(source: 'database' | 'jobs', read: () => Promise<T>): Promise<T | null> {
     let timer: NodeJS.Timeout | undefined;
     try {
-      await Promise.race([
+      return await Promise.race([
         read(),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
@@ -190,23 +207,21 @@ export class MetricsEndpoint {
       ]);
     } catch (error) {
       this.metrics.collectionErrors.inc({ source });
-      if (source === 'database') {
-        this.metrics.sandboxes.reset();
-        this.metrics.sessions.reset();
-        this.metrics.outboxPending.reset();
-        this.metrics.outboxOldestAge.reset();
-      } else {
-        this.metrics.jobs.reset();
-      }
       this.logger.debug('metrics source unavailable', { source, error: String(error) });
+      return null;
     } finally {
       clearTimeout(timer);
     }
   }
 
-  /** Sandboxes and sessions by status, and the runner command outbox. */
-  private async collectDatabase(): Promise<void> {
-    const { counts, outbox } = await this.db.transaction().execute(async (tx) => {
+  /**
+   * Counts sandboxes and sessions by status, and reads the command outbox,
+   * in one transaction bounded by a statement timeout.
+   *
+   * @returns The readings.
+   */
+  private readDatabase(): Promise<DatabaseReadings> {
+    return this.db.transaction().execute(async (tx) => {
       await sql`set local statement_timeout = ${sql.lit(COLLECT_TIMEOUT_MS)}`.execute(tx);
       const counts = await sql<{ kind: 'sandbox' | 'session'; status: string; n: number }>`
         select 'sandbox' as kind, status, count(*)::int as n from sandboxes group by status
@@ -218,33 +233,22 @@ export class MetricsEndpoint {
           extract(epoch from (clock_timestamp() - min(created_at)))::float8 as oldest
         from runner_commands where status = 'pending'
       `.execute(tx);
-      return { counts: counts.rows, outbox: outbox.rows[0] };
-    });
-    // Every known status, at zero when no row has it: a series that comes
-    // and goes is hard to graph and to alert on.
-    const sandboxes = new Map<string, number>(SANDBOX_STATUSES.map((status) => [status, 0]));
-    const sessions = new Map<string, number>(SESSION_STATUSES.map((status) => [status, 0]));
-    for (const { kind, status, n } of counts) {
-      const target = kind === 'sandbox' ? sandboxes : sessions;
-      if (target.has(status)) target.set(status, n);
-    }
-    this.metrics.sandboxes.reset();
-    for (const [status, n] of sandboxes) this.metrics.sandboxes.set({ status }, n);
-    this.metrics.sessions.reset();
-    for (const [status, n] of sessions) this.metrics.sessions.set({ status }, n);
-    this.metrics.outboxPending.set(outbox?.pending ?? 0);
-    this.metrics.outboxOldestAge.set(Math.max(outbox?.oldest ?? 0, 0));
-  }
-
-  /** Job counts of the server's queues. */
-  private async collectJobs(): Promise<void> {
-    const queues = await this.jobs.queueCounts();
-    this.metrics.jobs.reset();
-    for (const queue of queues) {
-      for (const state of ['queued', 'deferred', 'active', 'failed'] as const) {
-        this.metrics.jobs.set({ queue: queue.name, state }, queue[state]);
+      // Every known status, at zero when no row has it: a series that comes
+      // and goes is hard to graph and to alert on.
+      const sandboxes = new Map<string, number>(SANDBOX_STATUSES.map((status) => [status, 0]));
+      const sessions = new Map<string, number>(SESSION_STATUSES.map((status) => [status, 0]));
+      for (const { kind, status, n } of counts.rows) {
+        const target = kind === 'sandbox' ? sandboxes : sessions;
+        if (target.has(status)) target.set(status, n);
       }
-    }
+      const row = outbox.rows[0];
+      return {
+        sandboxes,
+        sessions,
+        outboxPending: row?.pending ?? 0,
+        outboxOldestAge: Math.max(row?.oldest ?? 0, 0),
+      };
+    });
   }
 
   /** Connections of the Postgres pool (from memory: never fails). */
@@ -266,4 +270,58 @@ export class MetricsEndpoint {
  */
 function digest(token: string): Buffer {
   return createHash('sha256').update(token, 'utf8').digest();
+}
+
+/**
+ * Adds the gauges read from Postgres to a scrape's registry.
+ *
+ * @param registry - The registry of this scrape.
+ * @param readings - What the scrape read.
+ */
+function addDatabaseGauges(registry: Registry, readings: DatabaseReadings): void {
+  const registers = [registry];
+  const sandboxes = new Gauge({
+    name: 'orch_sandboxes',
+    help: 'Sandboxes by status, read from Postgres at scrape time.',
+    labelNames: ['status'],
+    registers,
+  });
+  for (const [status, n] of readings.sandboxes) sandboxes.set({ status }, n);
+  const sessions = new Gauge({
+    name: 'orch_sessions',
+    help: 'Sessions by status, read from Postgres at scrape time.',
+    labelNames: ['status'],
+    registers,
+  });
+  for (const [status, n] of readings.sessions) sessions.set({ status }, n);
+  new Gauge({
+    name: 'orch_runner_command_outbox_pending',
+    help: 'Runner commands waiting for an acknowledgement, read from Postgres at scrape time.',
+    registers,
+  }).set(readings.outboxPending);
+  new Gauge({
+    name: 'orch_runner_command_outbox_oldest_age_seconds',
+    help: 'Age of the oldest pending runner command (0 when none), read from Postgres at scrape time.',
+    registers,
+  }).set(readings.outboxOldestAge);
+}
+
+/**
+ * Adds the job gauges to a scrape's registry.
+ *
+ * @param registry - The registry of this scrape.
+ * @param queues - The queue counts this scrape read.
+ */
+function addJobGauges(registry: Registry, queues: QueueCounts[]): void {
+  const jobs = new Gauge({
+    name: 'orch_jobs',
+    help: "Background jobs by queue and state, from pg-boss's counts (refreshed every minute).",
+    labelNames: ['queue', 'state'],
+    registers: [registry],
+  });
+  for (const queue of queues) {
+    for (const state of ['queued', 'deferred', 'active', 'failed'] as const) {
+      jobs.set({ queue: queue.name, state }, queue[state]);
+    }
+  }
 }

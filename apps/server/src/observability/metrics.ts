@@ -20,9 +20,10 @@ export type PushDeliveryOutcome = 'delivered' | 'expired' | 'rejected' | 'failed
  * (the integration tests) never share or re-register a metric. Label values
  * are low-cardinality enums only: route templates, status codes, protocol
  * enum values; never an id, a path or a repository. Counters count on this
- * instance; gauges read from Postgres (`MetricsEndpoint`) report the whole
- * installation, so with several instances aggregate them with `max`, not
- * `sum`. Counting is a map lookup and an addition: the instruments are
+ * instance. The gauges read from Postgres and pg-boss are not here: each
+ * scrape builds them from its own readings (`MetricsEndpoint`); they report
+ * the whole installation, so with several instances aggregate them with
+ * `max`, not `sum`. Counting is a map lookup and an addition: the instruments are
  * always there, and only exposing them is configured.
  */
 export class Metrics {
@@ -49,16 +50,6 @@ export class Metrics {
   readonly gitCredentialIssuances: Counter<'operation' | 'outcome'>;
   /** Notification deliveries, by channel and outcome. */
   readonly notificationDeliveries: Counter<'channel' | 'outcome'>;
-  /** Sandboxes by status (Postgres, at scrape). */
-  readonly sandboxes: Gauge<'status'>;
-  /** Sessions by status (Postgres, at scrape). */
-  readonly sessions: Gauge<'status'>;
-  /** Runner commands waiting for an acknowledgement (Postgres, at scrape). */
-  readonly outboxPending: Gauge;
-  /** Age of the oldest pending runner command (Postgres, at scrape). */
-  readonly outboxOldestAge: Gauge;
-  /** pg-boss jobs by queue and state (pg-boss's counts, at scrape). */
-  readonly jobs: Gauge<'queue' | 'state'>;
   /** Connections of the server's Postgres pool, by state. */
   readonly dbPoolConnections: Gauge<'state'>;
   /** Queries waiting for a connection of the pool. */
@@ -132,34 +123,6 @@ export class Metrics {
       name: 'orch_notification_deliveries_total',
       help: 'Notification deliveries, by channel and outcome.',
       labelNames: ['channel', 'outcome'],
-      registers,
-    });
-    this.sandboxes = new Gauge({
-      name: 'orch_sandboxes',
-      help: 'Sandboxes by status, read from Postgres at scrape time.',
-      labelNames: ['status'],
-      registers,
-    });
-    this.sessions = new Gauge({
-      name: 'orch_sessions',
-      help: 'Sessions by status, read from Postgres at scrape time.',
-      labelNames: ['status'],
-      registers,
-    });
-    this.outboxPending = new Gauge({
-      name: 'orch_runner_command_outbox_pending',
-      help: 'Runner commands waiting for an acknowledgement, read from Postgres at scrape time.',
-      registers,
-    });
-    this.outboxOldestAge = new Gauge({
-      name: 'orch_runner_command_outbox_oldest_age_seconds',
-      help: 'Age of the oldest pending runner command (0 when none), read from Postgres at scrape time.',
-      registers,
-    });
-    this.jobs = new Gauge({
-      name: 'orch_jobs',
-      help: "Background jobs by queue and state, from pg-boss's counts (refreshed every minute).",
-      labelNames: ['queue', 'state'],
       registers,
     });
     this.dbPoolConnections = new Gauge({
