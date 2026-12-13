@@ -1,5 +1,6 @@
 import { JsonLogger } from './common/logger.js';
 import { loadConfig } from './config/config.js';
+import { tracingLogFields } from './observability/observability-config.js';
 import type { TracingHandle } from './observability/tracing-sdk.js';
 import { DockerSandboxProvider } from './sandbox/docker-sandbox-provider.js';
 import { startServer } from './server.js';
@@ -24,10 +25,7 @@ if (config.tracing !== null) {
   // Loaded only when configured: without an endpoint the SDK is never imported.
   const { startTracing } = await import('./observability/tracing-sdk.js');
   tracing = startTracing(config.tracing);
-  logger.info('exporting traces', {
-    endpoint: config.tracing.endpoint,
-    sampleRatio: config.tracing.sampleRatio,
-  });
+  logger.info('exporting traces', tracingLogFields(config.tracing));
 }
 const provider = new DockerSandboxProvider({
   dockerHost: config.sandbox.dockerHost,

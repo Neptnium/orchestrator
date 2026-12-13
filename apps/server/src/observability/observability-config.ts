@@ -156,6 +156,25 @@ export function readTracingConfig(
 }
 
 /**
+ * What the startup log says about the trace export.
+ *
+ * @remarks
+ * The collector by its origin only: an endpoint's path and query can hold a
+ * credential (a signed URL, a key in the query string), which the redactor
+ * does not know. The headers are never logged.
+ *
+ * @param config - Tracing settings.
+ * @returns Log fields.
+ */
+export function tracingLogFields(config: TracingConfig): Record<string, unknown> {
+  return {
+    collector: URL.parse(config.endpoint)?.origin ?? '(invalid)',
+    sampleRatio: config.sampleRatio,
+    serviceName: config.serviceName,
+  };
+}
+
+/**
  * Parses `name=value` pairs separated by commas, values percent-encoded (the
  * format of `OTEL_EXPORTER_OTLP_HEADERS`).
  *
