@@ -31,6 +31,7 @@ import {
   MAX_INVITATION_TTL_HOURS,
   MAX_ORGANIZATION_SLUG_LENGTH,
   mayChangeRole,
+  mayRevokeInvitation,
   MeSchema,
   ORGANIZATION_ERROR_CODES,
   ORGANIZATION_ERROR_HTTP_STATUS,
@@ -131,6 +132,16 @@ describe('authorization matrix', () => {
     expect(isAllowed(actor('viewer'), 'session.workspace.read')).toBe(false);
     expect(isAllowed(actor('viewer'), 'session.browser.view')).toBe(false);
     expect(isAllowed(actor('viewer'), 'project.environment.read')).toBe(false);
+    // Artifact metadata yes, its bytes (stored as uploaded) no.
+    expect(isAllowed(actor('viewer'), 'session.artifacts.download')).toBe(false);
+    expect(isAllowed(actor('member'), 'session.artifacts.download')).toBe(true);
+    const actionOf = (method: string, path: string) =>
+      ROUTE_ACCESS.find((route) => route.method === method && route.path === path)?.action;
+    expect(actionOf('GET', '/api/artifacts/:id')).toBe('session.read');
+    expect(actionOf('GET', '/api/artifacts/:id/content')).toBe('session.artifacts.download');
+    expect(ROUTE_ACCESS.find((route) => route.path === '/api/artifacts')?.resolver).toBe(
+      'artifact_filter',
+    );
   });
 
   it('pins the minimum role of the actions the brief names', () => {
@@ -233,6 +244,17 @@ describe('role changes', () => {
     expect(assignableRoles(actor(null, true))).toEqual([...ORGANIZATION_ROLES]);
   });
 
+  it('lets only those who may take the owner role away revoke or replace an owner invitation', () => {
+    expect(mayRevokeInvitation(actor('admin'), 'owner')).toBe(false);
+    expect(mayRevokeInvitation(actor('admin'), 'admin')).toBe(true);
+    expect(mayRevokeInvitation(actor('owner'), 'owner')).toBe(true);
+    expect(mayRevokeInvitation(actor(null, true), 'owner')).toBe(true);
+    expect(mayRevokeInvitation(actor('member'), 'viewer')).toBe(false);
+    // The replacement case: an admin may invite a member, but not replace a pending owner invitation.
+    expect(mayChangeRole(actor('admin'), null, 'member')).toBe(true);
+    expect(mayRevokeInvitation(actor('admin'), 'owner')).toBe(false);
+  });
+
   it('refuses to leave an organization without an owner', () => {
     expect(wouldLeaveNoOwner(1, 'owner', 'admin')).toBe(true);
     expect(wouldLeaveNoOwner(1, 'owner', null)).toBe(true);
@@ -247,6 +269,7 @@ describe('route access', () => {
     project: 'project',
     project_scope: 'project',
     project_filter: 'project',
+    artifact_filter: 'project',
     session: 'project',
     sandbox: 'project',
     cue: 'project',

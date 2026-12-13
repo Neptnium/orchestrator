@@ -352,10 +352,13 @@ export type InvitationList = z.infer<typeof InvitationListSchema>;
  * @remarks
  * A pending invitation for the same email in the same organization is
  * revoked by the new one (so "send again" is "create again": the token is
- * shown only once). An email that already belongs to a member is refused
- * (`already_member`). {@link mayChangeRole} (from no role to `role`) says
- * who may invite with which role: only an owner, or an instance admin, may
- * invite an owner.
+ * shown only once). Replacing is revoking: the caller must also be allowed
+ * to revoke the pending one ({@link mayRevokeInvitation}), checked in the
+ * transaction that revokes it, else 403 `role_required` and nothing
+ * changes; so an admin cannot replace an owner invitation. An email that
+ * already belongs to a member is refused (`already_member`).
+ * {@link mayChangeRole} (from no role to `role`) says who may invite with
+ * which role: only an owner, or an instance admin, may invite an owner.
  */
 export const CreateInvitationRequestSchema = z.object({
   email: InvitationEmailSchema,
@@ -743,6 +746,7 @@ export const AUTHORIZATION_ACTIONS = [
   'project.read',
   'session.read',
   'session.workspace.read',
+  'session.artifacts.download',
   'session.browser.view',
   'session.browser.control',
   'session.create',
@@ -806,9 +810,10 @@ export interface ActionRule {
  * {@link isAllowed} refuses. Principles:
  *
  * - `viewer` reads what the server stores and redacts (the board, the
- *   timelines, pull requests, reviews, artifacts), never raw sandbox
- *   content (workspace files, the live browser), which may hold secret
- *   values a setup script wrote to disk.
+ *   timelines, pull requests, reviews, the list and metadata of
+ *   artifacts), never raw sandbox content (workspace files, the live
+ *   browser, an artifact's bytes, stored as uploaded), which may hold
+ *   secret values a setup script or an agent wrote.
  * - `member` does the work: sessions, prompts, permission answers, pull
  *   requests, reviews, on any session of the project (not only their own).
  * - `admin` shapes the projects (settings, environment, automations,
@@ -838,7 +843,7 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: false,
     writes: false,
     summary:
-      "Read a project's sessions: lists, details, timelines, activity, pull requests, reviews, artifacts, sandboxes",
+      "Read a project's sessions: lists, details, timelines, activity, pull requests, reviews, artifact metadata, sandboxes",
   },
   'session.workspace.read': {
     scope: 'project',
@@ -846,6 +851,13 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: false,
     writes: false,
     summary: "Read a session's workspace files and git state (raw sandbox content)",
+  },
+  'session.artifacts.download': {
+    scope: 'project',
+    minimumRole: 'member',
+    instanceAdmin: false,
+    writes: false,
+    summary: "Download an artifact's bytes (stored as uploaded, not redacted)",
   },
   'session.browser.view': {
     scope: 'project',
@@ -1108,6 +1120,27 @@ export function mayChangeRole(
 }
 
 /**
+ * Tells whether an actor may revoke a pending invitation, directly
+ * (`DELETE /api/organizations/:id/invitations/:invitationId`) or by
+ * replacing it with a new invitation for the same email.
+ *
+ * @remarks
+ * Revoking takes the pending role away, so it follows
+ * {@link mayChangeRole} from that role to none: an admin may not revoke
+ * an owner invitation.
+ *
+ * @param actor - Role and instance flag of the caller.
+ * @param invitationRole - The role the pending invitation offers.
+ * @returns True when allowed.
+ */
+export function mayRevokeInvitation(
+  actor: AuthorizationActor,
+  invitationRole: OrganizationRole,
+): boolean {
+  return mayChangeRole(actor, invitationRole, null);
+}
+
+/**
  * Lists the roles an actor may give (to an invitation or a member who is
  * not an owner).
  *
@@ -1155,6 +1188,12 @@ export function wouldLeaveNoOwner(
  *   without one, the organization of `organizationId`
  *   ({@link OrganizationFilterQuerySchema}) or the current one, plus the
  *   caller's own project-less sessions where the list has them.
+ * - `artifact_filter`: `GET /api/artifacts`. A `sessionId` resolves
+ *   first, as `session` (its project's organization, or the caller alone
+ *   for a project-less session; 404 when the caller cannot read it); a
+ *   `projectId` or `organizationId` given with it must name that same
+ *   project or organization, else 400. Without a `sessionId`, as
+ *   `project_filter`.
  * - `organization_filter`: a list of one organization: `organizationId`,
  *   or the current one.
  * - `session`: the path's `:id` (or `:sessionId`) is a session id; its
@@ -1183,6 +1222,7 @@ export const ORGANIZATION_RESOLVERS = [
   'project',
   'project_scope',
   'project_filter',
+  'artifact_filter',
   'organization_filter',
   'session',
   'sandbox',
@@ -1352,9 +1392,9 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/sessions/:id/browser/commands', 'session', 'session.browser.control'),
   route('GET', '/api/sessions/:id/browser/stream', 'session', 'session.browser.view'),
   route('GET', '/api/sandboxes/:id', 'sandbox', 'session.read'),
-  route('GET', '/api/artifacts', 'project_filter', 'session.read'),
+  route('GET', '/api/artifacts', 'artifact_filter', 'session.read'),
   route('GET', '/api/artifacts/:id', 'artifact', 'session.read'),
-  route('GET', '/api/artifacts/:id/content', 'artifact', 'session.read'),
+  route('GET', '/api/artifacts/:id/content', 'artifact', 'session.artifacts.download'),
   route('DELETE', '/api/artifacts/:id', 'artifact', 'session.manage'),
   // Source control (instance).
   route('GET', '/api/source-control/options', 'instance', 'source_control.read'),

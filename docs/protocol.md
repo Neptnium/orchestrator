@@ -1622,8 +1622,9 @@ Both read the same table.
 | Action                       | Scope        | Minimum role        | Instance admin | Writes | Covers                                                                                                                                       |
 | ---------------------------- | ------------ | ------------------- | -------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `project.read`               | project      | `viewer`            | no             | no     | Read a project: its settings (no secret value), board, stream, orchestrator home, cues and automations                                       |
-| `session.read`               | project      | `viewer`            | no             | no     | Read a project's sessions: lists, details, timelines, activity, pull requests, reviews, artifacts, sandboxes                                 |
+| `session.read`               | project      | `viewer`            | no             | no     | Read a project's sessions: lists, details, timelines, activity, pull requests, reviews, artifact metadata, sandboxes                         |
 | `session.workspace.read`     | project      | `member`            | no             | no     | Read a session's workspace files and git state (raw sandbox content)                                                                         |
+| `session.artifacts.download` | project      | `member`            | no             | no     | Download an artifact's bytes (stored as uploaded, not redacted)                                                                              |
 | `session.browser.view`       | project      | `member`            | no             | no     | Watch a session's live browser (raw sandbox content)                                                                                         |
 | `session.browser.control`    | project      | `member`            | no             | yes    | Drive a session's live browser: navigate, click, type                                                                                        |
 | `session.create`             | project      | `member`            | no             | yes    | Start a session in a project, the project's orchestrator session, or an automation run by hand                                               |
@@ -1651,9 +1652,11 @@ Both read the same table.
 | `repository_grants.manage`   | instance     | instance admin only | yes            | yes    | Grant or revoke an organization's use of a source control connection for some repositories                                                   |
 
 - A **viewer** reads what the server stores and redacts (the board, the
-  timelines, pull requests, reviews, artifacts) and never writes. Raw
-  sandbox content (workspace files, the live browser) needs a member: a
-  setup script may have written secret values to disk.
+  timelines, pull requests, reviews, the list and metadata of artifacts)
+  and never writes. Raw sandbox content (workspace files, the live
+  browser, an artifact's bytes, which are stored as uploaded) needs a
+  member: a setup script or an agent may have written secret values into
+  it.
 - A **member** does the work on any session of the project, not only the
   ones they started.
 - An **admin** shapes the projects (settings, environment, automations,
@@ -1696,10 +1699,15 @@ Role changes (`mayChangeRole`, `assignableRoles`, `wouldLeaveNoOwner`):
   caller's own id is the same departure.
 
 Access is read from Postgres on every request: a role change or removal
-applies to the next request. The project and session streams check the
-membership again where they revalidate the login session (each page and
-once a second while idle) and end when it is gone. Sessions a removed
-member started stay in the project.
+applies to the next request. A long-lived connection checks its route's
+action again (`ROUTE_ACCESS`), not only the login, wherever it revalidates
+the login session, and ends when the action is refused: the project and
+session streams at each page and once a second while idle (they end when
+the membership is gone), and the live browser's viewer stream
+(`GET /api/sessions/:id/browser/stream`, `session.browser.view`) at each
+periodic login check of its relay, so a member demoted to viewer, or
+removed, stops receiving frames. Sessions a removed member started stay in
+the project.
 
 ### Organizations and members
 
@@ -1746,21 +1754,25 @@ Errors are `OrganizationApiError` bodies (the API error, `code`, and
 An admin invites an email address with a role. Email delivery (SMTP) is a
 later addition: the server answers a link once, and the admin shares it.
 
-| Method and path                                           | Body                            | Response                                                                                           |
-| --------------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `POST /api/organizations/:id/invitations`                 | `CreateInvitationRequest`       | 201 `CreatedInvitation` (with `token` and `url`, this once); 409 `already_member`, `limit_reached` |
-| `GET /api/organizations/:id/invitations`                  |                                 | `InvitationList`, newest first, at most 200, never a token                                         |
-| `DELETE /api/organizations/:id/invitations/:invitationId` |                                 | 204 (also when already revoked); 410 `invitation_used` once accepted                               |
-| `POST /api/invitations/preview`                           | `InvitationTokenRequest`        | `InvitationPreview`; no login                                                                      |
-| `POST /api/invitations/accept`                            | `InvitationTokenRequest`        | `Me`, the organization now current; login required                                                 |
-| `POST /api/invitations/register`                          | `RegisterWithInvitationRequest` | `Me`, sets the session cookie; no login                                                            |
+| Method and path                                           | Body                            | Response                                                                                                          |
+| --------------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `POST /api/organizations/:id/invitations`                 | `CreateInvitationRequest`       | 201 `CreatedInvitation` (with `token` and `url`, this once); 409 `already_member`, `limit_reached`                |
+| `GET /api/organizations/:id/invitations`                  |                                 | `InvitationList`, newest first, at most 200, never a token                                                        |
+| `DELETE /api/organizations/:id/invitations/:invitationId` |                                 | 204 (also when already revoked); 403 `role_required` (`mayRevokeInvitation`); 410 `invitation_used` once accepted |
+| `POST /api/invitations/preview`                           | `InvitationTokenRequest`        | `InvitationPreview`; no login                                                                                     |
+| `POST /api/invitations/accept`                            | `InvitationTokenRequest`        | `Me`, the organization now current; login required                                                                |
+| `POST /api/invitations/register`                          | `RegisterWithInvitationRequest` | `Me`, sets the session cookie; no login                                                                           |
 
 - **Create**: `email` (trimmed, lower-cased), `role`, `expiresInHours`
   (1 to 720, default 168: seven days). Who may invite with which role is
   `mayChangeRole` from no role: an admin up to `admin`, an owner or the
   instance admin any. A pending invitation for the same email in the same
   organization is revoked by the new one, so "send again" is "create
-  again". An email that belongs to a member is 409 `already_member`. At
+  again". Replacing is revoking: the caller must also be allowed to revoke
+  the pending invitation (`mayRevokeInvitation`, which is `mayChangeRole`
+  from its role to none), checked in the transaction that revokes it, else
+  403 `role_required` and nothing changes. So an admin can neither revoke
+  nor replace an owner invitation. An email that belongs to a member is 409 `already_member`. At
   most 100 pending invitations per organization (409 `limit_reached`).
 - **Token**: 256 random bits in base64url (43 characters,
   `INVITATION_TOKEN_PATTERN`); only its SHA-256 is stored, like login and
@@ -1853,6 +1865,11 @@ follow a switch made in another tab. Creating a project takes an optional
 organization). With a `projectId`, `POST /api/sessions` acts in the
 project's organization; without one, the session is the caller's alone.
 
+- `GET /api/artifacts` with a `sessionId` resolves the session first
+  (`artifact_filter`): its project's organization, or the caller alone for
+  a project-less session, whatever the current organization; 404 when the
+  caller cannot read the session. A `projectId` or `organizationId` sent
+  with it must name the session's project or organization, else 400.
 - `GET /api/sessions` and `GET /api/artifacts` with `projectId=none` list
   the caller's own project-less sessions (and their artifacts); without a
   `projectId`, the given or current organization's plus the caller's own
@@ -1940,9 +1957,9 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `POST /api/sessions/:id/browser/commands`        | `session`             | `session.browser.control`          |
 | `GET /api/sessions/:id/browser/stream`           | `session`             | `session.browser.view`             |
 | `GET /api/sandboxes/:id`                         | `sandbox`             | `session.read`                     |
-| `GET /api/artifacts`                             | `project_filter`      | `session.read`                     |
+| `GET /api/artifacts`                             | `artifact_filter`     | `session.read`                     |
 | `GET /api/artifacts/:id`                         | `artifact`            | `session.read`                     |
-| `GET /api/artifacts/:id/content`                 | `artifact`            | `session.read`                     |
+| `GET /api/artifacts/:id/content`                 | `artifact`            | `session.artifacts.download`       |
 | `DELETE /api/artifacts/:id`                      | `artifact`            | `session.manage`                   |
 | `GET /api/source-control/options`                | `instance`            | `source_control.read`              |
 | `GET /api/source-control/connections`            | `instance`            | `source_control.read`              |
