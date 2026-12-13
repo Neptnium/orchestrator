@@ -1,5 +1,5 @@
 import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, connect } from 'node:net';
 import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { httpObservability } from './http-observability.js';
@@ -23,6 +23,10 @@ beforeAll(async () => {
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     response.write(': open\n\n');
   });
+  app.post('/api/upload', (request) => {
+    // Reads an upload and answers only at its end, which never comes.
+    request.resume();
+  });
   app.use((request, response) => {
     response.status(request.path.startsWith('/api') ? 404 : 200).end();
   });
@@ -40,6 +44,14 @@ afterAll(async () => {
 });
 
 /** Value of the request counter for these labels, 0 when it has none. */
+/** Waits until the request counter has a value for these labels. */
+async function counted(labels: Partial<Record<'method' | 'route' | 'status', string>>) {
+  const deadline = Date.now() + 5_000;
+  while ((await requests(labels)) === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 async function requests(
   labels: Partial<Record<'method' | 'route' | 'status', string>>,
 ): Promise<number> {
@@ -89,5 +101,25 @@ describe('httpObservability', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     expect(await requests({ method: 'GET', route: '/api/stream', status: '200' })).toBe(1);
+  });
+
+  it('records a request whose client left before any response as aborted, not as its default 200', async () => {
+    const { port } = server.address() as AddressInfo;
+    const client = connect(port, '127.0.0.1');
+    client.on('error', () => undefined);
+    await new Promise<void>((resolve) => {
+      client.once('connect', () => {
+        resolve();
+      });
+    });
+    client.write(
+      'POST /api/upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\nContent-Length: 1000000\r\n\r\n' +
+        'x'.repeat(1000),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    client.destroy();
+    await counted({ route: '/api/upload' });
+    expect(await requests({ method: 'POST', route: '/api/upload', status: 'aborted' })).toBe(1);
+    expect(await requests({ route: '/api/upload', status: '200' })).toBe(0);
   });
 });
