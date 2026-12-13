@@ -14,7 +14,7 @@ import {
   sandboxContainerName,
   sandboxVolumeName,
 } from './docker-sandbox-provider.js';
-import type { SandboxSpec } from './sandbox-provider.js';
+import { SandboxImageError, type SandboxSpec } from './sandbox-provider.js';
 
 /** A request received by the fake Docker API. */
 interface Recorded {
@@ -215,7 +215,7 @@ describe('project images (fake Docker API)', () => {
   ])('reports $operation $abort correctly', async ({ operation, deadlineMs, abort, message }) => {
     const deadline = new AbortController();
     const attempt = new AbortController();
-    const originalTimeout = AbortSignal.timeout;
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
     const timeout = vi
       .spyOn(AbortSignal, 'timeout')
       .mockImplementation((ms) => (ms === deadlineMs ? deadline.signal : originalTimeout(ms)));
@@ -253,10 +253,9 @@ describe('project images (fake Docker API)', () => {
     const closed = once(response, 'close');
     (abort === 'deadline' ? deadline : attempt).abort();
     await closed;
-    await expect(error).resolves.toMatchObject({
-      name: 'SandboxImageError',
-      message: expect.stringMatching(message),
-    });
+    const result = await error;
+    expect(result).toBeInstanceOf(SandboxImageError);
+    expect((result as SandboxImageError).message).toMatch(message);
     if (isBuild && abort === 'deadline') {
       expect(onOutput).toHaveBeenCalledWith(expect.stringMatching(/build.*3-minute limit/i));
     } else {
