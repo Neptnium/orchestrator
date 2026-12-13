@@ -28,6 +28,8 @@ if (process.argv[2] === 'upgrade') {
     null,
     null,
     new Metrics(),
+    // ServerInstances: only told about rejoins.
+    { onRejoin: () => undefined },
   );
   gateway.attach(server);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
