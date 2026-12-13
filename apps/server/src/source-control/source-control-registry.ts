@@ -81,6 +81,14 @@ export function rankRecords(
 /** Message of the error a repository without a connection gets. */
 const NOT_CONFIGURED_MESSAGE = 'No source control connection serves this repository';
 
+/** The chosen connection resolved a repository the organization cannot use. */
+export class CanonicalRepositoryNotGranted extends GitHostError {
+  /** Uses the normal not-configured response while allowing the poller to back off. */
+  constructor() {
+    super('not_configured', NOT_CONFIGURED_MESSAGE);
+  }
+}
+
 /**
  * Chooses which connection serves a repository, and builds its client.
  *
@@ -254,10 +262,10 @@ export class SourceControlRegistry {
         stored: `${repository.owner}/${repository.name}`,
         canonical: `${canonical.owner}/${canonical.name}`,
       });
-      throw new GitHostError('not_configured', NOT_CONFIGURED_MESSAGE);
+      throw new CanonicalRepositoryNotGranted();
     };
     const canonical = repositoryFromPath(`${found.owner}/${found.name}`);
-    if (canonical === null) throw new GitHostError('not_configured', NOT_CONFIGURED_MESSAGE);
+    if (canonical === null) throw new CanonicalRepositoryNotGranted();
     assertCovered(canonical);
     return { found, assertCovered };
   }

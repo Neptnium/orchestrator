@@ -2140,8 +2140,9 @@ organizations starts:
    whole ranked list, not only its head: today the server moves on to the
    next connection when the first says it is not installed on the
    repository, and that fallback must keep working), bound to each
-   connection's current identity. For each project and connection, the
-   server asks the provider to resolve the repository and grants the stored
+   connection's current identity. It seeds URL grants before listening and
+   resolves provider aliases in the background. For each project and
+   connection, the server asks the provider to resolve the repository and grants the stored
    path and, when it differs, the canonical one (`migrationGrantPatterns`):
    a project that still names a moved GitLab project or a renamed GitHub
    repository by its old URL works today through the provider's redirect,

@@ -32,6 +32,7 @@ import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import {
   rankRecords,
+  CanonicalRepositoryNotGranted,
   SourceControlRegistry,
   type SourceControlServing,
 } from '../source-control/source-control-registry.js';
@@ -202,6 +203,8 @@ type HostRead =
       kind: 'unsupported';
       /** True when no connection served it (it is read again once one does). */
       unserved: boolean;
+      /** A URL grant matched, but the canonical repository was refused. */
+      canonicalDenied?: boolean;
     }
   | {
       /** The session's branch has no open pull request. */
@@ -472,6 +475,9 @@ export class PullRequestSyncService {
       .where('pr.sync_error_kind', '=', 'unsupported')
       .where('pr.sync_error', '=', UNSERVED_MESSAGE)
       .where('pr.repo_owner', 'is not', null)
+      .where((eb) =>
+        eb.or([eb('pr.not_before', 'is', null), eb('pr.not_before', '<=', sql<Date>`now()`)]),
+      )
       // Waiting for their backed-off look, or left without one by a release
       // before connections (the same message, never read again).
       .where((eb) =>
@@ -499,6 +505,7 @@ export class PullRequestSyncService {
       set next_sync_at = greatest(now(), coalesce(not_before, now()))
       where session_id in (${sql.join(served)})
         and sync_error_kind = 'unsupported'
+        and (not_before is null or not_before <= now())
         and (next_sync_at > now() or next_sync_at is null)
     `.execute(this.db);
   }
@@ -641,7 +648,13 @@ export class PullRequestSyncService {
       if (!(error instanceof GitHostError)) throw error;
       // No connection on the repository's host (or none that follows change
       // requests): not read, as a repository on another host always was.
-      if (error.kind === 'not_configured') return { kind: 'unsupported', unserved: true };
+      if (error.kind === 'not_configured') {
+        return {
+          kind: 'unsupported',
+          unserved: true,
+          canonicalDenied: error instanceof CanonicalRepositoryNotGranted,
+        };
+      }
       return { kind: 'error', error: error.kind, message: error.message, retryAt: error.retryAt };
     }
   }
@@ -836,7 +849,7 @@ export class PullRequestSyncService {
     const superseded =
       before !== null &&
       row.sync_requested_at?.getTime() !== before.row.sync_requested_at?.getTime();
-    // The host's own deadline (its rate limit): nothing asks before it.
+    // An enforced deadline for a provider rate limit or canonical grant refusal.
     let notBefore: Date | null = row.not_before;
 
     if (!isFollowed(session, row)) {
@@ -846,10 +859,12 @@ export class PullRequestSyncService {
       // The session or the link changed while the git host was read: read again.
       next = now;
     } else if (read.kind === 'unsupported' && read.unserved) {
-      // No connection serves it now: looked at again, later and later (no
-      // provider is asked), and at once when a connection serves it.
+      // A URL without candidates can be woken when one becomes available.
+      // A canonical refusal still looks usable by URL, so keep its backoff
+      // even when a dispatcher pass or a webhook tries to make it due.
       const looks = row.sync_failures + 1;
       next = after(unservedRetryMs(looks));
+      if (read.canonicalDenied === true) notBefore = next;
       Object.assign(patch, failure('unsupported', UNSERVED_MESSAGE, now), {
         sync_failures: looks,
       });
@@ -938,8 +953,7 @@ export class PullRequestSyncService {
     // Superseded: read again at once, even a pull request this reading found
     // closed (it may just have been reopened).
     if (superseded) next = now;
-    // Whatever asks, never before the host's deadline: after a restart this
-    // row is all that remembers it.
+    // Whatever asks, keep the enforced deadline even across restarts.
     if (next !== null && notBefore !== null && next.getTime() < notBefore.getTime()) {
       next = notBefore;
     }

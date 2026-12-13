@@ -23,6 +23,7 @@ import {
   startTestServer,
   StubSandboxProvider,
   testConfig,
+  waitFor,
 } from './harness.js';
 
 it('migrates existing accounts and projects once and seeds only their repository grants', async () => {
@@ -36,6 +37,10 @@ it('migrates existing accounts and projects once and seeds only their repository
     ORCH_GITHUB_HOST: 'github.example',
   });
   const sandboxes = new StubSandboxProvider();
+  let releaseCanonical = (): void => undefined;
+  const canonicalReply = new Promise<void>((resolve) => {
+    releaseCanonical = resolve;
+  });
   try {
     github.addInstallation({ account: 'acme' });
     github.addRepository({ owner: 'acme', name: 'Existing' });
@@ -49,6 +54,7 @@ it('migrates existing accounts and projects once and seeds only their repository
     github.failNext({
       method: 'GET',
       path: /\/repos\/acme\/old$/i,
+      waitFor: canonicalReply,
       status: 301,
       headers: { location: '/repos/acme/Existing' },
     });
@@ -93,13 +99,36 @@ it('migrates existing accounts and projects once and seeds only their repository
           },
         });
         const organization = account.currentOrganization?.id ?? '';
-        expect(
-          await db
+        const historicalIssuance = () =>
+          db
             .selectFrom('git_credential_issuances')
             .select(['organization_id', 'canonical_repository'])
             .where('id', '=', issuanceId)
-            .executeTakeFirstOrThrow(),
-        ).toEqual({ organization_id: organization, canonical_repository: 'acme/existing' });
+            .executeTakeFirstOrThrow();
+        if (boot === 0) {
+          expect(await historicalIssuance()).toEqual({
+            organization_id: organization,
+            canonical_repository: null,
+          });
+          expect(
+            await admin.json<RepositoryGrant[]>(
+              'GET',
+              `/api/organizations/${organization}/repository-grants`,
+            ),
+          ).toMatchObject([{ pattern: 'acme/old' }]);
+          releaseCanonical();
+        }
+        await waitFor(
+          async () =>
+            (await historicalIssuance()).canonical_repository === 'acme/existing'
+              ? true
+              : undefined,
+          'the canonical grant to be resolved on this start',
+        );
+        expect(await historicalIssuance()).toEqual({
+          organization_id: organization,
+          canonical_repository: 'acme/existing',
+        });
         const member = new ApiClient(server.url);
         const other = (await (
           await member.login('legacy@example.test', ADMIN_PASSWORD)
@@ -140,10 +169,12 @@ it('migrates existing accounts and projects once and seeds only their repository
           ).toMatchObject({ id: organization });
         }
       } finally {
+        releaseCanonical();
         await server.close();
       }
     }
   } finally {
+    releaseCanonical();
     await db.destroy();
     await github.close();
     await database.drop();

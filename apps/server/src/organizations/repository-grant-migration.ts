@@ -28,17 +28,18 @@ export class RepositoryGrantMigration {
     @Inject(LOGGER) private readonly logger: JsonLogger,
   ) {}
 
-  /** Seeds existing projects and retries unfinished canonical lookups on subsequent starts. */
+  /** Seeds exact URL grants from Postgres and configuration before serving requests. */
   async seed(): Promise<void> {
     const projects = await this.db
       .selectFrom('repository_grant_migration')
       .select('project_id')
+      .where('candidates', 'is', null)
       .orderBy('project_id')
       .execute();
     if (projects.length === 0) return;
     const records = await this.registry.connections();
     for (const { project_id } of projects) {
-      const current = await this.db.transaction().execute(async (tx) => {
+      await this.db.transaction().execute(async (tx) => {
         const row = await tx
           .selectFrom('repository_grant_migration as migration')
           .innerJoin('projects', 'projects.id', 'migration.project_id')
@@ -46,8 +47,7 @@ export class RepositoryGrantMigration {
           .where('project_id', '=', project_id)
           .forUpdate('migration')
           .executeTakeFirst();
-        if (row === undefined) return null;
-        if (row.candidates !== null) return { ...row, candidates: row.candidates };
+        if (row === undefined || row.candidates !== null) return;
         const candidates = rankRecords(row.repo_url, records).flatMap(({ record, repository }) => {
           const { identity } = grantableConnection(record);
           return identity === null ? [] : [{ id: record.id, identity, stored: repository }];
@@ -67,19 +67,37 @@ export class RepositoryGrantMigration {
           }
         }
         await this.save(tx, project_id, candidates);
-        return { ...row, candidates };
       });
-      if (current === null) continue;
-      for (const candidate of current.candidates) {
+    }
+  }
+
+  /**
+   * Resolves pending provider aliases after the server starts listening.
+   *
+   * @param signal - Aborts provider calls during server shutdown.
+   */
+  async resolvePending(signal: AbortSignal): Promise<void> {
+    const projects = await this.db
+      .selectFrom('repository_grant_migration as migration')
+      .innerJoin('projects', 'projects.id', 'migration.project_id')
+      .select(['migration.project_id', 'migration.candidates', 'projects.organization_id'])
+      .where('migration.candidates', 'is not', null)
+      .orderBy('migration.project_id')
+      .execute();
+    for (const current of projects) {
+      const { project_id } = current;
+      for (const candidate of current.candidates ?? []) {
+        if (signal.aborted) return;
         const live = await this.registry.connection(candidate.id);
         let canonical: SourceControlRepository | null = null;
         if (live !== null && grantableConnection(live).identity === candidate.identity) {
           try {
             const provider = await this.registry.provider(live);
             canonical = await provider.repositories.getRepository(candidate.stored, {
-              signal: AbortSignal.timeout(5_000),
+              signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
             });
           } catch (error) {
+            if (signal.aborted) return;
             if (!(error instanceof GitHostError) || !error.notInstalled) {
               this.logger.warn('repository grant backfill will retry canonical lookup', {
                 connectionId: candidate.id,
@@ -91,6 +109,7 @@ export class RepositoryGrantMigration {
             // A definitive refusal preserves the URL grant and allows ranked fallbacks.
           }
         }
+        if (signal.aborted) return;
         await this.db.transaction().execute(async (tx) => {
           const row = await tx
             .selectFrom('repository_grant_migration')

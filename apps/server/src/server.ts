@@ -171,7 +171,8 @@ export async function startServer(
   await app.get(IssueTrackersService).start();
   await app.get(SsoProvidersService).start();
   await app.get(WebhooksService).rotateKeys();
-  await app.get(RepositoryGrantMigration).seed();
+  const grantMigration = app.get(RepositoryGrantMigration);
+  await grantMigration.seed();
   const jobs = app.get(JobsService);
   await jobs.start();
   await modelGateway.start();
@@ -215,6 +216,14 @@ export async function startServer(
   const host = config.listenHost === '0.0.0.0' ? '127.0.0.1' : config.listenHost;
   const url = `http://${host}:${address.port.toString()}`;
   logger.info('server listening', { url });
+  const grantBackfillAbort = new AbortController();
+  const grantBackfill = grantMigration
+    .resolvePending(grantBackfillAbort.signal)
+    .catch((error: unknown) => {
+      logger.warn('repository grant backfill interrupted', {
+        reason: error instanceof Error ? error.message : 'Unknown backfill error',
+      });
+    });
 
   let closing: Promise<void> | null = null;
   return {
@@ -227,6 +236,7 @@ export async function startServer(
         gateway.close();
         sandboxes.stop();
         agentLogins.stop();
+        grantBackfillAbort.abort();
         await blobCleanup.stop();
         await webhookDispatcher.stop();
         await reviews.stop();
@@ -236,6 +246,7 @@ export async function startServer(
         await automationRuns.stop();
         await jobs.stop();
         await servers.stop();
+        await grantBackfill;
         // SSE responses never end on their own.
         server.closeAllConnections();
         await app.close();
