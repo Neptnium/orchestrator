@@ -494,7 +494,22 @@ class CodexSession implements AgentSession {
       servers.map((server) => [
         server.name,
         server.type === 'stdio'
-          ? { command: server.command, args: server.args, env: server.env, cwd: this.ctx.workdir }
+          ? {
+              command: server.command,
+              args: server.args,
+              env: server.env,
+              cwd: this.ctx.workdir,
+              // Codex starts stdio servers with an allowlisted environment.
+              env_vars: [
+                'HTTP_PROXY',
+                'HTTPS_PROXY',
+                'http_proxy',
+                'https_proxy',
+                'NO_PROXY',
+                'no_proxy',
+                'NODE_USE_ENV_PROXY',
+              ],
+            }
           : { url: server.url, http_headers: server.headers },
       ]),
     );

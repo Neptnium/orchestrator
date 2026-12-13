@@ -1105,7 +1105,21 @@ it('configures MCP in the thread and projects MCP inputs and results as tool eve
     expect(server.received.find(({ method }) => method === 'thread/start')?.params?.config).toEqual(
       {
         mcp_servers: {
-          local: { command: 'node', args: ['fixture.mjs'], cwd: '/w', env: { MODE: 'ready' } },
+          local: {
+            command: 'node',
+            args: ['fixture.mjs'],
+            cwd: '/w',
+            env: { MODE: 'ready' },
+            env_vars: [
+              'HTTP_PROXY',
+              'HTTPS_PROXY',
+              'http_proxy',
+              'https_proxy',
+              'NO_PROXY',
+              'no_proxy',
+              'NODE_USE_ENV_PROXY',
+            ],
+          },
           docs: { url: 'https://tools.example.test/mcp', http_headers: { 'X-Mode': 'ready' } },
         },
       },
