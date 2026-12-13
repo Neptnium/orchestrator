@@ -9,7 +9,7 @@
  * artifacts, runner token scopes, the agent credential route, agent
  * accounts, source control connections, GitLab merge requests,
  * organizations and access (roles, the authorization matrix, invitations),
- * restricted network egress and the audit log.
+ * restricted network egress, the audit log and single sign-on.
  *
  * @packageDocumentation
  */
@@ -56,6 +56,7 @@ export * from './scheduled-automations.js';
 export * from './scripts.js';
 export * from './session-meta.js';
 export * from './source-control.js';
+export * from './sso.js';
 export * from './status.js';
 export * from './timeline.js';
 export * from './usage.js';

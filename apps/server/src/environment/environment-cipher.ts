@@ -13,9 +13,11 @@ import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } f
  *
  * The same configured key also seals the secrets of source control
  * connections (docs/protocol.md, "Secrets at rest"), agent accounts
- * ("Agent accounts") and issue trackers ("Issue tracker intake"), each
- * through a key derived with its own HKDF info string. The purposes never
- * share an AES key, so a value of one cannot be opened as a value of another.
+ * ("Agent accounts"), issue trackers ("Issue tracker intake") and the
+ * secrets of single sign-on (the identity providers' client secrets and the
+ * PKCE verifiers of sign-ins in progress), each through a key derived with its
+ * own HKDF info string. The purposes never share an AES key, so a value of one
+ * cannot be opened as a value of another.
  */
 
 /** Variable holding the key that seals new values. */
@@ -48,6 +50,8 @@ const SANDBOX_REGISTRY_SECRETS_INFO = 'sandbox-registry-secrets-v1';
 
 /** HKDF info string of the key that seals the secrets of agent accounts. */
 const AGENT_ACCOUNT_SECRETS_INFO = 'agent-account-secrets-v1';
+/** HKDF info string of the key that seals the secrets of single sign-on. */
+const SSO_SECRETS_INFO = 'sso-secrets-v1';
 
 /** HKDF info string of the key that seals issue tracker credentials. */
 const ISSUE_TRACKER_SECRETS_INFO = 'issue-tracker-secrets-v1';
@@ -62,6 +66,8 @@ const ISSUE_TRACKER_SECRETS_INFO = 'issue-tracker-secrets-v1';
  * tokens of agent accounts, and the sign-in codes on their way to a CLI.
  * `chat_notifications`: chat destinations. `issue_tracker`: the credentials
  * of project issue trackers. `sandbox_registry`: project registry logins.
+ * `sso`: the client secrets of identity providers and the PKCE verifiers of
+ * sign-ins in progress.
  */
 export type SealPurpose =
   | 'environment'
@@ -69,7 +75,8 @@ export type SealPurpose =
   | 'agent_account'
   | 'chat_notifications'
   | 'issue_tracker'
-  | 'sandbox_registry';
+  | 'sandbox_registry'
+  | 'sso';
 
 /** Keys derived from a configured secret to seal values for each purpose. */
 export interface EnvironmentKey {
@@ -87,6 +94,8 @@ export interface EnvironmentKey {
   readonly issueTrackerKey: Buffer;
   /** The AES-256 key of project registry logins, derived from the configured one. */
   readonly sandboxRegistryKey: Buffer;
+  /** The AES-256 key of single sign-on secrets, derived from the configured one. */
+  readonly ssoKey: Buffer;
 }
 
 /** The keys of a server: one that seals, and every one that may open. */
@@ -132,6 +141,7 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
   const chatNotificationsKey = derive('chat-notifications-v1');
   const issueTrackerKey = derive(ISSUE_TRACKER_SECRETS_INFO);
   const sandboxRegistryKey = derive(SANDBOX_REGISTRY_SECRETS_INFO);
+  const ssoKey = derive(SSO_SECRETS_INFO);
   raw.fill(0);
   return {
     id,
@@ -141,6 +151,7 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
     chatNotificationsKey,
     issueTrackerKey,
     sandboxRegistryKey,
+    ssoKey,
   };
 }
 
@@ -221,6 +232,8 @@ function purposeKey(key: EnvironmentKey, purpose: SealPurpose): Buffer {
       return key.issueTrackerKey;
     case 'sandbox_registry':
       return key.sandboxRegistryKey;
+    case 'sso':
+      return key.ssoKey;
   }
 }
 

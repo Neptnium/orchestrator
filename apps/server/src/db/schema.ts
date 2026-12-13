@@ -60,7 +60,8 @@ export type NullableTimestamp = ColumnType<Date | null, Date | string | null, Da
 export interface UsersTable {
   id: string;
   email: string;
-  password_hash: string;
+  /** scrypt hash (`password.ts`); null for an account created by a single sign-on, which has no password. */
+  password_hash: string | null;
   created_at: GeneratedTimestamp;
 }
 
@@ -369,6 +370,60 @@ export interface SourceControlConnectionsTable {
   checked_at: NullableTimestamp;
   /** Out of use since then; deleted once its sandbox tokens are settled. */
   removed_at: NullableTimestamp;
+}
+
+/** Table `sso_providers`: the OpenID Connect providers of the instance (`0902-sso`). */
+export interface SsoProvidersTable {
+  id: string;
+  /** Names its routes; fixed. */
+  slug: string;
+  display_name: string;
+  /** The issuer its discovery document announces; fixed. */
+  issuer: string;
+  /** Fixed. */
+  client_id: string;
+  /** Envelope of `environment-cipher.ts` (purpose `sso`). */
+  client_secret_sealed: Buffer;
+  /** Id of the key that sealed it. */
+  client_secret_key_id: string;
+  /** Email domains whose new users are created on their first sign-in. */
+  allowed_domains: ColumnType<string[], string[] | undefined, string[]>;
+  /** False: the provider's accounts cannot log in with a password. */
+  password_login: Generated<boolean>;
+  created_by: string | null;
+  created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
+}
+
+/** Table `sso_identities`: the link from a provider's subject to an account. */
+export interface SsoIdentitiesTable {
+  provider_id: string;
+  /** The ID token's `sub`. */
+  subject: string;
+  user_id: string;
+  /** The last verified email the provider gave. */
+  email: string | null;
+  created_at: GeneratedTimestamp;
+  last_login_at: GeneratedTimestamp;
+}
+
+/** Table `sso_flows`: the single-use sign-ins in progress. */
+export interface SsoFlowsTable {
+  /** SHA-256 of the `state`. */
+  state_hash: Buffer;
+  provider_id: string;
+  /** SHA-256 of the browser's binding cookie. */
+  browser_hash: Buffer;
+  /** SHA-256 of the `nonce`. */
+  nonce_hash: Buffer;
+  /** The PKCE verifier, sealed (purpose `sso`). */
+  verifier_sealed: Buffer;
+  verifier_key_id: string;
+  redirect_uri: string;
+  redirect_path: string;
+  created_at: GeneratedTimestamp;
+  expires_at: Timestamp;
+  used_at: NullableTimestamp;
 }
 
 /** Table `source_control_secrets`: one sealed secret per connection and name. */
@@ -719,6 +774,9 @@ export interface Database extends NotificationTables {
   source_control_secrets: SourceControlSecretsTable;
   source_control_states: SourceControlStatesTable;
   source_control_push_refusals: SourceControlPushRefusalsTable;
+  sso_providers: SsoProvidersTable;
+  sso_identities: SsoIdentitiesTable;
+  sso_flows: SsoFlowsTable;
   github_manifest_forms: GitHubManifestFormsTable;
   session_branches: SessionBranchesTable;
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;

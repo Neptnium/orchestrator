@@ -50,6 +50,7 @@ import { IssueCommentDelivery } from './issue-trackers/issue-comment-delivery.se
 import { IssueTrackersService } from './issue-trackers/issue-trackers.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { EgressService } from './egress/egress.service.js';
+import { SsoProvidersService } from './sso/sso-providers.service.js';
 import { SourceControlService } from './source-control/source-control.service.js';
 import { GitLabTokenRevocations } from './gitlab/gitlab-token-revocations.service.js';
 
@@ -161,6 +162,7 @@ export async function startServer(
   await app.get(EgressService).start();
   await app.get(ChatDestinationsService).start();
   await app.get(IssueTrackersService).start();
+  await app.get(SsoProvidersService).start();
   const jobs = app.get(JobsService);
   await jobs.start();
   await modelGateway.start();
