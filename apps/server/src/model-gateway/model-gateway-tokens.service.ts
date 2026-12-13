@@ -71,7 +71,9 @@ export class ModelGatewayTokensService {
    * Issues a token for a session's agent and revokes the session's older ones.
    *
    * @remarks
-   * The value is registered with the redactor before it is returned.
+   * The value is registered with the redactor before it is returned. The
+   * session's row is locked while the older tokens are revoked and the new
+   * one stored, so overlapping issuances leave one live token.
    *
    * @param subject - Session, API, sandbox, generation and runner address.
    * @returns The token, to hand to the agent process only.
@@ -82,6 +84,16 @@ export class ModelGatewayTokensService {
     secrets.add(token);
     const tokenHash = hashToken(token);
     await this.db.transaction().execute(async (tx) => {
+      // Serializes the issuances of one session: each one then sees, and
+      // revokes, the token of the one before. Lifecycle transactions lock the
+      // sandbox (`FOR NO KEY UPDATE`) before its sessions; the inserts below
+      // only take `KEY SHARE` on the sandbox, which never waits for them.
+      await tx
+        .selectFrom('sessions')
+        .select('id')
+        .where('id', '=', subject.sessionId)
+        .forNoKeyUpdate()
+        .execute();
       await tx
         .updateTable('model_gateway_tokens')
         .set({ revoked_at: sql<Date>`now()` })

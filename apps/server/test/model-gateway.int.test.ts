@@ -20,6 +20,7 @@ import {
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ModelGatewayService } from '../src/model-gateway/model-gateway.service.js';
+import { ModelGatewayTokensService } from '../src/model-gateway/model-gateway-tokens.service.js';
 import { STALE_RUNNER_FOR_GATEWAY } from '../src/agent-credentials/agent-credentials.service.js';
 import { anthropicStream, FakeModelApi, openAiStream } from './fake-model-api.js';
 import { waitFor, waitForSandboxStart } from './harness.js';
@@ -566,6 +567,42 @@ describe('tokens', () => {
       401,
       'unauthorized',
     );
+  });
+
+  it('keeps one live token per session when issuances overlap', async () => {
+    const { session } = await gatewaySession('claude-code');
+    const sandbox = await test.db
+      .selectFrom('sandboxes')
+      .select(['id', 'generation'])
+      .where('id', '=', session.sandboxId ?? '')
+      .executeTakeFirstOrThrow();
+    const tokens = test.server.app.get(ModelGatewayTokensService);
+    // Several agent starts at once (a runner restart racing its retry).
+    const issuedTogether = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        tokens.issue({
+          sessionId: session.id,
+          api: 'anthropic',
+          sandboxId: sandbox.id,
+          generation: sandbox.generation,
+          peerAddress: '127.0.0.1',
+        }),
+      ),
+    );
+    issued.push(...issuedTogether);
+    const live = await test.db
+      .selectFrom('model_gateway_tokens')
+      .select('token_hash')
+      .where('session_id', '=', session.id)
+      .where('revoked_at', 'is', null)
+      .execute();
+    expect(live).toHaveLength(1);
+    const accepted = await Promise.all(
+      issuedTogether.map(
+        async (token) => (await gateway('/anthropic/v1/messages', token, { model: 'json' })).status,
+      ),
+    );
+    expect(accepted.filter((status) => status === 200)).toHaveLength(1);
   });
 
   it('stops answering once the key is removed', async () => {
