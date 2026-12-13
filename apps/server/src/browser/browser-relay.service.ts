@@ -23,6 +23,8 @@ import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { type FrameDropReason, Metrics } from '../observability/metrics.js';
+import { proxyUpgrade } from '../instances/forwarding.js';
+import { RunnerForwarding } from '../instances/runner-forwarding.service.js';
 import { RunnerGateway } from '../runner-gateway/runner-gateway.js';
 import type { RunnerLink } from '../runner-gateway/runner-link.js';
 import { SessionsService } from '../sessions/sessions.service.js';
@@ -115,9 +117,12 @@ interface Watch {
  * - **A slow viewer drops frames, alone.** A frame is written to a viewer
  *   only while its socket has room (`canSendBrowserFrame`); the others get
  *   every frame, at once.
- * - **One instance.** Everything here is the memory of the instance that
- *   holds the runner's socket. On another instance a command or a viewer
- *   gets `runner_unavailable`; see ARCHITECTURE.md, "Known limitations".
+ * - **Several servers.** Everything here is the memory of the server that
+ *   holds the runner's socket. Another server hands a viewer's upgrade over
+ *   to it (`proxyUpgrade`) and forwards commands (`RunnerForwarding`); that
+ *   server authenticates them again. A watch whose runner came back on
+ *   another server ends with `runner_unavailable`, and the viewer's retry
+ *   reaches the new one. Frames never cross the EventBus.
  */
 @Injectable()
 export class BrowserRelay implements OnModuleDestroy {
@@ -140,6 +145,7 @@ export class BrowserRelay implements OnModuleDestroy {
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(EVENT_BUS) bus: EventBus,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(Metrics) private readonly metrics: Metrics,
   ) {
@@ -275,6 +281,8 @@ export class BrowserRelay implements OnModuleDestroy {
       watch.streamId = null;
       watch.starting = null;
       watch.latest = null;
+      // Its runner may already be connected to another server.
+      void this.checkSession(watch.sessionId);
     }
     this.requests.get(link)?.close();
   }
@@ -570,7 +578,8 @@ export class BrowserRelay implements OnModuleDestroy {
   }
 
   /**
-   * Ends the stream of a session that ended or was deleted.
+   * Ends the stream of a session that ended or was deleted, or whose runner
+   * is now connected to another server (its viewers reconnect there).
    *
    * @param sessionId - A watched session.
    */
@@ -581,6 +590,14 @@ export class BrowserRelay implements OnModuleDestroy {
       if (watch === undefined) return;
       if (session === null || isTerminalSessionStatus(session.status)) {
         this.end(watch, SESSION_CLOSED);
+        return;
+      }
+      if (watch.link !== null) return;
+      const elsewhere = await this.forwarding.target({}, watch.sandboxId);
+      // Read again: a stream may have started here meanwhile.
+      const current = this.watches.get(sessionId);
+      if (elsewhere !== null && current === watch && current.link === null) {
+        this.end(current, RUNNER_UNAVAILABLE);
       }
     } catch (error) {
       this.logger.warn('could not read a watched session', { sessionId, error: String(error) });
@@ -697,11 +714,20 @@ export class BrowserRelay implements OnModuleDestroy {
       reject(404, 'Not Found');
       return;
     }
+    // The runner may be connected to another server: that server takes the
+    // viewer, and checks it again. Unreachable, the viewer is answered here.
+    const target = isTerminalSessionStatus(session.status)
+      ? null
+      : await this.forwarding.target(request.headers, session.sandboxId);
     if (socket.destroyed) return;
-    this.wss.handleUpgrade(request, socket, head, (ws) => {
-      socket.off('error', onError);
-      this.attach(ws, session, token);
-    });
+    const here = (): void => {
+      this.wss.handleUpgrade(request, socket, head, (ws) => {
+        socket.off('error', onError);
+        this.attach(ws, session, token);
+      });
+    };
+    if (target === null) here();
+    else proxyUpgrade(target, request, socket, head, this.forwarding.serverId, here);
   }
 }
 

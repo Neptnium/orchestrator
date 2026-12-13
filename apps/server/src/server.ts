@@ -24,6 +24,7 @@ import { registerConfigSecrets } from './common/secrets.js';
 import type { AppConfig } from './config/config.js';
 import { DATABASE, type Db, migrateToLatest } from './db/database.js';
 import { EnvironmentService } from './environment/environment.service.js';
+import { ServerInstances } from './instances/server-instances.service.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
 import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
@@ -79,7 +80,8 @@ export interface RunningServer {
  * Creates, migrates and starts the server.
  *
  * @remarks
- * Start order: database migrations, admin seed (or first-run setup token),
+ * Start order: database migrations, this server's registration (several
+ * servers can share the database), admin seed (or first-run setup token),
  * environment values (re-sealed, registered for redaction), background
  * jobs, sandbox monitor, metrics listener, HTTP listener, runner WebSocket.
  * Shared by `main.ts` and the integration tests (which pass a test sandbox
@@ -154,6 +156,8 @@ export async function startServer(
   });
 
   await migrateToLatest(app.get<Db>(DATABASE));
+  const servers = app.get(ServerInstances);
+  await servers.register();
   await app.get(AuthService).seedAdmin();
   await app.get(SetupService).prepare();
   await app.get(EnvironmentService).start();
@@ -200,6 +204,7 @@ export async function startServer(
   const issueComments = app.get(IssueCommentDelivery);
   issueComments.start();
   const address = server.address() as AddressInfo;
+  await servers.listening(address.port);
   const host = config.listenHost === '0.0.0.0' ? '127.0.0.1' : config.listenHost;
   const url = `http://${host}:${address.port.toString()}`;
   logger.info('server listening', { url });
@@ -222,6 +227,7 @@ export async function startServer(
         sandboxTokens.stop();
         await automationRuns.stop();
         await jobs.stop();
+        await servers.stop();
         // SSE responses never end on their own.
         server.closeAllConnections();
         await app.close();

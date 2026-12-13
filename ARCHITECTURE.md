@@ -8,7 +8,7 @@ for people and coding agents changing the code. Wire formats are in
 ## Components
 
 ```
- browser / PWA ──HTTPS──▶ server (NestJS, single container)
+ browser / PWA ──HTTPS──▶ server (NestJS, one container, or several: "Several servers")
                           │  REST /api, SSE /api/sessions/:id/stream
                           │  and /api/projects/:scope/stream
                           │  WebSocket /api/sessions/:id/browser/stream (browser frames)
@@ -16,6 +16,8 @@ for people and coding agents changing the code. Wire formats are in
                           │  WebSocket /api/runner  ◀──────────── runner (in each sandbox)
                           │
                           ├──▶ Postgres (only source of truth, pg-boss jobs)
+                          ├──▶ Redis (EventBus signals between servers, optional)
+                          ├──▶ S3-compatible store (BlobStore shared by servers, optional)
                           ├──▶ Docker Engine (via socket proxy) or Kubernetes API ──▶ sandboxes
                           ├──▶ git host (GitHub App, optional) ──webhook──▶ /api/webhooks/github
                           └──▶ OTLP collector (traces, optional)
@@ -25,15 +27,15 @@ for people and coding agents changing the code. Wire formats are in
                                       └── POST /api/egress/decisions ──▶ server
 ```
 
-| Component     | Path                | Role                                                                                                                    |
-| ------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| protocol      | `packages/protocol` | Types and zod schemas for events, commands, runner messages and REST DTOs. Every package depends on it.                 |
-| server        | `apps/server`       | Auth, sessions and sandboxes API, event log, SSE, runner WebSocket, background jobs, sandbox monitor, serves the SPA.   |
-| web           | `apps/web`          | React SPA / PWA: login, session list, live session view.                                                                |
-| runner        | `apps/runner`       | Main process of every sandbox container. Drives an AgentDriver, numbers and buffers events, dials out to the server.    |
-| sandbox image | `images/sandbox`    | Minimal Debian + Node image with the runner bundle, a headless Chromium and a sudo-capable `agent` user.                |
-| egress proxy  | `apps/egress-proxy` | Restricted sandboxes' only way out: HTTP CONNECT and plain HTTP to the hosts the server allows (`images/egress-proxy`). |
-| compose       | `deploy/compose`    | Server, Postgres, socket proxy, egress proxy, sandbox image build.                                                      |
+| Component     | Path                | Role                                                                                                                                |
+| ------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| protocol      | `packages/protocol` | Types and zod schemas for events, commands, runner messages and REST DTOs. Every package depends on it.                             |
+| server        | `apps/server`       | Auth, sessions and sandboxes API, event log, SSE, runner WebSocket, background jobs, sandbox monitor, serves the SPA.               |
+| web           | `apps/web`          | React SPA / PWA: login, session list, live session view.                                                                            |
+| runner        | `apps/runner`       | Main process of every sandbox container. Drives an AgentDriver, numbers and buffers events, dials out to the server.                |
+| sandbox image | `images/sandbox`    | Minimal Debian + Node image with the runner bundle, a headless Chromium and a sudo-capable `agent` user.                            |
+| egress proxy  | `apps/egress-proxy` | Restricted sandboxes' only way out: HTTP CONNECT and plain HTTP to the hosts the server allows (`images/egress-proxy`).             |
+| compose       | `deploy/compose`    | Server, Postgres, socket proxy, egress proxy, sandbox image build; profile `multi`: Redis, MinIO, a second server, a load balancer. |
 
 ## Domain model
 
@@ -298,13 +300,13 @@ in the server's (or runner's) module wiring. Adding an implementation means:
 implement the interface, add a config value, add a branch in the factory,
 add tests that run the shared contract tests if they exist.
 
-| Interface         | Package | Tonight                                                                                   | Selected by                  | Later                             |
-| ----------------- | ------- | ----------------------------------------------------------------------------------------- | ---------------------------- | --------------------------------- |
-| `AgentDriver`     | runner  | `FakeAgentDriver` (default), `ClaudeCodeDriver` (ACP), `CodexDriver` (`codex app-server`) | per session (`driver` field) | more agents                       |
-| `SandboxProvider` | server  | `DockerSandboxProvider` (default), `KubernetesSandboxProvider`                            | `ORCH_SANDBOX_PROVIDER`      |                                   |
-| `EventBus`        | server  | `InMemoryEventBus`                                                                        | `ORCH_EVENT_BUS`             | Redis (or Postgres LISTEN/NOTIFY) |
-| `BlobStore`       | server  | `LocalDiskBlobStore`                                                                      | `ORCH_BLOB_STORE`            | S3                                |
-| `GitHostProvider` | server  | `GitHubGitHostProvider` per GitHub App connection, wrapped as a `SourceControlProvider`   | the connection's provider    | GitLab                            |
+| Interface         | Package | Tonight                                                                                   | Selected by                  | Later                  |
+| ----------------- | ------- | ----------------------------------------------------------------------------------------- | ---------------------------- | ---------------------- |
+| `AgentDriver`     | runner  | `FakeAgentDriver` (default), `ClaudeCodeDriver` (ACP), `CodexDriver` (`codex app-server`) | per session (`driver` field) | more agents            |
+| `SandboxProvider` | server  | `DockerSandboxProvider` (default), `KubernetesSandboxProvider`                            | `ORCH_SANDBOX_PROVIDER`      |                        |
+| `EventBus`        | server  | `InMemoryEventBus` (default), `RedisEventBus`                                             | `ORCH_EVENT_BUS`             | Postgres LISTEN/NOTIFY |
+| `BlobStore`       | server  | `LocalDiskBlobStore` (default), `S3BlobStore` (AWS S3, MinIO, R2)                         | `ORCH_BLOB_STORE`            | more stores            |
+| `GitHostProvider` | server  | `GitHubGitHostProvider` per GitHub App connection, wrapped as a `SourceControlProvider`   | the connection's provider    | GitLab                 |
 
 - **AgentDriver** is shaped around structured events (assistant chunks, tool
   calls and results, permission requests with allow/deny, turn completed,
@@ -325,12 +327,20 @@ add tests that run the shared contract tests if they exist.
   Postgres. Project streams compare each fresh
   read with what their client holds and send the differences. A lost
   signal costs latency. Streams also re-read every 10 s, and the runner
-  gateway re-reads the command outbox every 2 s.
-- **BlobStore** stores opaque byte blobs by key. Tonight it stores large tool
-  outputs referenced from events (payloads above a size threshold). Only the
-  server creates keys (`sessions/<session>/events/<seq>/output.txt`), only for
-  an event it is inserting for the first time; a runner-supplied reference is
-  refused, and an output is served only from its own session's namespace.
+  gateway re-reads the command outbox every 2 s. `RedisEventBus` runs this
+  server's handlers in-process and publishes each signal on one Redis
+  channel per installation (`orch.bus.<ORCH_INSTANCE_ID>`) for the other
+  servers, which check its shape and keep its ids only.
+- **BlobStore** stores opaque byte blobs by key: large tool outputs
+  referenced from events (payloads above a size threshold), attachments and
+  artifacts. Only the server creates keys
+  (`sessions/<session>/events/<seq>/output.txt`), only for an event it is
+  inserting for the first time; a runner-supplied reference is refused, and
+  an output is served only from its own session's namespace. Its byte limits
+  (object, session, store) hold for every server: `LocalDiskBlobStore`
+  derives its usage from its directory (one server), `S3BlobStore` keeps it
+  in Postgres (`blob_objects`, `blob_reservations`, under one advisory lock)
+  and publishes a blob only once its whole stream was verified.
 - **GitHostProvider** is the git hosting service: it says which repository
   URLs are its own, issues a short-lived credential for one repository and
   the permissions a caller names, reads branches, opens pull requests, and
@@ -392,8 +402,12 @@ Who assigns `seq`:
   (a replaced writer's transaction rolls back). A `welcome` waits until
   every ingest in progress for the sandbox, from a replaced or already
   closed connection, has committed or rolled back, so its watermarks
-  include it. The fence lives in server memory, so it holds for one server
-  instance only.
+  include it. Across servers the fence is in Postgres: a hello records its
+  connection's id and server on the sandbox row with the sandbox's runner
+  tokens locked `FOR UPDATE`, so it waits for the writes in progress of a
+  connection it replaced on another server, and every later write of that
+  connection (which locks the tokens `FOR SHARE`) sees the new id and is
+  refused; that server then closes it (`sandbox.runner` signal).
 
 Runner side, per session, on the sandbox volume (`/data/runner/sessions/<id>`):
 
@@ -499,7 +513,55 @@ frame (layout, a session watched through that very runner connection, the
 stream it started) and drops anything else, so a sandbox cannot show its
 pictures to the viewers of another session. Then the stream's rate cap
 (`FrameRateLimiter`). At most four viewers per
-session and eight requests waiting per runner connection.
+session and eight requests waiting per runner connection. With several
+servers, a viewer or a command reaching a server that does not hold the
+runner is handed over to the one that does ("Several servers"), so all the
+viewers and frames of a session meet on one server and these limits stay
+exact.
+
+## Several servers
+
+Several servers of one installation can run behind a load balancer, on one
+Postgres. They need `ORCH_EVENT_BUS=redis` and `ORCH_BLOB_STORE=s3`, the same
+settings and `ORCH_INSTANCE_ID`, and each server reachable by the others at
+`ORCH_INTERNAL_URL`. No sticky sessions: any server answers any request. The
+compose profile `multi` runs two (docs/docker.md, "Several servers").
+
+- **Registry.** Each process start is a server with a random id
+  (`server_instances`): its URL and a heartbeat every 5 s. A server whose
+  heartbeat is 30 s old is gone; it deletes its row when it stops.
+- **Runners.** A runner holds one WebSocket, to one server, reached directly
+  (never through the load balancer: its address is checked). Its hello
+  records that server and the connection on the sandbox row
+  (`runner_server_id`, `runner_connection_id`); only that connection, or its
+  server before the hello, clears the record, and the runners of a gone
+  server are released by the others. A server that was taken for gone but
+  still holds connections records them again.
+- **What needs the runner.** Commands go through the outbox and the
+  `sandbox.commands` signal, so the server holding the runner sends them.
+  Workspace previews, browser commands and the browser's viewer stream are
+  requests to the runner itself: a server without it forwards the request,
+  as received (the user's cookie and `Origin` included), to the server
+  holding it, which authorizes it again. Forwarded once at most
+  (`x-orch-forwarded-by`); a server that cannot be reached is answered with
+  `runner_unavailable`, as before, and the client retries. A watch whose
+  runner came back on another server ends with `runner_unavailable`, and the
+  viewer's retry reaches it. Frames never touch the EventBus.
+- **Streams and background work** read Postgres on bus signals, which Redis
+  carries to every server; jobs are pg-boss's, and the periodic passes
+  (pull requests, waiting workers, reviews, automations, the sandbox monitor,
+  blob cleanup) claim or lock their rows, so any number of servers run them.
+  A blob write's cleanup intent is leased while it is written, so another
+  server's sweep never deletes it.
+- **Redaction.** Configuration secrets are each server's own; issued git
+  tokens are recognised by their format everywhere; serving a project's
+  environment values publishes `project.environment`, and every server
+  registers them from Postgres, since the events quoting them may reach
+  another server.
+- **Kept per server on purpose**: the inbound frame and chunk budgets of
+  runner connections (they bound this process's memory), the login and setup
+  checks in flight (CPU), and the caches of git host tokens and answers
+  (rebuildable).
 
 ## Observability
 
@@ -704,6 +766,13 @@ Details, the metric list and a dashboard: docs/observability.md.
   address. What it does not
   cover (an allowed service as a way out, domain fronting, sandboxes
   reaching each other): docs/docker.md, "Network egress".
+- **Several servers**: a forwarded request carries the user's cookie from
+  one server to another (plain HTTP on the internal network unless
+  `ORCH_INTERNAL_URL` is `https`), and the receiving server authenticates and
+  checks it again: forwarding grants nothing. The forwarding header only
+  prevents forwarding. Redis carries ids, never data, and a message that is
+  not a known signal is dropped; Redis and S3 credentials are redacted
+  secrets. In compose, only the servers reach Redis and MinIO.
 - **Outbound requests from the server**: creating a project without a
   default branch makes one HTTPS GET to the repository's `info/refs`, only
   to public addresses (checked when the socket connects, so DNS answers
@@ -992,18 +1061,17 @@ log"; where each action is recorded in apps/server/README.md).
 
 ## Known limitations
 
-- Workspace previews require the server instance holding the runner WebSocket.
-  Another instance returns `runner_unavailable` (503). Pending requests are
-  lost on restart and clients can retry. Preview data never goes through the
-  EventBus or the event log.
-- The live browser has the same limit, for commands and for viewers: frames
-  are relayed by the instance that holds the runner's WebSocket, from its
-  memory. On another instance a command gets `runner_unavailable` (503), and
-  a viewer an `error` message with that code, then its socket closes; both
-  can retry. With several instances a viewer has to reach the right one
-  (routing, or a direct relay between instances): future work, and never
-  over the EventBus. A viewer whose session is still attaching also gets
-  `runner_unavailable` and can retry.
+- Workspace previews and the live browser need the runner: with several
+  servers they are forwarded to the server holding it, which must be
+  reachable at `ORCH_INTERNAL_URL`; otherwise, and while the runner is away
+  or its session still attaching, they answer `runner_unavailable` (503, or
+  an `error` message to a viewer) and clients retry. Pending requests are
+  lost on restart. Preview data never goes through the EventBus or the event
+  log.
+- Several servers: every server runs the sandbox monitor, so each sandbox is
+  inspected once per server and interval. Switching blob stores does not
+  move existing blobs, and objects written outside the S3 store (a copied
+  bucket) are served but not counted against its limits.
 - The sandbox's browser has the sandbox's reach, no less. In open egress
   mode nothing blocks: other sandboxes on the sandbox network; link-local
   and cloud metadata addresses (`169.254.169.254`) when the Docker host is a
@@ -1045,7 +1113,7 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - **F14 (rest)** A cancel timeout fails the session's agent. A follow-up should restart the driver and resume the agent session. On POSIX, descendants that leave the agent's process group can survive until the sandbox stops. On Windows, cleanup signals the direct child.
 - **F15** A missing or invalid state file, an invalid log line or a lost volume has no recovery protocol; the session is skipped or diverges.
 - **F19 (historical)** A fatal error already stored before failure cleanup was introduced keeps its original history; the server schedules cleanup when it first ingests a fatal error.
-- **F10 (rest)** A connection, acknowledgement or request whose token is of an earlier generation of its sandbox (stopped, crashed, failed, provisioned again or deleted) is refused on every server instance (S8). Two connections of the same generation, two runner processes sharing one token or a reconnect that reaches another server instance while the old connection is open there, are still fenced only in one instance's memory, and `welcome` carries only a seq per session: a runner whose buffer holds a different event at a seq the server already stored treats that event as acknowledged and never sends it.
+- **F10 (rest)** A connection, acknowledgement or request whose token is of an earlier generation of its sandbox (stopped, crashed, failed, provisioned again or deleted) is refused on every server instance (S8), and so is a connection a newer one replaced, on any server ("Several servers"). Two runner processes sharing one token still replace each other, and `welcome` carries only a seq per session: a runner whose buffer holds a different event at a seq the server already stored treats that event as acknowledged and never sends it.
 - **F23 (rest)** Claude records unfinished tools on cancelled or refused turns as `failed`. Distinct tool outcomes for cancellation and refusal would require extending `tool.result.status`.
 
 ## Planned next (not built tonight)
@@ -1086,4 +1154,4 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
   and per-user keys from the agent accounts store (Q2, implementing
   `apiKeyFor`).
 - Session handoff, dev-server preview, team features (audit log, budgets,
-  policies), Redis EventBus for several server instances and S3 BlobStore.
+  policies).

@@ -364,3 +364,21 @@ describe('registerConfigSecrets: environment keys', () => {
     expect(secrets.redact(`key ${current} and ${former}`)).toBe('key [redacted] and [redacted]');
   });
 });
+
+describe('registerConfigSecrets: Redis and S3', () => {
+  it('registers the Redis password and the S3 secret key', () => {
+    registerConfigSecrets(
+      loadConfig({
+        ORCH_DATABASE_URL: 'postgres://x',
+        ORCH_EVENT_BUS: 'redis',
+        ORCH_REDIS_URL: 'redis://default:synthetic%2Fredis-password@redis:6379',
+        ORCH_BLOB_STORE: 's3',
+        ORCH_S3_BUCKET: 'b',
+        ORCH_S3_ACCESS_KEY_ID: 'synthetic-key-id',
+        ORCH_S3_SECRET_ACCESS_KEY: 'synthetic-s3-secret-access-key',
+      }),
+    );
+    expect(secrets.redact('auth synthetic/redis-password')).toBe('auth [redacted]');
+    expect(secrets.redact('key synthetic-s3-secret-access-key')).toBe('key [redacted]');
+  });
+});

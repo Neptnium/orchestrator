@@ -31,7 +31,8 @@ through the socket proxy.
 | `src/browser/`           | Live browser: command route, viewer WebSocket, relay of frames                                                                                                                              |
 | `src/sandbox/`           | `SandboxProvider` interface and its Docker and Kubernetes implementations                                                                                                                   |
 | `src/egress/`            | Restricted network egress: the egress proxy's decision route, allowlists, sandbox proxy environment                                                                                         |
-| `src/bus/`, `src/blob/`  | `EventBus` and `BlobStore` interfaces and implementations                                                                                                                                   |
+| `src/bus/`, `src/blob/`  | `EventBus` (in-memory, Redis) and `BlobStore` (local disk, S3) interfaces and implementations                                                                                               |
+| `src/instances/`         | Several servers: the registry of running servers, forwarding of runner requests to the server holding the runner                                                                            |
 | `src/pull-requests/`     | Pull request of each worker: sync job, stored copy, toggles, webhook                                                                                                                        |
 | `src/git-host/`          | `GitHostProvider` interface, its errors, selection by configuration                                                                                                                         |
 | `src/source-control/`    | Source control connections: store, sealed secrets, flow states, registry, kits, generic routes, cleanup                                                                                     |
@@ -380,7 +381,7 @@ keeps its workspace volume.
 | `ORCH_BROWSER_RELAY_MAX_BYTES_PER_SECOND`  |     `8388608` (8 MiB) | Bytes of live browser frames relayed per second for one stream (at least `540676`) |
 | `ORCH_BLOB_MAX_OBJECT_BYTES`               |   `33554432` (32 MiB) | One stored blob                                                                    |
 | `ORCH_BLOB_MAX_SESSION_BYTES`              | `536870912` (512 MiB) | All blob bytes in one session namespace                                            |
-| `ORCH_BLOB_MAX_STORE_BYTES`                |  `8589934592` (8 GiB) | All blob bytes under the local store directory                                     |
+| `ORCH_BLOB_MAX_STORE_BYTES`                |  `8589934592` (8 GiB) | All blob bytes of the store (the local directory, or what the S3 store wrote)      |
 | `ORCH_ATTACHMENT_MAX_USER_COUNT`           |                 `200` | Composer attachments no prompt used yet, per user                                  |
 | `ORCH_ATTACHMENT_MAX_USER_BYTES`           |  `1073741824` (1 GiB) | Bytes of the composer attachments no prompt used yet, per user                     |
 | `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`     |               `10000` | Composer attachments one user keeps, used ones included                            |
@@ -399,6 +400,8 @@ Cleanup of a nested prefix measures only that subtree. After a failed disk
 mutation, the next quota check rebuilds the totals from disk. One server owns
 the directory. Full tool outputs that fit the blob quotas stream from disk.
 Pending events written under larger limits retain their original size on resend.
+The S3 store keeps the same limits in Postgres, for every server (see
+"Several servers").
 
 The attachment draft quotas (SEC-08) count the user's attachments no prompt
 has used yet (pending or ready). Used ones stay with the session history and
@@ -793,6 +796,75 @@ lists, plus the secrets file as it is. Then recreate the server with
 (`docker compose restart` does not read env files again). Back the key up
 with the database. Rotating it and losing it: "Project settings, environment
 and cues" above.
+
+## Several servers
+
+ARCHITECTURE.md, "Several servers", says what changes with several servers;
+this is how the code does it. Compose's `multi` profile runs two
+(docs/docker.md, "Several servers").
+
+Settings, every server with the same (`deploy/compose/.env.example`):
+
+| Variable                             | Default        | Meaning                                                                             |
+| ------------------------------------ | -------------- | ----------------------------------------------------------------------------------- |
+| `ORCH_EVENT_BUS`                     | `memory`       | `redis` for several servers                                                         |
+| `ORCH_REDIS_URL`                     |                | `redis://` or `rediss://` URL; its password is a redacted secret                    |
+| `ORCH_BLOB_STORE`                    | `local`        | `s3` for several servers                                                            |
+| `ORCH_S3_BUCKET`                     |                | Existing bucket; checked at start (`HeadBucket`)                                    |
+| `ORCH_S3_REGION`                     | `us-east-1`    | Signing region (`auto` for R2)                                                      |
+| `ORCH_S3_ENDPOINT`                   | (AWS S3)       | Endpoint of an S3-compatible service                                                |
+| `ORCH_S3_ACCESS_KEY_ID`, `…_SECRET…` | (SDK chain)    | Key pair, both or neither; the secret key is redacted                               |
+| `ORCH_S3_FORCE_PATH_STYLE`           | with endpoint  | Path-style addressing (MinIO)                                                       |
+| `ORCH_S3_PREFIX`                     |                | Prefix of every object key, segments ending with `/`                                |
+| `ORCH_INTERNAL_URL`                  | listen address | How the other servers reach this one; the host name when listening on every address |
+
+The Redis bus and the S3 store are connected by async provider factories
+(`createEventBus`, `createBlobStore`), so a server that cannot reach Redis
+(30 s) or its bucket does not start.
+
+Migration `0090e7-multi-server` (a temporary number, renamed before merge)
+adds:
+
+- `server_instances` (`ServerInstances`): one row per process start, its URL
+  and heartbeat (5 s; gone after 30 s), deleted at a clean stop.
+  `SandboxesService.releaseGoneRunners` runs at start and with the monitor:
+  it clears the runner connection of every sandbox whose server is gone. A
+  server whose row was deleted while it lived registers again and records its
+  connections again (`onRejoin`, `reassertRunners`).
+- `sandboxes.runner_server_id`, `runner_connection_id`: written by
+  `runnerConnected` at each hello, with the sandbox's runner tokens locked
+  `FOR UPDATE` after its row and before its sessions (the lifecycle order),
+  then the hello reads the watermarks. `checkRunnerGrant` and
+  `runnerRefusals` refuse a connection whose id is no longer recorded
+  (`replaced`): the gateway closes it with `4000`, without an error message.
+  `runnerDisconnected` clears only its own record (its connection id, or its
+  server before the hello).
+- `blob_objects`, `blob_reservations` (`S3BlobStore`): a write reserves its
+  bytes under the advisory lock `orch.blob.usage`, after summing what is
+  stored and reserved for its session and for the store; the reservation
+  becomes the key's row once the object is stored. A reservation its server
+  never released counts for six hours. A blob is sent once its stream was
+  read and verified: one `PutObject` up to 8 MiB, else a multipart upload
+  completed at the end (aborted on error).
+
+`RunnerForwarding` decides whether a request about a runner goes to another
+server (the runner is not connected here, the request was not already
+forwarded, the registry names another live server); `forwardRequest` and
+`proxyUpgrade` (`src/instances/forwarding.ts`) send it with the user's own
+headers, `Host`, `Origin` and cookie included, so the other server's guard
+and checks apply unchanged. Used by the workspace previews, the browser
+command route and the viewer stream.
+
+Two signals were added: `sandbox.runner` (a hello happened: the server of a
+replaced connection closes it) and `project.environment` (values were served
+to a runner: every server registers them for redaction). A staging intent of
+`BlobCleanupService` is due only after a lease (10 minutes, renewed while the
+write runs, given up when it ends).
+
+Tests: `test/redis-event-bus.int.test.ts`, `test/s3-blob-store.int.test.ts`
+and `test/multi-server.int.test.ts` start Redis and MinIO containers
+(`test/containers.ts`, labeled `orch.managed=test`, removed after) and run two
+servers in one process on one database.
 
 ## Running outside Docker
 

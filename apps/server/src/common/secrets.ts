@@ -327,8 +327,8 @@ function withFlag(flags: string, flag: string, present: boolean): string {
  *
  * @remarks
  * Filled at start with the secrets the server holds (agent credentials, the
- * admin password, the database password, the git host's private key and
- * webhook secret) and with known credential formats, then with every
+ * admin password, the database, Redis and S3 passwords, the git host's
+ * private key and webhook secret) and with known credential formats, then with every
  * repository token the git host issues, and applied
  * to every log line (`JsonLogger`) and to every event received from a
  * runner before it is stored (`EventLogService`).
@@ -356,6 +356,11 @@ export function registerConfigSecrets(config: AppConfig): void {
   for (const value of Object.values(config.tracing?.headers ?? {})) secrets.add(value);
   const url = URL.parse(config.databaseUrl);
   if (url !== null && url.password !== '') secrets.add(decodeURIComponent(url.password));
+  if (config.eventBus.kind === 'redis') {
+    const redis = URL.parse(config.eventBus.url);
+    if (redis !== null && redis.password !== '') secrets.add(decodeURIComponent(redis.password));
+  }
+  secrets.add(config.blob.s3?.secretAccessKey);
   if (config.gitHost.provider === 'github') {
     secrets.add(config.gitHost.github.webhookSecret);
     for (const part of privateKeySecretParts(config.gitHost.github.privateKey)) secrets.add(part);

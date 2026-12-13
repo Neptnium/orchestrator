@@ -1,5 +1,5 @@
 import { STATUS_CODES } from 'node:http';
-import { Controller, Get, Header, HttpException, Inject, Param, Query } from '@nestjs/common';
+import { Controller, Get, Header, HttpException, Inject, Param, Query, Req } from '@nestjs/common';
 import {
   IdSchema,
   isTerminalSessionStatus,
@@ -15,9 +15,11 @@ import {
   type WorkspaceRequest,
   type WorkspaceResponse,
 } from '@app/protocol';
+import type { Request } from 'express';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { secrets } from '../common/secrets.js';
 import { parseInput } from '../common/validation.js';
+import { RunnerForwarding } from '../instances/runner-forwarding.service.js';
 import { RunnerGateway } from '../runner-gateway/runner-gateway.js';
 import { SessionsService } from './sessions.service.js';
 
@@ -32,12 +34,16 @@ function workspaceError({ code, message }: WorkspaceError): HttpException {
   return new HttpException(body, statusCode);
 }
 
-/** Owner-scoped previews of the live session workspace. */
+/**
+ * Owner-scoped previews of the live session workspace. A preview whose
+ * runner is connected to another server is forwarded there.
+ */
 @Controller('api/sessions/:id/workspace')
 export class WorkspaceController {
   constructor(
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(RunnerGateway) private readonly runners: RunnerGateway,
+    @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
   ) {}
 
   /**
@@ -46,6 +52,7 @@ export class WorkspaceController {
    * @param user - Authenticated user.
    * @param id - Session id.
    * @param query - Directory path, defaulting to the workspace root.
+   * @param http - The request, forwarded as it is when needed.
    * @returns One directory of the workspace tree.
    */
   @Get('tree')
@@ -54,6 +61,7 @@ export class WorkspaceController {
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Query() query: unknown,
+    @Req() http: Request,
   ): Promise<WorkspaceListing> {
     const parsed = WorkspaceTreeQuerySchema.safeParse(query);
     if (!parsed.success)
@@ -61,7 +69,7 @@ export class WorkspaceController {
         code: 'invalid_request',
         message: 'Invalid workspace directory path',
       });
-    return this.request(user, id, { op: 'list', ...parsed.data });
+    return this.request(user, id, { op: 'list', ...parsed.data }, http);
   }
 
   /**
@@ -70,6 +78,7 @@ export class WorkspaceController {
    * @param user - Authenticated user.
    * @param id - Session id.
    * @param query - File path and optional byte limit.
+   * @param http - The request, forwarded as it is when needed.
    * @returns The file preview and its metadata.
    */
   @Get('file')
@@ -78,6 +87,7 @@ export class WorkspaceController {
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Query() query: unknown,
+    @Req() http: Request,
   ): Promise<WorkspaceFile> {
     const parsed = WorkspaceFileQuerySchema.safeParse(query);
     if (!parsed.success)
@@ -85,7 +95,7 @@ export class WorkspaceController {
         code: 'invalid_request',
         message: 'Invalid workspace file path or byte limit',
       });
-    return this.request(user, id, { op: 'read', ...parsed.data });
+    return this.request(user, id, { op: 'read', ...parsed.data }, http);
   }
 
   /**
@@ -93,18 +103,24 @@ export class WorkspaceController {
    *
    * @param user - Authenticated user.
    * @param id - Session id.
+   * @param http - The request, forwarded as it is when needed.
    * @returns The workspace's Git summary.
    */
   @Get('git')
   @Header('Cache-Control', 'no-store')
-  async git(@CurrentUser() user: Me, @Param('id') id: string): Promise<WorkspaceGitSummary> {
-    return this.request(user, id, { op: 'git_summary' });
+  async git(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Req() http: Request,
+  ): Promise<WorkspaceGitSummary> {
+    return this.request(user, id, { op: 'git_summary' }, http);
   }
 
   private async request<T extends WorkspaceRequest>(
     user: Me,
     id: string,
     request: T,
+    http: Request,
   ): Promise<Omit<Extract<WorkspaceResponse, { op: T['op'] }>, 'op'>> {
     const session = await this.sessions.get(user, parseInput(IdSchema, id));
     // An ended session's sandbox may no longer be the one answering (SEC-15).
@@ -113,6 +129,11 @@ export class WorkspaceController {
     }
     if ('path' in request && secrets.redact(request.path) !== request.path) {
       throw workspaceError({ code: 'not_found', message: 'Workspace entry not found' });
+    }
+    const forwarded = await this.forwarding.forward(http, session.sandboxId);
+    if (forwarded !== null) {
+      if (forwarded.status !== 200) throw new HttpException(forwarded.body ?? {}, forwarded.status);
+      return forwarded.body as Omit<Extract<WorkspaceResponse, { op: T['op'] }>, 'op'>;
     }
     const result = await this.runners.requestWorkspace(session.sandboxId, session.id, request);
     if (result.status === 'error') throw workspaceError(result.error);

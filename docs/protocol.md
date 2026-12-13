@@ -1226,7 +1226,11 @@ older server never sends.
    ingest backs up into the runner's socket instead of the server's memory.
 4. Only the current connection of a sandbox may write events or ack commands:
    when a new connection replaces an older one, messages still queued from
-   the older one are dropped (one server instance).
+   the older one are dropped. When the newer one reached another server
+   instance, the older one is refused once the newer `hello` is recorded
+   (its id is stored on the sandbox row, see ARCHITECTURE.md, "Event log and
+   resend protocol") and closed with WebSocket code `4000`, without an
+   `error` message: its runner already uses the newer one.
 5. The server reads pending commands in outbox order on hello, on a bus
    signal, and every two seconds. For a runner with `command.receipts`, it
    retries a pending id on the same connection at most once every ten
@@ -2612,16 +2616,17 @@ status of `WORKSPACE_ERROR_HTTP_STATUS`:
 | `workspace_unavailable` | both   | 409  | session not attached, workspace not ready, detached, or ended       |
 | `internal`              | both   | 500  | anything else (also a response whose `op` differs from the request) |
 | `unsupported`           | server | 501  | the runner did not announce `workspace.rpc`                         |
-| `runner_unavailable`    | server | 503  | no runner connection on this server instance                        |
+| `runner_unavailable`    | server | 503  | no runner connection on any reachable server instance               |
 | `timeout`               | server | 504  | no answer within 10 s (`WORKSPACE_RPC_TIMEOUT_MS`)                  |
 | `busy`                  | server | 429  | already 8 requests waiting on this runner connection                |
 
 **Limits and routing.** The server waits 10 s for a response, then answers
 `timeout` and drops a late response; requests waiting on a connection that
 closes fail with `runner_unavailable`. The REST call is served by the
-server instance that holds the runner's socket; with several instances,
-forwarding it is future work (not over the EventBus, which carries signals
-only). As in events, a path or name is never rewritten: the runner leaves
+server instance that holds the runner's socket: another instance forwards
+it there as it was received, once at most (header `x-orch-forwarded-by`),
+and that instance authorizes it again; never over the EventBus, which
+carries signals only. As in events, a path or name is never rewritten: the runner leaves
 out of a listing an entry whose name holds a known secret value, answers
 `not_found` for a request whose path holds one, and replaces known secret
 values in `content` and messages, like any frame.
@@ -5946,10 +5951,11 @@ base64, that must all arrive. Frames are binary, small and droppable.
 **Not covered.** The picture cannot be redacted: a secret a page displays
 is visible to the viewers, which is one reason frames are shown and never
 stored. With several server instances, frames are relayed by the instance
-that holds the runner's socket, and a viewer connected to another one gets
-`runner_unavailable`; routing a viewer to that instance, or relaying
-between instances over a direct connection, is future work, and not over
-the EventBus.
+that holds the runner's socket: a viewer that reaches another one has its
+upgrade handed over to that instance, which checks it again, and the two
+sockets are joined; commands are forwarded the same way. Never over the
+EventBus. When the runner comes back on another instance, the viewers of the
+old one get `runner_unavailable` and their retry reaches the new one.
 
 ### Viewer stream
 

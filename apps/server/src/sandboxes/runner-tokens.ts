@@ -26,7 +26,22 @@ export interface RunnerGrant {
   readonly generation: number;
   /** What the token allows. */
   readonly scopes: readonly RunnerTokenScope[];
+  /**
+   * The WebSocket connection using the token, once its hello was recorded
+   * (`sandboxes.runner_connection_id`); absent for HTTP requests and before
+   * the hello. A connection whose id is no longer the recorded one was
+   * replaced by a newer connection, possibly on another server.
+   */
+  readonly connectionId?: string;
 }
+
+/**
+ * Why a grant no longer holds: a {@link RunnerAuthErrorCode}, or `replaced`
+ * for a WebSocket connection a newer one of the same sandbox replaced (on
+ * any server). A replaced connection is closed without an error message:
+ * its runner already uses the newer one.
+ */
+export type RunnerGrantRefusal = RunnerAuthErrorCode | 'replaced';
 
 /** The answer to a runner token presented for one use. */
 export type RunnerAuthorization =
@@ -91,6 +106,23 @@ export function grantRefusal(
 }
 
 /**
+ * Tells whether a connection's grant was replaced by a newer connection.
+ *
+ * @param sandbox - The row's recorded connection.
+ * @param grant - The grant to check.
+ * @returns `replaced` when the grant names a connection and another one is
+ *   recorded, else null (an HTTP request, or no connection recorded).
+ */
+export function connectionRefusal(
+  sandbox: { runner_connection_id: string | null } | undefined,
+  grant: Pick<RunnerGrant, 'connectionId'>,
+): 'replaced' | null {
+  const recorded = sandbox?.runner_connection_id ?? null;
+  if (grant.connectionId === undefined || recorded === null) return null;
+  return recorded === grant.connectionId ? null : 'replaced';
+}
+
+/**
  * Checks in Postgres that a grant still holds.
  *
  * @remarks
@@ -107,6 +139,10 @@ export function grantRefusal(
  * in another sandbox may come first (a review submission locks its worker):
  * the end of this sandbox does not need it, so it never waits for it.
  *
+ * A hello also locks the tokens `FOR UPDATE` when it records its connection
+ * (`SandboxesService.runnerConnected`): a connection it replaced, on any
+ * server, either wrote before it or is refused (`replaced`) after it.
+ *
  * @param db - Connection, or the transaction that writes for the grant.
  * @param grant - The grant to check.
  * @param lock - Whether to lock the grant's tokens (needs a transaction).
@@ -114,9 +150,9 @@ export function grantRefusal(
  */
 export async function checkRunnerGrant(
   db: DbOrTx,
-  grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+  grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
   lock = false,
-): Promise<RunnerAuthErrorCode | null> {
+): Promise<RunnerGrantRefusal | null> {
   if (lock) {
     await db
       .selectFrom('runner_tokens')
@@ -130,10 +166,10 @@ export async function checkRunnerGrant(
   // the lock above waited.
   const sandbox = await db
     .selectFrom('sandboxes')
-    .select(['generation', 'status'])
+    .select(['generation', 'status', 'runner_connection_id'])
     .where('id', '=', grant.sandboxId)
     .executeTakeFirst();
-  return grantRefusal(sandbox, grant);
+  return grantRefusal(sandbox, grant) ?? connectionRefusal(sandbox, grant);
 }
 
 /**

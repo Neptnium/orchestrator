@@ -1,15 +1,27 @@
 import { STATUS_CODES } from 'node:http';
-import { Body, Controller, HttpCode, HttpException, Inject, Param, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpException,
+  Inject,
+  Param,
+  Post,
+  Req,
+} from '@nestjs/common';
 import {
   BROWSER_ERROR_HTTP_STATUS,
   BrowserCommandSchema,
   IdSchema,
+  isTerminalSessionStatus,
   type BrowserApiError,
   type BrowserError,
   type Me,
 } from '@app/protocol';
+import type { Request } from 'express';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { RunnerForwarding } from '../instances/runner-forwarding.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { BrowserRelay } from './browser-relay.service.js';
 
@@ -40,6 +52,7 @@ export class BrowserController {
   constructor(
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(BrowserRelay) private readonly relay: BrowserRelay,
+    @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
   ) {}
 
   /**
@@ -48,11 +61,13 @@ export class BrowserController {
    * @remarks
    * Answers 204 once the runner did it. What it changed arrives as session
    * events, for every client of the session. Nothing is stored: a command
-   * the runner cannot take now is an error, never a queued action.
+   * the runner cannot take now is an error, never a queued action. When the
+   * runner is connected to another server, the request is forwarded there.
    *
    * @param user - Authenticated user.
    * @param id - Session id.
    * @param body - A `BrowserCommand`.
+   * @param request - The request, forwarded as it is when needed.
    * @throws NotFoundException when the session is absent or owned by someone else.
    * @throws HttpException with a `BrowserApiError` body for an invalid
    *   command (400) and for every browser error.
@@ -63,6 +78,7 @@ export class BrowserController {
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Body() body: unknown,
+    @Req() request: Request,
   ): Promise<void> {
     const session = await this.sessions.get(user, parseInput(IdSchema, id));
     const command = BrowserCommandSchema.safeParse(body);
@@ -72,6 +88,13 @@ export class BrowserController {
         message:
           'Expected navigate (with an http or https url without credentials), back, forward or reload',
       });
+    }
+    const forwarded = isTerminalSessionStatus(session.status)
+      ? null
+      : await this.forwarding.forward(request, session.sandboxId, command.data);
+    if (forwarded !== null) {
+      if (forwarded.status === 204) return;
+      throw new HttpException(forwarded.body ?? {}, forwarded.status);
     }
     const result = await this.relay.command(session, command.data);
     if (result.status === 'error') throw browserError(result.error);

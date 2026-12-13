@@ -29,15 +29,17 @@ import { AutomationsController } from './automations/automations.controller.js';
 import { AutomationsService } from './automations/automations.service.js';
 import { AttachmentsController } from './blob/attachments.controller.js';
 import { BLOB_STORE } from './blob/blob-store.js';
-import { LocalDiskBlobStore } from './blob/local-disk-blob-store.js';
+import { createBlobStore } from './blob/create-blob-store.js';
 import { RunnerAttachmentsController } from './blob/runner-attachments.controller.js';
 import { BrowserRelay } from './browser/browser-relay.service.js';
 import { BrowserController } from './browser/browser.controller.js';
 import { EVENT_BUS } from './bus/event-bus.js';
-import { InMemoryEventBus } from './bus/in-memory-event-bus.js';
+import { createEventBus } from './bus/create-event-bus.js';
 import { JsonLogger, LOGGER } from './common/logger.js';
 import { APP_CONFIG, type AppConfig } from './config/config.js';
 import { createDatabase, DATABASE, type Db } from './db/database.js';
+import { RunnerForwarding } from './instances/runner-forwarding.service.js';
+import { ServerInstances } from './instances/server-instances.service.js';
 import { CuesController } from './cues/cues.controller.js';
 import { CuesService } from './cues/cues.service.js';
 import { EnvironmentController } from './environment/environment.controller.js';
@@ -227,10 +229,11 @@ export class AppModule {
           useFactory: () => new Metrics({ processMetrics: config.metrics !== null }),
         },
         MetricsEndpoint,
-        { provide: EVENT_BUS, useFactory: () => new InMemoryEventBus(logger.child('bus')) },
+        { provide: EVENT_BUS, useFactory: () => createEventBus(config, logger.child('bus')) },
         {
           provide: BLOB_STORE,
-          useFactory: () => new LocalDiskBlobStore(config.blob.dir, config.blob),
+          inject: [DATABASE],
+          useFactory: (db: Db) => createBlobStore(config, db),
         },
         { provide: SANDBOX_PROVIDER, useValue: sandboxProvider },
         {
@@ -318,6 +321,8 @@ export class AppModule {
         PullRequestsService,
         SessionActivityService,
         PullRequestSyncService,
+        ServerInstances,
+        RunnerForwarding,
         RunnerGateway,
         BrowserRelay,
         ProjectSettingsService,

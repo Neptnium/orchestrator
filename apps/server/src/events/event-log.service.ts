@@ -8,7 +8,6 @@ import {
   nextSessionActivity,
   nextSessionStatus,
   parseSessionEvent,
-  type RunnerAuthErrorCode,
   type SessionActivity,
   type SessionEvent,
   type SessionStatus,
@@ -30,7 +29,11 @@ import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
+import {
+  checkRunnerGrant,
+  type RunnerGrant,
+  type RunnerGrantRefusal,
+} from '../sandboxes/runner-tokens.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { openSessionPermissions } from './pending-permissions.js';
 
@@ -57,7 +60,7 @@ export interface IngestResult {
    * sandbox moved to another generation (`token_superseded`), ended or was
    * deleted (`unauthorized`).
    */
-  refused: RunnerAuthErrorCode | null;
+  refused: RunnerGrantRefusal | null;
 }
 
 /** What a session row projects from its history: status, activity and last activity. */
@@ -183,7 +186,7 @@ export class EventLogService {
     sessionId: string,
     events: SessionEvent[],
     isCurrentWriter: () => boolean = () => true,
-    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'> | null = null,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'> | null = null,
   ): Promise<IngestResult> {
     // The server alone sets output blob keys. Artifact references are verified
     // against their upload under the session lock below.
@@ -219,7 +222,7 @@ export class EventLogService {
       reviewWorkerId: null as string | null,
       conflictSeq: null,
       superseded: false,
-      refused: null as RunnerAuthErrorCode | null,
+      refused: null as RunnerGrantRefusal | null,
       notificationOwner: null as string | null,
       rejected: null as string | null,
       stopRequested: false,

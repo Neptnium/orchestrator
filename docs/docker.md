@@ -19,6 +19,10 @@ reuses the locally available Postgres and socket-proxy images. Its cleanup
 requires both ownership labels and removes built images by their run-specific
 tags. Docker build cache is shared across runs.
 
+The `multi` profile adds the services of [Several servers](#several-servers)
+(`redis`, `minio`, `minio-init`, `socket-proxy-b`, `server-b`, `lb`) and the
+`minio-data` volume, with the same labels.
+
 ## Sandbox resources
 
 Each sandbox is one container and one named volume:
@@ -372,8 +376,11 @@ test):
 
 ### Flags
 
-Ready to paste into the compose file (`-allowfrom` names the server's compose
-service; the proxy resolves it):
+Ready to paste into the compose file. `-allowfrom` names the server's compose
+service (the proxy resolves it, one host name per proxy); it is in the
+entrypoint, so that the second server's proxy of the `multi` profile reuses
+the same list of flags (`command: *socket-proxy-allowlist`) with
+`-allowfrom=server-b`:
 
 ```yaml
 socket-proxy:
@@ -393,8 +400,8 @@ socket-proxy:
     interval: 10s
     timeout: 5s
     retries: 2
-  command:
-    - '-allowfrom=server'
+  entrypoint: ['/socket-proxy', '-allowfrom=server']
+  command: &socket-proxy-allowlist
     - '-loglevel=INFO'
     - '-listenip=0.0.0.0'
     - '-proxyport=2375'
@@ -431,7 +438,7 @@ The server then uses `dockerHost: tcp://socket-proxy:2375`.
 
 | Flag                                                              | Why                                                                                                                                                                                                                                                                                                                                            |
 | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-allowfrom=server`                                               | Only the server container may connect (the integration test uses `0.0.0.0/0` because the port is published on `127.0.0.1` only).                                                                                                                                                                                                               |
+| `-allowfrom=server`                                               | Only the server container may connect (the integration test uses `0.0.0.0/0` because the port is published on `127.0.0.1` only). With the `multi` profile, `socket-proxy-b` accepts `server-b` only.                                                                                                                                           |
 | `-listenip=0.0.0.0`, `-proxyport=2375`                            | The proxy is reached over a Docker network, not loopback. Not published on the host.                                                                                                                                                                                                                                                           |
 | `-loglevel=INFO`                                                  | Logs blocked requests (WARN) without logging every allowed URL (DEBUG).                                                                                                                                                                                                                                                                        |
 | `-shutdowngracetime=5`                                            | Fast restarts; the server retries failed calls.                                                                                                                                                                                                                                                                                                |
@@ -485,6 +492,41 @@ passes, so this note is revisited if the proxy changes. `GET
 container on the host. Mitigations planned (ARCHITECTURE.md): a proxy that
 validates create bodies against a fixed template, rootless Docker or user
 namespaces, or a Kubernetes provider with admission policies.
+
+## Several servers
+
+The `multi` profile runs two servers on one host, for testing what
+ARCHITECTURE.md, "Several servers", describes. Not a production setup: one
+host, one MinIO drive, no TLS. To start it, uncomment the "Several servers"
+block of `.env.example` in your `.env` (it sets `COMPOSE_PROFILES=multi`,
+`ORCH_EVENT_BUS=redis`, `ORCH_BLOB_STORE=s3` and the MinIO settings), then:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml up --build
+```
+
+| Service          | Role                                                                                                                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `redis`          | The EventBus channel (`redis:8.2.3-alpine3.22`, pinned by digest). No persistence: signals only.                                                                                                        |
+| `minio`          | The S3 blob store. Upstream MinIO no longer publishes images; this is Pigsty's community build (`pgsty/minio:RELEASE.2026-08-04T00-00-00Z`, pinned by digest). Root user and password: the S3 key pair. |
+| `minio-init`     | Creates `ORCH_S3_BUCKET` with `mc`, then exits. MinIO aborts incomplete multipart uploads after a day by itself.                                                                                        |
+| `server`         | Server A: the default server, reached by the other at `http://server-a:3000` (`ORCH_INTERNAL_URL`).                                                                                                     |
+| `server-b`       | Server B: the same image and settings, its own socket proxy and `ORCH_INTERNAL_URL`, no published port.                                                                                                 |
+| `socket-proxy-b` | Server B's door to the Docker API: the same allowlist, `-allowfrom=server-b`.                                                                                                                           |
+| `lb`             | HAProxy (`haproxy:3.2.9-alpine`, pinned by digest), round robin over both servers with health checks; WebSockets and session streams stay open an hour.                                                 |
+
+Open the app through the load balancer, `http://localhost:8081`
+(`ORCH_MULTI_HTTP_PORT`); `ORCH_HTTP_PORT` still reaches server A alone.
+
+**Runners do not go through the load balancer.** A server checks the TCP
+address of a runner against its sandbox's container, so a runner must reach a
+server directly. Both servers carry the `server` alias on the sandbox network,
+and Docker's DNS spreads runners over them: a session's runner is connected to
+either, and the other forwards what needs it (previews, the live browser).
+
+Only the servers reach Redis and MinIO (the `backend` network); sandboxes
+cannot. Login attempts are counted per load balancer address unless it sets
+`X-Real-IP` and `ORCH_TRUSTED_PROXIES` names it (not configured here).
 
 ## Tests
 

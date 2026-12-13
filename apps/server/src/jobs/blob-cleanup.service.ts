@@ -1,16 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { sql } from 'kysely';
+import { type RawBuilder, sql } from 'kysely';
 import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 
-/** Deletes Postgres-backed blob cleanup intents and retries failures. */
+/**
+ * How long the intent of a write in progress stays out of every server's
+ * sweep. Renewed a few times per lease while the write runs.
+ */
+const STAGING_LEASE_SECONDS = 600;
+
+/**
+ * Deletes Postgres-backed blob cleanup intents and retries failures.
+ *
+ * @remarks
+ * The intent of a write in progress (`stage`, `stagePrefix`) is due only
+ * after a lease that its server renews while writing and gives up when the
+ * write ends: another server's sweep never deletes a prefix still being
+ * written, and an intent left by a server that stopped is swept once its
+ * lease runs out.
+ */
 @Injectable()
 export class BlobCleanupService {
   private readonly logger: JsonLogger;
-  // The local filesystem operation can outlast a lost database connection.
-  // The owning process skips its in-flight writes even if Postgres releases their locks.
+  // The blob operation can outlast a lost database connection. The owning
+  // process skips its in-flight writes even if Postgres releases their locks.
   private readonly writing = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
   private sweep: Promise<void> | null = null;
@@ -42,11 +57,44 @@ export class BlobCleanupService {
    */
   async stagePrefix<T>(prefix: string, write: (prefix: string) => Promise<T>): Promise<T> {
     this.writing.add(prefix);
+    let renewal: NodeJS.Timeout | null = null;
     try {
-      await this.enqueue(this.db, prefix);
+      await this.db
+        .insertInto('blob_deletions')
+        .values({ prefix, retry_at: leaseEnd() })
+        .onConflict((conflict) => conflict.column('prefix').doUpdateSet({ retry_at: leaseEnd() }))
+        .execute();
+      renewal = setInterval(
+        () => {
+          void this.setRetry(prefix, leaseEnd());
+        },
+        (STAGING_LEASE_SECONDS * 1000) / 4,
+      );
+      renewal.unref();
       return await write(prefix);
     } finally {
+      if (renewal !== null) clearInterval(renewal);
       this.writing.delete(prefix);
+      // Still there when the write failed: any server may sweep it now.
+      await this.setRetry(prefix, sql<Date>`now()`);
+    }
+  }
+
+  /**
+   * Moves the time an intent becomes due, if it still exists.
+   *
+   * @param prefix - The intent's prefix.
+   * @param retryAt - The new time.
+   */
+  private async setRetry(prefix: string, retryAt: RawBuilder<Date>): Promise<void> {
+    try {
+      await this.db
+        .updateTable('blob_deletions')
+        .set({ retry_at: retryAt })
+        .where('prefix', '=', prefix)
+        .execute();
+    } catch (error) {
+      this.logger.warn('could not move a blob cleanup intent', { prefix, error: String(error) });
     }
   }
 
@@ -132,4 +180,13 @@ export class BlobCleanupService {
       if (!processed) return;
     }
   }
+}
+
+/**
+ * The end of a staging lease from now.
+ *
+ * @returns The SQL time.
+ */
+function leaseEnd(): RawBuilder<Date> {
+  return sql<Date>`now() + make_interval(secs => ${STAGING_LEASE_SECONDS})`;
 }

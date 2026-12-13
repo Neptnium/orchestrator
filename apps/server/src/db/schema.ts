@@ -112,6 +112,41 @@ export interface SetupTokensTable {
   expires_at: Timestamp;
 }
 
+/**
+ * Table `server_instances`: the running servers of the installation, one row
+ * per process start.
+ */
+export interface ServerInstancesTable {
+  /** Random id of the process, chosen at start. */
+  id: string;
+  /** Base URL the other servers reach it at; null until it listens. */
+  url: string | null;
+  started_at: GeneratedTimestamp;
+  /** Refreshed every few seconds; a server whose heartbeat is old is gone. */
+  heartbeat_at: GeneratedTimestamp;
+}
+
+/** Table `blob_objects`: what the S3 blob store holds, for its byte limits. */
+export interface BlobObjectsTable {
+  key: string;
+  /** Session namespace of the key (`sessions/<id>/…`), or null. */
+  session_id: string | null;
+  /** A `bigint`: read back as a string. */
+  bytes: ColumnType<string, number, number>;
+  updated_at: GeneratedTimestamp;
+}
+
+/** Table `blob_reservations`: bytes the S3 blob store is writing, counted until published. */
+export interface BlobReservationsTable {
+  id: string;
+  key: string;
+  session_id: string | null;
+  /** A `bigint`: read back as a string. */
+  bytes: ColumnType<string, number, number>;
+  /** A reservation its server never released (it stopped) no longer counts after this. */
+  expires_at: Timestamp;
+}
+
 /** Table `sandboxes`. */
 export interface SandboxesTable {
   id: string;
@@ -149,6 +184,10 @@ export interface SandboxesTable {
    */
   agent_home_account_id: Generated<string | null>;
   runner_connected: Generated<boolean>;
+  /** Server (`server_instances.id`) holding the runner's WebSocket, written at its hello. */
+  runner_server_id: string | null;
+  /** Id of that WebSocket connection: a connection with another id was replaced. */
+  runner_connection_id: string | null;
   runner_capabilities: Generated<string[]>;
   /** Whether a failed sandbox still needs its container removed. */
   cleanup_pending: Generated<boolean>;
@@ -769,6 +808,9 @@ export interface Database extends NotificationTables {
   driver_model_catalogs: DriverModelCatalogsTable;
   attachments: AttachmentsTable;
   blob_deletions: BlobDeletionsTable;
+  blob_objects: BlobObjectsTable;
+  blob_reservations: BlobReservationsTable;
+  server_instances: ServerInstancesTable;
   usage_reports: UsageReportsTable;
   usage_model_requests: UsageModelRequestsTable;
   model_gateway_tokens: ModelGatewayTokensTable;

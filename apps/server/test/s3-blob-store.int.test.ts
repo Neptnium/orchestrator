@@ -1,0 +1,300 @@
+// The S3 blob store against a real MinIO and Postgres. Two stores on one
+// database stand for two servers: the byte limits hold across them.
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  CreateBucketCommand,
+  ListMultipartUploadsCommand,
+  ListObjectsV2Command,
+  S3Client,
+} from '@aws-sdk/client-s3';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { BlobLimits } from '../src/blob/local-disk-blob-store.js';
+import { S3BlobStore } from '../src/blob/s3-blob-store.js';
+import { JsonLogger } from '../src/common/logger.js';
+import type { S3BlobConfig } from '../src/config/config.js';
+import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
+import { MINIO_PASSWORD, MINIO_USER, startMinio, type TestContainer } from './containers.js';
+import { createTestDatabase } from './harness.js';
+
+let minio: TestContainer;
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let db: Db;
+let s3: S3Client;
+const stores: S3BlobStore[] = [];
+
+const LIMITS: BlobLimits = { maxObjectBytes: 8, maxSessionBytes: 10, maxStoreBytes: 16 };
+
+function settings(bucket: string, prefix = ''): S3BlobConfig {
+  return {
+    bucket,
+    region: 'us-east-1',
+    endpoint: `http://127.0.0.1:${String(minio.port)}`,
+    accessKeyId: MINIO_USER,
+    secretAccessKey: MINIO_PASSWORD,
+    forcePathStyle: true,
+    prefix,
+  };
+}
+
+async function bucket(): Promise<string> {
+  const name = `orch-${randomUUID().slice(0, 8)}`;
+  await s3.send(new CreateBucketCommand({ Bucket: name }));
+  return name;
+}
+
+async function store(name: string, limits: BlobLimits = LIMITS, prefix = ''): Promise<S3BlobStore> {
+  const created = new S3BlobStore(settings(name, prefix), db, limits);
+  stores.push(created);
+  await created.start();
+  return created;
+}
+
+async function objectKeys(name: string): Promise<string[]> {
+  const page = await s3.send(new ListObjectsV2Command({ Bucket: name }));
+  return (page.Contents ?? []).flatMap((object) => (object.Key === undefined ? [] : [object.Key]));
+}
+
+beforeAll(async () => {
+  minio = await startMinio();
+  database = await createTestDatabase();
+  db = createDatabase(database.url, 4, new JsonLogger('error'));
+  await migrateToLatest(db);
+  s3 = new S3Client({
+    region: 'us-east-1',
+    endpoint: `http://127.0.0.1:${String(minio.port)}`,
+    forcePathStyle: true,
+    credentials: { accessKeyId: MINIO_USER, secretAccessKey: MINIO_PASSWORD },
+  });
+});
+
+beforeEach(async () => {
+  // One database for every bucket of this file: each test starts with no usage.
+  await db.deleteFrom('blob_objects').execute();
+  await db.deleteFrom('blob_reservations').execute();
+});
+
+afterAll(async () => {
+  for (const created of stores) created.onModuleDestroy();
+  s3.destroy();
+  await db.destroy();
+  await database.drop();
+  minio.stop();
+});
+
+describe('S3BlobStore', () => {
+  it('writes, reads, streams and deletes by prefix', async () => {
+    const blobs = await store(await bucket(), {
+      maxObjectBytes: 1024,
+      maxSessionBytes: 4096,
+      maxStoreBytes: 4096,
+    });
+    await blobs.put('sessions/s1/a.txt', Buffer.from('one'));
+    await blobs.put('sessions/s1/b/c.txt', Buffer.from('two'));
+    await blobs.put('attachments/u/legacy', Buffer.from('old layout'));
+    expect((await blobs.get('sessions/s1/a.txt'))?.toString()).toBe('one');
+    expect(await blobs.get('sessions/s1/missing')).toBeNull();
+    expect(await blobs.open('sessions/s1/missing')).toBeNull();
+    const stream = await blobs.open('sessions/s1/b/c.txt');
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream ?? []) chunks.push(chunk as Buffer);
+    expect(Buffer.concat(chunks).toString()).toBe('two');
+
+    await blobs.deletePrefix('sessions/s1');
+    expect(await blobs.get('sessions/s1/a.txt')).toBeNull();
+    expect(await blobs.get('sessions/s1/b/c.txt')).toBeNull();
+    // A prefix that is itself a blob (attachments stored before their directory layout).
+    await blobs.deletePrefix('attachments/u/legacy');
+    expect(await blobs.get('attachments/u/legacy')).toBeNull();
+    // Deleting nothing is not an error.
+    await blobs.deletePrefix('sessions/none');
+    const rows = await db.selectFrom('blob_objects').select('key').execute();
+    expect(rows.map(({ key }) => key)).not.toContain('sessions/s1/a.txt');
+  });
+
+  it('refuses invalid keys and sizes', async () => {
+    const blobs = await store(await bucket());
+    await expect(blobs.put('../escape', Buffer.from('x'))).rejects.toThrow(/Invalid blob key/);
+    await expect(blobs.get('a//b')).rejects.toThrow(/Invalid blob key/);
+    await expect(blobs.deletePrefix('a/../b')).rejects.toThrow(/Invalid blob key/);
+    await expect(blobs.putStream('k', -1, (async function* () {})())).rejects.toThrow(RangeError);
+    await expect(blobs.put('k', Buffer.alloc(9))).rejects.toThrow(/object byte limit/);
+  });
+
+  it('stores nothing, and gives the bytes back, for a stream longer or shorter than declared', async () => {
+    const name = await bucket();
+    const blobs = await store(name);
+    async function* bytes(...parts: string[]): AsyncGenerator<Buffer> {
+      for (const part of parts) {
+        await sleep(0);
+        yield Buffer.from(part);
+      }
+    }
+    await expect(blobs.putStream('sessions/m/long', 2, bytes('ab', 'c'))).rejects.toThrow();
+    await expect(blobs.putStream('sessions/m/short', 3, bytes('ab'))).rejects.toThrow();
+    expect(await blobs.get('sessions/m/long')).toBeNull();
+    expect(await blobs.get('sessions/m/short')).toBeNull();
+    expect(await objectKeys(name)).toEqual([]);
+    expect(await db.selectFrom('blob_reservations').selectAll().execute()).toEqual([]);
+  });
+
+  it('publishes a blob only once the caller verified its end, small or multipart', async () => {
+    const name = await bucket();
+    const large = 20 * 1024 ** 2;
+    const blobs = await store(name, {
+      maxObjectBytes: 32 * 1024 ** 2,
+      maxSessionBytes: 64 * 1024 ** 2,
+      maxStoreBytes: 64 * 1024 ** 2,
+    });
+    /** Yields `size` bytes in 1 MiB chunks, then fails like a SHA-256 mismatch when told to. */
+    async function* checked(size: number, fail: boolean): AsyncGenerator<Buffer> {
+      for (let sent = 0; sent < size; sent += 1024 ** 2) {
+        await sleep(0);
+        yield Buffer.alloc(Math.min(1024 ** 2, size - sent), sent / 1024 ** 2);
+      }
+      if (fail) throw new Error('SHA-256 mismatch');
+    }
+    await expect(blobs.putStream('sessions/v/small', 1000, checked(1000, true))).rejects.toThrow(
+      'SHA-256 mismatch',
+    );
+    await expect(blobs.putStream('sessions/v/large', large, checked(large, true))).rejects.toThrow(
+      'SHA-256 mismatch',
+    );
+    expect(await objectKeys(name)).toEqual([]);
+    const uploads = await s3.send(new ListMultipartUploadsCommand({ Bucket: name }));
+    expect(uploads.Uploads ?? []).toEqual([]);
+    expect(await db.selectFrom('blob_reservations').selectAll().execute()).toEqual([]);
+
+    await blobs.putStream('sessions/v/large', large, checked(large, false));
+    const stored = await blobs.get('sessions/v/large');
+    expect(stored?.length).toBe(large);
+    expect(stored?.[0]).toBe(0);
+    expect(stored?.[large - 1]).toBe(19);
+    const row = await db
+      .selectFrom('blob_objects')
+      .select('bytes')
+      .where('key', '=', 'sessions/v/large')
+      .executeTakeFirstOrThrow();
+    expect(Number(row.bytes)).toBe(large);
+    // Exactly two parts, the last one empty: nothing more is sent.
+    await blobs.putStream('sessions/v/even', 16 * 1024 ** 2, checked(16 * 1024 ** 2, false));
+    expect((await blobs.get('sessions/v/even'))?.length).toBe(16 * 1024 ** 2);
+  });
+
+  it('holds the session and store limits across servers, writes in progress included', async () => {
+    const name = await bucket();
+    const a = await store(name);
+    const b = await store(name);
+    let start: () => void = () => undefined;
+    let resume: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    async function* slow(): AsyncGenerator<Buffer> {
+      yield Buffer.from('aaaa');
+      start();
+      await paused;
+      yield Buffer.from('aaaa');
+    }
+    // Server A writes 8 bytes of session s1, slowly.
+    const uploading = a.putStream('sessions/s1/slow', 8, slow());
+    try {
+      await started;
+      // Server B sees them reserved: 3 more bytes would pass the session's 10.
+      await expect(b.put('sessions/s1/more', Buffer.alloc(3))).rejects.toThrow(
+        /Session blob byte limit/,
+      );
+      await b.put('sessions/s1/more', Buffer.alloc(2));
+      await b.put('sessions/s2/x', Buffer.alloc(6));
+      // 8 + 2 + 6 = 16: the store is full for everybody.
+      await expect(a.put('sessions/s3/y', Buffer.alloc(1))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+      resume();
+      await uploading;
+      expect((await b.get('sessions/s1/slow'))?.toString()).toBe('aaaaaaaa');
+      // Published: counted once, as the key's row.
+      await expect(b.put('sessions/s3/y', Buffer.alloc(1))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+      // An overwrite reserves its bytes while the old object exists, as the
+      // local store does: the session (8 + 2) has no room for one more byte.
+      await expect(a.put('sessions/s1/slow', Buffer.alloc(1))).rejects.toThrow(
+        /Session blob byte limit/,
+      );
+      // A deletion gives the bytes back, on every server.
+      await b.deletePrefix('sessions/s1/more');
+      await a.put('sessions/s1/slow', Buffer.alloc(1));
+      // Then the old size no longer counts: 1 + 6 + 8 = 15.
+      await b.put('sessions/s3/y', Buffer.alloc(8));
+      await expect(a.put('sessions/s4/z', Buffer.alloc(2))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+      await a.deletePrefix('sessions/s3');
+      await b.put('sessions/s4/z', Buffer.alloc(8));
+    } finally {
+      resume();
+      await uploading.catch(() => undefined);
+    }
+  });
+
+  it('keeps one object and one row when writes to a key race', async () => {
+    const name = await bucket();
+    const blobs = await store(name, {
+      maxObjectBytes: 1024,
+      maxSessionBytes: 1024 * 64,
+      maxStoreBytes: 1024 * 64,
+    });
+    const values = Array.from({ length: 10 }, (_, i) => `value-${String(i)}`);
+    await Promise.all(values.map((value) => blobs.put('sessions/r/out', Buffer.from(value))));
+    expect(values).toContain((await blobs.get('sessions/r/out'))?.toString());
+    const rows = await db
+      .selectFrom('blob_objects')
+      .select(['key', 'bytes'])
+      .where('key', '=', 'sessions/r/out')
+      .execute();
+    expect(rows).toHaveLength(1);
+    expect(await db.selectFrom('blob_reservations').selectAll().execute()).toEqual([]);
+  });
+
+  it('stops counting a reservation its server never released', async () => {
+    const name = await bucket();
+    const blobs = await store(name);
+    await db
+      .insertInto('blob_reservations')
+      .values({
+        id: randomUUID(),
+        key: 'sessions/crashed/out',
+        session_id: 'crashed',
+        bytes: 16,
+        expires_at: sql<Date>`now() - interval '1 second'`,
+      })
+      .execute();
+    await blobs.put('sessions/live/out', Buffer.alloc(8));
+    expect(await db.selectFrom('blob_reservations').select('key').execute()).toEqual([]);
+  });
+
+  it('stores under the configured key prefix', async () => {
+    const name = await bucket();
+    const blobs = await store(
+      name,
+      { maxObjectBytes: 64, maxSessionBytes: 64, maxStoreBytes: 1024 },
+      'install-a/',
+    );
+    await blobs.put('sessions/p/out', Buffer.from('x'));
+    expect(await objectKeys(name)).toEqual(['install-a/sessions/p/out']);
+    await blobs.deletePrefix('sessions/p');
+    expect(await objectKeys(name)).toEqual([]);
+  });
+
+  it('refuses to start without its bucket', async () => {
+    const missing = new S3BlobStore(settings('orch-missing-bucket'), db, LIMITS);
+    stores.push(missing);
+    await expect(missing.start()).rejects.toThrow(/orch-missing-bucket is not reachable/);
+    await sleep(0);
+  });
+});

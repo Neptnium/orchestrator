@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import type { RunnerAuthErrorCode, RunnerCommand } from '@app/protocol';
+import type { RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
@@ -10,7 +10,11 @@ import {
   SANDBOX_STOP_EXPIRE_IN_SECONDS,
 } from '../jobs/jobs.service.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
-import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
+import {
+  checkRunnerGrant,
+  type RunnerGrant,
+  type RunnerGrantRefusal,
+} from '../sandboxes/runner-tokens.js';
 
 /** A runner command without its id, as built by callers. */
 export type NewRunnerCommand = RunnerCommand extends infer C
@@ -258,10 +262,10 @@ export class CommandsService {
    *   recorded), otherwise null.
    */
   settleFromRunner(
-    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
     commandId: string,
     error: string | null,
-  ): Promise<RunnerAuthErrorCode | null> {
+  ): Promise<RunnerGrantRefusal | null> {
     return this.db.transaction().execute(async (tx) => {
       const refusal = await checkRunnerGrant(tx, grant, true);
       if (refusal !== null) return refusal;
