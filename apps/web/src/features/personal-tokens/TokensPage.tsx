@@ -1,5 +1,6 @@
 import {
   CreatedPersonalTokenSchema,
+  MAX_PERSONAL_TOKEN_EXPIRY_DAYS,
   PERSONAL_TOKEN_SCOPES,
   PersonalTokenListSchema,
   type PersonalToken,
@@ -141,7 +142,7 @@ function TokenForm({ onCreated }: { onCreated: () => void }) {
       const result = await apiJson('POST', PATH, CreatedPersonalTokenSchema, {
         name,
         scopes,
-        expiresAt: new Date(Date.now() + Number(days) * 86_400_000).toISOString(),
+        expiresInDays: Number(days),
       });
       setToken(result.token);
       setCopied(false);
@@ -235,7 +236,9 @@ function TokenForm({ onCreated }: { onCreated: () => void }) {
             <option value="7">7 days</option>
             <option value="30">30 days</option>
             <option value="90">90 days</option>
-            <option value="365">365 days</option>
+            <option value={MAX_PERSONAL_TOKEN_EXPIRY_DAYS}>
+              {MAX_PERSONAL_TOKEN_EXPIRY_DAYS} days
+            </option>
           </select>
         </label>
       </div>

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PERSONAL_TOKEN_PREFIX, PERSONAL_TOKENS_SETTINGS_PAGE_PATH } from '@app/protocol';
+import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { field, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click } from '../../../test/dom';
@@ -23,7 +24,7 @@ it('opens Tokens from user settings and shows the value only until dismissed', a
     lastUsedAt: null,
   };
   let created = false;
-  const { router } = await renderApp({
+  const { router, requests } = await renderApp({
     route: '/',
     respond: (request) => {
       if (request.pathname !== '/api/auth/tokens') return undefined;
@@ -41,9 +42,17 @@ it('opens Tokens from user settings and shows the value only until dismissed', a
   ).toBe('page');
   typeInto(field<HTMLInputElement>('Name')!, metadata.name);
   click(named<HTMLLabelElement>('label', 'project.read')!);
+  const expiry = document.querySelector<HTMLSelectElement>('label select')!;
+  act(() => {
+    expiry.value = '365';
+    expiry.dispatchEvent(new Event('change', { bubbles: true }));
+  });
   click(named<HTMLButtonElement>('button', 'Create token')!);
   const input = await waitFor(() => field<HTMLInputElement>('Token value'));
   expect(input.value === credential).toBe(true);
+  expect(
+    requests.find(({ method, path }) => method === 'POST' && path === '/api/auth/tokens')?.body,
+  ).toEqual({ name: metadata.name, scopes: ['project.read'], expiresInDays: 365 });
   click(named<HTMLButtonElement>('button', 'Done')!);
   expect(field('Token value')).toBeNull();
   expect(await waitFor(() => named('button', 'Revoke Build status'))).toBeTruthy();

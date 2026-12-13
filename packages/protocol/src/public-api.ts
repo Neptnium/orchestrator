@@ -58,8 +58,10 @@ export function personalTokenRouteScope(
   return routeScopes.get(`${method === 'HEAD' ? 'GET' : method} ${path}`);
 }
 
-/** Input for creating a personal access token. */
-export const CreatePersonalTokenSchema = z.strictObject({
+/** Longest supported lifetime of a new personal access token, in 24-hour days. */
+export const MAX_PERSONAL_TOKEN_EXPIRY_DAYS = 365;
+
+const personalTokenFields = z.strictObject({
   name: z.string().trim().min(1).max(100),
   scopes: z
     .array(PersonalTokenScopeSchema)
@@ -70,8 +72,15 @@ export const CreatePersonalTokenSchema = z.strictObject({
         scopes.every((scope) => PERSONAL_TOKEN_SCOPES.includes(scope)),
       'Choose distinct scopes supported by the HTTP API',
     ),
-  expiresAt: TimestampSchema,
 });
+
+/** Input with either an absolute expiry or a lifetime measured by the server. */
+export const CreatePersonalTokenSchema = z.union([
+  personalTokenFields.extend({ expiresAt: TimestampSchema }),
+  personalTokenFields.extend({
+    expiresInDays: z.number().int().min(1).max(MAX_PERSONAL_TOKEN_EXPIRY_DAYS),
+  }),
+]);
 
 /** Input for creating a personal access token. */
 export type CreatePersonalToken = z.infer<typeof CreatePersonalTokenSchema>;

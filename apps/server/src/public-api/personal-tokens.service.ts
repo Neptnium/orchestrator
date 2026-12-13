@@ -10,6 +10,7 @@ import {
 import {
   type CreatedPersonalToken,
   type CreatePersonalToken,
+  MAX_PERSONAL_TOKEN_EXPIRY_DAYS,
   type Me,
   PERSONAL_TOKEN_PREFIX,
   type PersonalToken,
@@ -23,7 +24,8 @@ import type { PersonalAccessTokensTable } from './public-api-tables.js';
 
 const metadata = ['id', 'name', 'scopes', 'created_at', 'expires_at', 'last_used_at'] as const;
 const tokenPattern = new RegExp(`^${PERSONAL_TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
-const MAX_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
+const DAY_MS = 86_400_000;
+const MAX_EXPIRY_MS = MAX_PERSONAL_TOKEN_EXPIRY_DAYS * DAY_MS;
 
 type TokenMetadata = Pick<Selectable<PersonalAccessTokensTable>, (typeof metadata)[number]>;
 
@@ -53,10 +55,16 @@ export class PersonalTokensService {
    * @returns The token and its metadata.
    */
   async create(user: Me, input: CreatePersonalToken): Promise<CreatedPersonalToken> {
-    const expiry = new Date(input.expiresAt);
-    const lifetime = expiry.getTime() - Date.now();
+    const now = Date.now();
+    const expiry =
+      'expiresInDays' in input
+        ? new Date(now + input.expiresInDays * DAY_MS)
+        : new Date(input.expiresAt);
+    const lifetime = expiry.getTime() - now;
     if (lifetime <= 0 || lifetime > MAX_EXPIRY_MS) {
-      throw new BadRequestException('Expiry must be within the next 365 days');
+      throw new BadRequestException(
+        `Expiry must be within the next ${MAX_PERSONAL_TOKEN_EXPIRY_DAYS} days`,
+      );
     }
     const token = PERSONAL_TOKEN_PREFIX + randomToken();
     const row = await this.db

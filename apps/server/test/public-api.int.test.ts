@@ -157,6 +157,31 @@ it('refuses expired tokens and charges a shared quota for admitted Bearer creden
   expect((await call()).status).toBe(401);
 });
 
+it('calculates the longest supported expiry from the server clock', async () => {
+  const request = { name: 'Annual status token', scopes: ['account.read'] };
+  const maxExpiryMs = 365 * 86_400_000;
+  const before = Date.now();
+  const created = await test.api.json<CreatedPersonalToken>('POST', TOKENS, {
+    ...request,
+    expiresInDays: 365,
+  });
+  const expiresAt = Date.parse(created.expiresAt);
+  expect(expiresAt).toBeGreaterThanOrEqual(before + maxExpiryMs);
+  expect(expiresAt).toBeLessThanOrEqual(Date.now() + maxExpiryMs);
+
+  for (const expiry of [
+    { expiresInDays: 366 },
+    { expiresInDays: 0 },
+    {},
+    {
+      expiresInDays: 365,
+      expiresAt: created.expiresAt,
+    },
+  ]) {
+    expect((await test.api.request('POST', TOKENS, { ...request, ...expiry })).status).toBe(400);
+  }
+});
+
 it('queues selected project events once with the producer transaction', async () => {
   const project = await createProject(test.api);
   const path = `/api/projects/${project.id}/webhooks`;

@@ -20,11 +20,11 @@ their next authentication check.
 
 Cookie-authenticated users can also manage their own tokens through the API.
 
-| Method and path               | Description                                                                                                                                                                 |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/auth/tokens`        | List token metadata, including `lastUsedAt` and `expiresAt`.                                                                                                                |
-| `POST /api/auth/tokens`       | Send `{ "name": "...", "scopes": ["project.read"], "expiresAt": "..." }`. The expiry is an ISO 8601 timestamp within the next 365 days. The response includes `token` once. |
-| `DELETE /api/auth/tokens/:id` | Revoke that token and remove it from the list.                                                                                                                              |
+| Method and path               | Description                                                                                                                                                                                                                        |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/auth/tokens`        | List token metadata, including `lastUsedAt` and `expiresAt`.                                                                                                                                                                       |
+| `POST /api/auth/tokens`       | Send `name` and `scopes` with exactly one expiry field. Use an ISO 8601 `expiresAt` within the next 365 days, or send `expiresInDays` as a whole number from 1 to 365 to use the server clock. The response includes `token` once. |
+| `DELETE /api/auth/tokens/:id` | Revoke that token and remove it from the list.                                                                                                                                                                                     |
 
 An invalid, expired or revoked Bearer token receives 401. A valid token with
 insufficient scope receives 403. An inaccessible project or session receives
