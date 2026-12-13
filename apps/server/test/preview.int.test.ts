@@ -236,17 +236,46 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
     .insertInto('organization_members')
     .values({ organization_id: organizationId, user_id: id, role: 'viewer' })
     .execute();
-  const viewerGrant = await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders);
-  expect(viewerGrant.status).toBe(201);
-  const viewerAddress = new URL(((await viewerGrant.json()) as PreviewGrant).url);
-  const viewerCookie = await redeem(viewerAddress);
-  expect((await previewRequest(b, viewerAddress, '/', { cookie: viewerCookie })).status).toBe(200);
+  expect((await other.request('GET', `${path}/ports`, undefined, otherHeaders)).status).toBe(200);
+  expect((await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders)).status).toBe(
+    403,
+  );
+
   await databaseConnection
-    .deleteFrom('organization_members')
+    .updateTable('organization_members')
+    .set({ role: 'member' })
     .where('organization_id', '=', organizationId)
     .where('user_id', '=', id)
     .execute();
-  expect((await previewRequest(b, viewerAddress, '/', { cookie: viewerCookie })).status).toBe(401);
+  const memberGrant = await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders);
+  expect(memberGrant.status).toBe(201);
+  const memberAddress = new URL(((await memberGrant.json()) as PreviewGrant).url);
+  const pendingGrant = await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders);
+  expect(pendingGrant.status).toBe(201);
+  const pendingAddress = new URL(((await pendingGrant.json()) as PreviewGrant).url);
+  const memberCookie = await redeem(memberAddress);
+  expect((await previewRequest(b, memberAddress, '/', { cookie: memberCookie })).status).toBe(200);
+
+  await databaseConnection
+    .updateTable('organization_members')
+    .set({ role: 'viewer' })
+    .where('organization_id', '=', organizationId)
+    .where('user_id', '=', id)
+    .execute();
+  expect(
+    (await previewRequest(a, pendingAddress, pendingAddress.pathname + pendingAddress.search))
+      .status,
+  ).toBe(401);
+  expect((await previewRequest(b, memberAddress, '/', { cookie: memberCookie })).status).toBe(401);
+  expect(
+    (await previewRequest(b, memberAddress, '/downgraded', { cookie: memberCookie }, 'POST'))
+      .status,
+  ).toBe(401);
+  expect(
+    runner.received.some(
+      (message) => message.type === 'preview.open' && message.path === '/downgraded',
+    ),
+  ).toBe(false);
 
   const client = new ApiClient(b.url);
   await client.login();

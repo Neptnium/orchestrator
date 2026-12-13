@@ -8,7 +8,7 @@ export default {
       label: 'Preview',
       icon: 'terminal',
       order: 50,
-      permission: 'session.read',
+      permission: 'session.preview',
       Component: PreviewPanel,
       fill: true,
       wide: true,

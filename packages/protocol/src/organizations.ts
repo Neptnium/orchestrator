@@ -1018,8 +1018,8 @@ export interface ActionRule {
  * - `viewer` reads what the server stores and redacts (the board, the
  *   timelines, pull requests, reviews, the list and metadata of
  *   artifacts), never raw sandbox content (workspace files, the live
- *   browser, an artifact's bytes, stored as uploaded), which may hold
- *   secret values a setup script or an agent wrote. A project creator
+ *   browser, uploaded artifact bytes, and dev-server previews), which may
+ *   hold secret values a setup script or an agent wrote. A project creator
  *   retains access management even after a role downgrade.
  * - `member` does the work: sessions, prompts, permission answers, pull
  *   requests, reviews, on any session of the project (not only their own).
@@ -1054,10 +1054,10 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
   },
   'session.preview': {
     scope: 'project',
-    minimumRole: 'viewer',
+    minimumRole: 'member',
     instanceAdmin: false,
     writes: true,
-    summary: 'Open a private dev-server preview of a readable session and send HTTP requests to it',
+    summary: 'Open a private dev-server preview and send HTTP requests to the sandbox',
   },
   'session.workspace.read': {
     scope: 'project',

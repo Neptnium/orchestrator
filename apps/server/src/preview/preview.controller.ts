@@ -49,7 +49,7 @@ export class PreviewController {
   }
 
   /** Issues a short-lived navigation grant for a reported port.
-   * @param user - Authenticated user with session read access.
+   * @param user - Authenticated user with permission to open a session preview.
    * @param id - Session id.
    * @param body - Requested port.
    * @param request - Carries the browser origin and login cookie.

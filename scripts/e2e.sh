@@ -162,14 +162,18 @@ cat > "$BACKUP_TEMP/restore.compose.yml" <<YAML
 services:
   server:
     image: $PROJECT-server:local
+    # The recovery fixture only calls the app listener. The primary stack
+    # keeps the published preview port while this stack runs alongside it.
+    ports: !override
+      - '127.0.0.1:0:3000'
 YAML
 restore_compose() {
   ORCH_APP_SLUG="$RESTORE_PROJECT" ORCH_SANDBOX_IMAGE="$PROJECT-sandbox:local" \
-    ORCH_HTTP_PORT=127.0.0.1:0 docker compose -p "$RESTORE_PROJECT" --env-file /dev/null \
+    docker compose -p "$RESTORE_PROJECT" --env-file /dev/null \
     -f "$COMPOSE_FILE" -f "$BACKUP_TEMP/restore.compose.yml" "$@"
 }
 ORCH_APP_SLUG="$RESTORE_PROJECT" ORCH_SANDBOX_IMAGE="$PROJECT-sandbox:local" \
-  ORCH_HTTP_PORT=127.0.0.1:0 "$ROOT/scripts/restore.sh" "$backup" \
+  "$ROOT/scripts/restore.sh" "$backup" \
   -p "$RESTORE_PROJECT" --env-file /dev/null -f "$BACKUP_TEMP/restore.compose.yml"
 restore_compose up -d --no-build --pull never
 check_resources audit "$RESTORE_PROJECT"

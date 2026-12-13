@@ -68,9 +68,11 @@ outbound WebSocket.
 
 ## Threat model
 
-- **Credential theft.** A user with session read access, including an
-  organization viewer, can mint a signed navigation grant. It expires in 60 seconds and is consumed atomically in
-  Postgres. Treat the URL as a bearer credential until it is redeemed.
+- **Credential theft.** Project previews require the organization member role
+  or higher because they expose raw sandbox content and can change sandbox
+  state. Personal session previews require ownership. An authorized user can
+  mint a signed navigation grant that expires in 60 seconds and is consumed
+  atomically in Postgres. Treat the URL as a bearer credential until it is redeemed.
   Redemption redirects to a clean path and sets a 20-minute host-only,
   `HttpOnly`, `Secure`, partitioned cookie. The cookie is bound to the
   issuing login, session, sandbox generation, port and origin. The

@@ -120,17 +120,24 @@ describe('authorization matrix', () => {
     }
   });
 
-  it('limits viewer writes to private previews', () => {
-    const allowedWrites = AUTHORIZATION_ACTIONS.filter(
-      (action) => AUTHORIZATION_MATRIX[action].writes && isAllowed(actor('viewer'), action),
-    );
-    expect(allowedWrites).toEqual(['session.preview']);
+  it('never lets a viewer write', () => {
+    for (const action of AUTHORIZATION_ACTIONS) {
+      const rule = AUTHORIZATION_MATRIX[action];
+      if (rule.writes) {
+        expect(rule.minimumRole, action).not.toBe('viewer');
+        expect(isAllowed(actor('viewer'), action), action).toBe(false);
+      }
+    }
+    const viewerMay = AUTHORIZATION_ACTIONS.filter((action) => isAllowed(actor('viewer'), action));
+    expect(viewerMay.length).toBeGreaterThan(0);
+    for (const action of viewerMay) expect(AUTHORIZATION_MATRIX[action].writes, action).toBe(false);
   });
 
-  it('gives viewers session reads and private previews with the existing raw content restrictions', () => {
+  it('limits raw sandbox content and preview access to members', () => {
     expect(isAllowed(actor('viewer'), 'project.read')).toBe(true);
     expect(isAllowed(actor('viewer'), 'session.read')).toBe(true);
-    expect(isAllowed(actor('viewer'), 'session.preview')).toBe(true);
+    expect(isAllowed(actor('viewer'), 'session.preview')).toBe(false);
+    expect(isAllowed(actor('member'), 'session.preview')).toBe(true);
     expect(isAllowed(actor('viewer'), 'organization.read')).toBe(true);
     expect(isAllowed(actor('viewer'), 'session.workspace.read')).toBe(false);
     expect(isAllowed(actor('viewer'), 'session.browser.view')).toBe(false);
@@ -341,18 +348,11 @@ describe('route access', () => {
     }
   });
 
-  it('allows viewers to issue and redeem their own grants and send preview requests', () => {
-    const permitted = ROUTE_ACCESS.filter(
-      (route) =>
-        route.action !== null &&
-        (route.method !== 'GET' || route.callback) &&
-        isAllowed(actor('viewer'), route.action),
-    ).map((route) => `${route.method} ${route.path}`);
-    expect(permitted).toEqual([
-      'POST /api/sessions/:id/preview/grants',
-      `GET ${PREVIEW_GRANT_PATH}`,
-      'ALL /*previewPath',
-    ]);
+  it('never lets a viewer through a mutating route that checks an action', () => {
+    for (const route of ROUTE_ACCESS) {
+      if ((route.method === 'GET' && !route.callback) || route.action === null) continue;
+      expect(isAllowed(actor('viewer'), route.action), `${route.method} ${route.path}`).toBe(false);
+    }
   });
 
   it('covers the actions the routes need, and keeps project-scoped paths unchanged', () => {

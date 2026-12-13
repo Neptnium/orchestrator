@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, waitFor } from '../../../../../test/app';
 import { cleanup, click } from '../../../../../test/dom';
 import { workerBySlug } from '../../../../../test/fixtures/v2';
+import { organizationAccount } from '../../../../../test/fixtures/v2/organizations/data';
 import { json } from '../../../../../test/fixtures/v2/responses';
 
 const sessionId = workerBySlug('sleigh-bus').summary.id;
@@ -31,6 +32,17 @@ it('shows the empty port list without requesting an access grant', async () => {
   await waitFor(() => hasText('Start a dev server in the sandbox to see it here.'));
   expect(document.querySelector('iframe')).toBeNull();
   expect(app.requests.some((request) => request.path.endsWith('/preview/grants'))).toBe(false);
+});
+
+it('keeps the saved Preview tab closed for a viewer', async () => {
+  openPanel();
+  const app = await renderApp({
+    route: path,
+    mock: { organizationAccount: organizationAccount('viewer') },
+  });
+  expect(named('button', 'Preview')).toBeNull();
+  expect(document.querySelector('iframe')).toBeNull();
+  expect(app.requests.some((request) => request.path.includes('/preview/'))).toBe(false);
 });
 
 it('switches ports, reloads the iframe and opens a separate one-use grant in a new tab', async () => {
