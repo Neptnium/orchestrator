@@ -6,6 +6,7 @@ import {
   type FakeOAuthToken,
   type FakeProject,
 } from '../../test/fake-gitlab.js';
+import { ServerSecrets } from '../common/secrets.js';
 import { GitHostError, type GitHostErrorKind } from '../git-host/git-host-provider.js';
 import {
   GITLAB_PROJECT_TOKEN_USERNAME,
@@ -15,6 +16,7 @@ import {
   gitLabTokenExpiry,
   type GitLabTokenSource,
 } from './gitlab-git-host-provider.js';
+import { GITLAB_SECRET_FORMATS } from './gitlab-token-formats.js';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -656,5 +658,26 @@ describe('gitLabTokenExpiry', () => {
     expect(at('2026-12-13T22:00:00Z')).toBe('2026-12-14');
     const expiry = gitLabTokenExpiry(Date.parse('2026-12-13T23:30:00Z')).expiresAt.getTime();
     expect(expiry - Date.parse('2026-12-13T23:30:00Z')).toBeLessThanOrEqual(DAY + 2 * HOUR);
+  });
+});
+
+describe('GitLab secret formats', () => {
+  it('redacts the tokens and secrets GitLab issues without having seen them', async () => {
+    const registry = new ServerSecrets();
+    for (const format of GITLAB_SECRET_FORMATS) registry.addFormat(format);
+    const gitlab = provider({ pushConfinement: 'no_internal_visibility' });
+    const read = await gitlab.issueRepositoryCredential({
+      repository: repo,
+      permissions: { contents: 'read' },
+    });
+    const write = await gitlab.issueRepositoryCredential({
+      repository: repo,
+      permissions: { contents: 'write' },
+    });
+    const secret = fake.addApplication({ redirectUri: 'https://app.example/cb' }).secret;
+    for (const value of [read.token, write.token, secret]) {
+      expect(registry.redact(`password=${value}\n`)).toBe('password=[redacted]\n');
+      expect(registry.redactPartialTail(`cut ${value.slice(0, 9)}`)).toBe('cut [redacted]');
+    }
   });
 });
