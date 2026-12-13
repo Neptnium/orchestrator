@@ -11,6 +11,7 @@ import {
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { type DbOrTx, type Tx, pgBossAdapter } from '../db/database.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { withShortLivedClient } from '../db/short-lived-client.js';
 
 /** Payloads of every background job, by queue name. */
 export interface JobPayloads {
@@ -58,6 +59,20 @@ export interface JobPayloads {
 
 /** Name of a job queue. */
 export type JobName = keyof JobPayloads;
+
+/** Job counts of one queue, as pg-boss last counted them (its monitor, every minute). */
+export interface QueueCounts {
+  /** Queue name. */
+  name: string;
+  /** Jobs waiting: ready now, deferred to later or blocked. */
+  queued: number;
+  /** Of the queued ones, those deferred to a later time. */
+  deferred: number;
+  /** Jobs being handled. */
+  active: number;
+  /** Failed jobs still retained (a rolling count, bounded by retention). */
+  failed: number;
+}
 
 /**
  * Seconds an attempt of `sandbox.stop` may run; a session with cleanup
@@ -125,7 +140,14 @@ export class JobsService {
    * @throws Error when the database is unreachable.
    */
   async start(): Promise<void> {
-    const boss = new PgBoss({ connectionString: this.config.databaseUrl, max: 4 });
+    const boss = new PgBoss({
+      connectionString: this.config.databaseUrl,
+      max: 4,
+      // pg-boss makes the job spans itself (send, process, complete) with the
+      // global tracer provider, and stores the trace context on each job so
+      // the span that handles it continues the trace that queued it.
+      openTelemetry: this.config.tracing === null ? { enabled: false } : { propagateContext: true },
+    });
     boss.on('error', (error: unknown) => {
       this.logger.error('pg-boss error', { error: String(error) });
     });
@@ -308,6 +330,32 @@ export class JobsService {
    */
   previewSchedule(cron: string, options: PreviewScheduleOptions): Date[] {
     return this.requireBoss().previewSchedule(cron, options);
+  }
+
+  /**
+   * Reads the job counts of the server's queues, as pg-boss's monitor last
+   * stored them in its `queue` table.
+   *
+   * @remarks
+   * On a short-lived connection of its own (`withShortLivedClient`), not
+   * through pg-boss, whose API has no deadline and whose four connections
+   * run the workers. The columns are those `getQueues()` reads, in the
+   * schema of the exact pg-boss version pinned.
+   *
+   * @param timeoutMs - Limit of connecting and of the query.
+   * @returns One entry per queue.
+   * @throws Error when the database does not answer in time.
+   */
+  queueCounts(timeoutMs: number): Promise<QueueCounts[]> {
+    return withShortLivedClient(this.config.databaseUrl, timeoutMs, async (client) => {
+      const { rows } = await client.query<QueueCounts>(
+        `select name, queued_count as queued, deferred_count as deferred,
+           active_count as active, failed_count as failed
+         from pgboss.queue where name = any($1::text[]) order by name`,
+        [Object.keys(QUEUES)],
+      );
+      return rows;
+    });
   }
 
   /** Stops workers gracefully (waits for running jobs, bounded) and closes the pool. */

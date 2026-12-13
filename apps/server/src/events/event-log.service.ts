@@ -39,6 +39,8 @@ const HISTORY_BUDGET_EXCEEDED = 'Session history byte budget exceeded.';
 export interface IngestResult {
   /** Every event with `seq <= upToSeq` is stored: the value to ack. */
   upToSeq: number;
+  /** Events of the batch this call stored (resent duplicates and refused ones excluded). */
+  stored: number;
   /** Set when the server no longer accepts events for this session (terminal or unknown). */
   closedReason: string | null;
   /** True when the batch skipped a seq: the runner must resynchronise. */
@@ -191,6 +193,7 @@ export class EventLogService {
     ) {
       return {
         upToSeq: 0,
+        stored: 0,
         closedReason: null,
         gap: false,
         rejected: 'Runners may not supply blob references',
@@ -207,6 +210,7 @@ export class EventLogService {
     const skewSeconds = this.config.runnerClockSkewSeconds;
     const latest = Date.now() + skewSeconds * 1000;
     const nothing = {
+      stored: 0,
       gap: false,
       changed: false,
       reviewWorkerId: null as string | null,
@@ -462,6 +466,7 @@ export class EventLogService {
         return {
           ...nothing,
           upToSeq: lastSeq,
+          stored: lastSeq - session.last_seq,
           closedReason: rejected,
           rejected,
           gap,
@@ -484,6 +489,7 @@ export class EventLogService {
     }
     return {
       upToSeq: result.upToSeq,
+      stored: result.stored,
       closedReason: result.closedReason,
       gap: result.gap,
       rejected: result.rejected,

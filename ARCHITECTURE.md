@@ -17,7 +17,9 @@ for people and coding agents changing the code. Wire formats are in
                           │
                           ├──▶ Postgres (only source of truth, pg-boss jobs)
                           ├──▶ socket proxy ──▶ Docker Engine ──▶ sandbox containers
-                          └──▶ git host (GitHub App, optional) ──webhook──▶ /api/webhooks/github
+                          ├──▶ git host (GitHub App, optional) ──webhook──▶ /api/webhooks/github
+                          └──▶ OTLP collector (traces, optional)
+ Prometheus (optional) ──▶ /api/metrics (bearer token) or its own metrics port
 ```
 
 | Component     | Path                | Role                                                                                                                  |
@@ -375,6 +377,34 @@ pictures to the viewers of another session. Then the stream's rate cap
 (`FrameRateLimiter`). At most four viewers per
 session and eight requests waiting per runner connection.
 
+## Observability
+
+Details, the metric list and a dashboard: docs/observability.md.
+
+- **Metrics** (`apps/server/src/observability`). Prometheus instruments in a
+  registry per server module (`Metrics`), with low-cardinality labels only
+  (route templates, status codes, protocol enums; never an id). Counters
+  live in the instance's memory, which is acceptable for metrics: they
+  restart at zero with the process, as Prometheus expects, and hold no
+  state the product needs. Everything that describes the installation
+  (sandboxes and sessions by status, the command outbox, job queues) is read
+  from Postgres and pg-boss at scrape time, so every instance reports the
+  same values and nothing is cached between scrapes. Served only when
+  configured: `GET /api/metrics` with a bearer token, or a listener of its
+  own (`ORCH_METRICS_*`).
+- **Traces**. OpenTelemetry, off unless `ORCH_TRACING_OTLP_ENDPOINT` is set;
+  then `main.ts` loads the SDK before the server and registers it
+  process-wide. Spans: each HTTP request (a new trace, whatever the client
+  sent), each Postgres query inside a span (through Kysely's query hook),
+  each GitHub or GitLab call, each runner message and command, and pg-boss's
+  own job spans; a job carries the trace context of the request that queued
+  it. Log lines inside a sampled span carry `trace_id` and `span_id`.
+- **Health**. `/api/health/live` never touches the database;
+  `/api/health/ready` checks that Postgres answers and that every migration
+  of the build is applied, and is what the compose healthcheck asks.
+- **Runners** report no metrics of their own; what is not measured is listed
+  in docs/observability.md.
+
 ## Security model (tonight)
 
 - **Users**: one admin, password hashed with scrypt, opaque random session
@@ -668,6 +698,15 @@ session and eight requests waiting per runner connection.
   registered with the redactor before the server stores or serves it. A
   value shorter than 8 characters cannot be redacted. See
   apps/server/README.md for rotating or losing the key.
+- **Metrics and traces**: never public by default. `GET /api/metrics` exists
+  only with `ORCH_METRICS_TOKEN` and is compared in constant time; the login
+  cookie does not open it. The separate metrics listener binds to
+  `127.0.0.1` by default, and a wildcard address requires the token, since
+  sandboxes share a network with the server. Metric labels hold no id. The
+  token and the OTLP headers are redacted from logs. Spans hold route
+  templates, paths with ids, SQL text without its parameters (redacted) and
+  git host URLs without query strings; no trace context is taken from
+  clients or sent to git hosts.
 - **Redaction**: the runner replaces known secret environment values,
   including its own token, in logs and outgoing frames. The server redacts
   configured secrets (including credential environment variables, admin and

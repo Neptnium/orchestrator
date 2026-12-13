@@ -9,6 +9,7 @@ import { CompiledQuery } from 'kysely';
 import { RunnerGateway } from '../../dist/runner-gateway/runner-gateway.js';
 import { JsonLogger } from '../../dist/common/logger.js';
 import { createDatabase } from '../../dist/db/database.js';
+import { Metrics } from '../../dist/observability/metrics.js';
 
 const logger = new JsonLogger('error');
 
@@ -23,6 +24,10 @@ if (process.argv[2] === 'upgrade') {
     null,
     { runnerChunks: { maxEventBytes: 4096, maxTotalBytes: 8192 } },
     logger,
+    null,
+    null,
+    null,
+    new Metrics(),
   );
   gateway.attach(server);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

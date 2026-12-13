@@ -1,4 +1,4 @@
-import { CompiledQuery, Kysely, PostgresDialect, type Transaction } from 'kysely';
+import { CompiledQuery, Kysely, type LogConfig, PostgresDialect, type Transaction } from 'kysely';
 import { type Migration, Migrator } from 'kysely/migration';
 import pg from 'pg';
 import * as initial from './migrations/0001-initial.js';
@@ -77,6 +77,21 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0026-model-gateway': modelGateway,
 };
 
+/** Connection counts of a database handle's pool, for the metrics. */
+export interface PoolStats {
+  /** Open connections, idle or in use. */
+  total: number;
+  /** Open connections nobody holds. */
+  idle: number;
+  /** Queries waiting for a connection. */
+  waiting: number;
+  /** Size limit of the pool. */
+  max: number;
+}
+
+/** The pool behind each handle {@link createDatabase} made. */
+const pools = new WeakMap<Db, pg.Pool>();
+
 /** Receives errors of idle pooled connections. */
 export interface PoolErrorLogger {
   /** Logs a warning with structured fields. */
@@ -100,12 +115,14 @@ export interface PoolErrorLogger {
  * @param connectionString - Postgres connection string.
  * @param maxConnections - Pool size.
  * @param logger - Where idle-connection errors are logged.
+ * @param log - Kysely's query hook, for query spans (`traceQuery`); none by default.
  * @returns The database handle; call `destroy()` to close the pool.
  */
 export function createDatabase(
   connectionString: string,
   maxConnections = 10,
   logger?: PoolErrorLogger,
+  log?: LogConfig,
 ): Db {
   const pool = new pg.Pool({ connectionString, max: maxConnections });
   pool.on('connect', (client) => {
@@ -118,7 +135,29 @@ export function createDatabase(
   pool.on('error', () => {
     // Re-emitted from an idle client, whose own listener logged it.
   });
-  return new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
+  const db = new Kysely<Database>({
+    dialect: new PostgresDialect({ pool }),
+    ...(log === undefined ? {} : { log }),
+  });
+  pools.set(db, pool);
+  return db;
+}
+
+/**
+ * Reads the connection counts of a handle's pool.
+ *
+ * @param db - A handle made by {@link createDatabase}.
+ * @returns The counts, or null for a handle made elsewhere.
+ */
+export function poolStats(db: Db): PoolStats | null {
+  const pool = pools.get(db);
+  if (pool === undefined) return null;
+  return {
+    total: pool.totalCount,
+    idle: pool.idleCount,
+    waiting: pool.waitingCount,
+    max: pool.options.max,
+  };
 }
 
 /**

@@ -18,6 +18,7 @@ import { sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
+import { Metrics } from '../observability/metrics.js';
 import {
   GitHostError,
   type ProviderTokenRef,
@@ -194,12 +195,14 @@ export class GitCredentialsService {
     @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
     @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly revocations: SandboxTokenRevocations,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(Metrics) private readonly metrics: Metrics,
   ) {
     this.logger = logger.child('git-credentials');
   }
 
   /**
-   * Answers a runner's credential request.
+   * Answers a runner's credential request, and counts its outcome
+   * (`orch_git_credential_issuances_total`).
    *
    * @param sandboxId - Sandbox of the runner token (authenticated).
    * @param sessionId - Session git works for, as the request names it.
@@ -208,6 +211,23 @@ export class GitCredentialsService {
    * @throws GitCredentialRefusal with the code to answer.
    */
   async issue(
+    sandboxId: string,
+    sessionId: string,
+    request: GitCredentialRequest,
+  ): Promise<GitCredentialResponse> {
+    const { operation } = request;
+    try {
+      const answer = await this.answer(sandboxId, sessionId, request);
+      this.metrics.gitCredentialIssuances.inc({ operation, outcome: 'issued' });
+      return answer;
+    } catch (error) {
+      const outcome = error instanceof GitCredentialRefusal ? error.code : 'internal';
+      this.metrics.gitCredentialIssuances.inc({ operation, outcome });
+      throw error;
+    }
+  }
+
+  private async answer(
     sandboxId: string,
     sessionId: string,
     request: GitCredentialRequest,

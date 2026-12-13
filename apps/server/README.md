@@ -39,6 +39,8 @@ through the socket proxy.
 | `src/git-credentials/`   | Git credentials for sandboxes: the runner route, rules, limit, record                                            |
 | `src/agent-credentials/` | `AgentCredentialProvider` interface, server-environment implementation, sealing to the sandbox key, runner route |
 | `src/model-gateway/`     | Model gateway: relay to the vendor APIs, gateway tokens, retention                                               |
+| `src/observability/`     | Prometheus metrics and their endpoints, OpenTelemetry spans and export (docs/observability.md)                   |
+| `src/health/`            | Liveness and readiness probes                                                                                    |
 | `test/`                  | Integration harness: test Postgres, stub provider, scripted runner,                                              |
 |                          | fake GitHub server (`fake-github.ts`)                                                                            |
 

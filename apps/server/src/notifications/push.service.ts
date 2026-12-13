@@ -18,6 +18,7 @@ import { hashToken } from '../common/crypto.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
+import { Metrics, type PushDeliveryOutcome } from '../observability/metrics.js';
 import { NotificationsService, toNotification } from './notifications.service.js';
 import {
   generateVapid,
@@ -41,6 +42,7 @@ export class PushService {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(PushTransport) private readonly transport: PushTransport,
+    @Inject(Metrics) private readonly metrics: Metrics,
   ) {
     this.encryptionKey =
       config.push.encryptionKey === null
@@ -214,6 +216,7 @@ export class PushService {
     } catch (error) {
       status = error instanceof PushEndpointRejected ? 400 : 503;
     }
+    this.metrics.notificationDeliveries.inc({ channel: 'web_push', outcome: pushOutcome(status) });
     if (status === 404 || status === 410) {
       await this.db
         .deleteFrom('push_subscriptions')
@@ -235,6 +238,20 @@ export class PushService {
       throw new Error(`Temporary Web Push failure (HTTP ${status.toString()})`);
     }
   }
+}
+
+/**
+ * Names the outcome of a Web Push attempt for the delivery counter.
+ *
+ * @param status - HTTP status of the push service (503 when it was not reached).
+ * @returns `delivered`, `expired` (the subscription is gone and removed),
+ *   `failed` (retried) or `rejected` (any other refusal).
+ */
+function pushOutcome(status: number): PushDeliveryOutcome {
+  if (status >= 200 && status < 300) return 'delivered';
+  if (status === 404 || status === 410) return 'expired';
+  if (status >= 500 || status === 408 || status === 429) return 'failed';
+  return 'rejected';
 }
 
 function canonicalEndpoint(value: string): string {

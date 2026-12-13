@@ -73,6 +73,10 @@ describe('HTTP security headers', () => {
     ['/push-worker.js', 200, 'text/javascript'],
     ['/api/auth/me', 200, 'application/json'],
     ['/api/health', 200, 'application/json'],
+    ['/api/health/live', 200, 'application/json'],
+    ['/api/health/ready', 200, 'application/json'],
+    // Metrics are off by default: the route does not exist, even when logged in.
+    ['/api/metrics', 404, 'application/json'],
     ['/api/missing', 404, 'application/json'],
   ] as const)('sets the policy on %s', async (path, status, contentType) => {
     const response = await api.request('GET', path);
