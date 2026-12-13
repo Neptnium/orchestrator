@@ -1859,13 +1859,19 @@ admin lets one organization use one connection for some repositories.
   the list shows them with `stale: true`, and the instance admin makes them
   again.
 - **Settlement**: a credential is handed out only after a last grant check
-  in the transaction that records it: the server locks a covering grant
-  (`FOR SHARE`) and records the token under it. Deleting a grant locks it
-  (`FOR UPDATE`) and queues the revocation of the tokens recorded under it
-  that no remaining grant covers. A token minted while its last covering
-  grant is being deleted is therefore either recorded first and revoked by
-  the deletion, or settles after it, finds no grant, is recorded for
-  revocation and is withheld from the sandbox (`not_configured`).
+  in the transaction that records it. Grant changes and settlements of one
+  organization and connection are serialized by one lock on that pair (a
+  transaction-level advisory lock): exclusive to create or delete a grant,
+  shared to settle a token. A token is recorded with its organization,
+  connection and canonical repository, not under one grant, because an
+  exact grant and a wildcard can both cover it. Deleting a grant rechecks
+  every outstanding token of that pair against the grants that remain and
+  queues the revocation of those none covers (`issuancesLosingCoverage`),
+  whichever grant they were settled with. A token minted while its last
+  covering grant is being deleted is therefore either recorded first and
+  revoked by the deletion, or settles after it, finds no grant, is
+  recorded for revocation and is withheld from the sandbox
+  (`not_configured`).
 
 | Method and path                                | Body                           | Response                                                                                                 |
 | ---------------------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------- |
@@ -1875,7 +1881,7 @@ admin lets one organization use one connection for some repositories.
 
 At most 200 grants per organization (`MAX_REPOSITORY_GRANTS`). Deleting a
 connection or an organization deletes its grants. Revoking a grant stops
-new credentials at once, and the tokens recorded under it are revoked as
+new credentials at once, and the tokens it leaves uncovered are revoked as
 when a connection is removed ("Removing a connection").
 
 ### Which organization a route acts in
@@ -2061,8 +2067,9 @@ organizations starts:
 7. Create `repository_grants` (`id`, `organization_id`, `connection_id`,
    `connection_identity`, `pattern`, `created_by` nullable, `created_at`;
    unique on organization, connection and pattern; deleted with their
-   organization or connection), and record the grant on each credential
-   issuance row.
+   organization or connection), and record the organization and the
+   canonical repository on each credential issuance row (it already
+   records its connection).
 8. Seed the default organization's grants. The environment's App is
    configuration, not a row, so the server does this on its first start
    after the migration, once (a marker row records it), not in SQL: for

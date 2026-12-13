@@ -681,14 +681,19 @@ export function repositoryGrantCovers(
  * served it (`not_configured`), and the server logs the connection and
  * both paths.
  *
- * A credential is handed out only after a last check, when it is settled:
- * in the transaction that records it, the server locks a covering grant
- * (`FOR SHARE`) and records the token under it; deleting a grant locks it
- * (`FOR UPDATE`) and queues the revocation of the tokens recorded under it.
- * So a token minted while its last covering grant is being deleted is
- * either recorded first, and revoked by the deletion, or settles after it,
- * finds no grant, is recorded for revocation and withheld from the
- * sandbox (`not_configured`).
+ * A credential is handed out only after a last check, when it is settled.
+ * Grant changes and settlements of one organization and connection are
+ * serialized by one lock on that pair (a transaction-level advisory lock):
+ * exclusive to create or delete a grant, shared to settle a token. A token
+ * is recorded with its organization, connection and canonical repository,
+ * not under one grant, since several grants (an exact one and a wildcard)
+ * can cover it. Deleting a grant rechecks every outstanding token of that
+ * pair against the grants that remain and queues the revocation of those
+ * none covers ({@link issuancesLosingCoverage}). So a token minted while
+ * its last covering grant is being deleted is either recorded first, and
+ * revoked by the deletion, or settles after it, finds no grant, is
+ * recorded for revocation and withheld from the sandbox
+ * (`not_configured`).
  *
  * @param grants - The organization's grants.
  * @param connection - The connection that would act, with its current identity.
@@ -706,6 +711,30 @@ export function isRepositoryGranted(
       grant.connectionId === connection.id &&
       grant.connectionIdentity === connection.identity &&
       repositoryGrantCovers(grant.pattern, repository),
+  );
+}
+
+/**
+ * Picks the outstanding credentials to revoke after a grant is deleted.
+ *
+ * @remarks
+ * Run under the exclusive lock of the organization and connection, after
+ * the deletion, on every outstanding credential of that pair: a token is
+ * revoked when no remaining grant covers its canonical repository, whichever
+ * grant it was settled with.
+ *
+ * @param issuances - The pair's outstanding credentials, each with its canonical repository.
+ * @param remaining - The organization's grants left after the deletion.
+ * @param connection - The connection, with its current identity.
+ * @returns The credentials no remaining grant covers, in the same order.
+ */
+export function issuancesLosingCoverage<T extends { repository: SourceControlRepository }>(
+  issuances: readonly T[],
+  remaining: readonly RepositoryGrantRule[],
+  connection: GrantableConnection,
+): T[] {
+  return issuances.filter(
+    (issuance) => !isRepositoryGranted(remaining, connection, issuance.repository),
   );
 }
 

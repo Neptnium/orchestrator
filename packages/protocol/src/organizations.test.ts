@@ -16,6 +16,7 @@ import {
   grantedSourceControlMatches,
   instanceRepositoryGrantPath,
   isRepositoryGranted,
+  issuancesLosingCoverage,
   repositoryFromPath,
   organizationRepositoryGrantsPath,
   rankSourceControlConnections,
@@ -682,6 +683,26 @@ describe('repository grants', () => {
       false,
     );
     expect(isRepositoryGranted([], connections[0]!, repositoryFromPath('acme/api')!)).toBe(false);
+  });
+
+  it('revokes a token once the last grant covering it is gone, overlapping grants included', () => {
+    const exact = grant(ID, 'acme/api');
+    const wildcard = grant(ID, 'acme/*');
+    const tokens = [
+      { id: 'settled-under-exact', repository: { owner: 'acme', name: 'api' } },
+      { id: 'settled-under-wildcard', repository: { owner: 'acme', name: 'web' } },
+    ];
+    // Deleting the exact grant: the wildcard still covers both tokens.
+    expect(issuancesLosingCoverage(tokens, [wildcard], connections[0]!)).toEqual([]);
+    // Deleting the wildcard afterwards: both lose coverage, whichever grant they were settled with.
+    expect(issuancesLosingCoverage(tokens, [], connections[0]!).map((token) => token.id)).toEqual([
+      'settled-under-exact',
+      'settled-under-wildcard',
+    ]);
+    // Deleting the wildcard first: only the token the exact grant does not cover.
+    expect(
+      issuancesLosingCoverage(tokens, [exact], connections[0]!).map((token) => token.id),
+    ).toEqual(['settled-under-wildcard']);
   });
 
   it('stops a grant when its connection changes identity', () => {
