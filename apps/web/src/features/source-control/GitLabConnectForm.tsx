@@ -36,6 +36,13 @@ export interface GitLabConnectFormProps {
    * start: the form closes (the connection exists) and the page says why.
    */
   onAuthorizeFailed: (connection: SourceControlConnection, message: string) => void;
+  /**
+   * Called with the connection whose authorization the form starts, until
+   * the browser leaves; with null once it gave up (a failure, or the page
+   * restored by Back). The page keeps that connection's row from starting a
+   * second authorization meanwhile.
+   */
+  onAuthorizing: (connectionId: string | null) => void;
   /** Closes the form. */
   onCancel: () => void;
 }
@@ -83,6 +90,7 @@ export function GitLabConnectForm({
   provider,
   onRegistered,
   onAuthorizeFailed,
+  onAuthorizing,
   onCancel,
 }: GitLabConnectFormProps) {
   const [baseUrl, setBaseUrl] = useState(provider.defaultBaseUrl);
@@ -102,6 +110,7 @@ export function GitLabConnectForm({
 
   useBackForwardReset(() => {
     setPhase('idle');
+    onAuthorizing(null);
   });
   const recoverLogin = useLoginRecovery();
 
@@ -130,10 +139,12 @@ export function GitLabConnectForm({
       return;
     }
     onRegistered(connection);
+    onAuthorizing(connection.id);
     setPhase('authorizing');
     try {
       const start = await startGitLabAuthorization(connection.id);
       if (!isOnService(start.authorizeUrl, connection.baseUrl)) {
+        onAuthorizing(null);
         onAuthorizeFailed(
           connection,
           `The server answered an address that is not on ${connection.baseUrl}: the browser stays here.`,
@@ -143,6 +154,7 @@ export function GitLabConnectForm({
       setPhase('leaving');
       browserNavigation.assign(start.authorizeUrl);
     } catch (caught) {
+      onAuthorizing(null);
       if (recoverLogin(caught)) return;
       onAuthorizeFailed(connection, sourceControlErrorText(caught));
     }

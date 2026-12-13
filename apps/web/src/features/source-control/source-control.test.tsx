@@ -15,6 +15,8 @@ import {
   sourceControlSettingsUrl,
   type SourceControlConnection,
 } from '@app/protocol';
+import { focusManager } from '@tanstack/react-query';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   field,
@@ -29,7 +31,7 @@ import {
 } from '../../../test/app';
 import { button, cleanup, click, focused, press } from '../../../test/dom';
 import { account } from '../../../test/fixtures/v2/auth/account.ts';
-import type { MockRequest } from '../../../test/fixtures/v2/contracts.ts';
+import type { MockRequest, MockResponse } from '../../../test/fixtures/v2/contracts.ts';
 import { json } from '../../../test/fixtures/v2/responses.ts';
 import { fixtureId } from '../../../test/fixtures/v2/shared/ids.ts';
 import {
@@ -60,6 +62,7 @@ afterEach(() => {
   sessionStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  focusManager.setFocused(undefined);
 });
 
 const PAGE = SOURCE_CONTROL_SETTINGS_PAGE_PATH;
@@ -122,6 +125,51 @@ function sent(app: RenderedApp, method: string, path: string): unknown[] {
   return app.requests
     .filter((request) => request.method === method && request.path === path)
     .map((request) => request.body);
+}
+
+/**
+ * Holds the next read of the connection list (a refresh when the tab comes
+ * back into focus) until released, then answers it with the list as it was
+ * before: an older read that arrives late.
+ *
+ * @returns `respond` for `renderApp`, `start` to trigger that read, and
+ *   `release` to answer it.
+ */
+function lateListRead(): {
+  respond: (request: MockRequest) => Promise<MockResponse | undefined>;
+  start: () => void;
+  release: () => void;
+} {
+  let armed = false;
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    respond: async (request) => {
+      if (
+        !armed ||
+        request.method !== 'GET' ||
+        request.pathname !== SOURCE_CONTROL_CONNECTIONS_PATH
+      ) {
+        return undefined;
+      }
+      armed = false;
+      const before = json(200, withoutGitLabCom);
+      await held;
+      return before;
+    },
+    start: () => {
+      armed = true;
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+    },
+    release: () => {
+      release();
+    },
+  };
 }
 
 /**
@@ -497,6 +545,28 @@ describe('the connections', () => {
     expect(hasText('4 connections')).toBe(true);
   });
 
+  it('keeps a removed connection removed when an older list read answers after the removal', async () => {
+    const late = lateListRead();
+    const app = await openPage({
+      mock: { sourceControlConnections: withoutGitLabCom },
+      respond: late.respond,
+    });
+    late.start();
+    await waitFor(() => sent(app, 'GET', SOURCE_CONTROL_CONNECTIONS_PATH).length === 2);
+    click(button('Remove cctf-ci'));
+    await waitFor(() => document.querySelector('[role="dialog"]'));
+    click(button('Remove'));
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    expect(() => card('cctf-ci')).toThrow();
+
+    late.release();
+    await settle();
+    expect(() => card('cctf-ci')).toThrow();
+    expect(hasText('3 connections')).toBe(true);
+    // Read again from the server once the removal is done.
+    expect(sent(app, 'GET', SOURCE_CONTROL_CONNECTIONS_PATH)).toHaveLength(3);
+  });
+
   it('keeps the confirmation open with the reason when a removal is refused', async () => {
     await openPage({
       respond: (request) =>
@@ -835,6 +905,63 @@ describe('connecting GitLab', () => {
     expect(button('Register and authorize').disabled).toBe(false);
   });
 
+  it('keeps the new row from authorizing while the form is authorizing it', async () => {
+    const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
+    let releaseAuthorize = (): void => undefined;
+    const authorizeHeld = new Promise<void>((resolve) => {
+      releaseAuthorize = resolve;
+    });
+    const app = await openPage({
+      mock: { sourceControlConnections: withoutGitLabCom },
+      respond: async (request) => {
+        if (request.pathname === gitLabAuthorizePath(NEW_SOURCE_CONTROL_ID)) await authorizeHeld;
+        return undefined;
+      },
+    });
+    click(button('Connect GitLab'));
+    typeInto(input('Application ID'), 'b4c1d2e3');
+    typeInto(input('Secret'), SECRET);
+    click(button('Register and authorize'));
+    await waitFor(() => sent(app, 'POST', gitLabAuthorizePath(NEW_SOURCE_CONTROL_ID)).length === 1);
+    const rowAuthorize = await waitFor(() =>
+      named<HTMLButtonElement>('button', 'Authorize gitlab.com on GitLab'),
+    );
+    expect(rowAuthorize.disabled).toBe(true);
+    expect(rowAuthorize.textContent).toBe('Opening GitLab…');
+    expect(button('Check gitlab.com now').disabled).toBe(true);
+    click(rowAuthorize);
+    releaseAuthorize();
+    await waitFor(() => assign.mock.calls.length === 1);
+    await settle();
+    expect(sent(app, 'POST', gitLabAuthorizePath(NEW_SOURCE_CONTROL_ID))).toHaveLength(1);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a registered connection listed when an older list read answers after the registration', async () => {
+    const late = lateListRead();
+    const app = await openPage({
+      mock: { sourceControlConnections: withoutGitLabCom },
+      respond: async (request) =>
+        request.pathname === gitLabAuthorizePath(NEW_SOURCE_CONTROL_ID)
+          ? sourceControlError('limit_reached', '10 flows started and not finished')
+          : late.respond(request),
+    });
+    late.start();
+    await waitFor(() => sent(app, 'GET', SOURCE_CONTROL_CONNECTIONS_PATH).length === 2);
+    click(button('Connect GitLab'));
+    typeInto(input('Application ID'), 'b4c1d2e3');
+    typeInto(input('Secret'), SECRET);
+    click(button('Register and authorize'));
+    await waitFor(() => document.querySelector('form[aria-label="Connect GitLab"]') === null);
+    expect(card('gitlab.com')).toBeDefined();
+
+    late.release();
+    await settle();
+    expect(card('gitlab.com').textContent).toContain('Action required');
+    expect(hasText('5 connections')).toBe(true);
+    expect(sent(app, 'GET', SOURCE_CONTROL_CONNECTIONS_PATH)).toHaveLength(3);
+  });
+
   it('keeps a registered connection when its authorization cannot start, and says how to retry', async () => {
     const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
     await openPage({
@@ -856,7 +983,9 @@ describe('connecting GitLab', () => {
         'gitlab.com is registered, but its authorization could not start: Limit reached: 10 flows started and not finished Use “Authorize on GitLab” in its row to try again.',
       ),
     ).toBe(true);
-    expect(named('button', 'Authorize gitlab.com on GitLab')).not.toBeNull();
+    // The form gave up: the row can authorize again.
+    expect(button('Authorize gitlab.com on GitLab').disabled).toBe(false);
+    expect(button('Check gitlab.com now').disabled).toBe(false);
     expect(assign).not.toHaveBeenCalled();
     expect(focused()).toBe(button('Connect GitLab'));
   });

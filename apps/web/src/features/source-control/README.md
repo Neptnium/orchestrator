@@ -56,9 +56,13 @@ variables manage).
 - The forms' plain requests do not go through the query client, so a 401
   (expired login) is relayed to it (`useLoginRecovery`): the app opens the
   login page and comes back here, as for any other request.
-- A check's answer only updates a row still listed (it may arrive after the
+- A change the server confirmed (a check, a registration, a removal) is
+  applied to the list after cancelling the list reads in flight (an older
+  read answering late would undo it), then the list is read again. A
+  check's answer only updates a row still listed (it may arrive after the
   connection was removed); only a registration adds one. While a row's
-  authorization is pending (or the browser is leaving for GitLab), its
+  authorization is pending (its own, or the connect form's for the
+  connection it just registered), or the browser is leaving for GitLab, its
   Check now and Authorize wait; an action resets only the other's finished
   error.
 

@@ -42,8 +42,16 @@ export interface MockRoute {
     options: Readonly<MockApiOptions>,
     match: readonly string[],
   ) => MockResponse;
-  /** Updates the test app's state after a response, including responses overridden by a test. */
-  update?: (response: MockResponse) => Partial<MockApiOptions>;
+  /**
+   * Updates the test app's state after a response, including responses
+   * overridden by a test. Receives the request and the current state too,
+   * for state that builds up (connections removed one after another).
+   */
+  update?: (
+    response: MockResponse,
+    request: MockRequest,
+    options: Readonly<MockApiOptions>,
+  ) => Partial<MockApiOptions>;
 }
 
 /** What the stream of one session replays. */

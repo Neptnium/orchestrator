@@ -53,6 +53,11 @@ export interface ConnectionCardProps {
   onChecked: (connection: SourceControlConnection) => void;
   /** Asks to remove it. */
   onRemove: () => void;
+  /**
+   * The GitLab connect form is authorizing this connection (the browser may
+   * leave at any moment): its Authorize and Check now wait.
+   */
+  handoff?: boolean;
 }
 
 /**
@@ -71,6 +76,7 @@ export function ConnectionCard({
   highlighted,
   onChecked,
   onRemove,
+  handoff = false,
 }: ConnectionCardProps) {
   const titleId = useId();
   const label = providerLabel(connection.provider);
@@ -194,7 +200,7 @@ export function ConnectionCard({
         </span>
         <PrimaryAction
           connection={connection}
-          leaving={leaving}
+          leaving={leaving || handoff}
           authorizing={authorize.isPending}
           onAuthorize={() => {
             setAuthorizeError(null);
@@ -219,9 +225,10 @@ export function ConnectionCard({
         <Button
           icon="refresh"
           aria-label={`Check ${connection.displayName} now`}
-          // While an authorization is pending, or the browser is leaving for
-          // GitLab, the row's other actions wait.
-          disabled={check.isPending || authorize.isPending || leaving}
+          // While an authorization is pending (this row's, or the connect
+          // form's for it), or the browser is leaving for GitLab, the row's
+          // other actions wait.
+          disabled={check.isPending || authorize.isPending || leaving || handoff}
           onClick={() => {
             // Only a finished authorization's error, never a pending request.
             if (authorize.isError) authorize.reset();

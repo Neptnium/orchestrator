@@ -47,6 +47,8 @@ declare module '../contracts.ts' {
     sourceControlWebhooks?: boolean;
     /** The GitLab connection registered during the scenario, listed after the others. */
     sourceControlRegistered?: SourceControlConnection;
+    /** Ids of the connections removed during the scenario: no longer listed. */
+    sourceControlRemoved?: string[];
   }
 }
 
@@ -75,7 +77,10 @@ export function sourceControlError(code: SourceControlErrorCode, message: string
 function connections(options: Readonly<MockApiOptions>): SourceControlConnection[] {
   const listed = options.sourceControlConnections ?? sourceControlConnections;
   const registered = options.sourceControlRegistered;
-  return registered === undefined ? listed : [...listed, registered];
+  const removed = new Set(options.sourceControlRemoved ?? []);
+  return (registered === undefined ? listed : [...listed, registered]).filter(
+    (connection) => !removed.has(connection.id),
+  );
 }
 
 /**
@@ -184,6 +189,12 @@ export default {
         }
         const connection = find(options, id);
         return found(connection) ? noContent() : connection;
+      },
+      update: (response, request, options) => {
+        const id = connectionPath.exec(request.pathname)?.[1];
+        return response.status === 204 && id !== undefined
+          ? { sourceControlRemoved: [...(options.sourceControlRemoved ?? []), id] }
+          : {};
       },
     },
     {

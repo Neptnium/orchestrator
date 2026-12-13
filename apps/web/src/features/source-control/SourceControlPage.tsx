@@ -316,6 +316,8 @@ function Connections({
   const [form, setForm] = useState<ConnectForm | null>(null);
   const [notice, setNotice] = useState<PageNotice | null>(null);
   const [removing, setRemoving] = useState<SourceControlConnection | null>(null);
+  // The connection the GitLab connect form is authorizing, if any.
+  const [handoff, setHandoff] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
 
   useEffect(() => {
@@ -326,31 +328,43 @@ function Connections({
     else headingRef.current?.focus();
   });
 
+  /*
+   * A change the server confirmed (a check, a registration, a removal) is
+   * applied to the list after the list reads still in flight are cancelled:
+   * one that read the server before the change and answered after would
+   * otherwise replace the list and undo it. The list is then read again.
+   */
+  const applyToList = async (
+    change: (list: SourceControlConnectionList) => SourceControlConnectionList,
+  ): Promise<void> => {
+    const key = sourceControlKeys.connections;
+    await queryClient.cancelQueries({ queryKey: key, exact: true });
+    queryClient.setQueryData<SourceControlConnectionList>(key, (list) =>
+      list === undefined ? undefined : change(list),
+    );
+    void queryClient.invalidateQueries({ queryKey: key, exact: true });
+  };
   // A check only updates a row still listed: its answer may arrive after the
   // connection was removed, and must not bring it back.
   const update = (connection: SourceControlConnection): void => {
-    queryClient.setQueryData<SourceControlConnectionList>(sourceControlKeys.connections, (list) =>
-      list?.map((entry) => (entry.id === connection.id ? connection : entry)),
+    void applyToList((list) =>
+      list.map((entry) => (entry.id === connection.id ? connection : entry)),
     );
   };
-  // A registration adds the new connection (or updates it, if a refresh listed it first).
+  // A registration adds the new connection (or updates it, if a read listed it first).
   const add = (connection: SourceControlConnection): void => {
-    queryClient.setQueryData<SourceControlConnectionList>(sourceControlKeys.connections, (list) =>
-      list === undefined
-        ? [connection]
-        : list.some((entry) => entry.id === connection.id)
-          ? list.map((entry) => (entry.id === connection.id ? connection : entry))
-          : [...list, connection],
+    void applyToList((list) =>
+      list.some((entry) => entry.id === connection.id)
+        ? list.map((entry) => (entry.id === connection.id ? connection : entry))
+        : [...list, connection],
     );
   };
 
   const remove = useMutation({
     mutationFn: (connection: SourceControlConnection) =>
       removeSourceControlConnection(connection.id),
-    onSuccess: (_answer, connection) => {
-      queryClient.setQueryData<SourceControlConnectionList>(sourceControlKeys.connections, (list) =>
-        list?.filter((entry) => entry.id !== connection.id),
-      );
+    onSuccess: async (_answer, connection) => {
+      await applyToList((list) => list.filter((entry) => entry.id !== connection.id));
       setRemoving(null);
       setAnnouncement(`${connection.displayName} removed.`);
       focusAfter.current = { to: 'heading' };
@@ -443,6 +457,7 @@ function Connections({
               options={options}
               provider={openProvider}
               onRegistered={add}
+              onAuthorizing={setHandoff}
               onAuthorizeFailed={(connection, message) => {
                 setNotice({
                   tone: 'error',
@@ -477,6 +492,7 @@ function Connections({
               connection={connection}
               now={now}
               highlighted={connection.id === highlighted}
+              handoff={connection.id === handoff}
               onChecked={update}
               onRemove={() => {
                 remove.reset();
