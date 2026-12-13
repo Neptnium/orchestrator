@@ -1,5 +1,6 @@
 import { IdSchema } from './common.js';
 import { z } from 'zod';
+import { AgentExecutionModeSchema } from './agent-host.js';
 import { ProjectMcpServersSchema } from './project-mcp.js';
 import { SandboxResourceLimitsSchema } from './organization-policies.js';
 import { SandboxIdleMinutesSchema } from './sandbox-idle.js';
@@ -128,6 +129,7 @@ export const ProjectSettingsSchema = z.object({
   sandboxImage: ProjectSandboxImageSchema.nullable().default(null),
   sandboxIdleStopMinutes: SandboxIdleMinutesSchema.nullable().default(null),
   shareOrchestratorSandbox: z.boolean().default(false),
+  agentExecutionMode: AgentExecutionModeSchema.optional(),
   mcpServers: ProjectMcpServersSchema.default([]),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
 });
@@ -179,6 +181,7 @@ export const ProjectSettingsPatchSchema = z
     sandboxImage: ProjectSandboxImageSchema.nullable().optional(),
     sandboxIdleStopMinutes: SandboxIdleMinutesSchema.nullable().optional(),
     shareOrchestratorSandbox: z.boolean().optional(),
+    agentExecutionMode: AgentExecutionModeSchema.nullable().optional(),
     mcpServers: ProjectMcpServersSchema.optional(),
     sandboxResources: SandboxResourceLimitsSchema.nullable().optional(),
     scripts: z
@@ -216,6 +219,8 @@ export function applyProjectSettingsPatch(
   current: ProjectSettings,
   patch: ProjectSettingsPatch,
 ): ProjectSettings {
+  const agentExecutionMode =
+    patch.agentExecutionMode === undefined ? current.agentExecutionMode : patch.agentExecutionMode;
   return {
     agents: {
       worker: patch.agents?.worker ?? current.agents.worker,
@@ -231,6 +236,7 @@ export function applyProjectSettingsPatch(
       cleanup: patch.scripts?.cleanup ?? current.scripts.cleanup,
     },
     egress: patch.egress ?? current.egress,
+    ...(agentExecutionMode == null ? {} : { agentExecutionMode }),
     mcpServers: patch.mcpServers ?? current.mcpServers,
     shareOrchestratorSandbox: patch.shareOrchestratorSandbox ?? current.shareOrchestratorSandbox,
     sandboxIdleStopMinutes:

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AgentExecutionModeSchema } from './agent-host.js';
 import { ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AgentDriverIdSchema, IdSchema } from './common.js';
 import { EgressRuleTextSchema } from './egress.js';
@@ -19,6 +20,7 @@ export type SandboxResourceLimits = z.infer<typeof SandboxResourceLimitsSchema>;
 
 /** A full policy replacement. Omitted fields add no restriction. Empty allowlists deny all entries. */
 export const OrganizationPolicySchema = z.strictObject({
+  allowedAgentExecutionModes: z.array(AgentExecutionModeSchema).max(2).optional(),
   allowedAgents: z.array(AgentDriverIdSchema).max(20).optional(),
   allowedModels: z.partialRecord(AgentDriverIdSchema, z.array(ModelIdSchema).max(100)).optional(),
   maxApprovalMode: ApprovalModeSchema.optional(),

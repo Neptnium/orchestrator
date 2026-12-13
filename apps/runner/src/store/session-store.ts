@@ -4,6 +4,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   AgentDriverIdSchema,
+  AgentExecutionModeSchema,
   AgentEffortSchema,
   ApprovalModeSchema,
   AttachmentListSchema,
@@ -68,6 +69,7 @@ export const SessionStateSchema = z.object({
   session: z.object({
     name: z.string(),
     driver: AgentDriverIdSchema,
+    agentExecutionMode: AgentExecutionModeSchema.optional(),
     repoUrl: z.string().nullable(),
     /** Agent working directory, once the workspace is prepared. */
     workdir: z.string().nullable(),

@@ -41,6 +41,7 @@ import {
   type EventPayload,
   type EventsPage,
   AgentDriverIdSchema,
+  type AgentExecutionMode,
   GitBranchNameSchema,
   GitRefNameSchema,
   INITIAL_SESSION_ACTIVITY,
@@ -390,7 +391,7 @@ export class SessionsService {
     const repoUrl = project?.repo_url ?? request.repoUrl;
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, request.role, choice);
-    const policies = await this.checkStartPolicy(tx, project, agent);
+    const { policies, executionMode } = await this.checkStartPolicy(tx, project, agent);
     const scope =
       project === null
         ? await accountScope(tx, actor.id)
@@ -413,6 +414,7 @@ export class SessionsService {
     const sessionAccount = {
       owner_id: actor.id,
       driver: agent.driver,
+      agent_execution_mode: executionMode,
       agent_account_id: account?.id ?? null,
       agent_account_organization_id: scope.organizationId,
       agent_account_selected_by: actor.id,
@@ -430,7 +432,14 @@ export class SessionsService {
             sandboxImage,
             policies,
           )
-        : await this.allocateSandbox(tx, actor.id, project, policies, agent.driver, sandboxImage);
+        : await this.allocateSandbox(
+            tx,
+            actor.id,
+            project,
+            policies,
+            executionMode === 'agent_host' ? 'fake' : agent.driver,
+            sandboxImage,
+          );
     const branch =
       project !== null && request.role === 'worker'
         ? await this.uniqueBranch(tx, project, request.name, shared ? sandboxId : null)
@@ -484,6 +493,7 @@ export class SessionsService {
       repoUrl,
       agent,
       fields,
+      executionMode,
       scripts,
       role: request.role,
       branches:
@@ -614,7 +624,12 @@ export class SessionsService {
             }
           : choice,
       );
-    const policies = await this.checkStartPolicy(tx, project, agent);
+    const { policies, executionMode } = await this.checkStartPolicy(
+      tx,
+      project,
+      agent,
+      restart ? current.agent_execution_mode : undefined,
+    );
     const scope = { userId: current.owner_id, organizationId: project.organization_id };
     const account = await this.accountForChoice(tx, scope, agent.driver, choice.accountId, {
       savedAccountId:
@@ -631,7 +646,7 @@ export class SessionsService {
       actor.id,
       project,
       policies,
-      agent.driver,
+      executionMode === 'agent_host' ? 'fake' : agent.driver,
       sandboxImage,
     );
     await this.sandboxes.requestWorkspaceRetirement(tx, current.sandbox_id);
@@ -645,6 +660,7 @@ export class SessionsService {
         agent_account_organization_id: scope.organizationId,
         repo_url: project.repo_url,
         driver: agent.driver,
+        agent_execution_mode: executionMode,
         model: agent.model,
         model_gateway_api: gatewayApi,
         effort: agent.effort,
@@ -668,6 +684,7 @@ export class SessionsService {
       repoUrl: project.repo_url,
       agent,
       fields,
+      executionMode,
       scripts,
       role: 'orchestrator',
       branches: {},
@@ -677,17 +694,28 @@ export class SessionsService {
     return sandboxId;
   }
 
-  private async checkStartPolicy(tx: Tx, project: ProjectRow | null, agent: RoleAgent) {
+  private async checkStartPolicy(
+    tx: Tx,
+    project: ProjectRow | null,
+    agent: RoleAgent,
+    persistedMode?: AgentExecutionMode,
+  ) {
+    const settings = project === null ? null : projectSettingsOf(project);
     const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
-    requirePolicy(
-      projectPolicyViolations(
-        layers,
-        project === null ? null : projectSettingsOf(project),
-        this.config,
-      ),
-    );
+    const mode = persistedMode ?? settings?.agentExecutionMode ?? this.config.agentHost.defaultMode;
+    requirePolicy(projectPolicyViolations(layers, settings, this.config, mode));
     requirePolicy(agentPolicyViolations(layers, agent));
-    return layers;
+    if (mode === 'agent_host') {
+      if (agent.driver !== 'fake') {
+        throw new ConflictException(
+          `Agent ${agent.driver} cannot run in agent_host mode because it can execute local tools.`,
+        );
+      }
+      if (this.config.agentHost.token === null) {
+        throw new ConflictException('Agent host mode requires a configured agent host service.');
+      }
+    }
+    return { policies: layers, executionMode: mode };
   }
 
   private async requireActiveOwner(tx: Tx, ownerId: string): Promise<void> {
@@ -803,13 +831,16 @@ export class SessionsService {
     sandbox: SandboxRow,
     project: ProjectRow,
     sourceId: string,
-    session: Parameters<SandboxesService['requiredAgentHome']>[1] & { driver: RoleAgent['driver'] },
+    session: Parameters<SandboxesService['requiredAgentHome']>[1] & {
+      driver: RoleAgent['driver'];
+      agent_execution_mode: AgentExecutionMode;
+    },
     image: PreparedSession['sandboxImage'],
     policies: Awaited<ReturnType<OrganizationPoliciesService['layers']>>,
   ): Promise<string> {
     const source = await tx
       .selectFrom('sessions')
-      .select(['status', 'archived_at'])
+      .select(['status', 'archived_at', 'agent_execution_mode'])
       .where('id', '=', sourceId)
       .where('sandbox_id', '=', sandbox.id)
       .where('owner_id', '=', sandbox.owner_id)
@@ -840,11 +871,15 @@ export class SessionsService {
     if (!sandbox.runner_capabilities.includes(SHARED_SANDBOX_CAPABILITY)) {
       throw new ConflictException('This sandbox runner does not support shared sessions');
     }
+    if (source.agent_execution_mode !== session.agent_execution_mode) {
+      throw new ConflictException('This sandbox uses a different agent execution mode');
+    }
+    const hosted = session.agent_execution_mode === 'agent_host';
     if (
       !isDeepStrictEqual(sandbox.image_source, image) ||
-      sandbox.image !== sandboxImageForDriver(this.config, session.driver) ||
+      sandbox.image !== sandboxImageForDriver(this.config, hosted ? 'fake' : session.driver) ||
       sandbox.agent_home_account_id !==
-        ((await this.sandboxes.requiredAgentHome(tx, session))?.accountId ?? null)
+        (hosted ? null : ((await this.sandboxes.requiredAgentHome(tx, session))?.accountId ?? null))
     ) {
       throw new ConflictException(
         'This session requires a different sandbox image or credential mount',
@@ -944,6 +979,7 @@ export class SessionsService {
       repoUrl,
       agent,
       fields,
+      executionMode,
       scripts,
       role,
       branches,
@@ -958,6 +994,7 @@ export class SessionsService {
       repoUrl: string | null;
       agent: RoleAgent;
       fields: ReturnType<ProjectSettingsService['prepareSession']>['fields'];
+      executionMode: AgentExecutionMode;
       scripts: ReturnType<ProjectSettingsService['prepareSession']>['scripts'];
       role: SessionRow['role'];
       branches: ReturnType<typeof attachBranches>;
@@ -993,6 +1030,7 @@ export class SessionsService {
       sessionId,
       name,
       driver: agent.driver,
+      ...(executionMode === 'agent_host' ? { agentExecutionMode: executionMode } : {}),
       repoUrl,
       nextSeq: event.seq + (continuedFrom === undefined ? 1 : 2),
       ...(continuedFrom === undefined ? {} : { requireBranch: true }),

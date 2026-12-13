@@ -1,6 +1,6 @@
 import { constants, type Dirent, type Stats } from 'node:fs';
 import { type FileHandle, open, opendir, lstat, readlink, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import {
   isWorkspacePath,
   isWorkspaceSegment,
@@ -363,5 +363,51 @@ export async function workspaceRpc(
               }
             : { code: 'internal' as const, message: 'Workspace request could not be completed' };
     return { status: 'error', error: result };
+  }
+}
+
+/**
+ * Writes text to a regular file beneath the attached workspace. Each parent
+ * is opened without following symlinks before the leaf is opened.
+ *
+ * @param dataDir - Runner volume directory.
+ * @param workdir - Session workspace.
+ * @param path - Relative file path.
+ * @param text - Bounded text to write.
+ * @param signal - Aborted when the turn ends.
+ */
+export async function writeWorkspaceText(
+  dataDir: string,
+  workdir: string,
+  path: string,
+  text: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const subdirectory = relative(workspaceRoot(dataDir), workdir);
+  if (!isWorkspacePath(subdirectory) || path === '' || !isWorkspacePath(path)) {
+    throw new Error('Invalid workspace path');
+  }
+  const dataRoot = await realpath(dataDir);
+  const parentPath = join('workspace', subdirectory, dirname(path));
+  const parent = await openUnder(dataRoot, parentPath, DIRECTORY, signal);
+  try {
+    signal.throwIfAborted();
+    const file = await open(
+      join(descriptorPath(parent, join(dataRoot, parentPath)), basename(path)),
+      constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      0o600,
+    );
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.nlink !== 1)
+        throw new Error('Workspace entry is not a regular file');
+      signal.throwIfAborted();
+      await file.writeFile(text, { encoding: 'utf8', signal });
+      await file.truncate(Buffer.byteLength(text));
+    } finally {
+      await file.close();
+    }
+  } finally {
+    await parent.close();
   }
 }

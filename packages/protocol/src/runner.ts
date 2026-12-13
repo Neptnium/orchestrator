@@ -1,5 +1,13 @@
 import { z } from 'zod';
 import {
+  AGENT_HOST_CAPABILITY,
+  AgentExecutionModeSchema,
+  HostedHostFrameSchema,
+  HostedHostReplySchema,
+  HostedSandboxFrameSchema,
+  HostedSandboxReplySchema,
+} from './agent-host.js';
+import {
   PreviewAbortMessageSchema,
   PreviewAckMessageSchema,
   PreviewDataMessageSchema,
@@ -184,6 +192,7 @@ export const RUNNER_CAPABILITIES = [
   'model_gateway',
   'network.denied',
   SESSION_RECOVERY_CAPABILITY,
+  AGENT_HOST_CAPABILITY,
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */
@@ -216,6 +225,7 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     kind: z.literal('session.attach'),
     name: z.string(),
     driver: AgentDriverIdSchema,
+    agentExecutionMode: AgentExecutionModeSchema.optional(),
     repoUrl: z.string().nullable(),
     /** Prepare a linked worktree in the existing sandbox repository. */
     sharedWorkspace: z.literal(true).optional(),
@@ -440,6 +450,8 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
     message: z.string(),
   }),
   WorkspaceResponseMessageSchema,
+  HostedSandboxFrameSchema,
+  HostedHostFrameSchema,
   OrchestratorRequestMessageSchema,
   BrowserResponseMessageSchema,
   PreviewPortsMessageSchema,
@@ -491,6 +503,8 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('error'), code: z.string(), message: z.string() }),
   WorkspaceRequestMessageSchema,
+  HostedSandboxReplySchema,
+  HostedHostReplySchema,
   OrchestratorResponseMessageSchema,
   BrowserRequestMessageSchema,
   PreviewOpenMessageSchema,

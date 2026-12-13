@@ -3,6 +3,16 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "agentHost": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "image": { "type": "string" },
+        "existingSecret": { "$ref": "#/definitions/optionalName" },
+        "defaultMode": { "enum": ["in_sandbox", "agent_host"] }
+      }
+    },
     "server": {
       "type": "object",
       "additionalProperties": false,

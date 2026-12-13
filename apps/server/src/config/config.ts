@@ -20,6 +20,7 @@ import {
   MAX_SANDBOX_SESSIONS,
 } from '@app/protocol';
 import { z } from 'zod';
+import { AgentExecutionModeSchema, type AgentExecutionMode } from '@app/protocol';
 import {
   DEFAULT_RELAY_BYTES_PER_SECOND,
   DEFAULT_RELAY_FRAMES_PER_SECOND,
@@ -264,6 +265,8 @@ const ConfigSchema = z.object({
     .default(4),
   ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),
   ORCH_RUNNER_SERVER_URL: optional(z.string()),
+  ORCH_AGENT_EXECUTION_MODE: AgentExecutionModeSchema.default('in_sandbox'),
+  ORCH_AGENT_HOST_TOKEN: optional(z.string().min(32)),
   ORCH_RUNNER_TLS_MODE: z.enum(['required', 'compatibility', 'off']).default('required'),
   ORCH_RUNNER_TLS_PORT: z.coerce.number().int().min(0).max(65535).default(3443),
   ORCH_RUNNER_CA_CERT: optional(z.string()),
@@ -524,6 +527,8 @@ export interface AppConfig {
    * to another server.
    */
   internalUrl: string | null;
+  /** Default agent location and the deployment-only host service bearer. */
+  agentHost: { defaultMode: AgentExecutionMode; token: string | null };
   /** Sandbox settings. */
   sandbox: {
     idleStopMinutes: number;
@@ -869,6 +874,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     streamLimits: { perUser: c.ORCH_MAX_USER_STREAMS, perToken: c.ORCH_MAX_TOKEN_STREAMS },
     instanceId: c.ORCH_INSTANCE_ID,
     internalUrl: c.ORCH_INTERNAL_URL ?? null,
+    agentHost: {
+      defaultMode: c.ORCH_AGENT_EXECUTION_MODE,
+      token: c.ORCH_AGENT_HOST_TOKEN ?? null,
+    },
     sandbox: {
       idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,
       provider: c.ORCH_SANDBOX_PROVIDER,

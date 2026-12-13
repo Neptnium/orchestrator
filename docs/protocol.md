@@ -758,9 +758,11 @@ wire never carries more than `Authorization: Bearer <runner token>`.
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `events`           | the WebSocket (`RUNNER_WS_PATH`): events, command acknowledgements and rejections, answers to the server's requests, orchestrator tools; and the session's environment, prompt attachments and artifact uploads |
 | `agent_credential` | the agent credential (`runnerAgentCredentialPath`, see "Agent credential")                                                                                                                                      |
+| `agent_host`       | the hosted session's tool mailbox, limited to its sandbox generation and WebSocket connection                                                                                                                   |
 | `git`              | git credentials (`runnerGitCredentialPath`)                                                                                                                                                                     |
 
-A sandbox's runner gets every scope today.
+A sandbox runner gets `events` and `git`, plus `agent_credential` for
+`in_sandbox` or `agent_host` for a hosted session.
 
 **Generation.** Each sandbox has a generation, stored by the server, and a
 token is bound to the generation it was issued for. Provisioning starts a new
@@ -797,6 +799,33 @@ against the live Docker container or Kubernetes Pod and supplies its assigned
 network addresses. Kubernetes runners connect through an internal Service
 that preserves the source Pod IP. Both providers use the same runner token
 and WebSocket protocol. See [Kubernetes sandboxes](kubernetes.md).
+
+## Agent host channel
+
+See [Agent host execution](agent-host.md) for deployment and driver support.
+`session.attach.agentExecutionMode` is absent for the default mode. A hosted
+attach requires the sandbox runner to advertise `agent_host`. Its runner token
+has the corresponding scope and cannot request an agent credential.
+
+The host service upgrades `/api/runner/agent-host` on the same runner TLS
+listener. It authenticates with the deployment's separate host bearer, which
+opens only that socket. The service claims bounded turns using
+`agent_host.host` messages. Each claim is leased to one connection and binds
+the turn to the sandbox recorded on the session. A host sends a tool step and
+polls for its answer, or sends a terminal result.
+
+The sandbox runner uses `agent_host.sandbox` on its ordinary runner WebSocket
+to start a mailbox, poll for a step, answer a tool or close the mailbox.
+Replies echo the session and turn IDs. A tool call has its own ID, checked on
+its answer. The current runner generation and socket ID fence every exchange.
+Only a fake session configured for hosted execution can start a mailbox.
+
+Mailboxes hold at most one tool step and its bounded result per session.
+Postgres makes them visible across server instances, and the gateway clears
+expired mailboxes. The lease expires after 5 seconds without a host exchange.
+A pending claim waits up to 10 seconds for a host. Existing event ingestion
+records permissions, tool calls and results through the sandbox runner. A
+consumed turn is never assigned again if a connection is lost.
 
 ## Runner ↔ server WebSocket
 

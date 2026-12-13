@@ -893,9 +893,10 @@ Details, the metric list and a dashboard: docs/observability.md.
   as a bearer token on the WebSocket upgrade and on the routes under
   `/api/runner`. Docker authentication also checks the direct TCP peer
   against the running container's current address on the sandbox network.
-  A token carries scopes (`events`, `agent_credential`, `git`), stored with
-  its hash; the WebSocket and each route check the one they need
-  (`insufficient_scope`). A sandbox's runner gets all three. A token is
+  A token carries scopes (`events`, `agent_credential`, `git`, `agent_host`),
+  stored with its hash. The WebSocket and each route check the one they need
+  (`insufficient_scope`). Hosted-session sandboxes get the tool channel
+  scope in place of the agent credential scope. A token is
   bound to its sandbox's generation, which provisioning and the sandbox's
   end (stopped, crashed, failed) move on: from then on the token is refused
   on every route and every server instance (`token_superseded`), and an
@@ -1087,13 +1088,19 @@ Details, the metric list and a dashboard: docs/observability.md.
   sandbox the server provisioned with a key, a `claude-code` session is never
   attached to an older one (it fails with "rebuild the agents image"), and a
   gateway token goes only to a runner that announces `model_gateway`.
-  Accepted risk: the agent and the commands it
+  **SEC-01.** In the default `in_sandbox` mode, the agent and the commands it
   runs share one user (with passwordless sudo), so they can still read the
   token from the agent process, or the key from the container's
   environment, via `/proc`: a subscription token, or with an API key only the
   short-lived gateway token, never the key. Codex without an account logs in
   with a device code inside its sandbox and keeps its credentials on the
   sandbox volume; the device code is shown in the session history on purpose.
+  The optional [agent host mode](docs/agent-host.md) currently accepts the
+  scripted fake driver. Its process has a private temporary home in the agent
+  host service, while its tools execute in the session sandbox. The sandbox
+  receives neither an agent credential grant nor a CLI account mount. The fake
+  needs no model credential. Real drivers require a verified tool execution
+  boundary before this mode can accept their credentials.
   See docs/real-agents.md and docs/protocol.md, "Agent credential", "Model
   gateway" and "Agent accounts".
 - **Git host credentials**: the GitHub App private key and webhook secret

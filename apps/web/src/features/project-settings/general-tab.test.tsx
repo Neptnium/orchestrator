@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasText,
@@ -97,6 +98,26 @@ function settingSwitch(label: string): HTMLButtonElement {
 }
 
 describe('General tab', () => {
+  it('saves and clears an explicit project agent execution mode', async () => {
+    const { requests } = await openGeneral();
+    const select = settingsDialog()!.querySelector<HTMLSelectElement>(
+      'select[aria-label="Agent execution"]',
+    )!;
+    expect(select.value).toBe('');
+    const change = (value: string): void => {
+      act(() => {
+        select.value = value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+    change('agent_host');
+    await waitFor(() => patches(requests).length === 1 && !select.disabled);
+    expect(patches(requests)[0]).toEqual({ settings: { agentExecutionMode: 'agent_host' } });
+    change('');
+    await waitFor(() => patches(requests).length === 2 && !select.disabled);
+    expect(patches(requests)[1]).toEqual({ settings: { agentExecutionMode: null } });
+  });
+
   it('shows the rows the protocol maps, and leaves out the unmodelled ones', async () => {
     await openGeneral();
     const dialog = settingsDialog()!;

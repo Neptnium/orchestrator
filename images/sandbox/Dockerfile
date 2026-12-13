@@ -42,6 +42,14 @@ RUN pnpm --filter @app/runner bundle \
  && test -s apps/runner/dist/orch-browser.cjs \
  && test -s apps/runner/dist/orch-resources.cjs
 
+# Agent host supervisor and confined fake process. No workspace tools are
+# installed in this image.
+FROM ${NODE_IMAGE} AS agent-host
+COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/runner.mjs /opt/runner/runner.mjs
+ENV ORCH_AGENT_HOST_ROLE=host NODE_ENV=production
+USER node
+ENTRYPOINT ["node", "/opt/runner/runner.mjs"]
+
 # ---------------------------------------------------------------------------
 # runtime: Node, git, sudo and the bundle. No build tools, no agent CLIs.
 # ---------------------------------------------------------------------------

@@ -9,7 +9,10 @@ import { constants } from 'node:fs';
 import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { SHARED_AGENT_HOME_FILE_ENV } from '@app/protocol';
+import { runAgentHost } from './agent-host/host.js';
+import { runHostedFakeProcess } from './agent-host/fake-process.js';
 import { ConfigError, loadConfigFromEnv, type RunnerConfig } from './config.js';
 import { configureRunnerTls } from './connection/runner-tls.js';
 import { createLogger, errorMessage, LOG_LEVELS } from './log.js';
@@ -169,4 +172,13 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+switch (process.env.ORCH_AGENT_HOST_ROLE) {
+  case 'host':
+    await runAgentHost(fileURLToPath(import.meta.url));
+    break;
+  case 'child':
+    await runHostedFakeProcess();
+    break;
+  default:
+    await main();
+}
