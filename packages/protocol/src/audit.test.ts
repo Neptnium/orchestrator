@@ -47,12 +47,13 @@ describe('audit events', () => {
     }
   });
 
-  it('refuse an unknown action, outcome or target kind', () => {
-    expect(AuditEventSchema.safeParse(event({ action: 'auth.unknown' })).success).toBe(false);
-    expect(AuditEventSchema.safeParse(event({ outcome: 'maybe' })).success).toBe(false);
+  it("keep a newer server's actions and target kinds, and refuse an unknown outcome", () => {
+    expect(AuditEventSchema.safeParse(event({ action: 'auth.unknown' })).success).toBe(true);
     expect(
       AuditEventSchema.safeParse(event({ target: { kind: 'planet', id: null } })).success,
-    ).toBe(false);
+    ).toBe(true);
+    expect(AuditEventSchema.safeParse(event({ action: '' })).success).toBe(false);
+    expect(AuditEventSchema.safeParse(event({ outcome: 'maybe' })).success).toBe(false);
   });
 
   it('refuse an id that is not a positive integer', () => {

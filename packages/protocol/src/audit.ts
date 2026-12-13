@@ -146,9 +146,16 @@ export type AuditTargetKind = z.infer<typeof AuditTargetKindSchema>;
 /** Longest target id, in characters. */
 export const MAX_AUDIT_TARGET_ID_LENGTH = 200;
 
-/** Schema of the target of an audit event. */
+/**
+ * Schema of the target of an audit event.
+ *
+ * @remarks
+ * `kind` is one of {@link AUDIT_TARGET_KINDS}, read as any short string so
+ * a client keeps parsing the events of a newer server (it shows an unknown
+ * kind by its code).
+ */
 export const AuditTargetSchema = z.object({
-  kind: AuditTargetKindSchema,
+  kind: z.string().min(1).max(64),
   /** The target's id; null when there is none (a refused login for an unknown email). */
   id: z.string().min(1).max(MAX_AUDIT_TARGET_ID_LENGTH).nullable(),
 });
@@ -237,7 +244,8 @@ export const AuditEventSchema = z.object({
   /** The organization the action belongs to; null until organizations exist. */
   organizationId: IdSchema.nullable(),
   actor: AuditActorSchema,
-  action: AuditActionSchema,
+  /** One of {@link AUDIT_ACTIONS}; any short string, as for the target's kind. */
+  action: z.string().min(1).max(64),
   target: AuditTargetSchema,
   outcome: AuditOutcomeSchema,
   /** Client address of an HTTP action (from the socket, or `X-Real-IP` from a trusted proxy). */

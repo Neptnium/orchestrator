@@ -1,0 +1,205 @@
+import type {
+  AuditAction,
+  AuditActor,
+  AuditActorKind,
+  AuditEvent,
+  AuditMetadataValue,
+  AuditOutcome,
+  AuditTargetKind,
+} from '@app/protocol';
+import type { StatusTone } from '../../ui/tone';
+
+/*
+ * Words of the audit log page: actions, outcomes, actors and targets, and
+ * an event's details in one line. A value a newer server sends that this
+ * client does not know is shown by its code.
+ */
+
+/** What each action is called on the page. */
+export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
+  'auth.login': 'Login',
+  'auth.logout': 'Logout',
+  'auth.password_reset': 'Password reset',
+  'auth.setup': 'First-run setup',
+  'project.create': 'Project created',
+  'project.rename': 'Project renamed',
+  'project.update': 'Project changed',
+  'project.archive': 'Project archived',
+  'project.unarchive': 'Project restored',
+  'project.settings_update': 'Project settings changed',
+  'session.config_update': 'Session settings changed',
+  'environment.variable_set': 'Variable set',
+  'environment.variable_delete': 'Variable deleted',
+  'environment.import': 'Variables imported',
+  'agent_credential.issue': 'Agent credential requested',
+  'source_control.connection_create': 'Connection created',
+  'source_control.connection_install': 'Connection installed',
+  'source_control.connection_remove': 'Connection removed',
+  'permission.approve': 'Permission approved',
+  'permission.deny': 'Permission denied',
+  'automation.create': 'Automation created',
+  'automation.update': 'Automation changed',
+  'automation.delete': 'Automation deleted',
+  'runner.token_refused': 'Runner token refused',
+  'attachment.delete': 'Attachment deleted',
+  'audit.export': 'Audit log exported',
+  'audit.prune': 'Audit log pruned',
+};
+
+/** The actions by group, as the action filter lists them. */
+export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAction[] }[] = [
+  { label: 'Sign-in', actions: ['auth.login', 'auth.logout', 'auth.password_reset', 'auth.setup'] },
+  {
+    label: 'Projects',
+    actions: [
+      'project.create',
+      'project.rename',
+      'project.update',
+      'project.archive',
+      'project.unarchive',
+      'project.settings_update',
+    ],
+  },
+  {
+    label: 'Sessions and permissions',
+    actions: ['session.config_update', 'permission.approve', 'permission.deny'],
+  },
+  {
+    label: 'Environment and credentials',
+    actions: [
+      'environment.variable_set',
+      'environment.variable_delete',
+      'environment.import',
+      'agent_credential.issue',
+      'runner.token_refused',
+    ],
+  },
+  {
+    label: 'Source control',
+    actions: [
+      'source_control.connection_create',
+      'source_control.connection_install',
+      'source_control.connection_remove',
+    ],
+  },
+  {
+    label: 'Automations',
+    actions: ['automation.create', 'automation.update', 'automation.delete'],
+  },
+  { label: 'Files and audit log', actions: ['attachment.delete', 'audit.export', 'audit.prune'] },
+];
+
+/** What each outcome is called, and its tone (the colour is never the only signal). */
+export const OUTCOME_LOOK: Readonly<Record<AuditOutcome, { label: string; tone: StatusTone }>> = {
+  success: { label: 'Succeeded', tone: 'green' },
+  denied: { label: 'Denied', tone: 'orange' },
+  failure: { label: 'Failed', tone: 'red' },
+};
+
+/** What each actor kind is called in the actor filter. */
+export const ACTOR_KIND_LABELS: Readonly<Record<AuditActorKind, string>> = {
+  user: 'People',
+  system: 'System',
+  runner: 'Runners',
+  anonymous: 'Anonymous',
+};
+
+/** What each target kind is called. */
+export const TARGET_KIND_LABELS: Readonly<Record<AuditTargetKind, string>> = {
+  user: 'Account',
+  instance: 'Server',
+  project: 'Project',
+  session: 'Session',
+  sandbox: 'Sandbox',
+  source_control_connection: 'Connection',
+  automation: 'Automation',
+  attachment: 'Attachment',
+  audit_log: 'Audit log',
+};
+
+/**
+ * The label of an action.
+ *
+ * @param action - An action, known or not.
+ * @returns Its label, or its code.
+ */
+export function actionLabel(action: string): string {
+  return Object.hasOwn(ACTION_LABELS, action) ? ACTION_LABELS[action as AuditAction] : action;
+}
+
+/**
+ * The label of a target kind.
+ *
+ * @param kind - A target kind, known or not.
+ * @returns Its label, or its code.
+ */
+export function targetKindLabel(kind: string): string {
+  return Object.hasOwn(TARGET_KIND_LABELS, kind)
+    ? TARGET_KIND_LABELS[kind as AuditTargetKind]
+    : kind;
+}
+
+/**
+ * Shortens an id for a table cell; the whole id is in the cell's title.
+ *
+ * @param id - An id.
+ * @returns Its first 8 characters, with an ellipsis when cut.
+ */
+export function shortId(id: string): string {
+  return id.length > 8 ? `${id.slice(0, 8)}…` : id;
+}
+
+/**
+ * Who did an action, in words.
+ *
+ * @param actor - The actor.
+ * @returns The account's email, "System", "Runner of sandbox …" or "Anonymous".
+ */
+export function actorText(actor: AuditActor): string {
+  switch (actor.kind) {
+    case 'user':
+      return actor.label ?? `Account ${shortId(actor.userId)}`;
+    case 'system':
+      return 'System';
+    case 'runner':
+      return actor.sandboxId === null ? 'Runner' : `Runner of sandbox ${shortId(actor.sandboxId)}`;
+    case 'anonymous':
+      return 'Anonymous';
+  }
+}
+
+/**
+ * The id an actor filter uses: a user's or a runner's sandbox.
+ *
+ * @param actor - The actor.
+ * @returns The id, or null for the system and anonymous requests.
+ */
+export function actorId(actor: AuditActor): string | null {
+  if (actor.kind === 'user') return actor.userId;
+  if (actor.kind === 'runner') return actor.sandboxId;
+  return null;
+}
+
+/**
+ * Writes one metadata value.
+ *
+ * @param value - The value.
+ * @returns Its text.
+ */
+function valueText(value: AuditMetadataValue): string {
+  if (Array.isArray(value)) return value.join(', ');
+  if (value === null) return '—';
+  return String(value);
+}
+
+/**
+ * An event's details in one line: `key: value` pairs, lists joined.
+ *
+ * @param event - The event.
+ * @returns The details, or an empty string.
+ */
+export function metadataText(event: Pick<AuditEvent, 'metadata'>): string {
+  return Object.entries(event.metadata)
+    .map(([key, value]) => `${key}: ${valueText(value)}`)
+    .join(' · ');
+}
