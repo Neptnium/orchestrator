@@ -238,6 +238,7 @@ describe('the accounts', () => {
               email: 'member@example.com',
               role: 'member',
               joinedAt: subscription.createdAt,
+              disabled: false,
             },
           ]);
       },

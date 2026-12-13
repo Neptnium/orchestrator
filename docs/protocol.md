@@ -2011,6 +2011,9 @@ deployment's id is available in `GET /api/auth/me` and organization
 discovery. Creation, deletion, switching, leaving and membership-only
 removal have no API routes.
 
+An `OrganizationMember` includes a `disabled` boolean. A user deactivated
+through SCIM stays in the list with their stored role and `disabled: true`.
+
 Errors are `OrganizationApiError` bodies (the API error, `code`, and
 `requiredRole` for `role_required`):
 

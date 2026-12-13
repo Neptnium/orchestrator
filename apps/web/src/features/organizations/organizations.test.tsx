@@ -291,6 +291,29 @@ describe('organization settings', () => {
 });
 
 describe('members', () => {
+  it('marks a disabled member and keeps their stored role visible', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: sampleMembers(me).map((person) => ({
+          ...person,
+          disabled: person.userId !== me.id,
+        })),
+      },
+    });
+    const rows = await waitFor(() => {
+      const roster = document.querySelectorAll('ul[aria-label="Members"] > li');
+      return roster.length === 2 ? Array.from(roster) : undefined;
+    });
+    const [active, disabled] = rows;
+    expect(active?.textContent).not.toContain('Disabled');
+    expect(disabled?.textContent).toContain('alex@example.com');
+    expect(disabled?.textContent).toContain('Member');
+    expect(disabled?.querySelector('.rounded-pill')?.textContent).toBe('Disabled');
+  });
+
   it('lists roles and disables demoting the last owner', async () => {
     await renderApp({ route: members, mock: { organizationAccount: organizationAccount() } });
     await waitFor(() => hasText('Last owner'));

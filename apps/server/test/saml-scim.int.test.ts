@@ -4,6 +4,8 @@ import {
   type CreatedPersonalToken,
   type Me,
   type CurrentOrganization,
+  type OrganizationMemberList,
+  organizationMembersPath,
   type SamlProvider,
   type SessionDetail,
   SAML_AUTH_PATH,
@@ -406,6 +408,14 @@ it('provisions and deprovisions an organization directory with revocation, role 
       .where('user_id', '=', id)
       .executeTakeFirstOrThrow();
   const activeMembership = await membership();
+  const listedMember = async () => {
+    const members = await test.api.json<OrganizationMemberList>(
+      'GET',
+      organizationMembersPath(organization.id),
+    );
+    return members.find((member) => member.userId === id);
+  };
+  expect(await listedMember()).toMatchObject({ role: activeMembership.role, disabled: false });
   expect(
     (await directory.patch(`/Users/${id}`, { op: 'replace', path: 'active', value: false })).status,
   ).toBe(200);
@@ -413,6 +423,7 @@ it('provisions and deprovisions an organization directory with revocation, role 
     (await account.api.request('GET', '/api/auth/me', undefined, account.headers)).status,
   ).toBe(401);
   expect(await membership()).toEqual(activeMembership);
+  expect(await listedMember()).toMatchObject({ role: activeMembership.role, disabled: true });
   expect(await organizationActor(test.db, organization.id, account.me)).toEqual({
     instanceAdmin: false,
     role: null,
@@ -454,6 +465,7 @@ it('provisions and deprovisions an organization directory with revocation, role 
     (await directory.patch(`/Users/${id}`, { op: 'replace', path: 'active', value: true })).status,
   ).toBe(200);
   expect(await membership()).toEqual(activeMembership);
+  expect(await listedMember()).toMatchObject({ role: activeMembership.role, disabled: false });
   expect(
     (await account.api.request('GET', '/api/auth/me', undefined, account.headers)).status,
   ).toBe(401);

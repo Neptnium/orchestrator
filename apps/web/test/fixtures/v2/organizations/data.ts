@@ -36,12 +36,14 @@ export function sampleMembers(me: Me): OrganizationMember[] {
       email: account.email,
       role: me.currentOrganization?.role ?? 'owner',
       joinedAt: team.createdAt,
+      disabled: false,
     },
     {
       userId: fixtureId(1, 25),
       email: 'alex@example.com',
       role: 'member',
       joinedAt: team.createdAt,
+      disabled: false,
     },
   ];
 }
