@@ -11,7 +11,8 @@ function remoteKey(value: string): string | null {
   }
   const url = URL.parse(value);
   if (url?.protocol === 'ssh:' && !url.search && !url.hash && !url.password) {
-    return repositoryKey(`https://${url.host}${url.pathname}`);
+    // The SSH port selects the transport endpoint for Git.
+    return repositoryKey(`https://${url.hostname}${url.pathname}`);
   }
   return repositoryKey(value);
 }

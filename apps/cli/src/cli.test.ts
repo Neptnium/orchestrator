@@ -294,42 +294,45 @@ it('strips terminal controls in text and redacts echoed credentials in JSON', as
   expect((await invoke(['whoami'], env)).stdout).toBe('[redacted]\n');
 });
 
-it('fetches a matching remote branch and preserves a pre-existing local branch', async () => {
-  const cwd = join(temp, 'local');
-  const remotePath = join(temp, 'origin.git');
-  await mkdir(cwd);
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-  const git = (...args: string[]) =>
-    execFileSync('git', args, {
-      cwd,
-      env,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
-  git('init', '-b', 'main');
-  git('config', 'user.name', 'CLI Test');
-  git('config', 'user.email', 'cli@example.com');
-  git('commit', '--allow-empty', '-m', 'main');
-  git('clone', '--bare', '.', remotePath);
-  git('config', `url.${remotePath}.insteadOf`, 'git@example.com:team/repo.git');
-  git('remote', 'add', 'upstream', 'git@example.com:team/repo.git');
-  git('push', 'upstream', `HEAD:refs/heads/${branch}`);
-  const url = await serve({ json: session }, { json: session }, { json: session });
-  const cliEnv = { ...env, ORCH_URL: url, ORCH_TOKEN: token };
-  const args = ['sessions', 'checkout', id, '--remote', 'upstream', '--json'];
-  expect((await invoke(args, cliEnv, cwd)).exit).toBe(0);
-  expect(git('branch', '--show-current')).toBe(branch);
-  git('commit', '--allow-empty', '-m', 'local work');
-  const localTip = git('rev-parse', 'HEAD');
-  git('switch', 'main');
-  git('commit', '--allow-empty', '-m', 'upstream work');
-  git('push', 'upstream', `HEAD:refs/heads/${branch}`);
-  expect((await invoke(args, cliEnv, cwd)).stdout).toBe(
-    `${JSON.stringify({ branch, remote: 'upstream' })}\n`,
-  );
-  expect(git('rev-parse', 'HEAD')).toBe(localTip);
-  expect(git('rev-parse', `refs/remotes/upstream/${branch}`)).not.toBe(localTip);
-  git('remote', 'set-url', 'upstream', 'https://example.com/team/other.git');
-  expect((await invoke(args, cliEnv, cwd)).stderr).toContain('does not match');
-  expect(git('rev-parse', 'HEAD')).toBe(localTip);
-});
+it.each(['git@example.com:team/repo.git', 'ssh://git@example.com:2222/team/repo.git'])(
+  'fetches a matching remote branch via %s and preserves a pre-existing local branch',
+  async (remoteUrl) => {
+    const cwd = join(temp, 'local');
+    const remotePath = join(temp, 'origin.git');
+    await mkdir(cwd);
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (...args: string[]) =>
+      execFileSync('git', args, {
+        cwd,
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'CLI Test');
+    git('config', 'user.email', 'cli@example.com');
+    git('commit', '--allow-empty', '-m', 'main');
+    git('clone', '--bare', '.', remotePath);
+    git('config', `url.${remotePath}.insteadOf`, remoteUrl);
+    git('remote', 'add', 'upstream', remoteUrl);
+    git('push', 'upstream', `HEAD:refs/heads/${branch}`);
+    const url = await serve({ json: session }, { json: session }, { json: session });
+    const cliEnv = { ...env, ORCH_URL: url, ORCH_TOKEN: token };
+    const args = ['sessions', 'checkout', id, '--remote', 'upstream', '--json'];
+    expect(await invoke(args, cliEnv, cwd)).toMatchObject({ exit: 0, stderr: '' });
+    expect(git('branch', '--show-current')).toBe(branch);
+    git('commit', '--allow-empty', '-m', 'local work');
+    const localTip = git('rev-parse', 'HEAD');
+    git('switch', 'main');
+    git('commit', '--allow-empty', '-m', 'upstream work');
+    git('push', 'upstream', `HEAD:refs/heads/${branch}`);
+    expect((await invoke(args, cliEnv, cwd)).stdout).toBe(
+      `${JSON.stringify({ branch, remote: 'upstream' })}\n`,
+    );
+    expect(git('rev-parse', 'HEAD')).toBe(localTip);
+    expect(git('rev-parse', `refs/remotes/upstream/${branch}`)).not.toBe(localTip);
+    git('remote', 'set-url', 'upstream', 'https://example.com/team/other.git');
+    expect((await invoke(args, cliEnv, cwd)).stderr).toContain('does not match');
+    expect(git('rev-parse', 'HEAD')).toBe(localTip);
+  },
+);
