@@ -11,6 +11,7 @@ import { sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
 import { hashToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import {
@@ -19,7 +20,6 @@ import {
   SealedValueError,
   sealFor,
 } from '../environment/environment-cipher.js';
-import { registerSecretForRedaction } from '../source-control/source-control-secrets.js';
 import {
   AuthService,
   consumeAuthAttempt,
@@ -220,11 +220,10 @@ export class SsoLoginService {
     const state = randomValue();
     const nonce = randomValue();
     const verifier = randomValue();
-    registerSecretForRedaction(verifier);
     const stateHash = sha256(state);
     const sealed = sealFor('sso', key, verifierData(stateHash), verifier);
     const redirectUri = `${input.origin}${ssoCallbackPath(provider.slug)}`;
-    await this.db
+    const flow = await this.db
       .insertInto('sso_flows')
       .values({
         state_hash: stateHash,
@@ -237,7 +236,10 @@ export class SsoLoginService {
         redirect_path: input.redirectPath,
         expires_at: sql<Date>`now() + make_interval(secs => ${SSO_FLOW_TTL_MS / 1000})`,
       })
-      .execute();
+      .returning('expires_at')
+      .executeTakeFirstOrThrow();
+    // Redacted while the sign-in can use it, not for the life of the process.
+    secrets.addExpiring(verifier, flow.expires_at);
     await pruneSsoFlows(this.db);
     const authorizationUrl = this.oidc.authorizationUrl(metadata, {
       clientId: provider.client_id,
@@ -478,8 +480,10 @@ export class SsoLoginService {
    * login session.
    *
    * @remarks
-   * Serialized per email address (an advisory lock), so two sign-ins at
-   * once (two tabs) create or link one account. In order: the identity's
+   * Holds a share lock on the provider's row first, so a removal of the
+   * provider is never half-seen (`provider_removed`). Serialized per email
+   * address (an advisory lock), so two sign-ins at once (two tabs) create or
+   * link one account. In order: the identity's
    * link (whatever its email is now); else the account with this email,
    * linked now unless it is already linked to another identity of this
    * provider; else a new account without a password, when the email's
@@ -508,6 +512,17 @@ export class SsoLoginService {
     how: 'linked' | 'link_created' | 'created';
     session: OpenedLoginSession;
   }> {
+    // A removal of the provider commits first (and this sign-in ends here), or
+    // waits for this transaction (and then removes the link it made).
+    const current = await tx
+      .selectFrom('sso_providers')
+      .select('id')
+      .where('id', '=', provider.id)
+      .forShare()
+      .executeTakeFirst();
+    if (current === undefined) {
+      throw new SsoLoginRefusal('provider_removed', 'the provider was removed during the sign-in');
+    }
     await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.sso.email.${email}`}, 0))`.execute(
       tx,
     );
@@ -584,19 +599,19 @@ export class SsoLoginService {
  *
  * @param keys - The server's keys.
  * @param stateHash - SHA-256 of its state.
- * @param row - Its sealed verifier and key id.
- * @returns The verifier, registered with the redactor.
+ * @param row - Its sealed verifier, key id and expiry.
+ * @returns The verifier, registered with the redactor until the sign-in expires.
  * @throws SealedValueError when no key opens it.
  */
 function openVerifier(
   keys: EnvironmentKeys,
   stateHash: Buffer,
-  row: { verifier_sealed: Buffer; verifier_key_id: string },
+  row: { verifier_sealed: Buffer; verifier_key_id: string; expires_at: Date },
 ): string {
   const verifier = openFor('sso', keys, verifierData(stateHash), {
     sealed: row.verifier_sealed,
     keyId: row.verifier_key_id,
   });
-  registerSecretForRedaction(verifier);
+  secrets.addExpiring(verifier, row.expires_at);
   return verifier;
 }

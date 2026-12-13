@@ -154,6 +154,10 @@ export class FakeOidcProvider {
   readonly requests = { discovery: 0, jwks: 0, token: 0, userinfo: 0 };
   /** The nonce of each authorization request, oldest first. */
   readonly nonces: string[] = [];
+  /** The PKCE verifier of the last code exchange. */
+  lastCodeVerifier: string | null = null;
+  /** Runs before the token endpoint answers (a test's moment to change the world). */
+  beforeToken: (() => Promise<void>) | null = null;
 
   private server: Server | null = null;
   private path = '';
@@ -332,7 +336,9 @@ export class FakeOidcProvider {
     }
     if (request.method === 'POST' && path === '/token') {
       this.requests.token++;
-      this.token(request, await readBody(request), response);
+      const body = await readBody(request);
+      await this.beforeToken?.();
+      this.token(request, body, response);
       return;
     }
     if (request.method === 'GET' && path === '/userinfo') {
@@ -392,6 +398,7 @@ export class FakeOidcProvider {
     }
     issued.used = true;
     const verifier = form.get('code_verifier') ?? '';
+    this.lastCodeVerifier = verifier;
     if (createHash('sha256').update(verifier).digest('base64url') !== issued.challenge) {
       json(response, 400, {
         error: 'invalid_grant',

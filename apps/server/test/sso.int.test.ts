@@ -9,10 +9,12 @@ import {
   ssoCallbackPath,
   type SsoLoginOptions,
   type SsoProvider,
+  SSO_FLOW_TTL_MS,
   ssoStartPath,
 } from '@app/protocol';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
+import { secrets } from '../src/common/secrets.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import { FakeOidcProvider } from './fake-oidc.js';
@@ -756,6 +758,49 @@ describe('password login with a provider', () => {
       expect(options.providers.map((provider) => provider.slug)).not.toContain('strict');
     } finally {
       await strict.stop();
+    }
+  });
+});
+
+describe('sign-ins and the rest of the server', () => {
+  it('redacts a PKCE verifier until its sign-in expires, not for the life of the process', async () => {
+    const permanent = vi.spyOn(secrets, 'add');
+    const expiring = vi.spyOn(secrets, 'addExpiring');
+    try {
+      fake.signIn({ sub: 'jit-1', email: 'new.user@acme.test', emailVerified: true });
+      expect(await new Browser().signIn(fake, 'acme')).toBe('/');
+      const verifier = fake.lastCodeVerifier;
+      expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(permanent.mock.calls.some(([value]) => value === verifier)).toBe(false);
+      const calls = expiring.mock.calls.filter(([value]) => value === verifier);
+      // At start, and again when the callback opens it.
+      expect(calls).toHaveLength(2);
+      for (const [, expiresAt] of calls) {
+        expect(Math.abs(expiresAt.getTime() - (Date.now() + SSO_FLOW_TTL_MS))).toBeLessThan(60_000);
+      }
+    } finally {
+      permanent.mockRestore();
+      expiring.mockRestore();
+    }
+  });
+
+  it('opens no session when the provider is removed during the sign-in', async () => {
+    const shortLived = await FakeOidcProvider.start();
+    try {
+      const created = await addProvider(shortLived, 'short-lived');
+      shortLived.signIn({ sub: 'short-1', email: 'new.user@acme.test', emailVerified: true });
+      const browser = new Browser();
+      const authorizationUrl = await browser.start('short-lived');
+      // The admin removes it while the server exchanges the code.
+      shortLived.beforeToken = async () => {
+        await db.deleteFrom('sso_providers').where('id', '=', created.id).execute();
+      };
+      expect((await browser.callback(shortLived.authorize(authorizationUrl))).location).toBe(
+        '/login?sso_error=provider_removed',
+      );
+      expect(await browser.me()).toBeNull();
+    } finally {
+      await shortLived.stop();
     }
   });
 });
