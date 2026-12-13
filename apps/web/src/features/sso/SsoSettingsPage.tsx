@@ -12,6 +12,7 @@ import { IconButton } from '../../ui/IconButton';
 import { Spinner } from '../../ui/Spinner';
 import { meQuery } from '../auth/queries';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
+import { EncryptionKeyHelp } from '../project-settings/EncryptionKeyHelp';
 import { FieldMessage } from '../project-settings/layout';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { CopyValue, Notice } from '../source-control/parts';
@@ -192,8 +193,11 @@ function Providers({ providers, options }: ProvidersProps) {
 
       {noKey && (
         <Notice tone="warning">
-          This server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a client
-          secret: adding a provider is off. Set the key and restart the server.
+          <p className="m-0">
+            This server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a client
+            secret: adding a provider is off.
+          </p>
+          <EncryptionKeyHelp className="mt-2 text-secondary" />
         </Notice>
       )}
       {full && (

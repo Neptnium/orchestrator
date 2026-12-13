@@ -14,6 +14,7 @@ import {
   type UpdateSsoProviderRequest,
 } from '@app/protocol';
 import { ApiRequestError, apiJson, apiVoid, errorMessage } from '../../lib/http';
+import { ENCRYPTION_KEY_FIX_TEXT } from '../project-settings/encryption-key';
 
 /*
  * Identity provider routes of the REST API (docs/protocol.md, "Single
@@ -144,7 +145,7 @@ export function ssoErrorText(error: unknown): string {
     case 'not_found':
       return 'This provider no longer exists. Reload the page.';
     case 'encryption_key_missing':
-      return 'The server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a client secret. Set the key and restart the server.';
+      return `The server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a client secret. ${ENCRYPTION_KEY_FIX_TEXT}`;
     case 'discovery_failed':
       return `The issuer’s discovery document could not be used: ${errorMessage(error)}`;
     case 'already_exists':
