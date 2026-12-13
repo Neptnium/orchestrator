@@ -13,8 +13,9 @@ bytes or the units KiB, MiB, GiB, KB, MB and GB. The request command waits for a
 decision and prints its outcome and the sandbox's granted limits. Exit status
 0 means the request was approved. Denial, expiry and provider failure exit 1.
 Use a shell timeout of at least five minutes when available. The command can
-wait longer for provider retries. If the shell stops while a request is in
-progress, run the command again with the same CPU and memory to keep waiting.
+wait longer for provider retries. If the shell times out, repeat the request
+with the same CPU and memory. The command resumes an in-flight request or
+reports matching limits already granted within the current policy bounds.
 
 ## Ceilings and approval
 

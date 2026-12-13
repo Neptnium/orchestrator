@@ -7702,7 +7702,9 @@ the server.
   One request can wait for approval or application per sandbox. While that
   request is in flight, a submission from the same session and sandbox
   generation with the same CPU and memory returns the original receipt.
-  Poll the request ID in the receipt.
+  Poll the request ID in the receipt. With no request in flight, a request
+  matching the current grant and policy bounds receives an immediate
+  `approved` receipt without a provider call or new owner notification.
 - `POST /api/sessions/:id/resource-requests/:requestId` accepts
   `{ decision: "approve" | "deny" }` from the current session owner and
   returns the updated request. A repeated answer returns the saved state.

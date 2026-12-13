@@ -320,6 +320,41 @@ it('notifies the owner and applies a single approval across two server instances
   ]);
 });
 
+it('approves a fresh retry of an existing grant without alerting the owner again', async () => {
+  const session = await attach('Retry after owner approval');
+  const limits = { cpus: 4, memoryBytes: 5 * GIB };
+  const id = randomUUID();
+  expect((await submit(session, { ...limits, id })).request?.state).toBe('pending');
+  await replica.json('POST', answerPath(session.sessionId, id), { decision: 'approve' });
+  expect((await settled(session, id)).request?.state).toBe('approved');
+
+  const retryId = randomUUID();
+  expect(await submit(session, { ...limits, id: retryId })).toMatchObject({
+    limits,
+    request: { id: retryId, state: 'approved' },
+  });
+  const notices = await api.json<NotificationList>('GET', '/api/notifications');
+  expect(
+    notices.notifications.filter(
+      ({ sessionId, type }) => sessionId === session.sessionId && type === 'resource_requested',
+    ),
+  ).toHaveLength(1);
+  expect(provider.resizes.filter(({ sandboxId }) => sandboxId === session.sandboxId)).toHaveLength(
+    1,
+  );
+
+  try {
+    await api.json('PUT', organizationPolicyPath, {
+      sandboxResources: { cpus: 3.5, memoryBytes: ORGANIZATION_LIMITS.memoryBytes },
+    });
+    const refused = await submit(session, { ...limits, id: randomUUID() });
+    expect(refused.request?.state).toBe('denied');
+    expect(refused.request?.message).toContain('organization policy cap');
+  } finally {
+    await api.json('PUT', organizationPolicyPath, { sandboxResources: ORGANIZATION_LIMITS });
+  }
+});
+
 it('refuses limits above the organization policy cap and rechecks it at owner approval', async () => {
   const session = await attach('Organization cap');
   for (const [cpus, memoryBytes] of [

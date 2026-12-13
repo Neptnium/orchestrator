@@ -65,7 +65,9 @@ const RECOVER_AFTER_SECONDS = 300;
  * @param sandbox - Sandbox row, or undefined when it no longer exists.
  * @returns The last granted limits, or null until known.
  */
-export function grantedComputeLimits(sandbox: SandboxRow | undefined): SandboxComputeLimits | null {
+export function grantedComputeLimits(
+  sandbox: Pick<SandboxRow, 'resource_cpus' | 'resource_memory_bytes'> | undefined,
+): SandboxComputeLimits | null {
   if (sandbox?.resource_cpus == null || sandbox.resource_memory_bytes === null) return null;
   return { cpus: sandbox.resource_cpus, memoryBytes: Number(sandbox.resource_memory_bytes) };
 }
@@ -179,6 +181,7 @@ export class ResourceRequestsService {
   ): Promise<RunnerResourceStatus> {
     const result = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lockSandbox(tx, grant.sandboxId);
+      const limits = grantedComputeLimits(sandbox);
       const session = await this.runnerSession(tx, grant, sessionId, true);
       const existing = await this.find(tx, sessionId, input.id);
       if (existing !== undefined) {
@@ -191,7 +194,7 @@ export class ResourceRequestsService {
           throw new ConflictException('This resource request ID already has a different request.');
         }
         return {
-          limits: grantedComputeLimits(sandbox),
+          limits,
           request: requestView(existing),
           changed: false,
         };
@@ -219,7 +222,7 @@ export class ResourceRequestsService {
           throw new ConflictException('A resource request is already in progress.');
         }
         return {
-          limits: grantedComputeLimits(sandbox),
+          limits,
           request: requestView(open),
           changed: false,
         };
@@ -245,7 +248,12 @@ export class ResourceRequestsService {
         organizationSandboxResourceCaps(layers),
         starting.memoryBytes,
       );
-      const state = refusal !== null ? 'denied' : exceeds(input, ceiling) ? 'pending' : 'applying';
+      const alreadyGranted =
+        limits?.cpus === input.cpus && limits.memoryBytes === input.memoryBytes;
+      let state: ResourceRequestState = 'applying';
+      if (refusal !== null) state = 'denied';
+      else if (alreadyGranted) state = 'approved';
+      else if (exceeds(input, ceiling)) state = 'pending';
       const row = await tx
         .insertInto('resource_requests')
         .values({
@@ -259,7 +267,9 @@ export class ResourceRequestsService {
           after_seq: session.last_seq,
           expires_at: sql<Date>`clock_timestamp() + make_interval(secs => ${RESOURCE_REQUEST_EXPIRY_SECONDS})`,
           state,
-          message: refusal?.message ?? null,
+          message:
+            refusal?.message ??
+            (alreadyGranted ? 'The requested limits are already granted.' : null),
         })
         .onConflict((conflict) => conflict.column('id').doNothing())
         .returningAll()
@@ -311,11 +321,11 @@ export class ResourceRequestsService {
             actor: SYSTEM_ACTOR,
             outcome: refusal === null ? 'success' : 'denied',
           },
-          { decision: refusal?.decision ?? 'auto_approve' },
+          { decision: refusal?.decision ?? (alreadyGranted ? 'already_granted' : 'auto_approve') },
         );
         if (state === 'applying') await this.queueApply(tx, row);
       }
-      return { limits: grantedComputeLimits(sandbox), request: requestView(row), changed: true };
+      return { limits, request: requestView(row), changed: true };
     });
     if (result.changed) await this.signal(sessionId);
     return { limits: result.limits, request: result.request };
@@ -335,19 +345,27 @@ export class ResourceRequestsService {
   ): Promise<RunnerResourceStatus> {
     return this.db.transaction().execute(async (tx) => {
       await this.runnerSession(tx, grant, sessionId, false);
-      const sandbox = await tx
-        .selectFrom('sandboxes')
-        .selectAll()
-        .where('id', '=', grant.sandboxId)
+      if (requestId === undefined) {
+        const sandbox = await tx
+          .selectFrom('sandboxes')
+          .select(['resource_cpus', 'resource_memory_bytes'])
+          .where('id', '=', grant.sandboxId)
+          .executeTakeFirst();
+        return { limits: grantedComputeLimits(sandbox), request: null };
+      }
+      // A resize commits the new limits and request outcome together. Read
+      // both in one statement so an approved receipt cannot carry stale limits.
+      const request = await tx
+        .selectFrom('resource_requests')
+        .innerJoin('sandboxes', 'sandboxes.id', 'resource_requests.sandbox_id')
+        .selectAll('resource_requests')
+        .select(['sandboxes.resource_cpus', 'sandboxes.resource_memory_bytes'])
+        .where('resource_requests.id', '=', requestId)
+        .where('resource_requests.session_id', '=', sessionId)
+        .where('sandboxes.id', '=', grant.sandboxId)
         .executeTakeFirst();
-      const request =
-        requestId === undefined ? undefined : await this.find(tx, sessionId, requestId);
-      if (requestId !== undefined && request?.sandbox_id !== grant.sandboxId)
-        throw new NotFoundException();
-      return {
-        limits: grantedComputeLimits(sandbox),
-        request: request === undefined ? null : requestView(request),
-      };
+      if (request === undefined) throw new NotFoundException();
+      return { limits: grantedComputeLimits(request), request: requestView(request) };
     });
   }
 
