@@ -2,6 +2,7 @@ import type { SessionEvent, UsageMeter } from '@app/protocol';
 import { type ColumnType, type Generated, sql } from 'kysely';
 import type { Tx } from '../db/database.js';
 import type { SessionRow, Timestamp } from '../db/schema.js';
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 
 /** Latest usage snapshot per owner, driver and account label. */
 export interface UsageReportsTable {
@@ -13,6 +14,10 @@ export interface UsageReportsTable {
   /** Source session, retained even after that session is deleted. */
   session_id: string;
   organization_id: Generated<string | null>;
+  /** Source project, retained even after that session is deleted. */
+  project_id: string | null;
+  /** False for pre-visibility readings whose session was deleted before migration. */
+  source_known: Generated<boolean>;
   reported_at: Timestamp;
   seq: number;
 }
@@ -47,6 +52,13 @@ export async function projectUsageReports(
       .where('id', '=', session.owner_id)
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
+    const source = await tx
+      .selectFrom('sessions')
+      .select('id')
+      .where('id', '=', session.id)
+      .where((eb) => projectReferenceMembership(session.owner_id, eb.ref('sessions.project_id')))
+      .executeTakeFirst();
+    if (source === undefined) return;
     for (const { payload, seq, ts } of readings) {
       const report = {
         user_id: session.owner_id,
@@ -55,6 +67,7 @@ export async function projectUsageReports(
         plan_label: payload.planLabel,
         meters: JSON.stringify(payload.meters),
         session_id: session.id,
+        project_id: session.project_id,
         reported_at: ts,
         seq,
       };
@@ -66,6 +79,8 @@ export async function projectUsageReports(
             plan_label: report.plan_label,
             meters: report.meters,
             session_id: report.session_id,
+            project_id: report.project_id,
+            source_known: true,
             reported_at: report.reported_at,
             seq: report.seq,
           }).where(sql<boolean>`

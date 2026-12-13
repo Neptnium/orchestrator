@@ -3,6 +3,7 @@ import { type Me, type UsageReport, UsageReportSchema } from '@app/protocol';
 import { sql } from 'kysely';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 
 const UsageReportsSchema = UsageReportSchema.array();
 
@@ -33,6 +34,8 @@ export class UsageController {
         ),
       ])
       .where('user_id', '=', user.id)
+      .where('source_known', '=', true)
+      .where((eb) => projectReferenceMembership(user.id, eb.ref('usage_reports.project_id')))
       .orderBy('driver')
       .orderBy('account_label')
       .execute();

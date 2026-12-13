@@ -13,6 +13,7 @@ import { Icon } from '../../ui/Icon';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
 import { ArchivedBanner } from './ArchivedBanner';
 import { ProjectAvatar } from './ProjectAvatar';
+import { PrivateProjectMark } from './PrivateProjectMark';
 import { ProjectTaskButton } from './ProjectTaskButton';
 import { projectQuery } from './queries';
 import { sessionDisplayState, sidebarOrder } from './session-state';
@@ -171,6 +172,7 @@ export function ProjectPage({ projectId }: ProjectPageProps) {
           <h1 className="m-0 flex min-w-0 items-center gap-2.5 px-2 text-title">
             <ProjectAvatar project={project} size={20} />
             <span className="clip">{project.name}</span>
+            <PrivateProjectMark project={project} />
           </h1>
         )}
       </TopBar>

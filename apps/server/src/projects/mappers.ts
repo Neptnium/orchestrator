@@ -11,6 +11,7 @@ export function toProject(row: ProjectRow): Project {
   return {
     id: row.id,
     organizationId: row.organization_id,
+    visibility: row.visibility,
     name: row.name,
     repoUrl: row.repo_url,
     defaultBranch: row.default_branch,

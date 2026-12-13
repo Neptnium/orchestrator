@@ -51,6 +51,7 @@ export * from './project-mcp.js';
 export * from './sandbox-image.js';
 export * from './project-stream.js';
 export * from './projects.js';
+export * from './project-access.js';
 export * from './prompt-queue.js';
 export * from './pull-requests.js';
 export * from './public-api.js';

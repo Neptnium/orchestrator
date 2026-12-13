@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { hasDefinedField, IdSchema, RepoUrlSchema, TimestampSchema } from './common.js';
 import { ProjectSettingsPatchSchema, ProjectSettingsSchema } from './project-settings.js';
 import { ProjectSourceControlSchema } from './source-control.js';
+import { ProjectVisibilitySchema } from './project-access.js';
 
 /*
  * Projects: a repository and its settings. Sessions belong to a project, or
@@ -120,6 +121,8 @@ export const ProjectSchema = z.object({
    * `sourceControl`: absent means a server from before organizations.
    */
   organizationId: IdSchema.optional(),
+  /** Older servers omit visibility; their projects are public within the organization. */
+  visibility: ProjectVisibilitySchema.optional(),
 });
 
 /** A project as returned by the API. */
@@ -150,6 +153,7 @@ export type ProjectList = z.infer<typeof ProjectListSchema>;
  */
 export const CreateProjectRequestSchema = z.object({
   organizationId: IdSchema.optional(),
+  visibility: ProjectVisibilitySchema.optional(),
   name: ProjectNameSchema,
   repoUrl: RepoUrlSchema,
   defaultBranch: GitBranchNameSchema.optional(),

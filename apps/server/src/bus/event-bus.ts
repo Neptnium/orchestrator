@@ -26,6 +26,8 @@ export interface BusSignals {
    * Status and activity changes travel as `session.changed`.
    */
   'project.changed': { projectId: string | null };
+  /** Recheck access after a project visibility, project member or organization member change. */
+  'project.access_changed': { projectId: string | null };
   /** The pull request of the session changed (`pull_requests`): its link, state, checks or reviews. */
   'pull_request.changed': { sessionId: string };
   /** `runner_commands` has pending rows for the sandbox. */
@@ -63,6 +65,7 @@ export const BUS_SIGNAL_SCHEMAS: { readonly [T in BusTopic]: z.ZodType<BusSignal
   'session.review_completed': z.object({ sessionId: id }),
   'session.changed': z.object({ sessionId: id }),
   'project.changed': z.object({ projectId: id.nullable() }),
+  'project.access_changed': z.object({ projectId: id.nullable() }),
   'pull_request.changed': z.object({ sessionId: id }),
   'sandbox.commands': z.object({ sandboxId: id }),
   'sandbox.ended': z.object({ sandboxId: id }),

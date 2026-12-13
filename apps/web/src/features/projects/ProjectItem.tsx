@@ -16,6 +16,7 @@ import { setProjectArchived } from './api';
 import { PROJECT_ORCHESTRATOR_PATH, projectPageHref } from './paths';
 import { openProjectTask } from './project-dialogs';
 import { ProjectAvatar } from './ProjectAvatar';
+import { PrivateProjectMark } from './PrivateProjectMark';
 import { projectKeys } from './queries';
 import { ScopeSessionList } from './ScopeSessionList';
 import { useRouteExists, useScopeSessions } from './use-sidebar';
@@ -135,6 +136,7 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
           className="flex h-full min-w-0 flex-1 items-center pl-1.5 text-ui font-medium text-ink mobile:pl-0"
         >
           <span className="clip">{project.name}</span>
+          <PrivateProjectMark project={project} />
         </Link>
         {hasOrchestratorPage && (
           <IconButton

@@ -77,6 +77,7 @@ export class SessionStreamService {
     actor: Actor,
   ): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
+    let projectId: string | null | undefined;
     const authorized = async (): Promise<boolean> => {
       const user =
         request.bearerStillValid !== undefined
@@ -87,11 +88,12 @@ export class SessionStreamService {
             ? undefined
             : await this.auth.userForToken(token);
       if (user?.id !== actor.id) return false;
-      await this.organizations.checkSession(
+      const session = await this.organizations.checkSession(
         user,
         sessionId,
         routeAction('/api/sessions/:id/stream'),
       );
+      projectId = session.project_id;
       return true;
     };
     if (request.bearerStillValid === undefined && (token === undefined || token === '')) {
@@ -263,6 +265,10 @@ export class SessionStreamService {
       state.pullRequestPending = true;
       void pump();
     });
+    const unsubscribeAccess = this.bus.subscribe('project.access_changed', (message) => {
+      if (message.projectId === null || projectId === undefined || message.projectId === projectId)
+        void checkAuth();
+    });
     const heartbeat = setInterval(() => void pump(true), HEARTBEAT_MS);
     const safety = setInterval(() => {
       state.reviewsPending = true;
@@ -292,6 +298,7 @@ export class SessionStreamService {
       unsubscribeChanged();
       unsubscribeReviews();
       unsubscribePullRequest();
+      unsubscribeAccess();
       clearInterval(heartbeat);
       clearInterval(safety);
       clearInterval(authPoll);

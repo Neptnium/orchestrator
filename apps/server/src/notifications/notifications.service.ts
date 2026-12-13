@@ -25,6 +25,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import type { WorkerPermissionWait } from '../orchestrator/worker-notifications.js';
 import { ChatDeliveryService } from './chat-delivery.service.js';
@@ -92,11 +93,6 @@ export class NotificationsService {
       const session = await writing
         .selectFrom('sessions as session')
         .leftJoin('projects as project', 'project.id', 'session.project_id')
-        .leftJoin('organization_members as membership', (join) =>
-          join
-            .onRef('membership.organization_id', '=', 'project.organization_id')
-            .onRef('membership.user_id', '=', 'session.owner_id'),
-        )
         .select([
           'session.id',
           'session.owner_id',
@@ -107,7 +103,7 @@ export class NotificationsService {
         ])
         .where('session.id', '=', input.sessionId)
         .where((eb) =>
-          eb.or([eb('session.project_id', 'is', null), eb('membership.user_id', 'is not', null)]),
+          projectReferenceMembership(eb.ref('session.owner_id'), eb.ref('session.project_id')),
         )
         .forShare('session')
         .executeTakeFirst();
@@ -289,6 +285,7 @@ export class NotificationsService {
       .selectFrom('notifications')
       .select('id')
       .where('user_id', '=', wait.ownerId)
+      .where((eb) => projectReferenceMembership(wait.ownerId, eb.ref('notifications.project_id')))
       .where('session_id', '=', wait.workerSessionId)
       .where('type', '=', 'needs_input');
     const own = await rows
@@ -311,17 +308,10 @@ export class NotificationsService {
       .transaction()
       .setIsolationLevel('repeatable read')
       .execute(async (tx) => {
-        let page = tx.selectFrom('notifications').selectAll().where('user_id', '=', userId);
+        const visible = this.visible(tx, userId);
+        let page = visible.selectAll();
         if (before !== undefined) {
-          page = page.where(
-            'position',
-            '<',
-            tx
-              .selectFrom('notifications')
-              .select('position')
-              .where('user_id', '=', userId)
-              .where('id', '=', before),
-          );
+          page = page.where('position', '<', visible.select('position').where('id', '=', before));
         }
         const rows = await page
           .orderBy('position', 'desc')
@@ -341,10 +331,8 @@ export class NotificationsService {
    * @returns The notifications in newest-first order.
    */
   async streamRows(userId: string): Promise<Notification[]> {
-    const rows = await this.db
-      .selectFrom('notifications')
+    const rows = await this.visible(this.db, userId)
       .selectAll()
-      .where('user_id', '=', userId)
       .orderBy('position', 'desc')
       .limit(MAX_STORED_NOTIFICATIONS)
       .execute();
@@ -358,9 +346,7 @@ export class NotificationsService {
    * @returns Unread and total counts.
    */
   async counts(userId: string, db: DbOrTx = this.db): Promise<NotificationCounts> {
-    const counts = await db
-      .selectFrom('notifications')
-      .where('user_id', '=', userId)
+    const counts = await this.visible(db, userId)
       .select(({ fn }) => [
         fn.countAll<string>().as('total'),
         fn.countAll<string>().filterWhere('read_at', 'is', null).as('unreadCount'),
@@ -384,6 +370,7 @@ export class NotificationsService {
         .updateTable('notifications')
         .set('read_at', sql`clock_timestamp()`)
         .where('user_id', '=', userId)
+        .where((eb) => projectReferenceMembership(userId, eb.ref('notifications.project_id')))
         .where('read_at', 'is', null);
       await (
         selection.ids === undefined ? update : update.where('id', 'in', selection.ids)
@@ -399,8 +386,18 @@ export class NotificationsService {
    * @param userId - Owner.
    */
   async clear(userId: string): Promise<void> {
-    await this.db.deleteFrom('notifications').where('user_id', '=', userId).execute();
+    await this.db
+      .deleteFrom('notifications')
+      .where('id', 'in', this.visible(this.db, userId).select('id'))
+      .execute();
     this.signal(userId);
+  }
+
+  private visible(db: DbOrTx, userId: string) {
+    return db
+      .selectFrom('notifications')
+      .where('user_id', '=', userId)
+      .where((eb) => projectReferenceMembership(userId, eb.ref('notifications.project_id')));
   }
 
   /** Starts the worker that repairs retention for all users. */

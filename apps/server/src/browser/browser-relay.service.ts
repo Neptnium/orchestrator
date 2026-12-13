@@ -63,7 +63,8 @@ const UNSUPPORTED: BrowserError = {
 const SESSION_CLOSED: BrowserError = { code: 'session_closed', message: 'The session ended' };
 
 /** The part of a session the relay needs; a `SessionDetail` the caller authorized. */
-export type WatchedSession = Pick<SessionDetail, 'id' | 'sandboxId' | 'status'>;
+export type WatchedSession = Pick<SessionDetail, 'id' | 'sandboxId' | 'status'> &
+  Partial<Pick<SessionDetail, 'projectId'>>;
 
 /** One open viewer stream. */
 interface Viewer {
@@ -74,11 +75,14 @@ interface Viewer {
   alive: boolean;
   /** True while a login check is in progress. */
   checking: boolean;
+  /** An access signal landed during an earlier authorization read. */
+  checkAgain?: boolean;
 }
 
 /** A session somebody is watching. Exists only while it has a viewer: nothing outlives them. */
 interface Watch {
   sessionId: string;
+  projectId: string | null | undefined;
   sandboxId: string | null;
   viewers: Set<Viewer>;
   /** Connection the stream was started on. */
@@ -140,6 +144,7 @@ export class BrowserRelay implements OnModuleDestroy {
   private readonly forwarded = new Set<() => void>();
   private readonly timers: NodeJS.Timeout[];
   private readonly unsubscribe: () => void;
+  private readonly unsubscribeAccess: () => void;
   private readonly logger: JsonLogger;
 
   constructor(
@@ -170,6 +175,16 @@ export class BrowserRelay implements OnModuleDestroy {
     // A signal only: the session is read again from Postgres.
     this.unsubscribe = bus.subscribe('session.changed', ({ sessionId }) => {
       if (this.watches.has(sessionId)) void this.checkSession(sessionId);
+    });
+    this.unsubscribeAccess = bus.subscribe('project.access_changed', ({ projectId }) => {
+      for (const watch of this.watches.values()) {
+        if (projectId !== null && watch.projectId !== undefined && watch.projectId !== projectId)
+          continue;
+        for (const viewer of watch.viewers) {
+          if (viewer.checking) viewer.checkAgain = true;
+          else this.checkViewer(watch, viewer);
+        }
+      }
     });
     this.timers = [
       setInterval(() => {
@@ -217,6 +232,7 @@ export class BrowserRelay implements OnModuleDestroy {
   onModuleDestroy(): void {
     for (const timer of this.timers) clearInterval(timer);
     this.unsubscribe();
+    this.unsubscribeAccess();
     for (const close of this.forwarded) close();
     this.forwarded.clear();
     for (const watch of this.watches.values()) {
@@ -436,6 +452,7 @@ export class BrowserRelay implements OnModuleDestroy {
     if (watch === undefined) {
       watch = {
         sessionId: session.id,
+        projectId: session.projectId,
         sandboxId: session.sandboxId,
         viewers: new Set(),
         link: null,
@@ -561,7 +578,7 @@ export class BrowserRelay implements OnModuleDestroy {
    */
   private frame(viewer: Viewer, data: Uint8Array): void {
     const { socket } = viewer;
-    if (socket.readyState !== socket.OPEN) return;
+    if (viewer.checking || socket.readyState !== socket.OPEN) return;
     // The stream's rate was capped in `onFrame`: only this socket's buffer decides.
     if (!canSendBrowserFrame(socket.bufferedAmount, Infinity)) {
       this.dropped('viewer_busy');
@@ -636,25 +653,31 @@ export class BrowserRelay implements OnModuleDestroy {
           viewer.socket.close(1008, 'login check stalled');
           continue;
         }
-        viewer.checking = true;
-        void this.auth
-          .userForToken(viewer.token)
-          .then(async (user) => {
-            if (user === null) return false;
-            await this.organizations.checkSession(
-              user,
-              watch.sessionId,
-              routeAction('/api/sessions/:id/browser/stream'),
-            );
-            return true;
-          })
-          .catch(() => false)
-          .then((valid) => {
-            viewer.checking = false;
-            if (!valid) viewer.socket.close(1008, 'login session ended');
-          });
+        this.checkViewer(watch, viewer);
       }
     }
+  }
+
+  private checkViewer(watch: Watch, viewer: Viewer): void {
+    viewer.checking = true;
+    viewer.checkAgain = false;
+    void this.auth
+      .userForToken(viewer.token)
+      .then(async (user) => {
+        if (user === null) return false;
+        await this.organizations.checkSession(
+          user,
+          watch.sessionId,
+          routeAction('/api/sessions/:id/browser/stream'),
+        );
+        return true;
+      })
+      .catch(() => false)
+      .then((valid) => {
+        if (!valid) viewer.socket.close(1008, 'login session ended');
+        else if (viewer.checkAgain && watch.viewers.has(viewer)) this.checkViewer(watch, viewer);
+        else viewer.checking = false;
+      });
   }
 
   /**

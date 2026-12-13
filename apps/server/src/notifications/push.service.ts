@@ -1,3 +1,4 @@
+import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { ECDH, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -185,16 +186,19 @@ export class PushService {
       .selectAll()
       .executeTakeFirst();
     if (subscription === undefined) return;
+    const identity = await this.identity();
+    const counts = await this.notifications.counts(subscription.user_id);
     const row = await this.db
       .selectFrom('notifications')
       .selectAll()
       .where('id', '=', data.notificationId)
       .where('user_id', '=', subscription.user_id)
+      .where((eb) =>
+        projectReferenceMembership(subscription.user_id, eb.ref('notifications.project_id')),
+      )
       .executeTakeFirst();
     if (row === undefined || (row.type === 'needs_input' && row.read_at !== null)) return;
 
-    const identity = await this.identity();
-    const counts = await this.notifications.counts(subscription.user_id);
     const payload = Buffer.from(
       JSON.stringify(toPushMessage(toNotification(row), counts.unreadCount)),
     );

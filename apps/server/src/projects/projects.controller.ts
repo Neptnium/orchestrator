@@ -21,10 +21,12 @@ import {
   OrganizationFilterQuerySchema,
   type Me,
   type Project,
+  type ProjectAccess,
   ProjectScopeSchema,
   SandboxRegistryCredentialSchema,
   SandboxRegistrySchema,
   UpdateProjectRequestSchema,
+  UpdateProjectAccessSchema,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { auditFailureOf, userActor } from '../audit/audit-record.js';
@@ -88,10 +90,17 @@ export class ProjectsController {
         actor: userActor(user),
         target: { kind: 'project', id: null },
         origin: this.audit.origin(request),
-        metadata: { name: input.name, repoUrl: repositoryAddress(input.repoUrl) },
+        metadata: {
+          name: input.name,
+          repoUrl: repositoryAddress(input.repoUrl),
+          visibility: input.visibility ?? 'public',
+        },
       },
       () => this.projects.create(user, input),
-      (project) => ({ target: { kind: 'project', id: project.id } }),
+      (project) => ({
+        target: { kind: 'project', id: project.id },
+        ...(project.organizationId === undefined ? {} : { organizationId: project.organizationId }),
+      }),
     );
   }
 
@@ -105,6 +114,54 @@ export class ProjectsController {
   @Get(':id')
   get(@CurrentUser() user: Me, @Param('id') id: string): Promise<Project> {
     return this.projects.get(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Reads the access configuration of a visible project.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @returns The project access configuration.
+   */
+  @Get(':id/access')
+  access(@CurrentUser() user: Me, @Param('id') id: string): Promise<ProjectAccess> {
+    return this.projects.access(user, parseInput(IdSchema, id).toLowerCase());
+  }
+
+  /**
+   * Updates project visibility or selected members.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @param body - Visibility and member selection.
+   * @param request - HTTP request supplying audit origin.
+   * @returns The updated project access configuration.
+   */
+  @Patch(':id/access')
+  async updateAccess(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<ProjectAccess> {
+    const projectId = parseInput(IdSchema, id).toLowerCase();
+    const origin = this.audit.origin(request);
+    try {
+      return await this.projects.updateAccess(
+        user,
+        projectId,
+        parseInput(UpdateProjectAccessSchema, body),
+        origin,
+      );
+    } catch (error) {
+      const failure = auditFailureOf(error);
+      await this.audit.record({
+        action: 'project.access_update',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin,
+        ...failure,
+      });
+      throw error;
+    }
   }
 
   /**

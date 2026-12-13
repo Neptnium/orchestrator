@@ -17,6 +17,7 @@ import {
   type OrganizationRole,
   type OrganizationSummary,
   type Project,
+  type ProjectAccess,
   ROUTE_ACCESS,
   runnerAttachmentPath,
   type SessionDetail,
@@ -609,6 +610,341 @@ it('enforces current organization roles for scoped tokens on requests and open s
   await owner.json('DELETE', `/api/organizations/${target.id}/members/${me.id}`, undefined, [204]);
   await stream.text();
   await error(bearer.request('GET', path, undefined, headers), 404, 'not_found');
+});
+
+it('hides private project resources on every project and session route', async () => {
+  const target = await org();
+  const { api } = await member('member', target.id);
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Private route sweep',
+    repoUrl: 'https://example.test/team/private-repo',
+    organizationId: target.id,
+    visibility: 'private',
+  });
+  const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Private session',
+    projectId: project.id,
+  });
+  const cue = randomUUID();
+  const automation = randomUUID();
+  const review = randomUUID();
+  const artifact = randomUUID();
+  const me = await owner.json<Me>('GET', '/api/auth/me');
+  await db
+    .insertInto('cues')
+    .values({
+      id: cue,
+      project_id: project.id,
+      name: 'Sweep cue',
+      kind: 'prompt',
+      body: 'Check the work',
+      description: null,
+    })
+    .execute();
+  await db
+    .insertInto('automations')
+    .values({
+      id: automation,
+      project_id: project.id,
+      created_by: me.id,
+      name: 'Sweep automation',
+      cron: '0 12 * * *',
+      time_zone: 'UTC',
+      event_trigger: null,
+      prompt: 'Check the work',
+      agent: JSON.stringify({ driver: 'fake' }),
+      enabled: false,
+    })
+    .execute();
+  await db
+    .insertInto('review_runs')
+    .values({
+      id: review,
+      session_id: session.id,
+      pull_request_number: 1,
+      pull_request_title: 'Sweep review',
+      head_commit: 'a'.repeat(40),
+      agent: JSON.stringify({ driver: 'fake' }),
+      trigger: 'manual',
+      status: 'cancelled',
+      delivered_at: null,
+      started_at: null,
+      ended_at: new Date(),
+      archived_at: null,
+      effects_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto('artifacts')
+    .values({
+      id: artifact,
+      session_id: session.id,
+      request_id: randomUUID(),
+      name: 'sweep.txt',
+      media_type: 'text/plain',
+      size: 1,
+      sha256: 'a'.repeat(64),
+    })
+    .execute();
+
+  const ids = {
+    project: project.id,
+    project_scope: project.id,
+    session: session.id,
+    sandbox: session.sandboxId ?? '',
+    cue,
+    automation,
+    review,
+    artifact,
+  };
+  for (const route of ROUTE_ACCESS) {
+    const { method, resolver } = route;
+    let path = route.path;
+    let body: unknown = method === 'GET' ? undefined : {};
+    if (resolver in ids) {
+      const id = ids[resolver as keyof typeof ids];
+      path = path.replace(/:(?:id|scope|sessionId)\b/, id);
+    } else if (resolver === 'body_project') {
+      body = { projectId: project.id };
+    } else if (resolver === 'project_filter' || resolver === 'artifact_filter') {
+      path += `?projectId=${project.id}`;
+    } else {
+      continue;
+    }
+    path = path.replace(/:\w+/g, (parameter) => (parameter === ':seq' ? '1' : randomUUID()));
+    if (route.path.endsWith('/browser/stream')) {
+      const status = await new Promise<number>((resolve, reject) => {
+        const ws = new WebSocket(server.url.replace(/^http/, 'ws') + path, {
+          headers: { cookie: api.cookieHeader, origin: server.url },
+        });
+        ws.once('unexpected-response', (request, response) => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+          request.destroy();
+        });
+        ws.once('error', reject);
+        ws.once('open', () => {
+          ws.terminate();
+          reject(new Error('Private browser upgrade unexpectedly succeeded'));
+        });
+      });
+      expect(status, path).toBe(404);
+      continue;
+    }
+    const response = await api.request(method, path, body);
+    expect(response.status, `${method} ${route.path}`).toBe(404);
+    expect(await response.json(), `${method} ${route.path}`).toMatchObject({ code: 'not_found' });
+  }
+  await error(api.request('GET', `/api/artifacts?sessionId=${session.id}`), 404, 'not_found');
+  for (const path of ['/api/projects', '/api/sessions', '/api/automations']) {
+    expect(await api.json('GET', path), path).toEqual([]);
+  }
+  expect(await api.json('GET', '/api/artifacts')).toEqual({ artifacts: [], hasMore: false });
+});
+
+it('keeps admins and the creator in control, revokes selected members, and preserves their work', async () => {
+  const target = await org();
+  const creator = await member('admin', target.id);
+  const admin = await member('admin', target.id);
+  const selected = await member('member', target.id);
+  const outsider = await member('member', defaultOrg);
+  const project = await creator.api.json<Project>('POST', '/api/projects', {
+    name: 'Selected project',
+    repoUrl: 'https://example.test/team/selected-repo',
+  });
+  expect(project.visibility).toBe('public');
+  const path = `/api/projects/${project.id}`;
+  const access = `${path}/access`;
+  await owner.json('PATCH', `/api/organizations/${target.id}/members/${creator.me.id}`, {
+    role: 'member',
+  });
+  await error(
+    selected.api.request('PATCH', access, { visibility: 'private' }),
+    403,
+    'role_required',
+  );
+  expect(
+    (
+      await creator.api.request('PATCH', access, {
+        visibility: 'private',
+        memberIds: [outsider.me.id],
+      })
+    ).status,
+  ).toBe(400);
+  expect(await creator.api.json('GET', path)).toMatchObject({ visibility: 'public' });
+  const updated = await creator.api.json<ProjectAccess>('PATCH', access, {
+    visibility: 'private',
+    memberIds: [selected.me.id],
+  });
+  expect(updated).toMatchObject({
+    visibility: 'private',
+    creatorId: creator.me.id,
+    canManage: true,
+    members: [
+      { userId: creator.me.id, addedBy: creator.me.id },
+      { userId: selected.me.id, addedBy: creator.me.id },
+    ],
+  });
+  await error(outsider.api.request('GET', path), 404, 'not_found');
+  expect(await admin.api.json('GET', access)).toMatchObject({
+    visibility: 'private',
+    canManage: true,
+  });
+
+  const session = await selected.api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Selected member work',
+    projectId: project.id,
+  });
+  const sessionPath = `/api/sessions/${session.id}`;
+  await waitForSandboxStart(owner, session.id);
+  const token = await selected.api.json<CreatedPersonalToken>('POST', '/api/auth/tokens', {
+    name: 'Private project reader',
+    scopes: ['project.read'],
+    expiresInDays: 1,
+  });
+  const headers = { authorization: `Bearer ${token.token}` };
+  expect((await selected.api.request('GET', access, undefined, headers)).status).toBe(200);
+  await db
+    .insertInto('notifications')
+    .values({
+      id: randomUUID(),
+      user_id: selected.me.id,
+      session_id: session.id,
+      project_id: project.id,
+      type: 'needs_input',
+      title: 'Private notification',
+      description: 'Project name in message',
+      context: 'Selected project',
+      pull_request_number: null,
+      pull_request_url: null,
+      read_at: null,
+      dedupe_key: 'project-access-test',
+      request_seq: null,
+    })
+    .execute();
+  await db
+    .insertInto('usage_reports')
+    .values({
+      user_id: selected.me.id,
+      session_id: session.id,
+      project_id: project.id,
+      driver: 'fake',
+      account_label: 'Private usage',
+      plan_label: null,
+      meters: '[]',
+      reported_at: new Date(),
+      seq: 1,
+    })
+    .execute();
+  expect(await selected.api.json('GET', '/api/notifications')).toMatchObject({
+    total: 1,
+    unreadCount: 1,
+  });
+  expect(await selected.api.json('GET', '/api/usage')).toMatchObject([
+    { accountLabel: 'Private usage' },
+  ]);
+
+  const sessionStream = new SseReader();
+  const projectStream = new ProjectSseReader();
+  const notificationStream = new ProjectSseReader();
+  const sandboxId = session.sandboxId ?? '';
+  const scripted = new FakeRunner(server.url, sandboxId, sandboxes.tokenOf(sandboxId));
+  let viewer: WebSocket | undefined;
+  try {
+    await scripted.connect([], ['browser']);
+    await sessionStream.open(`${server.url}${sessionPath}/stream`, selected.api.cookieHeader);
+    await projectStream.open(`${server.url}${path}/stream`, selected.api.cookieHeader);
+    await notificationStream.open(
+      `${server.url}/api/notifications/stream`,
+      selected.api.cookieHeader,
+    );
+    await waitFor(
+      () => notificationStream.of<{ total: number }>('snapshot').find(({ total }) => total === 1),
+      'the selected member sees their notification',
+    );
+    const ws = new WebSocket(server.url.replace(/^http/, 'ws') + `${sessionPath}/browser/stream`, {
+      headers: { cookie: selected.api.cookieHeader, origin: server.url },
+    });
+    viewer = ws;
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    const browserClosed = new Promise<number>((resolve) => ws.once('close', resolve));
+    const withoutMember = await admin.api.json<ProjectAccess>('PATCH', access, { memberIds: [] });
+    expect(withoutMember.members).toEqual([updated.members[0]]);
+    await waitFor(
+      () => (sessionStream.ended && projectStream.ended ? true : undefined),
+      'project and session streams close on project member removal',
+    );
+    expect(await browserClosed).toBe(1008);
+    await waitFor(
+      () => notificationStream.of<{ total: number }>('snapshot').find(({ total }) => total === 0),
+      'the notification stream removes the inaccessible row and count',
+    );
+    await error(selected.api.request('GET', path, undefined, headers), 404, 'not_found');
+    await error(selected.api.request('GET', sessionPath), 404, 'not_found');
+    expect(await selected.api.json('GET', '/api/notifications')).toEqual({
+      notifications: [],
+      unreadCount: 0,
+      total: 0,
+      hasMore: false,
+    });
+    expect(await selected.api.json('GET', '/api/usage')).toEqual([]);
+    const runner = new ApiClient(server.url);
+    const runnerHeaders = { authorization: `Bearer ${sandboxes.tokenOf(session.sandboxId ?? '')}` };
+    const env = await runner.request(
+      'POST',
+      `/api/runner/sessions/${session.id}/environment`,
+      { requestId: randomUUID() },
+      runnerHeaders,
+    );
+    expect(env.status).toBe(404);
+    expect(await env.json()).toMatchObject({ code: 'not_found' });
+    const git = await runner.request(
+      'POST',
+      `/api/runner/sessions/${session.id}/git-credential`,
+      {
+        requestId: randomUUID(),
+        operation: 'fetch',
+        repoUrl: project.repoUrl,
+      },
+      runnerHeaders,
+    );
+    expect(git.status).toBe(404);
+    expect(await git.json()).toMatchObject({ code: 'not_found' });
+    expect(await admin.api.json('GET', sessionPath)).toMatchObject({ id: session.id });
+    expect(await admin.api.json('POST', `${sessionPath}/stop`, {})).toMatchObject({
+      id: session.id,
+    });
+    const audit = await admin.api.json<AuditEventPage>(
+      'GET',
+      `/api/audit/events?organizationId=${target.id}&action=project.access_update`,
+    );
+    expect(audit.events[0]).toMatchObject({
+      action: 'project.access_update',
+      metadata: { removed: [selected.me.id] },
+    });
+    await owner.json(
+      'DELETE',
+      `/api/organizations/${target.id}/members/${creator.me.id}`,
+      undefined,
+      [204],
+    );
+    await error(creator.api.request('GET', path), 404, 'not_found');
+    const rejoin = await invite(target.id, 'member', creator.me.email);
+    await creator.api.json('POST', '/api/invitations/accept', { token: rejoin.token });
+    expect(await creator.api.json('GET', access)).toMatchObject({
+      canManage: true,
+      members: [{ userId: creator.me.id }],
+    });
+  } finally {
+    viewer?.terminate();
+    await scripted.close();
+    await notificationStream.close();
+    await sessionStream.close();
+    await projectStream.close();
+  }
 });
 
 it('lets organization admins read only their organization’s audit events and protects integration settings', async () => {
