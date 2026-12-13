@@ -199,6 +199,35 @@ describe('GitLab credentials through the credential route', () => {
     expect(refusals).toEqual([]);
   });
 
+  it('revokes at once a token GitLab issued while its connection was being removed', async () => {
+    await setUp();
+    const from = await worker();
+    // GitLab takes a while to answer the deploy token; the admin removes the
+    // connection meanwhile.
+    fake.failNext({ method: 'POST', path: /\/deploy_tokens$/, delayMs: 1500 });
+    const asked = credential(from, 'fetch');
+    await waitFor(
+      () => (fake.requestsTo('POST', /\/deploy_tokens$/).length > 0 ? true : undefined),
+      'GitLab to be asked for the token',
+    );
+    const removed = await test.api.request(
+      'DELETE',
+      sourceControlConnectionPath(connected.connection.id),
+    );
+    expect(removed.status).toBe(204);
+    const answer = await asked;
+    expect(answer.status).toBe(501);
+    expect(answer.body).toMatchObject({ code: 'not_configured' });
+    const issued = project.deployTokens.at(-1) ?? fake.revokedDeployTokens.at(-1);
+    await waitFor(async () => {
+      const pending = (await issuances(from.session.id)).filter(
+        (row) => row.provider_token_id !== null && row.revocation_settled_at === null,
+      );
+      return pending.length === 0 ? true : undefined;
+    }, 'the token issued after the removal to be revoked');
+    expect(fake.tokenWorks(issued?.token ?? '')).toBe(false);
+  });
+
   it('revokes every outstanding token when the connection is removed', async () => {
     await setUp();
     const from = await worker();
