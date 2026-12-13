@@ -755,6 +755,7 @@ export interface AgentAccountDeliveriesTable {
   sandbox_id: string;
   session_id: string;
   account_id: string;
+  user_id: string;
   generation: number;
   revoked: Generated<boolean>;
 }

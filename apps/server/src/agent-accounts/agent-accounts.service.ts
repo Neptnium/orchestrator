@@ -565,22 +565,22 @@ export class AgentAccountsService {
         !input.everyone &&
         (previous.everyone || removed.length > 0)
       ) {
-        let affected = tx
+        const affected = tx
           .selectFrom('sessions')
           .select('id')
           .where('agent_account_organization_id', '=', organizationId);
-        if (row.user_id !== null) affected = affected.where('owner_id', '!=', row.user_id);
-        if (previous.everyone) {
-          if (memberIds.length > 0) affected = affected.where('owner_id', 'not in', memberIds);
-        } else {
-          affected = affected.where('owner_id', 'in', removed);
-        }
-        await tx
+        let revoke = tx
           .updateTable('agent_account_deliveries')
           .set({ revoked: true })
           .where('account_id', '=', accountId)
-          .where('session_id', 'in', affected)
-          .execute();
+          .where('session_id', 'in', affected);
+        if (row.user_id !== null) revoke = revoke.where('user_id', '!=', row.user_id);
+        if (previous.everyone) {
+          if (memberIds.length > 0) revoke = revoke.where('user_id', 'not in', memberIds);
+        } else {
+          revoke = revoke.where('user_id', 'in', removed);
+        }
+        await revoke.execute();
       }
       for (const id of removed)
         await this.audit(tx, scope, 'agent_account.revoke', accountId, { memberId: id });
@@ -639,7 +639,7 @@ export class AgentAccountsService {
           from agent_accounts a, sessions s
           where a.id = d.account_id and s.id = d.session_id
             and s.agent_account_organization_id = ${scope.organizationId}
-            and a.user_id is distinct from s.owner_id
+            and a.user_id is distinct from d.user_id
         `.execute(tx);
       }
       await this.audit(tx, scope, 'agent_account.policy', scope.organizationId, { ...settings });

@@ -441,17 +441,18 @@ export class SandboxesService {
       if (agentHomeAccountId !== null) {
         const sessions = await tx
           .selectFrom('sessions')
-          .select('id')
+          .select(['id', 'owner_id'])
           .where('sandbox_id', '=', sandboxId)
           .execute();
         if (sessions.length > 0)
           await tx
             .insertInto('agent_account_deliveries')
             .values(
-              sessions.map(({ id }) => ({
+              sessions.map(({ id, owner_id }) => ({
                 session_id: id,
                 sandbox_id: sandboxId,
                 account_id: agentHomeAccountId,
+                user_id: owner_id,
                 generation,
               })),
             )

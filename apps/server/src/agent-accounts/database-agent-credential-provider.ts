@@ -85,6 +85,7 @@ export class DatabaseAgentCredentialProvider implements AgentCredentialProvider 
           session_id: session.id,
           sandbox_id: session.sandbox_id,
           account_id: account.id,
+          user_id: session.owner_id,
           generation: sandbox.generation,
         })
         .onConflict((conflict) => conflict.doNothing())

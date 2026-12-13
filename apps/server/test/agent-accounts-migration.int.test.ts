@@ -5,53 +5,42 @@ import {
   resolveAgentAccount,
   resolveSessionAgentAccount,
 } from '../src/agent-accounts/agent-account-access.js';
-import { createDatabase, migrateToLatest } from '../src/db/database.js';
-import * as migration from '../src/db/migrations/0957-agent-accounts.js';
+import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
+import * as migration from '../src/db/migrations/0055-agent-accounts.js';
 import { createTestDatabase } from './harness.js';
 
-it('preserves a legacy personal account and its session selection outside the current organization', async () => {
+async function prepareLegacyAccounts(db: Db, raw: Kysely<unknown>): Promise<string> {
+  await migrateToLatest(db);
+  await migration.down(raw);
+  const id = randomUUID();
+  await db
+    .insertInto('organizations')
+    .values({ id, name: 'Migration fixture', slug: 'migration-fixture' })
+    .execute();
+  return id;
+}
+
+it('preserves a legacy personal account and its project session selection', async () => {
   const database = await createTestDatabase();
   const db = createDatabase(database.url);
   const raw = db as unknown as Kysely<unknown>;
   try {
-    await migrateToLatest(db);
-    await migration.down(raw);
+    const organizationId = await prepareLegacyAccounts(db, raw);
     const user = randomUUID();
-    const current = randomUUID();
-    const other = randomUUID();
     const project = randomUUID();
     const account = randomUUID();
     const session = randomUUID();
     await db
-      .insertInto('organizations')
-      .values([
-        { id: current, name: 'Current organization', slug: 'current' },
-        { id: other, name: 'Another organization', slug: 'another' },
-      ])
-      .execute();
-    await db
       .insertInto('users')
-      .values({
-        id: user,
-        email: 'legacy-account@example.test',
-        password_hash: 'fixture',
-        current_organization_id: current,
-      })
-      .execute();
-    await db
-      .insertInto('organization_members')
-      .values([
-        { user_id: user, organization_id: current, role: 'owner' },
-        { user_id: user, organization_id: other, role: 'owner' },
-      ])
+      .values({ id: user, email: 'legacy-account@example.test', password_hash: 'fixture' })
       .execute();
     await db
       .insertInto('projects')
       .values({
         id: project,
         owner_id: user,
-        organization_id: other,
-        name: 'Another project',
+        organization_id: organizationId,
+        name: 'Legacy project',
         repo_url: 'https://example.test/team/repo.git',
         default_branch: 'main',
         branch_prefix: 'agents',
@@ -80,7 +69,7 @@ it('preserves a legacy personal account and its session selection outside the cu
       .where('id', '=', session)
       .executeTakeFirstOrThrow();
     expect(await resolveSessionAgentAccount(db, saved)).toMatchObject({
-      scope: { organizationId: other, userId: user },
+      scope: { organizationId, userId: user },
       selected: true,
       account: { id: account, organization_id: null, signed_in: true },
     });
@@ -98,8 +87,7 @@ it('preserves independent defaults and saved sessions for both model providers t
   const db = createDatabase(database.url);
   const raw = db as unknown as Kysely<unknown>;
   try {
-    await migrateToLatest(db);
-    await migration.down(raw);
+    await prepareLegacyAccounts(db, raw);
     const user = randomUUID();
     const accounts = (['anthropic', 'openai'] as const).map((provider) => ({
       provider,
@@ -162,8 +150,7 @@ it.each([
   const db = createDatabase(database.url);
   const raw = db as unknown as Kysely<unknown>;
   try {
-    await migrateToLatest(db);
-    await migration.down(raw);
+    const organizationId = await prepareLegacyAccounts(db, raw);
     const user = randomUUID();
     const account = randomUUID();
     const session = randomUUID();
@@ -194,7 +181,7 @@ it.each([
       .execute();
 
     await migration.up(raw);
-    const scope = { userId: user, organizationId: null };
+    const scope = { userId: user, organizationId };
     expect(await resolveAgentAccount(db, scope, 'codex')).toBeUndefined();
     expect(await resolveAgentAccount(db, scope, 'codex', account)).toMatchObject({
       id: account,

@@ -156,7 +156,7 @@ export class DataRetentionWorker {
       .where('s.owner_id', '=', id)
       .execute();
     const removed = await this.removeSessions(tx, sessions, false, id);
-    await this.eraseAgentAccounts(tx, 'account', id);
+    await this.eraseAgentAccounts(tx, id);
     if (removed.sessions.length > 0) {
       await tx
         .deleteFrom('agent_account_turn_usage')
@@ -260,28 +260,20 @@ export class DataRetentionWorker {
     return { sessions, sandboxes: removed };
   }
 
-  private async eraseAgentAccounts(
-    tx: Tx,
-    scope: 'account' | 'organization',
-    id: string,
-  ): Promise<void> {
+  private async eraseAgentAccounts(tx: Tx, id: string): Promise<void> {
     const accounts = await tx
       .selectFrom('agent_accounts')
       .select('id')
-      .where(scope === 'account' ? 'user_id' : 'organization_id', '=', id)
+      .where('user_id', '=', id)
       .execute();
     const accountIds = accounts.map((account) => account.id);
-    if (scope === 'organization' && accountIds.length === 0) return;
-    const pendingLogins = tx
+    const logins = await tx
       .selectFrom('agent_logins')
       .select('id')
       .where('cleaned_at', 'is', null)
-      .forUpdate();
-    const logins = await (
-      scope === 'account'
-        ? pendingLogins.where('user_id', '=', id)
-        : pendingLogins.where('account_id', 'in', accountIds)
-    ).execute();
+      .where('user_id', '=', id)
+      .forUpdate()
+      .execute();
     for (const login of logins) await this.queueResource(tx, 'sandbox', login.id);
     if (accountIds.length === 0) return;
 
@@ -300,12 +292,6 @@ export class DataRetentionWorker {
       .set({ revoked: true })
       .where('account_id', 'in', accountIds)
       .execute();
-    if (scope === 'organization') {
-      await tx
-        .deleteFrom('agent_account_turn_usage')
-        .where('account_id', 'in', accountIds)
-        .execute();
-    }
     await tx.deleteFrom('agent_logins').where('account_id', 'in', accountIds).execute();
     await tx.deleteFrom('agent_accounts').where('id', 'in', accountIds).execute();
   }

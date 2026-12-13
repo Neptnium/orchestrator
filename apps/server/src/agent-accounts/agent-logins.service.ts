@@ -696,18 +696,19 @@ export class AgentLoginsService {
       )
       .select([
         'd.account_id',
+        'd.user_id',
+        'd.session_id',
         'd.generation',
         'd.revoked',
         'd.sandbox_id',
         's.driver',
-        's.owner_id',
         's.agent_account_organization_id',
       ])
       .where('b.status', 'in', ['starting', 'running', 'stopping'])
       .execute();
     for (const delivery of deliveries) {
       const scope = {
-        userId: delivery.owner_id,
+        userId: delivery.user_id,
         organizationId: delivery.agent_account_organization_id,
       };
       if (
@@ -735,6 +736,16 @@ export class AgentLoginsService {
           .orderBy('id')
           .forUpdate()
           .execute();
+        const live = await tx
+          .selectFrom('agent_account_deliveries')
+          .select('account_id')
+          .where('sandbox_id', '=', delivery.sandbox_id)
+          .where('generation', '=', delivery.generation)
+          .where('session_id', '=', delivery.session_id)
+          .where('account_id', '=', delivery.account_id)
+          .where('user_id', '=', delivery.user_id)
+          .executeTakeFirst();
+        if (live === undefined) return false;
         for (const session of sessions) {
           await this.commands.requestStop(tx, sandbox.id, session.id, 'agent_account_revoked');
         }

@@ -20,6 +20,7 @@ import type {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
 import {
   AGENT_CREDENTIAL_PROVIDER,
   type AgentCredentialProvider,
@@ -404,7 +405,10 @@ it('refuses to transfer Codex after it was allowed to use a sandbox-local login'
 
   const key = await addCodexKey(test.api);
   try {
-    expect((await fetchCredential(session)).sealed).not.toBeNull();
+    expect((await fetchCredential(session)).sealed).toBeNull();
+    const next = await readyWorker(project, 'codex');
+    expect(next.session.accountId).toBe(key.id);
+    expect((await fetchCredential(next.session)).sealed).not.toBeNull();
     expect((await test.api.request('POST', path, input)).status).toBe(409);
     expect(await test.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
       ownerId: owner.id,
@@ -475,8 +479,14 @@ it('switches direct credentials and refuses a receiver or source with a CLI logi
   const token = () => `sk-ant-oat01-${randomBytes(35).toString('hex')}`;
   const previous = token();
   const next = token();
-  await test.api.json('POST', '/api/agent-accounts', { agent: 'claude-code', secret: previous });
-  await receiver.api.json('POST', '/api/agent-accounts', { agent: 'claude-code', secret: next });
+  const sourceAccount = await test.api.json<AgentAccount>('POST', '/api/agent-accounts', {
+    agent: 'claude-code',
+    secret: previous,
+  });
+  const receiverAccount = await receiver.api.json<AgentAccount>('POST', '/api/agent-accounts', {
+    agent: 'claude-code',
+    secret: next,
+  });
   const { session, runner, seq } = await readyWorker(project, 'claude-code');
   const subject = { sessionId: session.id, driver: 'claude-code' } as const;
   expect(await credentials.credentialFor(subject)).toEqual([
@@ -484,6 +494,19 @@ it('switches direct credentials and refuses a receiver or source with a CLI logi
   ]);
   const transfer = handoff(session.id, 'transfer');
   await test.api.json('POST', transfer, { receiverId: receiver.me.id });
+  await test.server.app.get(AgentLoginsService).tick();
+  const path = `/api/sessions/${session.id}`;
+  expect(await receiver.api.json<SessionDetail>('GET', path)).toMatchObject({
+    ownerId: receiver.me.id,
+    accountId: receiverAccount.id,
+  });
+  expect(
+    await test.db
+      .selectFrom('agent_account_deliveries')
+      .select('account_id')
+      .where('session_id', '=', session.id)
+      .execute(),
+  ).toEqual([{ account_id: sourceAccount.id }]);
   const {
     kind: _kind,
     sessionId: _sessionId,
@@ -494,13 +517,15 @@ it('switches direct credentials and refuses a receiver or source with a CLI logi
   expect(await credentials.credentialFor(subject)).toEqual([
     { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: next },
   ]);
+  expect(
+    await test.db
+      .selectFrom('agent_account_deliveries')
+      .select('account_id')
+      .where('session_id', '=', session.id)
+      .execute(),
+  ).toEqual([{ account_id: receiverAccount.id }]);
 
   const mountedId = randomUUID();
-  await test.db
-    .updateTable('agent_accounts')
-    .set({ is_default: false })
-    .where('user_id', '=', owner.id)
-    .execute();
   await test.db
     .insertInto('agent_accounts')
     .values({
@@ -510,12 +535,15 @@ it('switches direct credentials and refuses a receiver or source with a CLI logi
       kind: 'cli_login',
       label: 'Fixture sign-in',
       signed_in: true,
-      is_default: true,
       sealed: null,
       key_id: null,
       hint: null,
     })
     .execute();
+  await test.api.json('PUT', '/api/agent-accounts/default', {
+    agent: 'claude-code',
+    accountId: mountedId,
+  });
   const refusal = await receiver.api.request('POST', transfer, { receiverId: owner.id });
   expect(refusal.status).toBe(409);
   expect(await refusal.text()).toContain('Continue in a new session');

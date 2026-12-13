@@ -4971,11 +4971,10 @@ or reach another route.
 
 ## Agent accounts
 
-An agent account belongs to a user or an organization. Both can add several
-accounts for the same agent. Owners can use their personal accounts across
-organizations. Each user can set one default per agent and model provider,
-including an account shared with them or available through the organization. If that preference is
-unavailable in the session's organization, the newest usable personal account
+An agent account belongs to a user or the organization. Both can add several
+accounts for the same agent. Each user can set one default per agent and
+model provider, including an account shared with them or available through the
+organization. If that preference is unavailable, the newest usable personal account
 is preselected when one exists. Migration preserves account IDs, sealed keys,
 sign-in volumes and existing default choices, including an unset default.
 Rolling back to the personal account schema requires personal owners and at
@@ -5024,16 +5023,12 @@ Organization routes are relative to `/api/organizations/:id/agent-accounts`.
 
 Account-specific routes act on the caller's personal accounts unless
 `?owner=organization` is supplied by an owner or admin. Personal grants name
-selected members and apply while both the owner and recipient are members of
-the organization where the grant was made.
+selected members and apply while both the owner and recipient have active
+organization memberships.
 Organization accounts also support `everyone`
 for all members. Only the owner (or organization owners and admins for
 organization accounts) can manage access. The API never replies with an
 unmasked key, token or CLI credential.
-
-When scheduled organization deletion takes effect, it removes the organization's
-accounts and grants and queues cleanup of its sign-in volumes. Members keep
-their personal accounts.
 
 **Session selection.** Session creation, orchestrator startup and manual
 review requests accept optional `accountId`. Automation definitions can set
@@ -5041,8 +5036,9 @@ review requests accept optional `accountId`. Automation definitions can set
 at launch. The resolved ID is stored with the session, and appears as
 `accountId` on its summary. The selected ID stays in place if its account is
 removed, so the session cannot silently fall back to another credential.
-A different session owner resolves their own default. The stored organization
-determines which shared accounts are eligible.
+Handoff saves the receiver's default for the session's agent and model provider.
+A transfer that requires changing a CLI credential mount must continue in a
+new session.
 
 `PUT /api/sessions/:id/agent-account { accountId }` switches an idle,
 gateway-backed session to another API key for the same agent. Null resolves
@@ -5076,7 +5072,8 @@ the compute unit through the sandbox provider. The runner closes the agent
 without running project cleanup scripts. If the runner cannot answer, the
 stop job removes the compute unit after the detach deadline. A request
 already in flight may finish, and revocation cannot recall copies made by
-a sandbox operator. Removing a CLI account also cancels its sign-in and
+a sandbox operator. An idle sandbox rechecks access before mounting a sign-in
+credential when it wakes. Removing a CLI account also cancels its sign-in and
 retires the credential volume once released.
 
 ### Signing in with the CLI

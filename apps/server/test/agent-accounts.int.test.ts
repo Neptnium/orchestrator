@@ -26,7 +26,6 @@ import {
   AgentCredentialResponseSchema,
   type DriverInfo,
   RUNNER_WS_PATH,
-  type OrganizationSummary,
   type OrchestratorHome,
   type SessionDetail,
 } from '@app/protocol';
@@ -38,7 +37,6 @@ import {
   type AgentCredentialProvider,
 } from '../src/agent-credentials/agent-credential-provider.js';
 import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
-import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
 import { CLAUDE_CODE_NO_ACCOUNT } from '../src/sessions/drivers.js';
 import {
   SandboxImageIncompatibleError,
@@ -665,14 +663,9 @@ it.each([
       let sharingPath: string | undefined;
       if (change === 'revoked') {
         const recipient = await test.api.json<Me>('GET', '/api/auth/me');
-        const member = await owner.json<Me>('GET', '/api/auth/me');
         const organizationId = recipient.currentOrganization?.id ?? '';
         const accountsPath = `/api/organizations/${organizationId}/agent-accounts`;
         sharingPath = `${accountsPath}/${saved.id}/sharing`;
-        await test.db
-          .insertInto('organization_members')
-          .values({ organization_id: organizationId, user_id: member.id, role: 'member' })
-          .execute();
         await call(owner, 'PUT', sharingPath, { everyone: false, memberIds: [recipient.id] });
         await call(test.api, 'PUT', `${accountsPath}/default`, {
           agent: 'codex',
@@ -742,15 +735,6 @@ describe('organization account access', () => {
     const owner = await test.api.json<Me>('GET', '/api/auth/me');
     organizationId = owner.currentOrganization?.id ?? '';
     memberId = (await test.other.json<Me>('GET', '/api/auth/me')).id;
-    await test.db
-      .insertInto('organization_members')
-      .values({ organization_id: organizationId, user_id: memberId, role: 'member' })
-      .execute();
-    await test.db
-      .updateTable('users')
-      .set({ current_organization_id: organizationId })
-      .where('id', '=', memberId)
-      .execute();
   });
 
   afterAll(async () => {
@@ -907,65 +891,31 @@ describe('organization account access', () => {
     await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: false });
   });
 
-  it('keeps personal defaults usable across organizations and isolates grants and shared defaults', async () => {
-    const second = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-      name: 'Additional account scope',
-    });
-    await test.db
-      .insertInto('organization_members')
-      .values({ organization_id: second.id, user_id: memberId, role: 'member' })
-      .execute();
-    const secondBase = `/api/organizations/${second.id}/agent-accounts`;
-    await call(test.other, 'PUT', '/api/agent-accounts/default', {
-      agent: 'codex',
-      accountId: null,
-    });
-    const first = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+  it('restores a ready personal account when its preferred shared account is revoked', async () => {
+    const personal = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
       agent: 'codex',
       secret: OPENAI_KEY,
     });
-    await test.other.json('PUT', '/api/auth/me/organization', { organizationId: second.id });
-    const secondKey = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
-      agent: 'codex',
-      secret: OPENAI_KEY,
-    });
-    expect(secondKey.isDefault).toBe(false);
-    expect((await createSession(test.other, { driver: 'codex' })).accountId).toBe(first.id);
-
-    await test.api.json('PUT', '/api/auth/me/organization', { organizationId });
     const shared = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
       agent: 'codex',
       secret: OPENAI_KEY,
     });
-    const grant = { everyone: false, memberIds: [memberId] };
-    const firstSharing = `${base()}/${shared.id}/sharing`;
-    const secondSharing = `${secondBase}/${shared.id}/sharing`;
-    await call(test.api, 'PUT', firstSharing, grant);
-    expect(await test.api.json('GET', secondSharing)).toEqual({ everyone: false, memberIds: [] });
+    const sharing = `${base()}/${shared.id}/sharing`;
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [memberId] });
     await call(test.other, 'PUT', `${base()}/default`, { agent: 'codex', accountId: shared.id });
-    expect((await createSession(test.other, { driver: 'codex' })).accountId).toBe(secondKey.id);
-    await call(test.api, 'PUT', secondSharing, grant);
-    await call(test.api, 'PUT', secondSharing, { everyone: false, memberIds: [] });
-    expect(await test.api.json('GET', firstSharing)).toEqual(grant);
-    await test.other.json('PUT', '/api/auth/me/organization', { organizationId });
     expect((await createSession(test.other, { driver: 'codex' })).accountId).toBe(shared.id);
+
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [] });
+    expect((await createSession(test.other, { driver: 'codex' })).accountId).toBe(personal.id);
   });
 
-  it('keeps organization sign-in volumes discoverable until cleanup and preserves personal accounts', async () => {
-    const org = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-      name: 'Account cleanup',
-    });
-    const orgPath = `/api/organizations/${org.id}`;
-    const orgAccounts = `${orgPath}/agent-accounts`;
-    await test.api.json('PUT', '/api/auth/me/organization', { organizationId: org.id });
+  it('retries removal of an organization sign-in volume and preserves personal accounts', async () => {
     const personal = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
       agent: 'codex',
       secret: OPENAI_KEY,
     });
-    await call(test.api, 'PUT', `${orgAccounts}/policy`, { allowSandboxSharing: true });
-    const login = await call<AgentLogin>(test.api, 'POST', `${orgAccounts}/logins`, {
-      agent: 'codex',
-    });
+    await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: true });
+    const login = await call<AgentLogin>(test.api, 'POST', `${base()}/logins`, { agent: 'codex' });
     expect(
       (
         await runnerCall(test, login.id, 'prompt', {
@@ -976,42 +926,29 @@ describe('organization account access', () => {
     ).toBe(true);
     expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded' })).ok).toBe(true);
     const accountId = login.accountId ?? '';
+    const logins = test.server.app.get(AgentLoginsService);
 
-    const worker = test.server.app.get(DataRetentionWorker);
-    await test.api.json('DELETE', orgPath, undefined, [204]);
-    await worker.sweep();
-    expect(await test.api.json('GET', orgPath)).toMatchObject({ id: org.id });
-    await test.db
-      .updateTable('organizations')
-      .set({ delete_at: sql<Date>`now() - interval '1 minute'` })
-      .where('id', '=', org.id)
-      .execute();
     test.provider.failRemoveHomeWith = new Error('test volume still in use');
     try {
-      await worker.sweep();
-      expect((await test.api.request('GET', orgPath)).status).toBe(404);
-      await worker.cleanup();
+      await call(test.api, 'DELETE', `${base()}/${accountId}?owner=organization`);
+      await logins.tick();
       expect(test.provider.removedHomes).not.toContain(accountId);
       expect(
         await test.db
-          .selectFrom('lifecycle_resource_deletions')
-          .select(['id', 'kind'])
+          .selectFrom('agent_accounts')
+          .select('removing')
           .where('id', '=', accountId)
           .executeTakeFirst(),
-      ).toEqual({ id: accountId, kind: 'agent_home' });
+      ).toEqual({ removing: true });
     } finally {
       test.provider.failRemoveHomeWith = null;
     }
-    await test.db
-      .updateTable('lifecycle_resource_deletions')
-      .set({ retry_at: sql<Date>`now()` })
-      .where('id', '=', accountId)
-      .execute();
-    await worker.cleanup();
+    await logins.tick();
     expect(test.provider.removedHomes).toContain(accountId);
     expect((await list(test)).accounts).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: personal.id })]),
     );
+    await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: false });
   });
 
   it.each(['shared', 'organization'] as const)(
@@ -1067,18 +1004,9 @@ describe('organization account access', () => {
     },
   );
 
-  it('revokes a departing owner’s personal grants for gateway requests and delivered subscriptions', async () => {
-    const org = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-      name: 'Departing account owner',
-    });
-    const path = `/api/organizations/${org.id}`;
-    const orgAccounts = `${path}/agent-accounts`;
+  it('revokes a disabled owner’s personal grants for gateway requests and delivered subscriptions', async () => {
+    const orgAccounts = base();
     const recipient = await test.api.json<Me>('GET', '/api/auth/me');
-    await test.db
-      .insertInto('organization_members')
-      .values({ organization_id: org.id, user_id: memberId, role: 'member' })
-      .execute();
-    await test.api.json('PUT', '/api/auth/me/organization', { organizationId: org.id });
     await call(test.api, 'PUT', `${orgAccounts}/policy`, { allowSandboxSharing: true });
     const key = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
       agent: 'codex',
@@ -1110,7 +1038,11 @@ describe('organization account access', () => {
       { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: CLAUDE_TOKEN },
     ]);
 
-    await test.other.json('POST', `${path}/leave`, undefined, [204]);
+    await test.db
+      .updateTable('users')
+      .set({ disabled_at: sql<Date>`now()` })
+      .where('id', '=', memberId)
+      .execute();
     const available = await test.api.json<AgentAccountOptions>('GET', `${orgAccounts}/options`);
     expect(available.accounts.some(({ id }) => id === key.id || id === token.id)).toBe(false);
     await expect(provider.apiKeyFor({ sessionId: gateway.id, driver: 'codex' })).rejects.toThrow(

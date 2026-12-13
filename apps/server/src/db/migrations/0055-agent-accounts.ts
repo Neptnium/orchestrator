@@ -58,12 +58,13 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       sandbox_id uuid not null references sandboxes(id) on delete cascade,
       session_id uuid not null references sessions(id) on delete cascade,
       account_id uuid not null,
+      user_id uuid not null,
       generation integer not null,
       revoked boolean not null default false,
-      primary key (session_id, sandbox_id, account_id, generation)
+      primary key (session_id, sandbox_id, account_id, generation, user_id)
     );
-    insert into agent_account_deliveries (sandbox_id, session_id, account_id, generation)
-      select b.id, s.id, a.id, b.generation
+    insert into agent_account_deliveries (sandbox_id, session_id, account_id, user_id, generation)
+      select b.id, s.id, a.id, s.owner_id, b.generation
       from sandboxes b join sessions s on s.sandbox_id = b.id
       join agent_accounts a on a.id = coalesce(b.agent_home_account_id, s.agent_account_id)
       where (a.kind <> 'api_key' or a.agent = 'gemini-cli')

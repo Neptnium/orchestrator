@@ -15,7 +15,7 @@ import {
   MAX_TRANSFER_NOTE_LENGTH,
   MODEL_GATEWAY_API_OF_DRIVER,
   modelProvider,
-  isAgentAccountAgent,
+  AgentDriverIdSchema,
   isTerminalSessionStatus,
   type Me,
   SessionTransferredPayloadSchema,
@@ -23,7 +23,8 @@ import {
   type CommandAccepted,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { AgentAccountsService } from '../agent-accounts/agent-accounts.service.js';
+import { lockAccountPolicy, resolveAgentAccount } from '../agent-accounts/agent-account-access.js';
+import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -31,7 +32,11 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionContinuationsTable, SessionRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
-import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
+import {
+  readModelRouting,
+  residencyAllows,
+  usesAgentApiKey,
+} from '../model-gateway/model-routing-settings.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { readRestartContext } from '../orchestrator/restart-context.js';
 import { projectMembership } from '../organizations/resource-membership.js';
@@ -56,7 +61,6 @@ export class SessionHandoffService {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
-    @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(EventLogService) private readonly events: EventLogService,
     @Inject(JobsService) private readonly jobs: JobsService,
@@ -154,18 +158,34 @@ export class SessionHandoffService {
         .select(['agent_home_account_id', 'runner_capabilities'])
         .where('id', '=', source.sandbox_id)
         .executeTakeFirstOrThrow();
-      const receiverAccount = isAgentAccountAgent(source.driver)
-        ? await this.accounts.defaultAccount(tx, receiver.id, source.driver)
-        : undefined;
-      const api = isAgentAccountAgent(source.driver)
-        ? MODEL_GATEWAY_API_OF_DRIVER[source.driver]
-        : null;
+      const scope = { userId: receiver.id, organizationId: source.organization_id };
+      await lockAccountPolicy(tx, scope.organizationId);
+      const api =
+        source.model_gateway_api ??
+        MODEL_GATEWAY_API_OF_DRIVER[AgentDriverIdSchema.parse(source.driver)];
       const routing =
-        api !== null && receiverAccount?.kind === 'cli_login'
-          ? (await readModelRouting(tx, source.organization_id)).select(api)
-          : null;
+        api == null ? null : (await readModelRouting(tx, source.organization_id)).select(api);
+      const receiverAccount =
+        api != null && routing !== null && !usesAgentApiKey(this.config, api, routing.upstream)
+          ? undefined
+          : await resolveAgentAccount(
+              tx,
+              scope,
+              source.driver,
+              undefined,
+              source.model_gateway_api,
+            );
+      if (
+        receiverAccount !== undefined &&
+        accountStatus(receiverAccount, this.config.environmentKeys) !== 'ready'
+      ) {
+        throw new ConflictException('The receiver’s default agent account is not ready');
+      }
       const needsMount = routing !== null && routing.upstream === null && residencyAllows(routing);
-      if (sandbox.agent_home_account_id !== null || needsMount) {
+      if (
+        sandbox.agent_home_account_id !== null ||
+        (receiverAccount?.kind === 'cli_login' && needsMount)
+      ) {
         throw new ConflictException(
           'This transfer requires a different agent credential mount. Choose Continue in a new session instead.',
         );
@@ -211,7 +231,14 @@ export class SessionHandoffService {
       });
       await tx
         .updateTable('sessions')
-        .set({ owner_id: receiver.id, updated_at: sql<Date>`now()` })
+        .set({
+          owner_id: receiver.id,
+          agent_account_id: receiverAccount?.id ?? null,
+          agent_account_organization_id: scope.organizationId,
+          agent_account_selected_by: receiver.id,
+          agent_account_selection_seq: source.last_seq,
+          updated_at: sql<Date>`now()`,
+        })
         .where('id', '=', sessionId)
         .execute();
       await tx
@@ -392,12 +419,10 @@ export class SessionHandoffService {
   }
 
   private async receiverDrivers(db: DbOrTx, source: Source, receiverId: string) {
-    const drivers = await driverAvailabilityFor(
-      db,
-      this.config,
-      receiverId,
-      source.organization_id,
-    );
+    const drivers = await driverAvailabilityFor(db, this.config, receiverId, {
+      userId: receiverId,
+      organizationId: source.organization_id,
+    });
     const api = source.model_gateway_api;
     if (api === null) return drivers;
     return drivers.map((driver) => {
