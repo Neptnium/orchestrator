@@ -3,20 +3,23 @@ import {
   hasDefinedField,
   IdSchema,
   MAX_AUTOMATION_NAME_LENGTH,
+  MAX_AUTOMATION_RUN_MESSAGE_LENGTH,
   MAX_PROMPT_LENGTH,
   TimestampSchema,
 } from './common.js';
+import { AutomationEventSchema, AutomationEventTriggerSchema } from './automation-events.js';
 import type { SessionEvent } from './events.js';
 import { SessionAgentChoiceSchema } from './project-settings.js';
 
 /*
- * Scheduled automations (the sidebar's "Automations"): a prompt a project
- * runs by itself on a cron schedule. Each run creates a worker session of
- * the project and sends it the prompt, marked with the `automation` prompt
+ * Automations (the sidebar's "Automations"): a prompt a project runs by
+ * itself on a cron schedule, or when an event happens
+ * (`automation-events.ts`). Each run creates a worker session of the
+ * project and sends it the prompt, marked with the `automation` prompt
  * source. The server schedules them with pg-boss (one schedule per enabled
- * automation); this module only defines the cron subset it accepts, the
- * DTOs and how a run's outcome is read from its session. Not to be confused
- * with a session's automation toggles (`automation.ts`). See
+ * scheduled automation); this module only defines the cron subset it
+ * accepts, the DTOs and how a run's outcome is read from its session. Not
+ * to be confused with a session's automation toggles (`automation.ts`). See
  * docs/protocol.md, "Automations".
  */
 
@@ -45,9 +48,6 @@ export const AUTOMATION_RUN_HISTORY_LIMIT = 200;
 
 /** Most upcoming times one schedule preview lists. */
 export const MAX_SCHEDULE_PREVIEW_RUNS = 10;
-
-/** Longest message of a run, in characters. */
-export const MAX_AUTOMATION_RUN_MESSAGE_LENGTH = 500;
 
 /** The five fields of a cron expression, in order, with their ranges. */
 export const CRON_FIELDS = [
@@ -303,9 +303,10 @@ export const AutomationPromptSchema = z.string().trim().min(1).max(MAX_PROMPT_LE
 
 /**
  * What started a run: `schedule`, its schedule fired; `manual`, the user
- * asked for a run now (`POST /api/automations/:id/run`).
+ * asked for a run now (`POST /api/automations/:id/run`); `event`, an event
+ * its event trigger lists (`AutomationRun.event` names it).
  */
-export const AUTOMATION_RUN_TRIGGERS = ['schedule', 'manual'] as const;
+export const AUTOMATION_RUN_TRIGGERS = ['schedule', 'manual', 'event'] as const;
 
 /** Schema of a run trigger. */
 export const AutomationRunTriggerSchema = z.enum(AUTOMATION_RUN_TRIGGERS);
@@ -347,6 +348,8 @@ export type AutomationRunStatus = z.infer<typeof AutomationRunStatusSchema>;
  *   `starting` or `running`; runs of one automation never overlap;
  * - `minimum_interval` (skipped): the last admitted run started less than
  *   {@link MIN_AUTOMATION_INTERVAL_MINUTES} elapsed minutes ago;
+ * - `rate_limited` (skipped): an event arrived while the automation had
+ *   already started its `maxRunsPerHour` runs in the last 60 minutes;
  * - `project_archived` (skipped): the project is archived;
  * - `session_not_created` (failed): the session could not be created
  *   (sandbox limit, driver unavailable); `message` says why;
@@ -360,6 +363,7 @@ export type AutomationRunStatus = z.infer<typeof AutomationRunStatusSchema>;
 export const AUTOMATION_RUN_REASONS = [
   'previous_run_active',
   'minimum_interval',
+  'rate_limited',
   'project_archived',
   'session_not_created',
   'session_failed',
@@ -379,6 +383,7 @@ export const AUTOMATION_RUN_REASON_STATUS: Readonly<
 > = {
   previous_run_active: 'skipped',
   minimum_interval: 'skipped',
+  rate_limited: 'skipped',
   project_archived: 'skipped',
   session_not_created: 'failed',
   session_failed: 'failed',
@@ -410,13 +415,30 @@ export function consistentAutomationRun(run: {
   return run.reason !== null && AUTOMATION_RUN_REASON_STATUS[run.reason] === run.status;
 }
 
+/**
+ * Checks that a run's trigger and event agree: an `event` run names its
+ * event, and only it does.
+ *
+ * @param run - Trigger and event of a run.
+ * @returns True when they agree.
+ */
+export function consistentAutomationRunTrigger(run: {
+  trigger: AutomationRunTrigger;
+  event: unknown;
+}): boolean {
+  return (run.trigger === 'event') === (run.event !== null);
+}
+
 /** Schema of a run of an automation, as its history lists it. */
 export const AutomationRunSchema = z
   .object({
     id: IdSchema,
     automationId: IdSchema,
     trigger: AutomationRunTriggerSchema,
-    /** The time the schedule named, or when the user asked for a manual run. */
+    /**
+     * The time the schedule named, when the user asked for a manual run, or
+     * when the server observed the event.
+     */
     scheduledFor: TimestampSchema,
     /** When the server took the run up. */
     startedAt: TimestampSchema,
@@ -429,26 +451,51 @@ export const AutomationRunSchema = z
     message: z.string().max(MAX_AUTOMATION_RUN_MESSAGE_LENGTH).nullable(),
     /** When it reached a final status; null while `starting` or `running`. */
     finishedAt: TimestampSchema.nullable(),
+    /** The event that started an `event` run; null for the other triggers. */
+    event: AutomationEventSchema.nullable().default(null),
   })
-  .refine(consistentAutomationRun, 'Inconsistent run');
+  .refine(consistentAutomationRun, 'Inconsistent run')
+  .refine(consistentAutomationRunTrigger, 'Inconsistent run trigger');
 
 /** A run of an automation. */
 export type AutomationRun = z.infer<typeof AutomationRunSchema>;
 
 /**
+ * Tells whether an automation definition has exactly one trigger: a
+ * schedule or an event trigger.
+ *
+ * @param definition - Its `schedule` and `event`, null or absent when unset.
+ * @returns True when exactly one is set.
+ */
+export function hasOneAutomationTrigger(definition: {
+  schedule?: unknown;
+  event?: unknown;
+}): boolean {
+  const scheduled = (definition.schedule ?? null) !== null;
+  const evented = (definition.event ?? null) !== null;
+  return scheduled !== evented;
+}
+
+/**
  * Schema of an automation as the API returns it.
  *
  * @remarks
- * `agent` holds the choices the automation made: absent fields inherit the
- * project's worker agent at each run (`resolveSessionAgent`). `nextRunAt`
- * is the next time its schedule fires, from the server's scheduler; null
- * while it is disabled or its project archived.
+ * An automation has exactly one trigger: `schedule` (a cron expression),
+ * or `event` (the events that start it, see `AutomationEventTriggerSchema`);
+ * the other is null. `agent` holds the choices the automation made: absent
+ * fields inherit the project's worker agent at each run
+ * (`resolveSessionAgent`). `nextRunAt` is the next time its schedule fires,
+ * from the server's scheduler; null while it is disabled, its project
+ * archived, or it has no schedule.
  */
 export const AutomationSchema = z.object({
   id: IdSchema,
   projectId: IdSchema,
   name: z.string(),
-  schedule: z.object({ cron: z.string(), timeZone: z.string() }),
+  /** Its schedule; null for an event automation. */
+  schedule: z.object({ cron: z.string(), timeZone: z.string() }).nullable(),
+  /** Its event trigger; null for a scheduled automation. */
+  event: AutomationEventTriggerSchema.nullable().default(null),
   /** The prompt each run sends. */
   prompt: z.string(),
   agent: SessionAgentChoiceSchema,
@@ -483,41 +530,54 @@ export const AutomationListQuerySchema = z.object({
 /** Query of `GET /api/automations`. */
 export type AutomationListQuery = z.input<typeof AutomationListQuerySchema>;
 
+/** Message of a request that names no trigger, or both. */
+const ONE_TRIGGER = 'An automation has either a schedule or an event trigger';
+
 /**
  * Schema of `POST /api/projects/:id/automations`, answered with the new
  * {@link AutomationSchema} (201).
  *
  * @remarks
- * `agent` (default `{}`: inherit everything) is checked once resolved
- * against the project's worker agent (`checkAgentSettings`, 422
+ * Exactly one of `schedule` and `event` names the trigger. `agent`
+ * (default `{}`: inherit everything) is checked once resolved against the
+ * project's worker agent (`checkAgentSettings`, 422
  * `AgentSettingsApiError`). A project with
  * {@link MAX_AUTOMATIONS_PER_PROJECT} automations refuses another.
  */
-export const CreateAutomationRequestSchema = z.object({
-  name: AutomationNameSchema,
-  schedule: AutomationScheduleSchema,
-  prompt: AutomationPromptSchema,
-  agent: SessionAgentChoiceSchema.default({}),
-  enabled: z.boolean().default(true),
-});
+export const CreateAutomationRequestSchema = z
+  .object({
+    name: AutomationNameSchema,
+    schedule: AutomationScheduleSchema.optional(),
+    event: AutomationEventTriggerSchema.optional(),
+    prompt: AutomationPromptSchema,
+    agent: SessionAgentChoiceSchema.default({}),
+    enabled: z.boolean().default(true),
+  })
+  .refine(hasOneAutomationTrigger, { error: ONE_TRIGGER, path: ['schedule'] });
 
 /** Body of `POST /api/projects/:id/automations`. */
 export type CreateAutomationRequest = z.input<typeof CreateAutomationRequestSchema>;
 
 /**
  * Schema of `PATCH /api/automations/:id`: the fields to change, at least
- * one, answered with the updated {@link AutomationSchema}. `schedule` and
- * `agent` are replaced whole.
+ * one, answered with the updated {@link AutomationSchema}. `schedule`,
+ * `event` and `agent` are replaced whole; `schedule` makes it a scheduled
+ * automation and `event` an event automation (not both at once).
  */
 export const UpdateAutomationRequestSchema = z
   .object({
     name: AutomationNameSchema.optional(),
     schedule: AutomationScheduleSchema.optional(),
+    event: AutomationEventTriggerSchema.optional(),
     prompt: AutomationPromptSchema.optional(),
     agent: SessionAgentChoiceSchema.optional(),
     enabled: z.boolean().optional(),
   })
-  .refine(hasDefinedField, 'Nothing to update');
+  .refine(hasDefinedField, 'Nothing to update')
+  .refine((request) => request.schedule === undefined || request.event === undefined, {
+    error: ONE_TRIGGER,
+    path: ['schedule'],
+  });
 
 /** Body of `PATCH /api/automations/:id`. */
 export type UpdateAutomationRequest = z.input<typeof UpdateAutomationRequestSchema>;

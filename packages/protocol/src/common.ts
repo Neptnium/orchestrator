@@ -42,6 +42,13 @@ export const MAX_SESSION_TITLE_LENGTH = 200;
 export const MAX_AUTOMATION_NAME_LENGTH = 100;
 
 /**
+ * Longest message of an automation run, in characters. Here rather than in
+ * `scheduled-automations.ts` because the event of a failed run carries it
+ * too (`automation-events.ts`).
+ */
+export const MAX_AUTOMATION_RUN_MESSAGE_LENGTH = 500;
+
+/**
  * Shortest value the redactor treats as a secret, in characters: a shorter
  * one is too likely to match ordinary text (see `SecretRedactor.add`).
  *
