@@ -35,11 +35,12 @@ The directory is under `$XDG_CONFIG_HOME` when it is an absolute path, under
 `%APPDATA%` on Windows, or under `~/.config` by default. The credentials file
 is created with mode `0600` on POSIX systems.
 
-`ORCH_URL` and `ORCH_TOKEN` each override the corresponding saved value. Use
-both to work with a different server without changing the saved login.
-`logout` removes the saved file. Environment overrides remain available to
-subsequent invocations. Revoke a token from **User settings → Tokens** to
-invalidate it on the server.
+`login URL` uses the supplied URL. `login` without a URL uses `ORCH_URL`.
+For subsequent commands, `ORCH_URL` and `ORCH_TOKEN` each override the
+corresponding saved value. Use both to work with a different server without
+changing the saved login. `logout` removes the saved file. Environment
+overrides remain available to subsequent invocations. Revoke a token from
+**User settings → Tokens** to invalidate it on the server.
 
 ## Commands
 

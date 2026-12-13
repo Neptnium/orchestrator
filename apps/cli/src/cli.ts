@@ -231,7 +231,7 @@ export async function runCli(args: string[], context: CliContext): Promise<numbe
       return 0;
     }
     if (command === 'login') {
-      const url = env.ORCH_URL ?? first;
+      const url = first || env.ORCH_URL;
       if (!url) throw new UsageError('Provide the server URL as an argument or set ORCH_URL.');
       token = env.ORCH_TOKEN ?? (await context.readToken());
       const me = await new ApiClient({ url, token }).whoami(signal);

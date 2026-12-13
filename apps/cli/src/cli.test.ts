@@ -181,6 +181,25 @@ it('logs in, stores credentials at mode 0600, applies environment overrides and 
   expect((await invoke(['whoami', '--json'])).exit).toBe(3);
 });
 
+it('prefers the explicit login URL to ORCH_URL and uses the environment as a fallback', async () => {
+  const url = await serve({ json: me });
+  const fallback = await serve({ json: { ...me, email: 'fallback@example.com' } });
+  const env = { ORCH_URL: fallback };
+
+  expect(await invoke(['login', url], env)).toEqual({
+    exit: 0,
+    stdout: 'cli@example.com\n',
+    stderr: '',
+  });
+  const file = join(temp, APP_SLUG, 'credentials.json');
+  expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ url, token });
+  expect(await invoke(['login'], env)).toEqual({
+    exit: 0,
+    stdout: 'fallback@example.com\n',
+    stderr: '',
+  });
+});
+
 it('rejects expired login without replacing saved credentials and reports HTTP errors', async () => {
   const directory = join(temp, APP_SLUG);
   await mkdir(directory);
