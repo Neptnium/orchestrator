@@ -469,6 +469,12 @@ describe('with a key', () => {
       },
       [201],
     );
+    const webhookPath = `/api/projects/${project.id}/webhooks`;
+    const hook = await test.api.json<{ id: string }>('POST', webhookPath, {
+      url: 'https://receiver.example.test/events',
+      secret: LONG,
+      events: ['ci.passed'],
+    });
     const content = 'Test artifact';
     const uploadPath = runnerArtifactUploadPath(session.id, {
       requestId: randomUUID(),
@@ -516,6 +522,7 @@ describe('with a key', () => {
     const params: Record<string, (path: string) => string> = {
       id: idFor,
       scope: idFor,
+      hookId: () => hook.id,
       sessionId: () => session.id,
       attachmentId: () => randomUUID(),
       seq: () => String(seq),
@@ -535,7 +542,11 @@ describe('with a key', () => {
         headers: { cookie: test.api.cookieHeader },
         signal: controller.signal,
       });
-      if (url.startsWith('/api/automations') || url.startsWith('/api/artifacts')) {
+      if (
+        url.startsWith('/api/automations') ||
+        url.startsWith('/api/artifacts') ||
+        url.startsWith(webhookPath)
+      ) {
         expect(response.ok, route.path).toBe(true);
       }
       // Streams never end: read what they send in a moment.

@@ -3,6 +3,12 @@ import type {
   ProjectIssueTrackersTable,
   SessionIssuesTable,
 } from '../issue-trackers/issue-tracker-tables.js';
+import type { PersonalAccessTokensTable } from '../public-api/public-api-tables.js';
+import type {
+  ProjectWebhooksTable,
+  WebhookAttemptsTable,
+  WebhookDeliveriesTable,
+} from '../webhooks/webhook-tables.js';
 import type { NotificationTables } from '../notifications/notification-tables.js';
 import type { ColumnType, Generated, Selectable } from 'kysely';
 import type {
@@ -800,6 +806,10 @@ export interface Database extends NotificationTables {
   projects: ProjectsTable;
   auth_sessions: AuthSessionsTable;
   login_attempts: LoginAttemptsTable;
+  personal_access_tokens: PersonalAccessTokensTable;
+  project_webhooks: ProjectWebhooksTable;
+  webhook_deliveries: WebhookDeliveriesTable;
+  webhook_attempts: WebhookAttemptsTable;
   setup_tokens: SetupTokensTable;
   sandboxes: SandboxesTable;
   runner_tokens: RunnerTokensTable;

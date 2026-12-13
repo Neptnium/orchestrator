@@ -10,17 +10,21 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import type { Me } from '@app/protocol';
-import type { Request } from 'express';
+import { type Me, personalTokenRouteScope } from '@app/protocol';
+import type { Request, Response } from 'express';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { AuthService, SESSION_COOKIE } from './auth.service.js';
+import { PersonalTokensService } from '../public-api/personal-tokens.service.js';
+import { AuthService, LoginThrottledException, SESSION_COOKIE } from './auth.service.js';
 
 const PUBLIC_KEY = 'orch:public';
 const BODYLESS_MUTATION_KEY = 'orch:bodyless-mutation';
 const RAW_MUTATION_KEY = 'orch:raw-mutation';
 
 /** A request after the guard ran: carries the authenticated user. */
-export type AuthedRequest = Request & { user?: Me };
+export type AuthedRequest = Request & {
+  user?: Me;
+  bearerStillValid?: () => Promise<boolean>;
+};
 
 /**
  * Marks a route as reachable without a login session.
@@ -50,7 +54,7 @@ export const CurrentUser = createParamDecorator((_data: unknown, ctx: ExecutionC
 });
 
 /**
- * Requires a session cookie on protected routes and checks the origin and media
+ * Authenticates protected routes with a cookie or permitted Bearer token and checks the origin and media
  * type on every state-changing request, including {@link Public} routes.
  *
  * @remarks
@@ -64,6 +68,7 @@ export class AuthGuard implements CanActivate {
     @Inject(Reflector) private readonly reflector: Reflector,
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(PersonalTokensService) private readonly tokens: PersonalTokensService,
   ) {}
 
   /**
@@ -92,6 +97,30 @@ export class AuthGuard implements CanActivate {
       context.getClass(),
     ]);
     if (isPublic) return true;
+    if (request.headers.authorization !== undefined) {
+      const match = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization);
+      const path = (request.route as { path?: unknown } | undefined)?.path;
+      const scope =
+        typeof path === 'string' ? personalTokenRouteScope(request.method, path) : undefined;
+      if (match?.[1] === undefined || scope === undefined) throw new UnauthorizedException();
+      const response = context.switchToHttp().getResponse<Response>();
+      response.setHeader('Cache-Control', 'no-store');
+      try {
+        const { user, tokenId } = await this.tokens.authenticate(
+          match[1],
+          scope,
+          request.socket.remoteAddress ?? 'unknown',
+        );
+        request.user = user;
+        request.bearerStillValid = () => this.tokens.isActive(tokenId, user.id, scope);
+      } catch (error) {
+        if (error instanceof LoginThrottledException) {
+          response.setHeader('Retry-After', error.retryAfterSeconds);
+        }
+        throw error;
+      }
+      return true;
+    }
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
     if (token === undefined || token === '') throw new UnauthorizedException();
     const user = await this.auth.userForToken(token);

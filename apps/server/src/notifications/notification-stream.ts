@@ -1,3 +1,4 @@
+import type { AuthedRequest } from '../auth/auth.guard.js';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import {
   type Notification,
@@ -5,7 +6,7 @@ import {
   NOTIFICATION_PAGE_SIZE,
   NOTIFICATION_SSE_EVENT_NAMES,
 } from '@app/protocol';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -33,9 +34,17 @@ export class NotificationStream {
    * @param userId - Authenticated user from the guard.
    * @throws UnauthorizedException when the login cookie is absent.
    */
-  async serve(request: Request, response: Response, userId: string): Promise<void> {
+  async serve(request: AuthedRequest, response: Response, userId: string): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
-    if (token === undefined || token === '') throw new UnauthorizedException();
+    const authorized =
+      request.bearerStillValid ??
+      (async () =>
+        token !== undefined &&
+        token !== '' &&
+        (await this.auth.userForToken(token))?.id === userId);
+    if (request.bearerStillValid === undefined && (token === undefined || token === '')) {
+      throw new UnauthorizedException();
+    }
     if (response.destroyed) return;
     response.status(200);
     response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -59,7 +68,7 @@ export class NotificationStream {
           close();
         }, AUTH_POLL_MS);
         try {
-          if ((await this.auth.userForToken(token))?.id === userId) return !closed;
+          if (await authorized()) return !closed;
         } catch {
           this.logger.warn('notification stream authentication failed');
         } finally {

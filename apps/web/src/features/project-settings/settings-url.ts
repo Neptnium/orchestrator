@@ -17,6 +17,7 @@ export const SETTINGS_TABS = [
   'cues',
   'notifications',
   'issue-tracker',
+  'webhooks',
 ] as const;
 
 /** A tab of the modal. */
@@ -31,6 +32,7 @@ export const SETTINGS_TAB_LABELS: Readonly<Record<SettingsTab, string>> = {
   cues: 'Cues',
   notifications: 'Notifications',
   'issue-tracker': 'Issue tracker',
+  webhooks: 'Webhooks',
 };
 
 /** Search parameter holding the id of the project whose settings are open. */

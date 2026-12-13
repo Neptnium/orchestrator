@@ -1270,14 +1270,16 @@ server keeps receipts until it can reconcile them with a supporting server.
 All routes are under `/api`. JSON bodies; errors are
 `{ "statusCode": 400, "error": "Bad Request", "message": "..." }`. All routes
 except login, the sign-in routes under `/api/auth/sso`, first-run setup,
-health, metrics and the git host webhooks require the session cookie; the
-routes under `/api/source-control` and `/api/sso` require an admin's (see
-"Source control" and "Single sign-on"). Routes under `/api/runner` use a runner
-token. `/api/metrics` uses the metrics bearer token instead
-(docs/observability.md). With organizations, a route that acts on a project or
-one of its resources also needs a role in the project's organization (see
-"Organizations and
-access").
+health, metrics and the git host webhooks require the session cookie, or a
+scoped personal access token on the routes listed in
+[the HTTP API guide](api.md); the routes under `/api/source-control` and
+`/api/sso` require an admin's (see "Source control" and "Single sign-on").
+Routes under `/api/runner` use a runner token. `/api/metrics` uses the metrics
+bearer token instead (docs/observability.md). The server checks ownership and
+instance administrator privileges for both login and personal access token
+requests. With organizations, a route that acts on a project or one of its
+resources also needs a role in the project's organization (see "Organizations
+and access").
 
 | Method and path                                  | Body                                | Response                                                                          |
 | ------------------------------------------------ | ----------------------------------- | --------------------------------------------------------------------------------- |
@@ -1417,6 +1419,14 @@ Use the returned `nextAfter` for the next request while `hasMore` is true.
 `nextAfter` is the last returned sequence, including an omission marker, or the
 input `after` when the page is empty. A page may have more history even when it
 contains fewer events than requested.
+
+### Personal access tokens and outgoing webhooks
+
+The [HTTP API guide](api.md) covers token creation, scopes and revocation as
+well as the outgoing webhook settings routes, delivery payloads and signature
+verification. The request and response schemas are in
+[`public-api.ts`](../packages/protocol/src/public-api.ts) and
+[`outgoing-webhooks.ts`](../packages/protocol/src/outgoing-webhooks.ts).
 
 ### Project settings routes
 

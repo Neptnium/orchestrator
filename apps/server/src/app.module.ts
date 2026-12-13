@@ -1,3 +1,9 @@
+import { WebhooksController } from './webhooks/webhooks.controller.js';
+import { WebhooksService } from './webhooks/webhooks.service.js';
+import { WebhookDispatcher } from './webhooks/webhook-dispatcher.js';
+import { WebhookTransport } from './webhooks/webhook-transport.js';
+import { PersonalTokensService } from './public-api/personal-tokens.service.js';
+import { PersonalTokensController } from './public-api/personal-tokens.controller.js';
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { AgentAccountsController } from './agent-accounts/agent-accounts.controller.js';
@@ -175,6 +181,8 @@ export class AppModule {
       module: AppModule,
       controllers: [
         AuthController,
+        PersonalTokensController,
+        WebhooksController,
         SetupController,
         AttachmentsController,
         RunnerAttachmentsController,
@@ -262,6 +270,10 @@ export class AppModule {
         SourceControlService,
         { provide: APP_GUARD, useClass: AuthGuard },
         AuthService,
+        PersonalTokensService,
+        WebhooksService,
+        WebhookTransport,
+        WebhookDispatcher,
         SetupService,
         { provide: OidcClient, useFactory: () => new OidcClient() },
         SsoProvidersService,

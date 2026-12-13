@@ -1,6 +1,7 @@
 import {
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   AUDIT_LOG_SETTINGS_PAGE_PATH,
+  PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
   SSO_SETTINGS_PAGE_PATH,
 } from '@app/protocol';
@@ -31,9 +32,9 @@ function SectionLink({ to, icon, label }: { to: string; icon: IconName; label: s
 /**
  * The navigation of the settings pages (230px on the left; on phones a row of
  * tabs across the top, without the group labels, so the page's panel stacks:
- * `mobile:flex-col`): the user's own settings ("Agent accounts"), then, for
- * admins, the instance's ("Source control", "Audit log", "Single sign-on",
- * "Model routing"). An account that is not an admin does not see the
+ * `mobile:flex-col`): the user's own settings ("Agent accounts", "Tokens"),
+ * then, for admins, the instance's ("Source control", "Audit log", "Single
+ * sign-on", "Model routing"). An account that is not an admin does not see the
  * instance's sections.
  *
  * @returns The navigation.
@@ -47,6 +48,7 @@ export function SettingsNav() {
     >
       <div className="px-2.5 pt-0.5 pb-2 text-meta text-ink-3 mobile:hidden">Your settings</div>
       <SectionLink to={AGENT_ACCOUNTS_SETTINGS_PAGE_PATH} icon="key" label="Agent accounts" />
+      <SectionLink to={PERSONAL_TOKENS_SETTINGS_PAGE_PATH} icon="terminal" label="Tokens" />
       {me?.admin === false ? null : (
         <>
           <div className="px-2.5 pt-4 pb-2 text-meta text-ink-3 mobile:hidden">

@@ -1,6 +1,7 @@
+import type { AuthedRequest } from '../auth/auth.guard.js';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { SSE_EVENT_NAMES } from '@app/protocol';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -67,14 +68,20 @@ export class SessionStreamService {
    * @throws UnauthorizedException when the session cookie is absent.
    */
   async serve(
-    request: Request,
+    request: AuthedRequest,
     response: Response,
     sessionId: string,
     after: number,
     actor: Actor,
   ): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
-    if (token === undefined || token === '') throw new UnauthorizedException();
+    const authorized =
+      request.bearerStillValid ??
+      (async () =>
+        token !== undefined && token !== '' && (await this.auth.userForToken(token)) !== null);
+    if (request.bearerStillValid === undefined && (token === undefined || token === '')) {
+      throw new UnauthorizedException();
+    }
     if (response.destroyed) return;
     response.status(200);
     response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -121,7 +128,7 @@ export class SessionStreamService {
     const checkAuth = async (): Promise<boolean> => {
       if (state.closed) return false;
       try {
-        if ((await this.auth.userForToken(token)) !== null) return !state.closed;
+        if (await authorized()) return !state.closed;
       } catch (error) {
         this.logger.warn('stream authentication check failed', { sessionId, error: String(error) });
       }

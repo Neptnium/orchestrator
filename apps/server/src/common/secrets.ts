@@ -1,3 +1,4 @@
+import { PERSONAL_TOKEN_PREFIX } from '@app/protocol';
 import { randomBytes } from 'node:crypto';
 import {
   MODEL_GATEWAY_TOKEN_PREFIX,
@@ -56,6 +57,17 @@ const MODEL_GATEWAY_TOKEN_FORMAT: SecretFormat = {
   ),
   partialTail: new RegExp(
     `(?<!${RUNNER_TOKEN_CHAR})${MODEL_GATEWAY_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{0,42}$`,
+  ),
+};
+
+/** The prefix and the 43 base64url characters of a personal access token. */
+const PERSONAL_TOKEN_FORMAT: SecretFormat = {
+  pattern: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${PERSONAL_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{43}(?!${RUNNER_TOKEN_CHAR})`,
+    'g',
+  ),
+  partialTail: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${PERSONAL_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{0,42}$`,
   ),
 };
 
@@ -346,6 +358,7 @@ export function registerConfigSecrets(config: AppConfig): void {
   for (const format of GITLAB_SECRET_FORMATS) secrets.addFormat(format);
   secrets.addFormat(RUNNER_TOKEN_FORMAT);
   secrets.addFormat(MODEL_GATEWAY_TOKEN_FORMAT);
+  secrets.addFormat(PERSONAL_TOKEN_FORMAT);
   secrets.add(config.agentCredentials.claudeCodeOauthToken);
   secrets.add(config.agentCredentials.anthropicApiKey);
   secrets.add(config.agentCredentials.openaiApiKey);

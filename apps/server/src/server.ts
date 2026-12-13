@@ -1,3 +1,5 @@
+import { WebhookDispatcher } from './webhooks/webhook-dispatcher.js';
+import { WebhooksService } from './webhooks/webhooks.service.js';
 import 'reflect-metadata';
 import { existsSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -167,6 +169,7 @@ export async function startServer(
   await app.get(ChatDestinationsService).start();
   await app.get(IssueTrackersService).start();
   await app.get(SsoProvidersService).start();
+  await app.get(WebhooksService).rotateKeys();
   const jobs = app.get(JobsService);
   await jobs.start();
   await modelGateway.start();
@@ -203,6 +206,8 @@ export async function startServer(
   blobCleanup.start();
   const issueComments = app.get(IssueCommentDelivery);
   issueComments.start();
+  const webhookDispatcher = app.get(WebhookDispatcher);
+  webhookDispatcher.start();
   const address = server.address() as AddressInfo;
   await servers.listening(address.port);
   const host = config.listenHost === '0.0.0.0' ? '127.0.0.1' : config.listenHost;
@@ -221,6 +226,7 @@ export async function startServer(
         sandboxes.stop();
         agentLogins.stop();
         await blobCleanup.stop();
+        await webhookDispatcher.stop();
         await reviews.stop();
         pullRequests.stop();
         await issueComments.stop();
