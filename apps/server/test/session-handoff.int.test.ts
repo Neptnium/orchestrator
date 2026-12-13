@@ -260,6 +260,39 @@ it('transfers gateway-only Codex and uses the receiver’s API account', async (
   }
 });
 
+it('refuses a teammate without a usable Claude Code credential and leaves ownership intact', async () => {
+  const project = await createProject(test.api);
+  const missing = await member(project, 'member');
+  const eligible = await member(project, 'member');
+  const addClaudeKey = (api: ApiClient) =>
+    api.json<AgentAccount>('POST', '/api/agent-accounts', {
+      agent: 'claude-code',
+      secret: `sk-ant-api03-${randomBytes(35).toString('hex')}`,
+    });
+  const sourceKey = await addClaudeKey(test.api);
+  const receiverKey = await addClaudeKey(eligible.api);
+  try {
+    const { session } = await readyWorker(project, 'claude-code');
+    expect((await fetchCredential(session)).sealed).not.toBeNull();
+
+    const rejected = await test.api.request('POST', handoff(session.id, 'transfer'), {
+      receiverId: missing.me.id,
+    });
+    expect(rejected.status).toBe(409);
+    expect(await rejected.text()).toContain('Agent accounts');
+    expect(await test.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
+      ownerId: owner.id,
+      status: 'ready',
+    });
+    expect(await test.api.json('GET', handoff(session.id, 'receivers'))).toEqual([
+      { id: eligible.me.id, email: eligible.me.email },
+    ]);
+  } finally {
+    await test.api.json('DELETE', `/api/agent-accounts/${sourceKey.id}`, undefined, [204]);
+    await eligible.api.json('DELETE', `/api/agent-accounts/${receiverKey.id}`, undefined, [204]);
+  }
+});
+
 it('switches direct credentials and refuses a receiver or source with a CLI login mount', async () => {
   const project = await createProject(test.api);
   const receiver = await member(project, 'member');

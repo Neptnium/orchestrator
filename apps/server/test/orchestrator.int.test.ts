@@ -69,6 +69,7 @@ import {
   waitForSandboxStart,
 } from './harness.js';
 import { notificationsFor, subscribeToTestPush } from './notification-fixtures.js';
+import { startHandoffContinuation } from './settings-harness.js';
 
 const REPO = 'https://example.com/acme/app.git';
 const SECOND_USER = { email: 'second@example.com', password: 'second-user-password' };
@@ -1124,6 +1125,29 @@ describe('orchestrator tools', () => {
       expect(await notices(lead.sessionId)).toHaveLength(1);
     },
   );
+
+  it('returns worker_closed when the worker is continuing in a new session', async () => {
+    const { lead } = await startOrchestrator();
+    const worker = await spawn(lead);
+    const attached = await startWorker(worker);
+    const initial = await attached.nextPrompt();
+    await attached.emit(
+      userMessage(initial),
+      turnStarted('initial-worker-turn', initial.commandId),
+      turnCompleted('initial-worker-turn'),
+    );
+    await startHandoffContinuation(api, attached.runner, worker.sessionId, attached.lastSeq + 1);
+
+    expect(
+      codeOf(
+        await lead.ask({
+          op: 'message_worker',
+          workerSessionId: worker.sessionId,
+          text: 'Follow up on the tests.',
+        }),
+      ),
+    ).toBe('worker_closed');
+  });
 
   it('queues concurrent orchestrator prompts for the same worker', async () => {
     const { lead } = await startOrchestrator();

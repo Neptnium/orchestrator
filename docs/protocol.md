@@ -1460,8 +1460,10 @@ visibility.
 | `POST /continuation/start`                          | `{ draftId, driver, model, effort?, note }`. Pass null for the driver's default model. Returns 202 with the successor id after scheduling it. |
 
 An ownership transfer requires an idle session with no queued prompt. The
-receiver immediately owns the session and gets a `session_transferred`
-notification. The runner records one `session.transferred` event (actor,
+receiver list uses the same agent availability rules as creating a session.
+A transfer returns 409 when the receiver cannot run the selected agent.
+On success the receiver immediately owns the session and gets a
+`session_transferred` notification. The runner records one `session.transferred` event (actor,
 previous and new owner, optional note), then reloads the agent process
 with the receiver's credential and a bounded excerpt of recent conversation.
 The workspace and full timeline remain available. A per-user CLI login

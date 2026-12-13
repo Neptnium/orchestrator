@@ -41,9 +41,9 @@ export interface JobPayloads {
     sessionId: string;
     reason: 'user' | 'driver_failed' | 'history_budget' | 'clock_skew' | 'workspace_unavailable';
   };
-  /** Reconcile a finished review or scan for incomplete lifecycle work. */
   /** Stop the source once the successor is ready. */
   'session.continue': { successorId: string };
+  /** Reconcile a finished review or scan for incomplete lifecycle work. */
   'reviews.reconcile': { stage: 'scan' } | { stage: 'recover' | 'effects' | 'stop'; runId: string };
   /** Open the pull request an agent asked for: the `pull_request.requested` event at `seq`. */
   'pull_request.open': { sessionId: string; seq: number };

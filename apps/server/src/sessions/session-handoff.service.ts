@@ -25,6 +25,7 @@ import { sql } from 'kysely';
 import { AgentAccountsService } from '../agent-accounts/agent-accounts.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { secrets } from '../common/secrets.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionContinuationsTable, SessionRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
@@ -33,6 +34,7 @@ import { readModelRouting, residencyAllows } from '../model-gateway/model-routin
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { readRestartContext } from '../orchestrator/restart-context.js';
 import { CommandsService } from './commands.service.js';
+import { driverAvailabilityFor, requireAvailableDriver } from './drivers.js';
 import { SessionsService } from './sessions.service.js';
 
 const NOTE_PROMPT = [
@@ -50,6 +52,7 @@ type IdleSource = Source & { sandbox_id: string };
 export class SessionHandoffService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
     @Inject(CommandsService) private readonly commands: CommandsService,
@@ -71,7 +74,8 @@ export class SessionHandoffService {
           .executeTakeFirst();
         if (draft === undefined) return null;
         const source = await this.lockSession(tx, draft.source_id);
-        if (source === undefined) return null;
+        if (source === undefined)
+          throw new Error('Continuation source changed while taking its lock');
         const changed = await tx
           .updateTable('session_continuations')
           .set({ status: 'continued' })
@@ -109,7 +113,15 @@ export class SessionHandoffService {
    */
   async receivers(user: Me, sessionId: string): Promise<HandoffReceiver[]> {
     const source = await this.authorize(this.db, user, sessionId);
-    return this.eligible(this.db, source).orderBy('users.email').execute();
+    const candidates = await this.eligible(this.db, source).orderBy('users.email').execute();
+    const checked = await Promise.all(
+      candidates.map(async (candidate) => {
+        const drivers = await driverAvailabilityFor(this.db, this.config, candidate.id);
+        const driver = drivers.find(({ id }) => id === source.driver);
+        return driver?.available === true ? candidate : null;
+      }),
+    );
+    return checked.filter((candidate) => candidate !== null);
   }
 
   /**
@@ -166,6 +178,11 @@ export class SessionHandoffService {
           'This runner cannot refresh ownership credentials. Choose Continue in a new session instead.',
         );
       }
+      requireAvailableDriver(
+        await driverAvailabilityFor(tx, this.config, receiver.id),
+        source.driver,
+        '. Add a usable agent account for the teammate or choose Continue in a new session.',
+      );
       const previous = await tx
         .selectFrom('users')
         .select('email')

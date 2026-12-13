@@ -89,7 +89,7 @@ import { checkQuotas } from '../budgets/budget-accounting.js';
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService, type NewRunnerCommand } from './commands.service.js';
-import { driverAvailabilityFor, sandboxImageForDriver } from './drivers.js';
+import { driverAvailabilityFor, requireAvailableDriver, sandboxImageForDriver } from './drivers.js';
 import { toSessionDetail, toSessionSummary } from './mappers.js';
 import { selectSessions, type SessionSummaryRow } from './session-query.js';
 
@@ -186,15 +186,12 @@ function attachBranches(
     : { branch };
 }
 
-function requireAvailableDriver(
+function requireAvailableAgent(
   drivers: readonly DriverInfo[],
   agent: RoleAgent,
 ): ModelGatewayApi | null {
   const driverId = agent.driver;
-  const driver = drivers.find(({ id }) => id === driverId);
-  if (driver?.available !== true) {
-    throw new ConflictException(driver?.reason ?? `Driver ${driverId} is not available`);
-  }
+  const driver = requireAvailableDriver(drivers, driverId);
   if (driverId === 'aider' && agent.approvalMode !== 'auto_approve') {
     throw new ConflictException('Aider requires Auto-approve mode');
   }
@@ -349,7 +346,7 @@ export class SessionsService {
       project?.organization_id,
     );
     beforeProvision?.(agent, drivers);
-    const gatewayApi = requireAvailableDriver(drivers, agent);
+    const gatewayApi = requireAvailableAgent(drivers, agent);
     const branch =
       project !== null && request.role === 'worker'
         ? await this.uniqueBranch(tx, project, request.name)
@@ -512,7 +509,7 @@ export class SessionsService {
           : choice,
       );
     await this.checkStartPolicy(tx, project, agent);
-    const gatewayApi = requireAvailableDriver(
+    const gatewayApi = requireAvailableAgent(
       await driverAvailabilityFor(tx, this.config, actor.id, project.organization_id),
       agent,
     );
