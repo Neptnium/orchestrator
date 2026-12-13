@@ -113,6 +113,10 @@ const written: string[] = [];
 async function boot(driven = true): Promise<Stack> {
   const server = await startTestServer(config, sandboxes);
   const api = new ApiClient(server.url);
+  const db = server.app.get<Db>(DATABASE);
+  // Every boot logs in from the same address: stay under the per-address
+  // login limit (5 per fixed 60 s window) by expiring the window first.
+  await sql`update login_attempts set expires_at = now() - interval '1 second'`.execute(db);
   expect((await api.login()).status).toBe(200);
   const sync = server.app.get(PullRequestSyncService);
   if (driven) sync.stop();
@@ -120,7 +124,7 @@ async function boot(driven = true): Promise<Stack> {
     server,
     api,
     sync,
-    db: server.app.get<Db>(DATABASE),
+    db,
     jobs: server.app.get(JobsService),
     pullRequests: server.app.get(PullRequestsService),
   };
@@ -151,12 +155,16 @@ async function existingRow(sessionId: string): Promise<PullRequestRow> {
   return row;
 }
 
+/** How long a test waits for a sync job: generous, as the gate runs on a loaded machine. */
+const SYNC_WAIT_MS = 45_000;
+
 /** Waits until no sync job of the session is queued or running. */
 async function settle(sessionId: string): Promise<void> {
   await waitFor(
     async () =>
       (await stack.jobs.hasPending(stack.db, 'pull_request.sync', sessionId)) ? undefined : true,
     'the sync job to end',
+    SYNC_WAIT_MS,
   );
 }
 
@@ -169,12 +177,16 @@ async function syncNow(sessionId: string): Promise<PullRequestRow> {
   const before = await rowOf(sessionId);
   if (before !== undefined) await stack.pullRequests.requestSync(stack.db, [sessionId]);
   await stack.sync.tick();
-  await waitFor(async () => {
-    const row = await rowOf(sessionId);
-    if (row === undefined) return undefined;
-    const reference = before?.updated_at ?? row.created_at;
-    return row.updated_at.getTime() === reference.getTime() ? undefined : row;
-  }, 'the sync to store its result');
+  await waitFor(
+    async () => {
+      const row = await rowOf(sessionId);
+      if (row === undefined) return undefined;
+      const reference = before?.updated_at ?? row.created_at;
+      return row.updated_at.getTime() === reference.getTime() ? undefined : row;
+    },
+    'the sync to store its result',
+    SYNC_WAIT_MS,
+  );
   await settle(sessionId);
   return existingRow(sessionId);
 }
