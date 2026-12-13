@@ -890,9 +890,10 @@ class LocalRunnerProvider extends StubSandboxProvider {
     this.children.set(sandboxId, child);
   }
 
-  override remove(sandboxId: string, options: { removeVolume: boolean }): Promise<void> {
-    this.children.get(sandboxId)?.kill('SIGKILL');
+  override async remove(sandboxId: string, options: { removeVolume: boolean }): Promise<void> {
+    const child = this.children.get(sandboxId);
     this.children.delete(sandboxId);
+    if (child !== undefined) await stopRunner(child);
     return super.remove(sandboxId, options);
   }
 
@@ -902,9 +903,27 @@ class LocalRunnerProvider extends StubSandboxProvider {
   }
 
   async close(): Promise<void> {
-    for (const child of this.children.values()) child.kill('SIGKILL');
+    for (const child of this.children.values()) await stopRunner(child);
     for (const home of this.homes.values()) await rm(home, { recursive: true, force: true });
   }
+}
+
+/**
+ * Stops a local runner as Docker stops a container: SIGTERM, so it stops
+ * its CLI's process group (which a container's removal would kill), then
+ * SIGKILL after a grace period.
+ */
+async function stopRunner(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) =>
+    child.once('exit', () => {
+      resolve();
+    }),
+  );
+  child.kill('SIGTERM');
+  const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+  await exited;
+  clearTimeout(timer);
 }
 
 describe('CLI sign-in with the real runner and a fake CLI', () => {

@@ -45,7 +45,7 @@ export function createDriver(id: AgentDriverId, options: DriverOptions): AgentDr
     case 'codex':
       return new CodexDriver(
         options.dataDir,
-        options.agentHome === undefined ? {} : { codexHome: options.agentHome },
+        options.agentHome === undefined ? {} : { accountHome: options.agentHome },
       );
   }
 }

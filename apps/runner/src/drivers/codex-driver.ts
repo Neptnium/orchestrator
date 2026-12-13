@@ -120,6 +120,14 @@ export interface CodexDriverOptions {
    * container restarts.
    */
   codexHome?: string;
+  /**
+   * The agent account's credential volume (`ORCH_AGENT_HOME`), where Codex's
+   * own sign-in keeps the user's ChatGPT credentials: `CODEX_HOME` unless
+   * the server answered an API key. A key signs `codex app-server` in and
+   * Codex writes it to its home, so it goes to the sandbox's own home
+   * instead, never over the credentials other sandboxes of that account use.
+   */
+  accountHome?: string;
 }
 
 // The projections below cover the fields the driver reads from Codex 0.176.0.
@@ -335,7 +343,11 @@ export class CodexDriver implements AgentDriver {
    */
   async startSession(ctx: DriverSessionContext): Promise<AgentSession> {
     ctx.startupSignal?.throwIfAborted();
-    const codexHome = this.options.codexHome ?? join(this.dataDir, 'codex-home');
+    const apiKey = ctx.credential?.OPENAI_API_KEY ?? ctx.credential?.CODEX_API_KEY;
+    const codexHome =
+      this.options.accountHome !== undefined && apiKey === undefined
+        ? this.options.accountHome
+        : (this.options.codexHome ?? join(this.dataDir, 'codex-home'));
     let connection = this.options.connect?.(ctx.workdir);
     if (connection === undefined) {
       await prepareCodexHome(codexHome);

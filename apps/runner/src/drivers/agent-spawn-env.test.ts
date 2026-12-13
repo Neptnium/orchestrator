@@ -103,11 +103,17 @@ describe('agent process environment', () => {
     expect(env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
   });
 
-  it("codex: the agent account's credential volume as CODEX_HOME", async () => {
+  it("codex: the agent account's credential volume as CODEX_HOME, never with an API key", async () => {
     const home = join(dir, 'agent-home');
-    const driver = new CodexDriver(dir, { env: RUNNER_ENV, codexHome: home });
+    const local = join(dir, 'codex-home');
+    const driver = new CodexDriver(dir, { env: RUNNER_ENV, accountHome: home });
     await expect(driver.startSession(context())).rejects.toBeInstanceOf(DriverUnavailableError);
-    expect(spawns[0]?.env.CODEX_HOME).toBe(home);
+    // A pasted key (the default changed after the sandbox mounted the
+    // sign-in's volume): Codex would write it to its home, so not the shared one.
+    await expect(
+      driver.startSession(context({ OPENAI_API_KEY: CREDENTIAL })),
+    ).rejects.toBeInstanceOf(DriverUnavailableError);
+    expect(spawns.map(({ env }) => env.CODEX_HOME)).toEqual([home, local]);
   });
 
   it('codex: no credential by default, and whatever the server answers when it does', async () => {

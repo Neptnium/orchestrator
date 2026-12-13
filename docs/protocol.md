@@ -4386,7 +4386,10 @@ carries the pasted code.
 default account for its driver is a completed sign-in, the container mounts
 that account's volume at `/agent-home` and gets `ORCH_AGENT_HOME`; the
 runner points the agent there (`CLAUDE_CONFIG_DIR` for Claude Code,
-`CODEX_HOME` for Codex), and the credential route answers no variable.
+`CODEX_HOME` for Codex), and the credential route answers no variable. If
+the default changed to a pasted OpenAI key after the container was
+provisioned, the Codex driver signs in with the key in the sandbox's own
+Codex home, never on the shared volume.
 Several sessions of a user share the volume, as several terminals share
 `~/.claude` on one machine; the agent CLI refreshes its own tokens there.
 

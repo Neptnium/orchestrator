@@ -112,7 +112,9 @@ When the server mounted the session owner's agent account credential volume
 own sign-in left its credentials (the answer is then `null`). With an
 OpenAI API key in the answer, the Codex driver signs `codex app-server` in
 with it (`account/login/start`, `type: "apiKey"`) unless Codex already uses
-an API key.
+an API key; it then uses the sandbox's own Codex home, never the account's
+volume, so a key served after the default changed cannot replace the
+ChatGPT credentials other sandboxes of that account use.
 
 ## Sign-in mode
 
