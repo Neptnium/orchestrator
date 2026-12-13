@@ -35,6 +35,13 @@ for people and coding agents changing the code. Wire formats are in
 
 - **User**: tonight a single admin, created on the first-run setup page or
   seeded from the environment.
+- **Agent account**: a credential a user gives the agents of their own
+  sessions (`agent_accounts`, Settings, "Agent accounts"): a pasted key or
+  token (sealed), or the agent CLI's own sign-in, whose credentials stay on
+  a credential volume of the account (`orch-home-<id>`). One default per
+  user and agent; the `AgentCredentialProvider` serves it, falling back to
+  the server's environment. A CLI sign-in runs in a short-lived sandbox of
+  its own (`agent_logins`). See docs/protocol.md, "Agent accounts".
 - **Project**: a repository and its settings, owned by one user (`projects`
   table): name, repository URL (never changes), default branch (read from
   the repository's `HEAD` at creation, else `main`), branch prefix, colour,
@@ -499,7 +506,8 @@ Details, the metric list and a dashboard: docs/observability.md.
   `wollomatic/socket-proxy:1.14.0` container that allows only the calls the
   provider makes (ping/version, list containers, create/start/stop/inspect/
   delete containers named `orch-sbx-<uuid>`, create/inspect/delete volumes
-  named `orch-sbx-<uuid>-data`), **denies exec and attach entirely**, refuses
+  named `orch-sbx-<uuid>-data` and agent account credential volumes named
+  `orch-home-<uuid>`), **denies exec and attach entirely**, refuses
   host bind mounts (`-allowbindmountfrom` points at a directory that does not
   exist) and accepts connections only from the `server` service. Every
   operation on an existing container or volume first checks its labels
@@ -538,9 +546,9 @@ Details, the metric list and a dashboard: docs/observability.md.
 - **Model gateway (API keys never enter the sandbox)**: a session whose
   agent account is an API key (Anthropic for `claude-code`, OpenAI for
   `codex`) reaches its model through the server. The server keeps no key of
-  its own: `AgentCredentialProvider.apiKeyFor` answers it (today the
-  server's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` for every user; the
-  agent accounts store, Q2, per user), registered for redaction. The agent
+  its own: `AgentCredentialProvider.apiKeyFor` answers it (the session owner's API-key
+  agent account, else the server's `ANTHROPIC_API_KEY` and
+  `OPENAI_API_KEY`), registered for redaction. The agent
   process gets only the gateway's URL (`ANTHROPIC_BASE_URL`, or a Codex
   provider given on its command line) and a gateway token (`mgw_…`, 256 bits), delivered as the
   agent credential below. The server stores the token's SHA-256, bound to the
@@ -560,12 +568,25 @@ Details, the metric list and a dashboard: docs/observability.md.
   sandbox can still do: spend its owner's key through the gateway while its
   session is live (no budget yet), from its own address only. See
   docs/protocol.md, "Model gateway".
-- **Agent credentials**: none stored by the server. `CLAUDE_CODE_OAUTH_TOKEN`
-  comes from the server's environment (compose loads `.env.secrets`) and is
-  never in a container's environment (`docker inspect` does not show it).
+- **Agent credentials**: each user's own agent accounts (docs/protocol.md,
+  "Agent accounts"), else `CLAUDE_CODE_OAUTH_TOKEN` from the server's
+  environment (compose loads `.env.secrets`). A pasted key or token is
+  stored only sealed (AES-256-GCM under a key derived from
+  `ORCH_ENVIRONMENT_KEY`, the account id as authenticated data), listed
+  masked, never answered back, and registered for redaction. A CLI sign-in
+  is the unmodified CLI's own login (`claude auth login`,
+  `codex login --device-auth`) in a short-lived sandbox: the server relays
+  the vendor's address and the code the user pastes back (stored sealed
+  until the runner takes it, once), never the credentials the CLI writes,
+  which stay on the account's credential volume; only that user's sessions
+  mount it, and the agent there can read it, as it can read a pasted token
+  (the accepted risk below). No credential is ever in a container's
+  environment (`docker inspect` does not show it).
   The server serves it on demand behind one interface
-  (`AgentCredentialProvider`, today `EnvAgentCredentialProvider`; when its
-  `apiKeyFor` answers a key, a gateway token is served instead): before
+  (`AgentCredentialProvider`: `DatabaseAgentCredentialProvider`, falling
+  back to `EnvAgentCredentialProvider`; when its `apiKeyFor` answers a key,
+  a gateway token is served instead, so a pasted API key never enters a
+  sandbox): before
   the runner runs Setup and starts the agent of a `claude-code` session, it
   asks the agent credential route with its runner token, for a session
   attached to its sandbox. The answer is sealed (X25519, HKDF-SHA256,
@@ -594,10 +615,11 @@ Details, the metric list and a dashboard: docs/observability.md.
   runs share one user (with passwordless sudo), so they can still read the
   token from the agent process, or the key from the container's
   environment, via `/proc`: a subscription token, or with an API key only the
-  short-lived gateway token, never the key. Codex logs in with a device code inside its
-  sandbox and keeps its credentials on the sandbox volume; the device code
-  is shown in the session history on purpose. See docs/real-agents.md and
-  docs/protocol.md, "Agent credential".
+  short-lived gateway token, never the key. Codex without an account logs in
+  with a device code inside its sandbox and keeps its credentials on the
+  sandbox volume; the device code is shown in the session history on purpose.
+  See docs/real-agents.md and docs/protocol.md, "Agent credential", "Model
+  gateway" and "Agent accounts".
 - **Git host credentials**: the GitHub App private key and webhook secret
   come from the server's environment and stay in the server. The key only
   signs JWTs that live nine minutes and obtain installation access tokens;
@@ -779,16 +801,6 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
 - Invitations for other accounts (the first admin comes from the first-run
   setup page, or from the environment).
-- "Agent accounts" settings page, one set of credentials per user. Claude:
-  paste a token (an Anthropic API key, or the user's own `claude setup-token`
-  token, acceptable for a single self-hosting owner and a grey area with
-  several users), or sign in with Claude by running the unmodified Claude
-  Code binary's own login inside the sandbox, on a per-user credential
-  volume, through Claude's real login page; the app relays the code and never
-  reads the resulting credentials. Under Anthropic's terms, the app never
-  offers a Claude.ai login of its own and never stores or relays Claude.ai
-  session tokens; API keys are allowed. Codex: device-code login. Stored keys
-  and tokens are encrypted at rest (owner's decision, 2026-12-12 22:25).
 - The orchestrator as a permanent session per project and per person, which
   its owner can clear to start a fresh conversation. Today it is an ordinary
   session, one live per project and user (owner, 2026-12-12; recorded, not

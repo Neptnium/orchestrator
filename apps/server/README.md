@@ -8,41 +8,42 @@ through the socket proxy.
 
 ## Layout
 
-| Path                     | Content                                                                                                          |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `src/main.ts`            | Process entry point: config, Docker provider, signals                                                            |
-| `src/server.ts`          | `startServer()`: migrations, admin seed, jobs, monitor, HTTP, WebSocket                                          |
-| `src/app.module.ts`      | Nest module wiring; selects EventBus and BlobStore implementations                                               |
-| `src/config/`            | `ORCH_*` environment variables, validated with zod                                                               |
-| `src/db/`                | Kysely schema types, migrations, pg-boss transaction adapter                                                     |
-| `src/auth/`              | `AuthService` (seeded admin, scrypt, cookie sessions), global guard,                                             |
-|                          | `SetupService` (first-run setup token, first admin)                                                              |
-| `src/sessions/`          | Sessions API (create, list by scope, metadata), SSE stream, commands                                             |
-| `src/projects/`          | Projects API, board, project stream, default branch lookup                                                       |
-| `src/reviews/`           | Built-in review runs, review history, runner prompts and recovery                                                |
-| `src/orchestrator/`      | Orchestrator session of a project, its agent's tools, waiting workers                                            |
-| `src/project-settings/`  | Agents per role, what new sessions inherit, attach requirements                                                  |
-| `src/environment/`       | Project environment variables: sealed values, browser and runner routes                                          |
-| `src/cues/`              | Cues API, running a cue in a session, stopping a command cue                                                     |
-| `src/events/`            | Append-only event log, ingest, status and activity projection                                                    |
-| `src/usage/`             | Usage projection, authenticated account usage API, tokens of each model gateway request                          |
-| `src/sandboxes/`         | Sandbox lifecycle: provisioning and stop jobs, crash monitor, runner tokens (scopes, generations)                |
-| `src/runner-gateway/`    | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget                                            |
-| `src/browser/`           | Live browser: command route, viewer WebSocket, relay of frames                                                   |
-| `src/sandbox/`           | `SandboxProvider` interface and `DockerSandboxProvider`                                                          |
-| `src/bus/`, `src/blob/`  | `EventBus` and `BlobStore` interfaces and implementations                                                        |
-| `src/pull-requests/`     | Pull request of each worker: sync job, stored copy, toggles, webhook                                             |
-| `src/git-host/`          | `GitHostProvider` interface, its errors, selection by configuration                                              |
-| `src/source-control/`    | Source control connections: store, sealed secrets, flow states, registry, kits, generic routes, cleanup          |
-| `src/github/`            | GitHub App: JWT, single-repository tokens, REST client, webhook check, kit, one-click App flow                   |
-| `src/gitlab/`            | GitLab: OAuth application and refresh, REST client, provider, sandbox tokens and their revocation                |
-| `src/git-credentials/`   | Git credentials for sandboxes: the runner route, rules, limit, record                                            |
-| `src/agent-credentials/` | `AgentCredentialProvider` interface, server-environment implementation, sealing to the sandbox key, runner route |
-| `src/model-gateway/`     | Model gateway: relay to the vendor APIs, gateway tokens, retention                                               |
-| `src/observability/`     | Prometheus metrics and their endpoints, OpenTelemetry spans and export (docs/observability.md)                   |
-| `src/health/`            | Liveness and readiness probes                                                                                    |
-| `test/`                  | Integration harness: test Postgres, stub provider, scripted runner,                                              |
-|                          | fake GitHub server (`fake-github.ts`)                                                                            |
+| Path                     | Content                                                                                                                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/main.ts`            | Process entry point: config, Docker provider, signals                                                                                                                                       |
+| `src/server.ts`          | `startServer()`: migrations, admin seed, jobs, monitor, HTTP, WebSocket                                                                                                                     |
+| `src/app.module.ts`      | Nest module wiring; selects EventBus and BlobStore implementations                                                                                                                          |
+| `src/config/`            | `ORCH_*` environment variables, validated with zod                                                                                                                                          |
+| `src/db/`                | Kysely schema types, migrations, pg-boss transaction adapter                                                                                                                                |
+| `src/auth/`              | `AuthService` (seeded admin, scrypt, cookie sessions), global guard,                                                                                                                        |
+|                          | `SetupService` (first-run setup token, first admin)                                                                                                                                         |
+| `src/sessions/`          | Sessions API (create, list by scope, metadata), SSE stream, commands                                                                                                                        |
+| `src/projects/`          | Projects API, board, project stream, default branch lookup                                                                                                                                  |
+| `src/reviews/`           | Built-in review runs, review history, runner prompts and recovery                                                                                                                           |
+| `src/orchestrator/`      | Orchestrator session of a project, its agent's tools, waiting workers                                                                                                                       |
+| `src/project-settings/`  | Agents per role, what new sessions inherit, attach requirements                                                                                                                             |
+| `src/environment/`       | Project environment variables: sealed values, browser and runner routes                                                                                                                     |
+| `src/cues/`              | Cues API, running a cue in a session, stopping a command cue                                                                                                                                |
+| `src/events/`            | Append-only event log, ingest, status and activity projection                                                                                                                               |
+| `src/usage/`             | Usage projection, authenticated account usage API, tokens of each model gateway request                                                                                                     |
+| `src/sandboxes/`         | Sandbox lifecycle: provisioning and stop jobs, crash monitor, runner tokens (scopes, generations)                                                                                           |
+| `src/runner-gateway/`    | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget                                                                                                                       |
+| `src/browser/`           | Live browser: command route, viewer WebSocket, relay of frames                                                                                                                              |
+| `src/sandbox/`           | `SandboxProvider` interface and `DockerSandboxProvider`                                                                                                                                     |
+| `src/bus/`, `src/blob/`  | `EventBus` and `BlobStore` interfaces and implementations                                                                                                                                   |
+| `src/pull-requests/`     | Pull request of each worker: sync job, stored copy, toggles, webhook                                                                                                                        |
+| `src/git-host/`          | `GitHostProvider` interface, its errors, selection by configuration                                                                                                                         |
+| `src/source-control/`    | Source control connections: store, sealed secrets, flow states, registry, kits, generic routes, cleanup                                                                                     |
+| `src/github/`            | GitHub App: JWT, single-repository tokens, REST client, webhook check, kit, one-click App flow                                                                                              |
+| `src/gitlab/`            | GitLab: OAuth application and refresh, REST client, provider, sandbox tokens and their revocation                                                                                           |
+| `src/git-credentials/`   | Git credentials for sandboxes: the runner route, rules, limit, record                                                                                                                       |
+| `src/agent-credentials/` | `AgentCredentialProvider` interface, server-environment implementation, sealing to the sandbox key, runner route                                                                            |
+| `src/agent-accounts/`    | Users' agent accounts (sealed pasted keys, CLI sign-ins), the database-backed `AgentCredentialProvider`, the sign-in sandboxes and their runner routes (docs/protocol.md, "Agent accounts") |
+| `src/model-gateway/`     | Model gateway: relay to the vendor APIs, gateway tokens, retention                                                                                                                          |
+| `src/observability/`     | Prometheus metrics and their endpoints, OpenTelemetry spans and export (docs/observability.md)                                                                                              |
+| `src/health/`            | Liveness and readiness probes                                                                                                                                                               |
+| `test/`                  | Integration harness: test Postgres, stub provider, scripted runner,                                                                                                                         |
+|                          | fake GitHub server (`fake-github.ts`)                                                                                                                                                       |
 
 ## Sandbox jobs and recovery
 

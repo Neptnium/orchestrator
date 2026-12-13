@@ -7,16 +7,15 @@ import {
   type SourceControlRedirectQuery,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { errorMessage } from '../../lib/http';
 import { useNow } from '../../lib/use-now';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { TopBar } from '../../shell/TopBar';
 import { Button } from '../../ui/Button';
-import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
 import { Spinner } from '../../ui/Spinner';
+import { SettingsNav } from '../agent-accounts/SettingsNav';
 import { meQuery } from '../auth/queries';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { EncryptionKeyHelp } from '../project-settings/EncryptionKeyHelp';
@@ -85,20 +84,7 @@ export function SourceControlPage({ query, onDismissQuery }: SourceControlPagePr
         <h1 className="text-[18px] font-semibold">Settings</h1>
       </TopBar>
       <ContentPanel>
-        <nav
-          aria-label="Settings sections"
-          className="flex w-[230px] flex-none flex-col gap-0.5 border-r border-line bg-white/2 px-2.5 py-3.5 mobile:hidden"
-        >
-          <div className="px-2.5 pt-0.5 pb-2 text-meta text-ink-3">Instance settings</div>
-          <Link
-            to="/settings/source-control"
-            className="hov flex h-[34px] w-full items-center gap-2.5 rounded-nav px-2.5 text-ui text-ink-2 no-underline hover:text-ink-2"
-            activeProps={{ className: 'bg-selected text-ink!' }}
-          >
-            <Icon name="branch" />
-            <span className="flex-1">Source control</span>
-          </Link>
-        </nav>
+        <SettingsNav />
         <div className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
           <div className="flex max-w-[860px] flex-col gap-[18px] px-7 pt-[22px] pb-7 mobile:px-4 mobile:pt-4 mobile:pb-6">
             <div className="flex flex-col gap-1.5">

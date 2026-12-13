@@ -3945,9 +3945,10 @@ Content-Type: application/json
 - `requestId`: a UUID the runner chooses. The answer and the error body echo
   it; it is what both sides log about a request, never a value.
 - `sealed`: the credential, sealed to the sandbox's key (below); `null` when
-  the session's driver needs no credential from the server (`codex` logs in
-  with a device code inside its sandbox, `fake` needs none), which is an
-  answer, not a failure. Opened, it is the JSON `{ "variables": [...] }`
+  the session's driver needs no credential from the server (`codex` without
+  an account logs in with a device code inside its sandbox, an agent signed
+  in with its CLI reads its own files on the account's credential volume,
+  `fake` needs none), which is an answer, not a failure. Opened, it is the JSON `{ "variables": [...] }`
   (`AgentCredentialPayloadSchema`): what to set in the agent process's
   environment, and in no other; with `"modelGateway": { "api": "anthropic" }`
   (or `"openai"`), the only variable is a model gateway token in the API's
@@ -4215,6 +4216,184 @@ requests billed to its owner's key, from its own address, while its session
 is live (bounded by the limits above, not by a budget yet). It cannot read
 the key, use the token from another container or after its session ends,
 or reach another route.
+
+## Agent accounts
+
+Each user gives the agents of their own sessions their credentials
+(`packages/protocol/src/agent-accounts.ts`). Two ways per agent, and the
+`AgentCredentialProvider` serves the user's default account of the session's
+driver (falling back to the server's environment when there is none):
+
+| Agent         | Paste a key or token                                                                                                                               | Sign in with the CLI                                   |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `claude-code` | an Anthropic API key (`sk-ant-api…`, `ANTHROPIC_API_KEY`), or the user's own `claude setup-token` token (`sk-ant-oat…`, `CLAUDE_CODE_OAUTH_TOKEN`) | `claude auth login` on the account's credential volume |
+| `codex`       | an OpenAI API key (`sk-…`, `OPENAI_API_KEY`; the driver signs `codex app-server` in with it)                                                       | `codex login --device-auth` on the account's volume    |
+
+An account (`AgentAccountSchema`) has a `kind` (`api_key`, `oauth_token`,
+`cli_login`), a label, a masked `hint` (the format's prefix and the last
+four characters, `sk-ant-api03-…x7Qa`; null for a sign-in), a `status`
+(`ready`; `sign_in_needed`, a sign-in that never completed; `unreadable`, a
+secret sealed with a key the server no longer has) and `isDefault`. At most
+one default per user and agent; the first account of an agent becomes it,
+and when the default is removed the newest other ready account does. No
+field carries a key or token: `AgentAccountSchema` is strict, and the web
+app refuses an answer with any other field.
+
+**Routes** (a login session; each acts on the caller's own accounts only,
+another user's id answers `not_found`; every answer says
+`Cache-Control: no-store`):
+
+```
+GET    /api/agent-accounts                     AgentAccountsList
+POST   /api/agent-accounts                     AddAgentAccountRequest → AgentAccount (201)
+DELETE /api/agent-accounts/:id                 204
+PUT    /api/agent-accounts/default             SetDefaultAgentAccountRequest → AgentAccountsList
+POST   /api/agent-accounts/logins              StartAgentLoginRequest → AgentLogin (201)
+GET    /api/agent-accounts/logins/:id          AgentLogin
+POST   /api/agent-accounts/logins/:id/code     SubmitAgentLoginCodeRequest → AgentLogin
+POST   /api/agent-accounts/logins/:id/cancel   AgentLogin
+```
+
+- `AgentAccountsList`: `accounts` (oldest first), `agents` (one
+  `{ agent, defaultAccountId, source }` per agent; `source` is where its
+  sessions take their credential from: `account`, `environment`,
+  `in_session_sign_in` (Codex without an account) or `none`), `logins` (the
+  user's sign-ins still running) and `encryptionAvailable`.
+- `AddAgentAccountRequest`: `{ agent, secret, label?, makeDefault? }`. The
+  server trims the secret and checks its format (`classifyAgentSecret`, the
+  same rule the web app applies before sending): anything else is
+  `invalid_secret`, without quoting it. A malformed body is a plain 400 that
+  does not echo it either.
+- `SetDefaultAgentAccountRequest`: `{ agent, accountId }`, a `ready` account
+  of that agent, or null for none.
+- **Errors** are `AgentAccountError` bodies: `not_found` 404,
+  `invalid_secret` 400, `encryption_key_missing` 409 (no
+  `ORCH_ENVIRONMENT_KEY`: no pasted secret, and no Claude sign-in, whose code
+  is stored sealed on its way), `limit_reached` 409 (20 accounts per user,
+  `MAX_AGENT_ACCOUNTS_PER_USER`, or 8 sign-ins running on the server),
+  `not_ready` 409, `login_closed` 409, `internal` 500.
+- **Driver availability.** `GET /api/drivers` and session creation take the
+  user's accounts into account: `claude-code` is available to a user whose
+  default Claude Code account is ready, or when the server has
+  `CLAUDE_CODE_OAUTH_TOKEN`.
+
+**Secrets at rest.** A pasted secret is sealed like a source control secret
+(AES-256-GCM under a key derived from `ORCH_ENVIRONMENT_KEY` with its own
+HKDF info, `agent-account-secrets-v1`), with `agent-account\0<account id>`
+as authenticated data and the id of the sealing key next to it. It is
+registered with the redactor when it arrives, each time it is opened, and at
+start; the server seals again with the current key at start what
+`ORCH_ENVIRONMENT_PREVIOUS_KEYS` opens. A secret no key opens lists as
+`unreadable`, and a session whose default it is fails with a reason that
+says to paste it again.
+
+**The provider.** `DatabaseAgentCredentialProvider` reads, at each request,
+the session's owner, the account whose volume the session's container
+mounts (`sandboxes.agent_home_account_id`) and the owner's default account
+of the driver:
+
+- a pasted secret: its variable (`ANTHROPIC_API_KEY`,
+  `CLAUDE_CODE_OAUTH_TOKEN` or `OPENAI_API_KEY`);
+- a sign-in: no variable (`sealed: null`) when the container mounts that
+  account's volume; `not_configured` when the sign-in never completed, or
+  when the session started before it became the default ("restart the
+  session");
+- no default: the server's environment (`EnvAgentCredentialProvider`).
+
+For a server-side model gateway, `apiKeyFor(subject)` answers the default
+account's key when it is an API key (`{ vendor, value, accountId }`), null
+otherwise.
+
+### Signing in with the CLI
+
+The unmodified CLI runs its own login, through the vendor's real sign-in
+page, in a short-lived sandbox; the server relays the page's address (and
+Codex's one-time code) to the user, and the code the user pastes back to the
+CLI. It never reads, stores or relays the credentials the CLI writes: they
+stay on the account's credential volume, which only that user's sessions
+mount.
+
+1. `POST /api/agent-accounts/logins { agent }` creates (or reuses) the
+   user's `cli_login` account of that agent, cancels any sign-in still
+   running for it, and inserts an `agent_logins` row (`starting`, expiring
+   after 15 minutes, `AGENT_LOGIN_TTL_MS`). The server creates a container
+   `orch-sbx-<sign-in id>` of the agents image with a random token
+   (`ORCH_RUNNER_TOKEN`, only its SHA-256 stored on the row),
+   `ORCH_SANDBOX_ID=<sign-in id>`, `ORCH_AGENT_LOGIN=<agent>` and
+   `ORCH_AGENT_HOME=/agent-home`, and the account's credential volume
+   `orch-home-<account id>` mounted at `/agent-home` (created at first use,
+   labelled `orch.role=agent-home`, `orch.agent-account.id`).
+2. The runner sees `ORCH_AGENT_LOGIN` and runs in sign-in mode: no session,
+   no WebSocket. It starts `claude auth login` (under a pseudo-terminal,
+   `script`, with `CLAUDE_CONFIG_DIR=/agent-home`) or
+   `codex login --device-auth` (`CODEX_HOME=/agent-home`, file credential
+   store), in its own process group, with no secret in its environment.
+3. It reads what the CLI prints, in memory only, until it finds an address
+   on the vendor's own site (`isAgentLoginUrl`: HTTPS on `claude.ai`,
+   `claude.com`, `anthropic.com` or `openai.com`, `chatgpt.com`, and their
+   subdomains; for Codex, the one-time code printed after it), within 60 s,
+   and reports only that:
+
+   ```
+   POST /api/runner/agent-logins/:id/prompt     { "url": "https://…", "userCode": null }   → 204
+   ```
+
+   The server checks the site again and stores it (`waiting`). Nothing else
+   the CLI prints is sent, logged or stored.
+
+4. Claude: the user opens the page, signs in, and pastes the code it shows:
+   `POST /api/agent-accounts/logins/:id/code { code }` (`verifying`). The
+   server stores it sealed (`agent-login\0<id>` as authenticated data). The
+   runner asks every second:
+
+   ```
+   POST /api/runner/agent-logins/:id/code       {}   → { "state": "waiting" | "code" | "closed", "code"? }
+   ```
+
+   The code is handed out once, then erased from the row; the runner writes
+   it to the CLI's input. Codex needs no code: the user enters the one-time
+   code on OpenAI's page and approves; the runner keeps asking, to learn of
+   a cancellation.
+
+5. The runner reports how the CLI ended, then exits:
+
+   ```
+   POST /api/runner/agent-logins/:id/result     { "outcome": "succeeded" } | { "outcome": "failed", "failure": "…" }   → 204
+   ```
+
+   Exit 0 is success: the account is signed in (`signed_in`,
+   `lastSignInAt`) and becomes the agent's default when it has none.
+   Failures (`AGENT_LOGIN_FAILURE_CODES`): `cli_unavailable`,
+   `no_login_url`, `code_rejected` (the CLI failed, or did not end within
+   60 s, after it got the code), `cli_failed`, `sandbox_failed`.
+
+6. The server's background pass (every `ORCH_MONITOR_INTERVAL_MS`) expires
+   sign-ins past their deadline, fails those whose container stopped,
+   removes the container and its data volume of every sign-in that ended
+   (never the credential volume), and provisions sign-ins a crash left
+   without a container.
+
+The three runner routes take only the token provisioned for that sign-in,
+from its container's address (the direct socket peer), while it runs;
+`unauthorized` 401 otherwise, `login_closed` 410 once it ended (the runner
+stops the CLI and exits), `internal` 500 (`RunnerAgentLoginError`). They
+ignore login cookies and answer `Cache-Control: no-store`. Cancelling
+(`POST …/cancel`) ends it at once; the runner learns it at its next request,
+and the container is removed. `GET /api/agent-accounts/logins/:id` never
+carries the pasted code.
+
+**Sessions.** When a session's sandbox is provisioned and its owner's
+default account for its driver is a completed sign-in, the container mounts
+that account's volume at `/agent-home` and gets `ORCH_AGENT_HOME`; the
+runner points the agent there (`CLAUDE_CONFIG_DIR` for Claude Code,
+`CODEX_HOME` for Codex), and the credential route answers no variable.
+Several sessions of a user share the volume, as several terminals share
+`~/.claude` on one machine; the agent CLI refreshes its own tokens there.
+
+**Removing** a `cli_login` account cancels its running sign-in and marks it
+`removing` (no longer listed, never mounted again); the background pass
+deletes its volume once no container uses it (Docker refuses while one
+does), then the row.
 
 ## Branches, pushes and pull requests
 
