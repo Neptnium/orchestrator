@@ -68,10 +68,12 @@ proxy and Postgres cannot be reached (they are on other compose networks).
 The e2e checks that last point from inside a sandbox's browser, by service
 name and by container address (step 9b).
 
-Images are never pulled by the provider: the sandbox image must be present on
-the Docker host (built by `docker compose build` or pulled by the operator).
-Pulling through the proxy would need `POST /images/create`, which would let
-the server fetch any image.
+The official bases must already be present on the Docker host. To use
+custom images, see [Project sandbox images](sandbox-images.md). The server
+pulls allowlisted references or builds a repository context, then creates the
+container by verified image ID. Registry auth is sent in the Docker
+`X-Registry-Auth` header. Build requests contain the context without runtime
+credentials.
 
 ### Idempotency
 
@@ -403,6 +405,9 @@ socket-proxy:
     - '-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied'
     - '-allowGET=(/v1\.[0-9]+)?/(_ping|version)'
     - '-allowHEAD=(/v1\.[0-9]+)?/_ping'
+    - '-allowHEAD=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/archive'
+    - '-allowGET=(/v1\.[0-9]+)?/images/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*(/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*)*/json'
+    - '-allowPOST=(/v1\.[0-9]+)?/(images/create|build)'
     - '-allowGET=(/v1\.[0-9]+)?/containers/json'
     - '-allowGET=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/json'
     - '-allowPOST=(/v1\.[0-9]+)?/containers/create'
@@ -435,6 +440,9 @@ The server then uses `dockerHost: tcp://socket-proxy:2375`.
 | `-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied`        | The provider never uses bind mounts. Restricting bind sources to a directory that does not exist makes the proxy refuse (403) any container or volume create that asks for a host bind mount (`Binds`, `Mounts` of type `bind`, `VolumesFrom`, local volumes with `o=bind`). Verified by the integration test.                                 |
 | `-allowGET=(/v1\.[0-9]+)?/(_ping\|version)`                       | Health check and version negotiation; read-only, no data.                                                                                                                                                                                                                                                                                      |
 | `-allowHEAD=(/v1\.[0-9]+)?/_ping`                                 | Same, for clients that ping with `HEAD`.                                                                                                                                                                                                                                                                                                       |
+| `-allowHEAD=…/containers/orch-sbx-[0-9a-fA-F-]{36}/archive`       | Read metadata to check the runner file before startup. The proxy cannot constrain the path query.                                                                                                                                                                                                                                              |
+| `-allowGET=…/images/…/json`                                       | Inspect an image's layer chain, configuration, and immutable ID.                                                                                                                                                                                                                                                                               |
+| `-allowPOST=…/(images/create\|build)`                             | Pull an allowlisted image or build a validated repository Dockerfile. The application enforces the registry allowlist and build policy.                                                                                                                                                                                                        |
 | `-allowGET=…/containers/json`                                     | `list`. Returns every container of the host (names, labels, images): accepted, the proxy cannot filter responses.                                                                                                                                                                                                                              |
 | `-allowGET=…/containers/orch-sbx-[0-9a-fA-F-]{36}/json`           | Inspect, sandbox containers only.                                                                                                                                                                                                                                                                                                              |
 | `-allowPOST=…/containers/create`                                  | `create`. The name is a query parameter, which the proxy does not see: creation cannot be restricted to `orch-sbx-*` names.                                                                                                                                                                                                                    |
@@ -456,7 +464,7 @@ sub-resource and never contains `..`.
 container exec (`POST /containers/{id}/exec`, `/exec/{id}/start`,
 `/exec/{id}/resize`, `/exec/{id}/json`), attach (`/containers/{id}/attach`,
 `/attach/ws`), logs, archive (file copy in and out), kill, update, anything on
-a non-sandbox container or volume, image pull and build, network list,
+a non-sandbox container or volume, image export and deletion, network list,
 creation, removal and connection, events,
 `/info`, prune endpoints, swarm secrets and sessions.
 

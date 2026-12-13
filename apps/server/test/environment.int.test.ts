@@ -520,6 +520,7 @@ describe('with a key', () => {
       attachmentId: () => randomUUID(),
       seq: () => String(seq),
       name: () => 'TOKEN',
+      registry: () => 'registry.example.test',
     };
     for (const route of gets) {
       const url = route.path.replace(/:(\w+)/g, (_, name: string) => {

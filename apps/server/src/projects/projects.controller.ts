@@ -1,4 +1,18 @@
-import { Body, Controller, Get, Inject, Param, Patch, Post, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Req,
+  Res,
+} from '@nestjs/common';
 import {
   type AuditAction,
   type Board,
@@ -7,14 +21,17 @@ import {
   type Me,
   type Project,
   ProjectScopeSchema,
+  SandboxRegistryCredentialSchema,
+  SandboxRegistrySchema,
   UpdateProjectRequestSchema,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import type { z } from 'zod';
 import { auditFailureOf, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
-import { CurrentUser } from '../auth/auth.guard.js';
+import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { SandboxRegistryService } from '../sandbox/sandbox-registry.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { ProjectStreamService } from './project-stream.service.js';
 import { ProjectsService } from './projects.service.js';
@@ -104,6 +121,7 @@ export class ProjectsController {
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(ProjectStreamService) private readonly stream: ProjectStreamService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(SandboxRegistryService) private readonly registry: SandboxRegistryService,
   ) {}
 
   /**
@@ -165,6 +183,7 @@ export class ProjectsController {
    * @param body - `UpdateProjectRequest`, at least one field.
    * @param request - The request, for the audit log.
    * @returns The updated project.
+   * @throws ForbiddenException when a non-admin selects a repository Dockerfile.
    */
   @Patch(':id')
   async update(
@@ -195,6 +214,9 @@ export class ProjectsController {
     };
     let project: Project;
     try {
+      if (update.settings?.sandboxImage?.kind === 'dockerfile' && user.admin !== true) {
+        throw new ForbiddenException('Only an administrator can enable a Dockerfile build');
+      }
       project = await this.projects.update(user, projectId, update);
     } catch (error) {
       const failure = auditFailureOf(error);
@@ -203,6 +225,69 @@ export class ProjectsController {
     }
     await record('success', {});
     return project;
+  }
+
+  /**
+   * Reports whether this project has a login for a registry.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @param registry - Registry host.
+   * @returns A boolean configuration status.
+   */
+  @Get(':id/sandbox-registry/:registry')
+  async sandboxRegistry(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('registry') registry: string,
+  ) {
+    const project = await this.projects.requireOwned(user, parseInput(IdSchema, id));
+    return {
+      configured: await this.registry.configured(
+        project.id,
+        parseInput(SandboxRegistrySchema, registry),
+      ),
+    };
+  }
+
+  /**
+   * Stores a registry login for this project.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @param registry - Registry host.
+   * @param body - Write-only username and password.
+   * @returns A boolean configuration status.
+   */
+  @Put(':id/sandbox-registry/:registry')
+  async putSandboxRegistry(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('registry') registry: string,
+    @Body() body: unknown,
+  ) {
+    const project = await this.projects.requireOwned(user, parseInput(IdSchema, id));
+    return this.registry.put(
+      project.id,
+      parseInput(SandboxRegistrySchema, registry),
+      parseInput(SandboxRegistryCredentialSchema, body),
+    );
+  }
+
+  /**
+   * Clears the project's login for a registry.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @param registry - Registry host.
+   */
+  @Delete(':id/sandbox-registry/:registry')
+  @BodylessMutation()
+  @HttpCode(204)
+  async removeSandboxRegistry(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('registry') registry: string,
+  ): Promise<void> {
+    const project = await this.projects.requireOwned(user, parseInput(IdSchema, id));
+    await this.registry.remove(project.id, parseInput(SandboxRegistrySchema, registry));
   }
 
   /**

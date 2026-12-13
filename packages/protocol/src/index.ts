@@ -41,6 +41,7 @@ export * from './orchestrator.js';
 export * from './organizations.js';
 export * from './permission.js';
 export * from './project-settings.js';
+export * from './sandbox-image.js';
 export * from './project-stream.js';
 export * from './projects.js';
 export * from './prompt-queue.js';

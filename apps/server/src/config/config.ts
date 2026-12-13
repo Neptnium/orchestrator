@@ -7,6 +7,7 @@ import {
   type EgressRule,
   MAX_ARTIFACT_BYTES,
   type ModelGatewayApi,
+  SandboxRegistrySchema,
 } from '@app/protocol';
 import { z } from 'zod';
 import {
@@ -186,6 +187,17 @@ const ConfigSchema = z.object({
     }, 'Expected http://host:port, without credentials or path'),
   ORCH_SANDBOX_IMAGE: z.string().default('orch-sandbox:local'),
   ORCH_SANDBOX_AGENTS_IMAGE: z.string().default('orch-sandbox-agents:local'),
+  ORCH_SANDBOX_ALLOWED_REGISTRIES: z
+    .string()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean),
+    )
+    .pipe(z.array(SandboxRegistrySchema)),
+  ORCH_SANDBOX_DOCKERFILE_BUILDS: bool.default(false),
   ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: z.string().default(''),
   CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
@@ -397,6 +409,10 @@ export interface AppConfig {
     image: string;
     /** Image with the real agent CLIs, for `claude-code` and `codex` sessions. */
     agentsImage: string;
+    /** Registries from which projects may pull images. */
+    allowedRegistries: ReadonlySet<string>;
+    /** Whether admins may opt their projects into repository Dockerfile builds. */
+    dockerfileBuilds: boolean;
     /** Images whose runners are configured to support orchestrator prompt sources. */
     orchestratorPromptRunnerImages: ReadonlySet<string>;
     cpus: number;
@@ -672,6 +688,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       network: c.ORCH_SANDBOX_NETWORK,
       restrictedNetwork: c.ORCH_SANDBOX_RESTRICTED_NETWORK,
       image: c.ORCH_SANDBOX_IMAGE,
+      allowedRegistries: new Set(c.ORCH_SANDBOX_ALLOWED_REGISTRIES),
+      dockerfileBuilds: c.ORCH_SANDBOX_DOCKERFILE_BUILDS,
       agentsImage: c.ORCH_SANDBOX_AGENTS_IMAGE,
       orchestratorPromptRunnerImages: new Set(
         c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES.split(',')

@@ -32,6 +32,7 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
     providerRef: row.provider_ref,
     runnerConnected: row.runner_connected && now - lastSeen < RUNNER_STALE_MS,
     statusReason: row.status_reason,
+    buildLog: row.image_build_log,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };

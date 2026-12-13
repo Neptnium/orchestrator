@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   applyProjectSettingsPatch,
   type Board,
@@ -14,6 +14,7 @@ import { sql, type UpdateObject } from 'kysely';
 import type { z } from 'zod';
 import { AutomationSchedules } from '../automations/automation-schedules.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import type { Database, ProjectRow } from '../db/schema.js';
 import {
@@ -22,6 +23,7 @@ import {
 } from '../project-settings/project-settings.service.js';
 import type { Actor } from '../sessions/sessions.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
+import { sandboxImageRefusal } from '../sandbox/sandbox-registry.service.js';
 import { describeSourceControl } from '../source-control/project-source-control.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import { DefaultBranchResolver } from './default-branch.js';
@@ -48,6 +50,7 @@ export class ProjectsService {
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(ProjectSettingsService) private readonly settings: ProjectSettingsService,
     @Inject(SourceControlRegistry) private readonly sourceControl: SourceControlRegistry,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   /**
@@ -174,6 +177,11 @@ export class ProjectsService {
     request: z.output<typeof UpdateProjectRequestSchema>,
   ): Promise<Project> {
     const current = await this.requireOwned(actor, projectId);
+    const image = request.settings?.sandboxImage;
+    if (image !== undefined && image !== null) {
+      const refusal = sandboxImageRefusal(this.config.sandbox, image);
+      if (refusal !== null) throw new BadRequestException(refusal);
+    }
     if (request.settings?.agents !== undefined) {
       await this.settings.checkAgents(actor.id, request.settings.agents);
     }

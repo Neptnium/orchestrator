@@ -44,6 +44,7 @@ const ENVIRONMENT_VALUES_INFO = 'environment-values-v1';
 
 /** HKDF info string of the key that seals the secrets of source control connections. */
 const SOURCE_CONTROL_SECRETS_INFO = 'source-control-secrets-v1';
+const SANDBOX_REGISTRY_SECRETS_INFO = 'sandbox-registry-secrets-v1';
 
 /** HKDF info string of the key that seals the secrets of agent accounts. */
 const AGENT_ACCOUNT_SECRETS_INFO = 'agent-account-secrets-v1';
@@ -60,10 +61,15 @@ const ISSUE_TRACKER_SECRETS_INFO = 'issue-tracker-secrets-v1';
  * application secret and tokens). `agent_account`: the pasted keys and
  * tokens of agent accounts, and the sign-in codes on their way to a CLI.
  * `chat_notifications`: chat destinations. `issue_tracker`: the credentials
- * of project issue trackers.
+ * of project issue trackers. `sandbox_registry`: project registry logins.
  */
 export type SealPurpose =
-  'environment' | 'source_control' | 'agent_account' | 'chat_notifications' | 'issue_tracker';
+  | 'environment'
+  | 'source_control'
+  | 'agent_account'
+  | 'chat_notifications'
+  | 'issue_tracker'
+  | 'sandbox_registry';
 
 /** Keys derived from a configured secret to seal values for each purpose. */
 export interface EnvironmentKey {
@@ -79,6 +85,8 @@ export interface EnvironmentKey {
   readonly chatNotificationsKey: Buffer;
   /** The separate AES-256 key for issue tracker credentials. */
   readonly issueTrackerKey: Buffer;
+  /** The AES-256 key of project registry logins, derived from the configured one. */
+  readonly sandboxRegistryKey: Buffer;
 }
 
 /** The keys of a server: one that seals, and every one that may open. */
@@ -123,8 +131,17 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
   const agentAccountKey = derive(AGENT_ACCOUNT_SECRETS_INFO);
   const chatNotificationsKey = derive('chat-notifications-v1');
   const issueTrackerKey = derive(ISSUE_TRACKER_SECRETS_INFO);
+  const sandboxRegistryKey = derive(SANDBOX_REGISTRY_SECRETS_INFO);
   raw.fill(0);
-  return { id, aesKey, sourceControlKey, agentAccountKey, chatNotificationsKey, issueTrackerKey };
+  return {
+    id,
+    aesKey,
+    sourceControlKey,
+    agentAccountKey,
+    chatNotificationsKey,
+    issueTrackerKey,
+    sandboxRegistryKey,
+  };
 }
 
 /**
@@ -202,6 +219,8 @@ function purposeKey(key: EnvironmentKey, purpose: SealPurpose): Buffer {
       return key.chatNotificationsKey;
     case 'issue_tracker':
       return key.issueTrackerKey;
+    case 'sandbox_registry':
+      return key.sandboxRegistryKey;
   }
 }
 

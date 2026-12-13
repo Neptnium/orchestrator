@@ -16,6 +16,7 @@ import { InlineEditor, PencilButton, SettingRow } from '../controls';
 import { FieldMessage, SectionTitle, TabScroll } from '../layout';
 import { useProjectPatch } from '../project-patch';
 import { useUnsavedChanges } from '../unsaved-changes';
+import { SandboxImageSection } from './SandboxImageSection';
 import { schemaError } from '../validation';
 
 /*
@@ -429,6 +430,7 @@ export function GeneralTab({ project }: RowProps) {
         <DefaultBranchRow project={project} />
         <PrefixRow project={project} />
       </section>
+      <SandboxImageSection key={project.id} project={project} />
       <section aria-label="Pull requests">
         <SectionTitle>Pull requests</SectionTitle>
         <AutoReviewRow project={project} />

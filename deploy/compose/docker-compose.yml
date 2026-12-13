@@ -64,6 +64,9 @@ services:
       - '-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied'
       - '-allowGET=(/v1\.[0-9]+)?/(_ping|version)'
       - '-allowHEAD=(/v1\.[0-9]+)?/_ping'
+      - '-allowHEAD=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/archive'
+      - '-allowGET=(/v1\.[0-9]+)?/images/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*(/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*)*/json'
+      - '-allowPOST=(/v1\.[0-9]+)?/(images/create|build)'
       - '-allowGET=(/v1\.[0-9]+)?/containers/json'
       - '-allowGET=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/json'
       - '-allowPOST=(/v1\.[0-9]+)?/containers/create'
@@ -158,6 +161,8 @@ services:
       ORCH_SANDBOX_NETWORK: &sandbox-network ${ORCH_SANDBOX_NETWORK:-${ORCH_APP_SLUG:-orchestrator}-sandboxes}
       ORCH_SANDBOX_IMAGE: *sandbox-image
       ORCH_SANDBOX_AGENTS_IMAGE: *agents-image
+      ORCH_SANDBOX_ALLOWED_REGISTRIES: ${ORCH_SANDBOX_ALLOWED_REGISTRIES:-}
+      ORCH_SANDBOX_DOCKERFILE_BUILDS: ${ORCH_SANDBOX_DOCKERFILE_BUILDS:-false}
       ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: ${ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES:-}
       ORCH_SANDBOX_CPUS: ${ORCH_SANDBOX_CPUS:-2}
       ORCH_SANDBOX_MEMORY_MB: ${ORCH_SANDBOX_MEMORY_MB:-2048}
