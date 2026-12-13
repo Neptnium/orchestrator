@@ -484,6 +484,59 @@ async function runTurn(
   return { result, events, requests, session };
 }
 
+/**
+ * A PNG of the given dimensions: signature, IHDR, then filler up to `size`.
+ * Only the header is valid, which is all the driver reads.
+ */
+function pngBytes(size: number, width = 1, height = 1): Buffer {
+  const bytes = Buffer.alloc(Math.max(size, 33), 0x41);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes);
+  bytes.writeUInt32BE(13, 8);
+  bytes.write('IHDR', 12, 'ascii');
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+}
+
+/** Writes files and runs several turns in one Claude Code session. */
+async function inlineSession() {
+  const dir = await mkdtemp(join(tmpdir(), 'orch-acp-files-'));
+  const agent = scriptedAgent();
+  const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+  const session = await driver.startSession({
+    sessionId: 's',
+    workdir: '/data/workspace',
+    log: createLogger('silent'),
+  });
+  let files = 0;
+  return {
+    file: async (mediaType: string, bytes: Buffer): Promise<DriverAttachment> => {
+      files += 1;
+      const path = join(dir, String(files));
+      await writeFile(path, bytes);
+      return { id: randomUUID(), path, name: `file-${files}`, mediaType, size: bytes.length };
+    },
+    /** Runs a turn and returns the type of each attachment block it sent. */
+    turn: async (attachments: readonly DriverAttachment[]): Promise<string[]> => {
+      await session.runTurn({
+        turnId: `t-${agent.seen.promptBlocks.length + 1}`,
+        text: 'create hello.txt containing hello',
+        attachments,
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestPermission: () => Promise.resolve({ decision: 'deny', optionId: null }),
+      });
+      return (agent.seen.promptBlocks.at(-1) ?? [])
+        .filter(({ type }) => type !== 'text')
+        .map(({ type }) => type);
+    },
+    close: async (): Promise<void> => {
+      await session.close();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
 describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
   it('links attachments that exceed the inline file or prompt budgets', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-acp-files-'));
@@ -507,7 +560,10 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
           const extension =
             mediaType === 'image/png' ? '.png' : mediaType === 'application/pdf' ? '.pdf' : '';
           const path = join(dir, `${index}${extension}`);
-          await writeFile(path, Buffer.alloc(size, 0x41));
+          await writeFile(
+            path,
+            mediaType === 'image/png' ? pngBytes(size) : Buffer.alloc(size, 0x41),
+          );
           return { id: randomUUID(), path, name: `file-${index}`, mediaType, size };
         }),
       );
@@ -537,11 +593,19 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-acp-files-'));
     try {
       const bytes = Buffer.from([0x41, 0x80, 0xff]);
+      const png = pngBytes(0);
       const attachments = await Promise.all(
         ['image/png', 'text/plain', 'application/zip'].map(async (mediaType, index) => {
           const path = join(dir, String(index));
-          await writeFile(path, bytes);
-          return { id: randomUUID(), path, name: `file-${index}`, mediaType, size: bytes.length };
+          const content = mediaType === 'image/png' ? png : bytes;
+          await writeFile(path, content);
+          return {
+            id: randomUUID(),
+            path,
+            name: `file-${index}`,
+            mediaType,
+            size: content.length,
+          };
         }),
       );
       const agent = scriptedAgent();
@@ -557,7 +621,7 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
         expect(agent.seen.promptBlocks[0]?.filter(({ type }) => type !== 'text')).toEqual([
           {
             type: 'image',
-            data: bytes.toString('base64'),
+            data: png.toString('base64'),
             mimeType: 'image/png',
             uri: pathToFileURL(image!.path).href,
           },
@@ -582,6 +646,86 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('links attachments once the session inline total is reached, even within the prompt budget', async () => {
+    const mib = 1024 * 1024;
+    const run = await inlineSession();
+    try {
+      const big = () => run.file('image/png', pngBytes(3 * mib));
+      expect(await run.turn([await big(), await big(), await big()])).toEqual([
+        'image',
+        'image',
+        'image',
+      ]);
+      // A fresh prompt budget, but 3 MiB left for the whole session.
+      expect(await run.turn([await big()])).toEqual(['image']);
+      const small = [
+        await run.file('image/png', pngBytes(64)),
+        await run.file('text/plain', Buffer.from('hello')),
+      ];
+      expect(await run.turn(small)).toEqual(['resource_link', 'resource_link']);
+    } finally {
+      await run.close();
+    }
+    // Another session starts a new conversation with a full budget.
+    const fresh = await inlineSession();
+    try {
+      expect(await fresh.turn([await fresh.file('image/png', pngBytes(64))])).toEqual(['image']);
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  it('embeds at most 20 image and PDF blocks per session', async () => {
+    const run = await inlineSession();
+    try {
+      const images = await Promise.all(
+        Array.from({ length: 10 }, () => run.file('image/png', pngBytes(64))),
+      );
+      expect(await run.turn(images)).toEqual(Array(10).fill('image'));
+      const pdfs = await Promise.all(
+        Array.from({ length: 10 }, () => run.file('application/pdf', Buffer.from('%PDF-1.7'))),
+      );
+      expect(await run.turn(pdfs)).toEqual(Array(10).fill('resource'));
+      const last = [
+        await run.file('image/png', pngBytes(64)),
+        await run.file('application/pdf', Buffer.from('%PDF-1.7')),
+        await run.file('text/plain', Buffer.from('still embedded')),
+      ];
+      expect(await run.turn(last)).toEqual(['resource_link', 'resource_link', 'resource']);
+    } finally {
+      await run.close();
+    }
+  });
+
+  it('links images it cannot measure or larger than 8000 pixels on a side', async () => {
+    const run = await inlineSession();
+    try {
+      const jpeg = Buffer.from([
+        ...[0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08],
+        ...[0x00, 0x10, 0x00, 0x20], // 32 x 16
+        ...Array<number>(12).fill(0),
+      ]);
+      const files = [
+        await run.file('image/png', pngBytes(64, 8001, 10)),
+        await run.file('image/png', pngBytes(64, 10, 8001)),
+        await run.file('image/png', pngBytes(64, 8000, 8000)),
+        await run.file('image/jpeg', pngBytes(64)),
+        await run.file('image/png', Buffer.alloc(64, 0x41)),
+        await run.file('image/jpg', jpeg),
+      ];
+      expect(await run.turn(files)).toEqual([
+        'resource_link',
+        'resource_link',
+        'image',
+        'resource_link',
+        'resource_link',
+        'image',
+      ]);
+    } finally {
+      await run.close();
     }
   });
 
