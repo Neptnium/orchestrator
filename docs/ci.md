@@ -1,8 +1,7 @@
 # CI runners
 
-CI uses GitHub-hosted `ubuntu-latest` runners when the repository variable
-`CI_RUNS_ON` is unset. To use self-hosted runners, set the variable to a JSON
-array of labels. GitHub assigns each job to a runner that matches every label.
+CI uses self-hosted runners with the `self-hosted`, `linux` and `x64` labels.
+GitHub assigns each job to a runner that matches all three labels.
 
 ## Provision self-hosted runners
 
@@ -26,10 +25,10 @@ array of labels. GitHub assigns each job to a runner that matches every label.
   `command -v chromium-headless-shell` or `command -v google-chrome`. The real-browser
   tests use the executable discovered by the runner's browser lookup. The
   workflow checks for it before running unit tests.
-- Register **five runner instances** with the same labels to run lint/docs,
-  unit/build and the three integration shards concurrently for one workflow
-  run. Changed files and the final `check` use the same pool. With fewer runners,
-  eligible jobs queue.
+- Register **four runner instances** with these labels. After Changed files,
+  lint/docs, unit/build and the three integration shards can be ready at once.
+  With four runners, the fifth job waits for a slot. The final `check` uses the
+  same pool.
 
 Each checkout cleans the workspace before use. The pnpm store cache works on
 both runner types, and the jobs install from the frozen lockfile. Each shard
@@ -50,27 +49,24 @@ approval is needed even with job-level guards. For the public cutover test, use
 isolated runners and run CI on a trusted branch in this repository.
 [GitHub repository Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#controlling-changes-from-forks-to-workflows-in-public-repositories)
 
-With `CI_RUNS_ON` set, the test jobs skip fork PRs even after approval. The
-final `check` runs on a GitHub-hosted runner and fails when those jobs were
-skipped. A maintainer can review the revision and run CI from a trusted branch
-in the repository. When private, keep fork PR workflows disabled unless needed.
-If enabling them, require approval and keep write tokens and secrets disabled.
+All CI jobs, including `check`, skip fork PRs even after approval. GitHub
+counts a skipped required job as passing. For CI coverage of a fork revision,
+a maintainer can review it and run CI from a trusted branch in the repository.
+When private, keep fork PR workflows disabled unless needed. If enabling them,
+require approval and keep write tokens and secrets disabled.
 
 ## Switch over or roll back
 
 1. Provision the runners and confirm they show as **Idle** under **Settings →
    Actions → Runners**. Apply the public-fork approval setting above before
    bringing the self-hosted runners online.
-2. Go to **Settings → Secrets and variables → Actions → Variables → New
-   repository variable**. Set `CI_RUNS_ON` to
-   `["self-hosted","linux","x64"]`. If the runners also carry a repository-specific
-   label such as `ci`, append it to the array to select that pool.
-3. Queue a fresh CI run by pushing to a PR branch in this repository. Open a
+2. Queue a fresh CI run by pushing to a PR branch in this repository. Open a
    run that includes code jobs and confirm that all seven jobs used the
    intended runners and that the final `check` passed.
-4. Make the repository private. Queue another CI run to confirm the same pool
+3. Make the repository private. Queue another CI run to confirm the same pool
    picks up its jobs.
 
-To roll back, delete `CI_RUNS_ON` in the same **Variables** tab and queue a fresh
-run. The jobs return to GitHub-hosted `ubuntu-latest`. Private repositories
-need GitHub-hosted Actions minutes or billing available for this path.
+To go back to GitHub-hosted runners, replace the `runs-on` lines in
+`.github/workflows/ci.yml` with `runs-on: ubuntu-latest` and queue a fresh run.
+Private repositories need GitHub-hosted Actions minutes or billing available
+for this path.

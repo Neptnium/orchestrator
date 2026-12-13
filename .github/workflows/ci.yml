@@ -19,12 +19,11 @@ concurrency:
 jobs:
   changes:
     name: Changed files
-    # An override selects the private runner pool. Fork PRs stay off that pool.
+    # Fork PRs stay off the self-hosted runner pool.
     if: &runner-allowed >-
       github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository ||
-      vars.CI_RUNS_ON == ''
-    runs-on: &ci-runner ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, x64]
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
@@ -71,7 +70,7 @@ jobs:
   lint:
     name: Lint and docs
     if: *runner-allowed
-    runs-on: *ci-runner
+    runs-on: [self-hosted, linux, x64]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -111,9 +110,8 @@ jobs:
     if: &code-runner-allowed >-
       needs.changes.outputs.code != 'false' &&
       (github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository ||
-      vars.CI_RUNS_ON == '')
-    runs-on: *ci-runner
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, x64]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -154,7 +152,7 @@ jobs:
     name: Integration tests (1/3)
     needs: changes
     if: *code-runner-allowed
-    runs-on: *ci-runner
+    runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     services: &integration-services
       postgres:
@@ -217,7 +215,7 @@ jobs:
     name: Integration tests (2/3)
     needs: changes
     if: *code-runner-allowed
-    runs-on: *ci-runner
+    runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     services: *integration-services
     env:
@@ -228,7 +226,7 @@ jobs:
     name: Integration tests (3/3)
     needs: changes
     if: *code-runner-allowed
-    runs-on: *ci-runner
+    runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     services: *integration-services
     env:
@@ -240,10 +238,11 @@ jobs:
     # Run even when a needed job failed or was cancelled, so `check` turns red
     # instead of being skipped (a skipped job counts as passed for a required
     # status check).
-    if: always()
-    # A fork blocked above gets a failing gate on a hosted runner. This job
-    # reads only dependency results and never checks out PR code.
-    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    if: >-
+      always() &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, x64]
     timeout-minutes: 5
     steps:
       # A job may be skipped only because `changes` found documentation only.
