@@ -301,8 +301,8 @@ async function readVerified(response: Response, ref: AttachmentRef): Promise<Buf
 
 /**
  * Tells whether a staged file still holds a reference's bytes, and marks it
- * as just used. Anything else at its path (an agent may edit a linked file)
- * is deleted, to be downloaded again.
+ * as just used. Anything else at its path (an agent may edit a linked file,
+ * or make it unreadable) is deleted, to be downloaded again.
  * @param path - Staged path of the attachment.
  * @param ref - Its reference.
  * @param signal - Aborts the check.
@@ -319,17 +319,22 @@ async function reuseVerified(
   });
   if (info === null) return false;
   if (info.isFile() && info.size === ref.size) {
-    const hash = createHash('sha256');
-    let size = 0;
-    for await (const chunk of createReadStream(path, { signal })) {
-      const bytes = chunk as Buffer;
-      hash.update(bytes);
-      size += bytes.length;
-    }
-    if (checkAttachmentDownload(ref, { size, sha256: hash.digest('hex') }) === 'ok') {
-      const now = new Date();
-      await utimes(path, now, now);
-      return true;
+    try {
+      const hash = createHash('sha256');
+      let size = 0;
+      for await (const chunk of createReadStream(path, { signal })) {
+        const bytes = chunk as Buffer;
+        hash.update(bytes);
+        size += bytes.length;
+      }
+      if (checkAttachmentDownload(ref, { size, sha256: hash.digest('hex') }) === 'ok') {
+        const now = new Date();
+        await utimes(path, now, now);
+        return true;
+      }
+    } catch {
+      // A file it cannot read or touch (an agent may have changed its mode) is a miss.
+      signal.throwIfAborted();
     }
   }
   await rm(path, { recursive: true, force: true });
