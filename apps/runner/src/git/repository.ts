@@ -215,6 +215,11 @@ export async function checkoutSessionBranch(
   let result: CheckedOutBranch;
   const local = await commitOf(dir, localRef, signal);
   if (local !== null) {
+    // A clone of the remote default branch already knows its tracking ref.
+    // A continuation that was interrupted after creating its branch has none.
+    if (options.requireNewBranch === true && (await commitOf(dir, trackingRef, signal)) !== null) {
+      throw new Error(`The continuation branch ${branch} already exists on the remote`);
+    }
     if ((await currentBranch(dir, signal)) !== branch) await run(['checkout', '--quiet', branch]);
     if (remoteBaseline !== null) {
       // Taken from the remote by an attempt that stopped before reporting it.
