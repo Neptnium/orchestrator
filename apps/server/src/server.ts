@@ -36,6 +36,7 @@ import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { SourceControlService } from './source-control/source-control.service.js';
+import { GitLabTokenRevocations } from './gitlab/gitlab-token-revocations.service.js';
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -127,6 +128,8 @@ export async function startServer(
   await app.get(NotificationsService).start();
   await app.get(PushService).start();
   await app.get(AttachmentRetentionService).start();
+  const sandboxTokens = app.get(GitLabTokenRevocations);
+  await sandboxTokens.start();
   await app.get(AutomationSchedules).reconcile();
   const automationRuns = app.get(AutomationRunsService);
   await automationRuns.start();
@@ -162,6 +165,7 @@ export async function startServer(
         await blobCleanup.stop();
         await reviews.stop();
         pullRequests.stop();
+        sandboxTokens.stop();
         await automationRuns.stop();
         await jobs.stop();
         // SSE responses never end on their own.
