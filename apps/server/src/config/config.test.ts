@@ -608,3 +608,105 @@ describe('config: observability', () => {
     );
   });
 });
+
+describe('config: several servers', () => {
+  it('keeps the single-server implementations by default', () => {
+    const config = loadConfig(base);
+    expect(config.eventBus).toEqual({ kind: 'memory' });
+    expect(config.blob).toMatchObject({ store: 'local', s3: null });
+    expect(config.internalUrl).toBeNull();
+  });
+
+  it('selects Redis, which needs a redis:// or rediss:// URL, never quoted in an error', () => {
+    expect(
+      loadConfig({ ...base, ORCH_EVENT_BUS: 'redis', ORCH_REDIS_URL: 'rediss://:pw@redis:6380/1' })
+        .eventBus,
+    ).toEqual({ kind: 'redis', url: 'rediss://:pw@redis:6380/1' });
+    expect(() => loadConfig({ ...base, ORCH_EVENT_BUS: 'redis' })).toThrow(/ORCH_REDIS_URL/);
+    expect(() => loadConfig({ ...base, ORCH_EVENT_BUS: 'redis', ORCH_REDIS_URL: '' })).toThrow(
+      /ORCH_REDIS_URL: required/,
+    );
+    let message = '';
+    try {
+      loadConfig({ ...base, ORCH_EVENT_BUS: 'redis', ORCH_REDIS_URL: 'http://:hunter22@x' });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/ORCH_REDIS_URL: must be a redis/);
+    expect(message).not.toContain('hunter22');
+    expect(() => loadConfig({ ...base, ORCH_EVENT_BUS: 'kafka' })).toThrow(/ORCH_EVENT_BUS/);
+  });
+
+  it('selects S3 with its defaults: AWS without an endpoint, path style with one', () => {
+    expect(loadConfig({ ...base, ORCH_BLOB_STORE: 's3', ORCH_S3_BUCKET: 'b' }).blob.s3).toEqual({
+      bucket: 'b',
+      region: 'us-east-1',
+      endpoint: null,
+      accessKeyId: null,
+      secretAccessKey: null,
+      forcePathStyle: false,
+      prefix: '',
+    });
+    expect(
+      loadConfig({
+        ...base,
+        ORCH_BLOB_STORE: 's3',
+        ORCH_S3_BUCKET: 'b',
+        ORCH_S3_ENDPOINT: 'http://minio:9000/',
+        ORCH_S3_REGION: 'auto',
+        ORCH_S3_ACCESS_KEY_ID: 'id',
+        ORCH_S3_SECRET_ACCESS_KEY: 'secret',
+        ORCH_S3_PREFIX: 'orch/blobs/',
+      }).blob.s3,
+    ).toEqual({
+      bucket: 'b',
+      region: 'auto',
+      endpoint: 'http://minio:9000',
+      accessKeyId: 'id',
+      secretAccessKey: 'secret',
+      forcePathStyle: true,
+      prefix: 'orch/blobs/',
+    });
+    expect(
+      loadConfig({
+        ...base,
+        ORCH_BLOB_STORE: 's3',
+        ORCH_S3_BUCKET: 'b',
+        ORCH_S3_ENDPOINT: 'https://acct.r2.cloudflarestorage.com',
+        ORCH_S3_FORCE_PATH_STYLE: 'false',
+      }).blob.s3?.forcePathStyle,
+    ).toBe(false);
+  });
+
+  it('ignores the S3 settings with the local store, and lists every S3 problem otherwise', () => {
+    expect(loadConfig({ ...base, ORCH_S3_ENDPOINT: 'not a url' }).blob.s3).toBeNull();
+    let message = '';
+    try {
+      loadConfig({
+        ...base,
+        ORCH_BLOB_STORE: 's3',
+        ORCH_S3_ENDPOINT: 'http://user:topsecret@minio:9000',
+        ORCH_S3_SECRET_ACCESS_KEY: 'alone-secret',
+        ORCH_S3_PREFIX: '/abs',
+      });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/ORCH_S3_BUCKET/);
+    expect(message).toMatch(/ORCH_S3_ENDPOINT/);
+    expect(message).toMatch(/ORCH_S3_ACCESS_KEY_ID/);
+    expect(message).toMatch(/ORCH_S3_PREFIX/);
+    expect(message).not.toContain('topsecret');
+    expect(message).not.toContain('alone-secret');
+  });
+
+  it('normalises the internal URL and refuses one with a path', () => {
+    expect(loadConfig({ ...base, ORCH_INTERNAL_URL: 'http://Server-A:3000/' }).internalUrl).toBe(
+      'http://server-a:3000',
+    );
+    expect(loadConfig({ ...base, ORCH_INTERNAL_URL: '' }).internalUrl).toBeNull();
+    expect(() => loadConfig({ ...base, ORCH_INTERNAL_URL: 'http://a:3000/api' })).toThrow(
+      /ORCH_INTERNAL_URL/,
+    );
+  });
+});

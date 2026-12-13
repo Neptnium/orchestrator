@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 /** Injection token of the configured {@link EventBus}. */
 export const EVENT_BUS = Symbol('EVENT_BUS');
 
@@ -33,7 +35,40 @@ export interface BusSignals {
    * deleted. Re-read it; a runner connection outlives no sandbox (SEC-15).
    */
   'sandbox.ended': { sandboxId: string };
+  /**
+   * A runner completed its hello on some server: the server that held the
+   * sandbox's previous connection re-reads the sandbox and closes that
+   * connection, which a newer one replaced.
+   */
+  'sandbox.runner': { sandboxId: string };
+  /**
+   * A server stored or served the environment values of a project: every
+   * server re-reads them and registers them for redaction, since the events
+   * quoting them can reach another server than the one that served them.
+   */
+  'project.environment': { projectId: string };
 }
+
+const id = z.string().min(1).max(128);
+
+/**
+ * The shape of every signal, for an {@link EventBus} whose messages cross a
+ * process boundary: what arrives is checked, and only the known fields are
+ * kept. A signal that does not match is dropped.
+ */
+export const BUS_SIGNAL_SCHEMAS: { readonly [T in BusTopic]: z.ZodType<BusSignals[T]> } = {
+  'notifications.changed': z.object({ userId: id }),
+  'session.events': z.object({ sessionId: id }),
+  'session.reviews': z.object({ sessionId: id }),
+  'session.review_completed': z.object({ sessionId: id }),
+  'session.changed': z.object({ sessionId: id }),
+  'project.changed': z.object({ projectId: id.nullable() }),
+  'pull_request.changed': z.object({ sessionId: id }),
+  'sandbox.commands': z.object({ sandboxId: id }),
+  'sandbox.ended': z.object({ sandboxId: id }),
+  'sandbox.runner': z.object({ sandboxId: id }),
+  'project.environment': z.object({ projectId: id }),
+};
 
 /** Name of a bus signal. */
 export type BusTopic = keyof BusSignals;
@@ -42,10 +77,10 @@ export type BusTopic = keyof BusSignals;
  * Publish/subscribe channel between server components and server instances.
  *
  * @remarks
- * One of the four pluggable interfaces. The in-memory implementation is
- * enough for a single server instance; a Redis (or Postgres LISTEN/NOTIFY)
- * implementation makes several instances work, because every receiver
- * re-reads Postgres instead of trusting the message (brief rule 5).
+ * One of the pluggable interfaces. The in-memory implementation is enough
+ * for a single server; the Redis one makes several servers work, because
+ * every receiver re-reads Postgres instead of trusting the message (brief
+ * rule 5).
  */
 export interface EventBus {
   /**

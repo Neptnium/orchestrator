@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
 import {
   ENVIRONMENT_ERROR_HTTP_STATUS,
   type EnvironmentApiError,
@@ -12,6 +12,7 @@ import {
   TERMINAL_SESSION_STATUSES,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -107,17 +108,30 @@ interface SealedRow {
  * carry it; no message, error or log line here names a value. The browser
  * only ever gets names, `set` and `updatedAt` (`EnvironmentVariableSchema`,
  * strict).
+ *
+ * With several servers, the runner that fetched the values can send its
+ * events to another server: serving a project's values publishes
+ * `project.environment`, and every server then registers that project's
+ * values, read from Postgres.
  */
 @Injectable()
-export class EnvironmentService {
+export class EnvironmentService implements OnModuleDestroy {
   private readonly logger: JsonLogger;
+  private unsubscribe: (() => void) | null = null;
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('environment');
+  }
+
+  /** Stops following the values other servers serve. */
+  onModuleDestroy(): void {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
   }
 
   /**
@@ -134,6 +148,9 @@ export class EnvironmentService {
    */
   async start(): Promise<void> {
     warnWithoutEnvironmentKey(this.config.environmentKeys, this.logger);
+    this.unsubscribe = this.bus.subscribe('project.environment', ({ projectId }) => {
+      void this.registerProject(projectId);
+    });
     await this.reseal();
     const rows = await this.db
       .selectFrom('project_environment')
@@ -305,7 +322,44 @@ export class EnvironmentService {
       secrets.add(value);
       variables.push({ name: row.name, value });
     }
+    if (variables.length > 0) {
+      this.bus.publish('project.environment', { projectId: session.project_id });
+    }
     return variables;
+  }
+
+  /**
+   * Registers a project's values with the redactor, after another server
+   * served them to a runner. A value no key opens is skipped (and logged).
+   *
+   * @param projectId - The project.
+   */
+  private async registerProject(projectId: string): Promise<void> {
+    try {
+      const rows = await this.db
+        .selectFrom('project_environment')
+        .select(['project_id', 'name', 'value_encrypted', 'key_id'])
+        .where('project_id', '=', projectId)
+        .where('value_length', '>', 0)
+        .execute();
+      for (const row of rows) {
+        try {
+          secrets.add(this.open(row));
+        } catch (error) {
+          if (!(error instanceof SealedValueError)) throw error;
+          this.logger.warn('an environment value cannot be opened', {
+            projectId: row.project_id,
+            name: row.name,
+            keyId: row.key_id,
+          });
+        }
+      }
+    } catch (error) {
+      this.logger.warn('could not register the environment values of a project', {
+        projectId,
+        error: String(error),
+      });
+    }
   }
 
   /** Seals again, with the current key, every value sealed with a former key. */

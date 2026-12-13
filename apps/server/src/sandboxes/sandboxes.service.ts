@@ -44,14 +44,21 @@ import {
   type SandboxState,
 } from '../sandbox/sandbox-provider.js';
 import {
+  goneBefore,
+  SERVER_HEARTBEAT_MS,
+  ServerInstances,
+} from '../instances/server-instances.service.js';
+import {
   bearerToken,
   checkRunnerGrant,
+  connectionRefusal,
   grantRefusal,
   lockRunnerTokens,
   parseScopes,
   RUNNER_STATUSES,
   type RunnerAuthorization,
   type RunnerGrant,
+  type RunnerGrantRefusal,
 } from './runner-tokens.js';
 
 /** Sandbox statuses in which a container is expected to be alive. */
@@ -77,6 +84,8 @@ export class SandboxesService {
   private readonly logger: JsonLogger;
   private monitorTimer: NodeJS.Timeout | null = null;
   private monitorRunning = false;
+  /** When the monitor last released the runners of servers that are gone. */
+  private releasedAt = 0;
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -88,20 +97,22 @@ export class SandboxesService {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ProjectSandboxImages) private readonly images: ProjectSandboxImages,
+    @Inject(ServerInstances) private readonly servers: ServerInstances,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('sandboxes');
   }
 
   /**
-   * Registers job handlers, clears stale connection flags and starts the crash monitor.
+   * Registers job handlers, releases the runners of servers that are gone and
+   * starts the crash monitor.
    *
    * @remarks
-   * Clearing `runner_connected` at startup is correct for a single server
-   * instance; with several instances the flag must become per-instance.
+   * Only the flags of servers that are gone are cleared: with several
+   * servers, the runners another live server holds stay connected.
    */
   async start(): Promise<void> {
-    await this.db.updateTable('sandboxes').set({ runner_connected: false }).execute();
+    await this.releaseGoneRunners();
     const customImages =
       this.config.sandbox.dockerfileBuilds || this.config.sandbox.allowedRegistries.size > 0;
     await this.jobs.work(
@@ -119,6 +130,42 @@ export class SandboxesService {
       () => void this.monitorTick(),
       this.config.sandbox.monitorIntervalMs,
     );
+  }
+
+  /**
+   * Clears the runner connection of every sandbox whose runner a server that
+   * is gone held (no heartbeat for `SERVER_GONE_AFTER_SECONDS`), or a server
+   * this version never recorded: that server cannot clear it any more.
+   *
+   * @remarks
+   * Public for tests. Runs at start and with the crash monitor, at most
+   * every heartbeat. The connection id stays: it is the fence that refuses
+   * the connections this one replaced (`checkRunnerGrant`).
+   *
+   * @returns When the rows are cleared and their sessions told.
+   */
+  async releaseGoneRunners(): Promise<void> {
+    const released = await this.db
+      .updateTable('sandboxes')
+      .set({
+        runner_connected: false,
+        runner_server_id: null,
+        updated_at: sql<Date>`now()`,
+      })
+      .where('runner_connected', '=', true)
+      .where((eb) =>
+        eb.or([
+          eb('runner_server_id', 'is', null),
+          eb(
+            'runner_server_id',
+            'not in',
+            eb.selectFrom('server_instances').select('id').where('heartbeat_at', '>', goneBefore()),
+          ),
+        ]),
+      )
+      .returning('id')
+      .execute();
+    for (const { id } of released) await this.notifySessions(id);
   }
 
   /** Stops the crash monitor. */
@@ -392,7 +439,7 @@ export class SandboxesService {
    * @returns True when the worker and sandbox were failed.
    */
   async failWorkerStart(
-    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
     commandId: string,
     reason: string,
     isCurrent: () => boolean,
@@ -411,7 +458,15 @@ export class SandboxesService {
         .executeTakeFirst();
       if (command === undefined) return null;
       const sandbox = await this.lockForEnd(tx, sandboxId);
-      if (sandbox?.status !== 'running' || sandbox.generation !== grant.generation) return null;
+      // Under the lock a hello takes too: a connection a newer one replaced,
+      // on any server, ends nothing.
+      if (
+        sandbox?.status !== 'running' ||
+        sandbox.generation !== grant.generation ||
+        connectionRefusal(sandbox, grant) !== null
+      ) {
+        return null;
+      }
       const worker = await tx
         .selectFrom('sessions')
         .select('status')
@@ -449,16 +504,18 @@ export class SandboxesService {
    * @returns True when the sandbox was failed by this call.
    */
   async failUnsupported(
-    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
     message: string,
     isCurrent: () => boolean,
   ): Promise<boolean> {
     const { sandboxId } = grant;
     const ended = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lockForEnd(tx, sandboxId);
+      // Under the lock a hello takes too: a replaced connection ends nothing.
       if (
         sandbox?.status !== 'running' ||
         sandbox.generation !== grant.generation ||
+        connectionRefusal(sandbox, grant) !== null ||
         !isCurrent()
       ) {
         return null;
@@ -693,6 +750,10 @@ export class SandboxesService {
       }
       await this.reconcileLifecycle();
       await this.reconcileWorkspaceRetirement();
+      if (Date.now() - this.releasedAt >= SERVER_HEARTBEAT_MS) {
+        this.releasedAt = Date.now();
+        await this.releaseGoneRunners();
+      }
     } catch (error) {
       this.logger.error('monitor pass failed', { error: String(error) });
     } finally {
@@ -942,7 +1003,7 @@ export class SandboxesService {
    * @param grant - The grant of the connection's token.
    * @returns The refusal, or null when the grant holds.
    */
-  runnerGrantRefusal(grant: RunnerGrant): Promise<RunnerAuthErrorCode | null> {
+  runnerGrantRefusal(grant: RunnerGrant): Promise<RunnerGrantRefusal | null> {
     return checkRunnerGrant(this.db, grant);
   }
 
@@ -951,14 +1012,15 @@ export class SandboxesService {
    *
    * @param grants - The grants of the open connections.
    * @returns The refusal of each sandbox whose grant no longer holds: the
-   *   sandbox ended or was deleted, or moved to another generation.
+   *   sandbox ended or was deleted, moved to another generation, or a newer
+   *   connection replaced this one (on any server).
    */
-  async runnerRefusals(grants: readonly RunnerGrant[]): Promise<Map<string, RunnerAuthErrorCode>> {
-    const refusals = new Map<string, RunnerAuthErrorCode>();
+  async runnerRefusals(grants: readonly RunnerGrant[]): Promise<Map<string, RunnerGrantRefusal>> {
+    const refusals = new Map<string, RunnerGrantRefusal>();
     if (grants.length === 0) return refusals;
     const rows = await this.db
       .selectFrom('sandboxes')
-      .select(['id', 'generation', 'status'])
+      .select(['id', 'generation', 'status', 'runner_connection_id'])
       .where(
         'id',
         'in',
@@ -967,23 +1029,34 @@ export class SandboxesService {
       .execute();
     const byId = new Map(rows.map((row) => [row.id, row]));
     for (const grant of grants) {
-      const refusal = grantRefusal(byId.get(grant.sandboxId), grant);
+      const row = byId.get(grant.sandboxId);
+      const refusal = grantRefusal(row, grant) ?? connectionRefusal(row, grant);
       if (refusal !== null) refusals.set(grant.sandboxId, refusal);
     }
     return refusals;
   }
 
   /**
-   * Records that a sandbox's runner connected (and completed its hello).
+   * Records that a sandbox's runner connected (and completed its hello), on
+   * this server, with a connection of its own.
+   *
+   * @remarks
+   * The sandbox's runner tokens are locked `FOR UPDATE` after its row and
+   * before its sessions, the order of every lifecycle transaction. So the
+   * hello waits for the writes in progress of any earlier connection, on any
+   * server, and every later write of such a connection sees the new
+   * connection id and is refused (`replaced`, see `checkRunnerGrant`).
    *
    * @param grant - The grant of the connection's token.
    * @param capabilities - Features announced by this connection.
+   * @param connectionId - The connection's id, recorded as the current one.
    * @returns Whether the sandbox still accepts runner connections with that
    *   grant (same generation, a status that accepts runners).
    */
   async runnerConnected(
     grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
-    capabilities: string[] = [],
+    capabilities: string[],
+    connectionId: string,
   ): Promise<boolean> {
     const { sandboxId } = grant;
     const connected = await this.db.transaction().execute(async (tx) => {
@@ -991,6 +1064,8 @@ export class SandboxesService {
         .updateTable('sandboxes')
         .set({
           runner_connected: true,
+          runner_server_id: this.servers.id,
+          runner_connection_id: connectionId,
           runner_capabilities: capabilities,
           runner_last_seen_at: sql<Date>`now()`,
           updated_at: sql<Date>`now()`,
@@ -1002,6 +1077,7 @@ export class SandboxesService {
         .returning('id')
         .executeTakeFirst();
       if (sandbox === undefined) return false;
+      await lockRunnerTokens(tx, sandboxId);
       await tx
         .updateTable('sessions')
         .set({
@@ -1014,8 +1090,46 @@ export class SandboxesService {
         .execute();
       return true;
     });
-    if (connected) await this.notifySessions(sandboxId);
+    if (connected) {
+      // The server that held an earlier connection closes it at once.
+      this.bus.publish('sandbox.runner', { sandboxId });
+      await this.notifySessions(sandboxId);
+    }
     return connected;
+  }
+
+  /**
+   * Records again the connections this server still holds whose record was
+   * released while they were open, when each is still the latest connection
+   * of its sandbox: after this server was taken for gone, or by a release
+   * that read its heartbeat just before it recovered. One statement.
+   *
+   * @remarks
+   * Called when the heartbeat finds this server was taken for gone, and at
+   * every liveness pass of the gateway (15 s), which repairs what a race left.
+   *
+   * @param grants - Grants of this server's current connections; those
+   *   without a connection id (no hello yet) are skipped.
+   * @returns The sandboxes whose record was restored, once their sessions
+   *   were told: the caller closes again what closed meanwhile.
+   */
+  async reassertRunners(grants: readonly RunnerGrant[]): Promise<ReadonlySet<string>> {
+    const held = grants.flatMap((grant) =>
+      grant.connectionId === undefined
+        ? []
+        : [sql`(${grant.sandboxId}::uuid, ${grant.generation}::int, ${grant.connectionId}::uuid)`],
+    );
+    if (held.length === 0) return new Set();
+    const { rows } = await sql<{ id: string }>`
+      update sandboxes
+      set runner_connected = true, runner_server_id = ${this.servers.id}
+      where (id, generation, runner_connection_id) in (${sql.join(held)})
+        and not runner_connected
+        and status in (${sql.join([...RUNNER_STATUSES])})
+      returning id
+    `.execute(this.db);
+    for (const { id } of rows) await this.notifySessions(id);
+    return new Set(rows.map(({ id }) => id));
   }
 
   /**
@@ -1037,17 +1151,33 @@ export class SandboxesService {
    * Records that a sandbox's runner disconnected.
    *
    * @param grant - The grant of the connection's token: a connection of an
-   *   earlier generation closing says nothing about the current runner.
+   *   earlier generation closing says nothing about the current runner. With
+   *   a connection id (its hello was recorded), only that connection's record
+   *   is cleared; without one, only a record of this server: a newer
+   *   connection, maybe on another server, keeps its own. The connection id
+   *   stays, as the fence that keeps refusing the connections it replaced.
    */
-  async runnerDisconnected(grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>): Promise<void> {
+  async runnerDisconnected(
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
+  ): Promise<void> {
     const { sandboxId } = grant;
-    await this.db
+    const cleared = await this.db
       .updateTable('sandboxes')
-      .set({ runner_connected: false, updated_at: sql<Date>`now()` })
+      .set({
+        runner_connected: false,
+        runner_server_id: null,
+        updated_at: sql<Date>`now()`,
+      })
       .where('id', '=', sandboxId)
       .where('generation', '=', grant.generation)
-      .execute();
-    await this.notifySessions(sandboxId);
+      .where('runner_connected', '=', true)
+      .where((eb) =>
+        grant.connectionId === undefined
+          ? eb('runner_server_id', '=', this.servers.id)
+          : eb('runner_connection_id', '=', grant.connectionId),
+      )
+      .executeTakeFirst();
+    if (cleared.numUpdatedRows > 0n) await this.notifySessions(sandboxId);
   }
 
   /**

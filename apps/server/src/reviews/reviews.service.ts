@@ -15,7 +15,6 @@ import {
   type ReviewErrorCode,
   type ReviewerAgent,
   type ReviewRun,
-  type RunnerAuthErrorCode,
   type RunnerCommand,
   type SessionReviews,
   type UpdateReviewRequest,
@@ -28,7 +27,11 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow, SessionRow } from '../db/schema.js';
 import { projectSettingsOf } from '../project-settings/project-settings.service.js';
 import { reviewRunChoice } from '../project-settings/session-agent.js';
-import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
+import {
+  checkRunnerGrant,
+  type RunnerGrant,
+  type RunnerGrantRefusal,
+} from '../sandboxes/runner-tokens.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { type Actor, SessionsService } from '../sessions/sessions.service.js';
 import {
@@ -471,9 +474,9 @@ export class ReviewsService {
    */
   dispatchPrompt(
     command: Extract<RunnerCommand, { kind: 'session.prompt' }>,
-    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
     send: () => void,
-  ): Promise<{ dispatched: boolean; refused: RunnerAuthErrorCode | null }> {
+  ): Promise<{ dispatched: boolean; refused: RunnerGrantRefusal | null }> {
     const source = command.source;
     const { sandboxId } = grant;
     return this.db.transaction().execute(async (tx) => {

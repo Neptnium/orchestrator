@@ -4,7 +4,13 @@ import { dirname, join } from 'node:path';
 import { MAX_ARTIFACT_BYTES } from '@app/protocol';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { assertBlobKey, BlobLimitError, type BlobStore } from './blob-store.js';
+import {
+  assertBlobKey,
+  BlobLimitError,
+  blobKeySession,
+  type BlobStore,
+  exactSize,
+} from './blob-store.js';
 
 /** Maximum logical bytes for objects, session namespaces and the local store. */
 export interface BlobLimits {
@@ -233,9 +239,7 @@ export class LocalDiskBlobStore implements BlobStore {
  * @returns The owning session id, if the path is in a session namespace.
  */
 function sessionOf(key: string): string | undefined {
-  const logical = key.startsWith(`${STAGING}/`) ? key.slice(STAGING.length + 1) : key;
-  const [namespace, sessionId] = logical.split('/', 2);
-  return namespace === 'sessions' ? sessionId : undefined;
+  return blobKeySession(key.startsWith(`${STAGING}/`) ? key.slice(STAGING.length + 1) : key);
 }
 
 /**
@@ -296,20 +300,4 @@ async function lstatIfPresent(path: string) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return undefined;
   }
-}
-
-/**
- * Checks the actual stream size before publishing it.
- * @param data - Chunks from the writer.
- * @param bytes - Exact expected size.
- * @returns The stream of verified chunks.
- */
-async function* exactSize(data: AsyncIterable<Buffer>, bytes: number): AsyncGenerator<Buffer> {
-  let remaining = bytes;
-  for await (const chunk of data) {
-    remaining -= chunk.length;
-    if (remaining < 0) throw new Error('Blob exceeds its expected size');
-    yield chunk;
-  }
-  if (remaining !== 0) throw new Error('Blob is shorter than its expected size');
 }

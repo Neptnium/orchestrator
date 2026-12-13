@@ -212,7 +212,16 @@ const ConfigSchema = z.object({
   ORCH_AGENT_CANCEL_GRACE_MS: z.string().optional(),
   ORCH_AGENT_DETACH_GRACE_MS: z.string().optional(),
   ORCH_AGENT_STOP_GRACE_MS: z.string().optional(),
-  ORCH_EVENT_BUS: z.enum(['memory']).default('memory'),
+  ORCH_EVENT_BUS: z.enum(['memory', 'redis']).default('memory'),
+  // Checked by resolveEventBus, only once Redis is selected; its errors never print the URL.
+  ORCH_REDIS_URL: optional(z.string()),
+  ORCH_INTERNAL_URL: optional(
+    z
+      .string()
+      .regex(/^https?:\/\/[^/\\?#@,\s]+\/?$/i, 'Expected an http(s) URL without a path')
+      .pipe(z.url())
+      .transform((value) => new URL(value).origin),
+  ),
   ORCH_SESSION_HISTORY_PAGE_MAX_BYTES: z.coerce
     .number()
     .int()
@@ -224,8 +233,16 @@ const ConfigSchema = z.object({
     .int()
     .min(1024)
     .default(64 * 1024 ** 2),
-  ORCH_BLOB_STORE: z.enum(['local']).default('local'),
+  ORCH_BLOB_STORE: z.enum(['local', 's3']).default('local'),
   ORCH_BLOB_DIR: z.string().default('/var/lib/orch/blobs'),
+  // Checked by resolveBlobStore, only once S3 is selected.
+  ORCH_S3_BUCKET: optional(z.string()),
+  ORCH_S3_REGION: optional(z.string()),
+  ORCH_S3_ENDPOINT: optional(z.string()),
+  ORCH_S3_ACCESS_KEY_ID: optional(z.string()),
+  ORCH_S3_SECRET_ACCESS_KEY: optional(z.string()),
+  ORCH_S3_FORCE_PATH_STYLE: optional(bool),
+  ORCH_S3_PREFIX: optional(z.string()),
   ORCH_BLOB_MAX_OBJECT_BYTES: z.coerce.number().int().positive().default(MAX_ARTIFACT_BYTES),
   ORCH_BLOB_MAX_SESSION_BYTES: z.coerce
     .number()
@@ -357,6 +374,41 @@ export interface GitHubAppConfig {
 export type GitHostConfig = { provider: 'none' } | { provider: 'github'; github: GitHubAppConfig };
 
 /**
+ * The event bus (`ORCH_EVENT_BUS`) and its settings: in-process for a single
+ * server, Redis for several.
+ *
+ * @remarks
+ * `url` is a secret when it carries a password: registered for redaction at
+ * start, never logged.
+ */
+export type EventBusConfig = { kind: 'memory' } | { kind: 'redis'; url: string };
+
+/**
+ * Settings of an S3-compatible blob store (`ORCH_S3_*`): AWS S3, MinIO, R2.
+ *
+ * @remarks
+ * `secretAccessKey` is a secret: registered for redaction at start, never
+ * logged. Without keys the AWS SDK's default credential chain is used
+ * (environment, shared files, instance roles).
+ */
+export interface S3BlobConfig {
+  /** Bucket that holds the blobs; it must exist. */
+  bucket: string;
+  /** Signing region (`us-east-1` by default; R2 uses `auto`). */
+  region: string;
+  /** Endpoint of an S3-compatible service, or null for AWS S3. */
+  endpoint: string | null;
+  /** Access key id, or null to use the default credential chain. */
+  accessKeyId: string | null;
+  /** Secret access key, set together with `accessKeyId`. */
+  secretAccessKey: string | null;
+  /** Path-style addressing (`endpoint/bucket/key`), which MinIO needs. */
+  forcePathStyle: boolean;
+  /** Prefix of every key in the bucket, empty or ending with `/`. */
+  prefix: string;
+}
+
+/**
  * Validated server configuration, read from `ORCH_*` environment variables.
  *
  * @remarks
@@ -390,8 +442,18 @@ export interface AppConfig {
   publicOrigin: string | null;
   /** Lifetime of a login session. */
   sessionTtlHours: number;
-  /** Identifies this installation in resource labels, so installations never touch each other. */
+  /**
+   * Identifies this installation in resource labels, so installations never
+   * touch each other. Every server of one installation has the same.
+   */
   instanceId: string;
+  /**
+   * Base URL the other servers of the installation use to reach this one
+   * (`ORCH_INTERNAL_URL`), or null to derive it from the host name and the
+   * listening port. Used to forward requests that need a runner connected
+   * to another server.
+   */
+  internalUrl: string | null;
   /** Sandbox settings. */
   sandbox: {
     provider: 'docker' | 'kubernetes';
@@ -471,14 +533,17 @@ export interface AppConfig {
      */
     tokenFile: string | null;
   };
-  /** Event bus implementation. */
-  eventBus: 'memory';
+  /** Event bus implementation and its settings. */
+  eventBus: EventBusConfig;
   /** Byte limits for stored session history and each page sent to a reader. */
   history: { maxSessionBytes: number; maxPageBytes: number };
   /** Blob store settings. */
   blob: {
-    store: 'local';
+    store: 'local' | 's3';
+    /** Directory of the local store. */
     dir: string;
+    /** Settings of the S3 store; null for the local one. */
+    s3: S3BlobConfig | null;
     toolOutputInlineBytes: number;
     maxObjectBytes: number;
     maxSessionBytes: number;
@@ -621,6 +686,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   if (observabilityProblems.length > 0) {
     throw new Error(`Invalid configuration: ${observabilityProblems.join('; ')}`);
   }
+  const eventBus = resolveEventBus(c);
+  const s3 = resolveS3(c);
   let environmentKeys: EnvironmentKeys;
   try {
     environmentKeys = readEnvironmentKeys(c.ORCH_ENVIRONMENT_KEY, c.ORCH_ENVIRONMENT_PREVIOUS_KEYS);
@@ -672,6 +739,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     publicOrigin: c.ORCH_PUBLIC_ORIGIN,
     sessionTtlHours: c.ORCH_SESSION_TTL_HOURS,
     instanceId: c.ORCH_INSTANCE_ID,
+    internalUrl: c.ORCH_INTERNAL_URL ?? null,
     sandbox: {
       provider: c.ORCH_SANDBOX_PROVIDER,
       kubernetes: {
@@ -718,7 +786,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       proxyHost: new URL(c.ORCH_EGRESS_PROXY_URL).hostname.replace(/^\[|\]$/g, ''),
       tokenFile: c.ORCH_EGRESS_TOKEN_FILE ?? null,
     },
-    eventBus: c.ORCH_EVENT_BUS,
+    eventBus,
     history: {
       maxSessionBytes: c.ORCH_SESSION_HISTORY_MAX_BYTES,
       maxPageBytes: c.ORCH_SESSION_HISTORY_PAGE_MAX_BYTES,
@@ -726,6 +794,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     blob: {
       store: c.ORCH_BLOB_STORE,
       dir: c.ORCH_BLOB_DIR,
+      s3,
       toolOutputInlineBytes: c.ORCH_TOOL_OUTPUT_INLINE_BYTES,
       maxObjectBytes: c.ORCH_BLOB_MAX_OBJECT_BYTES,
       maxSessionBytes: c.ORCH_BLOB_MAX_SESSION_BYTES,
@@ -805,6 +874,78 @@ function checkedUpstreamUrl(variable: string, value: string): string {
     );
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+}
+
+/**
+ * Checks the settings of the selected event bus.
+ *
+ * @param c - Parsed environment.
+ * @returns The event bus configuration.
+ * @throws Error when Redis is selected without a valid `ORCH_REDIS_URL`; the
+ *   message never contains the URL, which can carry a password.
+ */
+function resolveEventBus(c: z.infer<typeof ConfigSchema>): EventBusConfig {
+  if (c.ORCH_EVENT_BUS === 'memory') return { kind: 'memory' };
+  const url = c.ORCH_REDIS_URL;
+  if (url === undefined) {
+    throw new Error('Invalid configuration: ORCH_REDIS_URL: required with ORCH_EVENT_BUS=redis');
+  }
+  const parsed = URL.parse(url);
+  if (parsed === null || (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:')) {
+    throw new Error('Invalid configuration: ORCH_REDIS_URL: must be a redis:// or rediss:// URL');
+  }
+  return { kind: 'redis', url };
+}
+
+/**
+ * Checks the settings of the S3 blob store, when it is selected.
+ *
+ * @param c - Parsed environment.
+ * @returns The S3 settings, or null for the local store.
+ * @throws Error listing every missing or invalid `ORCH_S3_*` variable; the
+ *   secret key never appears in it.
+ */
+function resolveS3(c: z.infer<typeof ConfigSchema>): S3BlobConfig | null {
+  if (c.ORCH_BLOB_STORE !== 's3') return null;
+  const problems: string[] = [];
+  if (c.ORCH_S3_BUCKET === undefined) {
+    problems.push('ORCH_S3_BUCKET: required with ORCH_BLOB_STORE=s3');
+  }
+  let endpoint: string | null = null;
+  if (c.ORCH_S3_ENDPOINT !== undefined) {
+    const url = URL.parse(c.ORCH_S3_ENDPOINT);
+    if (
+      url === null ||
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      url.username !== '' ||
+      url.password !== ''
+    ) {
+      problems.push('ORCH_S3_ENDPOINT: must be an http(s) URL without credentials');
+    } else {
+      endpoint = c.ORCH_S3_ENDPOINT.replace(/\/+$/, '');
+    }
+  }
+  if ((c.ORCH_S3_ACCESS_KEY_ID === undefined) !== (c.ORCH_S3_SECRET_ACCESS_KEY === undefined)) {
+    problems.push(
+      'ORCH_S3_ACCESS_KEY_ID: set together with ORCH_S3_SECRET_ACCESS_KEY, or leave both empty for the default credential chain',
+    );
+  }
+  const prefix = c.ORCH_S3_PREFIX ?? '';
+  if (prefix !== '' && !/^(?:[A-Za-z0-9._-]+\/)+$/.test(prefix)) {
+    problems.push('ORCH_S3_PREFIX: must be path segments of [A-Za-z0-9._-] ending with /');
+  }
+  if (problems.length > 0 || c.ORCH_S3_BUCKET === undefined) {
+    throw new Error(`Invalid configuration: ${problems.join('; ')}`);
+  }
+  return {
+    bucket: c.ORCH_S3_BUCKET,
+    region: c.ORCH_S3_REGION ?? 'us-east-1',
+    endpoint,
+    accessKeyId: c.ORCH_S3_ACCESS_KEY_ID ?? null,
+    secretAccessKey: c.ORCH_S3_SECRET_ACCESS_KEY ?? null,
+    forcePathStyle: c.ORCH_S3_FORCE_PATH_STYLE ?? endpoint !== null,
+    prefix,
+  };
 }
 
 /**

@@ -1,5 +1,6 @@
 // F08: a runner hello that wins the race with the monitor's Docker inspection
 // must cancel the startup timeout. No real driver runs.
+import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type { SessionDetail } from '@app/protocol';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -52,7 +53,7 @@ beforeAll(async () => {
   const inspect = provider.inspect.bind(provider);
   const spy = vi.spyOn(provider, 'inspect').mockImplementation(async (id) => {
     // The monitor has already read "starting". A hello wins while Docker is awaited.
-    await sandboxes.runnerConnected({ sandboxId: id, generation: 1 });
+    await sandboxes.runnerConnected({ sandboxId: id, generation: 1 }, [], randomUUID());
     expect((await sandboxes.find(id))?.status).toBe('running');
     return inspect(id);
   });

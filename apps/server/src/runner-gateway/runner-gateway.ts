@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { type IncomingMessage, type Server, STATUS_CODES } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Inject, Injectable } from '@nestjs/common';
@@ -36,7 +37,12 @@ import { OrchestratorChannel } from '../orchestrator/orchestrator-channel.js';
 import { isOrchestratorPromptSource } from '../orchestrator/orchestrator-prompts.js';
 import { OrchestratorToolsService } from '../orchestrator/orchestrator-tools.service.js';
 import { ProjectSettingsService } from '../project-settings/project-settings.service.js';
-import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
+import { ServerInstances } from '../instances/server-instances.service.js';
+import {
+  checkRunnerGrant,
+  type RunnerGrant,
+  type RunnerGrantRefusal,
+} from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
@@ -80,7 +86,13 @@ interface HeldFrame {
 /** State of one runner connection. Connection-scoped only: losing it loses nothing. */
 interface Connection {
   sandboxId: string;
-  /** What its token was issued for, checked again in Postgres at each frame. */
+  /** Its own id, recorded on the sandbox row at its hello (`runner_connection_id`). */
+  id: string;
+  /**
+   * What its token was issued for, checked again in Postgres at each frame;
+   * with {@link Connection.id} once its hello was recorded, so that a newer
+   * connection on any server replaces it.
+   */
   grant: RunnerGrant;
   socket: WebSocket;
   ready: boolean;
@@ -130,6 +142,15 @@ interface Connection {
  * which the end of a sandbox waits for: a connection whose sandbox was
  * stopped or provisioned again, on any server instance, writes and
  * receives nothing more and is closed with `token_superseded`.
+ *
+ * Several servers: a runner holds one connection, to one server. Its hello
+ * records that server and the connection's id on the sandbox row, under the
+ * same token lock (`SandboxesService.runnerConnected`), so a connection it
+ * replaced on another server writes nothing more and is closed (`replaced`),
+ * at once on the `sandbox.runner` signal or at the next liveness pass.
+ * Requests that need the runner reach that server: commands through the
+ * outbox and the `sandbox.commands` signal, previews and the live browser
+ * forwarded by the server that received them.
  */
 @Injectable()
 export class RunnerGateway {
@@ -168,8 +189,12 @@ export class RunnerGateway {
     @Inject(OrchestratorToolsService) private readonly orchestratorTools: OrchestratorToolsService,
     @Inject(ProjectSettingsService) private readonly projectSettings: ProjectSettingsService,
     @Inject(Metrics) private readonly metrics: Metrics,
+    @Inject(ServerInstances) servers: ServerInstances,
   ) {
     this.logger = logger.child('runner-gateway');
+    servers.onRejoin(() => {
+      void this.reassert();
+    });
     this.inbound = new InboundBudget(config.runnerInbound);
   }
 
@@ -197,6 +222,11 @@ export class RunnerGateway {
       this.bus.subscribe('sandbox.ended', ({ sandboxId }) => {
         const connection = this.connections.get(sandboxId);
         if (connection !== undefined) void this.revalidate([connection]);
+      }),
+      // A hello on any server: a connection of the same sandbox here is replaced.
+      this.bus.subscribe('sandbox.runner', ({ sandboxId }) => {
+        const connection = this.connections.get(sandboxId);
+        if (connection?.grant.connectionId !== undefined) void this.revalidate([connection]);
       }),
     );
     this.commandTimer = setInterval(() => {
@@ -327,6 +357,7 @@ export class RunnerGateway {
     }
     const connection: Connection = {
       sandboxId,
+      id: randomUUID(),
       grant,
       socket,
       ready: false,
@@ -397,7 +428,7 @@ export class RunnerGateway {
       if (this.connections.get(sandboxId) === connection) {
         this.connections.delete(sandboxId);
         this.metrics.runnerConnections.set(this.connections.size);
-        void this.sandboxes.runnerDisconnected(grant).catch((error: unknown) => {
+        void this.sandboxes.runnerDisconnected(connection.grant).catch((error: unknown) => {
           this.logger.warn('failed to record disconnect', { sandboxId, error: String(error) });
         });
       }
@@ -785,22 +816,15 @@ export class RunnerGateway {
     // handled, and this hello is its first.
     await Promise.allSettled([...(this.writes.get(connection.sandboxId) ?? [])]);
     if (!this.isCurrent(connection)) return;
-    const sessions = await this.db
-      .selectFrom('sessions')
-      .select(['id', 'status', 'last_seq', 'role'])
-      .where('sandbox_id', '=', connection.sandboxId)
-      .execute();
-    const live = sessions.filter((session) => !isTerminalSessionStatus(session.status));
-    const liveIds = new Set(live.map((session) => session.id));
-    const closed = hello.sessions
-      .map((session) => session.sessionId)
-      .filter((sessionId) => !liveIds.has(sessionId));
     const capabilities = RUNNER_CAPABILITIES.filter((capability) =>
       hello.capabilities?.includes(capability),
     );
+    // Recorded first, with the sandbox's tokens locked: the writes of a
+    // connection this one replaced on another server have committed (or are
+    // refused from now on), so the watermarks read next include them.
     const connected = await this.trackWrite(
       connection.sandboxId,
-      this.sandboxes.runnerConnected(connection.grant, capabilities),
+      this.sandboxes.runnerConnected(connection.grant, capabilities, connection.id),
     );
     if (!this.isCurrent(connection)) return;
     if (!connected) {
@@ -808,6 +832,18 @@ export class RunnerGateway {
       this.refuse(connection, refusal ?? 'unauthorized');
       return;
     }
+    connection.grant = { ...connection.grant, connectionId: connection.id };
+    const sessions = await this.db
+      .selectFrom('sessions')
+      .select(['id', 'status', 'last_seq', 'role'])
+      .where('sandbox_id', '=', connection.sandboxId)
+      .execute();
+    if (!this.isCurrent(connection)) return;
+    const live = sessions.filter((session) => !isTerminalSessionStatus(session.status));
+    const liveIds = new Set(live.map((session) => session.id));
+    const closed = hello.sessions
+      .map((session) => session.sessionId)
+      .filter((sessionId) => !liveIds.has(sessionId));
     connection.capabilities = new Set(capabilities);
     if (!connection.capabilities.has('reviews') && live.some(({ role }) => role === 'reviewer')) {
       await this.trackWrite(
@@ -1165,8 +1201,18 @@ export class RunnerGateway {
    * @param connection - The connection.
    * @param code - The refusal.
    */
-  private refuse(connection: Connection, code: RunnerAuthErrorCode): void {
-    this.closeWithError(connection, code, REFUSAL_MESSAGES[code]);
+  private refuse(connection: Connection, code: RunnerGrantRefusal): void {
+    if (code !== 'replaced') {
+      this.closeWithError(connection, code, REFUSAL_MESSAGES[code]);
+      return;
+    }
+    // Its runner already uses the newer connection: no message to tell.
+    this.retire(connection);
+    connection.workspace.close();
+    this.logger.info('runner connection replaced on another server', {
+      sandboxId: connection.sandboxId,
+    });
+    connection.socket.close(4000, 'replaced by a newer connection');
   }
 
   private closeWithError(connection: Connection, code: string, message: string): void {
@@ -1206,7 +1252,7 @@ export class RunnerGateway {
    * @param connections - Connections to check against their sandbox rows.
    */
   private async revalidate(connections: Connection[]): Promise<void> {
-    let refusals: Map<string, RunnerAuthErrorCode>;
+    let refusals: Map<string, RunnerGrantRefusal>;
     try {
       refusals = await this.sandboxes.runnerRefusals(connections.map(({ grant }) => grant));
     } catch (error) {
@@ -1220,10 +1266,38 @@ export class RunnerGateway {
     }
   }
 
+  /**
+   * Records again the connections this server holds whose record another
+   * server released while they stayed open: after this server was taken for
+   * gone (`ServerInstances.onRejoin`), and at every liveness pass. A close
+   * always wins: a connection that closed before the repair reached Postgres
+   * has its disconnect written again after it.
+   */
+  private async reassert(): Promise<void> {
+    const held = [...this.connections.values()].filter((connection) => this.isCurrent(connection));
+    try {
+      const restored = await this.sandboxes.reassertRunners(held.map(({ grant }) => grant));
+      // A connection that closed while the repair was on its way: its
+      // disconnect may have been written first, so the close is written again.
+      for (const connection of held) {
+        if (
+          restored.has(connection.sandboxId) &&
+          (!this.isCurrent(connection) || connection.socket.readyState !== connection.socket.OPEN)
+        ) {
+          await this.sandboxes.runnerDisconnected(connection.grant);
+        }
+      }
+    } catch (error) {
+      this.logger.warn('could not record the runner connections again', { error: String(error) });
+    }
+  }
+
   private pingAll(): void {
     // Also catches an end this instance was not told about (another
     // instance, a lost signal).
     void this.revalidate([...this.connections.values()]);
+    // And a record another server released while the connection stayed open.
+    void this.reassert();
     const now = Date.now();
     for (const connection of this.connections.values()) {
       // A paused runner is not read: its pongs wait in the socket.
