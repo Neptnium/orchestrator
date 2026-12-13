@@ -156,6 +156,11 @@ export class SessionHandoffService {
           'This transfer requires a different agent credential mount. Choose Continue in a new session instead.',
         );
       }
+      if (source.driver === 'codex' && source.codex_gateway_only !== true) {
+        throw new ConflictException(
+          'This Codex session may use a ChatGPT login stored in its sandbox. Choose Continue in a new session instead.',
+        );
+      }
       if (!sandbox.runner_capabilities.includes('session.transfer')) {
         throw new ConflictException(
           'This runner cannot refresh ownership credentials. Choose Continue in a new session instead.',

@@ -355,6 +355,8 @@ export interface SessionsTable {
   sandbox_id: string | null;
   name: string;
   driver: string;
+  /** True once Codex uses the gateway, false if a local login may exist, null before credential lookup. */
+  codex_gateway_only: Generated<boolean | null>;
   repo_url: string | null;
   model: Generated<string | null>;
   model_gateway_api: Generated<ModelGatewayApi | null>;

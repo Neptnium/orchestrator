@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { AgentCredentialResponseSchema, runnerAgentCredentialPath } from '@app/protocol';
 import type {
+  AgentAccount,
   AuditEventPage,
   Continuation,
   CreatedInvitation,
@@ -36,6 +38,7 @@ const CAPABILITIES = [
   'git.branches',
   'session.configure',
   'agent_credential.fetch',
+  'model_gateway',
 ];
 let test: SettingsTestServer;
 let owner: Me;
@@ -88,6 +91,27 @@ async function readyWorker(project: Project, driver: SessionDetail['driver'] = '
   await runner.emit(session.id, command.nextSeq, READY);
   const snapshot = await waitForStatus(test.api, session.id, 'ready');
   return { session: snapshot, runner, seq: snapshot.lastSeq + 1 };
+}
+
+async function fetchCredential(session: SessionDetail) {
+  const requestId = randomUUID();
+  const response = await fetch(`${test.server.url}${runnerAgentCredentialPath(session.id)}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${test.provider.tokenOf(session.sandboxId ?? '')}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ requestId }),
+  });
+  expect(response.status).toBe(200);
+  return AgentCredentialResponseSchema.parse(await response.json());
+}
+
+function addCodexKey(api: ApiClient): Promise<AgentAccount> {
+  return api.json('POST', '/api/agent-accounts', {
+    agent: 'codex',
+    secret: `sk-${randomBytes(35).toString('hex')}`,
+  });
 }
 
 function noteTurn(command: { commandId: string; text: string }, response: string): EventBody[] {
@@ -189,6 +213,51 @@ it('refuses transfers while a prompt is acknowledged but not started or while it
   expect((await test.api.request('POST', path, { receiverId: receiver.me.id })).status).toBe(409);
   await runner.emit(session.id, seq + 2, noteTurn(prompt, 'Finished').slice(2));
   expect((await test.api.request('POST', path, { receiverId: receiver.me.id })).status).toBe(202);
+});
+
+it('refuses to transfer Codex after it was allowed to use a sandbox-local login', async () => {
+  const project = await createProject(test.api);
+  const receiver = await member(project, 'member');
+  const { session } = await readyWorker(project, 'codex');
+  expect((await fetchCredential(session)).sealed).toBeNull();
+
+  const path = handoff(session.id, 'transfer');
+  const input = { receiverId: receiver.me.id };
+  const response = await test.api.request('POST', path, input);
+  expect(response.status).toBe(409);
+  expect(await response.text()).toContain('Continue in a new session');
+
+  const key = await addCodexKey(test.api);
+  try {
+    expect((await fetchCredential(session)).sealed).not.toBeNull();
+    expect((await test.api.request('POST', path, input)).status).toBe(409);
+    expect(await test.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
+      ownerId: owner.id,
+    });
+  } finally {
+    await test.api.json('DELETE', `/api/agent-accounts/${key.id}`, undefined, [204]);
+  }
+});
+
+it('transfers gateway-only Codex and uses the receiver’s API account', async () => {
+  const project = await createProject(test.api);
+  const receiver = await member(project, 'member');
+  const sourceKey = await addCodexKey(test.api);
+  const receiverKey = await addCodexKey(receiver.api);
+  try {
+    const { session } = await readyWorker(project, 'codex');
+    expect((await fetchCredential(session)).sealed).not.toBeNull();
+
+    await test.api.json('POST', handoff(session.id, 'transfer'), { receiverId: receiver.me.id });
+    expect((await fetchCredential(session)).sealed).not.toBeNull();
+    const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+    expect(await provider.apiKeyFor({ sessionId: session.id, driver: 'codex' })).toMatchObject({
+      accountId: receiverKey.id,
+    });
+  } finally {
+    await test.api.json('DELETE', `/api/agent-accounts/${sourceKey.id}`, undefined, [204]);
+    await receiver.api.json('DELETE', `/api/agent-accounts/${receiverKey.id}`, undefined, [204]);
+  }
 });
 
 it('switches direct credentials and refuses a receiver or source with a CLI login mount', async () => {

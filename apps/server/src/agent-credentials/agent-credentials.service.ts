@@ -7,6 +7,7 @@ import {
   usesAgentApiKey,
 } from '../model-gateway/model-routing-settings.js';
 import { Inject, Injectable } from '@nestjs/common';
+import { sql } from 'kysely';
 import {
   agentCredentialAad,
   type AgentCredentialErrorCode,
@@ -139,6 +140,7 @@ export class AgentCredentialsService {
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
       .select([
         'sessions.driver',
+        'sessions.owner_id',
         'sessions.status',
         'sessions.model_gateway_api',
         'projects.organization_id',
@@ -232,6 +234,25 @@ export class AgentCredentialsService {
         ...fields,
         driver: driver.data,
       });
+    }
+    if (driver.data === 'codex') {
+      // Local authentication can survive on the workspace volume even if
+      // account settings later switch to the gateway. Serialize the marker
+      // with the ownership update so a stale request cannot enable local
+      // authentication for the earlier owner after a transfer.
+      const marked = await this.db
+        .updateTable('sessions')
+        .set({
+          codex_gateway_only:
+            modelGateway === undefined ? false : sql<boolean>`coalesce(codex_gateway_only, true)`,
+        })
+        .where('id', '=', sessionId)
+        .where('sandbox_id', '=', sandbox.id)
+        .where('owner_id', '=', session.owner_id)
+        .executeTakeFirst();
+      if (marked.numUpdatedRows === 0n) {
+        throw this.refuse(new AgentCredentialRefusal('session_closed'), fields);
+      }
     }
     // Before anything else can see them. A gateway token was registered,
     // for a bounded time, when it was issued.

@@ -1466,8 +1466,11 @@ previous and new owner, optional note), then reloads the agent process
 with the receiver's credential and a bounded excerpt of recent conversation.
 The workspace and full timeline remain available. A per-user CLI login
 mount on the source, or a required CLI login mount for the receiver,
-produces 409 with a suggestion to continue in a new session. Older runners
-without the `session.transfer` capability also return 409 for transfer.
+produces 409 with a suggestion to continue in a new session. Codex sessions
+can transfer after the server establishes gateway use and only while they
+have never been allowed to use a sandbox-local login. An existing Codex
+session from before credential mode was recorded also receives 409.
+Older runners without the `session.transfer` capability return 409.
 
 A continuation asks for a note in an ordinary turn. The server stores its
 answer as a draft for review. The response has `id`, `status`, `note`,
