@@ -175,6 +175,7 @@ export default defineConfig({
         items: [
           { text: 'Protocol', link: '/docs/protocol.html' },
           { text: 'Public API', link: '/docs/api.html' },
+          { text: 'Command-line client', link: '/docs/cli.html' },
           { text: 'API reference (TypeDoc)', link: '/api-reference/index.html', target: '_self' },
           { text: 'Architecture', link: '/ARCHITECTURE.html' },
           { text: 'Design specification', link: '/docs/design/v2/SPEC.html' },
