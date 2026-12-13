@@ -12,7 +12,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit.service.js';
 import { userActor } from '../src/audit/audit-record.js';
 import { SESSION_COOKIE, insertLoginSession } from '../src/auth/auth.service.js';
@@ -256,6 +256,82 @@ it('exports scoped sessions, settings and file bytes and spends a signed link on
       .where('export_id', '=', mine.id)
       .execute(),
   ).toEqual([]);
+});
+
+it('allows membership edits while an organization archive is reading file bytes', async () => {
+  const { org, project: p, path } = await project();
+  const member = await newAccount(org.id);
+  const s = await session(p.id);
+  const file = await attachment();
+  await prompt(s, file.id);
+
+  let reading = false;
+  let resume: () => void = () => undefined;
+  const paused = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const openBlob = blobs.open.bind(blobs);
+  const intercept = vi.spyOn(blobs, 'open').mockImplementation(async (key) => {
+    if (key === file.key) {
+      reading = true;
+      await paused;
+    }
+    return openBlob(key);
+  });
+  let exportId: string;
+  try {
+    const requested = await owner.json<DataExport>('POST', `${path}/exports`);
+    exportId = requested.id;
+    await waitFor(() => reading || undefined, 'archive to start reading its attachment');
+
+    const response = await fetch(`${server.url}/api/organizations/${org.id}/members/${member.id}`, {
+      method: 'PATCH',
+      headers: { cookie: owner.cookieHeader, 'content-type': 'application/json' },
+      body: JSON.stringify({ role: 'viewer' }),
+      signal: AbortSignal.timeout(3000),
+    });
+    expect(response.status).toBe(200);
+  } finally {
+    resume();
+    intercept.mockRestore();
+  }
+  await waitFor(async () => {
+    const settings = await owner.json<DataSettings>('GET', path);
+    return settings.exports.find(({ id }) => id === exportId)?.status === 'ready' || undefined;
+  }, 'the resumed archive to finish');
+});
+
+it('preserves an active organization owner while another owner awaits account deletion', async () => {
+  const { org } = await project();
+  const pending = await newAccount(org.id, 'owner');
+  await db
+    .updateTable('users')
+    .set({ instance_admin: true })
+    .where('id', '=', pending.id)
+    .execute();
+  const members = `/api/organizations/${org.id}/members`;
+  expect((await pending.request('PUT', `${accountPath}/deletion`, { confirm: true })).status).toBe(
+    204,
+  );
+
+  expect((await pending.request('POST', '/api/organizations', { name: randomUUID() })).status).toBe(
+    409,
+  );
+  const leave = await owner.request('POST', `/api/organizations/${org.id}/leave`);
+  expect(leave.status).toBe(409);
+  expect(await leave.json()).toMatchObject({ code: 'last_owner' });
+  const demote = await pending.request('PATCH', `${members}/${me.id}`, { role: 'member' });
+  expect(demote.status).toBe(409);
+  expect(await demote.json()).toMatchObject({ code: 'last_owner' });
+  const remove = await pending.request('DELETE', `${members}/${me.id}`);
+  expect(remove.status).toBe(409);
+  expect(await remove.json()).toMatchObject({ code: 'last_owner' });
+
+  // Pending owners can still leave as long as a surviving owner remains.
+  expect((await pending.request('POST', `/api/organizations/${org.id}/leave`)).status).toBe(204);
+  await db.updateTable('users').set({ delete_at: due }).where('id', '=', pending.id).execute();
+  await worker.sweep();
+  expect((await pending.request('GET', '/api/auth/me')).status).toBe(401);
 });
 
 it('prunes whole terminal sessions and keeps files until their final reference is gone', async () => {

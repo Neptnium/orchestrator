@@ -7076,9 +7076,12 @@ PUT to `/deletion` with `{"confirm":true}` to schedule erasure in seven
 days, or DELETE to cancel before erasure starts. Both return 204. The
 existing `DELETE /api/organizations/:id` also schedules erasure. Accounts
 and organizations remain usable during the grace period. Repeating the
-request preserves its original deadline. The worker rechecks that a
-departing account leaves an owner in every organization it owns, and an
-instance administrator if other accounts remain. If those conditions
+request preserves its original deadline. Membership changes must leave
+an owner whose account is not scheduled for deletion. Creating an
+organization requires the creator to cancel any scheduled account
+deletion first. The worker rechecks that a departing account leaves
+an active owner in every organization it owns, and an instance
+administrator if other accounts remain. If those conditions
 change, erasure waits for them to be restored.
 
 Organization erasure removes projects and their sessions, files, usage,

@@ -15,6 +15,7 @@ import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { DataExportsTable } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { organizationActor, requireAction } from '../organizations/organization-access.js';
 import { readMe } from '../organizations/organization-store.js';
 import { buildDataArchive } from './data-archive.js';
 import { authorizeData, type DataScope } from './data-scope.js';
@@ -69,7 +70,14 @@ export class DataExports {
             if (pending === undefined) return;
             const user = await readMe(tx, { userId: pending.user_id });
             if (user === null) return;
-            await authorizeData(tx, user, pending.organization_id, 'organization.data.manage');
+            // The archive uses this snapshot. Issuing or redeeming a link checks
+            // the requester's current role again after the archive is built.
+            if (pending.organization_id !== null) {
+              requireAction(
+                await organizationActor(tx, pending.organization_id, user),
+                'organization.data.manage',
+              );
+            }
             const row = await tx
               .selectFrom('data_exports')
               .selectAll()

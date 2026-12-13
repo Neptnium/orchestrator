@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import {
   MAX_ORGANIZATION_SLUG_LENGTH,
   mayChangeRole,
   organizationSlug,
-  wouldLeaveNoOwner,
   type CreateOrganizationRequest,
   type Me,
   type OrganizationMember,
@@ -83,10 +82,18 @@ export class OrganizationsService {
    * @param user - Instance admin creating the organization.
    * @param input - New organization details.
    * @returns The organization with the caller’s owner membership.
-   * @throws HttpException when the requested slug is taken.
+   * @throws HttpException when the slug is taken or the creator's deletion is scheduled.
    */
   async create(user: Me, input: CreateOrganizationRequest): Promise<OrganizationSummary> {
     return this.db.transaction().execute(async (tx) => {
+      const creator = await tx
+        .selectFrom('users')
+        .select('delete_at')
+        .where('id', '=', user.id)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
+      if (creator.delete_at !== null)
+        throw new ConflictException('Cancel account deletion before creating an organization');
       const id = randomUUID();
       const base = input.slug ?? organizationSlug(input.name);
       let slug = base;
@@ -267,13 +274,17 @@ export class OrganizationsService {
     if (!leave && !mayChangeRole(actor, member.role, role))
       throw organizationError('role_required', 'owner');
     if (member.role === 'owner' && role !== 'owner') {
-      const { owners } = await tx
-        .selectFrom('organization_members')
-        .select(sql<number>`count(*)::int`.as('owners'))
-        .where('organization_id', '=', id)
-        .where('role', '=', 'owner')
-        .executeTakeFirstOrThrow();
-      if (wouldLeaveNoOwner(owners, member.role, role)) throw organizationError('last_owner');
+      const otherOwner = await tx
+        .selectFrom('organization_members as membership')
+        .innerJoin('users', 'users.id', 'membership.user_id')
+        .select('membership.user_id')
+        .where('membership.organization_id', '=', id)
+        .where('membership.role', '=', 'owner')
+        .where('membership.user_id', '!=', member.user_id)
+        .where('users.delete_at', 'is', null)
+        .limit(1)
+        .executeTakeFirst();
+      if (otherOwner === undefined) throw organizationError('last_owner');
     }
     return member;
   }
