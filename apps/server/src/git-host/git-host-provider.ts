@@ -522,6 +522,35 @@ export class GitHostError extends Error {
 }
 
 /**
+ * A refusal of a credential request after the host had issued a token that
+ * the provider could not revoke: the token is not handed out, but it still
+ * works until it is revoked or expires.
+ *
+ * @remarks
+ * Kind `validation`: the request alone is refused (a read credential may
+ * answer it instead). The caller records {@link UnsettledTokenError.providerToken}
+ * and schedules its revocation, so a token never stays usable unseen: GitLab
+ * issued a push token, its bot could not be confirmed External, and the
+ * revocation of that token failed too.
+ */
+export class UnsettledTokenError extends GitHostError {
+  /** The token the host issued and still accepts. */
+  readonly providerToken: ProviderToken;
+
+  /**
+   * Creates the error.
+   *
+   * @param message - Why the request is refused, free of credentials.
+   * @param providerToken - The token left to revoke.
+   */
+  constructor(message: string, providerToken: ProviderToken) {
+    super('validation', message);
+    this.name = 'UnsettledTokenError';
+    this.providerToken = providerToken;
+  }
+}
+
+/**
  * The git hosting service the server works with: issues short-lived
  * repository credentials and reads and opens pull requests.
  *

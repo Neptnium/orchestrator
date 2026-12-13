@@ -5,6 +5,7 @@ import {
   type GitLabPushConfinement,
   repositoryHostOf,
   type SandboxTokenLookup,
+  sandboxTokenRevocationState,
   sourceControlRepositoryOf,
 } from '@app/protocol';
 import { z } from 'zod';
@@ -30,6 +31,7 @@ import {
   type RepositoryRef,
   type Review,
   type ReviewComment,
+  UnsettledTokenError,
 } from '../git-host/git-host-provider.js';
 import { GitLabHttp, type GitLabHttpOptions, type GitLabLogger } from './gitlab-http.js';
 import {
@@ -305,7 +307,7 @@ export class GitLabGitHostProvider implements GitHostProvider {
     issued ??= await this.createProjectToken(projectId, expiry.date, signal);
     this.registerSecret(issued.token, expiry.expiresAt);
     if (this.pushConfinement === 'external_bot') {
-      await this.confineBot(projectId, issued, rotated, signal);
+      await this.confineBot(projectId, issued, rotated, expiry.expiresAt, signal);
     }
     return {
       username: GITLAB_PROJECT_TOKEN_USERNAME,
@@ -808,18 +810,24 @@ export class GitLabGitHostProvider implements GitHostProvider {
    * A rotated token keeps its bot, already marked: its flag is only read
    * back. If any step fails, the token is revoked, the connection is to be
    * checked again, and the request fails with `validation` (request-scoped:
-   * answered with read access, nothing recorded).
+   * answered with read access, nothing recorded). When that revocation is
+   * not settled either (GitLab failed), the error is an
+   * {@link UnsettledTokenError} naming the token, so the caller records it
+   * and retries its revocation.
    *
    * @param projectId - The project's numeric id.
    * @param issued - The new token.
    * @param rotated - Whether it came from a rotation.
+   * @param expiresAt - When GitLab itself stops accepting the token.
    * @param signal - Abort signal.
-   * @throws GitHostError `validation` when the bot is not confirmed External.
+   * @throws GitHostError `validation` when the bot is not confirmed External,
+   *   an {@link UnsettledTokenError} when its token could not be revoked.
    */
   private async confineBot(
     projectId: string,
     issued: z.output<typeof ProjectAccessTokenSchema>,
     rotated: boolean,
+    expiresAt: Date,
     signal: AbortSignal | undefined,
   ): Promise<void> {
     const userPath = `/users/${issued.user_id}`;
@@ -839,20 +847,27 @@ export class GitLabGitHostProvider implements GitHostProvider {
       projectId,
       tokenId: String(issued.id),
     };
-    const revocation = await this.revokeRepositoryCredential(token, { signal }).catch(
-      (error: unknown) => ({ deleteStatus: null, lookup: null, error }),
-    );
+    const revocation: ProviderTokenRevocation = await this.revokeRepositoryCredential(token, {
+      signal,
+    }).catch(() => ({ deleteStatus: null, lookup: null }));
+    const settled =
+      sandboxTokenRevocationState({
+        deleteStatus: revocation.deleteStatus,
+        lookup: revocation.lookup,
+        providerExpiresAt: expiresAt.toISOString(),
+        now: this.now(),
+      }) === 'settled';
     this.logger?.warn('gitlab bot user not confirmed external; token revoked', {
       projectId,
       tokenId: token.tokenId,
       revocationStatus: revocation.deleteStatus,
+      revocationSettled: settled,
       reason,
     });
     this.onExternalNotConfirmed();
-    throw new GitHostError(
-      'validation',
-      `GitLab did not confirm the push token's bot user as External: ${reason}`,
-    );
+    const message = `GitLab did not confirm the push token's bot user as External: ${reason}`;
+    if (!settled) throw new UnsettledTokenError(message, { ...token, expiresAt });
+    throw new GitHostError('validation', message);
   }
 
   /**

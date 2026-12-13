@@ -228,6 +228,34 @@ describe('GitLab credentials through the credential route', () => {
     expect(fake.tokenWorks(issued?.token ?? '')).toBe(false);
   });
 
+  it('withholds and revokes at once a token GitLab issued while its session was ending', async () => {
+    await setUp();
+    const from = await worker();
+    fake.failNext({ method: 'POST', path: /\/deploy_tokens$/, delayMs: 1500 });
+    const asked = credential(from, 'fetch');
+    await waitFor(
+      () => (fake.requestsTo('POST', /\/deploy_tokens$/).length > 0 ? true : undefined),
+      'GitLab to be asked for the token',
+    );
+    // The session ends meanwhile (what its terminal event does to the row).
+    await test.db
+      .updateTable('sessions')
+      .set({ status: 'stopped', ended_at: new Date() })
+      .where('id', '=', from.session.id)
+      .execute();
+    const answer = await asked;
+    expect(answer.status).toBe(410);
+    expect(answer.body).toMatchObject({ code: 'session_closed' });
+    const issued = project.deployTokens.at(-1) ?? fake.revokedDeployTokens.at(-1);
+    await waitFor(async () => {
+      const pending = (await issuances(from.session.id)).filter(
+        (row) => row.provider_token_id !== null && row.revocation_settled_at === null,
+      );
+      return pending.length === 0 ? true : undefined;
+    }, 'the token issued at the session end to be revoked');
+    expect(fake.tokenWorks(issued?.token ?? '')).toBe(false);
+  });
+
   it('revokes every outstanding token when the connection is removed', async () => {
     await setUp();
     const from = await worker();

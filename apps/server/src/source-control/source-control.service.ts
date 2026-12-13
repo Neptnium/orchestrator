@@ -300,7 +300,9 @@ export class SourceControlService {
    * Tells until when a connection's sandbox tokens may still be used.
    *
    * @remarks
-   * An issued token counts until it is settled or its expiry passes. A
+   * An issued token, and any token the provider issued and the server
+   * recorded (one recorded while it was issued, or one the provider could
+   * not revoke), counts until it is settled or its expiry passes. A
    * request still `pending` counts too, until {@link PENDING_ISSUANCE_MS}
    * after it was asked: the provider may be issuing its token right now,
    * and the credential route records it as issued even when the connection
@@ -317,7 +319,7 @@ export class SourceControlService {
         select coalesce(provider_expires_at, token_expires_at) as until
         from git_credential_issuances
         where connection_id = ${connectionId}
-          and outcome = 'issued'
+          and (outcome = 'issued' or provider_token_id is not null)
           and revocation_settled_at is null
           and coalesce(provider_expires_at, token_expires_at) > now()
         union all

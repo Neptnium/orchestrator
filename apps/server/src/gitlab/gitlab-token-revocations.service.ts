@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { sandboxTokenRevocationState, TERMINAL_SESSION_STATUSES } from '@app/protocol';
 import { sql } from 'kysely';
@@ -6,8 +7,10 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import {
   GitHostError,
+  type ProviderToken,
   type ProviderTokenRef,
   type RepositoryCredential,
+  UnsettledTokenError,
 } from '../git-host/git-host-provider.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import type { SandboxTokenRevocations } from '../source-control/sandbox-token-revocations.js';
@@ -184,76 +187,100 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
   }
 
   /**
-   * Runs a push issuance of a session alone, with its token to rotate.
+   * Runs a push issuance of a session alone, with its token to rotate, and
+   * records what it issued before the session's lock is released.
    *
    * @remarks
-   * The issuance waits for one of {@link SANDBOX_TOKEN_LOCK_HOLDERS} slots
-   * before its transaction takes a pooled connection.
+   * Under the session's lock, in one transaction: the token to rotate is
+   * read, the provider is asked, and the new token is recorded on the
+   * issuance row (its id, kind, project and expiry, never its value) with its
+   * revocation scheduled at its announced expiry; the rotated token's own row
+   * is settled. The next issuance of the session therefore rotates this one,
+   * never the token it replaced (rotating that again would make GitLab revoke
+   * the whole family). A token the provider issued but could not revoke
+   * ({@link UnsettledTokenError}) is recorded on a row of its own and revoked
+   * at once. The issuance first waits for one of
+   * {@link SANDBOX_TOKEN_LOCK_HOLDERS} slots, before its transaction takes a
+   * pooled connection.
    *
-   * @param input - The session, the connection, and a signal that gives up
-   *   the wait for a slot.
-   * @param issue - The issuance.
+   * @param input - The session, the connection, the issuance row, and a
+   *   signal that gives up the wait for a slot.
+   * @param issue - The issuance, given the token to rotate.
    * @returns What `issue` returns.
-   * @throws GitHostError `timeout` when the signal aborts before a slot frees up.
+   * @throws GitHostError `timeout` when the signal aborts before a slot frees
+   *   up; whatever `issue` throws.
    */
-  issueExclusive<T>(
-    input: { sessionId: string; connectionId: string; signal?: AbortSignal },
+  async issueExclusive<T extends { credential: RepositoryCredential }>(
+    input: { sessionId: string; connectionId: string; issuanceId: string; signal?: AbortSignal },
     issue: (rotate: ProviderTokenRef | null) => Promise<T>,
   ): Promise<T> {
-    return this.slots.run(
+    type Outcome = { kind: 'issued'; value: T } | { kind: 'failed'; error: unknown };
+    const outcome = await this.slots.run(
       () =>
-        this.db.transaction().execute(async (tx) => {
+        this.db.transaction().execute(async (tx): Promise<Outcome> => {
           await lockSessionTokens(tx, input.sessionId);
-          return issue(await this.rotatable(tx, input));
+          const previous = await this.rotatable(tx, input);
+          let value: T;
+          try {
+            value = await issue(previous?.token ?? null);
+          } catch (error) {
+            // Kept, not rolled back: the token exists on the provider.
+            if (error instanceof UnsettledTokenError) {
+              await this.recordUnsettled(tx, input.issuanceId, error.providerToken);
+            }
+            return { kind: 'failed', error };
+          }
+          await this.recordToken(tx, input.issuanceId, value.credential);
+          if (value.credential.rotated === true && previous !== null) {
+            // GitLab revoked the rotated token when it answered.
+            await this.settle(tx, previous.issuanceId, 'rotated');
+          }
+          return { kind: 'issued', value };
         }),
       input.signal,
     );
+    if (outcome.kind === 'failed') throw outcome.error;
+    return outcome.value;
   }
 
   /**
-   * Records a provider token and schedules its revocation.
+   * Records an issued credential's provider token and schedules its
+   * revocation, unless {@link GitLabTokenRevocations.issueExclusive} already
+   * did.
    *
    * @param tx - The transaction that marks the issuance row issued.
-   * @param input - The row, the credential, the token it was asked to
-   *   rotate, and whether to revoke it at once.
+   * @param input - The row and the credential.
    */
   async recordIssued(
     tx: Tx,
-    input: {
-      issuanceId: string;
-      credential: RepositoryCredential;
-      rotated: ProviderTokenRef | null;
-      revokeNow?: boolean;
-    },
+    input: { issuanceId: string; credential: RepositoryCredential },
   ): Promise<void> {
     const token = input.credential.providerToken;
     if (token === undefined) return;
-    await tx
-      .updateTable('git_credential_issuances')
-      .set({
-        provider_token_id: token.tokenId,
-        provider_token_kind: token.kind,
-        provider_project_id: token.projectId,
-        provider_expires_at: token.expiresAt,
-      })
+    const row = await tx
+      .selectFrom('git_credential_issuances')
+      .select('provider_token_id')
       .where('id', '=', input.issuanceId)
-      .execute();
-    await this.jobs.send(
-      'sandbox_token.revoke',
-      { issuanceId: input.issuanceId },
-      input.revokeNow === true ? { db: tx } : { db: tx, startAfter: input.credential.expiresAt },
-    );
-    if (input.credential.rotated === true && input.rotated !== null) {
-      // The rotation revoked the previous token at once (GitLab answered it).
-      await tx
-        .updateTable('git_credential_issuances')
-        .set({ revocation_settled_at: sql<Date>`now()` })
-        .where('provider_token_kind', '=', input.rotated.kind)
-        .where('provider_project_id', '=', input.rotated.projectId)
-        .where('provider_token_id', '=', input.rotated.tokenId)
-        .where('revocation_settled_at', 'is', null)
-        .execute();
-    }
+      .executeTakeFirst();
+    if (row?.provider_token_id === token.tokenId) return;
+    await this.recordToken(tx, input.issuanceId, input.credential);
+  }
+
+  /**
+   * Revokes at once the token of one issuance, which is not handed out (its
+   * connection was removed, or its session ended, while it was issued).
+   *
+   * @param tx - The transaction that settles the issuance.
+   * @param issuanceId - The issuance row.
+   */
+  async revokeIssuedNow(tx: Tx, issuanceId: string): Promise<void> {
+    const row = await tx
+      .selectFrom('git_credential_issuances')
+      .select(['provider_token_id', 'revocation_settled_at'])
+      .where('id', '=', issuanceId)
+      .executeTakeFirst();
+    if (row?.provider_token_id == null || row.revocation_settled_at !== null) return;
+    await this.revokeSoon(tx, issuanceId);
   }
 
   /**
@@ -272,7 +299,6 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
       .selectFrom('git_credential_issuances as issuance')
       .innerJoin('sessions', 'sessions.id', 'issuance.session_id')
       .select('issuance.id')
-      .where('issuance.outcome', '=', 'issued')
       .where('issuance.provider_token_id', 'is not', null)
       .where('issuance.revocation_settled_at', 'is', null);
     query =
@@ -282,46 +308,120 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
             .where('sessions.status', 'in', TERMINAL_SESSION_STATUSES)
         : query.where('issuance.connection_id', '=', scope.connectionId);
     const rows = await query.execute();
-    for (const row of rows) {
-      const key = `now:${row.id}`;
-      if (await this.jobs.hasPending(db, 'sandbox_token.revoke', key)) continue;
-      await this.jobs.send(
-        'sandbox_token.revoke',
-        { issuanceId: row.id },
-        { db, singletonKey: key },
-      );
-    }
+    for (const row of rows) await this.revokeSoon(db, row.id);
+  }
+
+  /**
+   * Enqueues the revocation of an issuance's token now, unless one already waits.
+   *
+   * @param db - Connection or transaction.
+   * @param issuanceId - The issuance row.
+   */
+  private async revokeSoon(db: DbOrTx, issuanceId: string): Promise<void> {
+    const key = `now:${issuanceId}`;
+    if (await this.jobs.hasPending(db, 'sandbox_token.revoke', key)) return;
+    await this.jobs.send('sandbox_token.revoke', { issuanceId }, { db, singletonKey: key });
+  }
+
+  /**
+   * Records a provider token on its issuance row and schedules its
+   * revocation at the credential's announced expiry.
+   *
+   * @param tx - Open transaction.
+   * @param issuanceId - The issuance row.
+   * @param credential - The credential, with its provider token.
+   */
+  private async recordToken(
+    tx: Tx,
+    issuanceId: string,
+    credential: RepositoryCredential,
+  ): Promise<void> {
+    const token = credential.providerToken;
+    if (token === undefined) return;
+    await tx
+      .updateTable('git_credential_issuances')
+      .set({
+        provider_token_id: token.tokenId,
+        provider_token_kind: token.kind,
+        provider_project_id: token.projectId,
+        provider_expires_at: token.expiresAt,
+      })
+      .where('id', '=', issuanceId)
+      .execute();
+    await this.jobs.send(
+      'sandbox_token.revoke',
+      { issuanceId },
+      { db: tx, startAfter: credential.expiresAt },
+    );
+  }
+
+  /**
+   * Records, on a row of its own copied from the request's issuance, a token
+   * the provider issued and could not revoke, and revokes it at once.
+   *
+   * @remarks
+   * The request's own row then records the credential that answers it (a
+   * read one), and a removal of the connection waits for this one too.
+   *
+   * @param tx - Open transaction.
+   * @param issuanceId - The request's issuance row.
+   * @param token - The token left to revoke.
+   */
+  private async recordUnsettled(tx: Tx, issuanceId: string, token: ProviderToken): Promise<void> {
+    const id = randomUUID();
+    await sql`
+      insert into git_credential_issuances (
+        id, request_id, session_id, sandbox_id, owner_id, project_id, git_host, repository,
+        operation, access, fresh, outcome, error_code, completed_at, connection_id,
+        provider_token_id, provider_token_kind, provider_project_id, provider_expires_at
+      )
+      select ${id}, request_id, session_id, sandbox_id, owner_id, project_id, git_host, repository,
+        operation, access, fresh, 'failed', 'forbidden', now(), connection_id,
+        ${token.tokenId}, ${token.kind}, ${token.projectId}, ${token.expiresAt}
+      from git_credential_issuances where id = ${issuanceId}
+    `.execute(tx);
+    await this.revokeSoon(tx, id);
+    this.logger.warn('provider token left unrevoked; recorded and revoking it', {
+      issuanceId: id,
+      tokenId: token.tokenId,
+    });
   }
 
   /**
    * Finds the session's push token of a connection that may be rotated: the
-   * newest project access token not settled and not past its GitLab expiry.
+   * newest project access token recorded (handed out or not), not settled and
+   * not past its GitLab expiry. Newest by GitLab's token id, which grows with
+   * each token of an instance: the order the tokens were issued in, whatever
+   * the order their requests arrived in.
    *
    * @param db - Connection or transaction.
    * @param input - The session and the connection.
-   * @returns The token, or null.
+   * @returns The token and its issuance row, or null.
    */
   private async rotatable(
     db: DbOrTx,
     input: { sessionId: string; connectionId: string },
-  ): Promise<ProviderTokenRef | null> {
+  ): Promise<{ issuanceId: string; token: ProviderTokenRef } | null> {
     const row = await db
       .selectFrom('git_credential_issuances')
-      .select(['provider_token_id', 'provider_project_id'])
+      .select(['id', 'provider_token_id', 'provider_project_id'])
       .where('session_id', '=', input.sessionId)
       .where('connection_id', '=', input.connectionId)
-      .where('outcome', '=', 'issued')
       .where('provider_token_kind', '=', 'project_access_token')
       .where('revocation_settled_at', 'is', null)
       .where('provider_expires_at', '>', sql<Date>`now()`)
-      .orderBy('created_at', 'desc')
+      .orderBy(sql`length(provider_token_id)`, 'desc')
+      .orderBy('provider_token_id', 'desc')
       .limit(1)
       .executeTakeFirst();
     if (row?.provider_token_id == null || row.provider_project_id == null) return null;
     return {
-      kind: 'project_access_token',
-      projectId: row.provider_project_id,
-      tokenId: row.provider_token_id,
+      issuanceId: row.id,
+      token: {
+        kind: 'project_access_token',
+        projectId: row.provider_project_id,
+        tokenId: row.provider_token_id,
+      },
     };
   }
 

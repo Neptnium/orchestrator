@@ -57,10 +57,10 @@ async function setUp(options: { pushThroughExternalBots?: boolean; admin?: boole
   session = await createSession(test.api);
 }
 
-/** Records an issued credential as the credential route does, in one transaction. */
-async function record(
-  credential: RepositoryCredential,
-  rotated: ProviderTokenRef | null = null,
+/** Writes a request's issuance row, as the credential route does before it asks GitLab. */
+async function pending(
+  operation: 'fetch' | 'push' = 'push',
+  connectionId?: string,
 ): Promise<string> {
   const id = randomUUID();
   const owner = await test.db
@@ -68,30 +68,45 @@ async function record(
     .select('owner_id')
     .where('id', '=', session.id)
     .executeTakeFirstOrThrow();
+  await test.db
+    .insertInto('git_credential_issuances')
+    .values({
+      id,
+      request_id: randomUUID(),
+      session_id: session.id,
+      sandbox_id: session.sandboxId ?? randomUUID(),
+      owner_id: owner.owner_id,
+      project_id: null,
+      git_host: 'gitlab',
+      repository: 'acme/widgets',
+      operation,
+      access: operation === 'push' ? 'write' : 'read',
+      fresh: false,
+      error_code: null,
+      token_expires_at: null,
+      connection_id: connectionId ?? connected.connection.id,
+      completed_at: null,
+    })
+    .execute();
+  return id;
+}
+
+/** Marks a request issued and records its credential, as the route's settlement does. */
+async function settleIssued(id: string, credential: RepositoryCredential): Promise<void> {
   await test.db.transaction().execute(async (tx) => {
     await tx
-      .insertInto('git_credential_issuances')
-      .values({
-        id,
-        request_id: randomUUID(),
-        session_id: session.id,
-        sandbox_id: session.sandboxId ?? randomUUID(),
-        owner_id: owner.owner_id,
-        project_id: null,
-        git_host: 'gitlab',
-        repository: 'acme/widgets',
-        operation: credential.permissions.contents === 'write' ? 'push' : 'fetch',
-        access: credential.permissions.contents ?? 'read',
-        fresh: false,
-        outcome: 'issued',
-        error_code: null,
-        token_expires_at: credential.expiresAt,
-        connection_id: connected.connection.id,
-        completed_at: new Date(),
-      })
+      .updateTable('git_credential_issuances')
+      .set({ outcome: 'issued', token_expires_at: credential.expiresAt, completed_at: new Date() })
+      .where('id', '=', id)
       .execute();
-    await revocations.recordIssued(tx, { issuanceId: id, credential, rotated });
+    await revocations.recordIssued(tx, { issuanceId: id, credential });
   });
+}
+
+/** Records an issued credential as the credential route does: a request row, then its settlement. */
+async function record(credential: RepositoryCredential): Promise<string> {
+  const id = await pending(credential.permissions.contents === 'write' ? 'push' : 'fetch');
+  await settleIssued(id, credential);
   return id;
 }
 
@@ -212,6 +227,15 @@ describe('revoking GitLab sandbox tokens', () => {
     expect(fake.requestsTo('DELETE', /./).length).toBe(deletes);
   });
 
+  /** A credential without a provider token, for issuances that only test the bound. */
+  const plain = (): RepositoryCredential => ({
+    username: 'x',
+    token: 'not-a-token',
+    expiresAt: new Date(Date.now() + 60_000),
+    repository: repo,
+    permissions: { contents: 'write' },
+  });
+
   it('never exhausts the connection pool when many sessions issue at once', async () => {
     await setUp();
     // More issuances of distinct sessions than the pool (10) has connections,
@@ -220,10 +244,15 @@ describe('revoking GitLab sandbox tokens', () => {
     const issued = Promise.all(
       Array.from({ length: 14 }, () =>
         revocations.issueExclusive(
-          { sessionId: randomUUID(), connectionId: connected.connection.id },
+          {
+            sessionId: randomUUID(),
+            connectionId: connected.connection.id,
+            issuanceId: randomUUID(),
+          },
           async () => {
             await new Promise((resolve) => setTimeout(resolve, 50));
-            return (await test.db.selectFrom('users').select('id').execute()).length;
+            await test.db.selectFrom('users').select('id').execute();
+            return { credential: plain() };
           },
         ),
       ),
@@ -245,66 +274,85 @@ describe('revoking GitLab sandbox tokens', () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const scope = () => ({
+      sessionId: randomUUID(),
+      connectionId: connected.connection.id,
+      issuanceId: randomUUID(),
+    });
     const holders = Array.from({ length: SANDBOX_TOKEN_LOCK_HOLDERS }, () =>
-      revocations.issueExclusive(
-        { sessionId: randomUUID(), connectionId: connected.connection.id },
-        () => held,
-      ),
+      revocations.issueExclusive(scope(), async () => {
+        await held;
+        return { credential: plain() };
+      }),
     );
     await expect(
-      revocations.issueExclusive(
-        {
-          sessionId: randomUUID(),
-          connectionId: connected.connection.id,
-          signal: AbortSignal.timeout(200),
-        },
-        () => Promise.resolve(),
+      revocations.issueExclusive({ ...scope(), signal: AbortSignal.timeout(200) }, () =>
+        Promise.resolve({ credential: plain() }),
       ),
     ).rejects.toMatchObject({ kind: 'timeout' });
     release();
     await Promise.all(holders);
     // A slot is free again.
-    expect(
-      await revocations.issueExclusive(
-        { sessionId: randomUUID(), connectionId: connected.connection.id },
-        () => Promise.resolve('ok'),
-      ),
-    ).toBe('ok');
+    const again = await revocations.issueExclusive(scope(), () =>
+      Promise.resolve({ credential: plain(), ok: true }),
+    );
+    expect(again.ok).toBe(true);
   });
 
-  it('rotates the session push token one request at a time, and settles the rotated one', async () => {
+  it('records each rotation before the next one starts, even when settlement comes later', async () => {
     await setUp({ pushThroughExternalBots: true, admin: true });
-    const push = (rotate: ProviderTokenRef | null) =>
-      connected.provider.issueRepositoryCredential({
-        repository: repo,
-        permissions: { contents: 'write' },
-        ...(rotate === null ? {} : { rotate }),
-      });
     const scope = { sessionId: session.id, connectionId: connected.connection.id };
-    const first = await revocations.issueExclusive(scope, async (rotate) => {
-      expect(rotate).toBeNull();
-      const credential = await push(rotate);
-      return { credential, id: await record(credential, rotate) };
-    });
+    /** One push request as the route makes it: a row, the locked issuance, settlement after. */
+    const request = async (beforeSettling?: Promise<unknown>) => {
+      const id = await pending('push');
+      let rotate: ProviderTokenRef | null = null;
+      const { credential } = await revocations.issueExclusive(
+        { ...scope, issuanceId: id },
+        async (previous) => {
+          rotate = previous;
+          return {
+            credential: await connected.provider.issueRepositoryCredential({
+              repository: repo,
+              permissions: { contents: 'write' },
+              ...(previous === null ? {} : { rotate: previous }),
+            }),
+          };
+        },
+      );
+      await beforeSettling;
+      await settleIssued(id, credential);
+      return { id, credential, rotate: rotate as ProviderTokenRef | null };
+    };
+    const first = await request();
+    expect(first.rotate).toBeNull();
     expect(fake.findUser(project.accessTokens.at(-1)?.userId ?? 0)?.external).toBe(true);
-    // Two requests at once: they run one after the other, whichever starts
-    // first, and the later one rotates the token the earlier one made.
-    const results = await Promise.all(
-      [1, 2].map(() =>
-        revocations.issueExclusive(scope, async (rotate) => {
-          const credential = await push(rotate);
-          return { credential, id: await record(credential, rotate), rotate };
-        }),
-      ),
-    );
+    // Two overlapping requests whose settlements both come after both
+    // issuances: the later issuance still rotates the token the earlier made,
+    // never the first one again (which would revoke the whole family).
+    let release = (): void => undefined;
+    const both = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const running = [request(both), request(both)];
+    await waitFor(async () => {
+      const recorded = await test.db
+        .selectFrom('git_credential_issuances')
+        .select('id')
+        .where('session_id', '=', session.id)
+        .where('provider_token_kind', '=', 'project_access_token')
+        .execute();
+      return recorded.length === 3 ? true : undefined;
+    }, 'both issuances to record their token');
+    release();
+    const results = await Promise.all(running);
     const earlier = results.find(
       (result) => result.rotate?.tokenId === first.credential.providerToken?.tokenId,
     );
     const later = results.find((result) => result !== earlier);
     if (earlier === undefined || later === undefined) throw new Error('no rotation of the first');
+    expect(later.rotate?.tokenId).toBe(earlier.credential.providerToken?.tokenId);
     expect(earlier.credential.rotated).toBe(true);
     expect(later.credential.rotated).toBe(true);
-    expect(later.rotate?.tokenId).toBe(earlier.credential.providerToken?.tokenId);
     expect(fake.tokenWorks(first.credential.token)).toBe(false);
     expect(fake.tokenWorks(earlier.credential.token)).toBe(false);
     expect(fake.tokenWorks(later.credential.token)).toBe(true);
@@ -312,7 +360,81 @@ describe('revoking GitLab sandbox tokens', () => {
     expect((await issuance(earlier.id)).revocation_settled_at).not.toBeNull();
     expect((await issuance(later.id)).revocation_settled_at).toBeNull();
     // One bot for the whole family.
-    const bots = new Set(project.accessTokens.map((token) => token.userId));
-    expect(bots.size).toBe(1);
+    expect(new Set(project.accessTokens.map((token) => token.userId)).size).toBe(1);
+  });
+
+  it('settles only the rotated issuance, not a row of another GitLab with the same ids', async () => {
+    await setUp({ pushThroughExternalBots: true, admin: true });
+    const scope = { sessionId: session.id, connectionId: connected.connection.id };
+    const issue = async () => {
+      const id = await pending('push');
+      const result = await revocations.issueExclusive(
+        { ...scope, issuanceId: id },
+        async (previous) => ({
+          credential: await connected.provider.issueRepositoryCredential({
+            repository: repo,
+            permissions: { contents: 'write' },
+            ...(previous === null ? {} : { rotate: previous }),
+          }),
+        }),
+      );
+      await settleIssued(id, result.credential);
+      return { id, credential: result.credential };
+    };
+    const first = await issue();
+    // Another GitLab instance whose project and token carry the same numbers.
+    const elsewhere = await pending('push', randomUUID());
+    await test.db
+      .updateTable('git_credential_issuances')
+      .set({
+        outcome: 'issued',
+        provider_token_kind: 'project_access_token',
+        provider_project_id: first.credential.providerToken?.projectId ?? null,
+        provider_token_id: first.credential.providerToken?.tokenId ?? null,
+        provider_expires_at: first.credential.providerToken?.expiresAt ?? null,
+      })
+      .where('id', '=', elsewhere)
+      .execute();
+    const second = await issue();
+    expect(second.credential.rotated).toBe(true);
+    expect((await issuance(first.id)).revocation_settled_at).not.toBeNull();
+    expect((await issuance(elsewhere)).revocation_settled_at).toBeNull();
+  });
+
+  it('records and revokes a push token GitLab issued and the server could not revoke at once', async () => {
+    await setUp({ pushThroughExternalBots: true, admin: true });
+    fake.externalSticksOnBots = false;
+    // GitLab fails every revocation of that token for a while.
+    fake.failNext({ method: 'DELETE', path: /\/access_tokens\/\d+$/, status: 503, times: 4 });
+    const id = await pending('push');
+    await expect(
+      revocations.issueExclusive(
+        { sessionId: session.id, connectionId: connected.connection.id, issuanceId: id },
+        async () => ({
+          credential: await connected.provider.issueRepositoryCredential({
+            repository: repo,
+            permissions: { contents: 'write' },
+          }),
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'UnsettledTokenError', kind: 'validation' });
+    const orphaned = project.accessTokens.at(-1);
+    expect(fake.tokenWorks(orphaned?.token ?? '')).toBe(true);
+    const recorded = await test.db
+      .selectFrom('git_credential_issuances')
+      .selectAll()
+      .where('session_id', '=', session.id)
+      .where('provider_token_id', '=', String(orphaned?.id))
+      .executeTakeFirstOrThrow();
+    expect(recorded).toMatchObject({
+      outcome: 'failed',
+      connection_id: connected.connection.id,
+      provider_token_kind: 'project_access_token',
+    });
+    // The request's own row is left for the credential that answers it.
+    expect((await issuance(id)).provider_token_id).toBeNull();
+    fake.clearFaults();
+    await settled(recorded.id);
+    expect(fake.tokenWorks(orphaned?.token ?? '')).toBe(false);
   });
 });
