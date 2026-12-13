@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import {
   GITLAB_APPLICATIONS_PATH,
   SOURCE_CONTROL_OPTIONS_PATH,
+  sourceControlConnectionPath,
   type SourceControlOptions,
   gitLabAuthorizePath,
   type GitLabAuthorizationStart,
@@ -15,6 +16,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { secrets } from '../src/common/secrets.js';
 import { GitLabConnections } from '../src/gitlab/gitlab-connections.service.js';
 import { ACCESS, FakeGitLab, type FakeGitLabUser } from './fake-gitlab.js';
+import { waitFor } from './harness.js';
 import {
   type SettingsTestServer,
   startSettingsServer,
@@ -257,6 +259,38 @@ describe('authorizing', () => {
     application.secret = `gloas-${randomBytes(32).toString('hex')}`;
     const refused = await authorize(created.id, svc);
     expect(refused.location.searchParams.get('error')).toBe('token_exchange_failed');
+  });
+
+  it('never leaves a grant unrevoked when the connection is removed during the code exchange', async () => {
+    const { application } = await setUp();
+    const created = await register({
+      baseUrl: fake.url,
+      applicationId: application.uid,
+      secret: application.secret,
+    });
+    const start = await test.api.json<GitLabAuthorizationStart>(
+      'POST',
+      gitLabAuthorizePath(created.id),
+    );
+    const callback = fake.authorize(start.authorizeUrl, svc);
+    // GitLab takes a while to answer the code; the admin removes the
+    // connection meanwhile.
+    fake.failNext({ method: 'POST', path: /^\/oauth\/token$/, delayMs: 1500 });
+    const followed = followCallback(callback, test.api.cookieHeader);
+    await waitFor(
+      () => (fake.requestsTo('POST', /^\/oauth\/token$/).length > 0 ? true : undefined),
+      'the code exchange to start',
+    );
+    const removed = await test.api.request('DELETE', sourceControlConnectionPath(created.id));
+    expect(removed.status).toBe(204);
+    const location = await followed;
+    expect(['authorized', null]).toContain(location.searchParams.get('outcome'));
+    // GitLab issued a grant; the removal's cleanup revokes it.
+    expect(fake.oauthTokens.length).toBe(1);
+    await waitFor(
+      () => (fake.liveOAuthTokens().length === 0 ? true : undefined),
+      'the grant to be revoked',
+    );
   });
 
   it('declares push through External bots for an administrator with admin_mode only', async () => {

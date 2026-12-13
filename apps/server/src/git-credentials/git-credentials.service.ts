@@ -269,14 +269,22 @@ export class GitCredentialsService {
     });
     if (handed !== 'handed') {
       // Its connection was removed, or its session ended, while the provider
-      // issued it: recorded and revoked at once, never handed out.
+      // issued it (recorded and revoked at once), or a newer request of the
+      // session already rotated it: never handed out. A superseded request
+      // gets a transient answer, so git asks again.
       this.logger.warn('git credential not handed out', {
         ...fields,
         repository,
         connectionId: served.connectionId,
         reason: handed,
       });
-      throw new GitCredentialRefusal(handed === 'ended' ? 'session_closed' : 'not_configured');
+      throw new GitCredentialRefusal(
+        handed === 'ended'
+          ? 'session_closed'
+          : handed === 'superseded'
+            ? 'host_unavailable'
+            : 'not_configured',
+      );
     }
     this.logger.info('git credential issued', {
       ...fields,
@@ -383,12 +391,20 @@ export class GitCredentialsService {
       });
     try {
       if (access === 'read') return { credential: await ask('read'), access };
-      // One deadline for the wait (a bounded number of issuances hold a
-      // database connection at once) and for the provider's answer.
-      const deadline = AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS);
+      // One deadline for the waits (a slot, as a bounded number of issuances
+      // hold a database connection at once, and the session's lock) and for
+      // the provider's answer.
+      const deadline = Date.now() + GIT_CREDENTIAL_ISSUE_TIMEOUT_MS;
       return await this.revocations.issueExclusive(
-        { sessionId, connectionId: provider.connectionId, issuanceId, signal: deadline },
-        async (rotate) => ({ credential: await ask('write', rotate, deadline), access }),
+        { sessionId, connectionId: provider.connectionId, issuanceId, deadline },
+        async (rotate) => ({
+          credential: await ask(
+            'write',
+            rotate,
+            AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          ),
+          access,
+        }),
       );
     } catch (error) {
       if (access !== 'write' || !(error instanceof GitHostError) || error.notInstalled) throw error;
@@ -587,6 +603,8 @@ export class GitCredentialsService {
    *   waits for this transaction and then finds the token recorded among
    *   the outstanding ones. The environment's App has no row and is never
    *   removed;
+   * - the issuance's own row is locked: a newer request of the session that
+   *   rotated this token settled it, and the token is not handed out;
    * - its provider token is recorded and its revocation scheduled
    *   ({@link SandboxTokenRevocations.recordIssued}), handed out or not: the
    *   provider issued it. One that is not handed out is revoked at once.
@@ -597,7 +615,9 @@ export class GitCredentialsService {
    *   the credential.
    * @returns `handed` (or a failure recorded); `removed` when the
    *   connection was removed meanwhile, `ended` when the session ended
-   *   meanwhile: the token is recorded and revoked, never handed out.
+   *   meanwhile: the token is recorded and revoked, never handed out;
+   *   `superseded` when a newer request of the session already rotated the
+   *   token (its row is settled): it no longer works.
    */
   private async settle(
     issuanceId: string,
@@ -611,9 +631,9 @@ export class GitCredentialsService {
           credential: RepositoryCredential;
         }
       | { outcome: 'failed'; errorCode: GitCredentialErrorCode },
-  ): Promise<'handed' | 'removed' | 'ended'> {
+  ): Promise<'handed' | 'removed' | 'ended' | 'superseded'> {
     return this.db.transaction().execute(async (tx) => {
-      let handed: 'handed' | 'removed' | 'ended' = 'handed';
+      let handed: 'handed' | 'removed' | 'ended' | 'superseded' = 'handed';
       if (result.outcome === 'issued') {
         const live =
           result.connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID ||
@@ -630,8 +650,17 @@ export class GitCredentialsService {
           .where('id', '=', result.sessionId)
           .forShare()
           .executeTakeFirst();
+        // The row itself, locked: a rotation by a newer request of the
+        // session settles it, and then this token no longer works.
+        const own = await tx
+          .selectFrom('git_credential_issuances')
+          .select('revocation_settled_at')
+          .where('id', '=', issuanceId)
+          .forUpdate()
+          .executeTakeFirst();
         if (!live) handed = 'removed';
         else if (session === undefined || isTerminalSessionStatus(session.status)) handed = 'ended';
+        else if (own?.revocation_settled_at != null) handed = 'superseded';
       }
       await tx
         .updateTable('git_credential_issuances')

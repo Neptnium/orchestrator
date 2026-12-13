@@ -35,16 +35,17 @@ export interface SandboxTokenRevocations {
    * starts. Rotating a token that was already rotated would make GitLab
    * revoke its whole family, so two requests must never rotate the same one.
    *
-   * @param input - The session, the connection, the issuance row, and a
-   *   signal that gives up waiting (issuances wait for a bounded number of
-   *   database slots).
+   * @param input - The session, the connection, the issuance row, and the
+   *   deadline (milliseconds since the epoch) after which it stops waiting:
+   *   for one of a bounded number of database slots, and for the session's
+   *   lock.
    * @param issue - The issuance, given the token to rotate.
    * @returns What `issue` returns.
-   * @throws GitHostError `timeout` when the signal aborts before it starts;
+   * @throws GitHostError `timeout` when the deadline passes before it starts;
    *   whatever `issue` throws.
    */
   issueExclusive<T extends { credential: RepositoryCredential }>(
-    input: { sessionId: string; connectionId: string; issuanceId: string; signal?: AbortSignal },
+    input: { sessionId: string; connectionId: string; issuanceId: string; deadline?: number },
     issue: (rotate: ProviderTokenRef | null) => Promise<T>,
   ): Promise<T>;
 

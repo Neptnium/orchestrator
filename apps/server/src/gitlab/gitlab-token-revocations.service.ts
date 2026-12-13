@@ -100,17 +100,38 @@ class Slots {
 /** The kinds of provider tokens GitLab revokes by id. */
 const TOKEN_KINDS: readonly string[] = ['deploy_token', 'project_access_token'];
 
+/** Postgres's error code for a lock wait that reached `lock_timeout`. */
+const LOCK_NOT_AVAILABLE = '55P03';
+
 /**
  * Takes the lock of a session's sandbox tokens: one issuance, rotation or
  * revocation of that session at a time.
  *
  * @param tx - Open transaction; the lock is released with it.
  * @param sessionId - The session.
+ * @param deadline - Stop waiting at this time (milliseconds since the
+ *   epoch); absent: wait as long as it takes.
+ * @throws GitHostError `timeout` when the deadline passes first.
  */
-async function lockSessionTokens(tx: Tx, sessionId: string): Promise<void> {
-  await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.sandbox_tokens.${sessionId}`}, 0))`.execute(
-    tx,
-  );
+async function lockSessionTokens(tx: Tx, sessionId: string, deadline?: number): Promise<void> {
+  const key = `orch.sandbox_tokens.${sessionId}`;
+  if (deadline === undefined) {
+    await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(tx);
+    return;
+  }
+  const left = Math.floor(deadline - Date.now());
+  if (left <= 0) throw new GitHostError('timeout', "No time left to take the session's token lock");
+  try {
+    // For this wait only: set back to "no limit" once the lock is held.
+    await sql`select set_config('lock_timeout', ${`${String(left)}ms`}, true)`.execute(tx);
+    await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(tx);
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === LOCK_NOT_AVAILABLE) {
+      throw new GitHostError('timeout', "The session's token lock was not free in time");
+    }
+    throw error;
+  }
+  await sql`select set_config('lock_timeout', '0', true)`.execute(tx);
 }
 
 /** Thrown by a revocation attempt that is not settled yet: the job retries. */
@@ -203,22 +224,27 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
    * {@link SANDBOX_TOKEN_LOCK_HOLDERS} slots, before its transaction takes a
    * pooled connection.
    *
-   * @param input - The session, the connection, the issuance row, and a
-   *   signal that gives up the wait for a slot.
+   * The deadline bounds both waits: for a slot, and for the session's lock
+   * (Postgres's `lock_timeout`, set to the time left), which a revocation of
+   * the same session may hold while GitLab answers slowly.
+   *
+   * @param input - The session, the connection, the issuance row, and the
+   *   deadline (milliseconds since the epoch) after which it stops waiting.
    * @param issue - The issuance, given the token to rotate.
    * @returns What `issue` returns.
-   * @throws GitHostError `timeout` when the signal aborts before a slot frees
-   *   up; whatever `issue` throws.
+   * @throws GitHostError `timeout` when the deadline passes before it holds a
+   *   slot and the session's lock; whatever `issue` throws.
    */
   async issueExclusive<T extends { credential: RepositoryCredential }>(
-    input: { sessionId: string; connectionId: string; issuanceId: string; signal?: AbortSignal },
+    input: { sessionId: string; connectionId: string; issuanceId: string; deadline?: number },
     issue: (rotate: ProviderTokenRef | null) => Promise<T>,
   ): Promise<T> {
     type Outcome = { kind: 'issued'; value: T } | { kind: 'failed'; error: unknown };
+    const { deadline } = input;
     const outcome = await this.slots.run(
       () =>
         this.db.transaction().execute(async (tx): Promise<Outcome> => {
-          await lockSessionTokens(tx, input.sessionId);
+          await lockSessionTokens(tx, input.sessionId, deadline);
           const previous = await this.rotatable(tx, input);
           let value: T;
           try {
@@ -237,7 +263,7 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
           }
           return { kind: 'issued', value };
         }),
-      input.signal,
+      deadline === undefined ? undefined : AbortSignal.timeout(Math.max(0, deadline - Date.now())),
     );
     if (outcome.kind === 'failed') throw outcome.error;
     return outcome.value;

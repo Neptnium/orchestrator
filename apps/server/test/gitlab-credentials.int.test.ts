@@ -256,6 +256,50 @@ describe('GitLab credentials through the credential route', () => {
     expect(fake.tokenWorks(issued?.token ?? '')).toBe(false);
   });
 
+  it('withholds a token a newer request of the session rotated before it was handed out', async () => {
+    await setUp();
+    const from = await worker();
+    // Settlement waits for the session row, held here, while the token is
+    // issued and recorded; a newer request then rotates it (settling its row).
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let locked = (): void => undefined;
+    const rowLocked = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const holder = test.db.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom('sessions')
+        .select('id')
+        .where('id', '=', from.session.id)
+        .forUpdate()
+        .execute();
+      locked();
+      await held;
+    });
+    await rowLocked;
+    const asked = credential(from, 'push');
+    const recorded = await waitFor(async () => {
+      const row = (await issuances(from.session.id)).find(
+        (item) => item.provider_token_id !== null,
+      );
+      return row;
+    }, 'the push token to be recorded');
+    await test.db
+      .updateTable('git_credential_issuances')
+      .set({ revocation_settled_at: new Date() })
+      .where('id', '=', recorded.id)
+      .execute();
+    release();
+    await holder;
+    const answer = await asked;
+    expect(answer.status).toBe(502);
+    expect(answer.body).toMatchObject({ code: 'host_unavailable' });
+    expect(answer.body.token).toBeUndefined();
+  });
+
   it('revokes every outstanding token when the connection is removed', async () => {
     await setUp();
     const from = await worker();

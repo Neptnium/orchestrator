@@ -286,7 +286,7 @@ describe('revoking GitLab sandbox tokens', () => {
       }),
     );
     await expect(
-      revocations.issueExclusive({ ...scope(), signal: AbortSignal.timeout(200) }, () =>
+      revocations.issueExclusive({ ...scope(), deadline: Date.now() + 200 }, () =>
         Promise.resolve({ credential: plain() }),
       ),
     ).rejects.toMatchObject({ kind: 'timeout' });
@@ -295,6 +295,49 @@ describe('revoking GitLab sandbox tokens', () => {
     // A slot is free again.
     const again = await revocations.issueExclusive(scope(), () =>
       Promise.resolve({ credential: plain(), ok: true }),
+    );
+    expect(again.ok).toBe(true);
+  });
+
+  it("gives up waiting for the session's lock at the deadline, and frees its slot", async () => {
+    await setUp();
+    const sessionId = randomUUID();
+    // A revocation of the session holds its lock while GitLab answers slowly.
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let locked = (): void => undefined;
+    const lockTaken = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const holder = test.db.transaction().execute(async (tx) => {
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.sandbox_tokens.${sessionId}`}, 0))`.execute(
+        tx,
+      );
+      locked();
+      await held;
+    });
+    await lockTaken;
+    const started = Date.now();
+    await expect(
+      revocations.issueExclusive(
+        {
+          sessionId,
+          connectionId: connected.connection.id,
+          issuanceId: randomUUID(),
+          deadline: Date.now() + 300,
+        },
+        () => Promise.resolve({ credential: plain() }),
+      ),
+    ).rejects.toMatchObject({ kind: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(3000);
+    release();
+    await holder;
+    // Its slot was given back, and the lock is free again.
+    const again = await revocations.issueExclusive(
+      { sessionId, connectionId: connected.connection.id, issuanceId: randomUUID() },
+      () => Promise.resolve({ credential: plain(), ok: true }),
     );
     expect(again.ok).toBe(true);
   });

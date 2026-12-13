@@ -422,7 +422,9 @@ export class GitLabConnections implements SourceControlProviderKit {
    * @remarks
    * The state is consumed in its own transaction, committed before GitLab is
    * asked anything: a reload or a replay reads `state_used`, and a code is
-   * never exchanged twice.
+   * never exchanged twice. The code is then exchanged and the tokens stored
+   * in one transaction that holds the connection's row, so a removal
+   * meanwhile never leaves a grant the server holds no copy of.
    *
    * @param input - The logged-in account (null without a login), GitLab's
    *   query, and the server's public origin.
@@ -458,53 +460,45 @@ export class GitLabConnections implements SourceControlProviderKit {
     if (code === undefined || code === '' || outcome.state.verifier === null) {
       return fail('token_exchange_failed');
     }
-    let record: SourceControlConnectionRecord;
-    try {
-      record = await this.activeRecord(connectionId);
-    } catch {
-      return { error: 'state_invalid' };
-    }
     if (!this.store.available) return fail('encryption_key_missing');
     const redirectUri = gitLabRedirectUri(input.publicOrigin);
-    let application: GitLabOAuthApplication;
+    const verifier = outcome.state.verifier;
+    // The code is exchanged while this transaction holds the connection's
+    // row: a removal either committed first (no code is exchanged, no grant
+    // exists), or waits until the grant is stored, and its cleanup then
+    // revokes it. A grant never exists without a copy the server can revoke.
+    type Exchange =
+      { kind: 'stored' } | { kind: 'removed' } | { kind: 'refused'; error: GitLabOAuthError };
+    let exchange: Exchange;
     try {
-      application = await this.application(this.db, record, redirectUri);
-    } catch (error) {
-      if (error instanceof SealedValueError) return fail('encryption_key_missing');
-      throw error;
-    }
-    let grant: GitLabTokenGrant;
-    try {
-      grant = await exchangeGitLabCode(
-        application,
-        { code, verifier: outcome.state.verifier },
-        { redact: (text) => secrets.redact(text) },
-      );
-    } catch (error) {
-      if (!(error instanceof GitLabOAuthError)) throw error;
-      this.logger.warn('gitlab refused the authorization code', {
-        connectionId,
-        code: error.code,
-        reason: error.message,
-      });
-      return fail(error.code === 'host_unavailable' ? 'host_unavailable' : 'token_exchange_failed');
-    }
-    secrets.addExpiring(grant.accessToken, grant.expiresAt);
-    secrets.addExpiring(grant.refreshToken, grant.expiresAt);
-    try {
-      await this.db.transaction().execute(async (tx) => {
+      exchange = await this.db.transaction().execute(async (tx): Promise<Exchange> => {
         const locked = await tx
           .selectFrom('source_control_connections')
           .selectAll()
           .where('id', '=', connectionId)
+          .where('provider', '=', 'gitlab')
           .where('removed_at', 'is', null)
           .forUpdate()
           .executeTakeFirst();
-        if (locked === undefined)
-          throw new GitLabRouteError('not_found', 'The connection was removed');
+        if (locked === undefined) return { kind: 'removed' };
+        const record = recordOfRow(locked);
+        const application = await this.application(tx, record, redirectUri);
+        let grant: GitLabTokenGrant;
+        try {
+          grant = await exchangeGitLabCode(
+            application,
+            { code, verifier },
+            { redact: (text) => secrets.redact(text) },
+          );
+        } catch (error) {
+          if (!(error instanceof GitLabOAuthError)) throw error;
+          return { kind: 'refused', error };
+        }
+        secrets.addExpiring(grant.accessToken, grant.expiresAt);
+        secrets.addExpiring(grant.refreshToken, grant.expiresAt);
         await this.writeGrant(tx, connectionId, grant, redirectUri);
         const details: GitLabStoredDetails = {
-          ...detailsOf(recordOfRow(locked)),
+          ...detailsOf(record),
           scopes: grant.scopes,
           authorizedAt: new Date().toISOString(),
         };
@@ -513,19 +507,34 @@ export class GitLabConnections implements SourceControlProviderKit {
           .set({ details: JSON.stringify(details), updated_at: sql<Date>`now()` })
           .where('id', '=', connectionId)
           .execute();
+        return { kind: 'stored' };
       });
     } catch (error) {
-      if (error instanceof GitLabRouteError) return { error: 'state_invalid' };
-      if (error instanceof EncryptionKeyMissingError) return fail('encryption_key_missing');
+      if (error instanceof SealedValueError || error instanceof EncryptionKeyMissingError) {
+        return fail('encryption_key_missing');
+      }
       throw error;
+    }
+    if (exchange.kind === 'removed') return { error: 'state_invalid' };
+    if (exchange.kind === 'refused') {
+      this.logger.warn('gitlab refused the authorization code', {
+        connectionId,
+        code: exchange.error.code,
+        reason: exchange.error.message,
+      });
+      return fail(
+        exchange.error.code === 'host_unavailable' ? 'host_unavailable' : 'token_exchange_failed',
+      );
     }
     this.cachedTokens.delete(connectionId);
     const checked = await this.checkConnection(connectionId);
-    if (checked?.status === 'connected') {
+    // Removed right after the grant was stored: its cleanup revokes the grant.
+    if (checked === null) return { error: 'state_invalid' };
+    if (checked.status === 'connected') {
       this.logger.info('gitlab connection authorized', { connectionId });
       return { connection: connectionId, outcome: 'authorized' };
     }
-    return fail(checked?.statusReason === 'host_unavailable' ? 'host_unavailable' : 'internal');
+    return fail(checked.statusReason === 'host_unavailable' ? 'host_unavailable' : 'internal');
   }
 
   // --- Tokens ----------------------------------------------------------------------------
