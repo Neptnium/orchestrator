@@ -22,11 +22,12 @@ import {
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { apiError } from '../common/api-error.js';
+import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { parseInput } from '../common/validation.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { loginAddress, setSessionCookie } from '../auth/auth.controller.js';
+import { setSessionCookie } from '../auth/auth.controller.js';
 import { BodylessMutation, browserOrigin, Public } from '../auth/auth.guard.js';
-import { LoginThrottledException, loginAddressKey } from '../auth/auth.service.js';
+import { LoginThrottledException } from '../auth/auth.service.js';
 import { type SsoCallbackQuery, SsoLoginService } from './sso-login.service.js';
 import { SsoProvidersService } from './sso-providers.service.js';
 
@@ -111,7 +112,7 @@ export class SsoLoginController {
       started = await this.login.start({
         slug: parsedSlug.data,
         redirectPath: redirect ?? '/',
-        addressKey: loginAddressKey(loginAddress(request, this.config.trustedProxies)),
+        addressKey: clientAddressBucket(clientAddress(request, this.config.trustedProxies)),
         origin,
         browserToken: (request.cookies as Record<string, string> | undefined)?.[SSO_BROWSER_COOKIE],
       });

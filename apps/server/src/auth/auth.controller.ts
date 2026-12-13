@@ -25,26 +25,6 @@ import {
 } from './auth.service.js';
 
 /**
- * Returns the client address of a request: the socket's peer, or the
- * `X-Real-IP` a trusted proxy (`ORCH_TRUSTED_PROXIES`) set.
- *
- * @param request - Express request.
- * @param trustedProxies - Peers whose `X-Real-IP` is believed.
- * @returns The address, or `unknown`.
- */
-export function loginAddress(request: Request, trustedProxies: BlockList): string {
-  const peer = request.socket.remoteAddress;
-  const type = peer !== undefined && isIP(peer) === 6 ? 'ipv6' : 'ipv4';
-  const forwarded =
-    peer !== undefined && trustedProxies.check(peer, type)
-      ? request.headers['x-real-ip']
-      : undefined;
-  return typeof forwarded === 'string' && !forwarded.includes('%') && isIP(forwarded) !== 0
-    ? forwarded
-    : (peer ?? 'unknown');
-}
-
-/**
  * Sets the HTTP-only session cookie of a new login session.
  *
  * @param response - Express response.

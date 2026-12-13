@@ -26,29 +26,6 @@ const FIRST_ACCOUNT = sql`select id from users order by created_at, id limit 1`;
 const PLACEHOLDER_CHECK_LIMIT = 10;
 
 /**
- * Returns the key a client address is throttled under: the IPv4 address, or
- * the IPv6 `/64` prefix (an IPv4-mapped IPv6 address counts as IPv4).
- *
- * @param address - Client address.
- * @returns The key.
- */
-export function loginAddressKey(address: string): string {
-  if (isIP(address) !== 6) return address;
-  const canonical = new SocketAddress({ address, family: 'ipv6' }).address;
-  const mappedPrefix = '::ffff:';
-  const mapped = canonical.startsWith(mappedPrefix) ? canonical.slice(mappedPrefix.length) : '';
-  if (isIP(mapped) === 4) return mapped;
-
-  const [start = '', end = ''] = canonical.split('::');
-  const leading = start.split(':').filter(Boolean);
-  const trailing = end.split(':').filter(Boolean);
-  // The final two groups can be rendered as a single dotted IPv4 address.
-  const zeros = 8 - leading.length - trailing.length - Number(end.includes('.'));
-  const groups = [...leading, ...Array<string>(zeros).fill('0'), ...trailing];
-  return `${groups.slice(0, 4).join(':')}::/64`;
-}
-
-/**
  * A login (or first-run setup) request exceeded its quota or the server has
  * no verification slot.
  */
