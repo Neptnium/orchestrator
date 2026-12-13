@@ -458,7 +458,8 @@ export class DockerSandboxProvider implements SandboxProvider {
    * @param signal - Cancellation signal of the owning attempt.
    * @param imageName - Reference to show in errors.
    * @returns The verified immutable image ID.
-   * @throws SandboxImageError if Docker cannot verify the image.
+   * @throws SandboxImageError for a missing or incompatible image or invalid metadata.
+   * @throws Error if the Docker inspection fails and provisioning may retry.
    */
   async resolveRunnerImage(
     reference: string,
@@ -466,7 +467,11 @@ export class DockerSandboxProvider implements SandboxProvider {
     signal?: AbortSignal,
     imageName = reference,
   ): Promise<string> {
-    const image = await this.inspectImage(reference, signal);
+    const image = await this.inspectImage(reference, signal).catch((error: unknown) => {
+      // Inspection errors are operational failures here. Keep the provisioning job's retries.
+      if (error instanceof SandboxImageError) throw new Error(error.message, { cause: error });
+      throw error;
+    });
     if (image === null) {
       const command = agents ? '--profile agents up --build' : 'up --build';
       throw new SandboxImageMissingError(

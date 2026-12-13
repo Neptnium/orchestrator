@@ -144,6 +144,19 @@ beforeEach(() => {
 });
 
 describe('runner image compatibility', () => {
+  it('lets provisioning retry when Docker cannot inspect the image', async () => {
+    route('GET', '/images/test:current/json', {
+      status: 500,
+      json: { message: 'Docker is temporarily unavailable' },
+    });
+
+    const inspection = provider.resolveRunnerImage('test:current', false);
+    await expect(inspection).rejects.toThrow(
+      'Could not inspect the sandbox image on the Docker host',
+    );
+    await expect(inspection).rejects.not.toBeInstanceOf(SandboxImageError);
+  });
+
   it('stamps the same epoch for base and agents images', async () => {
     const dockerfile = await readFile(
       new URL('../../../../images/sandbox/Dockerfile', import.meta.url),
