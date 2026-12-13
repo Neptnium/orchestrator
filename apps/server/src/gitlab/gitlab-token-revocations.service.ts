@@ -4,13 +4,95 @@ import { sql } from 'kysely';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
-import type { ProviderTokenRef, RepositoryCredential } from '../git-host/git-host-provider.js';
+import {
+  GitHostError,
+  type ProviderTokenRef,
+  type RepositoryCredential,
+} from '../git-host/git-host-provider.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import type { SandboxTokenRevocations } from '../source-control/sandbox-token-revocations.js';
 import { GitLabConnections } from './gitlab-connections.service.js';
+import type { GitLabGitHostProvider } from './gitlab-git-host-provider.js';
 
 /** Most revocations run at once on one server. */
 const REVOCATION_CONCURRENCY = 4;
+
+/**
+ * Most transactions of sandbox token work (issuances and revocations, which
+ * hold a session's lock while GitLab answers) that hold a pooled connection
+ * at once on one server.
+ *
+ * @remarks
+ * The work inside such a transaction needs connections of its own: reading
+ * the connection's OAuth grant, refreshing it. Without a bound, as many
+ * requests as the pool has connections (10) would each hold one and wait for
+ * another, forever, and every other database request would stall with them.
+ * With at most this many holders, their own reads always find a connection.
+ */
+export const SANDBOX_TOKEN_LOCK_HOLDERS = 3;
+
+/**
+ * A counting semaphore: at most a number of holders at once, the others
+ * waiting in order without holding anything.
+ */
+class Slots {
+  private used = 0;
+  private readonly waiting: (() => void)[] = [];
+
+  /**
+   * Creates the semaphore.
+   *
+   * @param size - How many may hold a slot at once.
+   */
+  constructor(private readonly size: number) {}
+
+  /**
+   * Runs work in a slot, waiting for one first.
+   *
+   * @param work - The work.
+   * @param signal - Gives up the wait (not the work) when it aborts.
+   * @returns What the work returns.
+   * @throws GitHostError `timeout` when the signal aborts before a slot frees up.
+   */
+  async run<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    await this.acquire(signal);
+    try {
+      return await work();
+    } finally {
+      this.release();
+    }
+  }
+
+  private acquire(signal: AbortSignal | undefined): Promise<void> {
+    if (signal?.aborted === true) {
+      return Promise.reject(new GitHostError('timeout', 'No slot for sandbox token work in time'));
+    }
+    if (this.used < this.size) {
+      this.used += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const grant = (): void => {
+        signal?.removeEventListener('abort', abandon);
+        resolve();
+      };
+      const abandon = (): void => {
+        const index = this.waiting.indexOf(grant);
+        if (index >= 0) this.waiting.splice(index, 1);
+        reject(new GitHostError('timeout', 'No slot for sandbox token work in time'));
+      };
+      signal?.addEventListener('abort', abandon, { once: true });
+      this.waiting.push(grant);
+    });
+  }
+
+  private release(): void {
+    const next = this.waiting.shift();
+    // The slot passes straight to the next waiter: `used` stays the same.
+    if (next === undefined) this.used -= 1;
+    else next();
+  }
+}
 
 /** The kinds of provider tokens GitLab revokes by id. */
 const TOKEN_KINDS: readonly string[] = ['deploy_token', 'project_access_token'];
@@ -66,6 +148,7 @@ class RevocationPendingError extends Error {
 export class GitLabTokenRevocations implements SandboxTokenRevocations {
   private readonly logger: JsonLogger;
   private unsubscribe: (() => void) | null = null;
+  private readonly slots = new Slots(SANDBOX_TOKEN_LOCK_HOLDERS);
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -103,18 +186,28 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
   /**
    * Runs a push issuance of a session alone, with its token to rotate.
    *
-   * @param input - The session and the connection.
+   * @remarks
+   * The issuance waits for one of {@link SANDBOX_TOKEN_LOCK_HOLDERS} slots
+   * before its transaction takes a pooled connection.
+   *
+   * @param input - The session, the connection, and a signal that gives up
+   *   the wait for a slot.
    * @param issue - The issuance.
    * @returns What `issue` returns.
+   * @throws GitHostError `timeout` when the signal aborts before a slot frees up.
    */
   issueExclusive<T>(
-    input: { sessionId: string; connectionId: string },
+    input: { sessionId: string; connectionId: string; signal?: AbortSignal },
     issue: (rotate: ProviderTokenRef | null) => Promise<T>,
   ): Promise<T> {
-    return this.db.transaction().execute(async (tx) => {
-      await lockSessionTokens(tx, input.sessionId);
-      return issue(await this.rotatable(tx, input));
-    });
+    return this.slots.run(
+      () =>
+        this.db.transaction().execute(async (tx) => {
+          await lockSessionTokens(tx, input.sessionId);
+          return issue(await this.rotatable(tx, input));
+        }),
+      input.signal,
+    );
   }
 
   /**
@@ -272,8 +365,35 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
       projectId: row.provider_project_id,
       tokenId: row.provider_token_id,
     };
+    // A slot first, then the transaction: see SANDBOX_TOKEN_LOCK_HOLDERS.
+    await this.slots.run(
+      () =>
+        this.revokeLocked(issuanceId, row.session_id, providerExpiresAt, provider, token, signal),
+      signal,
+    );
+  }
+
+  /**
+   * Revokes one token under its session's lock, in one transaction.
+   *
+   * @param issuanceId - Its issuance row.
+   * @param sessionId - Its session.
+   * @param providerExpiresAt - Its GitLab expiry (ISO 8601).
+   * @param provider - The connection's provider.
+   * @param token - The token.
+   * @param signal - The job attempt's signal.
+   * @throws RevocationPendingError, or the provider's error, while it is not settled.
+   */
+  private async revokeLocked(
+    issuanceId: string,
+    sessionId: string,
+    providerExpiresAt: string,
+    provider: GitLabGitHostProvider,
+    token: ProviderTokenRef,
+    signal: AbortSignal,
+  ): Promise<void> {
     await this.db.transaction().execute(async (tx) => {
-      await lockSessionTokens(tx, row.session_id);
+      await lockSessionTokens(tx, sessionId);
       const current = await tx
         .selectFrom('git_credential_issuances')
         .select('revocation_settled_at')

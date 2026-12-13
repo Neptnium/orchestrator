@@ -368,20 +368,28 @@ export class GitCredentialsService {
     const ask = (
       level: 'read' | 'write',
       rotate: ProviderTokenRef | null = null,
+      signal: AbortSignal = AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS),
     ): Promise<RepositoryCredential> =>
       credentials.issueRepositoryCredential({
         repository,
         permissions: { contents: level },
         fresh: request.fresh,
         exclusive: true,
-        signal: AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS),
+        signal,
         ...(rotate === null ? {} : { rotate }),
       });
     try {
       if (access === 'read') return { credential: await ask('read'), access, rotated: null };
+      // One deadline for the wait (a bounded number of issuances hold a
+      // database connection at once) and for the provider's answer.
+      const deadline = AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS);
       return await this.revocations.issueExclusive(
-        { sessionId, connectionId: provider.connectionId },
-        async (rotate) => ({ credential: await ask('write', rotate), access, rotated: rotate }),
+        { sessionId, connectionId: provider.connectionId, signal: deadline },
+        async (rotate) => ({
+          credential: await ask('write', rotate, deadline),
+          access,
+          rotated: rotate,
+        }),
       );
     } catch (error) {
       if (access !== 'write' || !(error instanceof GitHostError) || error.notInstalled) throw error;

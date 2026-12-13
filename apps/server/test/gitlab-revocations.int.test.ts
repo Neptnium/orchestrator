@@ -8,7 +8,10 @@ import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import type { ProviderTokenRef, RepositoryCredential } from '../src/git-host/git-host-provider.js';
-import { GitLabTokenRevocations } from '../src/gitlab/gitlab-token-revocations.service.js';
+import {
+  GitLabTokenRevocations,
+  SANDBOX_TOKEN_LOCK_HOLDERS,
+} from '../src/gitlab/gitlab-token-revocations.service.js';
 import { ACCESS, FakeGitLab, type FakeGitLabUser, type FakeProject } from './fake-gitlab.js';
 import { type ConnectedGitLab, connectGitLab } from './gitlab-harness.js';
 import { waitFor } from './harness.js';
@@ -207,6 +210,66 @@ describe('revoking GitLab sandbox tokens', () => {
     await revocations.revokeOutstanding(test.db, { connectionId: connected.connection.id });
     await settled(id);
     expect(fake.requestsTo('DELETE', /./).length).toBe(deletes);
+  });
+
+  it('never exhausts the connection pool when many sessions issue at once', async () => {
+    await setUp();
+    // More issuances of distinct sessions than the pool (10) has connections,
+    // each needing a connection of its own meanwhile, as an OAuth grant read
+    // or refresh does.
+    const issued = Promise.all(
+      Array.from({ length: 14 }, () =>
+        revocations.issueExclusive(
+          { sessionId: randomUUID(), connectionId: connected.connection.id },
+          async () => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            return (await test.db.selectFrom('users').select('id').execute()).length;
+          },
+        ),
+      ),
+    );
+    const outcome = await Promise.race([
+      issued.then(() => 'done'),
+      new Promise((resolve) => {
+        setTimeout(() => {
+          resolve('stuck');
+        }, 10_000);
+      }),
+    ]);
+    expect(outcome).toBe('done');
+  });
+
+  it('gives up waiting for a slot at the deadline, and lets the holders finish', async () => {
+    await setUp();
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const holders = Array.from({ length: SANDBOX_TOKEN_LOCK_HOLDERS }, () =>
+      revocations.issueExclusive(
+        { sessionId: randomUUID(), connectionId: connected.connection.id },
+        () => held,
+      ),
+    );
+    await expect(
+      revocations.issueExclusive(
+        {
+          sessionId: randomUUID(),
+          connectionId: connected.connection.id,
+          signal: AbortSignal.timeout(200),
+        },
+        () => Promise.resolve(),
+      ),
+    ).rejects.toMatchObject({ kind: 'timeout' });
+    release();
+    await Promise.all(holders);
+    // A slot is free again.
+    expect(
+      await revocations.issueExclusive(
+        { sessionId: randomUUID(), connectionId: connected.connection.id },
+        () => Promise.resolve('ok'),
+      ),
+    ).toBe('ok');
   });
 
   it('rotates the session push token one request at a time, and settles the rotated one', async () => {
