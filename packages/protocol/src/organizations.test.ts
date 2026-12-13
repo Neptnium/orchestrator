@@ -52,6 +52,7 @@ import {
   type OrganizationResolver,
   type OrganizationRole,
   organizationSlug,
+  PREVIEW_GRANT_PATH,
   OrganizationSlugSchema,
   OrganizationSummarySchema,
   ProjectSchema,
@@ -132,9 +133,11 @@ describe('authorization matrix', () => {
     for (const action of viewerMay) expect(AUTHORIZATION_MATRIX[action].writes, action).toBe(false);
   });
 
-  it('lets a viewer read the project and its sessions, not raw sandbox content', () => {
+  it('limits raw sandbox content and preview access to members', () => {
     expect(isAllowed(actor('viewer'), 'project.read')).toBe(true);
     expect(isAllowed(actor('viewer'), 'session.read')).toBe(true);
+    expect(isAllowed(actor('viewer'), 'session.preview')).toBe(false);
+    expect(isAllowed(actor('member'), 'session.preview')).toBe(true);
     expect(isAllowed(actor('viewer'), 'organization.read')).toBe(true);
     expect(isAllowed(actor('viewer'), 'session.workspace.read')).toBe(false);
     expect(isAllowed(actor('viewer'), 'session.browser.view')).toBe(false);
@@ -300,9 +303,13 @@ describe('route access', () => {
     const keys = ROUTE_ACCESS.map((route) => `${route.method} ${route.path}`);
     expect(new Set(keys).size).toBe(keys.length);
     for (const route of ROUTE_ACCESS) {
-      expect(route.path.startsWith('/api/'), route.path).toBe(true);
+      if (route.origin === undefined) expect(route.path.startsWith('/api/'), route.path).toBe(true);
       expect(route.path, route.path).not.toMatch(/[?#]/);
     }
+    const previewPaths = ROUTE_ACCESS.filter((route) => route.origin === 'preview').map(
+      (route) => `${route.method} ${route.path}`,
+    );
+    expect(previewPaths).toEqual([`GET ${PREVIEW_GRANT_PATH}`, 'ALL /*previewPath']);
   });
 
   it('checks an action on every route but those of the caller’s own data', () => {
@@ -327,9 +334,10 @@ describe('route access', () => {
     }
   });
 
-  it('marks only the connection flows’ browser callbacks as GETs that write', () => {
+  it('marks connection callbacks and preview grant redemption as GETs that write', () => {
     const callbacks = ROUTE_ACCESS.filter((route) => route.callback).map((route) => route.path);
     expect(callbacks).toEqual([
+      PREVIEW_GRANT_PATH,
       '/api/source-control/github/manifest/form',
       '/api/source-control/github/callback',
       '/api/source-control/github/:id/setup',
@@ -342,7 +350,7 @@ describe('route access', () => {
 
   it('never lets a viewer through a mutating route that checks an action', () => {
     for (const route of ROUTE_ACCESS) {
-      if (route.method === 'GET' || route.action === null) continue;
+      if ((route.method === 'GET' && !route.callback) || route.action === null) continue;
       expect(isAllowed(actor('viewer'), route.action), `${route.method} ${route.path}`).toBe(false);
     }
   });

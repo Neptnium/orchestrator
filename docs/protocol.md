@@ -7511,3 +7511,40 @@ user_agent, metadata`), metadata as JSON; a cell a spreadsheet would run
   return) is prefixed with `'` and quoted.
 - The web app's page is `/settings/audit-log`
   (`AUDIT_LOG_SETTINGS_PAGE_PATH`), in the instance settings.
+
+## Dev-server preview
+
+The signed-in app lists discovered ports with
+`GET /api/sessions/:id/preview/ports` (returns `{ ports: number[] }`).
+`POST /api/sessions/:id/preview/grants` takes `{ port: number }` and returns
+`{ url: string }` for a reported port. Listing uses `session.read`.
+Grant issuance and traffic on the dedicated origin require
+`session.preview`. Project previews require the organization member role
+or higher and access to the project. Personal session previews require
+ownership. The URL opens on the dedicated preview origin. Its
+`GET /.well-known/orch-preview-grant?grant=…` exchanges the
+one-time grant for a scoped browser cookie and redirects to `/`. The
+remaining paths (including WebSocket upgrades) are authorized with that
+cookie and the session's current access. See [Preview](preview.md) for
+deployment and the threat model.
+
+A runner with Linux listener discovery announces `preview` in `hello`.
+A compatible server sets `welcome.preview: true`. The runner then sends
+`preview.ports { ports }` on connect and whenever the full sorted snapshot
+changes. An empty snapshot removes the previous ports. The server stores
+only the snapshot for the current connection.
+
+Each accepted browser request is a live stream on the existing runner
+WebSocket. A server sends `preview.open` with a fresh `streamId`, the
+`sessionId`, `port`, HTTP `method`, origin-form `path`, header pairs and
+`body` and `upgrade` flags. An HTTP runner sends `preview.ready` after
+preparing its upstream request. The runner returns final
+`preview.headers { streamId, status, headers }`. A 101 starts the raw
+WebSocket byte stream.
+
+Either side sends `preview.data { streamId, data }` (base64, up to 16 KiB
+decoded), and waits for `preview.ack { streamId }` before reading and
+sending the next chunk. The receiver acknowledges after writing to the local
+stream. `preview.end { streamId }` ends a direction.
+`preview.abort { streamId, reason }` ends both directions. Streams are tied
+to one connection, are never persisted or replayed, and close on disconnect.

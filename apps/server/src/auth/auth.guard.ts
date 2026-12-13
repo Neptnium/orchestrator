@@ -19,7 +19,12 @@ import { OrganizationAccess } from '../organizations/organization-access.js';
 import { PersonalTokensService } from '../public-api/personal-tokens.service.js';
 import { AuthService, LoginThrottledException, SESSION_COOKIE } from './auth.service.js';
 
-const routes = new Map(ROUTE_ACCESS.map((rule) => [`${rule.method} ${rule.path}`, rule]));
+const routes = new Map(
+  ROUTE_ACCESS.filter((rule) => rule.origin === undefined).map((rule) => [
+    `${rule.method} ${rule.path}`,
+    rule,
+  ]),
+);
 
 const PUBLIC_KEY = 'orch:public';
 const BODYLESS_MUTATION_KEY = 'orch:bodyless-mutation';

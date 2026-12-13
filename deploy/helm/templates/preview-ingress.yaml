@@ -1,0 +1,31 @@
+{{- if .Values.preview.ingress.enabled }}
+{{- $name := include "orch.serverName" . -}}
+{{- $host := printf "*.%s" (required "preview.host is required for wildcard preview ingress" .Values.preview.host) -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ printf "%s-preview" $name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace }}
+  {{- with .Values.preview.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.preview.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ required "preview.ingress.tlsSecret must hold the wildcard certificate" .Values.preview.ingress.tlsSecret | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}
+                port:
+                  name: preview
+{{- end }}

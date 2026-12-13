@@ -94,7 +94,7 @@ interface Connection {
   /** Its own id, recorded on the sandbox row at its hello (`runner_connection_id`). */
   id: string;
   /**
-   * What its token was issued for, checked again in Postgres at each frame;
+   * What its token was issued for, checked again in Postgres for queued messages;
    * with {@link Connection.id} once its hello was recorded, so that a newer
    * connection on any server replaces it.
    */
@@ -140,13 +140,13 @@ interface Connection {
  * the server never opens connections to sandboxes nor execs into them. All
  * durable state is in Postgres: this class only holds open sockets.
  *
- * A token is bound to its sandbox's generation. Each text frame, command
+ * A token is bound to its sandbox's generation. Each queued message, command
  * delivery and liveness pass checks in Postgres that the sandbox is still
  * at that generation. Events, acknowledgements and each command sent check
  * it again with the tokens of that generation locked (`checkRunnerGrant`),
  * which the end of a sandbox waits for: a connection whose sandbox was
- * stopped or provisioned again, on any server instance, writes and
- * receives nothing more and is closed with `token_superseded`.
+ * stopped or provisioned again, on any server instance, can no longer write
+ * durable state or receive commands and is closed with `token_superseded`.
  *
  * Several servers: a runner holds one connection, to one server. Its hello
  * records that server and the connection's id on the sandbox row, under the
@@ -156,6 +156,8 @@ interface Connection {
  * Requests that need the runner reach that server: commands through the
  * outbox and the `sandbox.commands` signal, previews and the live browser
  * forwarded by the server that received them.
+ * The preview relay periodically reauthorizes its active streams. Like
+ * live browser frames, their transient traffic goes directly to listeners.
  */
 @Injectable()
 export class RunnerGateway {
@@ -179,8 +181,8 @@ export class RunnerGateway {
   private pingTimer: NodeJS.Timeout | null = null;
   private commandTimer: NodeJS.Timeout | null = null;
   private readonly unsubscribe: (() => void)[] = [];
-  /** The module that handles the live browser's messages, frames and viewer stream. */
-  private listener: RunnerLinkListener | null = null;
+  /** Modules handling connection-scoped browser and preview traffic. */
+  private readonly listeners = new Set<RunnerLinkListener>();
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -256,7 +258,7 @@ export class RunnerGateway {
    * @param listener - The module.
    */
   listen(listener: RunnerLinkListener): void {
-    this.listener = listener;
+    this.listeners.add(listener);
   }
 
   /**
@@ -340,7 +342,10 @@ export class RunnerGateway {
     if (path !== RUNNER_WS_PATH) {
       // Another WebSocket of the server (the browser viewer stream): it added
       // its own error listener before answering that it takes the socket.
-      if (!secure && this.listener?.upgrade?.(request, socket, head) === true)
+      if (
+        !secure &&
+        [...this.listeners].some((listener) => listener.upgrade?.(request, socket, head) === true)
+      )
         socket.off('error', onError);
       else socket.destroy();
       return;
@@ -372,9 +377,10 @@ export class RunnerGateway {
       previous.workspace.close();
       previous.socket.close(4000, 'replaced by a newer connection');
     }
+    const connectionId = randomUUID();
     const connection: Connection = {
       sandboxId,
-      id: randomUUID(),
+      id: connectionId,
       grant,
       socket,
       ready: false,
@@ -395,6 +401,7 @@ export class RunnerGateway {
       lastChunkCodeUnit: 0,
       link: {
         sandboxId,
+        connectionId,
         has: (capability) => connection.capabilities.has(capability),
         send: (message) => {
           if (!this.isCurrent(connection) || socket.readyState !== socket.OPEN) return false;
@@ -428,7 +435,9 @@ export class RunnerGateway {
         const expected =
           connection.ready &&
           this.isCurrent(connection) &&
-          this.listener?.binary?.(connection.link, frame) === true;
+          [...this.listeners].some(
+            (listener) => listener.binary?.(connection.link, frame) === true,
+          );
         if (!expected) {
           this.closeWithError(connection, 'protocol_error', 'Binary frames are not supported');
         }
@@ -439,7 +448,6 @@ export class RunnerGateway {
     });
     socket.on('close', () => {
       connection.workspace.close();
-      this.listener?.closed?.(connection.link);
       clearTimeout(helloTimer);
       this.retire(connection);
       if (this.connections.get(sandboxId) === connection) {
@@ -457,9 +465,9 @@ export class RunnerGateway {
   }
 
   /**
-   * Queues a text frame. It counts against the inbound budget until it is
-   * handled or dropped, and the runner is no longer read while the budget is
-   * spent: the rest of what it sends waits in its own socket (SEC-02).
+   * Handles transient preview frames immediately and queues other text frames.
+   * Queued frames count against the inbound budget until handled or dropped.
+   * The runner is no longer read while the budget is spent (SEC-02).
    *
    * @param connection - The receiving connection.
    * @param raw - The frame's text.
@@ -468,6 +476,12 @@ export class RunnerGateway {
   private receive(connection: Connection, raw: string, bytes: number): void {
     // A replaced or closing connection's messages are dropped anyway (F10).
     if (!this.isCurrent(connection)) return;
+    try {
+      if (this.receivePreviewFrame(connection, raw)) return;
+    } catch (error) {
+      this.failMessageHandling(connection, error);
+      return;
+    }
     const held: HeldFrame = { raw, bytes };
     connection.inbox.add(held);
     this.inbound.take(connection.held, bytes);
@@ -487,6 +501,42 @@ export class RunnerGateway {
         this.unthrottle();
       }
     });
+  }
+
+  private receivePreviewFrame(connection: Connection, raw: string): boolean {
+    // The runner emits literal preview discriminants. Leave other frames
+    // and malformed messages to the normal validation path.
+    if (
+      !connection.ready ||
+      !connection.capabilities.has('preview') ||
+      !raw.includes('"preview.')
+    ) {
+      return false;
+    }
+    let message: RunnerMessage;
+    try {
+      message = parseRunnerMessage(raw);
+    } catch {
+      return false;
+    }
+    return this.dispatchPreviewFrame(connection, message);
+  }
+
+  private dispatchPreviewFrame(connection: Connection, message: RunnerMessage): boolean {
+    switch (message.type) {
+      case 'preview.ready':
+      case 'preview.headers':
+      case 'preview.data':
+      case 'preview.ack':
+      case 'preview.end':
+      case 'preview.abort':
+        if (connection.capabilities.has('preview')) {
+          for (const listener of this.listeners) listener.message?.(connection.link, message);
+        }
+        return true;
+      default:
+        return false;
+    }
   }
 
   /**
@@ -580,7 +630,10 @@ export class RunnerGateway {
    * @param connection - The replaced, failed or closed connection.
    */
   private retire(connection: Connection): void {
-    connection.superseded = true;
+    if (!connection.superseded) {
+      connection.superseded = true;
+      for (const listener of this.listeners) listener.closed?.(connection.link);
+    }
     this.resetChunks(connection);
     for (const held of connection.inbox) {
       held.raw = null;
@@ -601,7 +654,7 @@ export class RunnerGateway {
       });
       return;
     }
-    // Every frame: the sandbox may have moved to another generation, here
+    // For queued frames: the sandbox may have moved to another generation, here
     // or on another server instance, since the last one.
     const refused = await this.sandboxes.runnerGrantRefusal(connection.grant);
     if (refused !== null) {
@@ -631,6 +684,7 @@ export class RunnerGateway {
     const span = trace.getActiveSpan();
     span?.updateName(`runner.message ${message.type}`);
     span?.setAttribute('orch.runner.message_type', message.type);
+    if (this.dispatchPreviewFrame(connection, message)) return;
     switch (message.type) {
       case 'hello':
         await this.onHello(connection, message);
@@ -681,8 +735,27 @@ export class RunnerGateway {
           this.send(connection, response);
         });
         return;
+      case 'preview.ports':
+        if (!connection.capabilities.has('preview')) return;
+        await this.trackWrite(
+          connection.sandboxId,
+          this.db
+            .updateTable('sandboxes')
+            .set({
+              preview_ports: [...new Set(message.ports)].sort((a, b) => a - b),
+              preview_ports_connection_id: connection.id,
+            })
+            .where('id', '=', connection.sandboxId)
+            .where('runner_connection_id', '=', connection.id)
+            .where('runner_connected', '=', true)
+            .where('status', '=', 'running')
+            .execute(),
+        );
+        // A refresh on the current connection may also close live tunnels to ports that disappeared.
+        for (const listener of this.listeners) listener.message?.(connection.link, message);
+        return;
       case 'browser.response':
-        this.listener?.message?.(connection.link, message);
+        for (const listener of this.listeners) listener.message?.(connection.link, message);
         return;
       case 'command.ack': {
         const refusal = await this.trackWrite(
@@ -894,10 +967,11 @@ export class RunnerGateway {
       acked: live.map((session) => ({ sessionId: session.id, lastSeq: session.last_seq })),
       closed,
       ...(live.some((session) => session.project_id !== null) ? { turnAdmission: true } : {}),
+      ...(connection.capabilities.has('preview') ? { preview: true } : {}),
       ...(connection.capabilities.has('command.receipts') ? { commandReceipts: true } : {}),
     });
     connection.ready = true;
-    this.listener?.ready?.(connection.link);
+    for (const listener of this.listeners) listener.ready?.(connection.link);
     await this.deliverCommands(connection);
   }
 
@@ -1219,14 +1293,18 @@ export class RunnerGateway {
 
   private enqueue(connection: Connection, task: () => Promise<void>): void {
     connection.queue = connection.queue.then(task).catch((error: unknown) => {
-      this.logger.error('runner message handling failed', {
-        sandboxId: connection.sandboxId,
-        error: String(error),
-      });
-      // The runner resends unacked events and commands after reconnecting.
-      this.retire(connection);
-      connection.socket.close(1011, 'internal error');
+      this.failMessageHandling(connection, error);
     });
+  }
+
+  private failMessageHandling(connection: Connection, error: unknown): void {
+    this.logger.error('runner message handling failed', {
+      sandboxId: connection.sandboxId,
+      error: String(error),
+    });
+    // The runner resends unacked events and commands after reconnecting.
+    this.retire(connection);
+    connection.socket.close(1011, 'internal error');
   }
 
   private send(connection: Connection, message: ServerMessage): void {

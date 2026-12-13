@@ -13,6 +13,8 @@ import type { RunnerCapability, RunnerMessage, ServerMessage } from '@app/protoc
 export interface RunnerLink {
   /** Sandbox the runner serves. */
   readonly sandboxId: string;
+  /** Id recorded in Postgres after hello. */
+  readonly connectionId?: string;
   /**
    * Tells whether the runner announced a capability in its `hello`.
    *

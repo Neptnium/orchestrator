@@ -19,6 +19,7 @@ import {
   type Project,
   type ProjectAccess,
   ROUTE_ACCESS,
+  PREVIEW_GRANT_PATH,
   runnerAttachmentPath,
   type SessionDetail,
 } from '@app/protocol';
@@ -168,6 +169,8 @@ it('keeps the registered Nest routes and authorization table in sync', () => {
     [
       ...actual.filter((route) => !outside.has(route) && !probes.has(route)),
       `GET ${stream}`,
+      `GET ${PREVIEW_GRANT_PATH}`,
+      'ALL /*previewPath',
     ].sort(),
   ).toEqual(ROUTE_ACCESS.map(({ method, path }) => `${method} ${path}`).sort());
 });
@@ -698,6 +701,8 @@ it('hides private project resources on every project and session route', async (
     artifact,
   };
   for (const route of ROUTE_ACCESS) {
+    // The preview suite exercises routes on the separate preview listener.
+    if (route.origin === 'preview') continue;
     const { method, resolver } = route;
     let path = route.path;
     let body: unknown = method === 'GET' ? undefined : {};

@@ -36,6 +36,7 @@ done < <(compgen -e ORCH_; compgen -e COMPOSE_)
 export ORCH_APP_SLUG="$PROJECT"
 export ORCH_SANDBOX_IMAGE_PREFIX="$PROJECT"
 export ORCH_HTTP_PORT="$PORT"
+export ORCH_PREVIEW_PORT="${E2E_PREVIEW_PORT:-18083}"
 export ORCH_ADMIN_EMAIL=admin@example.com
 export ORCH_ADMIN_PASSWORD=e2e-password-123
 export ORCH_POSTGRES_PASSWORD=e2e-postgres
@@ -161,14 +162,18 @@ cat > "$BACKUP_TEMP/restore.compose.yml" <<YAML
 services:
   server:
     image: $PROJECT-server:local
+    # The recovery fixture only calls the app listener. The primary stack
+    # keeps the published preview port while this stack runs alongside it.
+    ports: !override
+      - '127.0.0.1:0:3000'
 YAML
 restore_compose() {
   ORCH_APP_SLUG="$RESTORE_PROJECT" ORCH_SANDBOX_IMAGE="$PROJECT-sandbox:local" \
-    ORCH_HTTP_PORT=127.0.0.1:0 docker compose -p "$RESTORE_PROJECT" --env-file /dev/null \
+    docker compose -p "$RESTORE_PROJECT" --env-file /dev/null \
     -f "$COMPOSE_FILE" -f "$BACKUP_TEMP/restore.compose.yml" "$@"
 }
 ORCH_APP_SLUG="$RESTORE_PROJECT" ORCH_SANDBOX_IMAGE="$PROJECT-sandbox:local" \
-  ORCH_HTTP_PORT=127.0.0.1:0 "$ROOT/scripts/restore.sh" "$backup" \
+  "$ROOT/scripts/restore.sh" "$backup" \
   -p "$RESTORE_PROJECT" --env-file /dev/null -f "$BACKUP_TEMP/restore.compose.yml"
 restore_compose up -d --no-build --pull never
 check_resources audit "$RESTORE_PROJECT"

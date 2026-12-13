@@ -60,6 +60,8 @@ spec:
             - name: runner-tls
               containerPort: 3443
             {{- end }}
+            - name: preview
+              containerPort: {{ .Values.preview.port }}
           {{- with .Values.server.existingSecret }}
           envFrom:
             - secretRef:
@@ -75,6 +77,10 @@ spec:
               value: '0.0.0.0'
             - name: ORCH_LISTEN_PORT
               value: '3000'
+            - name: ORCH_PREVIEW_PORT
+              value: {{ .Values.preview.port | toString | quote }}
+            - name: ORCH_PREVIEW_HOST
+              value: {{ .Values.preview.host | quote }}
             - name: ORCH_WEB_DIST
               value: /app/web
             - name: ORCH_BLOB_DIR
@@ -171,3 +177,6 @@ spec:
       port: 3443
       targetPort: runner-tls
     {{- end }}
+    - name: preview
+      port: {{ .Values.preview.port }}
+      targetPort: preview

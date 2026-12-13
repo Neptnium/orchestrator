@@ -50,3 +50,15 @@ ingress:
   annotations: {}
   # Optional existing TLS Secret in the release namespace.
   tlsSecret: ''
+
+preview:
+  # Dedicated listener and ClusterIP port. Local access uses a port-forward.
+  port: 3001
+  # Wildcard DNS suffix without "*.", on a separate cookie site from the app.
+  host: ''
+  ingress:
+    enabled: false
+    className: ''
+    annotations: {}
+    # Existing Secret with a certificate for "*.<preview.host>".
+    tlsSecret: ''

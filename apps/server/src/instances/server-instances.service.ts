@@ -31,6 +31,7 @@ export class ServerInstances {
   /** This server's id. */
   readonly id = randomUUID();
   private url: string | null;
+  private previewUrl: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private beating: Promise<void> | null = null;
   private readonly rejoined: (() => void)[] = [];
@@ -84,9 +85,10 @@ export class ServerInstances {
    * name for a server listening on every address.
    *
    * @param port - The port the HTTP server listens on.
+   * @param previewPort - The port its preview listener uses.
    * @returns When the row is updated.
    */
-  async listening(port: number): Promise<void> {
+  async listening(port: number, previewPort?: number): Promise<void> {
     const host = this.config.listenHost;
     const reachable =
       host === '0.0.0.0' || host === '::' || host === ''
@@ -95,9 +97,13 @@ export class ServerInstances {
           ? `[${host}]`
           : host;
     this.url ??= `http://${reachable}:${port.toString()}`;
+    if (previewPort !== undefined) {
+      const url = new URL(this.url);
+      this.previewUrl = `http://${url.hostname}:${previewPort}`;
+    }
     await this.db
       .updateTable('server_instances')
-      .set({ url: this.url })
+      .set({ url: this.url, preview_url: this.previewUrl })
       .where('id', '=', this.id)
       .execute();
   }
@@ -117,19 +123,21 @@ export class ServerInstances {
    * Finds the server holding a sandbox's runner, when it is another live one.
    *
    * @param sandboxId - The sandbox, or null.
+   * @param preview - Resolve the dedicated preview listener.
    * @returns Its base URL, or null: no runner, this server, a server gone, or
    *   one that does not listen yet.
    */
-  async runnerServer(sandboxId: string | null): Promise<string | null> {
+  async runnerServer(sandboxId: string | null, preview = false): Promise<string | null> {
     if (sandboxId === null) return null;
+    const address = preview ? 'i.preview_url' : 'i.url';
     const row = await this.db
       .selectFrom('sandboxes as s')
       .innerJoin('server_instances as i', 'i.id', 's.runner_server_id')
-      .select('i.url')
+      .select(`${address} as url`)
       .where('s.id', '=', sandboxId)
       .where('s.runner_connected', '=', true)
       .where('i.id', '<>', this.id)
-      .where('i.url', 'is not', null)
+      .where(address, 'is not', null)
       .where('i.heartbeat_at', '>', goneBefore())
       .executeTakeFirst();
     return row?.url ?? null;
@@ -189,9 +197,13 @@ export class ServerInstances {
   private async write(): Promise<void> {
     await this.db
       .insertInto('server_instances')
-      .values({ id: this.id, url: this.url })
+      .values({ id: this.id, url: this.url, preview_url: this.previewUrl })
       .onConflict((conflict) =>
-        conflict.column('id').doUpdateSet({ url: this.url, heartbeat_at: sql<Date>`now()` }),
+        conflict.column('id').doUpdateSet({
+          url: this.url,
+          preview_url: this.previewUrl,
+          heartbeat_at: sql<Date>`now()`,
+        }),
       )
       .execute();
   }

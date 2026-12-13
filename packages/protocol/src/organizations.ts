@@ -1,3 +1,4 @@
+import { PREVIEW_GRANT_PATH } from './preview.js';
 import { z } from 'zod';
 import { hasDefinedField, IdSchema, TimestampSchema } from './common.js';
 import { APP_DISPLAY_NAME, APP_SLUG } from './naming.js';
@@ -930,6 +931,7 @@ export type AuthorizationScope = (typeof AUTHORIZATION_SCOPES)[number];
 export const AUTHORIZATION_ACTIONS = [
   'project.read',
   'session.read',
+  'session.preview',
   'session.workspace.read',
   'session.artifacts.download',
   'session.browser.view',
@@ -1016,8 +1018,8 @@ export interface ActionRule {
  * - `viewer` reads what the server stores and redacts (the board, the
  *   timelines, pull requests, reviews, the list and metadata of
  *   artifacts), never raw sandbox content (workspace files, the live
- *   browser, an artifact's bytes, stored as uploaded), which may hold
- *   secret values a setup script or an agent wrote. A project creator
+ *   browser, uploaded artifact bytes, and dev-server previews), which may
+ *   hold secret values a setup script or an agent wrote. A project creator
  *   retains access management even after a role downgrade.
  * - `member` does the work: sessions, prompts, permission answers, pull
  *   requests, reviews, on any session of the project (not only their own).
@@ -1049,6 +1051,13 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     writes: false,
     summary:
       "Read a project's sessions: lists, details, timelines, activity, pull requests, reviews, artifact metadata, sandboxes",
+  },
+  'session.preview': {
+    scope: 'project',
+    minimumRole: 'member',
+    instanceAdmin: false,
+    writes: true,
+    summary: 'Open a private dev-server preview and send HTTP requests to the sandbox',
   },
   'session.workspace.read': {
     scope: 'project',
@@ -1605,14 +1614,16 @@ export const SELF_RESOLVERS: readonly OrganizationResolver[] = [
 ];
 
 /** HTTP methods of {@link ROUTE_ACCESS}. */
-export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'ALL';
 
 /** The access rule of one route. */
 export interface RouteAccess {
-  /** HTTP method (a WebSocket upgrade is a `GET`). */
+  /** HTTP method (a WebSocket upgrade is a `GET`, `ALL` includes every supported method). */
   readonly method: RouteMethod;
   /** Path as in docs/protocol.md, with `:param` placeholders and no query. */
   readonly path: string;
+  /** Present for routes served by the separate preview listener. */
+  readonly origin?: 'preview';
   /** How the route finds its organization. */
   readonly resolver: OrganizationResolver;
   /** The action checked, or null for a {@link SELF_RESOLVERS} route. */
@@ -1620,8 +1631,8 @@ export interface RouteAccess {
   /** `existing` for a route the server has, `new` for one organizations add. */
   readonly status: 'existing' | 'new';
   /**
-   * True for a `GET` a provider redirects the browser to and that changes
-   * state (a connection flow's callback): checked as a write.
+   * True for a `GET` navigation that changes state, such as a connection
+   * callback or a preview's grant exchange.
    */
   readonly callback: boolean;
 }
@@ -1865,6 +1876,15 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/sessions/:id/workspace/git', 'session', 'session.workspace.read'),
   route('POST', '/api/sessions/:id/browser/commands', 'session', 'session.browser.control'),
   route('GET', '/api/sessions/:id/browser/stream', 'session', 'session.browser.view'),
+  route('GET', '/api/sessions/:id/preview/ports', 'session', 'session.read'),
+  route('POST', '/api/sessions/:id/preview/grants', 'session', 'session.preview'),
+  // The separate preview listener resolves the session from its verified host.
+  {
+    ...route('GET', PREVIEW_GRANT_PATH, 'session', 'session.preview'),
+    origin: 'preview',
+    callback: true,
+  },
+  { ...route('ALL', '/*previewPath', 'session', 'session.preview'), origin: 'preview' },
   route('GET', '/api/sandboxes/:id', 'sandbox', 'session.read'),
   route('GET', '/api/artifacts', 'artifact_filter', 'session.read'),
   route('GET', '/api/artifacts/:id', 'artifact', 'session.read'),

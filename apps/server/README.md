@@ -29,6 +29,7 @@ through the socket proxy.
 | `src/sandboxes/`         | Sandbox lifecycle: provisioning and stop jobs, crash monitor, runner tokens (scopes, generations)                                                                                           |
 | `src/runner-gateway/`    | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget                                                                                                                       |
 | `src/browser/`           | Live browser: command route, viewer WebSocket, relay of frames                                                                                                                              |
+| `src/preview/`           | Dev-server preview listener, session grants and bounded HTTP/WebSocket relay                                                                                                                |
 | `src/sandbox/`           | `SandboxProvider` interface and its Docker and Kubernetes implementations                                                                                                                   |
 | `src/egress/`            | Restricted network egress: the egress proxy's decision route, allowlists, sandbox proxy environment                                                                                         |
 | `src/bus/`, `src/blob/`  | `EventBus` (in-memory, Redis) and `BlobStore` (local disk, S3) interfaces and implementations                                                                                               |

@@ -70,7 +70,9 @@ const exceptions: Readonly<Record<string, string>> = {
 };
 
 const stateChangingGets = new Set([
-  ...ROUTE_ACCESS.filter(({ callback }) => callback).map(({ path }) => path),
+  ...ROUTE_ACCESS.filter(({ callback, origin }) => callback && origin === undefined).map(
+    ({ path }) => path,
+  ),
   '/api/auth/sso/:slug/callback',
   '/api/audit/events/export',
   '/api/auth/me/data/downloads/:exportId',
