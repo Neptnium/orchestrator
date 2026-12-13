@@ -993,6 +993,50 @@ describe('discovery and the stored copy', () => {
     }
   });
 
+  it('reads a row an earlier release left unread once a connection serves it', async () => {
+    const legacy = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'legacy host',
+      repoUrl: 'https://legacy.example.org/acme/tool',
+    });
+    const session = await stack.api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'legacy host',
+      projectId: legacy.id,
+    });
+    await syncNow(session.id);
+    // What the release before connections stored: the same error, never read again.
+    await sql`update pull_requests set next_sync_at = null, sync_failures = 0 where session_id = ${session.id}`.execute(
+      stack.db,
+    );
+    const connectionId = randomUUID();
+    await stack.db
+      .insertInto('source_control_connections')
+      .values({
+        id: connectionId,
+        provider: 'github',
+        vcs: 'git',
+        base_url: 'https://legacy.example.org',
+        display_name: 'legacy',
+        status: 'connected',
+        status_reason: null,
+        details: JSON.stringify({}),
+        capabilities: JSON.stringify(['change_requests']),
+        limitations: JSON.stringify([]),
+        reach: null,
+      })
+      .execute();
+    try {
+      await stack.sync.tick();
+      await settle(session.id);
+      // Read through the connection (it has no key: its client is refused).
+      expect(await existingRow(session.id)).toMatchObject({ sync_error_kind: 'unauthorized' });
+    } finally {
+      await stack.db
+        .deleteFrom('source_control_connections')
+        .where('id', '=', connectionId)
+        .execute();
+    }
+  });
+
   it('wakes no repository for a connection that does not follow change requests', async () => {
     const other = await stack.api.json<Project>('POST', '/api/projects', {
       name: 'checks only',

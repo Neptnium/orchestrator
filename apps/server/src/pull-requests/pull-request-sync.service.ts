@@ -444,7 +444,9 @@ export class PullRequestSyncService {
    * The repository is matched against the connections visible now, never
    * against when they changed: a connection whose transaction began long
    * before it committed still wakes them. Rows the host placed elsewhere are
-   * left alone.
+   * left alone. A row a release before connections stored with the same
+   * message and no next read is woken the same way (this release always
+   * gives an unserved row a next look).
    */
   private async wakeUnserved(): Promise<void> {
     const rows = await this.db
@@ -454,7 +456,11 @@ export class PullRequestSyncService {
       .where('pr.sync_error_kind', '=', 'unsupported')
       .where('pr.sync_error', '=', UNSERVED_MESSAGE)
       .where('pr.repo_owner', 'is not', null)
-      .where('pr.next_sync_at', '>', sql<Date>`now()`)
+      // Waiting for their backed-off look, or left without one by a release
+      // before connections (the same message, never read again).
+      .where((eb) =>
+        eb.or([eb('pr.next_sync_at', '>', sql<Date>`now()`), eb('pr.next_sync_at', 'is', null)]),
+      )
       .where('s.archived_at', 'is', null)
       .orderBy('pr.sync_error_at')
       .limit(UNSERVED_BATCH)
@@ -471,7 +477,7 @@ export class PullRequestSyncService {
       set next_sync_at = greatest(now(), coalesce(not_before, now()))
       where session_id in (${sql.join(served)})
         and sync_error_kind = 'unsupported'
-        and next_sync_at > now()
+        and (next_sync_at > now() or next_sync_at is null)
     `.execute(this.db);
   }
 
