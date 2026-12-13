@@ -691,11 +691,18 @@ server starts and logs one warning naming what is off and where the key goes
 false`), and the web app shows the steps below. A value that is not 32 bytes
 of base64 stops the server with a configuration error that never quotes it.
 
-Set it before connecting GitHub or GitLab. With compose, put it in the
-secrets file (`ORCH_SECRETS_FILE`, default `.env.secrets` at the repository
-root), not in `deploy/compose/.env`: the server only gets the variables the
-compose file lists, plus the secrets file as it is. Then recreate the server
-with `docker compose -f deploy/compose/docker-compose.yml up -d`
+Generate one only for a new installation, before connecting GitHub or
+GitLab. An installation that already stored values or connections needs the
+key it used: a new key enables new writes but cannot open what the former
+one sealed (the values stay listed as set, the connections go to `error`
+with `key_unavailable`). Put the former key back as `ORCH_ENVIRONMENT_KEY`,
+or, to keep a new key, give the former one in
+`ORCH_ENVIRONMENT_PREVIOUS_KEYS` (rotation: the server seals everything again
+at start). With compose, put it in the secrets file (`ORCH_SECRETS_FILE`,
+default `.env.secrets` at the repository root, mode `0600`), not in
+`deploy/compose/.env`: the server only gets the variables the compose file
+lists, plus the secrets file as it is. Then recreate the server with
+`docker compose -f deploy/compose/docker-compose.yml up -d`
 (`docker compose restart` does not read env files again). Back the key up
 with the database. Rotating it and losing it: "Project settings, environment
 and cues" above.

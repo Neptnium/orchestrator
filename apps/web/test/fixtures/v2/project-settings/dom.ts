@@ -92,13 +92,15 @@ export function menuEntries(
 }
 
 /**
- * What the encryption key steps (`EncryptionKeyHelp`) must say: where the
- * key goes with Docker Compose, how to make it, that the server must be
+ * What the encryption key steps (`EncryptionKeyHelp`) must say: to put back
+ * the former key on an installation that stored data, how to make one for a
+ * first setup, where it goes with Docker Compose, that the server must be
  * recreated, to back it up, and where the details are.
  */
 const KEY_STEPS = [
   'To set it with Docker Compose:',
-  'Generate a key: openssl rand -base64 32.',
+  'Use the key this server had before if it ever stored values or connections: a new key cannot read them.',
+  'For a first setup, generate one: openssl rand -base64 32.',
   'Add ORCH_ENVIRONMENT_KEY= and the key to the secrets file: .env.secrets at the repository root, or the file ORCH_SECRETS_FILE names.',
   'A key in deploy/compose/.env never reaches the server.',
   'Recreate the server: docker compose -f deploy/compose/docker-compose.yml up -d.',

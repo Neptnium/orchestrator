@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { cx } from '../../ui/cx';
-import { ENCRYPTION_KEY_DOCS } from './encryption-key';
+import { ENCRYPTION_KEY_DOCS, RECREATE_SERVER_COMMAND } from './encryption-key';
 
 /**
  * A command or a file name inside the steps.
@@ -20,7 +20,8 @@ export interface EncryptionKeyHelpProps {
 
 /**
  * The steps that give the server its encryption key (`ORCH_ENVIRONMENT_KEY`)
- * with Docker Compose: generate it, put it in the secrets file (not the
+ * with Docker Compose: put back the key it used if it stored data before (a
+ * new key cannot read it), else generate one; put it in the secrets file (not the
  * compose `.env`, which never reaches the server), recreate the server (a
  * restart keeps the old environment), back it up; then where the details
  * are. Shown wherever the web app reports that the key is missing.
@@ -34,7 +35,8 @@ export function EncryptionKeyHelp({ className }: EncryptionKeyHelpProps) {
       <span>To set it with Docker Compose:</span>
       <ol className="m-0 flex list-decimal flex-col gap-0.5 pl-5">
         <li>
-          Generate a key: <Code>openssl rand -base64 32</Code>.
+          Use the key this server had before if it ever stored values or connections: a new key
+          cannot read them. For a first setup, generate one: <Code>openssl rand -base64 32</Code>.
         </li>
         <li>
           Add <Code>ORCH_ENVIRONMENT_KEY=</Code> and the key to the secrets file:{' '}
@@ -43,9 +45,8 @@ export function EncryptionKeyHelp({ className }: EncryptionKeyHelpProps) {
           reaches the server.
         </li>
         <li>
-          Recreate the server:{' '}
-          <Code>docker compose -f deploy/compose/docker-compose.yml up -d</Code>. A restart keeps
-          the old environment.
+          Recreate the server: <Code>{RECREATE_SERVER_COMMAND}</Code>. A restart keeps the old
+          environment.
         </li>
         <li>Back the key up: what it encrypted cannot be read without it.</li>
       </ol>

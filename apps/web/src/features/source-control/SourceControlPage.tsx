@@ -497,6 +497,7 @@ function Connections({
               now={now}
               highlighted={connection.id === highlighted}
               handoff={connection.id === handoff}
+              encryptionAvailable={options?.encryptionAvailable}
               onChecked={update}
               onRemove={() => {
                 remove.reset();

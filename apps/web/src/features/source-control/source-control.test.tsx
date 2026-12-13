@@ -339,6 +339,23 @@ describe('the page states', () => {
     expect(button('Connect GitLab').disabled).toBe(true);
   });
 
+  it('tells how to open secrets sealed with another key: rotation with a key, restoring without', async () => {
+    const unreadable = SourceControlConnectionSchema.parse({
+      ...copyOfApp(1),
+      status: 'error',
+      statusReason: 'key_unavailable',
+    });
+    await openPage({ mock: { sourceControlConnections: [unreadable] } });
+    expect(hasText('is not the one that sealed them')).toBe(true);
+    expect(hasText('to ORCH_ENVIRONMENT_PREVIOUS_KEYS')).toBe(true);
+    cleanup();
+    await openPage({
+      mock: { sourceControlConnections: [unreadable], sourceControlEncryption: false },
+    });
+    expect(hasText('is missing, or is not the one that sealed them')).toBe(true);
+    expect(hasText('put back the key it used')).toBe(true);
+  });
+
   it('turns connecting off at the limit, not counting the environment’s App', async () => {
     const twenty = Array.from({ length: 20 }, (_, index) => copyOfApp(index + 1));
     const environmentApp = sourceControlConnections[0];

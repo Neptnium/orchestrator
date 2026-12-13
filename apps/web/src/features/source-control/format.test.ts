@@ -5,7 +5,11 @@ import {
   type SourceControlConnection,
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
-import { ENCRYPTION_KEY_FIX_TEXT } from '../project-settings/encryption-key';
+import {
+  ENCRYPTION_KEY_FIX_TEXT,
+  ENCRYPTION_KEY_ROTATION_TEXT,
+  RECREATE_SERVER_COMMAND,
+} from '../project-settings/encryption-key';
 import {
   GITHUB_APP_ID,
   GITHUB_PENDING_ID,
@@ -133,6 +137,31 @@ describe('status reasons', () => {
     );
     expect(texts[SOURCE_CONTROL_STATUS_REASONS.indexOf('key_unavailable')]).toContain(
       ENCRYPTION_KEY_FIX_TEXT,
+    );
+  });
+
+  it('sends a wrong key to rotation and a missing one to restoring it', () => {
+    const unreadable = SourceControlConnectionSchema.parse({
+      ...sample(GITHUB_APP_ID),
+      status: 'error',
+      statusReason: 'key_unavailable',
+    });
+    // The server has a key, but not the one that sealed the secrets.
+    const wrongKey = statusReasonText(unreadable, true);
+    expect(wrongKey).toContain('is not the one that sealed them');
+    expect(wrongKey).toContain(ENCRYPTION_KEY_ROTATION_TEXT);
+    expect(ENCRYPTION_KEY_ROTATION_TEXT).toContain('ORCH_ENVIRONMENT_PREVIOUS_KEYS');
+    expect(ENCRYPTION_KEY_ROTATION_TEXT).toContain(RECREATE_SERVER_COMMAND);
+    // No key (or not known yet): put the former key back before making a new one.
+    for (const available of [false, undefined]) {
+      expect(statusReasonText(unreadable, available)).toContain(ENCRYPTION_KEY_FIX_TEXT);
+    }
+    expect(ENCRYPTION_KEY_FIX_TEXT).toMatch(
+      /^If this server stored values or connections before, put back the key it used/,
+    );
+    expect(ENCRYPTION_KEY_FIX_TEXT).toContain(RECREATE_SERVER_COMMAND);
+    expect(RECREATE_SERVER_COMMAND).toBe(
+      'docker compose -f deploy/compose/docker-compose.yml up -d',
     );
   });
 

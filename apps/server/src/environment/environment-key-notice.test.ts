@@ -44,10 +44,11 @@ describe('start-up warning without ORCH_ENVIRONMENT_KEY', () => {
       'no ORCH_ENVIRONMENT_KEY',
       'project environment values',
       'source control connections (GitHub, GitLab)',
-      'openssl rand -base64 32',
+      'On an installation that stored them before, set the key it used: a new key cannot open them',
+      'For a first setup, set it to the output of "openssl rand -base64 32"',
       'ORCH_SECRETS_FILE, default .env.secrets at the repository root',
       'deploy/compose/.env does not reach the server',
-      'docker compose up -d',
+      'docker compose -f deploy/compose/docker-compose.yml up -d',
       'Back the key up',
       'README.md, "Encryption key"',
     ]) {

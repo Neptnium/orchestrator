@@ -53,6 +53,8 @@ export interface ConnectionCardProps {
   onChecked: (connection: SourceControlConnection) => void;
   /** Asks to remove it. */
   onRemove: () => void;
+  /** Whether the server has an encryption key; undefined while not known. */
+  encryptionAvailable?: boolean;
   /**
    * The GitLab connect form is authorizing this connection (the browser may
    * leave at any moment): its Authorize and Check now wait.
@@ -76,11 +78,12 @@ export function ConnectionCard({
   highlighted,
   onChecked,
   onRemove,
+  encryptionAvailable,
   handoff = false,
 }: ConnectionCardProps) {
   const titleId = useId();
   const label = providerLabel(connection.provider);
-  const reason = statusReasonText(connection);
+  const reason = statusReasonText(connection, encryptionAvailable);
   const details = connection.details;
   const offers = capabilityLabels(connection);
   const [leaving, setLeaving] = useState(false);

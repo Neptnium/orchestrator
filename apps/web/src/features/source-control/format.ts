@@ -19,7 +19,10 @@ import {
   type StartGitHubAppRequest,
 } from '@app/protocol';
 import type { StatusTone } from '../../ui/tone';
-import { ENCRYPTION_KEY_FIX_TEXT } from '../project-settings/encryption-key';
+import {
+  ENCRYPTION_KEY_FIX_TEXT,
+  ENCRYPTION_KEY_ROTATION_TEXT,
+} from '../project-settings/encryption-key';
 
 /*
  * Words of the source control page (docs/protocol.md, "Source control"):
@@ -60,10 +63,17 @@ export const STATUS_TONES: Readonly<Record<SourceControlConnectionStatus, Status
  * Explains why a connection is not connected, and what the admin does.
  *
  * @param connection - The connection.
+ * @param encryptionAvailable - Whether the server has an encryption key
+ *   (`SourceControlOptions.encryptionAvailable`), undefined when not known:
+ *   secrets it cannot open with a key of its own were sealed with another
+ *   key, which rotation recovers; without one, the former key goes back.
  * @returns The sentence for a reason this client knows; else the server's
  *   message; null when the connection is connected.
  */
-export function statusReasonText(connection: SourceControlConnection): string | null {
+export function statusReasonText(
+  connection: SourceControlConnection,
+  encryptionAvailable?: boolean,
+): string | null {
   if (connection.statusReason === null) return null;
   const label = providerLabel(connection.provider);
   switch (connection.statusReason) {
@@ -80,7 +90,9 @@ export function statusReasonText(connection: SourceControlConnection): string | 
     case 'authorization_revoked':
       return `${label} refused to renew the authorization: it was revoked. Authorize again.`;
     case 'key_unavailable':
-      return `The server cannot open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is missing, or is not the one that sealed them. ${ENCRYPTION_KEY_FIX_TEXT}`;
+      return encryptionAvailable === true
+        ? `The server cannot open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is not the one that sealed them. ${ENCRYPTION_KEY_ROTATION_TEXT}`
+        : `The server cannot open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is missing, or is not the one that sealed them. ${ENCRYPTION_KEY_FIX_TEXT}`;
     case 'host_unavailable':
       return `${label} did not answer at the last check. The next successful check clears this.`;
     default:

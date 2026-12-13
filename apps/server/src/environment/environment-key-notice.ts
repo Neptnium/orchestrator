@@ -13,17 +13,20 @@ import { ENVIRONMENT_KEY_VARIABLE, type EnvironmentKeys } from './environment-ci
 
 /**
  * Message of the start-up warning of a server without `ORCH_ENVIRONMENT_KEY`:
- * what cannot be stored, how to make a key, where it goes (with Docker
- * Compose: the secrets file, not the compose `.env`), that the server must be
- * recreated, to back it up, and where the details are. It never holds a key.
+ * what cannot be stored, which key to set (the one it used before, if it
+ * stored data: a new key cannot open it; a new one only for a first setup),
+ * where it goes (with Docker Compose: the secrets file, not the compose
+ * `.env`), that the server must be recreated, to back it up, and where the
+ * details are. It never holds a key.
  */
 export const MISSING_ENVIRONMENT_KEY_WARNING =
   `no ${ENVIRONMENT_KEY_VARIABLE}: project environment values and source control connections ` +
-  '(GitHub, GitLab) cannot be stored. Set it to the output of "openssl rand -base64 32" in the ' +
-  "server's environment: with Docker Compose, in the secrets file (ORCH_SECRETS_FILE, default " +
-  '.env.secrets at the repository root; deploy/compose/.env does not reach the server), then ' +
-  'recreate the server with "docker compose up -d" (a restart keeps the old environment). ' +
-  'Back the key up. See README.md, "Encryption key".';
+  '(GitHub, GitLab) cannot be stored. On an installation that stored them before, set the key ' +
+  'it used: a new key cannot open them. For a first setup, set it to the output of ' +
+  '"openssl rand -base64 32". With Docker Compose, put it in the secrets file (ORCH_SECRETS_FILE, ' +
+  'default .env.secrets at the repository root; deploy/compose/.env does not reach the server), ' +
+  'then recreate the server with "docker compose -f deploy/compose/docker-compose.yml up -d" ' +
+  '(a restart keeps the old environment). Back the key up. See README.md, "Encryption key".';
 
 /**
  * Logs {@link MISSING_ENVIRONMENT_KEY_WARNING}, once, when the server has no
