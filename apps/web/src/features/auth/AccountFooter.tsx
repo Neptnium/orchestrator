@@ -1,5 +1,6 @@
+import { PERSONAL_TOKENS_SETTINGS_PAGE_PATH } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { Button } from '../../ui/Button';
 import { logout } from './api';
 import { meQuery } from './queries';
@@ -23,10 +24,15 @@ export function AccountFooter() {
   });
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1">
-      <span className="clip min-w-0 flex-1 px-2.5 text-secondary text-ink-3" title={me?.email}>
-        <span className="sr-only">Signed in as </span>
+      <Link
+        to={PERSONAL_TOKENS_SETTINGS_PAGE_PATH}
+        aria-label="User settings"
+        className="clip hov min-w-0 flex-1 rounded-control px-2.5 py-2 text-secondary text-ink-3 no-underline"
+        title={me?.email}
+        activeProps={{ className: 'bg-surface-2 text-ink!' }}
+      >
         {me?.email}
-      </span>
+      </Link>
       <Button
         onClick={() => {
           mutation.mutate();

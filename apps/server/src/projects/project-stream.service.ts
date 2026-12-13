@@ -1,6 +1,7 @@
+import type { AuthedRequest } from '../auth/auth.guard.js';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { NO_PROJECT, type ProjectScope } from '@app/protocol';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -42,13 +43,21 @@ export class ProjectStreamService {
    * @throws UnauthorizedException when the session cookie is absent.
    */
   async serve(
-    request: Request,
+    request: AuthedRequest,
     response: Response,
     actor: Actor,
     scope: ProjectScope,
   ): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
-    if (token === undefined || token === '') throw new UnauthorizedException();
+    const authorized =
+      request.bearerStillValid ??
+      (async () =>
+        token !== undefined &&
+        token !== '' &&
+        (await this.auth.userForToken(token))?.id === actor.id);
+    if (request.bearerStillValid === undefined && (token === undefined || token === '')) {
+      throw new UnauthorizedException();
+    }
     if (response.destroyed) return;
     response.status(200);
     response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -65,7 +74,7 @@ export class ProjectStreamService {
         return { ...read, project: read.project === null ? null : toProject(read.project) };
       },
       readSessions: (ids) => this.sessions.readSessions(actor, scope, ids),
-      authorized: async () => (await this.auth.userForToken(token))?.id === actor.id,
+      authorized,
     };
     const unsubscribe: (() => void)[] = [];
     const stream = new ProjectStream(

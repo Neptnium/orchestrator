@@ -56,6 +56,9 @@ const SSO_SECRETS_INFO = 'sso-secrets-v1';
 /** HKDF info string of the key that seals issue tracker credentials. */
 const ISSUE_TRACKER_SECRETS_INFO = 'issue-tracker-secrets-v1';
 
+/** HKDF info string for webhook destinations and signing secrets. */
+const OUTGOING_WEBHOOKS_INFO = 'outgoing-webhooks-v1';
+
 /**
  * What a sealed value is for: each purpose has its own derived key.
  *
@@ -67,7 +70,8 @@ const ISSUE_TRACKER_SECRETS_INFO = 'issue-tracker-secrets-v1';
  * `chat_notifications`: chat destinations. `issue_tracker`: the credentials
  * of project issue trackers. `sandbox_registry`: project registry logins.
  * `sso`: the client secrets of identity providers and the PKCE verifiers of
- * sign-ins in progress.
+ * sign-ins in progress. `outgoing_webhooks`: the receiver URL and signing
+ * secret.
  */
 export type SealPurpose =
   | 'environment'
@@ -76,7 +80,8 @@ export type SealPurpose =
   | 'chat_notifications'
   | 'issue_tracker'
   | 'sandbox_registry'
-  | 'sso';
+  | 'sso'
+  | 'outgoing_webhooks';
 
 /** Keys derived from a configured secret to seal values for each purpose. */
 export interface EnvironmentKey {
@@ -96,6 +101,8 @@ export interface EnvironmentKey {
   readonly sandboxRegistryKey: Buffer;
   /** The AES-256 key of single sign-on secrets, derived from the configured one. */
   readonly ssoKey: Buffer;
+  /** The AES-256 key for outgoing webhook configuration. */
+  readonly outgoingWebhooksKey: Buffer;
 }
 
 /** The keys of a server: one that seals, and every one that may open. */
@@ -142,6 +149,7 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
   const issueTrackerKey = derive(ISSUE_TRACKER_SECRETS_INFO);
   const sandboxRegistryKey = derive(SANDBOX_REGISTRY_SECRETS_INFO);
   const ssoKey = derive(SSO_SECRETS_INFO);
+  const outgoingWebhooksKey = derive(OUTGOING_WEBHOOKS_INFO);
   raw.fill(0);
   return {
     id,
@@ -152,6 +160,7 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
     issueTrackerKey,
     sandboxRegistryKey,
     ssoKey,
+    outgoingWebhooksKey,
   };
 }
 
@@ -234,6 +243,8 @@ function purposeKey(key: EnvironmentKey, purpose: SealPurpose): Buffer {
       return key.sandboxRegistryKey;
     case 'sso':
       return key.ssoKey;
+    case 'outgoing_webhooks':
+      return key.outgoingWebhooksKey;
   }
 }
 
