@@ -921,6 +921,60 @@ describe('discovery and the stored copy', () => {
       sync_error_kind: 'unsupported',
     });
   });
+
+  it('reads a repository again once a connection for its host commits, even one begun before', async () => {
+    const late = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'late host',
+      repoUrl: 'https://late.example.org/acme/tool',
+    });
+    const session = await stack.api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'late host',
+      projectId: late.id,
+    });
+    const row = await syncNow(session.id);
+    expect(row).toMatchObject({ next_sync_at: null, sync_error_kind: 'unsupported' });
+    // A connection for that host whose transaction began 20 s before the sync
+    // stored its result, and committed after: its `updated_at` is earlier.
+    const connectionId = randomUUID();
+    await stack.db
+      .insertInto('source_control_connections')
+      .values({
+        id: connectionId,
+        provider: 'github',
+        vcs: 'git',
+        base_url: 'https://late.example.org',
+        display_name: 'late',
+        status: 'connected',
+        status_reason: null,
+        details: JSON.stringify({}),
+        capabilities: JSON.stringify([]),
+        limitations: JSON.stringify([]),
+        reach: null,
+        created_at: sql<Date>`${row.sync_error_at}::timestamptz - interval '20 seconds'`,
+        updated_at: sql<Date>`${row.sync_error_at}::timestamptz - interval '20 seconds'`,
+      })
+      .execute();
+    try {
+      // Within a minute of the result the row waits: a transaction may still commit.
+      await stack.sync.tick();
+      expect((await existingRow(session.id)).next_sync_at).toBeNull();
+      // Two minutes later.
+      await sql`update pull_requests set sync_error_at = sync_error_at - interval '2 minutes' where session_id = ${session.id}`.execute(
+        stack.db,
+      );
+      await sql`update source_control_connections set updated_at = updated_at - interval '2 minutes' where id = ${connectionId}`.execute(
+        stack.db,
+      );
+      await stack.sync.tick();
+      expect((await existingRow(session.id)).next_sync_at).not.toBeNull();
+      await settle(session.id);
+    } finally {
+      await stack.db
+        .deleteFrom('source_control_connections')
+        .where('id', '=', connectionId)
+        .execute();
+    }
+  });
 });
 
 describe('state mapping onto the protocol enums', () => {

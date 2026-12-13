@@ -119,6 +119,13 @@ const UNREADABLE = 'unreadable';
 /** Largest random delay added to a wait after a failure, to spread retries. */
 const BACKOFF_JITTER_MS = 5_000;
 
+/**
+ * How far a connection's change may precede a row's `unsupported` result and
+ * still wake it, in seconds: longer than a transaction that stores a
+ * connection.
+ */
+const UNSERVED_WAKE_MARGIN_SECONDS = 60;
+
 /** Longest error text stored with a row, in characters. */
 const MAX_ERROR_LENGTH = 500;
 
@@ -429,6 +436,14 @@ export class PullRequestSyncService {
    * (`unsupported`), when a connection was created or changed since: it may
    * serve them now. A read that finds the repository elsewhere again costs
    * one request.
+   *
+   * @remarks
+   * A connection's `updated_at` is its transaction's start, which can be
+   * earlier than the time a sync stored `unsupported` while it committed
+   * after the sync read the connections. So the comparison allows
+   * {@link UNSERVED_WAKE_MARGIN_SECONDS}, and a row waits that long after
+   * its result before it is woken: once the margin has passed, its next
+   * result is later than the connection's change, and it is woken once.
    */
   private async wakeUnconfigured(): Promise<void> {
     await sql`
@@ -437,9 +452,11 @@ export class PullRequestSyncService {
       where pr.sync_error_kind = 'unsupported'
         and pr.repo_owner is not null
         and pr.next_sync_at is null
+        and pr.sync_error_at < now() - make_interval(secs => ${UNSERVED_WAKE_MARGIN_SECONDS})
         and exists (
           select 1 from source_control_connections c
-          where c.removed_at is null and c.updated_at > pr.sync_error_at
+          where c.removed_at is null
+            and c.updated_at > pr.sync_error_at - make_interval(secs => ${UNSERVED_WAKE_MARGIN_SECONDS})
         )
     `.execute(this.db);
   }
