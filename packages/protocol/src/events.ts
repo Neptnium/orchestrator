@@ -63,6 +63,10 @@ import {
   ToolFileLinesSchema,
   ToolPathSchema,
 } from './timeline.js';
+import {
+  SessionContinuationLinkPayloadSchema,
+  SessionTransferredPayloadSchema,
+} from './session-handoff.js';
 import { usageSnapshotShape } from './usage.js';
 
 /*
@@ -131,6 +135,10 @@ export const EventPayloadSchemas = {
     /** Approval mode at creation; absent: `DEFAULT_APPROVAL_MODE`. */
     approvalMode: ApprovalModeSchema.optional(),
   }),
+  /** A committed ownership change, sequenced by the runner or during termination. */
+  'session.transferred': SessionTransferredPayloadSchema,
+  'session.continued_from': SessionContinuationLinkPayloadSchema,
+  'session.continued_in': SessionContinuationLinkPayloadSchema,
   /** Written by the server before attaching the conversation to a new sandbox. */
   'session.restarted': SessionRestartedPayloadSchema,
   /** Written by the runner once the workspace is prepared and the driver started. */
@@ -691,6 +699,8 @@ export const SESSION_EVENT_TYPES = Object.keys(EventPayloadSchemas) as SessionEv
  * single `seq` order without coordination (see DECISIONS.md).
  */
 export const SERVER_EVENT_TYPES = [
+  'session.continued_from',
+  'session.continued_in',
   'session.created',
   'session.restarted',
   'session.history_incomplete',

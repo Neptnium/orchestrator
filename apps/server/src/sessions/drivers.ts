@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import {
   AGENT_DRIVER_IDS,
   MODEL_GATEWAY_API_OF_DRIVER,
@@ -178,6 +179,28 @@ export async function driverAvailabilityFor(
       return { ...driver, available: true, reason: null };
     return driver.available ? driver : { ...driver, reason: CLAUDE_CODE_NO_ACCOUNT };
   });
+}
+
+/**
+ * Refuses to start or transfer a session when its owner cannot run the selected driver.
+ * @param drivers - The prospective owner's driver availability.
+ * @param driverId - The selected driver.
+ * @param suffix - Optional guidance to append to the refusal reason.
+ * @returns The available driver.
+ * @throws ConflictException when the driver is unavailable.
+ */
+export function requireAvailableDriver(
+  drivers: readonly DriverInfo[],
+  driverId: string,
+  suffix = '',
+): DriverInfo {
+  const driver = drivers.find(({ id }) => id === driverId);
+  if (driver?.available !== true) {
+    throw new ConflictException(
+      `${driver?.reason ?? `Driver ${driverId} is not available`}${suffix}`,
+    );
+  }
+  return driver;
 }
 
 /**

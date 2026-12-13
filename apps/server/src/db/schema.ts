@@ -14,6 +14,7 @@ import type { NotificationTables } from '../notifications/notification-tables.js
 import type { ColumnType, Generated, Selectable } from 'kysely';
 import type {
   AgentAccountAgent,
+  Continuation,
   AgentAccountKind,
   AgentKeyProvider,
   ModelGatewayApi,
@@ -354,6 +355,8 @@ export interface SessionsTable {
   sandbox_id: string | null;
   name: string;
   driver: string;
+  /** True once Codex uses the gateway, false if a local login may exist, null before credential lookup. */
+  codex_gateway_only: Generated<boolean | null>;
   repo_url: string | null;
   model: Generated<string | null>;
   model_gateway_api: Generated<ModelGatewayApi | null>;
@@ -1064,6 +1067,19 @@ export interface AttachmentOrganizationUsageTable {
   last_used_at: GeneratedTimestamp;
 }
 
+/** Table `session_continuations`: one current draft or successor per source. */
+export interface SessionContinuationsTable {
+  source_id: string;
+  id: string;
+  command_id: string;
+  start_seq: number;
+  ready_seq: number | null;
+  note: string | null;
+  successor_id: string | null;
+  status: Continuation['status'];
+  error: string | null;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
   runner_ca: {
@@ -1107,6 +1123,7 @@ export interface Database extends NotificationTables {
   sandboxes: SandboxesTable;
   runner_tokens: RunnerTokensTable;
   sessions: SessionsTable;
+  session_continuations: SessionContinuationsTable;
   session_events: SessionEventsTable;
   runner_commands: RunnerCommandsTable;
   driver_model_catalogs: DriverModelCatalogsTable;

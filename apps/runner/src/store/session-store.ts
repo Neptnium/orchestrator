@@ -83,6 +83,7 @@ export const SessionStateSchema = z.object({
     branch: GitBranchNameSchema.optional(),
     /** Branch to start `branch` from; absent: the cloned one. */
     baseBranch: GitRefNameSchema.optional(),
+    requireBranch: z.literal(true).optional(),
   }),
   /** True once the attach procedure (workspace and driver start) finished, successfully or not. */
   attached: z.boolean(),
@@ -109,6 +110,10 @@ export const SessionStateSchema = z.object({
    */
   pendingComposerEvent: z
     .discriminatedUnion('type', [
+      z.object({
+        type: z.literal('session.transferred'),
+        payload: EventPayloadSchemas['session.transferred'],
+      }),
       z.object({
         type: z.literal('session.configured'),
         payload: EventPayloadSchemas['session.configured'],
@@ -142,6 +147,7 @@ export const SessionStateSchema = z.object({
       userMessageCommandIds: z.array(z.string()),
       cancelledPromptIds: z.array(z.string()).optional(),
       configuredCommandIds: z.array(z.string()).optional(),
+      transferredCommandId: IdSchema.optional(),
       lastModelReport: EventPayloadSchemas['agent.models'].nullable().optional(),
       openTaskIds: z.array(z.string()).optional(),
       browserOpen: z.boolean().optional(),
@@ -228,6 +234,7 @@ export interface LogSummary {
   lastPushedHead: string | null;
   /** Command ids of the `pull_request.linked` and `pull_request.failed` events. */
   pullRequestCommandIds: Set<string>;
+  transferredCommandId: string | undefined;
   /**
    * Turns that have a `review.submitted`. Not in the compaction checkpoint:
    * a turn never outlives its process (a restart closes it).
@@ -638,6 +645,10 @@ export class SessionStore {
           summary.configuredCommandIds.has(pending.payload.commandId)
             ? [pending.payload.commandId]
             : [],
+        ...(pending?.type === 'session.transferred' &&
+        pending.payload.commandId === summary.transferredCommandId
+          ? { transferredCommandId: pending.payload.commandId }
+          : {}),
         lastModelReport: summary.lastModelReport,
         openTaskIds: [...summary.openTaskIds],
         ...(summary.browserOpen ? { browserOpen: true } : {}),
@@ -1098,6 +1109,7 @@ function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary 
     branchCreated: checkpoint?.branchCreated ?? null,
     lastPushedHead: checkpoint?.lastPushedHead ?? null,
     pullRequestCommandIds: new Set(checkpoint?.pullRequestCommandIds),
+    transferredCommandId: checkpoint?.transferredCommandId,
     reviewSubmittedTurnIds: new Set(),
   };
 }
@@ -1170,6 +1182,9 @@ function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
       break;
     case 'branch.pushed':
       summary.lastPushedHead = event.payload.headCommit;
+      break;
+    case 'session.transferred':
+      summary.transferredCommandId = event.payload.commandId;
       break;
     case 'pull_request.linked':
     case 'pull_request.failed':

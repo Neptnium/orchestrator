@@ -49,6 +49,7 @@ import {
   RecoveryWorkspacesSchema,
   SESSION_RECOVERY_CAPABILITY,
 } from './recovery.js';
+import { SessionTransferredPayloadSchema } from './session-handoff.js';
 import { SessionRoleSchema } from './session-meta.js';
 import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
 
@@ -175,6 +176,7 @@ export const RUNNER_CAPABILITIES = [
   'project.mcp',
   'artifacts',
   'automation.prompts',
+  'session.transfer',
   'command.receipts',
   'agent_credential.fetch',
   'model_gateway',
@@ -235,6 +237,8 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     branch: GitBranchNameSchema.optional(),
     /** Branch to start `branch` from; absent: the repository's default branch. */
     baseBranch: GitRefNameSchema.optional(),
+    /** A continuation must successfully check out its branch before becoming ready. */
+    requireBranch: z.literal(true).optional(),
     /**
      * The session's role; absent: `worker`. A runner announcing
      * `orchestrator.tools` gives the agent of an `orchestrator` session the
@@ -250,6 +254,12 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
      * before the agent starts, and the cleanup when detached.
      */
     scripts: RunnerScriptsSchema.optional(),
+  }),
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.transfer'),
+    ...SessionTransferredPayloadSchema.omit({ commandId: true }).shape,
+    conversationContext: OrchestratorRestartContextSchema.optional(),
   }),
   z.object({
     ...commandBase,

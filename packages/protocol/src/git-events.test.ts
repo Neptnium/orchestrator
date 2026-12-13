@@ -100,6 +100,8 @@ describe('who writes the new events', () => {
       expect(isTerminalEventType(type)).toBe(false);
     }
     expect(SERVER_EVENT_TYPES).toEqual([
+      'session.continued_from',
+      'session.continued_in',
       'session.created',
       'session.restarted',
       'session.history_incomplete',

@@ -430,6 +430,7 @@ export class ReviewsService {
       isTerminalSessionStatus(worker.status) ||
       !acceptsDelivery ||
       (await this.commands.findDetach(tx, worker.id)) !== undefined ||
+      (await this.commands.isContinuing(tx, worker.id)) ||
       !(
         sandbox.runner_capabilities.includes('prompt.source') ||
         sandbox.runner_capabilities.includes('reviews')

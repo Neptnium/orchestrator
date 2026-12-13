@@ -172,6 +172,8 @@ import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { CommandsService } from './sessions/commands.service.js';
 import { SessionStreamService } from './sessions/session-stream.service.js';
 import { DriversController } from './sessions/drivers.controller.js';
+import { SessionHandoffController } from './sessions/session-handoff.controller.js';
+import { SessionHandoffService } from './sessions/session-handoff.service.js';
 import { SessionsController } from './sessions/sessions.controller.js';
 import { WorkspaceController } from './sessions/workspace.controller.js';
 import { SessionsService } from './sessions/sessions.service.js';
@@ -234,6 +236,7 @@ export class AppModule {
         ArtifactsController,
         AutomationsController,
         SessionsController,
+        SessionHandoffController,
         WorkspaceController,
         ProjectsController,
         OrchestratorController,
@@ -340,6 +343,7 @@ export class AppModule {
         RepositoryGrantsService,
         RepositoryGrantMigration,
         EventLogService,
+        SessionHandoffService,
         CommandsService,
         JobsService,
         BlobCleanupService,

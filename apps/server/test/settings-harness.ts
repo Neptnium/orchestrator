@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type {
+  Continuation,
   CreateProjectRequest,
   CreateSessionRequest,
   EventBody,
@@ -232,4 +233,40 @@ export function waitForStatus(
     const session = await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`);
     return session.status === status ? session : undefined;
   }, `session ${status}`);
+}
+
+/**
+ * Requests a note, writes the scripted response and starts a successor.
+ * The successor stays unconnected so the source remains available to background jobs.
+ * @param api - Session owner's client.
+ * @param runner - Source session's scripted runner.
+ * @param sessionId - Source worker.
+ * @param nextSeq - Source runner's next event sequence.
+ */
+export async function startHandoffContinuation(
+  api: ApiClient,
+  runner: FakeRunner,
+  sessionId: string,
+  nextSeq: number,
+): Promise<void> {
+  const path = `/api/sessions/${sessionId}/handoff/continuation`;
+  const draft = await api.json<Continuation>('POST', path);
+  const prompt = await runner.nextCommand('session.prompt');
+  const note = 'Continue from the pushed branch.';
+  await runner.emit(sessionId, nextSeq, [
+    { type: 'user.message', payload: { commandId: prompt.commandId, text: prompt.text } },
+    { type: 'turn.started', payload: { turnId: 'handoff-note', commandId: prompt.commandId } },
+    { type: 'assistant.delta', payload: { turnId: 'handoff-note', messageId: 'note', text: note } },
+    {
+      type: 'turn.completed',
+      payload: { turnId: 'handoff-note', stopReason: 'end_turn', usage: null },
+    },
+  ]);
+  const started = await api.json<Continuation>('POST', `${path}/start`, {
+    draftId: draft.id,
+    note,
+    driver: 'fake',
+    model: null,
+  });
+  expect(started.status).toBe('starting');
 }

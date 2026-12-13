@@ -7,6 +7,7 @@ import {
   type SessionActivity,
   type SessionStatus,
 } from '@app/protocol';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { errorMessage } from '../../lib/http';
@@ -17,6 +18,7 @@ import { useStickToBottom } from '../../lib/use-stick-to-bottom';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { useShellLayout } from '../../shell/layout';
 import { SessionAccessContext } from '../../lib/session-access';
+import { meQuery } from '../auth/queries';
 import { useProjectAccess } from '../projects/queries';
 import { SidePanel, SidePanelSheet, SidePanelSwitches } from '../../shell/SidePanel';
 import { TopBar } from '../../shell/TopBar';
@@ -30,6 +32,7 @@ import { unstartedPrompts } from './composer/queue';
 import { SessionComposer } from './composer/SessionComposer';
 import { NewTaskButton } from './NewTaskButton';
 import { useWorkspaceAutoRefresh } from './panels/files/use-workspace-refresh';
+import { SessionHandoffMenu } from './SessionHandoffMenu';
 import { SessionActivityIcon } from './SessionActivityIcon';
 import { useBlockItems, withBlockItems } from './timeline/chat-blocks';
 import { ChatTimeline, type QueuedPrompt } from './timeline/ChatTimeline';
@@ -244,6 +247,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
   const { session, error, events, replayThrough, timeline, status, activity, streamState } =
     useLiveSession(sessionId);
   const access = useProjectAccess(session?.projectId);
+  const { data: user } = useQuery(meQuery());
   const promptReason = access('session.prompt');
   useWorkspaceAutoRefresh(sessionId);
   // The server refuses input from a stop request on, before the status says
@@ -293,6 +297,14 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
     document.title = `${title} · ${APP_DISPLAY_NAME}`;
   }, [title]);
 
+  const handoff =
+    session?.role === 'worker' &&
+    session.projectId !== null &&
+    session.ownerId !== undefined &&
+    access('session.handoff') === null &&
+    (session.ownerId === user?.id || access('project.settings.edit') === null) ? (
+      <SessionHandoffMenu session={session} status={controlStatus} />
+    ) : null;
   const topBar = isMobile ? (
     <PhoneHeader
       sessionId={sessionId}
@@ -301,7 +313,12 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
       activity={activity}
       driver={session?.driver}
       sheetOpen={sheetOpen}
-      actions={headerActions}
+      actions={
+        <>
+          {headerActions}
+          {handoff}
+        </>
+      }
       onOpenSheet={() => {
         setSheetOpen(true);
       }}
@@ -313,6 +330,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
       end={
         <>
           {headerActions}
+          {handoff}
           <SidePanelSwitches sessionId={sessionId} />
         </>
       }

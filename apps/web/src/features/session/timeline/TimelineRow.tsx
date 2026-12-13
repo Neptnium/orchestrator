@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router';
 import { memo, useId, useState } from 'react';
 import { describeTerminal, formatDuration } from '../../../lib/format';
 import { Icon, type IconName } from '../../../ui/Icon';
@@ -35,6 +36,7 @@ const NOTE_ICONS: Record<NoteKind, IconName> = {
   detached: 'info',
   history: 'info',
   network: 'shield',
+  handoff: 'arrow-right',
 };
 
 /**
@@ -47,7 +49,17 @@ const NOTE_ICONS: Record<NoteKind, IconName> = {
 function NoteLine({ item }: { item: NoteItem }) {
   return (
     <CollapsedLine icon={<Icon name={NOTE_ICONS[item.noteKind]} size={15} />}>
-      {item.text}
+      {item.sessionLink === undefined ? (
+        item.text
+      ) : (
+        <Link
+          to="/sessions/$sessionId"
+          params={{ sessionId: item.sessionLink }}
+          className="text-ink-2 underline"
+        >
+          {item.text}
+        </Link>
+      )}
       {item.detail !== null && (
         <span className="mono ml-2 text-code text-ink-3" title={item.detail}>
           {item.detail}

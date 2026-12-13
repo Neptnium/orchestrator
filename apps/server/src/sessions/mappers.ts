@@ -52,6 +52,7 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
 export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
   return {
     id: row.id,
+    ownerId: row.owner_id,
     name: row.name,
     status: row.status,
     driver: row.driver as AgentDriverId,

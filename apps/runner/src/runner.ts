@@ -86,6 +86,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'reviews',
   'orchestrator.prompts',
   'automation.prompts',
+  'session.transfer',
   'scripts',
   'sandbox.sleep',
   'environment',
@@ -1094,6 +1095,7 @@ export class Runner {
           effort: command.effort,
           approvalMode: command.approvalMode,
           ...(command.branch === undefined ? {} : { branch: command.branch }),
+          ...(command.requireBranch === undefined ? {} : { requireBranch: command.requireBranch }),
           ...(command.baseBranch === undefined ? {} : { baseBranch: command.baseBranch }),
           ...(command.role === 'orchestrator' && command.conversationContext !== undefined
             ? { conversationContext: command.conversationContext }

@@ -1,5 +1,9 @@
 import {
   CommandAcceptedSchema,
+  ContinuationSchema,
+  HandoffReceiverSchema,
+  type ContinueSessionRequest,
+  type TransferSessionRequest,
   DriverInfoSchema,
   SessionDetailSchema,
   SessionSummarySchema,
@@ -42,6 +46,7 @@ function sessionPath(sessionId: string, suffix = ''): string {
  */
 export function fetchSessions(organizationId?: string | null): Promise<SessionSummary[]> {
   const params = new URLSearchParams();
+  if (organizationId !== undefined && organizationId !== null) params.set('mine', 'true');
   if (organizationId === null) params.set('projectId', 'none');
   else if (organizationId !== undefined) params.set('organizationId', organizationId);
   const query = params.toString();
@@ -155,3 +160,22 @@ export function deleteSession(sessionId: string): Promise<void> {
 export function sessionStreamPath(sessionId: string, after = 0): string {
   return sessionPath(sessionId, after > 0 ? `/stream?after=${after}` : '/stream');
 }
+
+/** Handoff routes relative to their source session. */
+export const sessionHandoffApi = {
+  receivers: (sessionId: string) =>
+    apiJson('GET', sessionPath(sessionId, '/handoff/receivers'), HandoffReceiverSchema.array()),
+  transfer: (sessionId: string, input: TransferSessionRequest) =>
+    apiJson('POST', sessionPath(sessionId, '/handoff/transfer'), CommandAcceptedSchema, input),
+  continuation: (sessionId: string) =>
+    apiJson('GET', sessionPath(sessionId, '/handoff/continuation'), ContinuationSchema.nullable()),
+  requestNote: (sessionId: string) =>
+    apiJson('POST', sessionPath(sessionId, '/handoff/continuation'), ContinuationSchema),
+  continue: (sessionId: string, input: ContinueSessionRequest) =>
+    apiJson(
+      'POST',
+      sessionPath(sessionId, '/handoff/continuation/start'),
+      ContinuationSchema,
+      input,
+    ),
+};

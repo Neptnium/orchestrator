@@ -586,7 +586,9 @@ export class OrchestratorToolsService implements OnModuleDestroy {
         true,
       );
       const sandboxId = worker.sandbox_id;
-      if (sandboxId === null) throw new ToolRefusal('worker_closed');
+      if (sandboxId === null || (await this.commands.isContinuing(tx, worker.id))) {
+        throw new ToolRefusal('worker_closed');
+      }
       const sandbox = await tx
         .selectFrom('sandboxes')
         .select(['runner_capabilities', 'runner_last_seen_at'])

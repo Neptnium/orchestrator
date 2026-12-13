@@ -49,6 +49,7 @@ import {
   notificationsFor,
   subscribeToTestPush,
 } from './notification-fixtures.js';
+import { startHandoffContinuation } from './settings-harness.js';
 
 const HEAD = 'a'.repeat(40);
 const NEW_HEAD = 'b'.repeat(40);
@@ -900,6 +901,25 @@ it('settles completed review effects when the usage budget blocks automatic deli
   } finally {
     await clear();
   }
+});
+
+it('finishes review effects without delivering comments while a successor starts', async () => {
+  const worker = await newWorker();
+  const runner = await ready(worker.id, ['prompt.source']);
+  const run = await request(worker);
+  await startHandoffContinuation(api, runner, worker.id, 3);
+
+  expect((await finish(run)).delivery).toBeNull();
+  const reconciled = await waitFor(async () => {
+    const row = await db()
+      .selectFrom('review_runs')
+      .select(['effects_at', 'delivery_command_id'])
+      .where('id', '=', run.id)
+      .executeTakeFirst();
+    return row?.effects_at == null ? undefined : row;
+  }, 'review completion effects to finish');
+  expect(reconciled.delivery_command_id).toBeNull();
+  await expectConflict(api.request('POST', runPath(run, '/deliver')), 'session_closed');
 });
 
 it('delivers automatically once, with bounded text and a durable command and notification across restart', async () => {

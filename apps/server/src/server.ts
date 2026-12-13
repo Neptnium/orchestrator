@@ -36,6 +36,7 @@ import { DataExports } from './data-lifecycle/data-exports.js';
 import { DataRetentionWorker } from './data-lifecycle/data-retention.js';
 import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
+import { SessionHandoffService } from './sessions/session-handoff.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { ChatDeliveryService } from './notifications/chat-delivery.service.js';
@@ -221,6 +222,7 @@ export async function startServer(
   await grantMigration.seed();
   const jobs = app.get(JobsService);
   await jobs.start();
+  await app.get(SessionHandoffService).start();
   await modelGateway.start();
   await app.get(NotificationsService).start();
   await app.get(BudgetRollups).start();

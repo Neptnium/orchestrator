@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import type { RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
 import {
@@ -66,6 +66,22 @@ export class CommandsService {
       .where('kind', '=', 'session.detach')
       .orderBy('position', 'desc')
       .executeTakeFirst();
+  }
+
+  /**
+   * Checks whether a continuation has fenced the source session against prompts.
+   * @param tx - Transaction holding a lock on the session that conflicts with handoff.
+   * @param sessionId - Session that might be continuing.
+   * @returns True once a successor starts, or when the handoff has completed.
+   */
+  async isContinuing(tx: DbOrTx, sessionId: string): Promise<boolean> {
+    const continuation = await tx
+      .selectFrom('session_continuations')
+      .select('source_id')
+      .where('source_id', '=', sessionId)
+      .where('status', 'in', ['starting', 'continued'])
+      .executeTakeFirst();
+    return continuation !== undefined;
   }
 
   /**
@@ -142,6 +158,16 @@ export class CommandsService {
     sandboxId: string,
     body: Extract<NewRunnerCommand, { kind: 'session.prompt' }>,
   ): Promise<RunnerCommand | BudgetRefusal> {
+    // Handoff takes FOR UPDATE. Prompt producers can share the row lock,
+    // including orchestrator tool calls that already hold a share lock.
+    await tx
+      .selectFrom('sessions')
+      .select('id')
+      .where('id', '=', body.sessionId)
+      .forShare()
+      .executeTakeFirst();
+    if (await this.isContinuing(tx, body.sessionId))
+      throw new ConflictException('This session is continuing in a new session');
     const subject = await budgetSubject(tx, body.sessionId);
     const refusal = subject === undefined ? null : await findBudgetRefusal(tx, subject);
     if (refusal !== null) return refusal;

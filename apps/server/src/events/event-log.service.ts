@@ -4,6 +4,7 @@ import {
   type EventBody,
   type EventsPage,
   isServerEventType,
+  isTerminalEventType,
   isTerminalSessionStatus,
   nextSessionActivity,
   nextSessionStatus,
@@ -37,6 +38,11 @@ import {
   type RunnerGrantRefusal,
 } from '../sandboxes/runner-tokens.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import {
+  endHandoff,
+  outstandingTransfers,
+  projectHandoffEvent,
+} from '../sessions/handoff-projection.js';
 import { openSessionPermissions } from './pending-permissions.js';
 
 const HISTORY_BUDGET_EXCEEDED = 'Session history byte budget exceeded.';
@@ -131,12 +137,35 @@ export class EventLogService {
     sessionId: string,
     body: EventBody,
   ): Promise<SessionEvent | null> {
-    if (!isServerEventType(body.type)) {
+    if (!isServerEventType(body.type) && body.type !== 'session.transferred') {
       throw new Error(`Event type ${body.type} is not written by the server`);
     }
-    const session = await this.lockSession(tx, sessionId);
+    let session = await this.lockSession(tx, sessionId);
     if (session === undefined) throw new Error(`Session ${sessionId} not found`);
-    if (isTerminalSessionStatus(session.status) && body.type !== 'session.restarted') return null;
+    if (
+      isTerminalSessionStatus(session.status) &&
+      body.type !== 'session.restarted' &&
+      body.type !== 'session.continued_in'
+    )
+      return null;
+    if (isTerminalEventType(body.type)) {
+      for (const transfer of await outstandingTransfers(tx, sessionId)) {
+        await this.appendServerEvent(tx, sessionId, transfer);
+      }
+      const continuation = await tx
+        .selectFrom('session_continuations')
+        .select('successor_id')
+        .where('source_id', '=', sessionId)
+        .where('status', '=', 'continued')
+        .executeTakeFirst();
+      if (continuation?.successor_id != null) {
+        await this.appendServerEvent(tx, sessionId, {
+          type: 'session.continued_in',
+          payload: { sessionId: continuation.successor_id },
+        });
+      }
+      session = (await this.lockSession(tx, sessionId)) ?? session;
+    }
     const event = parseSessionEvent({
       seq: session.last_seq + 1,
       type: body.type,
@@ -160,6 +189,7 @@ export class EventLogService {
       projection,
     );
     await this.notifications.projectSessionEvent(tx, session, event, projection);
+    if (isTerminalEventType(event.type)) await endHandoff(tx, sessionId);
     return event;
   }
 
@@ -349,6 +379,16 @@ export class EventLogService {
             stopReason = 'clock_skew';
             break;
           }
+          if (event.type === 'session.transferred') {
+            const [transfer] = await outstandingTransfers(tx, sessionId, event.payload.commandId);
+            if (
+              transfer === undefined ||
+              !deepEqual(secrets.redactEventPayload(event.type, transfer.payload), event.payload)
+            ) {
+              rejected = 'Invalid transfer event';
+              break;
+            }
+          }
           // Offloaded only now: the sandbox owns the session, the session is
           // live and this seq is new, so no rejected or duplicate event can
           // replace the bytes of a committed one.
@@ -374,6 +414,7 @@ export class EventLogService {
           historyBytes += BigInt(bytes);
           if (event.type === 'usage.updated') usageEvents.push(event);
           if (stored.event.type === 'turn.completed') completedTurns.push(stored.event);
+          await projectHandoffEvent(tx, this.jobs, this.commands, sessionId, stored.event);
           const review = await this.reviews.apply(tx, session, stored.event);
           reviewWorkerId = review?.workerId ?? reviewWorkerId;
           notificationOwner = review?.notificationOwner ?? notificationOwner;
@@ -818,7 +859,11 @@ export class EventLogService {
         activity: projection.activity,
         last_activity_at: projection.lastActivityAt,
         updated_at: sql<Date>`now()`,
-        ended_at: isTerminalSessionStatus(status) ? sql<Date>`now()` : session.ended_at,
+        ended_at: isTerminalSessionStatus(status)
+          ? isTerminalSessionStatus(session.status)
+            ? session.ended_at
+            : sql<Date>`now()`
+          : session.ended_at,
       })
       .where('id', '=', session.id)
       .execute();

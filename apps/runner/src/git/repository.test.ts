@@ -95,6 +95,31 @@ describe('configureRepository', () => {
 });
 
 describe('checkoutSessionBranch', () => {
+  it('refuses to reuse a cloned branch when a continuation requires a new branch', async () => {
+    await git(
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@example.invalid',
+      'commit',
+      '--quiet',
+      '--allow-empty',
+      '-m',
+      'Base',
+    );
+    await git('branch', '-M', 'main');
+    const head = (await git('rev-parse', 'HEAD')).trim();
+    await git('update-ref', 'refs/remotes/origin/main', head);
+
+    await expect(
+      checkoutSessionBranch(dir, {
+        branch: 'main',
+        baseBranch: 'ws/source/root',
+        requireNewBranch: true,
+      }),
+    ).rejects.toThrow('The continuation branch main already exists on the remote');
+  });
+
   it('keeps the remote baseline it was given for a local branch from an interrupted checkout', async () => {
     await git(
       '-c',

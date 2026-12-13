@@ -408,6 +408,7 @@ describe('capabilities', () => {
       'project.mcp',
       'artifacts',
       'automation.prompts',
+      'session.transfer',
       'command.receipts',
       'agent_credential.fetch',
       'model_gateway',

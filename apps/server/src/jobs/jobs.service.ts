@@ -41,6 +41,8 @@ export interface JobPayloads {
     sessionId: string;
     reason: 'user' | 'driver_failed' | 'history_budget' | 'clock_skew' | 'workspace_unavailable';
   };
+  /** Stop the source once the successor is ready. */
+  'session.continue': { successorId: string };
   /** Reconcile a finished review or scan for incomplete lifecycle work. */
   'reviews.reconcile': { stage: 'scan' } | { stage: 'recover' | 'effects' | 'stop'; runId: string };
   /** Open the pull request an agent asked for: the `pull_request.requested` event at `seq`. */
@@ -117,6 +119,7 @@ const QUEUES: Record<
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
   'sandbox.sleep': { retryLimit: 3, expireInSeconds: 60 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
+  'session.continue': { retryLimit: 5, expireInSeconds: 60 },
   'reviews.reconcile': { retryLimit: 5, expireInSeconds: 60 },
   // Also retried while the git host fails: about 2, 4 and 8 seconds apart.
   'pull_request.open': { retryLimit: 3, expireInSeconds: 180 },
