@@ -272,6 +272,44 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
     await agentHomeLifecycle(provider);
   });
 
+  it("keeps the account's credential volume and its files when a sandbox mounting it goes with its own volume", async () => {
+    const accountId = randomUUID();
+    const name = agentHomeVolumeName(accountId);
+    // A sign-in sandbox whose CLI wrote a (dummy) credential, then superseded.
+    const writer = spec({
+      agentHome: { accountId },
+      command: [
+        'node',
+        '-e',
+        "require('fs').writeFileSync('/agent-home/.credentials.json', 'dummy')",
+      ],
+    });
+    await provider.create(writer);
+    await provider.start(writer.sandboxId);
+    expect(
+      (await waitForState(provider, writer.sandboxId, (s) => s.status === 'exited')).exitCode,
+    ).toBe(0);
+    await provider.remove(writer.sandboxId, { removeVolume: true });
+    expect(await volumeExists(sandboxVolumeName(writer.sandboxId))).toBe(false);
+    expect(await volumeExists(name)).toBe(true);
+    // The next sandbox of the account finds the credential.
+    const reader = spec({
+      agentHome: { accountId },
+      command: [
+        'node',
+        '-e',
+        "process.exit(require('fs').readFileSync('/agent-home/.credentials.json', 'utf8') === 'dummy' ? 0 : 3)",
+      ],
+    });
+    await provider.create(reader);
+    await provider.start(reader.sandboxId);
+    expect(
+      (await waitForState(provider, reader.sandboxId, (s) => s.status === 'exited')).exitCode,
+    ).toBe(0);
+    await provider.remove(reader.sandboxId, { removeVolume: true });
+    await provider.removeAgentHome(accountId);
+  });
+
   it('refuses to remove a credential volume it does not manage', async () => {
     const accountId = randomUUID();
     const name = agentHomeVolumeName(accountId);

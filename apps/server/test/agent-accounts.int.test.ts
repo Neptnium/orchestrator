@@ -763,6 +763,8 @@ describe('CLI sign-in', () => {
     }
     // The superseded CLI (which may have its code) never shares the volume.
     expect(removedBeforeCreate).toEqual([true]);
+    // Only its sandbox goes: the account's credential volume stays.
+    expect(test.provider.removedHomes).toEqual([]);
     expect(second.accountId).toBe(first.accountId);
     expect(await read(first.id)).toMatchObject({ status: 'cancelled' });
     expect((await list(test)).logins.map(({ id }) => id)).toEqual([second.id]);
