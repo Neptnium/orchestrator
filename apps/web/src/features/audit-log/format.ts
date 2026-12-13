@@ -230,6 +230,8 @@ export const TARGET_KIND_LABELS: Readonly<Record<AuditTargetKind, string>> = {
   repository_grant: 'Repository grant',
   cue: 'Cue',
   agent_account: 'Agent account',
+  review: 'Review',
+  artifact: 'Artifact',
 };
 
 /**

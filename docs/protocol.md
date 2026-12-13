@@ -6927,7 +6927,8 @@ redemption (`organization.invitation_*`), repository grants
 subscriptions (`push.subscription_*`), and agent account changes and sign-in
 results (`agent_account.*`). The organization guard records
 `access.denied` for protected writes without a more specific refusal action.
-That fallback uses the route template, status and error code.
+That fallback keeps the resource and its organization when available, with
+the route template, status and error code.
 
 The controller parity test checks registered handlers and requires a reason
 for each exception. Registry logins record the registry host. Tracker and

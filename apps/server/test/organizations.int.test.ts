@@ -6,6 +6,7 @@ import {
   type Automation,
   type CreatedInvitation,
   type CreatedPersonalToken,
+  type Cue,
   DEFAULT_ORGANIZATION_NAME,
   DEFAULT_ORGANIZATION_SLUG,
   MAX_PENDING_INVITATIONS,
@@ -698,6 +699,88 @@ it('audits a viewer’s environment, automation and session writes refused by th
     });
   }
   expect(JSON.stringify(events)).not.toContain('sample value');
+});
+
+it('keeps denied cue, session creation, review and artifact writes in the organization log', async () => {
+  const target = await org();
+  const { api: admin } = await member('admin', target.id);
+  const { api: viewer, me } = await member('viewer', target.id);
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Scoped audit refusals',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId: target.id,
+  });
+  const cue = await owner.json<Cue>('POST', `/api/projects/${project.id}/cues`, {
+    name: 'Audit cue',
+    kind: 'prompt',
+    body: 'Check the project',
+  });
+  const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Audit session',
+    projectId: project.id,
+  });
+  const review = randomUUID();
+  await db
+    .insertInto('review_runs')
+    .values({
+      id: review,
+      session_id: session.id,
+      pull_request_number: 1,
+      pull_request_title: 'Audit review',
+      head_commit: 'a'.repeat(40),
+      agent: JSON.stringify({ driver: 'fake', model: null, effort: null }),
+      trigger: 'manual',
+      status: 'requested',
+    })
+    .execute();
+  const artifact = randomUUID();
+  await db
+    .insertInto('artifacts')
+    .values({
+      id: artifact,
+      session_id: session.id,
+      request_id: randomUUID(),
+      name: 'audit.txt',
+      media_type: 'text/plain',
+      size: 2,
+      sha256: hashToken('ok'),
+    })
+    .execute();
+
+  await error(
+    viewer.request('PATCH', `/api/cues/${cue.id}`, { name: 'Denied' }),
+    403,
+    'role_required',
+  );
+  await error(
+    viewer.request('POST', '/api/sessions', { name: 'Denied', projectId: project.id }),
+    403,
+    'role_required',
+  );
+  await error(viewer.request('POST', `/api/reviews/${review}/cancel`), 403, 'role_required');
+  await error(viewer.request('DELETE', `/api/artifacts/${artifact}`), 403, 'role_required');
+
+  const { events } = await admin.json<AuditEventPage>(
+    'GET',
+    `/api/audit/events?action=access.denied&actorId=${me.id}`,
+  );
+  const event = (kind: string, id: string | null, route: string): unknown =>
+    expect.objectContaining({
+      action: 'access.denied',
+      organizationId: target.id,
+      target: { kind, id },
+      outcome: 'denied',
+      metadata: { route, status: 403, code: 'role_required' },
+    });
+  expect(events).toHaveLength(4);
+  expect(events).toEqual(
+    expect.arrayContaining([
+      event('cue', cue.id, 'PATCH /api/cues/:id'),
+      event('session', null, 'POST /api/sessions'),
+      event('review', review, 'POST /api/reviews/:id/cancel'),
+      event('artifact', artifact, 'DELETE /api/artifacts/:id'),
+    ]),
+  );
 });
 
 it('keeps deleted automation events in the organization log', async () => {

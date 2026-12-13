@@ -192,6 +192,8 @@ export const AUDIT_TARGET_KINDS = [
   'repository_grant',
   'cue',
   'agent_account',
+  'review',
+  'artifact',
 ] as const;
 
 /** Schema of a target kind, see {@link AUDIT_TARGET_KINDS}. */

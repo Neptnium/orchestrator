@@ -171,6 +171,23 @@ export class AuditService {
               .executeTakeFirst()
           )?.organization_id ?? null
         );
+      case 'review':
+      case 'artifact': {
+        const sessionId = db
+          .selectFrom(kind === 'review' ? 'review_runs' : 'artifacts')
+          .select('session_id')
+          .where('id', '=', id);
+        return (
+          (
+            await db
+              .selectFrom('sessions')
+              .innerJoin('projects', 'projects.id', 'sessions.project_id')
+              .select('projects.organization_id')
+              .where('sessions.id', '=', sessionId)
+              .executeTakeFirst()
+          )?.organization_id ?? null
+        );
+      }
       case 'session':
       case 'sandbox':
         return (
