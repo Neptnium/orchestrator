@@ -12,12 +12,48 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# The integration tests take most of the run, so they get their own job and
-# run in parallel with the other checks. `check` sums both up under the one
-# name a required status check can point at.
+# Parallel jobs: lint and docs on every change; typecheck, unit tests, build
+# and the integration tests (in three shards) unless a pull request changes
+# documentation only. `check` sums them up under the one name a required
+# status check can point at.
 jobs:
-  unit:
-    name: Lint, typecheck, unit tests, build, docs
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # A pull request checks out its merge commit: this also fetches its
+          # first parent, the base branch.
+          fetch-depth: 2
+      # Documentation is any Markdown file and docs/, except docs/docker.md,
+      # which a unit test reads (apps/server/src/sandbox/socket-proxy-flags.test.ts).
+      # Pushes to main always run everything.
+      - id: filter
+        name: Tell whether anything but documentation changed
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Without renames, a file moved out of the code lists its old path too.
+          git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          if [ -s "$RUNNER_TEMP/changed" ] &&
+            ! grep -vqE '\.md$|^docs/' "$RUNNER_TEMP/changed" &&
+            ! grep -qx 'docs/docker.md' "$RUNNER_TEMP/changed"; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  lint:
+    name: Lint and docs
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,6 +67,22 @@ jobs:
       - run: pnpm lint
         env:
           NODE_OPTIONS: --max-old-space-size=4096
+      - run: pnpm run docs
+
+  unit:
+    name: Typecheck, unit tests, build
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
         env:
@@ -40,12 +92,18 @@ jobs:
           # real-browser tests warm Chromium up with generous budgets.
           ORCH_TEST_BROWSER_SLOW_START: '1'
       - run: pnpm build
-      - run: pnpm run docs
 
   integration:
-    name: Integration tests
+    name: Integration tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 20
+    strategy:
+      # Every shard reports its failures, whatever the others do.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:17.12-alpine3.25
@@ -68,13 +126,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Some integration tests run the compiled server (apps/server/dist).
       - run: pnpm build
-      - run: pnpm test:integration
+      # Vitest splits the test files (not the tests) into equal counts.
+      - run: pnpm test:integration --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         env:
           # Docker-based tests (sandbox provider) are local only, see CONTRIBUTING.md.
           ORCH_SKIP_DOCKER_TESTS: '1'
 
   check:
-    needs: [unit, integration]
+    needs: [changes, lint, unit, integration]
     # Run even when a needed job failed or was cancelled, so `check` turns red
     # instead of being skipped (a skipped job counts as passed for a required
     # status check).
@@ -82,12 +141,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # A job may be skipped only because `changes` found documentation only.
       - name: Require every job to succeed
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null; then
+          if ! jq -e '.changes.outputs.code as $code | length > 0 and all(.[];
+            .result == "success" or (.result == "skipped" and $code == "false"))' <<< "$NEEDS" > /dev/null; then
             echo "::error::A required CI job did not succeed."
             exit 1
           fi
