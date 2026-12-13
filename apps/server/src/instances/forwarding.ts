@@ -66,7 +66,7 @@ export function wasForwarded(headers: IncomingHttpHeaders): boolean {
  *
  * @param target - Base URL of the other server.
  * @param request - The request received.
- * @param path - Its path and query string.
+ * @param path - Its request target; only its path and query string are used.
  * @param body - Its parsed JSON body, or undefined for none.
  * @param serverId - This server's id, sent in {@link FORWARDED_BY_HEADER}.
  * @returns The other server's status and JSON body.
@@ -92,7 +92,7 @@ export function forwardRequest(
     headers['content-type'] = 'application/json';
     headers['content-length'] = payload.length.toString();
   }
-  const url = new URL(path, target);
+  const url = upstreamUrl(target, path);
   const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
   return new Promise((resolve, reject) => {
     const outgoing = send(url, {
@@ -160,7 +160,7 @@ export function proxyUpgrade(
     }
   }
   headers[FORWARDED_BY_HEADER] = serverId;
-  const url = new URL(request.url ?? '/', target);
+  const url = upstreamUrl(target, request.url ?? '/');
   const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
   let answered = false;
   const outgoing = send(url, { method: 'GET', headers, timeout: FORWARD_TIMEOUT_MS });
@@ -197,6 +197,31 @@ export function proxyUpgrade(
     response.pipe(socket);
   });
   outgoing.end();
+}
+
+/**
+ * The URL a request is forwarded to: the registered server's origin, with
+ * the path and query string of the request target only.
+ *
+ * @remarks
+ * A client can send an absolute-form target (`GET http://host/path`) or a
+ * path starting with `//`, which the routes still match by their path.
+ * Resolved against the other server's URL, either would replace its
+ * authority, and the user's cookie would go to the host the client chose.
+ *
+ * @param target - Base URL of the other server, from the registry.
+ * @param requestTarget - The request target as received.
+ * @returns The URL on the other server.
+ * @throws Error when the target does not parse.
+ */
+export function upstreamUrl(target: string, requestTarget: string): URL {
+  const requested = URL.parse(requestTarget, 'http://request.invalid');
+  if (requested === null) throw new Error('The request target does not parse');
+  const url = new URL(target);
+  url.pathname = requested.pathname;
+  url.search = requested.search;
+  url.hash = '';
+  return url;
 }
 
 /**

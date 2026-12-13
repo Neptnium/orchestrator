@@ -1,5 +1,5 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -170,5 +170,80 @@ describe('forwarding', () => {
     });
     expect(answeredHere).toBe(true);
     expect(status).toBe(503);
+  });
+
+  it('sends a forwarded request to the registered server only, whatever its target says', async () => {
+    const hits: { server: string; url?: string; cookie?: string }[] = [];
+    const record = (name: string): Server =>
+      createServer((request, response) => {
+        hits.push({ server: name, url: request.url, cookie: request.headers.cookie });
+        response.setHeader('content-type', 'application/json');
+        response.end('{}');
+      });
+    const registered = await listen(record('registered'));
+    const elsewhere = await listen(record('elsewhere'));
+    const authority = new URL(elsewhere).host;
+    for (const target of [
+      `http://${authority}/api/sessions/s/workspace/tree?path=a`,
+      `//${authority}/api/sessions/s/workspace/tree?path=a`,
+    ]) {
+      await forwardRequest(
+        registered,
+        { method: 'GET', headers: { cookie: 'session=abc' } },
+        target,
+        undefined,
+        'front',
+      );
+    }
+    expect(hits).toEqual([
+      { server: 'registered', url: '/api/sessions/s/workspace/tree?path=a', cookie: 'session=abc' },
+      {
+        server: 'registered',
+        url: '/api/sessions/s/workspace/tree?path=a',
+        cookie: 'session=abc',
+      },
+    ]);
+  });
+
+  it('hands an upgrade over to the registered server only, whatever its target says', async () => {
+    const upgrades: { server: string; url?: string; cookie?: string }[] = [];
+    const record = async (name: string): Promise<string> => {
+      const server = createServer();
+      server.on('upgrade', (request, socket: Duplex) => {
+        upgrades.push({ server: name, url: request.url, cookie: request.headers.cookie });
+        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      });
+      return listen(server);
+    };
+    const registered = await record('registered');
+    const authority = new URL(await record('elsewhere')).host;
+    const front = createServer();
+    front.on('upgrade', (request, socket: Duplex, head) => {
+      proxyUpgrade(registered, request, socket, head, 'front', () => {
+        socket.destroy();
+      });
+    });
+    const frontPort = Number(new URL(await listen(front)).port);
+    for (const target of [`http://${authority}/stream?x=1`, `//${authority}/stream?x=1`]) {
+      // An absolute-form (or protocol-relative) request target, as a raw client may send.
+      await new Promise<void>((resolve, reject) => {
+        const client = connect(frontPort, '127.0.0.1', () => {
+          client.write(
+            `GET ${target} HTTP/1.1\r\nHost: app.example\r\nCookie: session=abc\r\n` +
+              'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n' +
+              'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+          );
+        });
+        client.on('data', () => undefined);
+        client.on('error', reject);
+        client.on('close', () => {
+          resolve();
+        });
+      });
+    }
+    expect(upgrades).toEqual([
+      { server: 'registered', url: '/stream?x=1', cookie: 'session=abc' },
+      { server: 'registered', url: '/stream?x=1', cookie: 'session=abc' },
+    ]);
   });
 });
