@@ -173,7 +173,7 @@ describe('the table', () => {
     );
   });
 
-  it('uses codes for unknown actions and target kinds', async () => {
+  it("shows a newer server's action by its code", async () => {
     await openPage({
       mock: {
         auditEvents: [
