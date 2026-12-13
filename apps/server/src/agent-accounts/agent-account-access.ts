@@ -116,7 +116,15 @@ export async function usableAgentAccounts(
         eb.and([
           eb.or([
             eb('account.organization_id', '=', organizationId),
-            eb('account.user_id', 'is not', null),
+            eb.exists(
+              eb
+                .selectFrom('organization_members as owner_membership')
+                .innerJoin('users as sharing_owner', 'sharing_owner.id', 'owner_membership.user_id')
+                .select('owner_membership.user_id')
+                .whereRef('owner_membership.user_id', '=', 'account.user_id')
+                .where('owner_membership.organization_id', '=', organizationId)
+                .where('sharing_owner.disabled_at', 'is', null),
+            ),
           ]),
           eb.or([
             eb('account.available_to_all', '=', true),

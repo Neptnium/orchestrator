@@ -971,6 +971,66 @@ describe('organization account access', () => {
       });
     },
   );
+
+  it('revokes a departing owner’s personal grants for gateway requests and delivered subscriptions', async () => {
+    const org = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
+      name: 'Departing account owner',
+    });
+    const path = `/api/organizations/${org.id}`;
+    const orgAccounts = `${path}/agent-accounts`;
+    const recipient = await test.api.json<Me>('GET', '/api/auth/me');
+    await test.db
+      .insertInto('organization_members')
+      .values({ organization_id: org.id, user_id: memberId, role: 'member' })
+      .execute();
+    await test.api.json('PUT', '/api/auth/me/organization', { organizationId: org.id });
+    await call(test.api, 'PUT', `${orgAccounts}/policy`, { allowSandboxSharing: true });
+    const key = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+    });
+    const token = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+      agent: 'claude-code',
+      secret: CLAUDE_TOKEN,
+    });
+    for (const account of [key, token]) {
+      await call(test.other, 'PUT', `${orgAccounts}/${account.id}/sharing`, {
+        everyone: false,
+        memberIds: [recipient.id],
+      });
+    }
+
+    const gateway = await createSession(test.api, { driver: 'codex', accountId: key.id });
+    const subscription = await createSession(test.api, {
+      driver: 'claude-code',
+      accountId: token.id,
+    });
+    const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+    await expect(
+      provider.apiKeyFor({ sessionId: gateway.id, driver: 'codex' }),
+    ).resolves.toMatchObject({
+      accountId: key.id,
+    });
+    expect(await credentialOf(test, subscription)).toEqual([
+      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: CLAUDE_TOKEN },
+    ]);
+
+    await test.other.json('POST', `${path}/leave`, undefined, [204]);
+    const available = await test.api.json<AgentAccountOptions>('GET', `${orgAccounts}/options`);
+    expect(available.accounts.some(({ id }) => id === key.id || id === token.id)).toBe(false);
+    await expect(provider.apiKeyFor({ sessionId: gateway.id, driver: 'codex' })).rejects.toThrow(
+      'no longer available',
+    );
+    await test.server.app.get(AgentLoginsService).tick();
+    expect(
+      await test.db
+        .selectFrom('runner_commands')
+        .select('command')
+        .where('session_id', '=', subscription.id)
+        .where('kind', '=', 'session.detach')
+        .executeTakeFirst(),
+    ).toMatchObject({ command: { reason: 'agent_account_revoked' } });
+  });
 });
 
 describe('the encryption key', () => {

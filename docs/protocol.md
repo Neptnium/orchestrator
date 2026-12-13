@@ -5021,7 +5021,8 @@ Organization routes are relative to `/api/organizations/:id/agent-accounts`.
 
 Account-specific routes act on the caller's personal accounts unless
 `?owner=organization` is supplied by an owner or admin. Personal grants name
-selected members and apply within the organization where they were made.
+selected members and apply while both the owner and recipient are members of
+the organization where the grant was made.
 Organization accounts also support `everyone`
 for all members. Only the owner (or organization owners and admins for
 organization accounts) can manage access. The API never replies with an
