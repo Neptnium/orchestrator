@@ -1,0 +1,51 @@
+server:
+  # Image from images/server/Dockerfile. It also serves the web UI.
+  image: ''
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: []
+  # Optional environment settings and credentials, keyed by environment variable name.
+  existingSecret: ''
+  # Defaults to the ingress origin when ingress is enabled.
+  publicOrigin: ''
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  blobs:
+    existingClaim: ''
+    storageClass: ''
+    size: 10Gi
+
+database:
+  # The key holds the full PostgreSQL URL, including any credentials.
+  existingSecret: ''
+  key: ORCH_DATABASE_URL
+
+postgresql:
+  enabled: false
+
+sandbox:
+  # Enable only with a server image containing the Kubernetes SandboxProvider.
+  enabled: false
+  image: ''
+  agentsImage: ''
+  # Defaults to the release namespace. Create a separate namespace before installing.
+  namespace: ''
+  # Defaults to a stable id derived from the release name and namespace.
+  instanceId: ''
+  storageClass: ''
+  volumeMiB: 10240
+  egressCidrs: []
+  cpus: 2
+  memoryMiB: 2048
+  maxActive: 5
+
+ingress:
+  enabled: false
+  className: ''
+  host: ''
+  annotations: {}
+  # Optional existing TLS Secret in the release namespace.
+  tlsSecret: ''

@@ -65,6 +65,22 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Lint and render Helm chart
+        run: |
+          if command -v helm >/dev/null; then
+            helm_version=v4.3.1
+            archive="helm-${helm_version}-linux-amd64.tar.gz"
+            work=$(mktemp -d)
+            trap 'rm -rf -- "$work"' EXIT
+            (
+              cd "$work"
+              curl --fail --silent --show-error --location "https://get.helm.sh/$archive" -o "$archive"
+              printf '%s  %s\n' 0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b "$archive" | sha256sum --check
+              tar -xzf "$archive" linux-amd64/helm
+            )
+            export PATH="$work/linux-amd64:$PATH"
+          fi
+          bash deploy/helm/tests/test.sh
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:

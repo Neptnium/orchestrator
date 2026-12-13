@@ -6,3 +6,4 @@ docs/design/
 **/routeTree.gen.ts
 .data
 .claude
+deploy/helm/**/templates/

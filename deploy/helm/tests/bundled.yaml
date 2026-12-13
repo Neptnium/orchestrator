@@ -1,0 +1,30 @@
+server:
+  image: registry.example.com/orch/server:0.1.0
+  existingSecret: test-app-settings
+  imagePullSecrets:
+    - name: test-registry
+database:
+  existingSecret: test-bundled-db
+postgresql:
+  enabled: true
+  auth:
+    existingSecret: test-bundled-db
+  persistence:
+    storageClass: standard
+sandbox:
+  enabled: true
+  image: registry.example.com/orch/sandbox:0.1.0
+  agentsImage: registry.example.com/orch/sandbox-agents:0.1.0
+  namespace: chart-sandboxes
+  storageClass: workspace
+  volumeMiB: 4096
+  egressCidrs:
+    - 192.0.2.0/24
+    - 2001:db8::/32
+ingress:
+  enabled: true
+  className: nginx
+  host: app.example.com
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: 'off'
+  tlsSecret: test-tls
