@@ -57,6 +57,36 @@ replacing the next one. Once a new migration commits, a previously serving old
 replica can keep running, but a fresh process of that version will refuse to
 start. Plan enough capacity to finish the rollout on the new version.
 
+## Upgrading to one organization per deployment
+
+Schedule a maintenance window, stop all old server replicas, and take a
+[pre-upgrade backup](#back-up-first) before starting the new version. The
+server consolidates organizations during startup. To recover the previous
+organization data, restore the backup with the previous release as described
+in [Downgrade and recovery](#downgrade-and-recovery).
+
+- The oldest organization survives. If creation times match, the lowest UUID
+  wins. Projects and their data move with their existing IDs. Each account
+  keeps its highest organization role, and accounts without a membership
+  receive the member role. The surviving organization's policy applies to
+  moved projects.
+- The migration discards organization-level configuration from the other
+  organizations, including invitations, SSO and SCIM configuration,
+  organization tokens, repository grants, webhooks, and settings. The startup
+  log lists the surviving organization ID, discarded organization IDs, and
+  affected row counts. Recreate any configuration you still need in the
+  surviving organization. Personal access tokens and project webhooks stay
+  attached to their account or project.
+- Review repository grants for moved projects. Credential issuance records
+  move with the projects so later grant removals can revoke matching tokens.
+  During the maintenance window, revoke unexpired GitLab tokens covered only
+  by discarded grants at GitLab. They remain valid until revocation or expiry.
+
+Use **Organization** settings to edit the name and manage members, roles,
+and invitations. API clients can read the deployment organization ID from
+`GET /api/auth/me` and use it in existing organization-scoped routes. Remove
+client calls that create, delete, switch, or leave organizations.
+
 ## Sessions on older sandbox images
 
 Changing a configured image selects it for new sandboxes. Existing Docker
