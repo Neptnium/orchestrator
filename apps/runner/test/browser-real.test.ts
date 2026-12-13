@@ -130,6 +130,11 @@ const LAUNCH_START_MS = 45_000;
 const COLD_NAVIGATION_MS = LAUNCH_START_MS + (slowStart ? DEVTOOLS_READY_MS : 0) + 10_000;
 // How long the fake server waits for the answer to that navigation.
 const COLD_NAVIGATION_RPC_MS = COLD_NAVIGATION_MS + 5000;
+// How long a navigation of an open browser may take to commit: short here,
+// so a page that never answers fails fast; on CI long enough for a slow
+// resolver to fail a host that does not exist (a lookup with no answer at
+// all takes about 10 s with glibc's defaults).
+const NAVIGATION_MS = slowStart ? 20_000 : 2500;
 
 const failure = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -280,7 +285,7 @@ describe.skipIf(executable === null)(
       // suite tests the navigation deadline.
       timings: {
         coldNavigationTimeoutMs: COLD_NAVIGATION_MS,
-        navigationTimeoutMs: 2500,
+        navigationTimeoutMs: NAVIGATION_MS,
         agentIdleMs: 20_000,
       },
     };
@@ -315,9 +320,11 @@ describe.skipIf(executable === null)(
 
     afterAll(async () => {
       process.env.PATH = savedPath;
-      await h.cleanup();
-      pages.close();
-      pages.closeAllConnections();
+      // Unset when the set-up failed before making them: its error is the one reported.
+      const made: { h?: Harness; pages?: Server } = { h, pages };
+      await made.h?.cleanup();
+      made.pages?.close();
+      made.pages?.closeAllConnections();
       // The browser never outlives the runner, and leaves no profile behind.
       for (const browser of started) {
         expect(alive(browser.pid), `browser ${browser.pid} still runs`).toBe(false);
@@ -384,10 +391,12 @@ describe.skipIf(executable === null)(
     it('answers navigation_failed for a page that never answers and for a host that does not exist', async () => {
       const hung = await navigate('/hang');
       expect(hung).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
-      const missing = await h.server.browser(sessionId, {
-        op: 'navigate',
-        url: 'http://no-such-host.invalid/',
-      });
+      // Chromium asks the resolver, even for `.invalid` (RFC 6761): see NAVIGATION_MS.
+      const missing = await h.server.browser(
+        sessionId,
+        { op: 'navigate', url: 'http://no-such-host.invalid/' },
+        NAVIGATION_MS + 5000,
+      );
       expect(missing).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
       if (missing.status === 'error')
         expect(missing.error.message).toContain('ERR_NAME_NOT_RESOLVED');
@@ -678,8 +687,10 @@ describe.skipIf(executable === null)(
 
     afterAll(async () => {
       child?.kill('SIGKILL');
-      await h.cleanup();
-      await bundles.cleanup();
+      // Unset when the set-up failed before making them: its error is the one reported.
+      const made: { h?: Harness; bundles?: Bundles } = { h, bundles };
+      await made.h?.cleanup();
+      await made.bundles?.cleanup();
     });
 
     it('takes its browser with it, even when it is killed', async () => {
