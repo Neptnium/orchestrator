@@ -1,6 +1,4 @@
 import {
-  INSTANCE_ORGANIZATIONS_PATH,
-  OrganizationListSchema,
   SAML_AUTH_PATH,
   SAML_METADATA_LIMIT,
   SAML_PROVIDERS_PATH,
@@ -8,6 +6,7 @@ import {
   SamlProviderSchema,
   SamlProvidersSchema,
   SSO_PROVIDER_SLUG_PATTERN,
+  type CurrentOrganization,
   type SamlProvider,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -15,6 +14,7 @@ import { useState, type SubmitEvent } from 'react';
 import { apiJson, apiVoid, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/TextField';
+import { useCurrentOrganization } from '../organizations/access';
 import { OrganizationSelect } from '../organizations/fields';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { FieldMessage } from '../project-settings/layout';
@@ -34,11 +34,7 @@ export function SamlSettings() {
     queryFn: ({ signal }) =>
       apiJson('GET', SAML_PROVIDERS_PATH, SamlProvidersSchema, undefined, signal),
   });
-  const organizations = useQuery({
-    queryKey: ['instance-organizations'],
-    queryFn: ({ signal }) =>
-      apiJson('GET', INSTANCE_ORGANIZATIONS_PATH, OrganizationListSchema, undefined, signal),
-  });
+  const organization = useCurrentOrganization() ?? null;
   const [editor, setEditor] = useState<Editor | null>(null);
   const [removing, setRemoving] = useState<SamlProvider | null>(null);
   const remove = useMutation({
@@ -64,11 +60,10 @@ export function SamlSettings() {
           Add SAML provider
         </Button>
       </div>
-      {organizations.isError && <FieldMessage>{errorMessage(organizations.error)}</FieldMessage>}
       {editor !== null && (
         <SamlForm
           origin={providers.data.origin}
-          organizations={organizations.data ?? []}
+          organization={organization}
           editor={editor}
           onCancel={() => {
             setEditor(null);
@@ -110,8 +105,9 @@ export function SamlSettings() {
           <p className="m-0 break-all text-secondary text-ink-2">
             {provider.organizationId === null
               ? 'Entire instance'
-              : (organizations.data?.find(({ id }) => id === provider.organizationId)?.name ??
-                provider.organizationId)}
+              : organization?.id === provider.organizationId
+                ? organization.name
+                : provider.organizationId}
             {' · '}
             {provider.issuer}
           </p>
@@ -149,13 +145,13 @@ function SpDetails({ callback }: { callback: string }) {
 function SamlForm({
   editor,
   origin,
-  organizations,
+  organization,
   onCancel,
   onSaved,
 }: {
   editor: Editor;
   origin: string;
-  organizations: { id: string; name: string }[];
+  organization: CurrentOrganization | null;
   onCancel: () => void;
   onSaved: () => void;
 }) {
@@ -244,11 +240,7 @@ function SamlForm({
           )}
           <OrganizationSelect name="organizationId" label="Scope">
             <option value="">Entire instance</option>
-            {organizations.map(({ id, name }) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
+            {organization !== null && <option value={organization.id}>{organization.name}</option>}
           </OrganizationSelect>
           <TextField label="Email attribute" name="emailAttribute" defaultValue="email" required />
           <TextField

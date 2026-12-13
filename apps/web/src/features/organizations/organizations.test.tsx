@@ -7,7 +7,7 @@ import {
   INVITATION_REGISTER_PATH,
   MODEL_ROUTING_SETTINGS_PATH,
   ORGANIZATIONS_API_PATH,
-  ORGANIZATION_DATA_SETTINGS_PATH,
+  SAML_PROVIDERS_PATH,
   SSO_OPTIONS_PATH,
   SSO_PROVIDERS_PATH,
   organizationInvitationsPath,
@@ -129,6 +129,24 @@ describe('organization settings', () => {
     expect(app.requests.some(({ path }) => path === ORGANIZATIONS_API_PATH)).toBe(false);
   });
 
+  it('offers the deployment organization as the only scoped SAML provider option', async () => {
+    const { requests } = await renderApp({
+      route: '/settings/sso',
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      respond: ({ pathname }) =>
+        pathname === SAML_PROVIDERS_PATH
+          ? json(200, { origin: 'https://app.example.com', providers: [] })
+          : undefined,
+    });
+    click(button('SAML 2.0'));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Add SAML provider')));
+    const scope = await waitFor(() =>
+      document.querySelector<HTMLSelectElement>('select[name="organizationId"]'),
+    );
+    expect(Array.from(scope.options, ({ value }) => value)).toEqual(['', team.id]);
+    expect(requests.some(({ path }) => path === '/api/instance/organizations')).toBe(false);
+  });
+
   it('shows a provisioning credential once and lets the owner hide it', async () => {
     const settings = scimSettingsPath(team.id);
     const issued = 'one-time-directory-fixture';
@@ -153,7 +171,7 @@ describe('organization settings', () => {
     expect(domains.readOnly).toBe(true);
     expect(named('button', 'Save domains')).toBeNull();
     click(await waitFor(() => named<HTMLButtonElement>('button', 'Generate credential')));
-    click(confirmation('Generate'));
+    click(await waitFor(() => named<HTMLButtonElement>('[role="dialog"] button', 'Generate')));
     await waitFor(() => hasText(issued));
     click(button('Hide credential'));
     expect(hasText(issued)).toBe(false);

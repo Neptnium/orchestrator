@@ -2465,6 +2465,11 @@ The new routes:
 | `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)      |
 | `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)      |
 | `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)      |
+| `GET /api/organizations/:id/provisioning`                 | `organization`     | `provisioning.read`            |
+| `POST /api/organizations/:id/provisioning/credential`     | `organization`     | `provisioning.manage`          |
+| `DELETE /api/organizations/:id/provisioning/credential`   | `organization`     | `provisioning.manage`          |
+| `PUT /api/organizations/:id/provisioning/role-mappings`   | `organization`     | `provisioning.manage`          |
+| `PUT /api/organizations/:id/provisioning/allowed-domains` | `instance`         | `instance.sso.manage`          |
 | `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`       |
 | `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage`     |
 | `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage`     |
@@ -4399,6 +4404,11 @@ fields, `emails` and boolean `active`. Groups have `displayName`,
 remove sequentially to writable attributes, including direct membership
 removal with `members[value eq "<id>"]`. Out-of-directory members are
 refused. Bulk operations, nested groups, sorting and ETags are unsupported.
+
+Deactivation disables the account, revokes its sessions and tokens, and
+queues stops for its running sessions. The organization membership remains
+stored. Reactivation updates that same membership with the current
+directory role and the user signs in again.
 
 Security-relevant SAML settings and provisioning mutations are recorded in
 `audit_events`. SAML logins use `auth.login` with the method and outcome.
