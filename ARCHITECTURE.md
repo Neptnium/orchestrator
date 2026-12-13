@@ -674,16 +674,16 @@ session and eight requests waiting per runner connection.
   database passwords, the GitHub App key and webhook secret, and the
   environment keys), project environment values it stores or serves, the
   first-run setup token (except in the line that prints it), and the values
-  of git host tokens it issued until a day after their expiry or until the
-  server restarts, whichever comes first. The server redacts these in logs
+  of git host tokens and model gateway tokens it issued until a day after
+  their (first) expiry or until the server restarts, whichever comes first. The server redacts these in logs
   and stored events. In events, only free-form content is rewritten
   (text, titles, outputs, tool inputs with their property names): enum
   values and identifiers stay as they are, so an event stays valid even when
   a secret equals a protocol value. Only known values are caught: a
   credential the server and runner never held (for example one a tool
   prints from a file) is not. The server also redacts tokens that match
-  known formats (`runner_…` for newly issued runner tokens and `ghs_…` for
-  GitHub), including after a restart. Older unprefixed runner tokens still
+  known formats (`runner_…` for newly issued runner tokens, `mgw_…` for model
+  gateway tokens and `ghs_…` for GitHub), including after a restart. Older unprefixed runner tokens still
   rely on runner-side redaction. See docs/github.md, "Secrets".
 
 ## Known limitations

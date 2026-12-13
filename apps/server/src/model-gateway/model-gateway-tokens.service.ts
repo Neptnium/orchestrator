@@ -71,7 +71,9 @@ export class ModelGatewayTokensService {
    * Issues a token for a session's agent and revokes the session's older ones.
    *
    * @remarks
-   * The value is registered with the redactor before it is returned. The
+   * The value is registered with the redactor before it is returned, until
+   * a day after its first expiry (`ServerSecrets.addExpiring`; the `mgw_`
+   * format covers it after that, as after a restart). The
    * session's row is locked while the older tokens are revoked and the new
    * one stored, so overlapping issuances leave one live token.
    *
@@ -81,7 +83,12 @@ export class ModelGatewayTokensService {
    */
   async issue(subject: ModelGatewayTokenSubject): Promise<string> {
     const token = `${MODEL_GATEWAY_TOKEN_PREFIX}${randomToken()}`;
-    secrets.add(token);
+    // Bounded: a long-running server issues one per agent start. Past it, the
+    // `mgw_` format still catches the token.
+    secrets.addExpiring(
+      token,
+      new Date(Date.now() + this.config.modelGateway.tokenIdleSeconds * 1000),
+    );
     const tokenHash = hashToken(token);
     await this.db.transaction().execute(async (tx) => {
       // Serializes the issuances of one session: each one then sees, and
@@ -141,7 +148,7 @@ export class ModelGatewayTokensService {
     if (row?.api !== api || !samePeer(row.peer_address, remoteAddress)) return null;
     const driver = AgentDriverIdSchema.safeParse(row.driver);
     if (!driver.success) return null;
-    // At most one write a minute per token.
+    // At every request: the token expires the idle time after its last use.
     await this.db
       .updateTable('model_gateway_tokens')
       .set({
@@ -149,9 +156,6 @@ export class ModelGatewayTokensService {
         expires_at: sql<Date>`now() + make_interval(secs => ${this.config.modelGateway.tokenIdleSeconds})`,
       })
       .where('token_hash', '=', tokenHash)
-      .where(
-        sql<boolean>`expires_at < now() + make_interval(secs => ${this.config.modelGateway.tokenIdleSeconds}) - interval '1 minute'`,
-      )
       .execute();
     return {
       tokenHash,

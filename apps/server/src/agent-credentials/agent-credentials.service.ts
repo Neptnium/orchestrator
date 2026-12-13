@@ -167,8 +167,9 @@ export class AgentCredentialsService {
         driver: driver.data,
       });
     }
-    // Before anything else can see them.
-    for (const { value } of variables) secrets.add(value);
+    // Before anything else can see them. A gateway token was registered,
+    // for a bounded time, when it was issued.
+    if (modelGateway === undefined) for (const { value } of variables) secrets.add(value);
     const served = {
       ...fields,
       driver: driver.data,

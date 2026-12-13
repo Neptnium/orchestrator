@@ -19,6 +19,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { EXPIRED_SECRET_RETENTION_MS, secrets } from '../src/common/secrets.js';
 import { ModelGatewayService } from '../src/model-gateway/model-gateway.service.js';
 import { ModelGatewayTokensService } from '../src/model-gateway/model-gateway-tokens.service.js';
 import { STALE_RUNNER_FOR_GATEWAY } from '../src/agent-credentials/agent-credentials.service.js';
@@ -567,6 +568,52 @@ describe('tokens', () => {
       401,
       'unauthorized',
     );
+  });
+
+  it('pushes the expiry back at every request, even with the shortest idle timeout', async () => {
+    const gatewayConfig = test.config.modelGateway;
+    const saved = gatewayConfig.tokenIdleSeconds;
+    // The service reads the configuration it was given at each call.
+    gatewayConfig.tokenIdleSeconds = 60;
+    try {
+      const { session, token } = await gatewaySession('claude-code');
+      // Issued 30 s ago: 30 s left.
+      await test.db
+        .updateTable('model_gateway_tokens')
+        .set({ expires_at: sql<Date>`now() + interval '30 seconds'` })
+        .where('session_id', '=', session.id)
+        .where('revoked_at', 'is', null)
+        .execute();
+      expect((await gateway('/anthropic/v1/messages', token, { model: 'json' })).status).toBe(200);
+      const row = await test.db
+        .selectFrom('model_gateway_tokens')
+        .select(sql<string>`extract(epoch from expires_at - now())`.as('left'))
+        .where('session_id', '=', session.id)
+        .where('revoked_at', 'is', null)
+        .executeTakeFirstOrThrow();
+      // A full idle window again from this request.
+      expect(Number(row.left)).toBeGreaterThan(50);
+    } finally {
+      gatewayConfig.tokenIdleSeconds = saved;
+    }
+  });
+
+  it('registers tokens for redaction for a bounded time, and by their format after', async () => {
+    const { token } = await gatewaySession('claude-code');
+    // Not kept for the life of the process: a long-running server issues many.
+    const registry = secrets as unknown as {
+      permanent: Set<string>;
+      expiring: Map<string, number>;
+    };
+    expect(registry.permanent.has(token)).toBe(false);
+    const dropAt = registry.expiring.get(token) ?? 0;
+    expect(dropAt).toBeGreaterThan(Date.now());
+    expect(dropAt).toBeLessThanOrEqual(
+      Date.now() + test.config.modelGateway.tokenIdleSeconds * 1000 + EXPIRED_SECRET_RETENTION_MS,
+    );
+    expect(secrets.redact(`t ${token}`)).toBe('t [redacted]');
+    // A token this process never registered (or has dropped) is caught by its shape.
+    expect(secrets.redact(`t mgw_${randomBytes(32).toString('base64url')}`)).toBe('t [redacted]');
   });
 
   it('keeps one live token per session when issuances overlap', async () => {
