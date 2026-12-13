@@ -747,6 +747,8 @@ describe('git credentials on a server with a GitHub App', () => {
       session_id: from.session.id,
       sandbox_id: from.sandboxId,
       project_id: project.id,
+      organization_id: project.organizationId,
+      canonical_repository: 'acme/widgets',
       git_host: 'github',
       repository: 'acme/widgets',
       operation: 'fetch',
@@ -765,6 +767,7 @@ describe('git credentials on a server with a GitHub App', () => {
     // provider's own id, kind, project and expiry of a token it can revoke.
     expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
       'access',
+      'canonical_repository',
       'completed_at',
       'connection_id',
       'created_at',
@@ -773,6 +776,7 @@ describe('git credentials on a server with a GitHub App', () => {
       'git_host',
       'id',
       'operation',
+      'organization_id',
       'outcome',
       'owner_id',
       'project_id',
@@ -1114,15 +1118,18 @@ describe('git credentials on a server with a GitHub App', () => {
       database.url,
       `insert into source_control_connections
          (id, provider, vcs, base_url, display_name, status, details, capabilities, limitations, reach)
-       values ($1, 'github', 'git', 'https://github.example', 'Stored', 'connected', '{}',
-         '["repository_fetch", "repository_push"]', '[]', '[{"account": "acme", "repositories": "all"}]')`,
-      [connectionId],
+       values ($1, 'github', 'git', 'https://github.example', 'Stored', 'connected', $2,
+         '["repository_fetch", "repository_push"]', '[]', '[{"account": "acme", "repositories": ["widgets"]}]')`,
+      [connectionId, JSON.stringify({ appId: fake.appId })],
     );
     const environment = server.app.get<GitHostProvider>(GIT_HOST_PROVIDER);
     const build = vi
       .spyOn(server.app.get(GitHubSourceControlKit), 'build')
       .mockImplementation(() => Promise.resolve(environment));
     try {
+      await grantTestRepository(api, connectionId, 'acme/widgets');
+      // Cache the metadata credential so the delayed request is the sandbox token.
+      await environment.getRepository({ owner: 'acme', name: 'widgets' });
       const from = await worker('removed meanwhile');
       // The token request takes a while; the admin removes the connection meanwhile.
       const asked = fake.requestsTo('POST', /\/access_tokens$/).length;

@@ -133,11 +133,16 @@ it('keeps the registered Nest routes and authorization table in sync', () => {
       : Object.keys(route.methods).map((method) => `${method.toUpperCase()} ${route.path}`),
   );
   for (const excluded of outside) expect(actual).toContain(excluded);
+  // Liveness, readiness and metrics probes have their own admission rules.
+  const probes = new Set(['GET /api/health/live', 'GET /api/health/ready', 'GET /api/metrics']);
   const stream = '/api/sessions/:id/browser/stream';
   expect(isViewerStreamPath(stream.replace(':id', randomUUID()))).toBe(true);
-  expect([...actual.filter((route) => !outside.has(route)), `GET ${stream}`].sort()).toEqual(
-    ROUTE_ACCESS.map(({ method, path }) => `${method} ${path}`).sort(),
-  );
+  expect(
+    [
+      ...actual.filter((route) => !outside.has(route) && !probes.has(route)),
+      `GET ${stream}`,
+    ].sort(),
+  ).toEqual(ROUTE_ACCESS.map(({ method, path }) => `${method} ${path}`).sort());
 });
 
 it('creates unique slugs, keeps them on rename, and restricts project access even for instance admins', async () => {
