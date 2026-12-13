@@ -281,7 +281,7 @@ export interface GitCredentialIssuancesTable {
   token_expires_at: NullableTimestamp;
   created_at: GeneratedTimestamp;
   completed_at: NullableTimestamp;
-  /** Source control connection that issued the token; null before `0090` or without one. */
+  /** Source control connection that issued the token; null before `0023` or without one. */
   connection_id: ColumnType<string | null, string | null | undefined, string | null>;
   /** The provider's own id of the token, when the provider can revoke it by id. */
   provider_token_id: ColumnType<string | null, string | null | undefined, string | null>;
@@ -305,7 +305,7 @@ export interface GitCredentialIssuancesTable {
 
 /**
  * Table `source_control_connections`: the provider accounts connected from
- * the settings (migration `0090-source-control-connections`).
+ * the settings (migration `0023-source-control-connections`).
  *
  * @remarks
  * `details` is the provider-specific part without a secret and without its
@@ -370,7 +370,7 @@ export interface SourceControlStatesTable {
 /**
  * Table `github_manifest_forms`: the manifest of each GitHub App creation
  * in progress, served once as the form posted to GitHub (migration
- * `0090-source-control-github-manifests`).
+ * `0024-source-control-github-manifests`).
  */
 export interface GitHubManifestFormsTable {
   /** The flow's state (`source_control_states.state_hash`). */
