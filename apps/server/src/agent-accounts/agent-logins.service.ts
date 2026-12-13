@@ -428,8 +428,9 @@ export class AgentLoginsService {
    * One pass of the background work. Public for tests.
    *
    * @remarks
-   * Provisions sign-ins left `starting` without a container, expires those
-   * past their deadline, fails those whose container stopped, removes the
+   * Provisions sign-ins left `starting` without a container, starts those
+   * whose container was created but never started, expires those past
+   * their deadline, fails those whose container stopped, removes the
    * containers of finished ones, and deletes the credential volumes of
    * removed accounts (a volume still in use is tried again at the next pass).
    */
@@ -465,6 +466,12 @@ export class AgentLoginsService {
         .execute();
       for (const { id } of running) {
         const state = await this.provider.inspect(id).catch(() => null);
+        if (state?.status === 'created') {
+          // Committed but never started (the server stopped in between):
+          // start it now; starting a running container changes nothing.
+          await this.startSandbox(id);
+          continue;
+        }
         if (state?.status !== 'exited' && state?.status !== 'missing') continue;
         await this.db.transaction().execute(async (tx) => {
           const row = await this.lockLogin(tx, id);
@@ -598,7 +605,16 @@ export class AgentLoginsService {
         .execute();
       return true;
     });
-    if (!created) return;
+    if (created) await this.startSandbox(loginId);
+  }
+
+  /**
+   * Starts a sign-in's container, whose token is committed; fails the
+   * sign-in when it cannot start.
+   *
+   * @param loginId - The sign-in.
+   */
+  private async startSandbox(loginId: string): Promise<void> {
     try {
       await this.provider.start(loginId);
     } catch (error) {

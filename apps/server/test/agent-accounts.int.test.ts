@@ -835,6 +835,26 @@ describe('CLI sign-in', () => {
     }
   });
 
+  it('starts a sign-in container left created when the server stopped before starting it', async () => {
+    const login = await start();
+    // Committed, then the server stopped before Docker started it.
+    test.provider.states.set(login.id, {
+      status: 'created',
+      exitCode: null,
+      oomKilled: false,
+      error: null,
+      startedAt: null,
+      finishedAt: null,
+    });
+    await logins.tick();
+    expect(test.provider.states.get(login.id)?.status).toBe('running');
+    expect(await read(login.id)).toMatchObject({ status: 'starting' });
+    // Its runner can now report the address.
+    expect(
+      (await runnerCall(test, login.id, 'prompt', { url: CLAUDE_URL, userCode: null })).status,
+    ).toBe(204);
+  });
+
   it('removes the container of a sign-in that ended before it was marked provisioned', async () => {
     const login = await start();
     // A crash after Docker created the container, before the row said so.
