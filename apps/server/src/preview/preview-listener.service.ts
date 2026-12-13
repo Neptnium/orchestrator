@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
-import { PREVIEW_GRANT_PATH, PREVIEW_MAX_BODY_BYTES } from '@app/protocol';
+import { PREVIEW_GRANT_PATH, PREVIEW_IDLE_MS, PREVIEW_MAX_BODY_BYTES } from '@app/protocol';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { proxyPreviewRequest, proxyUpgrade } from '../instances/forwarding.js';
 import { RunnerForwarding } from '../instances/runner-forwarding.service.js';
@@ -9,6 +9,9 @@ import { PREVIEW_COOKIE, PREVIEW_COOKIE_SECONDS, PreviewGrants } from './preview
 import { type PreviewClient, previewError } from './preview-http.js';
 import { PreviewOrigin } from './preview-origin.js';
 import { PreviewRelay } from './preview-relay.service.js';
+
+// Allow the owning server to use its queue deadline and then its stream deadline.
+const PEER_TIMEOUT_MS = 2 * PREVIEW_IDLE_MS + 5_000;
 
 /** The dedicated, isolated listener for private preview traffic and grant exchange. */
 @Injectable()
@@ -158,10 +161,18 @@ export class PreviewListener {
         client.head,
         this.forwarding.serverId,
         fail,
+        PEER_TIMEOUT_MS,
       );
       client.socket.once('close', stop);
     } else {
-      proxyPreviewRequest(target, request, client.response, this.forwarding.serverId, fail);
+      proxyPreviewRequest(
+        target,
+        request,
+        client.response,
+        this.forwarding.serverId,
+        fail,
+        PEER_TIMEOUT_MS,
+      );
     }
   }
 }

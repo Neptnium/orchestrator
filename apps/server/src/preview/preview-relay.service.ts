@@ -3,6 +3,7 @@ import type { Readable } from 'node:stream';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import {
   PREVIEW_CHUNK_BYTES,
+  PREVIEW_IDLE_MS,
   PREVIEW_MAX_BODY_BYTES,
   PREVIEW_MAX_STREAMS,
   PreviewFlow,
@@ -21,15 +22,22 @@ import { headerPairs, previewError, previewHeaders, type PreviewClient } from '.
 import type { PreviewAddress } from './preview-origin.js';
 
 const RECHECK_MS = 5000;
+const MAX_WAITING_PER_SESSION = 128;
 const WEBSOCKET_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 interface RunningPreview {
   connection: RunnerLink;
-  sessionId: string;
   port: number;
   flow: PreviewFlow;
   headers: (message: PreviewHeadersMessage) => void;
   ready: () => void;
+}
+
+interface WaitingPreview {
+  connection: RunnerLink;
+  port: number;
+  start(): void;
+  cancel(status?: number): void;
 }
 
 /** Owns ephemeral streams on the instance that holds the runner connection. */
@@ -37,6 +45,7 @@ interface RunningPreview {
 export class PreviewRelay implements OnModuleInit {
   private readonly streams = new Map<string, RunningPreview>();
   private readonly sessionCounts = new Map<string, number>();
+  private readonly waiting = new Map<string, Set<WaitingPreview>>();
 
   constructor(
     @Inject(RunnerGateway) private readonly gateway: RunnerGateway,
@@ -51,6 +60,7 @@ export class PreviewRelay implements OnModuleInit {
         this.receive(link, message);
       },
       closed: (link) => {
+        this.cancelWaiting(link);
         for (const stream of this.streams.values()) {
           if (stream.connection === link) stream.flow.abort('unavailable', false);
         }
@@ -70,18 +80,117 @@ export class PreviewRelay implements OnModuleInit {
     cookie: string,
     client: PreviewClient,
   ): void {
-    const { port, sessionId } = address;
     const link = this.gateway.linkOf(access.grant.sandbox_id);
     if (link === null || link.connectionId !== access.connectionId || !link.has('preview')) {
       previewError(client, 503);
       return;
     }
-    const count = this.sessionCounts.get(sessionId) ?? 0;
-    if (count >= PREVIEW_MAX_STREAMS) {
+    const { sessionId } = address;
+    if (
+      (this.sessionCounts.get(sessionId) ?? 0) >= PREVIEW_MAX_STREAMS ||
+      this.waiting.has(sessionId)
+    ) {
+      this.enqueue(address, link, cookie, client);
+      return;
+    }
+    this.start(address, access, link, cookie, client);
+  }
+
+  private enqueue(
+    address: PreviewAddress,
+    link: RunnerLink,
+    cookie: string,
+    client: PreviewClient,
+  ): void {
+    const { sessionId, port } = address;
+    const queue = this.waiting.get(sessionId) ?? new Set<WaitingPreview>();
+    if (queue.size >= MAX_WAITING_PER_SESSION) {
       previewError(client, 429);
       return;
     }
+    const output = client.kind === 'http' ? client.response : client.socket;
+    let starting = false;
+    const remove = (): boolean => {
+      if (!queue.delete(pending)) return false;
+      clearTimeout(timer);
+      output.off('close', disconnect);
+      if (queue.size === 0) this.waiting.delete(sessionId);
+      return true;
+    };
+    const disconnect = (): void => {
+      pending.cancel();
+    };
+    const pending: WaitingPreview = {
+      connection: link,
+      port,
+      start: () => {
+        if (starting) return;
+        starting = true;
+        void this.grants
+          .authorize(address, cookie)
+          .then(
+            (access) => {
+              if (!remove() || output.destroyed) return;
+              if (access === null) previewError(client, 401);
+              else if (
+                access.connectionId !== link.connectionId ||
+                this.gateway.linkOf(access.grant.sandbox_id) !== link
+              )
+                previewError(client, 503);
+              else {
+                try {
+                  this.start(address, access, link, cookie, client);
+                } catch {
+                  previewError(client, 503);
+                }
+              }
+            },
+            () => {
+              if (remove()) previewError(client, 503);
+            },
+          )
+          .finally(() => {
+            this.drain(sessionId);
+          });
+      },
+      cancel: (status) => {
+        if (!remove()) return;
+        if (status !== undefined) previewError(client, status);
+        this.drain(sessionId);
+      },
+    };
+    const timer = setTimeout(() => {
+      pending.cancel(504);
+    }, PREVIEW_IDLE_MS);
+    timer.unref();
+    output.once('close', disconnect);
+    queue.add(pending);
+    this.waiting.set(sessionId, queue);
+    this.drain(sessionId);
+  }
 
+  private drain(sessionId: string): void {
+    if ((this.sessionCounts.get(sessionId) ?? 0) >= PREVIEW_MAX_STREAMS) return;
+    this.waiting.get(sessionId)?.values().next().value?.start();
+  }
+
+  private cancelWaiting(link: RunnerLink, ports?: number[]): void {
+    for (const queue of this.waiting.values()) {
+      for (const pending of queue) {
+        if (pending.connection === link && !ports?.includes(pending.port)) pending.cancel(503);
+      }
+    }
+  }
+
+  private start(
+    address: PreviewAddress,
+    access: PreviewAccess,
+    link: RunnerLink,
+    cookie: string,
+    client: PreviewClient,
+  ): void {
+    const { sessionId, port } = address;
+    const count = this.sessionCounts.get(sessionId) ?? 0;
     const { request } = client;
     const upgrade = client.kind === 'websocket';
     const headers = previewHeaders(headerPairs(request.rawHeaders), true, upgrade);
@@ -170,13 +279,13 @@ export class PreviewRelay implements OnModuleInit {
           if (answered) output.destroy();
           else previewError(client, failureStatus(reason));
         }
+        this.drain(sessionId);
       },
     });
 
     this.sessionCounts.set(sessionId, count + 1);
     this.streams.set(streamId, {
       connection: link,
-      sessionId,
       port,
       flow,
       ready: () => {
@@ -245,6 +354,7 @@ export class PreviewRelay implements OnModuleInit {
 
   private receive(link: RunnerLink, message: RunnerMessage): void {
     if (message.type === 'preview.ports') {
+      this.cancelWaiting(link, message.ports);
       for (const stream of this.streams.values()) {
         if (stream.connection === link && !message.ports.includes(stream.port)) {
           stream.flow.abort('unavailable');

@@ -92,15 +92,20 @@ export class PortWatcher {
     const current = this.generation;
     if (!this.reported?.includes(port)) return false;
     const ports = await this.snapshot();
-    return current === this.generation && ports.includes(port) && this.reported.includes(port);
+    return (
+      current === this.generation &&
+      ports !== null &&
+      ports.includes(port) &&
+      this.reported.includes(port)
+    );
   }
 
-  private async snapshot(): Promise<number[]> {
+  private async snapshot(): Promise<number[] | null> {
     const before = this.excluded();
-    if (before === null) return [];
+    if (before === null) return null;
     const ports = await this.read().catch(() => []);
     const after = this.excluded();
-    if (after === null) return [];
+    if (after === null) return null;
     return ports
       .filter((port) => !before.has(port) && !after.has(port))
       .slice(0, PREVIEW_MAX_PORTS);
@@ -111,9 +116,10 @@ export class PortWatcher {
     if (generation !== this.generation) return;
     const prior = this.reported;
     if (
-      prior === null ||
-      prior.length !== ports.length ||
-      prior.some((port, i) => port !== ports[i])
+      ports !== null &&
+      (prior === null ||
+        prior.length !== ports.length ||
+        prior.some((port, i) => port !== ports[i]))
     ) {
       if (this.publish(ports)) this.reported = ports;
     }

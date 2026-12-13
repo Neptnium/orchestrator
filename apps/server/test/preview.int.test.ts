@@ -9,11 +9,12 @@ import {
   type Project,
   type SessionDetail,
 } from '@app/protocol';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { SESSION_COOKIE } from '../src/auth/auth.service.js';
 import { hashToken } from '../src/common/crypto.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { PreviewRelay } from '../src/preview/preview-relay.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ApiClient,
@@ -362,12 +363,17 @@ it('limits streams and body sizes on the owning server and carries upgrades acro
     runner.received.some((message) => message.type === 'preview.open' && message.path === '/large'),
   ).toBe(false);
 
-  const controller = new AbortController();
-  const pending = Array.from({ length: PREVIEW_MAX_STREAMS }, () =>
+  const open = vi.spyOn(a.app.get(PreviewRelay), 'open');
+  const controllers = Array.from({ length: PREVIEW_MAX_STREAMS }, () => new AbortController());
+  const pending = controllers.map((controller) =>
     previewRequest(b, address, '/hold', { cookie }, 'GET', controller.signal).catch(
       () => undefined,
     ),
   );
+  const queued = new AbortController();
+  const waiting: Promise<unknown>[] = [];
+  const delivered = (path: string) =>
+    open.mock.calls.some(([, , , client]) => client.request.url === path) || undefined;
   try {
     await waitFor(
       () =>
@@ -376,10 +382,75 @@ it('limits streams and body sizes on the owning server and carries upgrades acro
         ).length === PREVIEW_MAX_STREAMS || undefined,
       'all preview slots opened',
     );
-    expect((await previewRequest(a, address, '/hold', { cookie })).status).toBe(429);
+    const discard = new AbortController();
+    const discarded = previewRequest(
+      a,
+      address,
+      '/queued-disconnect',
+      { cookie },
+      'GET',
+      discard.signal,
+    ).catch(() => undefined);
+    waiting.push(discarded);
+    await waitFor(() => delivered('/queued-disconnect'), 'disconnected client queued');
+    discard.abort();
+    await discarded;
+
+    const revoked = new ApiClient(b.url);
+    await revoked.login();
+    const revokedAddress = await issue(revoked);
+    const revokedCookie = await redeem(revokedAddress);
+    const revokedRequest = previewRequest(
+      a,
+      revokedAddress,
+      '/queued-revoked',
+      { cookie: revokedCookie },
+      'GET',
+      queued.signal,
+    ).catch(() => undefined);
+    waiting.push(revokedRequest);
+    await waitFor(() => delivered('/queued-revoked'), 'revoked client queued');
+    await revoked.request('POST', '/api/auth/logout', {});
+
+    const first = previewRequest(
+      b,
+      address,
+      '/queued-first',
+      { cookie },
+      'GET',
+      queued.signal,
+    ).catch(() => undefined);
+    waiting.push(first);
+    await waitFor(() => delivered('/queued-first'), 'first client queued');
+    const second = previewRequest(
+      a,
+      address,
+      '/queued-second',
+      { cookie },
+      'GET',
+      queued.signal,
+    ).catch(() => undefined);
+    waiting.push(second);
+    await waitFor(() => delivered('/queued-second'), 'second client queued');
+    expect(
+      runner.received.some(
+        (message) => message.type === 'preview.open' && message.path.startsWith('/queued-'),
+      ),
+    ).toBe(false);
+
+    controllers[0]?.abort();
+    expect((await revokedRequest)?.status).toBe(401);
+    expect((await first)?.status).toBe(200);
+    expect((await second)?.status).toBe(200);
+    const reopened = runner.received.flatMap((message) =>
+      message.type === 'preview.open' && message.path.startsWith('/queued-') ? [message.path] : [],
+    );
+    expect(reopened).toEqual(['/queued-first', '/queued-second']);
   } finally {
-    controller.abort();
-    await Promise.all(pending);
+    open.mockRestore();
+    queued.abort();
+    for (const controller of controllers) controller.abort();
+    await Promise.all([...pending, ...waiting]);
   }
   await waitFor(
     () =>

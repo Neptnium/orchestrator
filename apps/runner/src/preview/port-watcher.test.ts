@@ -53,6 +53,10 @@ describe('sandbox listener snapshots', () => {
     chromium = null;
     expect(await watcher.allows(8080)).toBe(false);
     await vi.advanceTimersByTimeAsync(2000);
+    expect(publish.mock.calls).toEqual([[[5173]], [[8080]]]);
+    chromium = new Set([9222]);
+    ports = [9222];
+    await vi.advanceTimersByTimeAsync(2000);
     expect(publish).toHaveBeenLastCalledWith([]);
     watcher.stop();
     expect(await watcher.allows(8080)).toBe(false);

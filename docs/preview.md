@@ -13,7 +13,8 @@ loopback. An IPv6 dual-stack listener can work if it accepts IPv4; an
 IPv6-only or interface-specific listener cannot be reached over this tunnel.
 A snapshot belongs to a runner connection and disappears from the list when
 that connection goes away. The runner checks the actual listener again before
-it connects.
+it connects. While Chromium is starting and its DevTools port is unknown,
+the runner keeps the last snapshot and temporarily declines new tunnel connections.
 
 ## Local use
 
@@ -101,9 +102,11 @@ outbound WebSocket.
   refused. Target authorization uses the real Host header. Upstream headers
   cannot forward credentials, change the destination, set browser cookies
   or instruct a reverse proxy to fetch an internal resource. A regular HTTP
-  upload or download is limited to 32 MiB, a session can have 16 concurrent
-  preview streams, and an idle stream closes after 60 seconds. Each direction
-  allows one outstanding 16 KiB chunk. Tunnel data never enters the event
+  upload or download is limited to 32 MiB. A session can have 16 concurrent
+  preview streams. Up to 128 additional requests wait in arrival order for up
+  to 60 seconds, and the server rechecks their access when a slot opens.
+  An idle stream closes after 60 seconds. Each direction allows one
+  outstanding 16 KiB chunk. Tunnel data never enters the event
   log or the EventBus.
 
 Preview responses are raw sandbox content. Public share links, sandbox

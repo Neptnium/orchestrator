@@ -155,6 +155,7 @@ export function forwardRequest(
  * @param serverId - This server's id, sent in {@link FORWARDED_BY_HEADER}.
  * @param unreachable - Called, with nothing written to the socket yet, when
  *   the other server cannot be reached: the caller answers itself.
+ * @param timeoutMs - Maximum wait for the other server to answer the upgrade.
  * @returns A function that closes both sockets, for a server that stops: a
  *   joined socket is no longer an HTTP connection it would close.
  */
@@ -165,6 +166,7 @@ export function proxyUpgrade(
   head: Buffer,
   serverId: string,
   unreachable: () => void,
+  timeoutMs = FORWARD_TIMEOUT_MS,
 ): () => void {
   const headers: Record<string, string | string[]> = {};
   for (const [name, value] of Object.entries(request.headers)) {
@@ -177,7 +179,7 @@ export function proxyUpgrade(
   const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
   let answered = false;
   let joined: Duplex | null = null;
-  const outgoing = send(url, { method: 'GET', headers, timeout: FORWARD_TIMEOUT_MS });
+  const outgoing = send(url, { method: 'GET', headers, timeout: timeoutMs });
   outgoing.on('timeout', () => {
     outgoing.destroy(new Error('The other server did not answer in time'));
   });
@@ -276,6 +278,7 @@ function headerLines(raw: readonly string[], skip: ReadonlySet<string> = new Set
  * @param response - Browser's response.
  * @param serverId - Prevents another hop.
  * @param unreachable - Called when the runner's server did not respond.
+ * @param timeoutMs - Maximum idle time on the inter-server hop.
  */
 export function proxyPreviewRequest(
   target: string,
@@ -283,6 +286,7 @@ export function proxyPreviewRequest(
   response: import('node:http').ServerResponse,
   serverId: string,
   unreachable: () => void,
+  timeoutMs: number,
 ): void {
   const headers: Record<string, string | string[]> = {};
   const nominated = new Set(
@@ -309,7 +313,7 @@ export function proxyPreviewRequest(
   headers[FORWARDED_BY_HEADER] = serverId;
   const url = upstreamUrl(target, request.url ?? '/');
   const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
-  const outgoing = send(url, { method: request.method, headers, agent: false, timeout: 65_000 });
+  const outgoing = send(url, { method: request.method, headers, agent: false, timeout: timeoutMs });
   outgoing.on('timeout', () => outgoing.destroy(new Error('Preview peer timed out')));
   outgoing.on('error', () => {
     if (response.headersSent) response.destroy();
