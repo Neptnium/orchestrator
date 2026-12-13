@@ -107,19 +107,43 @@ export function githubIssues(
       const number = IssueReference.exec(issueId)?.[1];
       if (number === undefined)
         throw new GitHostError('validation', 'Invalid GitHub issue reference');
-      const result = await request(
-        { issues: 'write' },
-        {
-          method: commentId === null ? 'POST' : 'PATCH',
-          path:
-            commentId === null
-              ? `/issues/${number}/comments`
-              : `/issues/comments/${encodeURIComponent(commentId)}`,
-          body: { body: text },
-          signal,
-        },
+      const parseId = (result: unknown) =>
+        String(z.object({ id: z.number().int().positive() }).parse(result).id);
+      const body = { body: text };
+      if (commentId !== null) {
+        try {
+          return parseId(
+            await request(
+              { issues: 'write' },
+              {
+                method: 'PATCH',
+                path: `/issues/comments/${encodeURIComponent(commentId)}`,
+                body,
+                signal,
+              },
+            ),
+          );
+        } catch (error) {
+          if (
+            !(error instanceof GitHostError) ||
+            error.kind !== 'not_found' ||
+            error.notInstalled
+          ) {
+            throw error;
+          }
+        }
+      }
+      return parseId(
+        await request(
+          { issues: 'write' },
+          {
+            method: 'POST',
+            path: `/issues/${number}/comments`,
+            body,
+            signal,
+          },
+        ),
       );
-      return String(z.object({ id: z.number().int().positive() }).parse(result).id);
     },
   };
 }

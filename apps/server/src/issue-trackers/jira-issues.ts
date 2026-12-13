@@ -91,52 +91,73 @@ export function jiraIssues(config: {
     };
   };
 
+  async function readIssue(
+    reference: string,
+    fields: string[],
+    signal: AbortSignal,
+  ): Promise<TrackerIssue | null> {
+    try {
+      const response = await trackerJson(
+        `${base}/issue/${encodeURIComponent(reference)}?fields=${fields.join(',')}`,
+        auth,
+        signal,
+      );
+      return normalize(JiraIssue.parse(response));
+    } catch (error) {
+      if (error instanceof TrackerRequestError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
   return {
     async search(query, signal) {
-      // Keep user text out of the JQL grammar. A key search also matches by exact key.
+      // Keep user text out of the JQL grammar. Look up an exact key separately
+      // because referencing a missing issue key can invalidate the whole query.
       const phrase = (query.match(/[\p{L}\p{N}_-]+/gu) ?? []).join(' ');
       if (query !== '' && phrase === '') return [];
-      const key = /^[a-z][a-z0-9_]*-\d+$/i.test(query) ? `key = "${query}" OR ` : '';
-      const search = phrase === '' ? '' : ` AND (${key}text ~ "${phrase}")`;
-      const response = await trackerJson(`${base}/search/jql`, auth, signal, {
-        method: 'POST',
-        body: {
-          jql: `project = "${config.projectKey}"${search} ORDER BY updated DESC`,
-          fields: ISSUE_FIELDS,
-          maxResults: 20,
-        },
-      });
-      return z
+      const key = query.toUpperCase();
+      const isKey = key.startsWith(`${config.projectKey}-`) && /^[A-Z][A-Z0-9_]*-\d+$/.test(key);
+      const search = phrase === '' ? '' : ` AND (text ~ "${phrase}")`;
+      const [exact, response] = await Promise.all([
+        isKey ? readIssue(key, ISSUE_FIELDS, signal) : null,
+        trackerJson(`${base}/search/jql`, auth, signal, {
+          method: 'POST',
+          body: {
+            jql: `project = "${config.projectKey}"${search} ORDER BY updated DESC`,
+            fields: ISSUE_FIELDS,
+            maxResults: 20,
+          },
+        }),
+      ]);
+      const matches = z
         .object({ issues: z.array(JiraIssue) })
         .parse(response)
         .issues.map(normalize)
         .filter((issue) => issue !== null)
-        .slice(0, 20)
-        .map(issueSummary);
+        .filter((issue) => issue.id !== exact?.id);
+      return (exact === null ? matches : [exact, ...matches]).slice(0, 20).map(issueSummary);
     },
-    async get(id, signal) {
-      if (!/^\d+$/.test(id)) return null;
-      try {
-        const response = await trackerJson(
-          `${base}/issue/${id}?fields=${[...ISSUE_FIELDS, 'description'].join(',')}`,
-          auth,
-          signal,
-        );
-        return normalize(JiraIssue.parse(response));
-      } catch (error) {
-        if (error instanceof TrackerRequestError && error.status === 404) return null;
-        throw error;
-      }
+    get(id, signal) {
+      if (!/^\d+$/.test(id)) return Promise.resolve(null);
+      return readIssue(id, [...ISSUE_FIELDS, 'description'], signal);
     },
     async writeComment(issueId, commentId, text, signal) {
       const endpoint = `${base}/issue/${encodeURIComponent(issueId)}/comment`;
-      const response = await trackerJson(
-        commentId === null ? endpoint : `${endpoint}/${encodeURIComponent(commentId)}`,
-        auth,
-        signal,
-        { method: commentId === null ? 'POST' : 'PUT', body: jiraComment(text) },
-      );
-      return z.object({ id: z.string().min(1) }).parse(response).id;
+      const body = jiraComment(text);
+      const parseId = (response: unknown) => z.object({ id: z.string().min(1) }).parse(response).id;
+      if (commentId !== null) {
+        try {
+          return parseId(
+            await trackerJson(`${endpoint}/${encodeURIComponent(commentId)}`, auth, signal, {
+              method: 'PUT',
+              body,
+            }),
+          );
+        } catch (error) {
+          if (!(error instanceof TrackerRequestError) || error.status !== 404) throw error;
+        }
+      }
+      return parseId(await trackerJson(endpoint, auth, signal, { method: 'POST', body }));
     },
   };
 }

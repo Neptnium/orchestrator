@@ -103,27 +103,42 @@ export function linearIssues(config: { teamId: string; token: string }): IssueTr
       return issue === undefined ? null : normalize(issue);
     },
     async writeComment(issueId, commentId, text, signal) {
-      const result =
-        commentId === null
-          ? z
-              .object({ commentCreate: CommentPayload })
-              .parse(
-                await gql(
-                  'mutation CreateComment($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }',
-                  { input: { issueId, body: text } },
-                  signal,
-                ),
-              ).commentCreate
-          : z
-              .object({ commentUpdate: CommentPayload })
-              .parse(
-                await gql(
-                  'mutation UpdateComment($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success comment { id } } }',
-                  { id: commentId, input: { body: text } },
-                  signal,
-                ),
-              ).commentUpdate;
-      return result.comment.id;
+      if (commentId !== null) {
+        try {
+          const result = await gql(
+            'mutation UpdateComment($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success comment { id } } }',
+            { id: commentId, input: { body: text } },
+            signal,
+          );
+          return z.object({ commentUpdate: CommentPayload }).parse(result).commentUpdate.comment.id;
+        } catch (error) {
+          if (
+            !(error instanceof TrackerRequestError) ||
+            (error.status !== undefined && error.status !== 404)
+          )
+            throw error;
+          // Linear uses a GraphQL error for a missing comment as well as a
+          // refused edit. Confirm its absence before posting a replacement.
+          const filter = { id: { eq: commentId }, issue: { id: { eq: issueId } } };
+          const result = await gql(
+            `query CommentExists($filter: CommentFilter!) {
+              comments(first: 1, filter: $filter, includeArchived: true) { nodes { id } }
+            }`,
+            { filter },
+            signal,
+          );
+          const response = z
+            .object({ comments: z.object({ nodes: z.array(z.object({ id: IdSchema })) }) })
+            .parse(result);
+          if (response.comments.nodes.length > 0) throw error;
+        }
+      }
+      const result = await gql(
+        'mutation CreateComment($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }',
+        { input: { issueId, body: text } },
+        signal,
+      );
+      return z.object({ commentCreate: CommentPayload }).parse(result).commentCreate.comment.id;
     },
   };
 }

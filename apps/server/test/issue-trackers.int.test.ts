@@ -310,6 +310,24 @@ it('uses the existing GitHub App, scopes search and starts the runner with fresh
     { id: original.id, body: `Pull request status: merged\n${url}` },
   ]);
   expect(github.requestsTo('POST', /\/issues\/42\/comments$/)).toHaveLength(1);
+  githubIssue.comments.length = 0;
+  await db
+    .updateTable('pull_requests')
+    .set({ state: 'draft' })
+    .where('session_id', '=', session.id)
+    .execute();
+  await delivery.tick();
+  expect(githubIssue.comments).toHaveLength(1);
+  const replacement = githubIssue.comments[0]!;
+  expect(replacement.id).not.toBe(original.id);
+  expect(replacement.body).toBe(`Pull request status: draft\n${url}`);
+  const storedIssue = await db
+    .selectFrom('session_issues')
+    .select('comment_id')
+    .where('session_id', '=', session.id)
+    .executeTakeFirstOrThrow();
+  expect(storedIssue.comment_id).toBe(String(replacement.id));
+  const patchCount = github.requestsTo('PATCH', /\/issues\/comments\/\d+$/).length;
   widgets.issues[0] = { ...githubIssue, id: 9003, comments: [] };
   await db
     .updateTable('pull_requests')
@@ -317,7 +335,7 @@ it('uses the existing GitHub App, scopes search and starts the runner with fresh
     .where('session_id', '=', session.id)
     .execute();
   await delivery.tick();
-  expect(github.requestsTo('PATCH', /\/issues\/comments\/\d+$/)).toHaveLength(1);
+  expect(github.requestsTo('PATCH', /\/issues\/comments\/\d+$/)).toHaveLength(patchCount);
   widgets.issues[0] = githubIssue;
 });
 

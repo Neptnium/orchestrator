@@ -37,7 +37,8 @@ re-seal the stored credentials.
 
 When a pull request is linked to an issue-backed session, the server posts its
 URL and status on the issue. It edits that comment as the PR or its checks
-change. The server polls for pending deliveries and retries a refused
+change. If the comment was deleted, the next change posts a replacement.
+The server polls for pending deliveries and retries a refused
 request. The ticket's workflow status is controlled in the tracker.
 
 Disconnecting or replacing the tracker scope ends comment updates for
