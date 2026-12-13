@@ -44,14 +44,14 @@ export function isOrchestratorPromptSource(source: PromptSource | undefined): bo
  * @param reason - Why the worker waits.
  * @param title - The worker's title.
  * @param workerSessionId - The worker session, as the tools name it.
- * @param initialPromptFailed - Whether dispatch of the worker's first prompt failed.
+ * @param options - Extra context about a failed dispatch or a recovered buffer.
  * @returns The prompt text.
  */
 export function workerWaitingText(
   reason: WorkerWaitingReason,
   title: string,
   workerSessionId: string,
-  initialPromptFailed = false,
+  options: { initialPromptFailed?: boolean; bufferRecovered?: boolean } = {},
 ): string {
   const worker = `Worker "${title}" (session ${workerSessionId})`;
   switch (reason) {
@@ -60,7 +60,10 @@ export function workerWaitingText(
     case 'idle':
       return `${worker} finished its turn and waits for instructions. Read its output with read_worker_output, then send it a message or stop it.`;
     case 'failed':
-      if (initialPromptFailed) {
+      if (options.bufferRecovered) {
+        return `${worker} recovered after losing its runner buffer. Read its saved output with read_worker_output, then resend any unfinished work.`;
+      }
+      if (options.initialPromptFailed) {
         return `${worker}'s initial prompt failed. Read its output with read_worker_output before deciding what to do.`;
       }
       return `${worker} failed: its last turn or its session ended with an error. Read its output with read_worker_output before deciding what to do.`;

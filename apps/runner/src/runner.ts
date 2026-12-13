@@ -1052,6 +1052,11 @@ export class Runner {
           ...(command.scripts === undefined ? {} : { scripts: command.scripts }),
         },
         commandId,
+        ...(command.recovery &&
+        command.recoveryBranch !== undefined &&
+        command.recoveryBranch.branch === command.branch
+          ? { recoveryBranch: command.recoveryBranch }
+          : {}),
         maxLogBytes: this.options.config.eventLogMaxBytes,
         log: this.log,
       });

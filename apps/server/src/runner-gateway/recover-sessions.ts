@@ -1,4 +1,9 @@
-import { isTerminalSessionStatus, RunnerCommandSchema, type RunnerMessage } from '@app/protocol';
+import {
+  isTerminalSessionStatus,
+  RecoveryBranchStateSchema,
+  RunnerCommandSchema,
+  type RunnerMessage,
+} from '@app/protocol';
 import type { Db, Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import type { EventLogService } from '../events/event-log.service.js';
@@ -122,7 +127,27 @@ async function recoverSession(
         'The runner lost its buffer. Saved history and the workspace remain available. The agent starts a new conversation. Resend any unfinished prompts.',
     },
   });
-  const { commandId: _commandId, conversationContext: _oldContext, ...body } = attach.data;
+  const {
+    commandId: _commandId,
+    conversationContext: _oldContext,
+    recoveryBranch: _oldBranch,
+    ...body
+  } = attach.data;
+  const branch =
+    session.branch === null
+      ? undefined
+      : await tx
+          .selectFrom('session_branches')
+          .select([
+            'branch',
+            'base_branch as baseBranch',
+            'base_commit as baseCommit',
+            'head_commit as headCommit',
+          ])
+          .where('session_id', '=', id)
+          .where('branch', '=', session.branch)
+          .executeTakeFirst();
+  const recoveryBranch = RecoveryBranchStateSchema.safeParse(branch);
   const conversationContext =
     session.role === 'orchestrator' ? await readRestartContext(tx, id) : undefined;
   await commands.enqueue(tx, sandboxId, {
@@ -131,6 +156,7 @@ async function recoverSession(
     effort: session.effort,
     approvalMode: session.approval_mode,
     ...(conversationContext === undefined ? {} : { conversationContext }),
+    ...(recoveryBranch.success ? { recoveryBranch: recoveryBranch.data } : {}),
     nextSeq: (marker?.seq ?? lastStoredSeq) + 1,
     recovery: true,
   });

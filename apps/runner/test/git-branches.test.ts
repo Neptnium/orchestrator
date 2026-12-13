@@ -2,6 +2,7 @@
 // private HTTPS git host (test/git-host.ts) that only serves a clone with a
 // token the runner obtained through the credential route.
 import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -12,7 +13,7 @@ import {
   promptCommand,
   typesOf,
 } from './helpers.js';
-import { SessionStore } from '../src/store/session-store.js';
+import { SessionStore, sessionsRoot } from '../src/store/session-store.js';
 import { GitHost } from './git-host.js';
 import { agentGit, issuingHandler, useGitHostEnv } from './git-support.js';
 
@@ -260,6 +261,52 @@ describe('the session branch', () => {
     const workdir = join(h.dataDir, 'workspace', repo.split('/')[1]!);
     expect((await agentGit(workdir, 'symbolic-ref', '--short', 'HEAD')).stdout.trim()).toBe(BRANCH);
     expectCompleteLog(h.storage, sessionId);
+  });
+
+  it('detects later pushes after buffer recovery without changing the saved checkout', async () => {
+    const repo = `acme/${randomUUID()}`;
+    const baseCommit = await host.createRepo(repo);
+    const sessionId = randomUUID();
+    const attach = attachCommand(sessionId, { repoUrl: host.url(repo), branch: BRANCH });
+    const first = await h.startRunner();
+    h.server.sendCommand(attach);
+    const { workdir } = (await h.nth(sessionId, 'session.ready')).payload;
+    await agentGit(workdir, 'commit', '--quiet', '--allow-empty', '-m', 'Before recovery');
+    expect(await agentGit(workdir, 'push', '--quiet', 'origin', BRANCH)).toMatchObject({ code: 0 });
+    await runDeniedTurn(sessionId, 1);
+    const { headCommit } = (await h.nth(sessionId, 'branch.pushed')).payload;
+    await agentGit(workdir, 'switch', '--quiet', '-c', 'keep-checkout');
+
+    await h.stopRunner(first);
+    await rm(join(sessionsRoot(h.dataDir), sessionId), { recursive: true });
+    const recovering = await h.startRunner();
+    const recoveryAttach = {
+      ...attach,
+      commandId: randomUUID(),
+      nextSeq: h.storage.list(sessionId).at(-1)!.seq + 1,
+      recovery: true as const,
+      recoveryBranch: { branch: BRANCH, baseBranch: null, baseCommit, headCommit },
+    };
+    h.server.sendCommand(recoveryAttach);
+    await h.nth(sessionId, 'agent.models', 2);
+    await runDeniedTurn(sessionId, 2);
+    expect(h.storage.ofType(sessionId, 'branch.pushed')).toHaveLength(1);
+    await h.stopRunner(recovering);
+    await h.startRunner();
+    expect((await agentGit(workdir, 'symbolic-ref', '--short', 'HEAD')).stdout.trim()).toBe(
+      'keep-checkout',
+    );
+
+    await agentGit(workdir, 'commit', '--quiet', '--allow-empty', '-m', 'After recovery');
+    expect(
+      await agentGit(workdir, 'push', '--quiet', 'origin', `HEAD:refs/heads/${BRANCH}`),
+    ).toMatchObject({ code: 0 });
+    await runDeniedTurn(sessionId, 3);
+    expect(h.storage.ofType(sessionId, 'branch.created')).toHaveLength(1);
+    expect(h.storage.ofType(sessionId, 'branch.pushed')[1]?.payload).toMatchObject({
+      previousCommit: headCommit,
+      headCommit: await host.head(repo, BRANCH),
+    });
   });
 
   it('reports a branch it cannot create as a non-fatal error and starts the agent anyway', async () => {

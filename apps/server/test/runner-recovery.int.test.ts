@@ -56,7 +56,7 @@ async function connect(sandboxId: string, workspaces: string[] = []) {
   runners.push(runner);
   await runner.connect(
     [],
-    [SESSION_RECOVERY_CAPABILITY, 'orchestrator.tools', 'prompt.source'],
+    [SESSION_RECOVERY_CAPABILITY, 'orchestrator.tools', 'prompt.source', 'git.branches'],
     workspaces,
   );
   return runner;
@@ -76,7 +76,7 @@ async function setup(session?: Pick<SessionDetail, 'id' | 'sandboxId'>) {
   expect(attach.nextSeq).toBe(2);
   await old.emit(session.id, 2, [ready]);
   expect(old.acked.get(session.id)).toBe(2);
-  return { sessionId: session.id, sandboxId, old };
+  return { sessionId: session.id, sandboxId, old, attach };
 }
 
 function history(sessionId: string) {
@@ -149,6 +149,45 @@ it('fences the old buffer, resets runtime state and durably reattaches from the 
   ]);
   expect(queuedPrompts(after)).toEqual([]);
   expect((await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`)).status).toBe('ready');
+});
+
+it('supplies the last committed branch head to the replacement runner', async () => {
+  const project = await api.json<Project>('POST', '/api/projects', {
+    name: 'Branch recovery project',
+    repoUrl: 'https://example.test/branch-recovery.git',
+    defaultBranch: 'main',
+  });
+  const session = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Branch recovery worker',
+    projectId: project.id,
+  });
+  const { sessionId, sandboxId, old, attach } = await setup(session);
+  const branch = attach.branch;
+  if (branch === undefined) throw new Error('Expected the assigned branch in the attach');
+  const baseCommit = 'a'.repeat(40);
+  const headCommit = 'b'.repeat(40);
+  await old.emit(sessionId, 3, [
+    { type: 'branch.created', payload: { branch, baseBranch: 'main', baseCommit } },
+    {
+      type: 'branch.pushed',
+      payload: {
+        branch,
+        headCommit,
+        previousCommit: null,
+        forced: false,
+        commitCount: 0,
+        commits: [],
+      },
+    },
+  ]);
+  expect(old.acked.get(sessionId)).toBe(4);
+
+  const replacement = await connect(sandboxId, [sessionId]);
+  expect(await replacement.nextCommand('session.attach')).toMatchObject({
+    nextSeq: 6,
+    recovery: true,
+    recoveryBranch: { branch, baseBranch: 'main', baseCommit, headCommit },
+  });
 });
 
 it('supplies a recovering orchestrator with recent committed conversation context', async () => {

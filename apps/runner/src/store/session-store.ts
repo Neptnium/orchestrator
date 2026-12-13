@@ -18,6 +18,7 @@ import {
   PromptSourceSchema,
   type EventBody,
   type EventPayload,
+  type RecoveryBranchState,
   type SessionEvent,
   SessionRoleSchema,
   RunnerScriptsSchema,
@@ -311,6 +312,7 @@ export class SessionStore {
       nextSeq: number;
       session: SessionMetadata;
       commandId: string;
+      recoveryBranch?: RecoveryBranchState;
       maxLogBytes?: number;
       log?: Logger;
     },
@@ -329,6 +331,22 @@ export class SessionStore {
       processedCommandIds: [init.commandId],
       queuedPrompts: [],
     };
+    if (init.recoveryBranch !== undefined) {
+      const { headCommit, ...branchCreated } = init.recoveryBranch;
+      state.checkpoint = {
+        throughSeq: init.nextSeq - 1,
+        openTurn: null,
+        startedTurnIds: [],
+        userMessageCommandIds: [],
+        detachedEmitted: false,
+        branchCreated,
+        lastPushedHead: headCommit,
+      };
+      // Without a committed push, the base is the only known baseline.
+      if (headCommit === null && branchCreated.baseCommit !== null) {
+        state.pushBaseline = branchCreated.baseCommit;
+      }
+    }
     // Publish the state only after the new log exists. An attach with no
     // usable runtime replaces any remnants of the old buffer.
     await rm(join(dir, STATE_FILE), { force: true });
@@ -344,7 +362,7 @@ export class SessionStore {
     return new SessionStore(
       dir,
       state,
-      checkpointSummary(),
+      checkpointSummary(state.checkpoint),
       events,
       0,
       state.nextSeq,

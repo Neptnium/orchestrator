@@ -1067,6 +1067,7 @@ export class RunnerGateway {
           if (!supports('git.branches')) {
             delete command.branch;
             delete command.baseBranch;
+            delete command.recoveryBranch;
           }
           // A session that needs scripts, an environment or (for Claude Code)
           // the agent credential is never started without them: it fails

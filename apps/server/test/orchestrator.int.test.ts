@@ -32,6 +32,7 @@ import {
   promptSourceLabel,
   recentWorkerOutput,
   type RunnerCommand,
+  SESSION_RECOVERY_CAPABILITY,
   type SessionDetail,
   type SessionEvent,
   type SessionStatus,
@@ -2134,6 +2135,46 @@ describe('a worker waits', () => {
       sessionId: crashing.sessionId,
       reason: 'failed',
     });
+  });
+
+  it('tells the parent when a recovered worker lost its turn', async () => {
+    const { lead } = await startOrchestrator();
+    const worker = await spawn(lead, { title: 'recovering worker' });
+    const capabilities = [...CAPABILITIES, SESSION_RECOVERY_CAPABILITY];
+    const started = await startWorker(worker, capabilities);
+    const prompt = await started.nextPrompt();
+    await started.emit(userMessage(prompt), turnStarted('interrupted', prompt.commandId));
+
+    const { sandboxId } = started.runner;
+    const replacement = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+    cleanups.push(() => replacement.close());
+    await replacement.connect([], capabilities, [worker.sessionId]);
+    const command = await replacement.nextCommand('session.attach');
+    expect(command.recovery).toBe(true);
+    const waiting = server.app.get(WorkerWaitingService);
+    await waiting.sweep();
+    await waitFor(async () => {
+      const cursor = await db
+        .selectFrom('orchestrator_worker_cursors')
+        .select('checked_seq')
+        .where('worker_session_id', '=', worker.sessionId)
+        .executeTakeFirst();
+      return cursor?.checked_seq === command.nextSeq - 1 ? true : undefined;
+    }, 'saved cursor at the recovery marker');
+    expect(await notices(lead.sessionId)).toEqual([]);
+
+    const resumed = new Attached(replacement, worker.sessionId, command);
+    await resumed.emit(...ready);
+    const notice = await lead.nextPrompt();
+    expect(notice.source).toMatchObject({
+      kind: 'worker_waiting',
+      sessionId: worker.sessionId,
+      reason: 'failed',
+    });
+    expect(notice.text).toContain('recovered after losing its runner buffer');
+    await waiting.sweep();
+    await settled();
+    expect(await notices(lead.sessionId)).toEqual([notice.source]);
   });
 
   it('tells about a worker the user gave the orchestrator as its parent', async () => {

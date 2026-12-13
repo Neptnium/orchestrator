@@ -957,8 +957,11 @@ lists sessions the server considers terminal: the runner drops them. When
 recovering a buffer, `acked` includes the server's recovery marker. The
 runner waits for a new `session.attach` with `recovery: true`, uses its
 `nextSeq` as the first sequence and keeps the existing checkout without
-rerunning Setup. An orchestrator's replacement attach carries a fresh
-bounded `conversationContext` from Postgres when one is available. Pending
+rerunning Setup. When a committed branch record exists, the recovery attach
+includes `recoveryBranch` with its base and last reported head so push
+detection can continue in the existing checkout. An orchestrator's replacement
+attach carries a fresh bounded `conversationContext` from Postgres when one
+is available. Pending
 commands from before recovery are rejected because
 the runner's receipts and runtime state are missing. If the reattach has
 been queued, a reconnect receives the same command until it is settled.

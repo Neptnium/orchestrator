@@ -34,6 +34,7 @@ import {
 } from './scripts.js';
 import {
   RecoveryAttachSchema,
+  RecoveryBranchStateSchema,
   RecoveryWorkspacesSchema,
   SESSION_RECOVERY_CAPABILITY,
 } from './recovery.js';
@@ -204,6 +205,8 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     conversationContext: OrchestratorRestartContextSchema.optional(),
     /** Rebuild the buffer in a workspace that was already prepared. */
     recovery: RecoveryAttachSchema.optional(),
+    /** Committed push baseline for the existing checkout, when available. */
+    recoveryBranch: RecoveryBranchStateSchema.optional(),
     /** Model to start with; `null` or absent: the driver's default. */
     model: ModelIdSchema.nullable().optional(),
     /** Effort to start with; `null` or absent: the default. */

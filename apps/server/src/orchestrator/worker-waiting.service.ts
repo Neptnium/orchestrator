@@ -228,6 +228,7 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
         .selectAll()
         .where('worker_session_id', '=', sessionId)
         .executeTakeFirst();
+      if (cursor !== undefined && cursor.checked_seq >= worker.last_seq) return null;
       let state: WorkerFoldState = INITIAL_WORKER_FOLD;
       if (cursor !== undefined) {
         const pendingPermissionIds =
@@ -239,6 +240,9 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
           status: pendingPermissionIds.size > 0 ? 'waiting_permission' : cursor.status,
           activity: pendingPermissionIds.size > 0 ? 'needs_input' : cursor.activity,
           pendingPermissionIds,
+          recovering:
+            cursor.status === 'provisioning' &&
+            (await this.recoveringAt(tx, sessionId, cursor.checked_seq)),
         };
       }
       if (state.checkedSeq >= worker.last_seq) return null;
@@ -335,7 +339,10 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
     await this.commands.enqueue(tx, parent.sandbox_id, {
       kind: 'session.prompt',
       sessionId: parent.id,
-      text: workerWaitingText(wait.reason, title, worker.id, initialPromptFailed),
+      text: workerWaitingText(wait.reason, title, worker.id, {
+        initialPromptFailed,
+        bufferRecovered: wait.event.type === 'session.ready',
+      }),
       source: {
         kind: 'worker_waiting',
         sessionId: worker.id,
@@ -392,6 +399,23 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
       ),
     ).map((prompt) => prompt.source);
     return [...undelivered, ...accepted];
+  }
+
+  private async recoveringAt(tx: Tx, sessionId: string, seq: number): Promise<boolean> {
+    const boundary = await tx
+      .selectFrom('session_events')
+      .select('type')
+      .where('session_id', '=', sessionId)
+      .where('seq', '<=', seq)
+      .where('type', 'in', [
+        'session.created',
+        'session.restarted',
+        'session.recovering',
+        'session.ready',
+      ])
+      .orderBy('seq', 'desc')
+      .executeTakeFirst();
+    return boundary?.type === 'session.recovering';
   }
 
   private async eventsAfter(

@@ -64,6 +64,22 @@ describe('foldWorkerWait', () => {
     expect(wait).toMatchObject({ reason: 'idle', event: { seq: 4, type: 'turn.completed' } });
   });
 
+  it('reports the turn lost to recovery once the worker is ready again', () => {
+    const recovering: EventBody = {
+      type: 'session.recovering',
+      payload: { lastStoredSeq: 2, message: 'The runner lost its buffer.' },
+    };
+    const first = fold([ready, started('t1'), recovering]);
+    expect(first.wait).toBeNull();
+    const resumed = fold([ready], first.state);
+    expect(resumed.wait).toMatchObject({
+      reason: 'failed',
+      event: { seq: 4, type: 'session.ready' },
+    });
+    expect(fold([ready, started('t1'), recovering, ready])).toEqual(resumed);
+    expect(fold([text], resumed.state).wait).toBeNull();
+  });
+
   it('reports a permission request once, however many wait', () => {
     const first = fold([ready, started('t1'), requested('r1')]);
     expect(first.wait).toMatchObject({

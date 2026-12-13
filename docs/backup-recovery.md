@@ -78,8 +78,9 @@ When a reconnected runner reports a lost buffer, the session history shows
 session becomes ready again once the agent starts. Its saved timeline and
 workspace files remain available. The agent starts a new conversation.
 Project orchestrators receive a bounded excerpt of their recent history
-with the first new prompt.
-Resend any work that was in progress or still queued.
+with the first new prompt. A parent orchestrator is notified when a worker
+becomes ready again after losing its buffer. Resend any work that was in
+progress or still queued.
 
 Buffer recovery uses the same runner handshake on Docker and Kubernetes.
 It also works when the runner reconnects through another server because
