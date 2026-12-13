@@ -27,7 +27,7 @@ const routes: Partial<Record<string, readonly [AuditAction, AuditEntry['target']
   'POST /api/organizations/:id/provisioning/credential': ['scim.credential_issue', 'provisioning'],
   'DELETE /api/organizations/:id/provisioning/credential': [
     'scim.credential_revoke',
-    'organization',
+    'provisioning',
   ],
   'PUT /api/organizations/:id/provisioning/role-mappings': ['scim.mappings_update', 'provisioning'],
   'PUT /api/projects/:id/environment/:name': ['environment.variable_set', 'project'],
