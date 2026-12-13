@@ -1726,7 +1726,13 @@ export class SessionRuntime {
     this.loop = (async () => {
       await this.ready;
       for (;;) {
-        while (this.configurationWrite !== null) await this.configurationWrite;
+        for (
+          let pending = this.configurationWrite;
+          pending !== null;
+          pending = this.configurationWrite
+        ) {
+          await pending;
+        }
         if (!this.canRunTurns()) return;
         const prompt = this.queue[0];
         if (prompt === undefined) return;
@@ -1741,6 +1747,7 @@ export class SessionRuntime {
                 this.attachAbort.signal,
               )
             : null;
+        while (this.configurationWrite !== null) await this.configurationWrite;
         if (refusal === 'aborted' || !this.canRunTurns()) return;
         if (this.queue[0] !== prompt) continue;
         this.queue.shift();

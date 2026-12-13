@@ -40,7 +40,8 @@ export interface OrganizationSettingsProps {
 export function OrganizationSettings({
   section,
 }: {
-  section: 'general' | 'members' | 'invitations' | 'policies' | 'provisioning' | 'secrets' | 'usage';
+  section:
+    'general' | 'members' | 'invitations' | 'policies' | 'provisioning' | 'secrets' | 'usage';
 }) {
   const { data: me } = useQuery(meQuery());
   const current = me?.currentOrganization;
