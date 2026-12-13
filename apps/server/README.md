@@ -822,8 +822,7 @@ The Redis bus and the S3 store are connected by async provider factories
 (`createEventBus`, `createBlobStore`), so a server that cannot reach Redis
 (30 s) or its bucket does not start.
 
-Migration `0090e7-multi-server` (a temporary number, renamed before merge)
-adds:
+Migration `0035-multi-server` adds:
 
 - `server_instances` (`ServerInstances`): one row per process start, its URL
   and heartbeat (5 s; gone after 30 s), deleted at a clean stop.
