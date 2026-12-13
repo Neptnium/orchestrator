@@ -1,5 +1,8 @@
 import type { AgentDriverId } from '@app/protocol';
 import type { AgentDriver } from './agent-driver.js';
+import { AiderDriver } from './aider-driver.js';
+import { AcpDriver } from './acp-driver.js';
+import { geminiAcp, openCodeAcp } from './acp-agents.js';
 import { ClaudeCodeDriver } from './claude-code-driver.js';
 import { CodexDriver } from './codex-driver.js';
 import { FakeAgentDriver } from './fake-agent-driver.js';
@@ -42,6 +45,12 @@ export function createDriver(id: AgentDriverId, options: DriverOptions): AgentDr
       return new ClaudeCodeDriver(
         options.agentHome === undefined ? {} : { configDir: options.agentHome },
       );
+    case 'gemini-cli':
+      return new AcpDriver(geminiAcp, options.dataDir);
+    case 'opencode':
+      return new AcpDriver(openCodeAcp, options.dataDir);
+    case 'aider':
+      return new AiderDriver(options.dataDir);
     case 'codex':
       return new CodexDriver(
         options.dataDir,

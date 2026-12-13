@@ -81,6 +81,21 @@ describe('UsageObserver', () => {
     expect(observer.finish()).toMatchObject({ model: 'm', inputTokens: 4 });
   });
 
+  it('reads OpenAI Chat Completions token usage from the final SSE chunk', () => {
+    const observer = new UsageObserver('openai', 'chat_completions', 'text/event-stream');
+    feed(
+      observer,
+      'data: {"model":"gpt-test","usage":null}\n\ndata: {"usage":{"prompt_tokens":12,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":3}}}\n\ndata: [DONE]\n\n',
+      17,
+    );
+    expect(observer.finish()).toMatchObject({
+      model: 'gpt-test',
+      inputTokens: 12,
+      outputTokens: 9,
+      cacheReadInputTokens: 3,
+    });
+  });
+
   it('reads an OpenAI Responses stream and answers that do not stream', () => {
     const streamed = new UsageObserver('openai', 'responses', 'text/event-stream');
     feed(streamed, OPENAI_STREAM, 11);

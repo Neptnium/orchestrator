@@ -31,6 +31,7 @@ export const AGENT_CREDENTIAL_ENV_NAMES = [
   'ANTHROPIC_AUTH_TOKEN',
   'OPENAI_API_KEY',
   'CODEX_API_KEY',
+  'GEMINI_API_KEY',
 ] as const satisfies readonly (typeof SECRET_ENV_NAMES)[number][];
 
 /** Schema of a variable name an agent credential may set. */

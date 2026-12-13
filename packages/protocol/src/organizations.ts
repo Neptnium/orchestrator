@@ -1631,7 +1631,8 @@ function sourceControlCallback(path: string): RouteAccess {
  * @remarks
  * Not listed, because their own credential decides: login, logout,
  * first-run setup, health, the runner routes (`/api/runner/...`, a runner
- * token) and the git host webhooks (a signature). A server route missing
+ * token), the routes in MODEL_GATEWAY_ROUTES (session and provider token)
+ * and the git host webhooks (a signature). A server route missing
  * here is a bug: the server's tests compare this table with its routes.
  */
 export const ROUTE_ACCESS: readonly RouteAccess[] = [

@@ -41,6 +41,7 @@ import type {
   AgentDriverId,
   AgentEffort,
   AgentModel,
+  ApprovalMode,
   AttachmentRef,
   EventPayload,
   EventPayloadInput,
@@ -214,6 +215,8 @@ export interface DriverSessionContext {
   browserInstructions?: string;
   /** Selection requested at attach or recovered after restart. */
   settings?: AgentSettings;
+  /** Approval mode at startup, for drivers that require a specific mode. */
+  approvalMode?: ApprovalMode;
   /** Triggers a new catalog report when the driver receives updated model information. */
   onModelsChanged?: () => void;
   /** Reports plan, task and account updates during or between turns. */

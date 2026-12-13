@@ -292,7 +292,8 @@ export function resolveSessionAgent(choice: SessionAgentChoice, roleAgent: RoleA
     driver,
     model,
     effort: choice.effort !== undefined ? choice.effort : sameModel ? roleAgent.effort : null,
-    approvalMode: choice.approvalMode ?? roleAgent.approvalMode,
+    approvalMode:
+      choice.approvalMode ?? (driver === 'aider' ? 'auto_approve' : roleAgent.approvalMode),
   };
 }
 

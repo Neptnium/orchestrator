@@ -439,6 +439,33 @@ describe('relaying', () => {
     ]);
   });
 
+  it('relays Aider Chat Completions with a provider-bound key and records usage', async () => {
+    const blocked = await test.api.request('POST', '/api/sessions', {
+      name: 'unsupported mode',
+      driver: 'aider',
+      approvalMode: 'auto',
+    });
+    expect(blocked.status).toBe(409);
+    const session = await createSession(test.api, { driver: 'aider', model: 'openai/gpt-5.2' });
+    expect(session.approvalMode).toBe('auto_approve');
+    const { runner } = await attach(test, session, CAPABILITIES);
+    await runner.emit(session.id, 2, READY);
+    const payload = await credentialOf(session);
+    expect(payload?.modelGateway).toEqual({ api: 'openai' });
+    const token = payload?.variables[0]?.value ?? '';
+    const response = await gateway('/openai/v1/chat/completions', token, { model: 'gpt-test' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: 'chat_test' });
+    expect(await usageOf(session.id, 1)).toMatchObject([
+      {
+        operation: 'chat_completions',
+        api: 'openai',
+        input_tokens: '9',
+        output_tokens: '2',
+      },
+    ]);
+  });
+
   it('streams an OpenAI Responses answer for Codex with the OpenAI key', async () => {
     const { session, token } = await gatewaySession('codex');
     const before = fake.requests.length;

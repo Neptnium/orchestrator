@@ -56,6 +56,9 @@ describe('model gateway routes', () => {
       'claude-code': 'anthropic',
       codex: 'openai',
       fake: null,
+      'gemini-cli': null,
+      opencode: null,
+      aider: null,
     });
     for (const code of MODEL_GATEWAY_ERROR_CODES) {
       expect(MODEL_GATEWAY_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);

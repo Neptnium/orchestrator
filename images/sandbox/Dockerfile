@@ -132,7 +132,7 @@ ENTRYPOINT ["node", "/opt/runner/runner.mjs"]
 
 # ---------------------------------------------------------------------------
 # agents: the runtime plus the real agent CLIs, pinned to exact versions.
-# Used for sessions whose driver is claude-code or codex
+# Used for sessions that use a real driver
 # (ORCH_SANDBOX_AGENTS_IMAGE). Built with `--target agents`.
 #
 # - @agentclientprotocol/claude-agent-acp: Claude Code over ACP. It bundles
@@ -140,6 +140,8 @@ ENTRYPOINT ["node", "/opt/runner/runner.mjs"]
 #   (no install script, no separate `claude` install needed).
 # - @openai/codex: the Codex CLI (`codex app-server`), native binary from its
 #   platform package (no install script).
+# - Gemini CLI and OpenCode: ACP over stdio. OpenCode ships a native binary.
+# - Aider: the pinned Python package in a dedicated virtual environment.
 # - `claude`: the same bundled Claude Code binary, unmodified, on the PATH for
 #   the agent account sign-in (`claude auth login`, run by the runner's
 #   sign-in mode under `script` from util-linux, part of the base image).
@@ -153,7 +155,15 @@ FROM runtime AS agents
 
 USER root
 COPY images/sandbox/package.json images/sandbox/package-lock.json /opt/agent-cli/
-RUN npm ci --prefix /opt/agent-cli --no-fund --no-audit \
+RUN npm ci --prefix /opt/agent-cli --ignore-scripts --no-fund --no-audit \
+ && ln -s /opt/agent-cli/node_modules/.bin/gemini /usr/local/bin/gemini \
+ && case "$(dpkg --print-architecture)" in \
+      amd64) opencode_arch=x64-baseline ;; \
+      arm64) opencode_arch=arm64 ;; \
+    esac \
+ && ln -s "/opt/agent-cli/node_modules/opencode-linux-${opencode_arch}/bin/opencode" /usr/local/bin/opencode \
+ && test -x /usr/local/bin/gemini \
+ && test -x /usr/local/bin/opencode \
  && ln -s /opt/agent-cli/node_modules/.bin/claude-agent-acp /usr/local/bin/claude-agent-acp \
  && ln -s /opt/agent-cli/node_modules/.bin/codex /usr/local/bin/codex \
  && arch="$(dpkg --print-architecture | sed 's/^amd64$/x64/')" \
@@ -162,7 +172,16 @@ RUN npm ci --prefix /opt/agent-cli --no-fund --no-audit \
  && command -v script \
  && npm cache clean --force \
  && command -v claude-agent-acp \
- && codex --version
+ && test -x /usr/local/bin/codex
+
+RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/apt/sources.list.d/debian.sources \
+    apt-get -o APT::Update::Error-Mode=any update \
+ && apt-get install -y --no-install-recommends python3-venv=3.11.2-1+b1 \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -m venv /opt/aider \
+ && /opt/aider/bin/python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: aider-chat==0.86.2 \
+ && ln -s /opt/aider/bin/aider /usr/local/bin/aider \
+ && test -x /usr/local/bin/aider
 
 # Unattended container: no auto-update, no non-essential traffic. The
 # onboarding flag only matters to the interactive CLI; it is harmless here.

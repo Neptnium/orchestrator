@@ -1,4 +1,9 @@
-import { APPROVAL_MODE_INFO, APPROVAL_MODES, type ApprovalMode } from '@app/protocol';
+import {
+  APPROVAL_MODE_INFO,
+  APPROVAL_MODES,
+  type AgentDriverId,
+  type ApprovalMode,
+} from '@app/protocol';
 import { cx } from '../../../ui/cx';
 import { DropdownTrigger } from '../../../ui/DropdownTrigger';
 import { Icon } from '../../../ui/Icon';
@@ -23,6 +28,8 @@ export type ApprovalMenuVariant = 'ghost' | 'field';
 export interface ApprovalMenuProps {
   /** Current mode. */
   value: ApprovalMode;
+  /** Agent, when its supported modes constrain the menu. */
+  driver?: AgentDriverId;
   /** Called with a new mode (never with the current one). */
   onChange: (mode: ApprovalMode) => void;
   /** Trigger look; `ghost` by default. */
@@ -52,6 +59,7 @@ export interface ApprovalMenuProps {
  */
 export function ApprovalMenu({
   value,
+  driver,
   onChange,
   variant = 'ghost',
   placement = variant === 'ghost' ? 'top-end' : 'bottom-start',
@@ -65,7 +73,17 @@ export function ApprovalMenu({
   return (
     <Menu
       label="Approval mode"
-      items={ITEMS}
+      items={
+        driver === 'aider'
+          ? [
+              {
+                value: 'auto_approve',
+                label: 'Auto-approve',
+                description: 'Aider runs headless without approval prompts',
+              },
+            ]
+          : ITEMS
+      }
       value={value}
       onSelect={(mode) => {
         if (mode !== value) onChange(mode);

@@ -28,6 +28,9 @@ export const MODEL_GATEWAY_API_OF_DRIVER: Readonly<Record<AgentDriverId, ModelGa
     'claude-code': 'anthropic',
     codex: 'openai',
     fake: null,
+    'gemini-cli': null,
+    opencode: null,
+    aider: null,
   };
 
 /** Path prefix of every gateway route, relative to the server's URL. */
@@ -52,7 +55,12 @@ export function modelGatewayBasePath(api: ModelGatewayApi): string {
 }
 
 /** What a gateway route does, recorded with each request's usage. */
-export const MODEL_GATEWAY_OPERATIONS = ['messages', 'count_tokens', 'responses'] as const;
+export const MODEL_GATEWAY_OPERATIONS = [
+  'messages',
+  'count_tokens',
+  'responses',
+  'chat_completions',
+] as const;
 
 /** A gateway route's operation, see {@link MODEL_GATEWAY_OPERATIONS}. */
 export type ModelGatewayOperation = (typeof MODEL_GATEWAY_OPERATIONS)[number];
@@ -91,6 +99,7 @@ export const MODEL_GATEWAY_ROUTES: readonly ModelGatewayRoute[] = [
     operation: 'count_tokens',
   },
   { api: 'openai', method: 'POST', path: '/v1/responses', operation: 'responses' },
+  { api: 'openai', method: 'POST', path: '/v1/chat/completions', operation: 'chat_completions' },
 ];
 
 /**

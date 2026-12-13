@@ -55,7 +55,9 @@ export function sessionAgentFields(
   return {
     ...(agent.model === null ? {} : { model: agent.model }),
     ...(agent.effort === null ? {} : { effort: agent.effort }),
-    ...(inProject || choice.approvalMode !== undefined ? { approvalMode: agent.approvalMode } : {}),
+    ...(agent.driver === 'aider' || inProject || choice.approvalMode !== undefined
+      ? { approvalMode: agent.approvalMode }
+      : {}),
   };
 }
 

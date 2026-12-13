@@ -1,7 +1,9 @@
+import { AGENT_DRIVER_LABELS, usesModelProvider } from '@app/protocol';
 import type {
   AgentAccount,
   AgentAccountAgent,
   AgentAccountKind,
+  AgentLoginAgent,
   AgentAccountStatus,
   AgentCredentialSource,
 } from '@app/protocol';
@@ -25,6 +27,9 @@ export const KIND_LABELS: Readonly<Record<AgentAccountAgent, Record<AgentAccount
     oauth_token: 'Token',
     cli_login: 'ChatGPT sign-in',
   },
+  'gemini-cli': { api_key: 'Gemini API key', oauth_token: 'Token', cli_login: 'Sign-in' },
+  opencode: { api_key: 'Provider API key', oauth_token: 'Token', cli_login: 'Sign-in' },
+  aider: { api_key: 'Provider API key', oauth_token: 'Token', cli_login: 'Sign-in' },
 };
 
 /** The word and colour of each account status. */
@@ -38,7 +43,7 @@ export const STATUS_LOOK: Readonly<
 
 /** The sign-in option of each agent: its button and what it does. */
 export const SIGN_IN_TEXT: Readonly<
-  Record<AgentAccountAgent, { title: string; button: string; description: string }>
+  Record<AgentLoginAgent, { title: string; button: string; description: string }>
 > = {
   'claude-code': {
     title: 'Sign in with Claude',
@@ -52,6 +57,13 @@ export const SIGN_IN_TEXT: Readonly<
     description:
       'Runs Codex’s own device-code sign-in (codex login --device-auth) in a short-lived sandbox. You open OpenAI’s page, enter the one-time code shown here and approve. Codex keeps its credentials on a private volume that only your sessions mount: this app never reads them. Device-code sign-in must be enabled in your ChatGPT security settings.',
   },
+};
+
+const PROVIDER_KEY_TEXT = {
+  field: 'Anthropic or OpenAI API key',
+  placeholder: 'sk-…',
+  description:
+    'Add a key for each provider you use. Sessions use the default key for the model’s provider through the model gateway.',
 };
 
 /** The paste option of each agent: its field and what each accepted secret means. */
@@ -70,6 +82,14 @@ export const PASTE_TEXT: Readonly<
     description:
       'An OpenAI API key (sk-…) bills your OpenAI Platform account. It is stored encrypted and never shown again: only its last four characters are.',
   },
+  'gemini-cli': {
+    field: 'Gemini API key',
+    placeholder: 'AIza…',
+    description:
+      'Paste a Gemini API key from Google AI Studio. Gemini CLI needs direct access to Google’s API.',
+  },
+  opencode: PROVIDER_KEY_TEXT,
+  aider: PROVIDER_KEY_TEXT,
 };
 
 /**
@@ -87,7 +107,12 @@ export function sourceSentence(
 ): { text: string; warning: boolean } {
   switch (source) {
     case 'account':
-      return { text: `Sessions use ${account?.label ?? 'your default account'}.`, warning: false };
+      return {
+        text: usesModelProvider(agent)
+          ? 'Sessions use the default key for the model’s provider.'
+          : `Sessions use ${account?.label ?? 'your default account'}.`,
+        warning: false,
+      };
     case 'environment':
       return {
         text: 'Sessions use the server’s own credential, set by whoever runs it, until you choose an account.',
@@ -100,7 +125,7 @@ export function sourceSentence(
       };
     case 'none':
       return {
-        text: `No account yet: ${agent === 'claude-code' ? 'Claude Code' : 'Codex'} sessions cannot start until you add one.`,
+        text: `No account yet: ${AGENT_DRIVER_LABELS[agent]} sessions cannot start until you add one.`,
         warning: true,
       };
   }

@@ -1,5 +1,12 @@
 import { Controller, Get, Inject, NotFoundException, Param } from '@nestjs/common';
-import { agentAllowlistViolation, IdSchema, type DriverInfo, type Me } from '@app/protocol';
+import {
+  agentAllowlistViolation,
+  IdSchema,
+  modelProvider,
+  usesModelProvider,
+  type DriverInfo,
+  type Me,
+} from '@app/protocol';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -48,7 +55,7 @@ export class DriversController {
   private async catalog(userId: string, organizationId: string | null): Promise<DriverInfo[]> {
     const [layers, catalog] = await Promise.all([
       this.policies.layers(this.db, organizationId),
-      readDriverCatalog(this.db, this.config, userId),
+      readDriverCatalog(this.db, this.config, userId, organizationId),
     ]);
     const modelPolicy = layers.find(({ policy }) => policy.allowedModels !== undefined);
     return catalog.map((driver) => {
@@ -66,7 +73,10 @@ export class DriversController {
         };
       }
       if (modelPolicy === undefined) return driver;
-      const allowed = (id: string) => agentAllowlistViolation(layers, driver.id, id) === undefined;
+      const allowed = (id: string) =>
+        agentAllowlistViolation(layers, driver.id, id) === undefined &&
+        (!usesModelProvider(driver.id) ||
+          driver.models.some((model) => modelProvider(model.id) === modelProvider(id)));
       const models = driver.models
         .filter(({ id }) => allowed(id))
         .map((model) => ({ ...model, isDefault: false }));

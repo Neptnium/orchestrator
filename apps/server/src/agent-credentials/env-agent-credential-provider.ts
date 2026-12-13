@@ -1,4 +1,8 @@
-import { type AgentCredentialVariable, MODEL_GATEWAY_API_OF_DRIVER } from '@app/protocol';
+import {
+  type AgentCredentialVariable,
+  MODEL_GATEWAY_API_OF_DRIVER,
+  usesModelProvider,
+} from '@app/protocol';
 import type { AppConfig } from '../config/config.js';
 import {
   type AgentApiKey,
@@ -51,6 +55,15 @@ export class EnvAgentCredentialProvider implements AgentCredentialProvider {
         }
         return Promise.resolve([{ name: 'CLAUDE_CODE_OAUTH_TOKEN', value: token }]);
       }
+      case 'gemini-cli':
+      case 'opencode':
+      case 'aider':
+        return Promise.reject(
+          new AgentCredentialNotConfigured(
+            subject.driver,
+            'Add a provider API key in Settings, Agent accounts',
+          ),
+        );
       case 'codex':
       case 'fake':
         return Promise.resolve([]);
@@ -69,7 +82,9 @@ export class EnvAgentCredentialProvider implements AgentCredentialProvider {
    *   `codex`, with no account; null when it is not set, and for `fake`.
    */
   apiKeyFor(subject: AgentCredentialSubject): Promise<AgentApiKey | null> {
-    const vendor = MODEL_GATEWAY_API_OF_DRIVER[subject.driver];
+    const vendor = usesModelProvider(subject.driver)
+      ? (subject.api ?? null)
+      : MODEL_GATEWAY_API_OF_DRIVER[subject.driver];
     const value =
       vendor === 'anthropic'
         ? this.credentials.anthropicApiKey

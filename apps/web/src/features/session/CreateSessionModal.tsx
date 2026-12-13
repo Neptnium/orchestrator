@@ -66,7 +66,8 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
   const [name, setName] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
   const [selection, setSelection] = useState<ModelSelection>(DEFAULT_SELECTION);
-  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
+  const [chosenApproval, setApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
+  const approvalMode = selection.driver === 'aider' ? 'auto_approve' : chosenApproval;
   const [errors, setErrors] = useState<FieldErrors>(NO_ERRORS);
   const drivers = useQuery(driversQuery());
   const agentLabelId = useId();
@@ -149,12 +150,15 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
         </span>
         <ApprovalMenu
           variant="field"
+          driver={selection.driver}
           labelId={approvalLabelId}
           value={approvalMode}
           onChange={setApprovalMode}
         />
         <span className="text-secondary text-ink-3">
-          {APPROVAL_MODE_INFO[approvalMode].description}. You can change it in the session.
+          {selection.driver === 'aider'
+            ? 'Aider runs headless with Auto-approve.'
+            : `${APPROVAL_MODE_INFO[approvalMode].description}. You can change it in the session.`}
         </span>
       </div>
       <TextField

@@ -28,6 +28,9 @@ import {
   type CommandAccepted,
   type CreateSessionRequestSchema,
   type DriverInfo,
+  modelProvider,
+  type ModelGatewayApi,
+  usesModelProvider,
   type EventPayload,
   type EventsPage,
   AgentDriverIdSchema,
@@ -184,12 +187,25 @@ function attachBranches(
 
 function requireAvailableDriver(
   drivers: readonly DriverInfo[],
-  driverId: RoleAgent['driver'],
-): void {
+  agent: RoleAgent,
+): ModelGatewayApi | null {
+  const driverId = agent.driver;
   const driver = drivers.find(({ id }) => id === driverId);
   if (driver?.available !== true) {
     throw new ConflictException(driver?.reason ?? `Driver ${driverId} is not available`);
   }
+  if (driverId === 'aider' && agent.approvalMode !== 'auto_approve') {
+    throw new ConflictException('Aider requires Auto-approve mode');
+  }
+  if (!usesModelProvider(driverId)) return null;
+  const provider =
+    agent.model === null
+      ? modelProvider(driver.models.find(({ isDefault }) => isDefault)?.id)
+      : modelProvider(agent.model);
+  if (provider === null || !driver.models.some(({ id }) => modelProvider(id) === provider)) {
+    throw new ConflictException('The selected model provider has no gateway route or API key');
+  }
+  return provider;
 }
 
 /**
@@ -323,9 +339,14 @@ export class SessionsService {
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, request.role, choice);
     await this.checkStartPolicy(tx, project, agent);
-    const drivers = await driverAvailabilityFor(tx, this.config, actor.id);
+    const drivers = await driverAvailabilityFor(
+      tx,
+      this.config,
+      actor.id,
+      project?.organization_id,
+    );
     beforeProvision?.(agent, drivers);
-    requireAvailableDriver(drivers, agent.driver);
+    const gatewayApi = requireAvailableDriver(drivers, agent);
     const branch =
       project !== null && request.role === 'worker'
         ? await this.uniqueBranch(tx, project, request.name)
@@ -341,6 +362,7 @@ export class SessionsService {
         driver: agent.driver,
         repo_url: repoUrl,
         model: agent.model,
+        model_gateway_api: gatewayApi,
         effort: agent.effort,
         approval_mode: agent.approvalMode,
         automation: JSON.stringify(automation),
@@ -477,7 +499,10 @@ export class SessionsService {
           : choice,
       );
     await this.checkStartPolicy(tx, project, agent);
-    requireAvailableDriver(await driverAvailabilityFor(tx, this.config, actor.id), agent.driver);
+    const gatewayApi = requireAvailableDriver(
+      await driverAvailabilityFor(tx, this.config, actor.id, project.organization_id),
+      agent,
+    );
     const sandboxId = await this.allocateSandbox(tx, actor.id, agent.driver, sandboxImage);
     await this.sandboxes.requestWorkspaceRetirement(tx, current.sandbox_id);
     await tx
@@ -486,6 +511,7 @@ export class SessionsService {
         sandbox_id: sandboxId,
         driver: agent.driver,
         model: agent.model,
+        model_gateway_api: restart ? current.model_gateway_api : gatewayApi,
         effort: agent.effort,
         approval_mode: agent.approvalMode,
         ended_at: null,
@@ -928,6 +954,21 @@ export class SessionsService {
   ): Promise<CommandAccepted> {
     const session = await this.requireAcceptingInput(actor, sessionId);
     await this.requireCapability(session, 'session.configure');
+    if (
+      session.driver === 'aider' &&
+      settings.approvalMode !== undefined &&
+      settings.approvalMode !== 'auto_approve'
+    ) {
+      throw new ConflictException('Aider requires Auto-approve mode');
+    }
+    if (
+      session.model_gateway_api !== null &&
+      settings.model !== undefined &&
+      settings.model !== null &&
+      modelProvider(settings.model) !== session.model_gateway_api
+    ) {
+      throw new ConflictException('The model provider is selected when the session is created');
+    }
     if (settings.approvalMode !== undefined)
       await this.requireCapability(session, 'approval_modes');
     return this.send(session, { kind: 'session.configure', sessionId, ...settings }, async (tx) => {

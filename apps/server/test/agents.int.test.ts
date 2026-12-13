@@ -40,12 +40,15 @@ describe('agent drivers and credentials', () => {
     await database.drop();
   });
 
-  it('lists every driver as available when configured', async () => {
+  it('lists each driver with availability matching its credentials', async () => {
     const drivers = await api.json<DriverInfo[]>('GET', '/api/drivers');
     expect(drivers.map((d) => [d.id, d.available])).toEqual([
       ['fake', true],
       ['claude-code', true],
       ['codex', true],
+      ['gemini-cli', false],
+      ['opencode', false],
+      ['aider', false],
     ]);
   });
 

@@ -342,7 +342,11 @@ export class ModelGatewayService implements OnModuleDestroy {
   ): Promise<AgentApiKey | null> {
     const { upstream } = selection;
     if (usesAgentApiKey(this.config, access.api, upstream)) {
-      return this.credentials.apiKeyFor({ sessionId: access.sessionId, driver: access.driver });
+      return this.credentials.apiKeyFor({
+        sessionId: access.sessionId,
+        driver: access.driver,
+        api: access.api,
+      });
     }
     if (upstream === null || upstream.provider === 'bedrock') return null;
     const value = this.config.modelGateway.credentials.key(

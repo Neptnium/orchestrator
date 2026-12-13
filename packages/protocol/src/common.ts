@@ -66,7 +66,14 @@ export const MIN_SECRET_LENGTH = 8;
  * `fake` is a scripted driver used for development and tests; it is the
  * default. The others drive real agent CLIs inside the sandbox.
  */
-export const AGENT_DRIVER_IDS = ['fake', 'claude-code', 'codex'] as const;
+export const AGENT_DRIVER_IDS = [
+  'fake',
+  'claude-code',
+  'codex',
+  'gemini-cli',
+  'opencode',
+  'aider',
+] as const;
 
 /** Schema of an agent driver identifier. */
 export const AgentDriverIdSchema = z.enum(AGENT_DRIVER_IDS);

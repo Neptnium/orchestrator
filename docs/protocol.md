@@ -2559,6 +2559,13 @@ connection).
 
 ### Driver catalog
 
+Gemini CLI, OpenCode and Aider have starter models before their first runner
+report. OpenCode and Aider models use `anthropic/<model>` or `openai/<model>`
+IDs. The server uses the prefix to select an eligible gateway provider at
+session creation and stores that provider with the session. Model changes
+and Default stay within that provider. Aider sessions accept only
+`auto_approve`; Gemini CLI and OpenCode use the existing approval modes.
+
 `DriverInfo.models` lists `AgentModel`s: `id` (passed to the driver),
 `label`, `isDefault` (the model a `null` choice uses) and
 `supportedEfforts`. Efforts are `low`, `medium`, `high`, `xhigh`; "Default"
@@ -4460,6 +4467,11 @@ What the server adds to these rules (`apps/server/src/git-credentials/`, see
 
 ## Agent credential
 
+A direct Gemini CLI credential carries `GEMINI_API_KEY` in the same sealed
+payload used by other agents. The runner puts it in the Gemini process
+environment. The server refuses this credential in gateway-only mode or
+under a model data-residency allowlist.
+
 What an agent CLI needs to reach its model (the Claude subscription token
 of `claude-code` sessions, or a model gateway token when the session's agent
 account is an API key, see "Model gateway") never goes into a sandbox's environment, a
@@ -4608,6 +4620,12 @@ gateway API) or an event.
 
 ## Model gateway
 
+OpenCode and Aider use the existing session- and provider-bound gateway
+grants. The OpenAI relay also accepts `POST /api/model-gateway/openai/v1/chat/completions`
+under the same sandbox token and organization routing checks as Responses.
+When upstream reports usage, the relay reads Chat Completions prompt,
+completion and cached token counts.
+
 A session with a configured model upstream or an API key reaches its model
 through the server. The agent gets the gateway's URL and a short-lived token.
 The server authenticates and relays each request to the selected provider
@@ -4680,6 +4698,7 @@ no cookie, and a request with an `Origin` (a browser) is refused.
 | ------------------------------------------------------------ | -------------------------------- |
 | `POST /api/model-gateway/anthropic/v1/messages`              | `POST /v1/messages`              |
 | `POST /api/model-gateway/anthropic/v1/messages/count_tokens` | `POST /v1/messages/count_tokens` |
+| `POST /api/model-gateway/openai/v1/chat/completions`         | `POST /v1/chat/completions`      |
 | `POST /api/model-gateway/openai/v1/responses`                | `POST /v1/responses`             |
 
 Those are what the CLIs call with a custom base URL
@@ -4757,7 +4776,7 @@ and `internal` 500. No message quotes a value.
 
 **Usage.** Each relayed request is a row of `usage_model_requests`: the
 user, the session (kept after the session is deleted), the API and
-operation (`messages`, `count_tokens`, `responses`), the model the vendor
+operation (`messages`, `count_tokens`, `responses`, `chat_completions`), the model the vendor
 answered with, its status, the outcome (`completed`, `cancelled`, `failed`)
 and the tokens the vendor reported, read from the response as it passes:
 Anthropic's `message_start` and last `message_delta` events (or the body
@@ -4778,6 +4797,12 @@ the key, use the token from another container or after its session ends,
 or reach another route.
 
 ## Agent accounts
+
+Gemini CLI takes a pasted Google AI Studio key. OpenCode and Aider take
+Anthropic and OpenAI keys. Each of these multi-provider agents can have one
+default key per provider. Their listed accounts include the provider.
+Claude Code and Codex continue to use a single default and support CLI
+sign-in. New agents use API keys.
 
 Each user gives the agents of their own sessions their credentials
 (`packages/protocol/src/agent-accounts.ts`). Two ways per agent, and the

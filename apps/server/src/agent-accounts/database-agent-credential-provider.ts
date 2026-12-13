@@ -4,6 +4,7 @@ import {
   type AgentCredentialVariable,
   classifyAgentSecret,
   isAgentAccountAgent,
+  usesModelProvider,
 } from '@app/protocol';
 import {
   type AgentApiKey,
@@ -20,6 +21,9 @@ import { AGENT_NAMES, type AgentAccountsService } from './agent-accounts.service
 const FALLBACK_VARIABLES: Readonly<Record<AgentAccountAgent, AgentCredentialEnvName>> = {
   'claude-code': 'ANTHROPIC_API_KEY',
   codex: 'OPENAI_API_KEY',
+  'gemini-cli': 'GEMINI_API_KEY',
+  opencode: 'OPENAI_API_KEY',
+  aider: 'OPENAI_API_KEY',
 };
 
 /**
@@ -98,9 +102,9 @@ export class DatabaseAgentCredentialProvider implements AgentCredentialProvider 
     const found = await this.defaultOf(subject);
     if (found === null) return this.fallback.apiKeyFor(subject);
     const { agent, account } = found;
-    if (account.kind !== 'api_key') return null;
+    if (account.kind !== 'api_key' || agent === 'gemini-cli') return null;
     return {
-      vendor: agent === 'claude-code' ? 'anthropic' : 'openai',
+      vendor: account.provider ?? (agent === 'claude-code' ? 'anthropic' : 'openai'),
       value: this.open(agent, account, subject),
       accountId: account.id,
     };
@@ -127,7 +131,12 @@ export class DatabaseAgentCredentialProvider implements AgentCredentialProvider 
       .where('sessions.id', '=', subject.sessionId)
       .executeTakeFirst();
     if (session === undefined) return null;
-    const account = await this.accounts.defaultAccount(this.db, session.owner_id, subject.driver);
+    const account = await this.accounts.defaultAccount(
+      this.db,
+      session.owner_id,
+      subject.driver,
+      usesModelProvider(subject.driver) ? (subject.api ?? null) : null,
+    );
     if (account === undefined) return null;
     return { agent: subject.driver, account, homeAccountId: session.agent_home_account_id ?? null };
   }

@@ -347,6 +347,7 @@ const ConfigSchema = z.object({
   ORCH_ENVIRONMENT_KEY: optional(z.string()),
   ORCH_ENVIRONMENT_PREVIOUS_KEYS: optional(z.string()),
   // Checked by checkedUpstreamUrl.
+  ORCH_MODEL_GATEWAY_ONLY: bool.default(false),
   ORCH_MODEL_GATEWAY_ANTHROPIC_URL: z.string().default('https://api.anthropic.com'),
   ORCH_MODEL_GATEWAY_OPENAI_URL: z.string().default('https://api.openai.com'),
   ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS: z.coerce
@@ -639,6 +640,8 @@ export interface AppConfig {
    * each vendor API, and how long its tokens and usage rows live.
    */
   modelGateway: {
+    /** Whether all real agents must use the model gateway. */
+    only: boolean;
     /** Base URL of each vendor API, without a trailing slash (`ORCH_MODEL_GATEWAY_*_URL`). */
     upstreams: Readonly<Record<ModelGatewayApi, string>>;
     /** Credentials for explicitly configured model providers. */
@@ -868,6 +871,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     environmentKeys,
     externalSecrets: readExternalSecretsConfig(env),
     modelGateway: {
+      only: c.ORCH_MODEL_GATEWAY_ONLY,
       credentials: modelProviderCredentials(env),
       upstreams: {
         anthropic: checkedUpstreamUrl(
