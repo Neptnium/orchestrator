@@ -154,6 +154,8 @@ async function devToolsReady(endpoint: string, timeoutMs: number): Promise<CdpCo
 }
 
 let warming: Promise<void> | undefined;
+// False when Chromium did not start: the suites' set-up hooks did not run.
+let warmedUp = false;
 
 /**
  * Starts Chromium once, shows a page of text, takes its picture and stops it,
@@ -228,6 +230,7 @@ function warmUp(): Promise<void> {
       console.info(
         `Chromium warm-up: DevTools line after ${ms(begin, printed)}, answered ${ms(printed, ready)} later, first picture ${ms(ready, performance.now())} later`,
       );
+      warmedUp = true;
     } finally {
       cdp?.close();
       await browser?.stop();
@@ -306,6 +309,7 @@ describe.skipIf(executable === null)(
 
     afterAll(async () => {
       process.env.PATH = savedPath;
+      if (!warmedUp) return;
       await h.cleanup();
       pages.close();
       pages.closeAllConnections();
@@ -672,6 +676,7 @@ describe.skipIf(executable === null)(
     }, BUNDLE_HOOK_TIMEOUT_MS);
 
     afterAll(async () => {
+      if (!warmedUp) return;
       child?.kill('SIGKILL');
       await h.cleanup();
       await bundles.cleanup();
