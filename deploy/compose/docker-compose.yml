@@ -1,12 +1,13 @@
 # Single-host deployment: server (API + web app), Postgres, Docker socket
-# proxy, egress proxy, and the sandbox image build.
+# proxy, and the sandbox image build. Restricted network egress for sandboxes
+# is the overlay restricted.yml (docs/docker.md, "Network egress").
 #
 #   cp deploy/compose/.env.example deploy/compose/.env
 #   docker compose -f deploy/compose/docker-compose.yml up --build
 #
 # Sandboxes are not compose services: the server creates them (as siblings,
-# through the socket proxy) on the network named ORCH_SANDBOX_NETWORK, or on
-# ORCH_SANDBOX_RESTRICTED_NETWORK when ORCH_EGRESS_MODE=restricted.
+# through the socket proxy) on the network named ORCH_SANDBOX_NETWORK (or, with
+# restricted.yml, on the restricted network).
 
 name: ${ORCH_APP_SLUG:-orchestrator}
 
@@ -73,36 +74,7 @@ services:
       - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
       - '-allowGET=(/v1\.[0-9]+)?/volumes/orch-home-[0-9a-fA-F-]{36}'
       - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-home-[0-9a-fA-F-]{36}'
-
-  # Restricted sandboxes' only way out (ORCH_EGRESS_MODE=restricted): HTTP
-  # CONNECT and plain HTTP to the hosts the server allows, no TLS
-  # interception. Holds no policy, only the server's credential (read-only);
-  # idle in open mode.
-  # docs/docker.md, "Network egress".
-  egress-proxy:
-    build:
-      context: ../..
-      dockerfile: images/egress-proxy/Dockerfile
-      labels: *orch-labels
-    image: ${ORCH_APP_SLUG:-orchestrator}-egress-proxy:local
-    labels: *orch-labels
-    restart: unless-stopped
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges]
-    mem_limit: 256M
-    pids_limit: 256
-    environment:
-      ORCH_EGRESS_SERVER_URL: http://server:3000
-      # Written by the server at each start; the decision route requires it.
-      ORCH_EGRESS_TOKEN_FILE: /var/lib/orch/egress/proxy-token
-      ORCH_EGRESS_PRIVATE_NETWORKS: ${ORCH_EGRESS_PRIVATE_NETWORKS:-}
-      ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
-    volumes:
-      - egress-credential:/var/lib/orch/egress:ro
-    # The only container on both the restricted network and a network with a
-    # route out.
-    networks: [sandboxes-restricted, egress]
+      - '-allowGET=(/v1\.[0-9]+)?/networks/[0-9A-Za-z][0-9A-Za-z_.-]*'
 
   # Builds the sandbox image as part of `up --build`, then exits. The server
   # waits for it, so the image exists before the first session.
@@ -184,13 +156,6 @@ services:
       ORCH_INSTANCE_ID: ${ORCH_INSTANCE_ID:-${ORCH_APP_SLUG:-orchestrator}}
       ORCH_DOCKER_HOST: tcp://socket-proxy:2375
       ORCH_SANDBOX_NETWORK: &sandbox-network ${ORCH_SANDBOX_NETWORK:-${ORCH_APP_SLUG:-orchestrator}-sandboxes}
-      ORCH_SANDBOX_RESTRICTED_NETWORK: &restricted-network ${ORCH_SANDBOX_RESTRICTED_NETWORK:-${ORCH_APP_SLUG:-orchestrator}-sandboxes-restricted}
-      # open: sandboxes reach the internet directly. restricted: through the
-      # egress proxy, to the allowlist only. docs/docker.md, "Network egress".
-      ORCH_EGRESS_MODE: ${ORCH_EGRESS_MODE:-open}
-      ORCH_EGRESS_ALLOWLIST: ${ORCH_EGRESS_ALLOWLIST:-}
-      ORCH_EGRESS_PROXY_URL: http://egress-proxy:3128
-      ORCH_EGRESS_TOKEN_FILE: /var/lib/orch/egress/proxy-token
       ORCH_SANDBOX_IMAGE: *sandbox-image
       ORCH_SANDBOX_AGENTS_IMAGE: *agents-image
       ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: ${ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES:-}
@@ -243,15 +208,10 @@ services:
         required: false
     volumes:
       - blobs:/var/lib/orch/blobs
-      # The egress proxy's credential, rewritten at each start; the proxy
-      # mounts it read-only.
-      - egress-credential:/var/lib/orch/egress
     networks:
       backend: {}
       docker-api: {}
       sandboxes:
-        aliases: [server]
-      sandboxes-restricted:
         aliases: [server]
 
 networks:
@@ -261,31 +221,14 @@ networks:
   docker-api:
     internal: true
     labels: *orch-labels
-  # Server ↔ sandboxes in open egress mode. Not internal: they reach the
-  # internet directly (git clone, package installs).
+  # Server ↔ sandboxes. Not internal: they reach the internet directly (git
+  # clone, package installs). restricted.yml adds an internal network.
   sandboxes:
     name: *sandbox-network
-    labels: *orch-labels
-  # Server, egress proxy ↔ sandboxes in restricted egress mode. Internal: no
-  # route out; the egress proxy is the sandboxes' only way to the internet.
-  # Isolated gateway: the bridge gets no address of the Docker host, so a host
-  # service listening on 0.0.0.0 cannot answer a sandbox there (an engine
-  # without this mode refuses to create the network; see docs/docker.md).
-  sandboxes-restricted:
-    name: *restricted-network
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: isolated
-      com.docker.network.bridge.gateway_mode_ipv6: isolated
-    labels: *orch-labels
-  # The egress proxy's route out; nothing else is attached.
-  egress:
     labels: *orch-labels
 
 volumes:
   pgdata:
     labels: *orch-labels
   blobs:
-    labels: *orch-labels
-  egress-credential:
     labels: *orch-labels

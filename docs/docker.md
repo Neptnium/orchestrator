@@ -120,19 +120,26 @@ egress before several users and autonomous modes). Code:
 
 ### Modes
 
-`ORCH_EGRESS_MODE` on the server:
+| Mode                 | How                                              | Network of new sandboxes                     | Their way out                               |
+| -------------------- | ------------------------------------------------ | -------------------------------------------- | ------------------------------------------- |
+| `open` (the default) | `deploy/compose/docker-compose.yml` alone        | `ORCH_SANDBOX_NETWORK`, a normal bridge      | direct, as before restricted egress existed |
+| `restricted`         | plus the overlay `deploy/compose/restricted.yml` | `ORCH_SANDBOX_RESTRICTED_NETWORK`, see below | the egress proxy only, to allowed hosts     |
 
-| Mode                 | Network of new sandboxes                                   | Their way out                               |
-| -------------------- | ---------------------------------------------------------- | ------------------------------------------- |
-| `open` (the default) | `ORCH_SANDBOX_NETWORK`, a normal bridge                    | direct, as before restricted egress existed |
-| `restricted`         | `ORCH_SANDBOX_RESTRICTED_NETWORK`, `internal: true` bridge | the egress proxy only, to allowed hosts     |
+```
+docker compose -f deploy/compose/docker-compose.yml \
+  -f deploy/compose/restricted.yml up --build
+```
 
-Compose always creates both networks, so switching needs no network to be
-recreated: set the variable and restart the server. A sandbox keeps the
-network it was created on until it is provisioned again (a new session, or
-a restart of the session's sandbox); its runner is still recognized on
-either network. Stop the running sessions after switching to `restricted`
-if none may keep direct egress.
+The overlay adds the egress proxy, the restricted and `egress` networks,
+the credential volume, and sets `ORCH_EGRESS_MODE=restricted` on the
+server. Without it nothing of restricted egress is created, so the default
+stack runs on any engine. A sandbox keeps the network it was created on
+until it is provisioned again (a new session, or a restart of the session's
+sandbox); its runner is still recognized on either network. Stop the
+running sessions after switching to `restricted` if none may keep direct
+egress, and before switching back (`up` without the overlay, plus
+`--remove-orphans` for the proxy): the server then leaves the restricted
+network, and restricted sandboxes can no longer reach it.
 
 Networks in `restricted` mode:
 
@@ -145,7 +152,10 @@ Networks in `restricted` mode:
 ```
 
 The egress proxy is the only container on the restricted network and on a
-network with a route out (`egress`, where nothing else is attached).
+network with a route out (`egress`, where nothing else is attached). The
+server is on the restricted network too (alias `server`), as on the open
+one, so runners dial it directly as before: the server still checks their
+direct address. It forwards nothing.
 
 The restricted network is `internal` (no default route) and its bridge's
 gateway mode is `isolated` for IPv4 and IPv6
@@ -155,12 +165,20 @@ bridge a host address (the subnet's `.1`), and any host service listening
 on that address or on `0.0.0.0` answers a sandbox directly, outside the
 proxy and its address policy (reproduced on Docker Engine 29.1.3; the e2e
 checks that a listener in the host's network namespace is out of reach).
-The mode needs an engine that supports it (tested on 29.1.3; older engines
-were not tried). Check an installation with `docker network inspect <network>`: its `Options` show
-`isolated` and its IPAM config has no gateway address. The
-server is on the restricted network too (alias `server`), as on the open
-one, so runners dial it directly as before: the server still checks their
-direct address. It forwards nothing.
+
+**Fail closed.** The isolated mode needs Docker Engine 28 or later (tested
+on 29.1.3). An engine that knows gateway modes but not this one refuses to
+create the network, so the overlay does not start; an older one ignores
+the option and creates an ordinary internal bridge (both per the review of
+this feature, from the engine's sources; not run here). So before each
+restricted sandbox the provider inspects the network (`GET
+/networks/{name}`, allowed read-only by the socket proxy) and refuses to
+create the sandbox unless the network exists, carries this installation's
+labels, is internal and has no gateway address in its IPAM configuration;
+the session then fails with the reason (`provision_failed`). The server
+also checks once at start and logs `restricted egress cannot be enforced`.
+`docker network inspect <network>` shows the same: `isolated` in `Options`
+and an empty `Gateway`.
 
 ### The proxy
 
@@ -295,8 +313,6 @@ is only in the proxy's log.
   fronting on a CDN). The proxy cannot see it.
 - Sandboxes on the restricted network still reach each other and the
   server, as on the open network (ARCHITECTURE.md, "Known risks").
-- On an engine older than the one tested, check that the restricted
-  network really has no gateway address (see "Modes").
 - Docker can give a released address to a new container: for up to 10 s
   (the proxy's cache), a new sandbox could get the answers of the sandbox
   that had its address before.
@@ -312,6 +328,7 @@ All addressed by name, unversioned paths (dockerode's default):
 | `DELETE` | `/volumes/orch-sbx-<id>-data`         | `remove` with `removeVolume`                                   |
 | `GET`    | `/volumes/orch-home-<account id>`     | `create` with `agentHome`, `removeAgentHome` (ownership check) |
 | `DELETE` | `/volumes/orch-home-<account id>`     | `removeAgentHome`                                              |
+| `GET`    | `/networks/<restricted network>`      | `checkRestrictedEgress`, restricted create                     |
 | `POST`   | `/containers/create?name=…`           | `create`                                                       |
 | `GET`    | `/containers/orch-sbx-<id>/json`      | state, ownership and runner authentication                     |
 | `POST`   | `/containers/orch-sbx-<id>/start`     | `start`                                                        |
@@ -385,6 +402,7 @@ socket-proxy:
     - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
     - '-allowGET=(/v1\.[0-9]+)?/volumes/orch-home-[0-9a-fA-F-]{36}'
     - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-home-[0-9a-fA-F-]{36}'
+    - '-allowGET=(/v1\.[0-9]+)?/networks/[0-9A-Za-z][0-9A-Za-z_.-]*'
 ```
 
 The server then uses `dockerHost: tcp://socket-proxy:2375`.
@@ -395,27 +413,28 @@ The server then uses `dockerHost: tcp://socket-proxy:2375`.
 
 ### Why each flag
 
-| Flag                                                              | Why                                                                                                                                                                                                                                                                                                            |
-| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-allowfrom=server`                                               | Only the server container may connect (the integration test uses `0.0.0.0/0` because the port is published on `127.0.0.1` only).                                                                                                                                                                               |
-| `-listenip=0.0.0.0`, `-proxyport=2375`                            | The proxy is reached over a Docker network, not loopback. Not published on the host.                                                                                                                                                                                                                           |
-| `-loglevel=INFO`                                                  | Logs blocked requests (WARN) without logging every allowed URL (DEBUG).                                                                                                                                                                                                                                        |
-| `-shutdowngracetime=5`                                            | Fast restarts; the server retries failed calls.                                                                                                                                                                                                                                                                |
-| `-watchdoginterval=300`, `-stoponwatchdog`                        | If the Docker socket disappears (daemon restart), the proxy exits and compose restarts it instead of answering errors forever.                                                                                                                                                                                 |
-| `-allowhealthcheck`                                               | Enables the bundled `./healthcheck` binary used by the compose healthcheck.                                                                                                                                                                                                                                    |
-| `-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied`        | The provider never uses bind mounts. Restricting bind sources to a directory that does not exist makes the proxy refuse (403) any container or volume create that asks for a host bind mount (`Binds`, `Mounts` of type `bind`, `VolumesFrom`, local volumes with `o=bind`). Verified by the integration test. |
-| `-allowGET=(/v1\.[0-9]+)?/(_ping\|version)`                       | Health check and version negotiation; read-only, no data.                                                                                                                                                                                                                                                      |
-| `-allowHEAD=(/v1\.[0-9]+)?/_ping`                                 | Same, for clients that ping with `HEAD`.                                                                                                                                                                                                                                                                       |
-| `-allowGET=…/containers/json`                                     | `list`. Returns every container of the host (names, labels, images): accepted, the proxy cannot filter responses.                                                                                                                                                                                              |
-| `-allowGET=…/containers/orch-sbx-[0-9a-fA-F-]{36}/json`           | Inspect, sandbox containers only.                                                                                                                                                                                                                                                                              |
-| `-allowPOST=…/containers/create`                                  | `create`. The name is a query parameter, which the proxy does not see: creation cannot be restricted to `orch-sbx-*` names.                                                                                                                                                                                    |
-| `-allowPOST=…/containers/orch-sbx-[0-9a-fA-F-]{36}/(start\|stop)` | `start` and `stop`, sandbox containers only.                                                                                                                                                                                                                                                                   |
-| `-allowDELETE=…/containers/orch-sbx-[0-9a-fA-F-]{36}`             | `remove` (`?force=true` is a query parameter).                                                                                                                                                                                                                                                                 |
-| `-allowGET=…/volumes/orch-sbx-[0-9a-fA-F-]{36}-data`              | Ownership check before deleting a volume and after creating it.                                                                                                                                                                                                                                                |
-| `-allowPOST=…/volumes/create`                                     | `create`. As for containers, the name is in the body and cannot be restricted.                                                                                                                                                                                                                                 |
-| `-allowDELETE=…/volumes/orch-sbx-[0-9a-fA-F-]{36}-data`           | `remove` with `removeVolume`, sandbox volumes only.                                                                                                                                                                                                                                                            |
-| `-allowGET=…/volumes/orch-home-[0-9a-fA-F-]{36}`                  | Ownership check of an agent account's credential volume (docs/protocol.md, "Agent accounts"), after creating it and before deleting it.                                                                                                                                                                        |
-| `-allowDELETE=…/volumes/orch-home-[0-9a-fA-F-]{36}`               | `removeAgentHome`, when an account signed in with its CLI is removed. Docker refuses while a container still mounts the volume; the server tries again later.                                                                                                                                                  |
+| Flag                                                              | Why                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-allowfrom=server`                                               | Only the server container may connect (the integration test uses `0.0.0.0/0` because the port is published on `127.0.0.1` only).                                                                                                                                                                                                               |
+| `-listenip=0.0.0.0`, `-proxyport=2375`                            | The proxy is reached over a Docker network, not loopback. Not published on the host.                                                                                                                                                                                                                                                           |
+| `-loglevel=INFO`                                                  | Logs blocked requests (WARN) without logging every allowed URL (DEBUG).                                                                                                                                                                                                                                                                        |
+| `-shutdowngracetime=5`                                            | Fast restarts; the server retries failed calls.                                                                                                                                                                                                                                                                                                |
+| `-watchdoginterval=300`, `-stoponwatchdog`                        | If the Docker socket disappears (daemon restart), the proxy exits and compose restarts it instead of answering errors forever.                                                                                                                                                                                                                 |
+| `-allowhealthcheck`                                               | Enables the bundled `./healthcheck` binary used by the compose healthcheck.                                                                                                                                                                                                                                                                    |
+| `-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied`        | The provider never uses bind mounts. Restricting bind sources to a directory that does not exist makes the proxy refuse (403) any container or volume create that asks for a host bind mount (`Binds`, `Mounts` of type `bind`, `VolumesFrom`, local volumes with `o=bind`). Verified by the integration test.                                 |
+| `-allowGET=(/v1\.[0-9]+)?/(_ping\|version)`                       | Health check and version negotiation; read-only, no data.                                                                                                                                                                                                                                                                                      |
+| `-allowHEAD=(/v1\.[0-9]+)?/_ping`                                 | Same, for clients that ping with `HEAD`.                                                                                                                                                                                                                                                                                                       |
+| `-allowGET=…/containers/json`                                     | `list`. Returns every container of the host (names, labels, images): accepted, the proxy cannot filter responses.                                                                                                                                                                                                                              |
+| `-allowGET=…/containers/orch-sbx-[0-9a-fA-F-]{36}/json`           | Inspect, sandbox containers only.                                                                                                                                                                                                                                                                                                              |
+| `-allowPOST=…/containers/create`                                  | `create`. The name is a query parameter, which the proxy does not see: creation cannot be restricted to `orch-sbx-*` names.                                                                                                                                                                                                                    |
+| `-allowPOST=…/containers/orch-sbx-[0-9a-fA-F-]{36}/(start\|stop)` | `start` and `stop`, sandbox containers only.                                                                                                                                                                                                                                                                                                   |
+| `-allowDELETE=…/containers/orch-sbx-[0-9a-fA-F-]{36}`             | `remove` (`?force=true` is a query parameter).                                                                                                                                                                                                                                                                                                 |
+| `-allowGET=…/volumes/orch-sbx-[0-9a-fA-F-]{36}-data`              | Ownership check before deleting a volume and after creating it.                                                                                                                                                                                                                                                                                |
+| `-allowPOST=…/volumes/create`                                     | `create`. As for containers, the name is in the body and cannot be restricted.                                                                                                                                                                                                                                                                 |
+| `-allowDELETE=…/volumes/orch-sbx-[0-9a-fA-F-]{36}-data`           | `remove` with `removeVolume`, sandbox volumes only.                                                                                                                                                                                                                                                                                            |
+| `-allowGET=…/volumes/orch-home-[0-9a-fA-F-]{36}`                  | Ownership check of an agent account's credential volume (docs/protocol.md, "Agent accounts"), after creating it and before deleting it.                                                                                                                                                                                                        |
+| `-allowDELETE=…/volumes/orch-home-[0-9a-fA-F-]{36}`               | `removeAgentHome`, when an account signed in with its CLI is removed. Docker refuses while a container still mounts the volume; the server tries again later.                                                                                                                                                                                  |
+| `-allowGET=…/networks/[0-9A-Za-z][0-9A-Za-z_.-]*`                 | Read-only inspect of one named network, for the restricted network check (restricted egress). No `/` in the name, so no sub-resource (`connect`, `disconnect`); listing, creating and removing networks stay denied. It shows a network's options, subnets and attached containers, which `GET /containers/json` already shows for containers. |
 
 Every rule accepts an optional `/v1.NN` prefix so the allowlist keeps working
 if the provider pins an API version. The sandbox-name character class
@@ -426,7 +445,8 @@ sub-resource and never contains `..`.
 container exec (`POST /containers/{id}/exec`, `/exec/{id}/start`,
 `/exec/{id}/resize`, `/exec/{id}/json`), attach (`/containers/{id}/attach`,
 `/attach/ws`), logs, archive (file copy in and out), kill, update, anything on
-a non-sandbox container or volume, image pull and build, networks, events,
+a non-sandbox container or volume, image pull and build, network list,
+creation, removal and connection, events,
 `/info`, prune endpoints, swarm secrets and sessions.
 
 Health checks of the server against Docker go through `GET /_ping`

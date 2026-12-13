@@ -57,6 +57,9 @@ export const SOCKET_PROXY_ALLOW_FLAGS: readonly string[] = [
   `-allowDELETE=${V}/volumes/${SBX}-data`,
   `-allowGET=${V}/volumes/${HOME}`,
   `-allowDELETE=${V}/volumes/${HOME}`,
+  // Read-only inspect of one named network (no `/`, so no sub-resource): the
+  // provider checks the restricted network before creating a sandbox on it.
+  `-allowGET=${V}/networks/[0-9A-Za-z][0-9A-Za-z_.-]*`,
 ];
 
 /**

@@ -129,6 +129,16 @@ export interface SandboxProvider {
   runnerAddresses(sandboxId: string, token: string): Promise<string[]>;
 
   /**
+   * Checks that a sandbox created with `restrictedEgress` would have no way
+   * out but the egress proxy, as far as the provider can verify it.
+   *
+   * @throws Error naming what is wrong (Docker: the restricted network is
+   *   missing, not internal, not this installation's, or gives the bridge an
+   *   address of the Docker host).
+   */
+  checkRestrictedEgress(): Promise<void>;
+
+  /**
    * Returns the sandbox whose running compute unit has an address on the
    * restricted network (`SandboxSpec.restrictedEgress`): the egress proxy
    * sees its clients by that address.

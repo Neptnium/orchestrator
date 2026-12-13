@@ -137,6 +137,10 @@ export class StubSandboxProvider implements SandboxProvider {
    */
   readonly restrictedAddresses = new Map<string, string>();
 
+  checkRestrictedEgress(): Promise<void> {
+    return Promise.resolve();
+  }
+
   sandboxAt(address: string): Promise<string | null> {
     const sandboxId = this.restrictedAddresses.get(address);
     return Promise.resolve(

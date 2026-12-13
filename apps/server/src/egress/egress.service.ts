@@ -160,9 +160,25 @@ export class EgressService {
    * recreated. It is not stored in Postgres: it is worth nothing after the
    * process that issued it, and a restart issues another.
    *
+   * In `restricted` mode it also checks the restricted network once
+   * (`SandboxProvider.checkRestrictedEgress`) and logs an error when the
+   * engine does not isolate it; the provider checks again before each
+   * restricted sandbox and refuses to create one, so the server stays up
+   * for everything else.
+   *
    * @throws Error when the file cannot be written.
    */
   async start(): Promise<void> {
+    if (this.config.egress.mode === 'restricted') {
+      await this.provider.checkRestrictedEgress().catch((error: unknown) => {
+        this.logger.error(
+          'restricted egress cannot be enforced: no restricted sandbox will start',
+          {
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      });
+    }
     const file = this.config.egress.tokenFile;
     if (file === null) return;
     const token = `${EGRESS_TOKEN_PREFIX}${randomToken()}`;

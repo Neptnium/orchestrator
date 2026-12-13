@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const BASE = mustEnv('E2E_BASE_URL');
 const PROJECT = mustEnv('E2E_PROJECT');
 const COMPOSE_FILE = mustEnv('E2E_COMPOSE_FILE');
+const RESTRICTED_FILE = mustEnv('E2E_RESTRICTED_FILE');
 const EMAIL = 'admin@example.com';
 const PASSWORD = 'e2e-password-123';
 const FIXTURE_PROMPT = 'Please check the project and write the scripted timeline fixture';
@@ -70,11 +71,25 @@ function compose(...args) {
   );
 }
 
-/** Runs a compose command with extra variables (compose interpolates them). */
-function composeWith(set, ...args) {
+/**
+ * Runs a compose command on the default file plus the restricted egress
+ * overlay, with extra variables (compose interpolates them).
+ */
+function composeRestricted(set, ...args) {
   return execFileSync(
     'docker',
-    ['compose', '-p', PROJECT, '--env-file', '/dev/null', '-f', COMPOSE_FILE, ...args],
+    [
+      'compose',
+      '-p',
+      PROJECT,
+      '--env-file',
+      '/dev/null',
+      '-f',
+      COMPOSE_FILE,
+      '-f',
+      RESTRICTED_FILE,
+      ...args,
+    ],
     { encoding: 'utf8', env: { ...process.env, ...set }, stdio: ['ignore', 'pipe', 'pipe'] },
   );
 }
@@ -817,12 +832,18 @@ async function restrictedEgressFlow(client) {
   const egressNetwork = `${PROJECT}_egress`;
   const restrictedNetwork = `${PROJECT}-sandboxes-restricted`;
   const restricted = {
-    ORCH_EGRESS_MODE: 'restricted',
     ORCH_EGRESS_ALLOWLIST: 'allowed.e2e.test:8080',
     // The test server's address is private, like every Docker network's.
     ORCH_EGRESS_PRIVATE_NETWORKS: '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16',
   };
-  const up = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', 'server', 'egress-proxy'];
+  const up = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never'];
+  // The default stack (open mode) creates nothing of restricted egress.
+  assert(!dockerOk('network', 'inspect', restrictedNetwork), 'no restricted network in open mode');
+  assert(
+    !dockerOk('container', 'inspect', `${PROJECT}-egress-proxy-1`),
+    'no egress proxy in open mode',
+  );
+  composeRestricted(restricted, ...up, 'server', 'egress-proxy');
   docker(
     'run',
     '-d',
@@ -847,7 +868,6 @@ async function restrictedEgressFlow(client) {
     "require('node:http').createServer((q, s) => s.end(`egress ok ${q.headers.host} ${q.url}`)).listen(8080)",
   );
   try {
-    composeWith(restricted, ...up);
     await waitHealthy();
     const created = await client.json('POST', '/api/sessions', { name: 'e2e restricted egress' });
     const container = `orch-sbx-${created.sandboxId}`;
@@ -978,7 +998,8 @@ async function restrictedEgressFlow(client) {
     );
   } finally {
     dockerOk('rm', '-f', web, hostListener);
-    compose(...up);
+    composeRestricted(restricted, 'rm', '-s', '-f', 'egress-proxy');
+    compose(...up, 'server');
     await waitHealthy();
   }
   log('egress: back to open mode');

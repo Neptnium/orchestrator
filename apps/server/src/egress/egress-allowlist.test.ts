@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { parseEnv } from 'node:util';
 import { egressAllowed } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config/config.js';
@@ -105,11 +104,11 @@ describe('NoticeThrottle', () => {
 });
 
 describe('config: egress', () => {
-  it('keeps direct egress by default, as the Compose example says', () => {
-    const example = parseEnv(
-      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
-    );
-    expect(example.ORCH_EGRESS_MODE).toBe('open');
+  it('keeps direct egress by default, and the Compose files select restricted with the overlay', () => {
+    const compose = (name: string) =>
+      readFileSync(new URL(`../../../../deploy/compose/${name}`, import.meta.url), 'utf8');
+    expect(compose('docker-compose.yml')).not.toContain('ORCH_EGRESS_MODE');
+    expect(compose('restricted.yml')).toContain('ORCH_EGRESS_MODE: restricted');
     const config = loadConfig(base);
     expect(config.egress).toMatchObject({
       mode: 'open',

@@ -20,6 +20,7 @@ fi
 PROJECT="$PROJECT_PREFIX-$(node -e 'process.stdout.write(require("node:crypto").randomBytes(8).toString("hex"))')"
 PORT="${E2E_PORT:-18080}"
 COMPOSE_FILE="$ROOT/deploy/compose/docker-compose.yml"
+RESTRICTED_FILE="$ROOT/deploy/compose/restricted.yml"
 
 # Compose gives shell variables precedence over --env-file. Remove any
 # deployment settings inherited from the shell before supplying test settings.
@@ -46,6 +47,12 @@ compose() {
   docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_FILE" "$@"
 }
 
+# The default file and the restricted egress overlay: checked and built
+# together; the stack starts in open mode and the scenario adds the overlay.
+compose_all() {
+  docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_FILE" -f "$RESTRICTED_FILE" "$@"
+}
+
 check_resources() {
   node "$ROOT/scripts/e2e/check-resources.mjs" "$1" "$PROJECT"
 }
@@ -70,7 +77,7 @@ teardown() {
   exit "$status"
 }
 
-dependencies="$(compose --profile agents config --format json | node "$ROOT/scripts/e2e/check-compose.mjs" "$PROJECT")"
+dependencies="$(compose_all --profile agents config --format json | node "$ROOT/scripts/e2e/check-compose.mjs" "$PROJECT")"
 while IFS= read -r image; do
   if [[ -n "$image" ]] && ! docker image inspect "$image" >/dev/null 2>&1; then
     echo "e2e: required local dependency image is missing ($image)" >&2
@@ -91,7 +98,7 @@ printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$E2E_AGENT_CREDENTIAL" > "$E2E_SECRETS_DI
 export ORCH_SECRETS_FILE="$E2E_SECRETS_DIR/agent.env"
 
 echo "e2e: building and starting the stack (project $PROJECT, port $PORT)"
-compose build server sandbox-image egress-proxy
+compose_all build server sandbox-image egress-proxy
 compose up -d --no-build --pull never
 check_resources audit
 
@@ -102,6 +109,7 @@ echo "e2e: running scenario"
 E2E_BASE_URL="http://127.0.0.1:$PORT" \
 E2E_PROJECT="$PROJECT" \
 E2E_COMPOSE_FILE="$COMPOSE_FILE" \
+E2E_RESTRICTED_FILE="$RESTRICTED_FILE" \
   node "$ROOT/scripts/e2e/scenario.mjs"
 
 if "$RUN_UI"; then

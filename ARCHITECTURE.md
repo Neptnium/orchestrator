@@ -530,7 +530,8 @@ Details, the metric list and a dashboard: docs/observability.md.
   agents must be able to install what they need). Newly created containers
   drop `NET_RAW` from the capability bounding set, including for root.
 - **Network egress** (`ORCH_EGRESS_MODE`): `open` by default (direct, as
-  above). In `restricted` mode new sandboxes join an internal network
+  above). In `restricted` mode (the compose overlay `restricted.yml`, Docker
+  Engine 28 or later) new sandboxes join an internal network
   (`ORCH_SANDBOX_RESTRICTED_NETWORK`, no route out, isolated gateway so the
   bridge has no address of the Docker host) shared with the server and the
   egress proxy only. The proxy (HTTP CONNECT by host name, plain
@@ -859,7 +860,7 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
   users (owner's SEC-01 decision, 2026-12-12 21:48). The gateway covers API
   keys; subscription logins stay in the sandbox (Anthropic's terms forbid
   relaying them), so these modes need API keys. Restricted egress is built
-  (`ORCH_EGRESS_MODE=restricted`, docs/docker.md, "Network egress"). Still
+  (the compose overlay `restricted.yml`, docs/docker.md, "Network egress"). Still
   to do for egress: a settings tab for a project's allowed hosts, an admin
   ceiling on what a project may add, and isolating sandboxes from each other
   on the restricted network.

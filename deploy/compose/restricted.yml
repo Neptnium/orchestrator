@@ -1,0 +1,80 @@
+# Restricted network egress for sandboxes: an overlay of docker-compose.yml.
+#
+#   docker compose -f deploy/compose/docker-compose.yml \
+#     -f deploy/compose/restricted.yml up --build
+#
+# New sandboxes then join an internal network with an isolated gateway and
+# reach the internet only through the egress proxy, to the hosts the server
+# allows. The server refuses to create a sandbox on that network when the
+# engine does not isolate it (it needs the isolated bridge gateway mode,
+# Docker Engine 28 or later). Without this file nothing here is created:
+# sandboxes keep direct egress. See docs/docker.md, "Network egress".
+
+x-orch-labels: &orch-labels
+  orch.managed: 'true'
+  orch.instance: ${ORCH_INSTANCE_ID:-${ORCH_APP_SLUG:-orchestrator}}
+
+services:
+  # Restricted sandboxes' only way out: HTTP CONNECT and plain HTTP to the
+  # hosts the server allows, no TLS interception. Holds no policy, only the
+  # server's credential (read-only).
+  egress-proxy:
+    build:
+      context: ../..
+      dockerfile: images/egress-proxy/Dockerfile
+      labels: *orch-labels
+    image: ${ORCH_APP_SLUG:-orchestrator}-egress-proxy:local
+    labels: *orch-labels
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    mem_limit: 256M
+    pids_limit: 256
+    environment:
+      ORCH_EGRESS_SERVER_URL: http://server:3000
+      # Written by the server at each start; the decision route requires it.
+      ORCH_EGRESS_TOKEN_FILE: /var/lib/orch/egress/proxy-token
+      ORCH_EGRESS_PRIVATE_NETWORKS: ${ORCH_EGRESS_PRIVATE_NETWORKS:-}
+      ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
+    volumes:
+      - egress-credential:/var/lib/orch/egress:ro
+    # The only container on both the restricted network and a network with a
+    # route out.
+    networks: [sandboxes-restricted, egress]
+
+  server:
+    environment:
+      ORCH_EGRESS_MODE: restricted
+      ORCH_EGRESS_ALLOWLIST: ${ORCH_EGRESS_ALLOWLIST:-}
+      ORCH_EGRESS_PROXY_URL: http://egress-proxy:3128
+      ORCH_EGRESS_TOKEN_FILE: /var/lib/orch/egress/proxy-token
+      ORCH_SANDBOX_RESTRICTED_NETWORK: &restricted-network ${ORCH_SANDBOX_RESTRICTED_NETWORK:-${ORCH_APP_SLUG:-orchestrator}-sandboxes-restricted}
+    volumes:
+      # The egress proxy's credential, rewritten at each start; the proxy
+      # mounts it read-only.
+      - egress-credential:/var/lib/orch/egress
+    networks:
+      sandboxes-restricted:
+        aliases: [server]
+
+networks:
+  # Server, egress proxy ↔ restricted sandboxes. Internal: no route out.
+  # Isolated gateway: the bridge gets no address of the Docker host, so a host
+  # service listening on 0.0.0.0 cannot answer a sandbox there. An engine that
+  # rejects the mode does not create the network; one that ignores it leaves
+  # a gateway, and the server then refuses restricted sandboxes.
+  sandboxes-restricted:
+    name: *restricted-network
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+    labels: *orch-labels
+  # The egress proxy's route out; nothing else is attached.
+  egress:
+    labels: *orch-labels
+
+volumes:
+  egress-credential:
+    labels: *orch-labels

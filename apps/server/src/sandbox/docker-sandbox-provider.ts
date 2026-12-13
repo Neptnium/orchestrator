@@ -292,6 +292,9 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (networkMode === null) {
       throw new DockerSandboxError('create', sandboxId, 'no restricted network configured', null);
     }
+    // Fail closed: never create a restricted sandbox on a network the engine
+    // does not isolate.
+    if (spec.restrictedEgress === true) await this.checkRestrictedEgress(signal, sandboxId);
     const handle: SandboxHandle = {
       sandboxId,
       providerRef: sandboxContainerName(sandboxId),
@@ -512,6 +515,65 @@ export class DockerSandboxProvider implements SandboxProvider {
         ? []
         : [network.IPAddress, network.GlobalIPv6Address].filter(Boolean);
     });
+  }
+
+  /**
+   * Checks the restricted network before a sandbox is created on it.
+   *
+   * @remarks
+   * `GET /networks/{name}` (read-only, allowed by the socket proxy). The
+   * network must exist, carry this installation's labels (`orch.managed`,
+   * `orch.instance`), be internal (no route out), and have no gateway
+   * address in its IPAM configuration: with the isolated gateway mode the
+   * bridge has no address of the Docker host, which a host service listening
+   * on every address would otherwise answer. An engine that rejects the mode
+   * never creates the network; one that ignores it leaves a gateway, refused
+   * here. This checks the property itself, whatever the engine's version.
+   *
+   * @param signal - Cancellation signal of the owning attempt.
+   * @param sandboxId - Sandbox being created, for errors; `-` when checked on its own.
+   * @throws DockerSandboxError naming what is wrong, or when Docker fails.
+   */
+  async checkRestrictedEgress(signal?: AbortSignal, sandboxId = '-'): Promise<void> {
+    const name = this.restrictedNetwork;
+    if (name === null) {
+      throw new DockerSandboxError('create', sandboxId, 'no restricted network configured', null);
+    }
+    let network: Docker.NetworkInspectInfo;
+    try {
+      network = await this.request(
+        (abortSignal) =>
+          (
+            this.docker.getNetwork(name).inspect as (options: {
+              abortSignal: AbortSignal;
+            }) => Promise<Docker.NetworkInspectInfo>
+          )({ abortSignal }),
+        signal,
+      );
+    } catch (error) {
+      throw wrapError('create', sandboxId, error, []);
+    }
+    const refuse = (detail: string): never => {
+      throw new DockerSandboxError(
+        'create',
+        sandboxId,
+        `restricted network ${name} ${detail}; restricted sandboxes are not created (docs/docker.md, "Network egress")`,
+        409,
+      );
+    };
+    const labels = network.Labels ?? {};
+    if (labels[LABEL_MANAGED] !== 'true' || labels[LABEL_INSTANCE] !== this.instanceId) {
+      refuse('is not managed by this installation');
+    }
+    if (!network.Internal) refuse('is not internal');
+    const gateways = (network.IPAM?.Config ?? [])
+      .map((config) => config.Gateway ?? '')
+      .filter((gateway) => gateway !== '');
+    if (gateways.length > 0) {
+      refuse(
+        `gives its bridge an address of the Docker host (${gateways.join(', ')}): the engine does not enforce the isolated gateway mode`,
+      );
+    }
   }
 
   /**

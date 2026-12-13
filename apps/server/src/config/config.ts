@@ -160,7 +160,11 @@ const ConfigSchema = z.object({
   ORCH_KUBERNETES_EGRESS_CIDRS: kubernetesCidrs,
   ORCH_DOCKER_HOST: z.string().default('tcp://socket-proxy:2375'),
   ORCH_SANDBOX_NETWORK: z.string().default('orch-sandboxes'),
-  ORCH_SANDBOX_RESTRICTED_NETWORK: z.string().min(1).default('orch-sandboxes-restricted'),
+  // Inspected through the socket proxy, whose rule allows these names only.
+  ORCH_SANDBOX_RESTRICTED_NETWORK: z
+    .string()
+    .regex(/^[0-9A-Za-z][0-9A-Za-z_.-]*$/)
+    .default('orch-sandboxes-restricted'),
   ORCH_EGRESS_MODE: optional(EgressModeSchema),
   // Checked by parseEgressAllowlist, whose error names the invalid entries.
   ORCH_EGRESS_ALLOWLIST: optional(z.string()),

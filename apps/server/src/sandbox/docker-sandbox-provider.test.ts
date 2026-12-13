@@ -531,7 +531,16 @@ describe('DockerSandboxProvider with a restricted network', () => {
     });
   });
 
-  function createRoutes(): void {
+  /** The restricted network as an engine that enforces the isolated gateway reports it. */
+  const isolatedNetwork = {
+    Name: RESTRICTED,
+    Internal: true,
+    Labels: { 'orch.managed': 'true', 'orch.instance': INSTANCE },
+    IPAM: { Config: [{ Subnet: '10.89.0.0/24', IPRange: '', Gateway: '' }] },
+  };
+
+  function createRoutes(network: unknown = isolatedNetwork): void {
+    route('GET', `/networks/${RESTRICTED}`, { status: 200, json: network });
     route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
     route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
     route('POST', '/containers/create', { status: 201, json: { Id: 'abc' } });
@@ -545,6 +554,40 @@ describe('DockerSandboxProvider with a restricted network', () => {
       .filter((r) => r.url.startsWith('/containers/create'))
       .map((r) => (JSON.parse(r.body) as { HostConfig: { NetworkMode: string } }).HostConfig);
     expect(modes.map((config) => config.NetworkMode)).toEqual([RESTRICTED, 'orch-sandboxes']);
+  });
+
+  it.each([
+    [
+      'has an address of the Docker host (the engine ignored the isolated gateway)',
+      { IPAM: { Config: [{ Subnet: '10.89.0.0/24', IPRange: '', Gateway: '10.89.0.1' }] } },
+      /address of the Docker host \(10\.89\.0\.1\)/,
+    ],
+    ['is not internal', { Internal: false }, /not internal/],
+    [
+      'belongs to another installation',
+      { Labels: { 'orch.managed': 'true', 'orch.instance': 'someone-else' } },
+      /not managed by this installation/,
+    ],
+  ])(
+    'refuses a restricted sandbox whose network %s, before creating anything',
+    async (_what, change, message) => {
+      createRoutes({ ...isolatedNetwork, ...change });
+      await expect(restricted.create({ ...spec, restrictedEgress: true })).rejects.toThrow(message);
+      expect(requests.map((r) => `${r.method} ${r.url.split('?')[0] ?? ''}`)).toEqual([
+        `GET /networks/${RESTRICTED}`,
+      ]);
+    },
+  );
+
+  it('checks the restricted network on demand, and not for an open sandbox', async () => {
+    createRoutes();
+    await expect(restricted.checkRestrictedEgress()).resolves.toBeUndefined();
+    requests = [];
+    await restricted.create(spec);
+    expect(requests.some((r) => r.url.startsWith('/networks/'))).toBe(false);
+    routes = [];
+    route('GET', `/networks/${RESTRICTED}`, { status: 404, json: { message: 'not found' } });
+    await expect(restricted.checkRestrictedEgress()).rejects.toThrow(/404|not found/);
   });
 
   it('refuses a restricted sandbox when no restricted network is configured', async () => {
