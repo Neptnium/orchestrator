@@ -76,7 +76,8 @@ services:
 
   # Restricted sandboxes' only way out (ORCH_EGRESS_MODE=restricted): HTTP
   # CONNECT and plain HTTP to the hosts the server allows, no TLS
-  # interception. Holds no secret and no policy; idle in open mode.
+  # interception. Holds no policy, only the server's credential (read-only);
+  # idle in open mode.
   # docs/docker.md, "Network egress".
   egress-proxy:
     build:
@@ -93,8 +94,12 @@ services:
     pids_limit: 256
     environment:
       ORCH_EGRESS_SERVER_URL: http://server:3000
+      # Written by the server at each start; the decision route requires it.
+      ORCH_EGRESS_TOKEN_FILE: /var/lib/orch/egress/proxy-token
       ORCH_EGRESS_PRIVATE_NETWORKS: ${ORCH_EGRESS_PRIVATE_NETWORKS:-}
       ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
+    volumes:
+      - egress-credential:/var/lib/orch/egress:ro
     # The only container on both the restricted network and a network with a
     # route out.
     networks: [sandboxes-restricted, egress]
@@ -185,6 +190,7 @@ services:
       ORCH_EGRESS_MODE: ${ORCH_EGRESS_MODE:-open}
       ORCH_EGRESS_ALLOWLIST: ${ORCH_EGRESS_ALLOWLIST:-}
       ORCH_EGRESS_PROXY_URL: http://egress-proxy:3128
+      ORCH_EGRESS_TOKEN_FILE: /var/lib/orch/egress/proxy-token
       ORCH_SANDBOX_IMAGE: *sandbox-image
       ORCH_SANDBOX_AGENTS_IMAGE: *agents-image
       ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: ${ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES:-}
@@ -237,6 +243,9 @@ services:
         required: false
     volumes:
       - blobs:/var/lib/orch/blobs
+      # The egress proxy's credential, rewritten at each start; the proxy
+      # mounts it read-only.
+      - egress-credential:/var/lib/orch/egress
     networks:
       backend: {}
       docker-api: {}
@@ -277,4 +286,6 @@ volumes:
   pgdata:
     labels: *orch-labels
   blobs:
+    labels: *orch-labels
+  egress-credential:
     labels: *orch-labels

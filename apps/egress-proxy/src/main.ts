@@ -13,7 +13,7 @@ import { createEgressProxy } from './proxy.js';
 
 const config = loadProxyConfig(process.env);
 const log = jsonLogger(config.logLevel);
-const decisions = new DecisionCache(serverDecide(config.decisionUrl));
+const decisions = new DecisionCache(serverDecide(config.decisionUrl, config.tokenFile));
 const proxy = createEgressProxy({
   decide: decisions.decide,
   canConnect: connectableAddresses(config.privateNetworks),

@@ -65,7 +65,10 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY --from=builder --chown=root:root /out /app
 COPY --from=builder --chown=root:root /build/apps/web/dist /app/web
-RUN mkdir -p /var/lib/orch/blobs && chown node:node /var/lib/orch/blobs
+# /var/lib/orch/egress: the egress proxy's credential; a fresh named volume
+# mounted there copies this ownership, so the server can write it.
+RUN mkdir -p /var/lib/orch/blobs /var/lib/orch/egress \
+ && chown node:node /var/lib/orch/blobs /var/lib/orch/egress
 
 USER node
 EXPOSE 3000

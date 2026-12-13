@@ -20,9 +20,10 @@ import { EgressCallerRefused, EgressService } from './egress.service.js';
  * sandbox: `POST /api/egress/decisions` (`EGRESS_DECISION_PATH`).
  *
  * @remarks
- * No login cookie or token: the caller is recognized by its direct socket
- * peer, which must be one of the proxy's addresses (`ORCH_EGRESS_PROXY_URL`'s
- * host), and the server refuses anyone else with 403. A sandbox cannot use
+ * No login cookie: the caller must present the proxy's credential
+ * (`Bearer`, the token the server wrote to `ORCH_EGRESS_TOKEN_FILE` at start)
+ * from one of the proxy's addresses (`ORCH_EGRESS_PROXY_URL`'s host); the
+ * server refuses anyone else with 403. A sandbox cannot use
  * it to learn more than the proxy tells it anyway. Answers say
  * `Cache-Control: no-store`. See docs/protocol.md, "Network egress".
  */
@@ -52,7 +53,11 @@ export class EgressController {
     const request = EgressDecisionRequestSchema.safeParse(body);
     if (!request.success) throw new BadRequestException('Invalid egress decision request');
     try {
-      return await this.egress.decide(request.data, incoming.socket.remoteAddress);
+      return await this.egress.decide(
+        request.data,
+        incoming.socket.remoteAddress,
+        incoming.headers.authorization,
+      );
     } catch (error) {
       if (error instanceof EgressCallerRefused) throw new ForbiddenException(error.message);
       throw error;

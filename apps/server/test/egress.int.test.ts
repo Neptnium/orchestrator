@@ -1,6 +1,9 @@
 // Restricted network egress: what a restricted sandbox is created with, and
 // the decisions the server gives the egress proxy, through the HTTP API
 // against a real Postgres (the proxy itself is tested in apps/egress-proxy).
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EGRESS_DECISION_PATH, type EgressDecision } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -22,6 +25,14 @@ let egress: EgressService;
 let resolve: ResolveAddresses;
 /** Address the stub provider gives the next restricted sandbox. */
 let nextAddress = 10;
+/** Directory of the proxy credential the server writes. */
+const credentialDir = mkdtempSync(join(tmpdir(), 'orch-egress-'));
+const tokenFile = join(credentialDir, 'proxy-token');
+
+/** The proxy credential, as the proxy reads it. */
+function proxyToken(): string {
+  return readFileSync(tokenFile, 'utf8').trim();
+}
 
 beforeAll(async () => {
   test = await startSettingsServer({
@@ -30,6 +41,7 @@ beforeAll(async () => {
     // The test client connects from loopback: it plays the proxy.
     ORCH_EGRESS_PROXY_URL: 'http://localhost:3128',
     ORCH_RUNNER_SERVER_URL: 'ws://orch-server:3000',
+    ORCH_EGRESS_TOKEN_FILE: tokenFile,
   });
   proxy = new ApiClient(test.server.url);
   egress = test.server.app.get(EgressService);
@@ -45,6 +57,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   await stopSettingsServer(test);
+  rmSync(credentialDir, { recursive: true, force: true });
 });
 
 /**
@@ -68,8 +81,15 @@ async function restrictedSession(body: Record<string, unknown> = {}) {
  * @param port - Destination port.
  * @returns The decision.
  */
-function decide(address: string, host: string, port = 443): Promise<EgressDecision> {
-  return proxy.json<EgressDecision>('POST', EGRESS_DECISION_PATH, { address, host, port });
+async function decide(address: string, host: string, port = 443): Promise<EgressDecision> {
+  const response = await proxy.request(
+    'POST',
+    EGRESS_DECISION_PATH,
+    { address, host, port },
+    { authorization: `Bearer ${proxyToken()}` },
+  );
+  expect(response.status).toBe(200);
+  return (await response.json()) as EgressDecision;
 }
 
 describe('a sandbox in restricted mode', () => {
@@ -183,15 +203,28 @@ describe('the decision route', () => {
     });
   });
 
+  it('refuses a caller at the proxy address without the proxy credential', async () => {
+    const body = { address: '10.89.0.1', host: 'allowed.example', port: 443 };
+    expect((await proxy.request('POST', EGRESS_DECISION_PATH, body)).status).toBe(403);
+    const wrong = await proxy.request('POST', EGRESS_DECISION_PATH, body, {
+      authorization: `Bearer ${proxyToken()}x`,
+    });
+    expect(wrong.status).toBe(403);
+    // Written at start, readable by the proxy's user only (owner and group).
+    expect(proxyToken()).toMatch(/^egress_[A-Za-z0-9_-]{40,}$/);
+    expect(statSync(tokenFile).mode & 0o777).toBe(0o640);
+  });
+
   it('answers only the proxy, and refuses a body that is not a request', async () => {
     egress.resolveAddresses = () => Promise.resolve(['192.0.2.200']);
     const later = Date.now() + 120_000;
     egress.now = () => later;
-    const refused = await proxy.request('POST', EGRESS_DECISION_PATH, {
-      address: '10.89.0.1',
-      host: 'allowed.example',
-      port: 443,
-    });
+    const refused = await proxy.request(
+      'POST',
+      EGRESS_DECISION_PATH,
+      { address: '10.89.0.1', host: 'allowed.example', port: 443 },
+      { authorization: `Bearer ${proxyToken()}` },
+    );
     expect(refused.status).toBe(403);
     egress.resolveAddresses = resolve;
     egress.now = () => later + 60_000;

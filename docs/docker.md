@@ -166,7 +166,7 @@ direct address. It forwards nothing.
 
 A small Node proxy written for this purpose (`apps/egress-proxy`, image
 `images/egress-proxy`, pinned `node:24.24.0-bookworm-slim` like the other
-images, no dependency but zod). It holds no secret and no policy. For each
+images, no dependency but zod). It holds no policy. For each
 new destination it asks the server with the client's address and the
 destination, then resolves the name itself and connects:
 
@@ -219,11 +219,24 @@ Docker network: a sandbox cannot change its address or forge packets
 (`NET_RAW` dropped, no `NET_ADMIN`). No credential is put in the proxy URL,
 so every client works, Chromium included.
 
-The decision route (`POST /api/egress/decisions`) answers only the proxy:
-the server checks that the direct socket peer is one of the addresses of the
-host of `ORCH_EGRESS_PROXY_URL` (the compose service name, resolved by
-Docker's DNS, which a sandbox cannot change), and refuses anyone else with
-`403`.
+The decision route (`POST /api/egress/decisions`) answers only the proxy,
+and refuses anyone else with `403`. Two checks:
+
+- **A credential.** At each start the server writes a new random token
+  (`egress_…`, registered for redaction) to `ORCH_EGRESS_TOKEN_FILE`, on
+  the `egress-credential` volume, owner and group read only; the proxy
+  mounts the volume read-only and sends the token with each question
+  (`Authorization: Bearer`), reading the file each time, so a restarted
+  server needs nothing from the proxy. Sandboxes never see the volume.
+  This is what binds the route to the proxy: Docker can give a recreated
+  proxy's old address to a sandbox.
+- **The address.** The direct socket peer must also be one of the
+  addresses of the host of `ORCH_EGRESS_PROXY_URL` (the compose service
+  name, resolved by Docker's DNS, which a sandbox cannot change).
+
+`restricted` mode refuses to start without `ORCH_EGRESS_TOKEN_FILE`
+(compose sets it). The credential lives only in the server's memory and
+that file: it is worth nothing after the process that issued it.
 
 ### The allowlist
 

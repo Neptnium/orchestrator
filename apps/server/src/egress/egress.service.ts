@@ -1,5 +1,8 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
+import { dirname } from 'node:path';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   type EgressDecision,
@@ -10,7 +13,9 @@ import {
   parseEgressRule,
   TERMINAL_SESSION_STATUSES,
 } from '@app/protocol';
+import { randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { projectSettingsOf } from '../project-settings/project-settings.service.js';
@@ -88,6 +93,9 @@ export class NoticeThrottle {
   }
 }
 
+/** Prefix of the egress proxy's credential, so it is recognizable in a leak. */
+export const EGRESS_TOKEN_PREFIX = 'egress_';
+
 /** Why the decision route refuses its caller. */
 export class EgressCallerRefused extends Error {
   /** Creates the error. */
@@ -123,6 +131,8 @@ export class EgressService {
     string,
     { sandboxId: string | null; expiresAt: number }
   >();
+  /** SHA-256 of the proxy's credential of this start; null before `start` or without a file. */
+  private tokenHash: Buffer | null = null;
   /** Replaced by tests: how the proxy's host name is resolved. */
   resolveAddresses: ResolveAddresses = resolveAll;
   /** Replaced by tests: the clock of the caches and the throttle. */
@@ -139,15 +149,48 @@ export class EgressService {
   }
 
   /**
+   * Issues the egress proxy's credential for this start: a new random token,
+   * written to `ORCH_EGRESS_TOKEN_FILE` (owner and group read only, replaced
+   * atomically) and registered for redaction. The proxy reads the file for
+   * each question, so a restart of the server needs nothing from it.
+   *
+   * @remarks
+   * The credential binds the decision route to the proxy: the caller's
+   * address alone could be one Docker gave a sandbox after the proxy was
+   * recreated. It is not stored in Postgres: it is worth nothing after the
+   * process that issued it, and a restart issues another.
+   *
+   * @throws Error when the file cannot be written.
+   */
+  async start(): Promise<void> {
+    const file = this.config.egress.tokenFile;
+    if (file === null) return;
+    const token = `${EGRESS_TOKEN_PREFIX}${randomToken()}`;
+    secrets.add(token);
+    await mkdir(dirname(file), { recursive: true });
+    const temporary = `${file}.${String(process.pid)}.tmp`;
+    await writeFile(temporary, `${token}\n`, { mode: 0o640 });
+    await rename(temporary, file);
+    this.tokenHash = sha256(token);
+  }
+
+  /**
    * Answers the egress proxy about one destination of one client.
    *
    * @param request - Client address and destination, as the proxy sent them.
    * @param peer - Direct socket peer of the request: must be the proxy.
+   * @param authorization - `Authorization` header: `Bearer <the proxy's credential>`.
    * @returns The decision and how long the proxy may reuse it.
-   * @throws EgressCallerRefused when the peer is not one of the proxy's addresses.
+   * @throws EgressCallerRefused when the credential is missing or wrong, or
+   *   the peer is not one of the proxy's addresses.
    * @throws Error when the database or the provider fails (the proxy then refuses).
    */
-  async decide(request: EgressDecisionRequest, peer: string | undefined): Promise<EgressDecision> {
+  async decide(
+    request: EgressDecisionRequest,
+    peer: string | undefined,
+    authorization: string | undefined,
+  ): Promise<EgressDecision> {
+    if (!this.hasCredential(authorization)) throw new EgressCallerRefused();
     if (peer === undefined || !(await this.isProxy(peer))) throw new EgressCallerRefused();
     const host = normalizeEgressHost(request.host);
     if (host === null || isIP(normalize(request.address)) === 0) {
@@ -266,6 +309,18 @@ export class EgressService {
   }
 
   /**
+   * Tells whether a request carries the proxy's credential of this start.
+   *
+   * @param authorization - The `Authorization` header.
+   * @returns True for `Bearer <credential>`, compared in constant time.
+   */
+  private hasCredential(authorization: string | undefined): boolean {
+    const match = /^Bearer (\S+)$/.exec(authorization ?? '');
+    if (this.tokenHash === null || match?.[1] === undefined) return false;
+    return timingSafeEqual(sha256(match[1]), this.tokenHash);
+  }
+
+  /**
    * Tells whether a socket peer is the egress proxy: one of the addresses
    * its host name resolves to (an IP address resolves to itself).
    *
@@ -294,6 +349,16 @@ export class EgressService {
     this.proxyAddresses = { addresses: new Set(addresses.map(normalize)), resolvedAt: now };
     return this.proxyAddresses.addresses.has(address);
   }
+}
+
+/**
+ * Hashes a token, so two of any length compare in constant time.
+ *
+ * @param token - The token.
+ * @returns Its SHA-256.
+ */
+function sha256(token: string): Buffer {
+  return createHash('sha256').update(token).digest();
 }
 
 /**

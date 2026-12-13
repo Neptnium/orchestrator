@@ -52,6 +52,7 @@ describe('loadProxyConfig', () => {
       listenHost: '0.0.0.0',
       port: 3128,
       decisionUrl: 'http://server:3000/api/egress/decisions',
+      tokenFile: '/var/lib/orch/egress/proxy-token',
       logLevel: 'info',
     });
   });

@@ -2682,9 +2682,11 @@ its sessions' repositories, and each session's project's
 `settings.egress.allowedHosts` (`ProjectEgressSchema`).
 
 **Decision route.** `POST /api/egress/decisions` (`EGRESS_DECISION_PATH`),
-no cookie or token: only the egress proxy may call it, recognized by its
-direct socket peer (an address of the host of `ORCH_EGRESS_PROXY_URL`);
-anyone else gets `403`, a body that is not a request `400`. Answers say
+no cookie: only the egress proxy may call it. It sends
+`Authorization: Bearer <credential>`, the token (`egress_…`) the server
+wrote to `ORCH_EGRESS_TOKEN_FILE` at its start (new at each start), and
+its direct socket peer must be an address of the host of
+`ORCH_EGRESS_PROXY_URL`; anyone else gets `403`, a body that is not a request `400`. Answers say
 `Cache-Control: no-store`.
 
 ```json

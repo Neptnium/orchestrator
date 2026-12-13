@@ -205,8 +205,9 @@ export const DEFAULT_PROJECT_EGRESS: Readonly<ProjectEgress> = { allowedHosts: [
  * (`POST`, body {@link EgressDecisionRequest}, answer {@link EgressDecision}).
  *
  * @remarks
- * Only the egress proxy may call it: the server checks that the direct
- * socket peer is the proxy's address (docs/protocol.md, "Network egress").
+ * Only the egress proxy may call it: it sends the credential the server
+ * wrote to `ORCH_EGRESS_TOKEN_FILE` (`Authorization: Bearer`), from the
+ * proxy's address (docs/protocol.md, "Network egress").
  */
 export const EGRESS_DECISION_PATH = '/api/egress/decisions';
 

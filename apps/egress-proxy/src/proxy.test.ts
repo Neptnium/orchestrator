@@ -17,9 +17,10 @@ const NAMES: Record<string, string[]> = {
   'denied.test': ['127.0.0.1'],
   'private.test': ['10.1.2.3'],
   'closed.test': ['127.0.0.1'],
+  'slow.test': ['127.0.0.1'],
 };
 
-const ALLOWED = new Set(['allowed.test', 'closed.test', '127.0.0.1', 'private.test']);
+const ALLOWED = new Set(['allowed.test', 'closed.test', '127.0.0.1', 'private.test', 'slow.test']);
 
 let proxy: EgressProxy;
 let proxyPort: number;
@@ -31,12 +32,23 @@ let closedPort: number;
 let asked: EgressDecisionRequest[] = [];
 let resolved: string[] = [];
 let failDecisions = false;
+/** Releases the decisions about `slow.test` the proxy is waiting for. */
+let releaseSlow: () => void = () => undefined;
+/** Connections the web server accepted, open or closed. */
+let webConnections = 0;
 const lines: string[] = [];
 const received: { url: string; headers: IncomingHttpHeaders; body: string }[] = [];
 
 function decide(question: EgressDecisionRequest): Promise<EgressDecision> {
   asked.push(question);
   if (failDecisions) return Promise.reject(new Error('server down'));
+  if (question.host === 'slow.test') {
+    return new Promise((resolve) => {
+      releaseSlow = () => {
+        resolve({ allow: true, reason: 'allowed', ttlSeconds: 0 });
+      };
+    });
+  }
   return Promise.resolve(
     ALLOWED.has(question.host)
       ? { allow: true, reason: 'allowed', ttlSeconds: 10 }
@@ -69,6 +81,9 @@ beforeAll(async () => {
   web.listen(0, '127.0.0.1');
   await once(web, 'listening');
   webPort = (web.address() as AddressInfo).port;
+  web.on('connection', () => {
+    webConnections++;
+  });
 
   // A port nothing listens on: bind, read the port, close.
   const probe = createServer();
@@ -121,6 +136,18 @@ afterAll(async () => {
     });
   });
 });
+
+/**
+ * Waits until a condition holds, checking every 10 ms for 2 s.
+ *
+ * @param check - The condition.
+ */
+async function waitUntil(check: () => boolean): Promise<void> {
+  for (let tries = 0; !check(); tries++) {
+    if (tries > 200) throw new Error('condition never held');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
 
 /** Answer of the proxy to a raw request: status, headers, body so far, and the socket. */
 interface RawAnswer {
@@ -323,6 +350,23 @@ describe('plain HTTP', () => {
     expect((await viaProxy('https://allowed.test/')).status).toBe(400);
     expect((await viaProxy('http://user:pw@allowed.test/')).status).toBe(400);
     expect(asked).toEqual([]);
+  });
+
+  it('opens no connection for a client that left while the decision was pending', async () => {
+    const before = webConnections;
+    const socket = connect(proxyPort, '127.0.0.1');
+    socket.on('error', () => undefined);
+    await once(socket, 'connect');
+    socket.write(
+      `POST http://slow.test:${String(webPort)}/upload HTTP/1.1\r\nHost: slow.test\r\nContent-Length: 1000000\r\n\r\npartial`,
+    );
+    await waitUntil(() => asked.some((question) => question.host === 'slow.test'));
+    socket.destroy();
+    // Let the proxy see the disconnect before it may dial.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    releaseSlow();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(webConnections).toBe(before);
   });
 
   it('refuses upgrades', async () => {

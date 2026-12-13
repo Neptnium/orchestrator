@@ -128,14 +128,26 @@ describe('config: egress', () => {
       ORCH_EGRESS_ALLOWLIST: 'pkgs.example.com',
       ORCH_EGRESS_PROXY_URL: 'http://[fd00::3]:3128/',
       ORCH_SANDBOX_RESTRICTED_NETWORK: 'x-restricted',
+      ORCH_EGRESS_TOKEN_FILE: '/var/lib/orch/egress/proxy-token',
     });
     expect(config.egress).toEqual({
       mode: 'restricted',
       allowlist: [{ host: 'pkgs.example.com', wildcard: false, port: null }],
       proxyUrl: 'http://[fd00::3]:3128',
       proxyHost: 'fd00::3',
+      tokenFile: '/var/lib/orch/egress/proxy-token',
     });
     expect(config.sandbox.restrictedNetwork).toBe('x-restricted');
+  });
+
+  it('requires the proxy credential file in restricted mode', () => {
+    expect(() => loadConfig({ ...base, ORCH_EGRESS_MODE: 'restricted' })).toThrow(
+      /ORCH_EGRESS_TOKEN_FILE/,
+    );
+    expect(() =>
+      loadConfig({ ...base, ORCH_EGRESS_MODE: 'restricted', ORCH_EGRESS_TOKEN_FILE: 'relative' }),
+    ).toThrow(/ORCH_EGRESS_TOKEN_FILE/);
+    expect(loadConfig(base).egress.tokenFile).toBeNull();
   });
 
   it('refuses an unknown mode, an invalid rule and a proxy URL with credentials or a path', () => {

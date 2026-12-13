@@ -349,7 +349,11 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       return;
     }
     const destination = { host, port: url.port === '' ? 80 : Number(url.port) };
+    // Checked after each wait: a client that left while the decision or the
+    // dial was pending gets no connection to the origin.
+    const gone = () => request.socket.destroyed;
     const admitted = await admit(request.socket.remoteAddress ?? '', destination);
+    if (gone()) return;
     if ('status' in admitted) {
       request.resume();
       refuse(response, admitted);
@@ -365,6 +369,10 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         error: 'connection_refused',
         message: `Could not connect to ${destination.host}:${String(destination.port)}.`,
       });
+      return;
+    }
+    if (gone()) {
+      socket.destroy();
       return;
     }
     const headers = forwardedHeaders(request.headers);

@@ -7,12 +7,14 @@ import type { LogLevel } from './log.js';
  * Configuration of the egress proxy, read from its environment.
  *
  * @remarks
- * The proxy holds no secret and no policy: it asks the server for each new
+ * The proxy holds no policy: it asks the server for each new
  * destination. Variables:
  * - `ORCH_EGRESS_PROXY_PORT` (3128) and `ORCH_EGRESS_PROXY_LISTEN_HOST`
  *   (`0.0.0.0`): where sandboxes reach it;
  * - `ORCH_EGRESS_SERVER_URL` (`http://server:3000`): the server, on the
  *   restricted network;
+ * - `ORCH_EGRESS_TOKEN_FILE` (`/var/lib/orch/egress/proxy-token`): the
+ *   credential the server writes at its start, sent with each question;
  * - `ORCH_EGRESS_PRIVATE_NETWORKS`: non-public networks it may connect to;
  * - `ORCH_LOG_LEVEL` (`info`).
  */
@@ -23,6 +25,8 @@ export interface EgressProxyConfig {
   port: number;
   /** URL of the server's decision route. */
   decisionUrl: string;
+  /** File holding the credential the decision route requires. */
+  tokenFile: string;
   /** Non-public networks the proxy may connect to. */
   privateNetworks: BlockList;
   /** Lowest level logged. */
@@ -67,6 +71,7 @@ export function loadProxyConfig(env: NodeJS.ProcessEnv): EgressProxyConfig {
     listenHost: value('ORCH_EGRESS_PROXY_LISTEN_HOST') ?? '0.0.0.0',
     port,
     decisionUrl: new URL(EGRESS_DECISION_PATH, server).toString(),
+    tokenFile: value('ORCH_EGRESS_TOKEN_FILE') ?? '/var/lib/orch/egress/proxy-token',
     privateNetworks,
     logLevel,
   };

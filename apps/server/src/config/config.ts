@@ -164,6 +164,7 @@ const ConfigSchema = z.object({
   ORCH_EGRESS_MODE: optional(EgressModeSchema),
   // Checked by parseEgressAllowlist, whose error names the invalid entries.
   ORCH_EGRESS_ALLOWLIST: optional(z.string()),
+  ORCH_EGRESS_TOKEN_FILE: optional(z.string().regex(/^\//, 'Expected an absolute path')),
   ORCH_EGRESS_PROXY_URL: z
     .string()
     .default('http://egress-proxy:3128')
@@ -441,6 +442,13 @@ export interface AppConfig {
      * call the decision route.
      */
     proxyHost: string;
+    /**
+     * File the server writes the proxy's credential to at each start
+     * (`ORCH_EGRESS_TOKEN_FILE`, on a volume the proxy mounts read-only);
+     * the decision route requires it. Null: no credential, the route
+     * refuses everyone, and `restricted` mode is refused.
+     */
+    tokenFile: string | null;
   };
   /** Event bus implementation. */
   eventBus: 'memory';
@@ -600,6 +608,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       cause: error,
     });
   }
+  if (c.ORCH_EGRESS_MODE === 'restricted' && c.ORCH_EGRESS_TOKEN_FILE === undefined) {
+    throw new Error(
+      'Invalid configuration: ORCH_EGRESS_TOKEN_FILE: required in restricted egress mode ' +
+        '(the file the egress proxy reads its credential from)',
+    );
+  }
   const runnerEnv: Record<string, string> = { ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL };
   for (const key of [
     'ORCH_FAKE_SPEED',
@@ -673,6 +687,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       allowlist: egressAllowlist,
       proxyUrl: new URL(c.ORCH_EGRESS_PROXY_URL).origin,
       proxyHost: new URL(c.ORCH_EGRESS_PROXY_URL).hostname.replace(/^\[|\]$/g, ''),
+      tokenFile: c.ORCH_EGRESS_TOKEN_FILE ?? null,
     },
     eventBus: c.ORCH_EVENT_BUS,
     history: {

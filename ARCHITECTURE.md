@@ -541,7 +541,9 @@ Details, the metric list and a dashboard: docs/observability.md.
   and the project's additions (`ProjectSettings.egress`). The proxy then
   connects only to public addresses unless the operator allowed a private
   network. Refusals are logged and shown in the session (`network.denied`).
-  The decision route answers only the proxy's address. What it does not
+  The decision route answers only the proxy: a credential the server writes
+  at each start to a volume the proxy mounts read-only, from the proxy's
+  address. What it does not
   cover (an allowed service as a way out, domain fronting, sandboxes
   reaching each other): docs/docker.md, "Network egress".
 - **Outbound requests from the server**: creating a project without a

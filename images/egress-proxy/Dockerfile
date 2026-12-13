@@ -2,7 +2,7 @@
 #
 # Egress proxy image: the proxy bundle on Node, nothing else. Sandboxes in
 # restricted egress mode reach the internet only through it (docs/docker.md,
-# "Network egress"). It holds no secret and no policy: it asks the server
+# "Network egress"). It holds no policy and no baked-in secret: it asks the server
 # about each destination. Build context: the repository root.
 #
 #   docker build -f images/egress-proxy/Dockerfile -t orch-egress-proxy:<tag> .
