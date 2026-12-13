@@ -218,6 +218,7 @@ export class DataLifecycleController {
       typeof signature === 'string' && /^[A-Za-z0-9_-]{43}$/.test(signature) ? signature : '',
     );
     response.once('close', () => archive.stream.destroy());
+    archive.stream.once('error', () => response.destroy());
     return new StreamableFile(archive.stream, {
       type: 'application/gzip',
       disposition: 'attachment; filename="data-export.tar.gz"',

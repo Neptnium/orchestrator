@@ -995,6 +995,8 @@ export interface DataExportsTable {
   id: string;
   user_id: string;
   organization_id: string | null;
+  /** Project dependencies of an account archive, retained after project deletion. */
+  account_project_ids: Generated<string[] | null>;
   status: Generated<DataExport['status']>;
   created_at: GeneratedTimestamp;
   expires_at: Generated<Date | null>;

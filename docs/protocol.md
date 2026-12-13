@@ -1921,11 +1921,17 @@ Direct requests for hidden projects and their resources return 404. Lists
 filter hidden resources. Project and session streams end when the caller
 loses access. Worker sessions stay in their project when their owner loses
 access, and accounts with access can still manage them according to their
-organization role. Repository, environment and agent credential delivery to
-a project runner rechecks the session owner's project access.
+organization role. Runner turn admission and repository, environment and agent
+credential delivery recheck the session owner's project access.
 Account usage keeps the source project when a session is deleted. Legacy
 readings whose source session was already gone at migration are hidden
 until replaced by a reading with known provenance.
+
+Personal data exports include only project data the requester can access. New
+archives record their project dependencies. If access to an included project
+ends, the archive cannot be linked or downloaded and the account can request
+a fresh export. Personal archives built before this migration lack that
+provenance and require a fresh request.
 
 ### Organizations and members
 

@@ -46,6 +46,7 @@ export async function up(db: Db): Promise<void> {
     update usage_reports as usage set source_known = false
     where not exists (select 1 from sessions where sessions.id = usage.session_id);
     create index usage_reports_project_idx on usage_reports (project_id);
+    alter table data_exports add column account_project_ids uuid[];
     alter table notifications drop constraint notifications_project_id_fkey,
       add constraint notifications_project_id_fkey
         foreign key (project_id) references projects on delete cascade;
@@ -62,6 +63,7 @@ export async function down(db: Db): Promise<void> {
       add constraint notifications_project_id_fkey
         foreign key (project_id) references projects on delete set null;
     alter table usage_reports drop column source_known, drop column project_id;
+    alter table data_exports drop column account_project_ids;
     drop trigger restore_creator_project_grants on organization_members;
     drop function restore_creator_project_grants();
     drop table project_members;

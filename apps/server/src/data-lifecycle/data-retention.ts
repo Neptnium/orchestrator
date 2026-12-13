@@ -287,12 +287,18 @@ export class DataRetentionWorker {
     // Projects are organization property. The oldest surviving owner becomes the
     // recorded creator of projects whose creator is being erased.
     await sql`
-      update projects p set owner_id = (
-        select m.user_id from organization_members m join users u on u.id = m.user_id
-        where m.organization_id = p.organization_id and m.role = 'owner'
-          and m.user_id <> ${id} and u.delete_at is null
-        order by m.created_at, m.user_id limit 1
-      ) where p.owner_id = ${id}
+      with reassigned as (
+        update projects p set owner_id = (
+          select m.user_id from organization_members m join users u on u.id = m.user_id
+          where m.organization_id = p.organization_id and m.role = 'owner'
+            and m.user_id <> ${id} and u.delete_at is null
+          order by m.created_at, m.user_id limit 1
+        ) where p.owner_id = ${id}
+        returning id, organization_id, owner_id
+      )
+      insert into project_members (project_id, organization_id, user_id, added_by)
+      select id, organization_id, owner_id, null from reassigned
+      on conflict do nothing
     `.execute(tx);
     const automations = await tx
       .selectFrom('automations')

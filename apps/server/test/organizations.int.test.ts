@@ -701,6 +701,8 @@ it('hides private project resources on every project and session route', async (
     const { method, resolver } = route;
     let path = route.path;
     let body: unknown = method === 'GET' ? undefined : {};
+    let status = 404;
+    let code = 'not_found';
     if (resolver in ids) {
       const id = ids[resolver as keyof typeof ids];
       path = path.replace(/:(?:id|scope|sessionId)\b/, id);
@@ -708,6 +710,16 @@ it('hides private project resources on every project and session route', async (
       body = { projectId: project.id };
     } else if (resolver === 'project_filter' || resolver === 'artifact_filter') {
       path += `?projectId=${project.id}`;
+    } else if (resolver === 'runner_token') {
+      path = path.replace(':sessionId', session.id);
+      status = 401;
+    } else if (route.action === 'budgets.read' || route.action === 'budgets.manage') {
+      path = path
+        .replace(':id', target.id)
+        .replace(':scopeId', project.id)
+        .replace(':scope', 'project');
+      status = 403;
+      code = 'role_required';
     } else {
       continue;
     }
@@ -732,8 +744,12 @@ it('hides private project resources on every project and session route', async (
       continue;
     }
     const response = await api.request(method, path, body);
-    expect(response.status, `${method} ${route.path}`).toBe(404);
-    expect(await response.json(), `${method} ${route.path}`).toMatchObject({ code: 'not_found' });
+    expect(response.status, `${method} ${route.path}`).toBe(status);
+    if (resolver !== 'runner_token') {
+      expect(await response.json(), `${method} ${route.path}`).toMatchObject({ code });
+    } else {
+      await response.body?.cancel();
+    }
   }
   await error(api.request('GET', `/api/artifacts?sessionId=${session.id}`), 404, 'not_found');
   for (const path of ['/api/projects', '/api/sessions', '/api/automations']) {
@@ -913,6 +929,14 @@ it('keeps admins and the creator in control, revokes selected members, and prese
     );
     expect(git.status).toBe(404);
     expect(await git.json()).toMatchObject({ code: 'not_found' });
+    const admission = await runner.request(
+      'POST',
+      `/api/runner/sessions/${session.id}/turn-admission`,
+      { commandId: randomUUID(), throughSeq: 0 },
+      runnerHeaders,
+    );
+    expect(admission.status).toBe(404);
+    expect(await admission.json()).toMatchObject({ message: 'Session not available' });
     expect(await admin.api.json('GET', sessionPath)).toMatchObject({ id: session.id });
     expect(await admin.api.json('POST', `${sessionPath}/stop`, {})).toMatchObject({
       id: session.id,
