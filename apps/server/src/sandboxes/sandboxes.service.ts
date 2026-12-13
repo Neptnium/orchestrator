@@ -562,6 +562,7 @@ export class SandboxesService {
 
   /**
    * Fails startup after a refusal attributable to the current sandbox runner.
+   * During wake, leaves the session and its retained workspace available for retry.
    *
    * @param grant - The authenticated runner generation.
    * @param message - Why the runner was refused.
@@ -579,6 +580,10 @@ export class SandboxesService {
         (await this.hasStoppingSession(tx, sandboxId))
       ) {
         return null;
+      }
+      if (sandbox.wake_attempt_id !== null) {
+        await this.markWakeFailed(tx, sandboxId, message);
+        return 'wake_failed' as const;
       }
       return this.markFailed(tx, sandboxId, 'provision_failed', message);
     });
@@ -649,9 +654,9 @@ export class SandboxesService {
   /**
    * Fails a sandbox whose runner cannot run its session: the session needs
    * a capability the runner did not announce (Setup steps without
-   * `scripts`, environment variables without `environment`). Its sessions
-   * end with `session.failed` (`provision_failed`, with the reason) and its
-   * container is removed, as after a provisioning failure.
+   * `scripts`, environment variables without `environment`). A refused wake
+   * records a retryable failure and keeps the session. Otherwise its sessions
+   * end with `session.failed` (`provision_failed`, with the reason).
    *
    * @param grant - The grant of the connection the runner announced its capabilities on.
    * @param message - Why, for the user (names the capability).
@@ -666,14 +671,21 @@ export class SandboxesService {
     const { sandboxId } = grant;
     const ended = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lockForEnd(tx, sandboxId);
+      const waking = sandbox?.status === 'starting' && sandbox.wake_attempt_id !== null;
       // Under the lock a hello takes too: a replaced connection ends nothing.
       if (
-        sandbox?.status !== 'running' ||
+        sandbox === undefined ||
+        (sandbox.status !== 'running' && !waking) ||
         sandbox.generation !== grant.generation ||
         connectionRefusal(sandbox, grant) !== null ||
+        (waking && (await this.hasStoppingSession(tx, sandboxId))) ||
         !isCurrent()
       ) {
         return null;
+      }
+      if (waking) {
+        await this.markWakeFailed(tx, sandboxId, message);
+        return 'wake_failed' as const;
       }
       return this.markFailed(tx, sandboxId, 'provision_failed', message);
     });
@@ -712,8 +724,12 @@ export class SandboxesService {
       .execute();
   }
 
-  private async afterFailure(sandboxId: string, ended: string[]): Promise<void> {
+  private async afterFailure(sandboxId: string, ended: string[] | 'wake_failed'): Promise<void> {
     this.bus.publish('sandbox.ended', { sandboxId });
+    if (ended === 'wake_failed') {
+      await this.notifySessions(sandboxId);
+      return;
+    }
     ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
     });
