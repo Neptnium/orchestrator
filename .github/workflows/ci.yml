@@ -44,6 +44,9 @@ jobs:
         env:
           # Run the headless Chromium fixtures with the same flag as the Docker e2e.
           ORCH_TEST_BROWSER_NO_SANDBOX: '1'
+          # A hosted machine's first Chromium start can take over 30 s: the
+          # real-browser tests warm Chromium up with generous budgets.
+          ORCH_TEST_BROWSER_SLOW_START: '1'
       - run: pnpm build
       - run: pnpm test:integration
         env:

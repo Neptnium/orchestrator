@@ -8,7 +8,8 @@
 // browser-session.test.ts covers the same rules against a fake DevTools
 // endpoint. ORCH_TEST_BROWSER=none skips it on purpose; another value is the
 // path of the binary to use; ORCH_TEST_BROWSER_NO_SANDBOX=1 starts it without
-// its sandbox (a CI container).
+// its sandbox (a CI container); ORCH_TEST_BROWSER_SLOW_START=1 allows for a
+// machine where Chromium starts slowly (hosted CI, see warmUp).
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -29,7 +30,8 @@ import {
 } from '@app/protocol';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { BrowserManager, type BrowserOverrides } from '../src/browser/browser-manager.js';
-import { findBrowserExecutable } from '../src/browser/config.js';
+import { CdpConnection } from '../src/browser/cdp.js';
+import { BROWSER_VIEWPORT, findBrowserExecutable } from '../src/browser/config.js';
 import { launchBrowser, type BrowserProcess } from '../src/browser/launcher.js';
 import { secrets } from '../src/secrets.js';
 import { toolPaths } from '../src/tools/install.js';
@@ -107,9 +109,146 @@ function alive(pid: number): boolean {
   }
 }
 
+// On a hosted CI machine the first Chromium start can take more than 30 s,
+// and Chromium prints its DevTools line before it can finish a DevTools
+// handshake: the runner's own 5 s deadline for that handshake then fails the
+// first test, and the tests after it, which build on its browser (X14).
+// Starts after the first take a few seconds there. Generous budgets with
+// ORCH_TEST_BROWSER_SLOW_START=1, the usual ones elsewhere.
+const slowStart = process.env.ORCH_TEST_BROWSER_SLOW_START === '1';
+// Longest the warm-up browser may take to print its DevTools endpoint.
+const WARM_UP_START_MS = slowStart ? 120_000 : 45_000;
+// Longest a started browser may take to answer on DevTools, and the warm-up
+// page to load and be pictured.
+const DEVTOOLS_READY_MS = slowStart ? 30_000 : 10_000;
+const WARM_UP_HOOK_TIMEOUT_MS = WARM_UP_START_MS + 3 * DEVTOOLS_READY_MS + 10_000;
+const WARM_UP_TEXT = 'Warm-up';
+// Longest a browser a test starts may take to print its DevTools endpoint.
+const LAUNCH_START_MS = 45_000;
+// Budget of a user's first navigation, which also starts the browser: the
+// start, the readiness wait on CI, then attachment and the navigation itself.
+const COLD_NAVIGATION_MS = LAUNCH_START_MS + (slowStart ? DEVTOOLS_READY_MS : 0) + 10_000;
+// How long the fake server waits for the answer to that navigation.
+const COLD_NAVIGATION_RPC_MS = COLD_NAVIGATION_MS + 5000;
+// How long a navigation of an open browser may take to commit: short here,
+// so a page that never answers fails fast; on CI long enough for a slow
+// resolver to fail a host that does not exist (a lookup with no answer at
+// all takes about 10 s with glibc's defaults).
+const NAVIGATION_MS = slowStart ? 20_000 : 2500;
+
+const failure = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/**
+ * Connects to a browser's DevTools endpoint once it answers: a handshake and
+ * a command, tried again until the deadline.
+ */
+async function devToolsReady(endpoint: string, timeoutMs: number): Promise<CdpConnection> {
+  const deadline = performance.now() + timeoutMs;
+  const left = (): number => Math.max(1, deadline - performance.now());
+  for (;;) {
+    let cdp: CdpConnection | null = null;
+    try {
+      cdp = await CdpConnection.connect(endpoint, left());
+      await cdp.send('Browser.getVersion', {}, undefined, left());
+      return cdp;
+    } catch (error) {
+      cdp?.close();
+      if (performance.now() >= deadline) {
+        throw new Error(
+          `DevTools did not answer on ${endpoint} within ${timeoutMs} ms: ${failure(error)}`,
+          { cause: error },
+        );
+      }
+      await delay(200);
+    }
+  }
+}
+
+/**
+ * Starts Chromium, shows a page of text, takes its picture and stops it:
+ * whatever the first start of a fresh machine costs (a binary read from a
+ * cold disk, per-user caches created in HOME) is paid here, under its own
+ * budget, and not inside a test.
+ */
+async function warmUp(executable: string): Promise<void> {
+  const begin = performance.now();
+  const profileRoot = await mkdtemp(join(tmpdir(), 'orch-browser-warm-up-'));
+  let browser: BrowserProcess | null = null;
+  let cdp: CdpConnection | null = null;
+  try {
+    browser = await launchBrowser({
+      executable,
+      noSandbox,
+      viewport: BROWSER_VIEWPORT,
+      profileRoot,
+      log: testLog,
+      startTimeoutMs: WARM_UP_START_MS,
+    }).catch((error: unknown) => {
+      throw new Error(`Chromium (${executable}) did not start: ${failure(error)}`, {
+        cause: error,
+      });
+    });
+    const printed = performance.now();
+    const live = await devToolsReady(browser.endpoint, DEVTOOLS_READY_MS);
+    cdp = live;
+    const ready = performance.now();
+    // A renderer, its fonts and a JPEG: what the first test's page needs.
+    const { targetId } = await live.send<{ targetId: string }>('Target.createTarget', {
+      url: 'about:blank',
+    });
+    const { sessionId } = await live.send<{ sessionId: string }>('Target.attachToTarget', {
+      targetId,
+      flatten: true,
+    });
+    const html = `<!doctype html><p style="font-family:sans-serif">${WARM_UP_TEXT}</p>`;
+    await live.send(
+      'Page.navigate',
+      { url: `data:text/html,${encodeURIComponent(html)}` },
+      sessionId,
+      DEVTOOLS_READY_MS,
+    );
+    await waitFor(
+      async () => {
+        const value = await live
+          .send<{ result: { value?: unknown } }>(
+            'Runtime.evaluate',
+            {
+              expression: `document.readyState === 'complete' && document.body.innerText`,
+              returnByValue: true,
+            },
+            sessionId,
+          )
+          .then(
+            ({ result }) => result.value,
+            // While the page commits, its context may be gone for a moment.
+            () => undefined,
+          );
+        return value === WARM_UP_TEXT;
+      },
+      'the warm-up page',
+      DEVTOOLS_READY_MS,
+    );
+    await live.send('Page.captureScreenshot', { format: 'jpeg' }, sessionId, DEVTOOLS_READY_MS);
+    const ms = (from: number, to: number): string => `${Math.round(to - from)} ms`;
+    console.info(
+      `Chromium warm-up: DevTools line after ${ms(begin, printed)}, answered ${ms(printed, ready)} later, first picture ${ms(ready, performance.now())} later`,
+    );
+  } finally {
+    cdp?.close();
+    await browser?.stop();
+    await rm(profileRoot, { recursive: true, force: true });
+  }
+}
+
+// Before the first test of the file, whichever suite it is in. When Chromium
+// does not start, Vitest runs none of the suites, and the launcher's message
+// is the only error.
+if (executable !== null) beforeAll(() => warmUp(executable), WARM_UP_HOOK_TIMEOUT_MS);
+
 // Generous timeouts: starting a browser and spawning the command take seconds
 // on a machine that runs other test suites at the same time.
-const REAL_BROWSER_TEST_TIMEOUT_MS = 120_000;
+const REAL_BROWSER_TEST_TIMEOUT_MS = COLD_NAVIGATION_MS + 65_000;
 
 describe.skipIf(executable === null)(
   'live browser with a real Chromium',
@@ -127,15 +266,28 @@ describe.skipIf(executable === null)(
       executable,
       // Records every browser started, to check afterwards that none is left.
       launcher: async (options) => {
-        const browser = await launchBrowser({ ...options, startTimeoutMs: 45_000 });
+        const browser = await launchBrowser({ ...options, startTimeoutMs: LAUNCH_START_MS });
         started.push(browser);
+        // Hosted CI: the runner's 5 s handshake starts once DevTools answers.
+        if (slowStart) {
+          try {
+            (await devToolsReady(browser.endpoint, DEVTOOLS_READY_MS)).close();
+          } catch (error) {
+            await browser.stop();
+            throw error;
+          }
+        }
         return browser;
       },
       // The indicator's delay is long: on a busy machine two tool calls of one
       // turn must not look like two browsing periods.
       // Allow CI's Chromium startup plus DevTools attachment. The fake CDP
       // suite tests the navigation deadline.
-      timings: { coldNavigationTimeoutMs: 55_000, navigationTimeoutMs: 2500, agentIdleMs: 20_000 },
+      timings: {
+        coldNavigationTimeoutMs: COLD_NAVIGATION_MS,
+        navigationTimeoutMs: NAVIGATION_MS,
+        agentIdleMs: 20_000,
+      },
     };
     const config = { browser: { executable, noSandbox, idleCloseMs: 600_000 }, fakeSpeed: 0.05 };
 
@@ -148,7 +300,7 @@ describe.skipIf(executable === null)(
       h.server.binaryFrames.map((frame) => decodeBrowserFrame(frame).meta);
     // Generous: the first command of a session also starts the browser.
     const navigate = (path: string, id = sessionId) =>
-      h.server.browser(id, { op: 'navigate', url: `${origin}${path}` }, 60_000);
+      h.server.browser(id, { op: 'navigate', url: `${origin}${path}` }, COLD_NAVIGATION_RPC_MS);
 
     beforeAll(async () => {
       secrets.add(SECRET);
@@ -157,7 +309,10 @@ describe.skipIf(executable === null)(
       process.env.PATH = `${bundles.bin}${delimiter}${savedPath ?? ''}`;
       pages = await servePages();
       origin = `http://127.0.0.1:${(pages.address() as AddressInfo).port}`;
-      h = await Harness.create();
+      // Pings every 15 s, as the server's gateway does: without them the
+      // runner drops a connection silent for 45 s, and with it the answer to
+      // a cold navigation that takes longer.
+      h = await Harness.create({ pingIntervalMs: 15_000 });
       await h.startRunner({ config, browser: overrides });
       sessionId = randomUUID();
       await h.attach(sessionId);
@@ -165,9 +320,11 @@ describe.skipIf(executable === null)(
 
     afterAll(async () => {
       process.env.PATH = savedPath;
-      await h.cleanup();
-      pages.close();
-      pages.closeAllConnections();
+      // Unset when the set-up failed before making them: its error is the one reported.
+      const made: { h?: Harness; pages?: Server } = { h, pages };
+      await made.h?.cleanup();
+      made.pages?.close();
+      made.pages?.closeAllConnections();
       // The browser never outlives the runner, and leaves no profile behind.
       for (const browser of started) {
         expect(alive(browser.pid), `browser ${browser.pid} still runs`).toBe(false);
@@ -234,10 +391,12 @@ describe.skipIf(executable === null)(
     it('answers navigation_failed for a page that never answers and for a host that does not exist', async () => {
       const hung = await navigate('/hang');
       expect(hung).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
-      const missing = await h.server.browser(sessionId, {
-        op: 'navigate',
-        url: 'http://no-such-host.invalid/',
-      });
+      // Chromium asks the resolver, even for `.invalid` (RFC 6761): see NAVIGATION_MS.
+      const missing = await h.server.browser(
+        sessionId,
+        { op: 'navigate', url: 'http://no-such-host.invalid/' },
+        NAVIGATION_MS + 5000,
+      );
       expect(missing).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
       if (missing.status === 'error')
         expect(missing.error.message).toContain('ERR_NAME_NOT_RESOLVED');
@@ -528,8 +687,10 @@ describe.skipIf(executable === null)(
 
     afterAll(async () => {
       child?.kill('SIGKILL');
-      await h.cleanup();
-      await bundles.cleanup();
+      // Unset when the set-up failed before making them: its error is the one reported.
+      const made: { h?: Harness; bundles?: Bundles } = { h, bundles };
+      await made.h?.cleanup();
+      await made.bundles?.cleanup();
     });
 
     it('takes its browser with it, even when it is killed', async () => {

@@ -25,11 +25,16 @@ import { secrets } from '../src/secrets.js';
 import { GitHost } from './git-host.js';
 import { filesContaining, filesUnder, issuingHandler, useGitHostEnv } from './git-support.js';
 import type { CredentialAnswer } from './fake-server.js';
-import { attachCommand, fakeOnlyDriverFactory, Harness, waitFor } from './helpers.js';
+import { attachCommand, delay, fakeOnlyDriverFactory, Harness, waitFor } from './helpers.js';
 import { sealForTest, sealTestVector, testSandboxKey } from './seal-agent-credential.js';
 
 // A dummy value: real credentials are never used in tests.
 const CREDENTIAL = `dummy-claude-token-${randomUUID()}`;
+
+// On a loaded machine (a merge gate next to other builds) the runner takes
+// seconds where it takes milliseconds alone: the waits of the restart test
+// are bounded by this, not by waitFor's 10 s, and the tests by twice it.
+const LOADED_MACHINE_MS = 60_000;
 
 let host: GitHost;
 let h: Harness;
@@ -101,6 +106,30 @@ function cue(command: string): Extract<RunnerCommand, { kind: 'session.run_scrip
   };
 }
 
+/**
+ * Sends a command cue and waits until the runner takes it. A restarted runner
+ * answers "Session is not ready" until its agent has started, which comes a
+ * moment after the driver's start the test can see (seconds later on a loaded
+ * machine): the cue is sent again then, as a user would.
+ *
+ * @returns The command id of the cue the runner took.
+ */
+async function sendCueWhenReady(command: string): Promise<string> {
+  const deadline = Date.now() + LOADED_MACHINE_MS;
+  for (;;) {
+    const sent = cue(command);
+    h.server.sendCommand(sent);
+    const answered = () => h.storage.commands.get(sent.commandId);
+    await waitFor(() => answered()?.status !== 'pending', 'the cue answer', LOADED_MACHINE_MS);
+    const record = answered();
+    if (record?.status === 'acked') return sent.commandId;
+    if (record?.rejectMessage !== 'Session is not ready' || Date.now() > deadline) {
+      throw new Error(`The cue was rejected: ${record?.rejectMessage ?? 'unknown'}`);
+    }
+    await delay(50);
+  }
+}
+
 /** A driver factory that records what each start received, then runs the fake agent. */
 function recordingFactory(starts: Array<{ credential: unknown; env: unknown }>): DriverFactory {
   return (id, options) => ({
@@ -112,7 +141,7 @@ function recordingFactory(starts: Array<{ credential: unknown; env: unknown }>):
   });
 }
 
-describe('agent credential', () => {
+describe('agent credential', { timeout: 2 * LOADED_MACHINE_MS }, () => {
   it('hands it to the agent at every start and to no other process, file, log or event', async () => {
     serveCredential();
     const repo = `acme/${randomUUID()}`;
@@ -128,7 +157,7 @@ describe('agent credential', () => {
       ...attachCommand(sessionId, { repoUrl: host.url(repo), driver: 'claude-code' }),
       scripts: { setup: [dumpStep('setup')], cleanup: [dumpStep('cleanup')] },
     });
-    await h.nth(sessionId, 'session.ready');
+    await h.nth(sessionId, 'session.ready', 1, LOADED_MACHINE_MS);
     expect(starts).toHaveLength(1);
     expect(starts[0]?.credential).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: CREDENTIAL });
     expect(JSON.stringify(starts[0]?.env)).not.toContain(CREDENTIAL);
@@ -141,16 +170,18 @@ describe('agent credential', () => {
     // Nothing kept it on disk: a restarted runner asks again.
     await h.stopRunner(first);
     const second = await h.startRunner(options);
-    await waitFor(() => starts.length === 2, 'second agent start');
+    await waitFor(() => starts.length === 2, 'second agent start', LOADED_MACHINE_MS);
     expect(starts[1]?.credential).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: CREDENTIAL });
     expect(h.storage.agentCredentialRequests).toHaveLength(2);
 
-    h.server.sendCommand(cue(`env > '${join(dumps, 'cue.env')}'`));
+    const cueCommand = await sendCueWhenReady(`env > '${join(dumps, 'cue.env')}'`);
     const cueStarted = () =>
       h.storage
         .ofType(sessionId, 'script.started')
-        .find(({ payload }) => payload.origin.kind === 'cue');
-    await waitFor(() => cueStarted() !== undefined, 'cue started');
+        .find(
+          ({ payload: { origin } }) => origin.kind === 'cue' && origin.commandId === cueCommand,
+        );
+    await waitFor(() => cueStarted() !== undefined, 'cue started', LOADED_MACHINE_MS);
     const cueRun = cueStarted()?.payload.runId;
     await waitFor(
       () =>
@@ -158,6 +189,7 @@ describe('agent credential', () => {
           .ofType(sessionId, 'script.finished')
           .some(({ payload }) => payload.runId === cueRun && payload.outcome === 'succeeded'),
       'cue finished',
+      LOADED_MACHINE_MS,
     );
     h.server.sendCommand({
       sessionId,
@@ -165,7 +197,7 @@ describe('agent credential', () => {
       kind: 'session.detach',
       reason: 'stopped',
     });
-    await h.nth(sessionId, 'session.detached');
+    await h.nth(sessionId, 'session.detached', 1, LOADED_MACHINE_MS);
     // Scanned once the runner wrote everything it would.
     await h.stopRunner(second);
 

@@ -228,13 +228,18 @@ export class Harness {
     );
   }
 
-  // Waits for the n-th stored event of a type and returns it.
+  // Waits (10 s by default) for the n-th stored event of a type and returns it.
   async nth<T extends SessionEvent['type']>(
     sessionId: string,
     type: T,
     n = 1,
+    timeoutMs?: number,
   ): Promise<Extract<SessionEvent, { type: T }>> {
-    await waitFor(() => this.storage.ofType(sessionId, type).length >= n, `${n} × ${type}`);
+    await waitFor(
+      () => this.storage.ofType(sessionId, type).length >= n,
+      `${n} × ${type}`,
+      timeoutMs,
+    );
     return this.storage.ofType(sessionId, type)[n - 1]!;
   }
 
