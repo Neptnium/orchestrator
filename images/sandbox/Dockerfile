@@ -95,8 +95,8 @@ RUN groupadd --gid 1001 agent \
  && printf 'agent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/agent \
  && chmod 0440 /etc/sudoers.d/agent \
  && visudo -cf /etc/sudoers.d/agent \
- && mkdir -p /data/workspace /data/runner /opt/runner \
- && chown -R agent:agent /data
+ && mkdir -p /data/workspace /data/runner /opt/runner /agent-home \
+ && chown -R agent:agent /data /agent-home
 
 # Root-owned and read-only for the agent user (it can still sudo; this only
 # avoids accidental edits). /opt/runner is created above: a directory created
@@ -111,7 +111,8 @@ COPY --from=builder --chown=root:root --chmod=0755 /build/apps/runner/dist/orch-
 
 # /data is where the provider mounts the sandbox volume. A fresh named volume
 # copies this directory's content and ownership on first mount, so `agent`
-# owns it. No VOLUME instruction: it would create unlabeled anonymous volumes
+# owns it. /agent-home is where it mounts an agent account's credential
+# volume (docs/protocol.md, "Agent accounts"), owned by `agent` the same way. No VOLUME instruction: it would create unlabeled anonymous volumes
 # whenever the image runs without the provider's mount.
 
 # ORCH_BROWSER_NO_SANDBOX: with Docker's default seccomp profile and
@@ -137,6 +138,9 @@ ENTRYPOINT ["node", "/opt/runner/runner.mjs"]
 #   (no install script, no separate `claude` install needed).
 # - @openai/codex: the Codex CLI (`codex app-server`), native binary from its
 #   platform package (no install script).
+# - `claude`: the same bundled Claude Code binary, unmodified, on the PATH for
+#   the agent account sign-in (`claude auth login`, run by the runner's
+#   sign-in mode under `script` from util-linux, part of the base image).
 #
 # Credentials are never baked in: the runner fetches CLAUDE_CODE_OAUTH_TOKEN
 # from the server when it starts the agent and sets it in the agent process's
@@ -150,6 +154,10 @@ COPY images/sandbox/package.json images/sandbox/package-lock.json /opt/agent-cli
 RUN npm ci --prefix /opt/agent-cli --no-fund --no-audit \
  && ln -s /opt/agent-cli/node_modules/.bin/claude-agent-acp /usr/local/bin/claude-agent-acp \
  && ln -s /opt/agent-cli/node_modules/.bin/codex /usr/local/bin/codex \
+ && arch="$(dpkg --print-architecture | sed 's/^amd64$/x64/')" \
+ && ln -s "/opt/agent-cli/node_modules/@anthropic-ai/claude-agent-sdk-linux-${arch}/claude" /usr/local/bin/claude \
+ && test -x /usr/local/bin/claude \
+ && command -v script \
  && npm cache clean --force \
  && command -v claude-agent-acp \
  && codex --version

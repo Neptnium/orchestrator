@@ -1,7 +1,10 @@
 import type { NotificationTables } from '../notifications/notification-tables.js';
 import type { ColumnType, Generated, Selectable } from 'kysely';
 import type {
+  AgentAccountAgent,
+  AgentAccountKind,
   AgentEffort,
+  AgentLoginStatus,
   AgentModel,
   ApprovalMode,
   CueKind,
@@ -117,6 +120,12 @@ export interface SandboxesTable {
    * sandbox created before it existed.
    */
   agent_credential_key: string | null;
+  /**
+   * The `cli_login` agent account whose credential volume the container
+   * mounts (`orch-home-<id>` at `/agent-home`), chosen when it was
+   * provisioned; null when it mounts none.
+   */
+  agent_home_account_id: Generated<string | null>;
   runner_connected: Generated<boolean>;
   runner_capabilities: Generated<string[]>;
   /** Whether a failed sandbox still needs its container removed. */
@@ -348,6 +357,66 @@ export interface SourceControlSecretsTable {
   updated_at: GeneratedTimestamp;
 }
 
+/**
+ * Table `agent_accounts`: the agent accounts of each user (docs/protocol.md,
+ * "Agent accounts"). A pasted key or token is sealed; a `cli_login` account
+ * holds no secret (its CLI keeps its own credentials on the account's volume).
+ */
+export interface AgentAccountsTable {
+  id: string;
+  user_id: string;
+  agent: AgentAccountAgent;
+  kind: AgentAccountKind;
+  label: string;
+  /** Envelope of `environment-cipher.ts` (purpose `agent_account`); null for `cli_login`. */
+  sealed: Buffer | null;
+  /** Id of the key that sealed it. */
+  key_id: string | null;
+  /** Masked secret (`sk-ant-api03-…x7Qa`); null for `cli_login`. */
+  hint: string | null;
+  /** Whether the CLI of a `cli_login` account signed in at least once. */
+  signed_in: Generated<boolean>;
+  is_default: Generated<boolean>;
+  /** A `cli_login` account being removed: its volume is deleted, then the row. */
+  removing: Generated<boolean>;
+  created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
+  last_sign_in_at: NullableTimestamp;
+}
+
+/**
+ * Table `agent_logins`: CLI sign-ins. The id is also the sandbox id of the
+ * sign-in's container (`orch-sbx-<id>`).
+ */
+export interface AgentLoginsTable {
+  id: string;
+  user_id: string;
+  /** The `cli_login` account it signs in; null once that account was removed. */
+  account_id: string | null;
+  agent: AgentAccountAgent;
+  status: AgentLoginStatus;
+  /** The vendor's sign-in page the CLI printed. */
+  url: string | null;
+  /** Codex's one-time device code. */
+  user_code: string | null;
+  /** The code the user pasted, sealed (purpose `agent_account`) until the runner takes it. */
+  code_sealed: Buffer | null;
+  code_key_id: string | null;
+  /** Whether the code was handed to the runner. */
+  code_sent: Generated<boolean>;
+  /** SHA-256 (hex) of the container's runner token; null before it is provisioned. */
+  token_hash: string | null;
+  /** Failure code (`AgentLoginFailureCode`) when `failed`. */
+  failure: string | null;
+  provisioned_at: NullableTimestamp;
+  expires_at: Timestamp;
+  created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
+  finished_at: NullableTimestamp;
+  /** When the container and its data volume were removed. */
+  cleaned_at: NullableTimestamp;
+}
+
 /** Table `source_control_states`: the single-use states of connection flows. */
 export interface SourceControlStatesTable {
   /** SHA-256 of the state; the state itself is never stored. */
@@ -545,6 +614,8 @@ export interface Database extends NotificationTables {
   model_gateway_tokens: ModelGatewayTokensTable;
   review_runs: ReviewRunsTable;
   git_credential_issuances: GitCredentialIssuancesTable;
+  agent_accounts: AgentAccountsTable;
+  agent_logins: AgentLoginsTable;
   source_control_connections: SourceControlConnectionsTable;
   source_control_secrets: SourceControlSecretsTable;
   source_control_states: SourceControlStatesTable;
@@ -568,6 +639,12 @@ export type ProjectRow = Selectable<ProjectsTable>;
 
 /** A selected `cues` row. */
 export type CueRow = Selectable<CuesTable>;
+
+/** A selected `agent_accounts` row. */
+export type AgentAccountRow = Selectable<AgentAccountsTable>;
+
+/** A selected `agent_logins` row. */
+export type AgentLoginRow = Selectable<AgentLoginsTable>;
 
 /** A selected `sandboxes` row. */
 export type SandboxRow = Selectable<SandboxesTable>;

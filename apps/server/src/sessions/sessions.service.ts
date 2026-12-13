@@ -13,6 +13,7 @@ import {
   choosePermissionOption,
   type CommandAccepted,
   type CreateSessionRequestSchema,
+  type DriverInfo,
   type EventPayload,
   type EventsPage,
   GitBranchNameSchema,
@@ -60,7 +61,7 @@ import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provi
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from './commands.service.js';
-import { driverAvailability, sandboxImageForDriver } from './drivers.js';
+import { driverAvailabilityFor, sandboxImageForDriver } from './drivers.js';
 import { toSessionDetail, toSessionSummary } from './mappers.js';
 import { selectSessions, type SessionSummaryRow } from './session-query.js';
 
@@ -83,8 +84,11 @@ export type SessionCreationRequest = Omit<
 export interface SessionCreationHooks {
   /** Runs first, under the creation lock, before anything is read or written. */
   before?(tx: Tx): Promise<void>;
-  /** Checks the resolved agent before any new session or sandbox rows are written. */
-  beforeProvision?: (agent: RoleAgent) => void;
+  /**
+   * Checks the resolved agent before any new session or sandbox rows are
+   * written, with the drivers the actor's sessions can use.
+   */
+  beforeProvision?: (agent: RoleAgent, drivers: readonly DriverInfo[]) => void;
   /** Runs once the session, its sandbox and its attach command are stored. */
   after?(tx: Tx, created: { sessionId: string; sandboxId: string }): Promise<void>;
 }
@@ -274,8 +278,9 @@ export class SessionsService {
       request.role,
       choice,
     );
-    beforeProvision?.(agent);
-    const driver = driverAvailability(this.config).find((d) => d.id === agent.driver);
+    const drivers = await driverAvailabilityFor(tx, this.config, actor.id);
+    beforeProvision?.(agent, drivers);
+    const driver = drivers.find((d) => d.id === agent.driver);
     if (driver?.available !== true) {
       throw new ConflictException(driver?.reason ?? `Driver ${agent.driver} is not available`);
     }

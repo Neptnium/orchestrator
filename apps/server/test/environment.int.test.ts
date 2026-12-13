@@ -509,6 +509,8 @@ describe('with a key', () => {
       if (path.startsWith('/api/automations')) return automation.id;
       if (path.startsWith('/api/artifacts')) return artifact.id;
       if (path.startsWith('/api/source-control')) return ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID;
+      // A sign-in of nobody: the answer (404) is read like any other.
+      if (path.startsWith('/api/agent-accounts')) return randomUUID();
       throw new Error(`No id for ${path}`);
     };
     const params: Record<string, (path: string) => string> = {

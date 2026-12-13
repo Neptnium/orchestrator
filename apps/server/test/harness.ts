@@ -147,6 +147,17 @@ export class StubSandboxProvider implements SandboxProvider {
     );
   }
 
+  /** Credential volumes removed, by agent account id. */
+  readonly removedHomes: string[] = [];
+  /** When set, `removeAgentHome` fails (a container still uses the volume). */
+  failRemoveHomeWith: Error | null = null;
+
+  removeAgentHome(accountId: string): Promise<void> {
+    if (this.failRemoveHomeWith !== null) return Promise.reject(this.failRemoveHomeWith);
+    this.removedHomes.push(accountId);
+    return Promise.resolve();
+  }
+
   /** Runner token passed to the sandbox at creation. */
   tokenOf(sandboxId: string): string {
     const token = this.specs.get(sandboxId)?.env.ORCH_RUNNER_TOKEN;

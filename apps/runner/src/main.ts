@@ -6,8 +6,49 @@
  * @packageDocumentation
  */
 import { ConfigError, loadConfigFromEnv, type RunnerConfig } from './config.js';
-import { createLogger, errorMessage } from './log.js';
+import { createLogger, errorMessage, LOG_LEVELS } from './log.js';
+import {
+  type AgentLoginConfig,
+  isAgentLoginMode,
+  loadAgentLoginConfig,
+  runAgentLogin,
+} from './login/agent-login.js';
 import { Runner } from './runner.js';
+
+/**
+ * Runs the sign-in mode (docs/protocol.md, "Agent accounts"): the agent
+ * CLI's own login, then exits. The container is removed by the server.
+ *
+ * @returns Resolves when the sign-in ended; sets the exit code.
+ */
+async function signIn(): Promise<void> {
+  const level = LOG_LEVELS.find((candidate) => candidate === process.env.ORCH_LOG_LEVEL);
+  const log = createLogger(level ?? 'info');
+  let config: AgentLoginConfig;
+  try {
+    config = loadAgentLoginConfig(process.env);
+  } catch (error) {
+    log.error('Invalid sign-in configuration', { error: errorMessage(error) });
+    process.exitCode = 1;
+    return;
+  }
+  // The CLI inherits this environment: it must not see the sign-in token.
+  delete process.env.ORCH_RUNNER_TOKEN;
+  delete process.env.ORCH_AGENT_CREDENTIAL_KEY;
+  const stop = new AbortController();
+  const onSignal = (): void => {
+    stop.abort();
+  };
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
+  try {
+    await runAgentLogin(config, log, undefined, process.env, stop.signal);
+    process.exitCode = 0;
+  } catch (error) {
+    log.error('Sign-in failed', { error: errorMessage(error) });
+    process.exitCode = 1;
+  }
+}
 
 /**
  * Runs the runner until a termination signal.
@@ -15,6 +56,10 @@ import { Runner } from './runner.js';
  * @returns Resolves once started; the process then lives on the socket and timers.
  */
 async function main(): Promise<void> {
+  if (isAgentLoginMode(process.env)) {
+    await signIn();
+    return;
+  }
   let config: RunnerConfig;
   try {
     config = loadConfigFromEnv(process.env);

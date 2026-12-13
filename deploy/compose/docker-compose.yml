@@ -70,6 +70,8 @@ services:
       - '-allowGET=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
       - '-allowPOST=(/v1\.[0-9]+)?/volumes/create'
       - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
+      - '-allowGET=(/v1\.[0-9]+)?/volumes/orch-home-[0-9a-fA-F-]{36}'
+      - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-home-[0-9a-fA-F-]{36}'
 
   # Builds the sandbox image as part of `up --build`, then exits. The server
   # waits for it, so the image exists before the first session.

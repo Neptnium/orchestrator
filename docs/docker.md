@@ -114,18 +114,20 @@ channel remain in use.
 
 All addressed by name, unversioned paths (dockerode's default):
 
-| Method   | Path                                  | Used by                                    |
-| -------- | ------------------------------------- | ------------------------------------------ |
-| `POST`   | `/volumes/create`                     | `create`                                   |
-| `GET`    | `/volumes/orch-sbx-<id>-data`         | `create`, `remove` (ownership check)       |
-| `DELETE` | `/volumes/orch-sbx-<id>-data`         | `remove` with `removeVolume`               |
-| `POST`   | `/containers/create?name=…`           | `create`                                   |
-| `GET`    | `/containers/orch-sbx-<id>/json`      | state, ownership and runner authentication |
-| `POST`   | `/containers/orch-sbx-<id>/start`     | `start`                                    |
-| `POST`   | `/containers/orch-sbx-<id>/stop`      | `stop`                                     |
-| `DELETE` | `/containers/orch-sbx-<id>`           | `remove`                                   |
-| `GET`    | `/containers/json?all=true&filters=…` | `list`                                     |
-| `GET`    | `/_ping`                              | `ping()` (health check)                    |
+| Method   | Path                                  | Used by                                                        |
+| -------- | ------------------------------------- | -------------------------------------------------------------- |
+| `POST`   | `/volumes/create`                     | `create`                                                       |
+| `GET`    | `/volumes/orch-sbx-<id>-data`         | `create`, `remove` (ownership check)                           |
+| `DELETE` | `/volumes/orch-sbx-<id>-data`         | `remove` with `removeVolume`                                   |
+| `GET`    | `/volumes/orch-home-<account id>`     | `create` with `agentHome`, `removeAgentHome` (ownership check) |
+| `DELETE` | `/volumes/orch-home-<account id>`     | `removeAgentHome`                                              |
+| `POST`   | `/containers/create?name=…`           | `create`                                                       |
+| `GET`    | `/containers/orch-sbx-<id>/json`      | state, ownership and runner authentication                     |
+| `POST`   | `/containers/orch-sbx-<id>/start`     | `start`                                                        |
+| `POST`   | `/containers/orch-sbx-<id>/stop`      | `stop`                                                         |
+| `DELETE` | `/containers/orch-sbx-<id>`           | `remove`                                                       |
+| `GET`    | `/containers/json?all=true&filters=…` | `list`                                                         |
+| `GET`    | `/_ping`                              | `ping()` (health check)                                        |
 
 ## Socket proxy
 
@@ -190,6 +192,8 @@ socket-proxy:
     - '-allowGET=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
     - '-allowPOST=(/v1\.[0-9]+)?/volumes/create'
     - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
+    - '-allowGET=(/v1\.[0-9]+)?/volumes/orch-home-[0-9a-fA-F-]{36}'
+    - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-home-[0-9a-fA-F-]{36}'
 ```
 
 The server then uses `dockerHost: tcp://socket-proxy:2375`.
@@ -219,6 +223,8 @@ The server then uses `dockerHost: tcp://socket-proxy:2375`.
 | `-allowGET=…/volumes/orch-sbx-[0-9a-fA-F-]{36}-data`              | Ownership check before deleting a volume and after creating it.                                                                                                                                                                                                                                                |
 | `-allowPOST=…/volumes/create`                                     | `create`. As for containers, the name is in the body and cannot be restricted.                                                                                                                                                                                                                                 |
 | `-allowDELETE=…/volumes/orch-sbx-[0-9a-fA-F-]{36}-data`           | `remove` with `removeVolume`, sandbox volumes only.                                                                                                                                                                                                                                                            |
+| `-allowGET=…/volumes/orch-home-[0-9a-fA-F-]{36}`                  | Ownership check of an agent account's credential volume (docs/protocol.md, "Agent accounts"), after creating it and before deleting it.                                                                                                                                                                        |
+| `-allowDELETE=…/volumes/orch-home-[0-9a-fA-F-]{36}`               | `removeAgentHome`, when an account signed in with its CLI is removed. Docker refuses while a container still mounts the volume; the server tries again later.                                                                                                                                                  |
 
 Every rule accepts an optional `/v1.NN` prefix so the allowlist keeps working
 if the provider pins an API version. The sandbox-name character class

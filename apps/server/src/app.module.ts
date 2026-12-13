@@ -1,5 +1,10 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { AgentAccountsController } from './agent-accounts/agent-accounts.controller.js';
+import { AgentAccountsService } from './agent-accounts/agent-accounts.service.js';
+import { AgentLoginsService } from './agent-accounts/agent-logins.service.js';
+import { DatabaseAgentCredentialProvider } from './agent-accounts/database-agent-credential-provider.js';
+import { RunnerAgentLoginController } from './agent-accounts/runner-agent-login.controller.js';
 import { AGENT_CREDENTIAL_PROVIDER } from './agent-credentials/agent-credential-provider.js';
 import { AgentCredentialsService } from './agent-credentials/agent-credentials.service.js';
 import { EnvAgentCredentialProvider } from './agent-credentials/env-agent-credential-provider.js';
@@ -31,7 +36,7 @@ import { EVENT_BUS } from './bus/event-bus.js';
 import { InMemoryEventBus } from './bus/in-memory-event-bus.js';
 import { JsonLogger, LOGGER } from './common/logger.js';
 import { APP_CONFIG, type AppConfig } from './config/config.js';
-import { createDatabase, DATABASE } from './db/database.js';
+import { createDatabase, DATABASE, type Db } from './db/database.js';
 import { CuesController } from './cues/cues.controller.js';
 import { CuesService } from './cues/cues.service.js';
 import { EnvironmentController } from './environment/environment.controller.js';
@@ -169,6 +174,8 @@ export class AppModule {
         GitLabController,
         RunnerEnvironmentController,
         RunnerAgentCredentialController,
+        AgentAccountsController,
+        RunnerAgentLoginController,
         CuesController,
         SourceControlController,
         GitHubAppController,
@@ -236,9 +243,17 @@ export class AppModule {
         AutomationRunsService,
         SandboxesService,
         GitCredentialsService,
+        AgentAccountsService,
+        AgentLoginsService,
         {
           provide: AGENT_CREDENTIAL_PROVIDER,
-          useFactory: () => new EnvAgentCredentialProvider(config.agentCredentials),
+          inject: [DATABASE, AgentAccountsService],
+          useFactory: (db: Db, accounts: AgentAccountsService) =>
+            new DatabaseAgentCredentialProvider(
+              db,
+              accounts,
+              new EnvAgentCredentialProvider(config.agentCredentials),
+            ),
         },
         ModelGatewayTokensService,
         ModelGatewayService,

@@ -3,11 +3,11 @@
 Sessions choose a driver when they are created (`driver` in
 `POST /api/sessions`, or the "Agent" select in the web app):
 
-| Driver           | Agent                                                           | Protocol                                              | Credential                                                                                                                                                                     |
-| ---------------- | --------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                                                                           |
-| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | an Anthropic API key through the model gateway; else the Claude subscription token, `CLAUDE_CODE_OAUTH_TOKEN`, in the server environment, fetched by the runner at agent start |
-| `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | an OpenAI API key through the model gateway; else ChatGPT subscription, device-code login inside the sandbox                                                                   |
+| Driver           | Agent                                                           | Protocol                                              | Credential                                                                                                                                                                                                                                                                     |
+| ---------------- | --------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                                                                                                                                                                           |
+| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | the user's agent account (an Anthropic API key, through the model gateway; their own `claude setup-token` token; or Claude Code's own sign-in), else the server's `ANTHROPIC_API_KEY` (through the gateway) or `CLAUDE_CODE_OAUTH_TOKEN`; fetched by the runner at agent start |
+| `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | the user's agent account (an OpenAI API key, through the model gateway; or Codex's own device-code sign-in), else the server's `OPENAI_API_KEY` (through the gateway), else a device-code login inside each sandbox                                                            |
 
 Real drivers run in the **agents image** (`images/sandbox/Dockerfile`, target
 `agents`, tag `orch-sandbox-agents:local`), which adds both CLIs at pinned
@@ -26,6 +26,46 @@ When a Claude turn is cancelled, refused or reaches a turn limit, the runner
 records tools still awaiting a final update as failed with the message
 “The turn ended before the tool finished.” Tools with a final update keep
 their reported result.
+
+## Agent accounts: each user's own credentials
+
+Settings, **Agent accounts** (`/settings/agent-accounts`, the key icon at the
+bottom of the sidebar) is where each person gives the agents of their own
+sessions a credential. Two ways per agent; the agent's **default** account is
+the one its sessions use (docs/protocol.md, "Agent accounts"):
+
+- **Paste a key or token.** Claude Code: an Anthropic API key (`sk-ant-api…`,
+  billed to the API account) or a token you made yourself with
+  `claude setup-token` (`sk-ant-oat…`, your own Claude subscription). Codex:
+  an OpenAI API key (`sk-…`). An API key never enters a sandbox: its sessions reach their model through the server's model gateway (below). The server needs `ORCH_ENVIRONMENT_KEY` to store it: it is sealed at rest (the settings encryption), never shown again (only
+  its last four characters), never sent back to the browser. The format is
+  checked; a Claude.ai password or session cookie is refused.
+- **Sign in with the agent's own CLI.** "Sign in with Claude" runs the
+  unmodified Claude Code binary's `claude auth login` in a short-lived
+  sandbox (the agents image) whose `/agent-home` is a credential volume of
+  your own (`orch-home-<account id>`). The page shows Claude's real sign-in
+  address; you sign in there and paste back the code Claude shows; Claude
+  Code writes its credentials on that volume. "Sign in with ChatGPT" runs
+  `codex login --device-auth` the same way: the page shows OpenAI's address
+  and the one-time code to enter there (enable device-code sign-in in your
+  ChatGPT security settings first). The app relays only the address, the
+  one-time code and the code you paste; it never reads, stores or relays the
+  credentials the CLI writes, and it never offers a Claude.ai login of its
+  own. The sandbox is removed as soon as the sign-in ends (15 minutes at
+  most). Your sessions then mount the volume, and the CLI uses and refreshes
+  its own credentials there.
+
+Without an account, Claude Code sessions fall back to the server's
+`CLAUDE_CODE_OAUTH_TOKEN` (below), and Codex sessions to the device-code
+login inside each sandbox. A session started before you changed your
+default account keeps what it had: restart it to use the new one. Removing
+a sign-in deletes its volume once no running session uses it.
+
+The pasted token and the sign-in are the same exposure as running the CLI on
+your own machine: the agent of your session can read its own credential (the
+accepted risk of SEC-01, below), and with a sign-in, the sessions of one user
+share one Claude (or Codex) configuration directory, like several terminals
+share `~/.claude`.
 
 ## Run a real Claude Code session
 
@@ -138,6 +178,14 @@ running session at its next agent start: restart the session after changing
 it.
 
 ### Upgrading
+
+To use agent accounts signed in with the CLI, rebuild the agents image
+(`--profile agents up --build`): the sign-in mode of the runner, the `claude`
+command it starts and the `/agent-home` mount point are baked into it. An
+older agents image cannot run a sign-in (it fails with `cli_unavailable` or
+`sandbox_failed`), and its runner ignores the credential volume of a
+session. Pasted keys and tokens work with any runner that fetches the agent
+credential.
 
 From a version that passed the Claude token in the container environment,
 before you start the upgraded server:
@@ -291,6 +339,20 @@ The first real run found that the adapter starts sessions in `auto` mode
 
 ## What is verified only with mocks, or untested
 
+- **The CLIs' own sign-ins were never run for real** (no real CLI may run in
+  tests or on the build machine). `claude auth login` is driven from Claude
+  Code's documentation (code.claude.com, "Authentication" and "CLI
+  reference") and from the prompts found in the strings of the pinned
+  binary (2.1.341, read, never executed): it prints the address, then
+  "Paste code here if prompted"; the runner runs it under `script` for a
+  terminal, makes the terminal wide so the address is not wrapped, and
+  writes the code followed by Enter. `codex login --device-auth` is driven
+  from OpenAI's documentation (developers.openai.com, "Authentication").
+  Both are tested with a fake CLI that prints an address the same way,
+  reads a code and writes a dummy credential file. If a real CLI prints its
+  address differently, the sign-in fails with `no_login_url` and nothing
+  else happens; pasting a key or token still works.
+
 - **Codex end to end is untested** (no credential). Verified: the handshake
   against the real `codex app-server` 0.176.0 binary (`initialize`,
   `initialized`, `account/read` returning no account with
@@ -338,4 +400,10 @@ are allowed (code.claude.com/docs/en/legal-and-compliance.md): that is what
 the model gateway relays, and only that. Using your own subscription in
 your own self-hosted instance is a different case from offering it to other
 users; check the current terms before distributing or hosting this for
-others.
+others. Anthropic's legal and compliance page allows an end user to sign in
+to the unmodified Claude Code binary with their own subscription, also where
+a platform hosts Claude Code, provided each user uses their own credential
+and the sign-in completes through Anthropic's own flow: that is what "Sign in
+with Claude" does. Pasting a `claude setup-token` token is acceptable for a
+single self-hosting owner and a grey area with several users; an Anthropic
+API key is always allowed.

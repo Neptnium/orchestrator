@@ -20,6 +20,7 @@ import Docker from 'dockerode';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { parseDockerHost } from './docker-host.js';
 import {
+  agentHomeVolumeName,
   DockerSandboxProvider,
   sandboxContainerName,
   sandboxVolumeName,
@@ -233,8 +234,95 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
     expect((await p.list()).some((l) => l.sandboxId === s.sandboxId)).toBe(false);
   }
 
+  // An agent account's credential volume: created with its labels, mounted
+  // at /agent-home, kept when the sandbox goes, removed only once unused.
+  async function agentHomeLifecycle(p: DockerSandboxProvider): Promise<void> {
+    const accountId = randomUUID();
+    const name = agentHomeVolumeName(accountId);
+    const s = spec({ agentHome: { accountId } });
+    await p.create(s);
+    const info = await docker.getContainer(sandboxContainerName(s.sandboxId)).inspect();
+    expect(info.Mounts).toContainEqual(
+      expect.objectContaining({ Type: 'volume', Name: name, Destination: '/agent-home' }),
+    );
+    expect((await docker.getVolume(name).inspect()).Labels).toMatchObject({
+      'orch.managed': 'true',
+      'orch.instance': instanceId,
+      'orch.role': 'agent-home',
+      'orch.agent-account.id': accountId,
+    });
+    // A second sandbox of the same account mounts the same volume.
+    const second = spec({ agentHome: { accountId } });
+    await p.create(second);
+    // In use: Docker refuses, the caller tries again later.
+    await expect(p.removeAgentHome(accountId)).rejects.toMatchObject({ statusCode: 409 });
+    await p.remove(s.sandboxId, { removeVolume: true });
+    await p.remove(second.sandboxId, { removeVolume: true });
+    expect(await volumeExists(name)).toBe(true);
+    await p.removeAgentHome(accountId);
+    expect(await volumeExists(name)).toBe(false);
+    await p.removeAgentHome(accountId);
+  }
+
   it('runs the full lifecycle', async () => {
     await lifecycle(provider);
+  });
+
+  it("mounts an agent account's credential volume and removes it once unused", async () => {
+    await agentHomeLifecycle(provider);
+  });
+
+  it("keeps the account's credential volume and its files when a sandbox mounting it goes with its own volume", async () => {
+    const accountId = randomUUID();
+    const name = agentHomeVolumeName(accountId);
+    // A sign-in sandbox whose CLI wrote a (dummy) credential, then superseded.
+    const writer = spec({
+      agentHome: { accountId },
+      command: [
+        'node',
+        '-e',
+        "require('fs').writeFileSync('/agent-home/.credentials.json', 'dummy')",
+      ],
+    });
+    await provider.create(writer);
+    await provider.start(writer.sandboxId);
+    expect(
+      (await waitForState(provider, writer.sandboxId, (s) => s.status === 'exited')).exitCode,
+    ).toBe(0);
+    await provider.remove(writer.sandboxId, { removeVolume: true });
+    expect(await volumeExists(sandboxVolumeName(writer.sandboxId))).toBe(false);
+    expect(await volumeExists(name)).toBe(true);
+    // The next sandbox of the account finds the credential.
+    const reader = spec({
+      agentHome: { accountId },
+      command: [
+        'node',
+        '-e',
+        "process.exit(require('fs').readFileSync('/agent-home/.credentials.json', 'utf8') === 'dummy' ? 0 : 3)",
+      ],
+    });
+    await provider.create(reader);
+    await provider.start(reader.sandboxId);
+    expect(
+      (await waitForState(provider, reader.sandboxId, (s) => s.status === 'exited')).exitCode,
+    ).toBe(0);
+    await provider.remove(reader.sandboxId, { removeVolume: true });
+    await provider.removeAgentHome(accountId);
+  });
+
+  it('refuses to remove a credential volume it does not manage', async () => {
+    const accountId = randomUUID();
+    const name = agentHomeVolumeName(accountId);
+    await docker.createVolume({ Name: name, Labels: TEST_LABEL });
+    try {
+      await expect(provider.removeAgentHome(accountId)).rejects.toMatchObject({ statusCode: 409 });
+      await expect(provider.create(spec({ agentHome: { accountId } }))).rejects.toThrow(
+        /not managed by this installation/,
+      );
+      expect(await volumeExists(name)).toBe(true);
+    } finally {
+      await docker.getVolume(name).remove();
+    }
   });
 
   it('is idempotent: create, start, stop and remove twice', async () => {
@@ -402,6 +490,10 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
 
     it('runs the full lifecycle through the proxy', async () => {
       await lifecycle(proxied);
+    });
+
+    it('mounts and removes a credential volume through the proxy', async () => {
+      await agentHomeLifecycle(proxied);
     });
 
     it('is idempotent through the proxy (304 and 404 pass the allowlist)', async () => {

@@ -8,6 +8,8 @@ import { ARTIFACT_UPLOAD_TIMEOUT_MS } from '@app/protocol';
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { Server } from 'node:http';
+import { AgentAccountsService } from './agent-accounts/agent-accounts.service.js';
+import { AgentLoginsService } from './agent-accounts/agent-logins.service.js';
 import { AppModule } from './app.module.js';
 import { AutomationRunsService } from './automations/automation-runs.service.js';
 import {
@@ -145,6 +147,7 @@ export async function startServer(
   await app.get(SetupService).prepare();
   await app.get(EnvironmentService).start();
   await app.get(SourceControlSecrets).start();
+  await app.get(AgentAccountsService).start();
   const jobs = app.get(JobsService);
   await jobs.start();
   await modelGateway.start();
@@ -164,6 +167,8 @@ export async function startServer(
   const pullRequests = app.get(PullRequestSyncService);
   await pullRequests.start();
   await app.get(SourceControlService).start();
+  const agentLogins = app.get(AgentLoginsService);
+  agentLogins.start();
 
   // Before the main listener: an address that cannot be bound fails the start.
   const metricsEndpoint = app.get(MetricsEndpoint);
@@ -190,6 +195,7 @@ export async function startServer(
         await metricsEndpoint.stop();
         gateway.close();
         sandboxes.stop();
+        agentLogins.stop();
         await blobCleanup.stop();
         await reviews.stop();
         pullRequests.stop();

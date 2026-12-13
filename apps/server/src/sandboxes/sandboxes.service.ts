@@ -4,6 +4,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   AGENT_CREDENTIAL_KEY_ENV,
+  AGENT_HOME_DIR,
+  AGENT_HOME_ENV,
+  isAgentAccountAgent,
   isTerminalSessionStatus,
   RUNNER_TOKEN_SCOPES,
   SERVER_EVENT_TYPES,
@@ -142,12 +145,16 @@ export class SandboxesService {
       // The agent credential is sealed to this key's public half when the
       // runner asks for it; the private half never leaves the container env.
       const credentialKey = createSandboxCredentialKey();
+      // The owner's CLI sign-in, when it is their default account for the
+      // session's agent: its credential volume is mounted for the agent.
+      const agentHomeAccountId = await this.agentHomeFor(tx, sandboxId);
       const runnerEnv: Record<string, string> = {
         ...this.config.sandbox.runnerEnv,
         ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
         ORCH_SANDBOX_ID: sandboxId,
         ORCH_RUNNER_TOKEN: token,
         [AGENT_CREDENTIAL_KEY_ENV]: credentialKey.privateKey,
+        ...(agentHomeAccountId === null ? {} : { [AGENT_HOME_ENV]: AGENT_HOME_DIR }),
       };
       let handle: SandboxHandle;
       try {
@@ -166,6 +173,9 @@ export class SandboxesService {
               memoryBytes: this.config.sandbox.memoryBytes,
               pidsLimit: this.config.sandbox.pidsLimit,
             },
+            ...(agentHomeAccountId === null
+              ? {}
+              : { agentHome: { accountId: agentHomeAccountId } }),
           },
           signal,
         );
@@ -195,6 +205,7 @@ export class SandboxesService {
           volume_ref: handle.volumeRef,
           generation: nextGeneration(),
           agent_credential_key: credentialKey.publicKey,
+          agent_home_account_id: agentHomeAccountId,
           updated_at: sql<Date>`clock_timestamp()`,
         })
         .where('id', '=', sandboxId)
@@ -219,6 +230,41 @@ export class SandboxesService {
     }
     await this.notifySessions(sandboxId);
     this.logger.info('sandbox started', { sandboxId, providerRef: outcome.providerRef });
+  }
+
+  /**
+   * Tells which agent account's credential volume a sandbox's container
+   * mounts: the session owner's default account for the session's driver,
+   * when it is a CLI sign-in that completed (docs/protocol.md, "Agent
+   * accounts").
+   *
+   * @param tx - Transaction holding the sandbox's lock.
+   * @param sandboxId - Sandbox being provisioned.
+   * @returns The account id, or null to mount none.
+   */
+  private async agentHomeFor(tx: Tx, sandboxId: string): Promise<string | null> {
+    const session = await tx
+      .selectFrom('sessions')
+      .select(['owner_id', 'driver'])
+      .where('sandbox_id', '=', sandboxId)
+      .orderBy('created_at')
+      .executeTakeFirst();
+    if (session === undefined || !isAgentAccountAgent(session.driver)) return null;
+    // Shared lock: a removal of the account waits until this container
+    // exists, so its volume is never deleted (and re-created empty) between
+    // this read and the container's creation; Docker then refuses to delete
+    // a volume in use, and the removal tries again later.
+    const account = await tx
+      .selectFrom('agent_accounts')
+      .select(['id', 'kind', 'signed_in', 'removing'])
+      .where('user_id', '=', session.owner_id)
+      .where('agent', '=', session.driver)
+      .where('is_default', '=', true)
+      .forShare()
+      .executeTakeFirst();
+    return account?.kind === 'cli_login' && account.signed_in && !account.removing
+      ? account.id
+      : null;
   }
 
   /**

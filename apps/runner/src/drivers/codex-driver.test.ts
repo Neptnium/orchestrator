@@ -587,6 +587,24 @@ describe('CodexDriver (app-server, scripted)', () => {
     }
   });
 
+  it('never signs in with the gateway token of an API-key account', async () => {
+    const server = new FakeAppServer();
+    server.loggedIn = false;
+    server.accountResponse = { account: null, requiresOpenaiAuth: false };
+    const driver = new CodexDriver(dataDir, {
+      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      credential: { OPENAI_API_KEY: 'mgw_dummy-gateway-token-for-tests' },
+      modelGateway: { api: 'openai', baseUrl: 'http://server:3000/api/model-gateway/openai/v1' },
+    });
+    expect(server.received.some((m) => m.method === 'account/login/start')).toBe(false);
+    await session.close();
+  });
+
   it('performs the handshake and opens a thread with the container-as-sandbox settings', async () => {
     const server = new FakeAppServer();
     const run = await runTurn(server, () => Promise.resolve({ decision: 'allow', optionId: null }));

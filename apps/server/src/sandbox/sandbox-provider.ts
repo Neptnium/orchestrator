@@ -25,6 +25,13 @@ export interface SandboxSpec {
    * entrypoint (the runner) runs.
    */
   command?: string[];
+  /**
+   * The credential volume of a `cli_login` agent account to mount at
+   * `AGENT_HOME_DIR` (`/agent-home`), created when missing: the agent CLI
+   * keeps its own credentials there (docs/protocol.md, "Agent accounts").
+   * Removing the sandbox never removes it ({@link SandboxProvider.removeAgentHome} does).
+   */
+  agentHome?: { accountId: string };
 }
 
 /** Resource limits of a sandbox. */
@@ -127,4 +134,13 @@ export interface SandboxProvider {
 
   /** Lists every sandbox of this installation, whatever its state. */
   list(): Promise<ListedSandbox[]>;
+
+  /**
+   * Removes the credential volume of an agent account. No-op when it does
+   * not exist.
+   *
+   * @throws Error while a container still uses it (the caller tries again
+   *   later), or when it belongs to another installation.
+   */
+  removeAgentHome(accountId: string, signal?: AbortSignal): Promise<void>;
 }

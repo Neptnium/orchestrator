@@ -106,6 +106,29 @@ does not open, ends startup with a fatal `agent.error`:
 `agent_credential_missing` when the server has none for the driver (its
 reason is the message), `agent_credential_unavailable` otherwise.
 
+When the server mounted the session owner's agent account credential volume
+(`ORCH_AGENT_HOME`, `/agent-home`), the drivers make it the CLI's home:
+`CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex, where the CLI's
+own sign-in left its credentials (the answer is then `null`). An API-key account never sends its key here: the agent gets a model gateway token (docs/protocol.md, "Model gateway"), and a Codex session served that way keeps to the sandbox's own Codex home, off the account's volume.
+
+## Sign-in mode
+
+In a container the server creates for an agent account's CLI sign-in
+(docs/protocol.md, "Agent accounts", "Signing in with the CLI"),
+`ORCH_AGENT_LOGIN` names the agent and the runner runs `src/login/` instead
+of the session runtime: no WebSocket, no session. It starts the CLI's own
+login with `ORCH_AGENT_HOME` as its home (`script … claude auth login`, or
+`codex login --device-auth`), in its own process group and without the
+token in its environment; reads what the CLI prints in memory only, until
+an address on the vendor's own site appears (and, for Codex, the one-time
+code after it); reports only that; asks the server every second for the
+code the user pasted and writes it to the CLI's input, once; reports how
+the CLI ended; and exits. It never reads the files the CLI writes, and never
+sends or logs anything else the CLI prints. `ORCH_AGENT_LOGIN_COMMAND` (a
+JSON array) replaces the CLI, for tests only. The tests never run a real
+CLI: `test/setup.ts` blocks `claude`, `codex`, `claude-agent-acp` and
+`script`, and the sign-in tests use `test/fixtures/fake-agent-login-cli.mjs`.
+
 ## Git
 
 Announced with the capabilities `git.credentials`, `git.branches`,
@@ -378,6 +401,8 @@ ends a device-code login wait immediately. See [Real agents](../../docs/real-age
 | `ORCH_SANDBOX_ID`                 | required    | Sandbox id (UUID)                                                                        |
 | `ORCH_RUNNER_TOKEN`               | required    | Sandbox bearer token. Filtered from child environments, still readable via `/proc`.      |
 | `ORCH_DATA_DIR`                   | `/data`     | Persistent volume (absolute path)                                                        |
+| `ORCH_AGENT_HOME`                 | (unset)     | Mount point of the session owner's agent account credential volume, set by the server    |
+| `ORCH_AGENT_LOGIN`                | (unset)     | `claude-code` or `codex`: run the sign-in mode (set by the server for a sign-in sandbox) |
 | `ORCH_FAKE_SPEED`                 | `1`         | Multiplier of every fake driver delay (`0.02` in tests)                                  |
 | `ORCH_LOG_LEVEL`                  | `info`      | `debug`, `info`, `warn`, `error` or `silent`                                             |
 | `ORCH_AGENT_STARTUP_TIMEOUT_MS`   | `30000`     | Time to start the driver and open the agent session after workspace preparation.         |

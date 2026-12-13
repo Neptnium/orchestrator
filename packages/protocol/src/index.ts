@@ -6,13 +6,14 @@
  * requests, session automation, the activity timeline, reviews,
  * notifications, the orchestrator agent's tools, the live browser, project
  * settings, scripts, environment variables, cues, scheduled automations,
- * artifacts, runner token scopes, the agent credential route, source
- * control connections, GitLab merge requests, and organizations and
- * access (roles, the authorization matrix, invitations).
+ * artifacts, runner token scopes, the agent credential route, agent
+ * accounts, source control connections, GitLab merge requests, and
+ * organizations and access (roles, the authorization matrix, invitations).
  *
  * @packageDocumentation
  */
 export * from './activity.js';
+export * from './agent-accounts.js';
 export * from './agent-credential.js';
 export * from './model-gateway.js';
 export * from './agent.js';

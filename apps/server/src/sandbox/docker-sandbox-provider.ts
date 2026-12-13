@@ -1,4 +1,9 @@
-import { LABEL_PREFIX, SANDBOX_CONTAINER_PREFIX } from '@app/protocol';
+import {
+  AGENT_HOME_DIR,
+  AGENT_HOME_VOLUME_PREFIX,
+  LABEL_PREFIX,
+  SANDBOX_CONTAINER_PREFIX,
+} from '@app/protocol';
 import Docker from 'dockerode';
 import { parseDockerHost } from './docker-host.js';
 import type {
@@ -17,6 +22,8 @@ export const LABEL_INSTANCE = `${LABEL_PREFIX}instance`;
 export const LABEL_SANDBOX_ID = `${LABEL_PREFIX}sandbox.id`;
 /** Label holding the role of a resource (`orch.role`). */
 export const LABEL_ROLE = `${LABEL_PREFIX}role`;
+/** Label holding the agent account of a credential volume (`orch.agent-account.id`). */
+export const LABEL_AGENT_ACCOUNT_ID = `${LABEL_PREFIX}agent-account.id`;
 
 /** Mount point of the sandbox volume inside the container. */
 export const SANDBOX_DATA_DIR = '/data';
@@ -138,6 +145,16 @@ export function sandboxVolumeName(sandboxId: string): string {
 }
 
 /**
+ * Returns the credential volume name of an agent account: `orch-home-<accountId>`.
+ *
+ * @param accountId - Agent account id.
+ * @returns The volume name.
+ */
+export function agentHomeVolumeName(accountId: string): string {
+  return `${AGENT_HOME_VOLUME_PREFIX}${accountId}`;
+}
+
+/**
  * Maps a Docker container `State` to a {@link SandboxState}.
  *
  * @remarks
@@ -185,6 +202,8 @@ const MISSING_STATE: SandboxState = {
  * here, all addressed by name (`orch-sbx-<id>`, `orch-sbx-<id>-data`):
  *
  * - `POST /volumes/create`, `GET /volumes/{name}`, `DELETE /volumes/{name}`
+ *   (`orch-sbx-<id>-data`, and an agent account's credential volume
+ *   `orch-home-<account id>`, mounted at `/agent-home` when the spec asks)
  * - `POST /containers/create`, `GET /containers/{name}/json`,
  *   `POST /containers/{name}/start`, `POST /containers/{name}/stop`,
  *   `DELETE /containers/{name}`, `GET /containers/json`
@@ -301,6 +320,14 @@ export class DockerSandboxProvider implements SandboxProvider {
       throw wrapError('create', sandboxId, error, secrets);
     }
 
+    const mounts: Docker.MountConfig = [
+      { Type: 'volume', Source: handle.volumeRef, Target: SANDBOX_DATA_DIR },
+    ];
+    if (spec.agentHome !== undefined) {
+      const name = await this.ensureAgentHome(sandboxId, spec.agentHome.accountId, signal, secrets);
+      mounts.push({ Type: 'volume', Source: name, Target: AGENT_HOME_DIR });
+    }
+
     const body: Docker.ContainerCreateOptions = {
       Image: spec.image,
       Env: Object.entries(spec.env).map(([key, value]) => `${key}=${value}`),
@@ -308,7 +335,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       HostConfig: {
         NetworkMode: this.network,
         CapDrop: ['NET_RAW'],
-        Mounts: [{ Type: 'volume', Source: handle.volumeRef, Target: SANDBOX_DATA_DIR }],
+        Mounts: mounts,
         Memory: spec.resources.memoryBytes,
         // Memory + swap = memory: no swap, so the OOM killer acts at the limit.
         MemorySwap: spec.resources.memoryBytes,
@@ -564,6 +591,109 @@ export class DockerSandboxProvider implements SandboxProvider {
       });
     }
     return result;
+  }
+
+  /**
+   * Removes the credential volume of an agent account. No-op when absent.
+   *
+   * @param accountId - Agent account id.
+   * @param signal - Cancellation signal of the caller.
+   * @throws DockerSandboxError (409) while a container still uses it, or when
+   *   it belongs to another installation.
+   */
+  async removeAgentHome(accountId: string, signal?: AbortSignal): Promise<void> {
+    validateSandboxId('remove-agent-home', accountId);
+    const name = agentHomeVolumeName(accountId);
+    const volume = this.docker.getVolume(name);
+    try {
+      const info = await this.request((abortSignal) => volume.inspect({ abortSignal }), signal);
+      this.assertAgentHomeOwned('remove-agent-home', accountId, info.Labels);
+      await this.request((abortSignal) => volume.remove({ abortSignal }), signal);
+      this.logger?.log(`Removed agent credential volume ${name}`);
+    } catch (error) {
+      if (statusCodeOf(error) !== 404) throw wrapError('remove-agent-home', accountId, error, []);
+    }
+  }
+
+  /**
+   * Creates an agent account's credential volume when missing, and checks
+   * that the one under that name is this installation's.
+   *
+   * @param sandboxId - The sandbox that mounts it, for errors.
+   * @param accountId - Agent account id.
+   * @param signal - Cancellation signal of the owning attempt.
+   * @param secrets - Values to redact from errors.
+   * @returns The volume name.
+   * @throws DockerSandboxError when Docker refuses or the volume is not ours.
+   */
+  private async ensureAgentHome(
+    sandboxId: string,
+    accountId: string,
+    signal: AbortSignal | undefined,
+    secrets: readonly string[],
+  ): Promise<string> {
+    if (!SANDBOX_ID_PATTERN.test(accountId)) {
+      throw new DockerSandboxError('create', sandboxId, 'agent account id must be a UUID', null);
+    }
+    const name = agentHomeVolumeName(accountId);
+    try {
+      await this.request(
+        (abortSignal) =>
+          this.docker.createVolume({
+            ...withQueryAndBody<Docker.VolumeCreateOptions>(
+              {},
+              {
+                Name: name,
+                Labels: {
+                  [LABEL_MANAGED]: 'true',
+                  [LABEL_INSTANCE]: this.instanceId,
+                  [LABEL_ROLE]: 'agent-home',
+                  [LABEL_AGENT_ACCOUNT_ID]: accountId,
+                },
+              },
+            ),
+            abortSignal,
+          }),
+        signal,
+      );
+      const volume = await this.request(
+        (abortSignal) => this.docker.getVolume(name).inspect({ abortSignal }),
+        signal,
+      );
+      this.assertAgentHomeOwned('create', accountId, volume.Labels);
+    } catch (error) {
+      throw wrapError('create', sandboxId, error, secrets);
+    }
+    return name;
+  }
+
+  /**
+   * Throws unless the labels mark the volume as this installation's
+   * credential volume of that account.
+   *
+   * @param operation - Operation name, for errors.
+   * @param accountId - Agent account id.
+   * @param labels - Labels of the volume.
+   * @throws DockerSandboxError (status 409) when a label does not match.
+   */
+  private assertAgentHomeOwned(
+    operation: string,
+    accountId: string,
+    labels: Record<string, string> | null | undefined,
+  ): void {
+    const actual = labels ?? {};
+    const ok =
+      actual[LABEL_MANAGED] === 'true' &&
+      actual[LABEL_INSTANCE] === this.instanceId &&
+      actual[LABEL_AGENT_ACCOUNT_ID] === accountId;
+    if (!ok) {
+      throw new DockerSandboxError(
+        operation,
+        accountId,
+        `the volume ${agentHomeVolumeName(accountId)} is not managed by this installation (labels ${LABEL_MANAGED}, ${LABEL_INSTANCE}, ${LABEL_AGENT_ACCOUNT_ID} do not match); refusing to touch it`,
+        409,
+      );
+    }
   }
 
   /**
