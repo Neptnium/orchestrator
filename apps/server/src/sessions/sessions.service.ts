@@ -86,7 +86,7 @@ import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
-import type { AgentAccountRow, Database, ProjectRow, SessionRow } from '../db/schema.js';
+import type { AgentAccountRow, Database, ProjectRow, SandboxRow, SessionRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { openSessionPermissions } from '../events/pending-permissions.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
@@ -349,6 +349,20 @@ export class SessionsService {
     if (project !== null && request.repoUrl !== null && request.repoUrl !== project.repo_url) {
       throw new BadRequestException("repoUrl must be absent or equal to the project's repository");
     }
+    const shareWith =
+      request.shareSandboxWithSessionId ??
+      (shareParentSandbox && project !== null && projectSettingsOf(project).shareOrchestratorSandbox
+        ? request.parentSessionId
+        : null);
+    if (shareWith != null && (project === null || request.role === 'orchestrator')) {
+      throw new BadRequestException('Only sessions in a project can join its sandbox');
+    }
+    const shared = shareWith != null && project !== null;
+    // A stop locks the sandbox before its session. Joining follows that order
+    // even when the new session also names a parent on the same sandbox.
+    const joinedSandbox = shared
+      ? await this.lockSharedSandbox(tx, actor.id, project, shareWith)
+      : null;
     if (request.parentSessionId !== null) {
       // Key-share lock: a concurrent delete of the parent either commits
       // first (not found: 404) or waits for this creation (the child's
@@ -389,25 +403,17 @@ export class SessionsService {
     );
     beforeProvision?.(agent, drivers);
     const gatewayApi = requireAvailableAgent(drivers, agent);
-    const shareWith =
-      request.shareSandboxWithSessionId ??
-      (shareParentSandbox && project !== null && projectSettingsOf(project).shareOrchestratorSandbox
-        ? request.parentSessionId
-        : null);
-    if (shareWith != null && (project === null || request.role === 'orchestrator')) {
-      throw new BadRequestException('Only sessions in a project can join its sandbox');
-    }
-    const shared = shareWith != null && project !== null;
-    const sandboxId = shared
-      ? await this.joinSandbox(tx, actor.id, project, shareWith, agent.driver, sandboxImage, policies)
-      : await this.allocateSandbox(
-          tx,
-          actor.id,
-          project,
-          policies,
-          agent.driver,
-          sandboxImage,
-        );
+    const sandboxId =
+      shared && joinedSandbox !== null
+        ? await this.joinSandbox(tx, joinedSandbox, project, shareWith, agent.driver, sandboxImage, policies)
+        : await this.allocateSandbox(
+            tx,
+            actor.id,
+            project,
+            policies,
+            agent.driver,
+            sandboxImage,
+          );
     const branch =
       project !== null && request.role === 'worker'
         ? await this.uniqueBranch(tx, project, request.name, shared ? sandboxId : null)
@@ -741,15 +747,12 @@ export class SessionsService {
     });
   }
 
-  private async joinSandbox(
+  private async lockSharedSandbox(
     tx: Tx,
     ownerId: string,
     project: ProjectRow,
     sourceId: string,
-    driver: RoleAgent['driver'],
-    image: PreparedSession['sandboxImage'],
-    policies: Awaited<ReturnType<OrganizationPoliciesService['layers']>>,
-  ): Promise<string> {
+  ): Promise<SandboxRow> {
     await this.requireActiveOwner(tx, ownerId);
     const target = await tx
       .selectFrom('sessions')
@@ -769,12 +772,24 @@ export class SessionsService {
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (sandbox === undefined) throw new NotFoundException('Sandbox session not found');
+    return sandbox;
+  }
+
+  private async joinSandbox(
+    tx: Tx,
+    sandbox: SandboxRow,
+    project: ProjectRow,
+    sourceId: string,
+    driver: RoleAgent['driver'],
+    image: PreparedSession['sandboxImage'],
+    policies: Awaited<ReturnType<OrganizationPoliciesService['layers']>>,
+  ): Promise<string> {
     const source = await tx
       .selectFrom('sessions')
       .select(['driver', 'status', 'archived_at'])
       .where('id', '=', sourceId)
       .where('sandbox_id', '=', sandbox.id)
-      .where('owner_id', '=', ownerId)
+      .where('owner_id', '=', sandbox.owner_id)
       .where('project_id', '=', project.id)
       .forShare()
       .executeTakeFirst();
@@ -824,7 +839,7 @@ export class SessionsService {
     }
     await checkQuotas(
       tx,
-      { organizationId: project.organization_id, projectId: project.id, userId: ownerId },
+      { organizationId: project.organization_id, projectId: project.id, userId: sandbox.owner_id },
       policies,
       this.config.sandbox.maxActive,
       'join',

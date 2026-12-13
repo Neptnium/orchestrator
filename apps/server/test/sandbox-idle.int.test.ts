@@ -561,15 +561,46 @@ it('serializes competing joins across servers, then stops one session without st
   const remote = new ApiClient(servers[1]!.url);
   await remote.login();
   const projectElsewhere = await createProject('another project');
-  const body = { name: 'shared worker', projectId, shareSandboxWithSessionId: first.id };
+  const body = {
+    name: 'shared worker',
+    projectId,
+    shareSandboxWithSessionId: first.id,
+    parentSessionId: first.id,
+  };
   expect(
     (await api.request('POST', '/api/sessions', { ...body, projectId: projectElsewhere })).status,
   ).toBe(404);
 
-  const replies = await Promise.all([
-    api.request('POST', '/api/sessions', body),
-    remote.request('POST', '/api/sessions', body),
-  ]);
+  const { joining } = await db.transaction().execute(async (tx) => {
+    await tx
+      .selectFrom('sandboxes')
+      .select('id')
+      .where('id', '=', first.sandboxId)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    const joining = remote.request('POST', '/api/sessions', body);
+    await waitFor(async () => {
+      await sql`select pg_stat_clear_snapshot()`.execute(tx);
+      const { rows } = await sql<{ waiting: boolean }>`
+        select exists (
+          select 1 from pg_stat_activity
+          where pg_backend_pid() = any(pg_blocking_pids(pid))
+            and query like '%"sandboxes"%"owner_id"%'
+        ) as waiting
+      `.execute(tx);
+      return rows[0]?.waiting || undefined;
+    }, 'join waiting for the sandbox lock');
+    // A stop must still be able to acquire the parent/session lock.
+    await tx
+      .selectFrom('sessions')
+      .select('id')
+      .where('id', '=', first.id)
+      .forUpdate()
+      .noWait()
+      .executeTakeFirstOrThrow();
+    return { joining };
+  });
+  const replies = await Promise.all([joining, api.request('POST', '/api/sessions', body)]);
   expect(replies.map(({ status }) => status).sort()).toEqual([201, 429]);
   const second = (await replies.find(({ status }) => status === 201)!.json()) as SessionDetail;
   expect(second.sandboxId).toBe(first.sandboxId);
