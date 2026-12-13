@@ -379,7 +379,8 @@ describe('notification centre', () => {
     });
     const first = await service.raise(prEvent(session.id, 'first'));
     expect(publish).toHaveBeenCalledWith('notifications.changed', { userId: ownerId });
-    expect(await stream.next(1, 12000)).toMatchObject({ total: 1, notification: first });
+    // The fallback reads Postgres every 30 seconds.
+    expect(await stream.next(1, 35_000)).toMatchObject({ total: 1, notification: first });
     publish.mockRestore();
     const second = await service.raise(prEvent(session.id, 'second'));
     expect(await stream.next(2)).toMatchObject({ total: 2, notification: second });
@@ -396,7 +397,7 @@ describe('notification centre', () => {
     expect(await stream.next(4)).toMatchObject({ total: 0, unreadCount: 0, notifications: [] });
     expect((await owner.request('POST', '/api/auth/logout')).status).toBe(204);
     await waitFor(() => stream.ended() || undefined, 'stream closed on logout');
-  }, 20000);
+  }, 45_000);
 
   it('keeps only the newest 500 and runs the pg-boss retention repair', async () => {
     await start();

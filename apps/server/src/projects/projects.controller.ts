@@ -1,3 +1,4 @@
+import { StreamLimits } from '../streams/stream-limits.service.js';
 import {
   Body,
   Controller,
@@ -50,6 +51,7 @@ export class ProjectsController {
     @Inject(ProjectsService) private readonly projects: ProjectsService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(ProjectStreamService) private readonly stream: ProjectStreamService,
+    @Inject(StreamLimits) private readonly limits: StreamLimits,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(SandboxRegistryService) private readonly registry: SandboxRegistryService,
   ) {}
@@ -336,6 +338,7 @@ export class ProjectsController {
   ): Promise<void> {
     const parsed = parseInput(ProjectScopeSchema, scope);
     await this.sessions.requireScope(user, parsed);
+    await this.limits.admitSse(request, response, user.id);
     await this.stream.serve(request, response, user, parsed);
   }
 }

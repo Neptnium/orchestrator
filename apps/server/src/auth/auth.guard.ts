@@ -33,6 +33,7 @@ const RAW_MUTATION_KEY = 'orch:raw-mutation';
 /** A request after the guard ran: carries the authenticated user. */
 export type AuthedRequest = Request & {
   user?: Me;
+  bearerTokenId?: string;
   bearerStillValid?: () => Promise<boolean>;
 };
 
@@ -131,6 +132,7 @@ export class AuthGuard implements CanActivate {
         const user = { ...account, admin: false };
         await this.authorizeRoute(request, user);
         request.user = user;
+        request.bearerTokenId = tokenId;
         request.bearerStillValid = () => this.tokens.isActive(tokenId, user.id, scope);
       } catch (error) {
         if (error instanceof LoginThrottledException) {

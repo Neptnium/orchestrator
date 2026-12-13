@@ -1,3 +1,4 @@
+import { idleAuthorization } from '../streams/idle-authorization.js';
 import type { AuthedRequest } from '../auth/auth.guard.js';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import {
@@ -13,7 +14,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { NotificationsService } from './notifications.service.js';
 
 const HEARTBEAT_MS = 15_000;
-const SAFETY_POLL_MS = 10_000;
+const SAFETY_POLL_MS = 30_000;
 const AUTH_POLL_MS = 1_000;
 const DRAIN_TIMEOUT_MS = 30_000;
 
@@ -62,23 +63,32 @@ export class NotificationStream {
 
     const isClosed = (): boolean => closed;
 
-    const checkAuth = (): Promise<boolean> => {
-      authCheck ??= (async () => {
+    const credential = request.bearerTokenId ?? token ?? '';
+    const checkAuth = (idle = false): Promise<boolean> => {
+      const check = async (): Promise<boolean> => {
         const deadline = setTimeout(() => {
           close();
         }, AUTH_POLL_MS);
         try {
-          if (await authorized()) return !closed;
+          const ok = idle
+            ? await idleAuthorization(
+                this.auth,
+                credential,
+                `notifications:${userId}:${request.bearerTokenId !== undefined}`,
+                authorized,
+              )
+            : await authorized();
+          if (ok) return !closed;
         } catch {
           this.logger.warn('notification stream authentication failed');
         } finally {
           clearTimeout(deadline);
-          authCheck = null;
+          if (!idle) authCheck = null;
         }
         close();
         return false;
-      })();
-      return authCheck;
+      };
+      return idle ? check() : (authCheck ??= check());
     };
 
     const write = async (chunk: string): Promise<void> => {
@@ -140,7 +150,7 @@ export class NotificationStream {
       keepAlive = true;
       void pump();
     }, HEARTBEAT_MS);
-    const auth = setInterval(() => void checkAuth(), AUTH_POLL_MS);
+    const auth = setInterval(() => void checkAuth(true), AUTH_POLL_MS);
     const cleanup = (): void => {
       if (closed) return;
       closed = true;

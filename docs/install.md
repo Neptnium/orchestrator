@@ -1,5 +1,16 @@
 # Install
 
+## Stream capacity
+
+`ORCH_MAX_USER_STREAMS` (default 100) caps concurrent session, project board,
+and notification event streams, live browser viewers, and preview WebSockets
+per user across server instances. Ordinary HTTP preview requests use the
+preview relay's own bounded queue. `ORCH_MAX_TOKEN_STREAMS` (default 32)
+additionally caps streams opened by a single personal API token. New streams
+receive HTTP 429 at either limit. Both values are positive integers. The user
+default leaves room for session, board, notification and viewer connections
+across many tabs. A single token can follow dozens of concurrent sessions.
+
 ## Sandbox capacity
 
 `ORCH_MAX_SANDBOXES` caps active session sandboxes across the installation

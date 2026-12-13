@@ -165,6 +165,8 @@ const ConfigSchema = z.object({
     .transform((value) => new URL(value).origin)
     .or(z.literal('').transform(() => null))
     .default(null),
+  ORCH_MAX_USER_STREAMS: z.coerce.number().int().min(1).max(10_000).default(100),
+  ORCH_MAX_TOKEN_STREAMS: z.coerce.number().int().min(1).max(10_000).default(32),
   ORCH_SESSION_TTL_HOURS: z.coerce
     .number()
     .int()
@@ -477,6 +479,8 @@ export interface AppConfig {
   trustedProxies: BlockList;
   /** Browser-facing origin for proxied requests, or null to use the direct request origin. */
   publicOrigin: string | null;
+  /** Concurrent user-facing streams across replicas. */
+  streamLimits: { perUser: number; perToken: number };
   /** Lifetime of a login session. */
   sessionTtlHours: number;
   /**
@@ -811,6 +815,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     trustedProxies: c.ORCH_TRUSTED_PROXIES,
     publicOrigin: c.ORCH_PUBLIC_ORIGIN,
     sessionTtlHours: c.ORCH_SESSION_TTL_HOURS,
+    streamLimits: { perUser: c.ORCH_MAX_USER_STREAMS, perToken: c.ORCH_MAX_TOKEN_STREAMS },
     instanceId: c.ORCH_INSTANCE_ID,
     internalUrl: c.ORCH_INTERNAL_URL ?? null,
     sandbox: {

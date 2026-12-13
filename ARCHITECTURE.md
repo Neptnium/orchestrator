@@ -743,6 +743,17 @@ Details, the metric list and a dashboard: docs/observability.md.
   The login address comes from the socket by default. A reverse proxy can
   overwrite `X-Real-IP` with the client address. The server accepts that
   header only from a socket peer matching `ORCH_TRUSTED_PROXIES`.
+- **User streams**: session events, project board, notifications, browser
+  viewers and authenticated preview WebSockets share an installation-wide
+  concurrent limit per account, with a second limit for personal API tokens.
+  Ordinary preview HTTP requests use the bounded relay queue.
+  Postgres leases serialize admission across replicas. Disconnects release
+  their reservations. Each replica renews eligible leases in one batch at
+  most every 30 seconds. The lifecycle cleanup job sweeps expired rows.
+  At capacity, new streams receive HTTP 429 so established streams can
+  finish normally.
+  SSE streams read on EventBus signals with a 30-second fallback and share
+  idle authorization reads by credential and scope.
 - **Sandbox capacity**: the existing Postgres allocation lock orders new
   sandboxes, wakes and owner transfers across replicas. The allocation
   transaction checks the global limit and any configured organization,

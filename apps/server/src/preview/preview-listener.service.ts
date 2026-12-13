@@ -1,3 +1,4 @@
+import { StreamLimits } from '../streams/stream-limits.service.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
@@ -25,6 +26,7 @@ export class PreviewListener {
     @Inject(PreviewOrigin) private readonly origins: PreviewOrigin,
     @Inject(PreviewRelay) private readonly relay: PreviewRelay,
     @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
+    @Inject(StreamLimits) private readonly limits: StreamLimits,
   ) {}
 
   /** Binds the separate port and prepares the shared signing state.
@@ -147,6 +149,13 @@ export class PreviewListener {
     const target = await this.forwarding.target(request.headers, access.grant.sandbox_id, true);
     if (client.kind === 'http' ? client.response.destroyed : client.socket.destroyed) return;
     if (target === null) {
+      if (client.kind === 'websocket') {
+        if ((await this.limits.admit(access.user.id, null, client.socket)) !== null) {
+          previewError(client, 429);
+          return;
+        }
+        if (client.socket.destroyed) return;
+      }
       this.relay.open(address, access, cookie, client);
       return;
     }
