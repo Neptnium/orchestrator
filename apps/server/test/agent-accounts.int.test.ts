@@ -27,6 +27,7 @@ import {
   type DriverInfo,
   RUNNER_WS_PATH,
   type OrganizationSummary,
+  type OrchestratorHome,
   type SessionDetail,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -52,6 +53,7 @@ import {
 } from './harness.js';
 import { openAgentCredential } from './open-agent-credential.js';
 import {
+  createProject,
   createSession,
   history,
   type SettingsTestServer,
@@ -78,6 +80,7 @@ const CLI_CREDENTIAL = `dummy-cli-credential-${randomUUID()}`;
 /** The server's own token, the fallback. */
 const ENV_TOKEN = `dummy-env-claude-token-${randomUUID()}`;
 const GEMINI_KEY = `AIza${randomUUID().replaceAll('-', '')}xyz`;
+const ENV_OPENAI_KEY = `dummy-env-openai-key-${randomUUID()}`;
 const SECRETS = [
   GEMINI_KEY,
   ANTHROPIC_KEY,
@@ -86,6 +89,7 @@ const SECRETS = [
   CODE,
   CLI_CREDENTIAL,
   ENV_TOKEN,
+  ENV_OPENAI_KEY,
 ];
 
 const CLAUDE_URL = 'https://claude.com/cai/oauth/authorize?code=true&state=fakeState0123';
@@ -637,6 +641,67 @@ describe('pasted keys and tokens', () => {
     expect((await list(test)).accounts).toHaveLength(21);
   });
 });
+
+it.each([
+  { fallback: 'a replacement default', replace: true },
+  { fallback: 'the server credential', replace: false },
+])(
+  'restarts an orchestrator with $fallback after its saved account is removed',
+  async ({ replace }) => {
+    const test = await startSettingsServer({
+      ORCH_ENVIRONMENT_KEY: KEY,
+      OPENAI_API_KEY: ENV_OPENAI_KEY,
+    });
+    try {
+      const saved = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+        agent: 'codex',
+        secret: OPENAI_KEY,
+      });
+      const project = await createProject(test.api);
+      const path = `/api/projects/${project.id}/orchestrator`;
+      const { session } = await test.api.json<OrchestratorHome>('POST', path, { driver: 'codex' });
+      if (session === null) throw new Error('Expected an orchestrator session');
+      expect(session.accountId).toBe(saved.id);
+      await waitForSandboxStart(test.api, session.id);
+      await test.api.json('POST', `/api/sessions/${session.id}/stop`);
+      await waitFor(async () => {
+        const current = await test.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+        return current.sandbox?.status === 'stopped' ? true : undefined;
+      }, 'orchestrator sandbox to stop');
+
+      const replacement = replace
+        ? await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+            agent: 'codex',
+            secret: OPENAI_KEY,
+            makeDefault: true,
+          })
+        : null;
+      await call(test.api, 'DELETE', `/api/agent-accounts/${saved.id}`);
+      const rejected = await test.api.request('POST', path, {
+        sessionId: session.id,
+        accountId: saved.id,
+      });
+      expect(rejected.status).toBe(404);
+
+      const restarted = await test.api.json<OrchestratorHome>('POST', path, {
+        sessionId: session.id,
+      });
+      expect(restarted.session).toMatchObject({
+        id: session.id,
+        accountId: replacement?.id ?? null,
+      });
+      expect(restarted.session?.sandboxId).not.toBe(session.sandboxId);
+      const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+      await expect(provider.apiKeyFor({ sessionId: session.id, driver: 'codex' })).resolves.toEqual(
+        replacement === null
+          ? { vendor: 'openai', value: ENV_OPENAI_KEY, accountId: null }
+          : { vendor: 'openai', value: OPENAI_KEY, accountId: replacement.id },
+      );
+    } finally {
+      await stopSettingsServer(test);
+    }
+  },
+);
 
 describe('organization account access', () => {
   let test: SettingsTestServer;

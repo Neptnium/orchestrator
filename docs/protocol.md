@@ -5943,7 +5943,10 @@ and talks to them. It uses the same event log and composer as a worker.
 - After a stop or crash, start allocates a fresh sandbox, appends the
   server-written `session.restarted` event (payload `{ sandboxId }`), and
   attaches the runner at the following seq. The existing session ID, history
-  and agent choices carry forward. The optional `conversationContext` field
+  and agent choices carry forward. If a restart omits `accountId` and the saved
+  account was removed or is no longer permitted, the owner's current default
+  applies. The server credential can serve the session when no default account
+  is available. The optional `conversationContext` field
   on `session.attach` is a bounded excerpt of prior chat text for the new
   agent's first turn. The server reads recent user prompts and their replies
   and removes the previous workspace after the sandbox stops. Current clients

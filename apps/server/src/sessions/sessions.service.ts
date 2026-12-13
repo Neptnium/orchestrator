@@ -462,7 +462,7 @@ export class SessionsService {
    * @param tx - Transaction holding the creation lock.
    * @param actor - Owner.
    * @param session - Current conversation, selected while holding the creation lock.
-   * @param choice - Choices made for its first start.
+   * @param choice - First-start agent choices and an optional account selection for each start.
    * @returns The allocated sandbox id, or null if the conversation is already active.
    */
   async startOrchestratorIn(
@@ -528,11 +528,8 @@ export class SessionsService {
       tx,
       scope,
       agent.driver,
-      choice.accountId !== undefined
-        ? choice.accountId
-        : current.agent_account_selected_by === current.owner_id
-          ? current.agent_account_id
-          : undefined,
+      choice.accountId,
+      current.agent_account_selected_by === current.owner_id ? current.agent_account_id : null,
     );
     const gatewayApi = requireAvailableAgent(
       await driverAvailabilityFor(tx, this.config, scope.userId, scope, account?.id),
@@ -615,6 +612,7 @@ export class SessionsService {
     scope: AgentAccountScope,
     driver: string,
     accountId: string | null | undefined,
+    savedAccountId?: string | null,
   ): Promise<AgentAccountRow | undefined> {
     const api = MODEL_GATEWAY_API_OF_DRIVER[AgentDriverIdSchema.parse(driver)];
     if (api !== null) {
@@ -625,7 +623,11 @@ export class SessionsService {
         return undefined;
       }
     }
-    const account = await resolveAgentAccount(tx, scope, driver, accountId ?? undefined);
+    const saved =
+      accountId === undefined && savedAccountId != null
+        ? await resolveAgentAccount(tx, scope, driver, savedAccountId)
+        : undefined;
+    const account = saved ?? (await resolveAgentAccount(tx, scope, driver, accountId ?? undefined));
     if (accountId != null && account === undefined)
       throw new NotFoundException('No usable account of this agent matches the selection');
     if (account !== undefined && accountStatus(account, this.config.environmentKeys) !== 'ready')
