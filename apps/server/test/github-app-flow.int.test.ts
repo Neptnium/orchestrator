@@ -1,3 +1,4 @@
+import { grantTestRepository } from './repository-grant-fixtures.js';
 // The one-click GitHub App on the real server, against the fake GitHub:
 // the manifest and its form page (its own policy, single use, bound to the
 // admin), GitHub's callback with the code, the setup after an
@@ -384,13 +385,15 @@ describe('creating and installing the App', () => {
     // It serves its repository, before the environment's App.
     const registry = server.app.get(SourceControlRegistry);
     const url = `https://${new URL(fake.origin).host}/acme/widgets`;
-    const ranked = await registry.forRepository(url);
+    const grant = await grantTestRepository(api, started.connectionId, 'acme/widgets');
+    await grantTestRepository(api, ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID, 'acme/widgets');
+    const ranked = await registry.forRepository(url, grant.organizationId);
     expect(ranked.map((serving) => [serving.provider.connectionId, serving.coverage])).toEqual([
       [started.connectionId, 'repository'],
       [ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID, 'repository'],
     ]);
-    const read = await registry.useRepository(url, (serving) =>
-      serving.provider.repositories.getRepository(serving.repository),
+    const read = await registry.useRepository(url, grant.organizationId, (serving) =>
+      Promise.resolve(serving.canonical),
     );
     expect(read).toMatchObject({ owner: 'acme', name: 'widgets', id: String(widgets.id) });
     const installation = fake.installations.find((candidate) => candidate.appId === app.id);
@@ -410,12 +413,18 @@ describe('creating and installing the App', () => {
     installation.repositoryIds.delete(gadgets.id);
     const registry = server.app.get(SourceControlRegistry);
     const url = `https://${new URL(fake.origin).host}/acme/gadgets`;
-    expect((await registry.forRepository(url))[0]?.provider.connectionId).toBe(id);
+    const grant = await grantTestRepository(api, id, 'acme/gadgets');
+    await grantTestRepository(api, ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID, 'acme/gadgets');
+    expect(
+      (await registry.forRepository(url, grant.organizationId))[0]?.provider.connectionId,
+    ).toBe(id);
     const lookups = fake.requestsTo('GET', /^\/repos\/acme\/gadgets\/installation$/).length;
-    const read = await registry.useRepository(url, async (serving) => ({
-      connection: serving.provider.connectionId,
-      repository: await serving.provider.repositories.getRepository(serving.repository),
-    }));
+    const read = await registry.useRepository(url, grant.organizationId, (serving) =>
+      Promise.resolve({
+        connection: serving.provider.connectionId,
+        repository: serving.canonical,
+      }),
+    );
     expect(read).toMatchObject({
       connection: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
       repository: { name: 'gadgets' },

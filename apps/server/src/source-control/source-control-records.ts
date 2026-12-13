@@ -32,6 +32,8 @@ export interface SourceControlConnectionRecord {
   vcs: string;
   /** Where it comes from. */
   source: SourceControlConnectionSource;
+  /** Fences OAuth clients against replacement of the stored grant. */
+  authorizationRevision?: string | null;
   /** Origin of the provider's pages. */
   baseUrl: string;
   /** Host of the repository URLs it serves. */
@@ -90,6 +92,7 @@ export function recordOfRow(
     provider: row.provider,
     vcs: row.vcs,
     source: 'settings',
+    authorizationRevision: row.authorization_revision,
     baseUrl: row.base_url,
     repositoryHost: repositoryHostOf(row.base_url),
     apiUrl: sourceControlApiUrl(row.provider, row.base_url),

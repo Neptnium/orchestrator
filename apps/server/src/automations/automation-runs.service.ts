@@ -1,3 +1,4 @@
+import { projectMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
@@ -231,7 +232,7 @@ export class AutomationRunsService {
       .innerJoin('projects', 'projects.id', 'automations.project_id')
       .select('automations.id')
       .where('automations.id', '=', automationId)
-      .where('projects.owner_id', '=', ownerId)
+      .where(projectMembership(ownerId))
       .executeTakeFirst();
     if (owned === undefined) throw new NotFoundException('Automation not found');
     const history = this.db
@@ -299,13 +300,14 @@ export class AutomationRunsService {
         'automations.cron',
         'automations.event_trigger',
         'automations.recent_event_starts',
+        'automations.created_by',
         'automations.last_admitted_start_at',
         'automations.last_admitted_trigger',
         'projects.archived_at',
       ])
       .where('automations.id', '=', automationId);
     if (options.ownerId !== undefined) {
-      owned = owned.where('projects.owner_id', '=', options.ownerId);
+      owned = owned.where(projectMembership(options.ownerId));
     }
     const automation = await owned.forUpdate('automations').forShare('projects').executeTakeFirst();
     if (automation === undefined) return undefined;
@@ -411,6 +413,7 @@ export class AutomationRunsService {
         id: randomUUID(),
         automation_id: automationId,
         trigger,
+        run_as: options.ownerId ?? automation.created_by,
         scheduled_for: scheduledFor,
         started_at: started,
         status: reason === null ? 'starting' : 'skipped',
@@ -491,7 +494,8 @@ export class AutomationRunsService {
           'automations.agent',
           'automations.prompt',
           'automations.project_id',
-          'projects.owner_id',
+          'automation_runs.run_as',
+          'automations.created_by',
         ])
         .where('automation_runs.id', '=', runId)
         .executeTakeFirst();
@@ -518,7 +522,7 @@ export class AutomationRunsService {
         role: 'worker',
         projectId: run.project_id,
       });
-      await this.sessions.create({ id: run.owner_id }, request, run.agent, {
+      await this.sessions.create({ id: run.run_as ?? run.created_by }, request, run.agent, {
         after: async (tx, { sessionId, sandboxId }) => {
           // The session's own events never start the automation again.
           await tx

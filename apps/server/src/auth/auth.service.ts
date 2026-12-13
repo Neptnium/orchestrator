@@ -7,7 +7,8 @@ import { hashToken, randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig, PLACEHOLDER_ADMIN_PASSWORD } from '../config/config.js';
 import { apiError } from '../common/api-error.js';
-import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
+import { createFirstAccount, lockUsers, readMe } from '../organizations/organization-store.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { type PasswordResetResult, resetUserPassword } from './password-reset.js';
 
@@ -19,8 +20,6 @@ const EMAIL_ATTEMPT_LIMIT = 5;
 const ADDRESS_ATTEMPT_LIMIT = 10;
 /** Password checks (login) or setup checks one server runs at once, each. */
 export const MAX_ACTIVE_LOGIN_CHECKS = 4;
-/** The admin: the first account, by creation time then id. */
-const FIRST_ACCOUNT = sql`select id from users order by created_at, id limit 1`;
 
 /** Accounts checked for the placeholder password at start when no admin is configured. */
 const PLACEHOLDER_CHECK_LIMIT = 10;
@@ -143,7 +142,7 @@ export class AuthService {
   }
 
   /**
-   * Creates the admin account from the environment if it does not exist,
+   * Creates the first account and organization on an empty instance,
    * then warns when the stored password is still the placeholder.
    *
    * @remarks
@@ -179,18 +178,17 @@ export class AuthService {
       return;
     }
     const { email, password } = this.config.admin;
-    const existing = await this.db
-      .selectFrom('users')
-      .select('id')
-      .where('email', '=', email)
-      .executeTakeFirst();
+    const existing = await this.db.selectFrom('users').select('id').limit(1).executeTakeFirst();
     if (existing === undefined) {
-      await this.db
-        .insertInto('users')
-        .values({ id: randomUUID(), email, password_hash: await hashPassword(password) })
-        .onConflict((oc) => oc.column('email').doNothing())
-        .execute();
-      this.logger.info('admin account created', { email });
+      const passwordHash = await hashPassword(password);
+      const created = await this.db.transaction().execute(async (tx) => {
+        await lockUsers(tx);
+        const account = await tx.selectFrom('users').select('id').limit(1).executeTakeFirst();
+        if (account !== undefined) return false;
+        await createFirstAccount(tx, randomUUID(), email, passwordHash);
+        return true;
+      });
+      if (created) this.logger.info('admin account created', { email });
     }
     if (await this.storedPasswordIsPlaceholder(email)) this.warnPlaceholder(email);
   }
@@ -280,11 +278,11 @@ export class AuthService {
         .executeTakeFirst();
       // Reset (or deleted) since it was verified: the password checked is no longer valid.
       if (current?.password_hash !== user.password_hash) return null;
-      return insertLoginSession(tx, user.id, this.config.sessionTtlHours);
+      return this.openSession(tx, user.id);
     });
     if (opened === null) return null;
     await pruneLoginSessions(this.db);
-    return { user: { id: user.id, email: user.email, admin }, ...opened };
+    return opened;
   }
 
   /**
@@ -320,39 +318,55 @@ export class AuthService {
   }
 
   /**
-   * Resolves a session cookie token to its user.
+   * Opens a session for an account already admitted by the caller's transaction.
    *
-   * @param token - Cookie value.
-   * @returns The user, or null when the token is unknown or expired.
+   * @param tx - Admission transaction.
+   * @param userId - Admitted account.
+   * @returns The account and newly opened login session.
+   * @throws Error if the admitted account disappeared.
    */
-  async userForToken(token: string): Promise<Me | null> {
-    const row = await this.db
-      .selectFrom('auth_sessions')
-      .innerJoin('users', 'users.id', 'auth_sessions.user_id')
-      .select(['users.id', 'users.email'])
-      .select(sql<boolean>`users.id = (${FIRST_ACCOUNT})`.as('admin'))
-      .where('auth_sessions.token_hash', '=', hashToken(token))
-      .where('auth_sessions.expires_at', '>', sql<Date>`now()`)
-      .executeTakeFirst();
-    return row ?? null;
+  async openSession(tx: Tx, userId: string): Promise<LoginResult> {
+    const session = await insertLoginSession(tx, userId, this.config.sessionTtlHours);
+    const user = await readMe(tx, { userId });
+    if (user === null) throw new Error('Login account disappeared');
+    return { user, ...session };
   }
 
   /**
-   * Tells whether an account is an admin.
+   * Resolves a session cookie to its account, or null for an unknown or expired token.
    *
-   * @remarks
-   * The first account is the admin (docs/protocol.md, "Who manages them"):
-   * the one the first-run setup created or `ORCH_ADMIN_EMAIL` seeded. Until
-   * invitations exist it is the only account.
+   * @param token - Opaque session cookie.
+   * @returns The account and its current membership, or null.
+   */
+  async userForToken(token: string): Promise<Me | null> {
+    return readMe(this.db, { tokenHash: hashToken(token) });
+  }
+
+  /**
+   * Reads the account's instance admin flag.
    *
-   * @param userId - Account id.
-   * @returns True for the first account.
+   * @param userId - Account to look up.
+   * @returns True when the account can administer the instance.
    */
   async isAdmin(userId: string): Promise<boolean> {
     const row = await this.db
-      .selectNoFrom(sql<boolean>`${userId}::uuid = (${FIRST_ACCOUNT})`.as('admin'))
-      .executeTakeFirstOrThrow();
-    return row.admin;
+      .selectFrom('users')
+      .select('instance_admin')
+      .where('id', '=', userId)
+      .executeTakeFirst();
+    return row?.instance_admin ?? false;
+  }
+
+  /**
+   * Charges the shared login address quota, also used by public invitation requests.
+   *
+   * @param address - Direct or trusted client IP address.
+   * @throws LoginThrottledException when the address exceeded its quota.
+   */
+  async consumeAddressAttempt(address: string): Promise<void> {
+    await consumeAuthAttempt(this.db, hashToken(`address:${clientAddressBucket(address)}`), {
+      limit: ADDRESS_ATTEMPT_LIMIT,
+    });
   }
 
   /**

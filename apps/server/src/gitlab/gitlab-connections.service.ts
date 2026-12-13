@@ -201,7 +201,7 @@ export class GitLabConnections implements SourceControlProviderKit {
    * @returns Its provider, acting through the connection's grant.
    */
   build(record: SourceControlConnectionRecord): Promise<GitLabGitHostProvider> {
-    return Promise.resolve(this.providerOf(record));
+    return Promise.resolve(this.providerOf(record, true));
   }
 
   /**
@@ -518,11 +518,16 @@ export class GitLabConnections implements SourceControlProviderKit {
         const details: GitLabStoredDetails = {
           ...detailsOf(record),
           scopes: grant.scopes,
+          user: null,
           authorizedAt: new Date().toISOString(),
         };
         await tx
           .updateTable('source_control_connections')
-          .set({ details: JSON.stringify(details), updated_at: sql<Date>`now()` })
+          .set({
+            details: JSON.stringify(details),
+            authorization_revision: randomUUID(),
+            updated_at: sql<Date>`now()`,
+          })
           .where('id', '=', connectionId)
           .execute();
         return { kind: 'stored' };
@@ -580,6 +585,30 @@ export class GitLabConnections implements SourceControlProviderKit {
         return this.currentAccessToken(connectionId, rejected, signal);
       },
     };
+  }
+
+  private boundTokenSource(record: SourceControlConnectionRecord): GitLabTokenSource {
+    const read = async (rejected: string | null, signal?: AbortSignal): Promise<string> => {
+      const current = async (): Promise<boolean> => {
+        const row = await this.db
+          .selectFrom('source_control_connections')
+          .select('authorization_revision')
+          .where('id', '=', record.id)
+          .where('removed_at', 'is', null)
+          .executeTakeFirst();
+        return (
+          row !== undefined && row.authorization_revision === (record.authorizationRevision ?? null)
+        );
+      };
+      const unavailable = () =>
+        new GitHostError('not_configured', 'The GitLab connection authorization changed');
+      if (!(await current())) throw unavailable();
+      const token = await this.currentAccessToken(record.id, rejected, signal);
+      // The token could have been read just as an authorization was replaced.
+      if (!(await current())) throw unavailable();
+      return token;
+    };
+    return { accessToken: (signal) => read(null, signal), renew: read };
   }
 
   /**
@@ -826,7 +855,7 @@ export class GitLabConnections implements SourceControlProviderKit {
         message: null,
       });
     }
-    const gitlab = this.providerOf(record);
+    const gitlab = this.providerOf(record, true);
     let user: Awaited<ReturnType<GitLabGitHostProvider['currentUser']>>;
     try {
       user = await gitlab.currentUser(signal);
@@ -931,6 +960,11 @@ export class GitLabConnections implements SourceControlProviderKit {
       })
       .where('id', '=', record.id)
       .where('removed_at', 'is', null)
+      .where(
+        'authorization_revision',
+        record.authorizationRevision == null ? 'is' : '=',
+        record.authorizationRevision ?? null,
+      )
       .returningAll()
       .executeTakeFirst();
     return row === undefined ? null : recordOfRow(row);
@@ -938,11 +972,11 @@ export class GitLabConnections implements SourceControlProviderKit {
 
   // --- Helpers ---------------------------------------------------------------------------
 
-  private providerOf(record: SourceControlConnectionRecord): GitLabGitHostProvider {
+  private providerOf(record: SourceControlConnectionRecord, bound = false): GitLabGitHostProvider {
     const details = detailsOf(record);
     return new GitLabGitHostProvider({
       baseUrl: record.baseUrl,
-      tokens: this.tokenSource(record.id),
+      tokens: bound ? this.boundTokenSource(record) : this.tokenSource(record.id),
       version: details.version,
       pushConfinement: details.pushConfinement,
       userAgent: `${APP_SLUG}-server`,

@@ -5636,8 +5636,8 @@ hand a worker a freedom the user did not give the agent itself.
 **Known limits.** What a worker wrote reaches the orchestrator's agent
 through `read_worker_output`, and a worker reads files and pages nobody
 checked. Text there can try to steer the orchestrator. The rules above
-bound what that can do: workers of the same project and owner, up to the
-limit, under the session's approval mode.
+bound what that can do to workers of the same project, up to the limit,
+under the session's approval mode and the creator's current organization role.
 
 A redactor only knows the values it holds. A secret that the worker's
 runner did not hold when it wrote the text, and that the server does not
@@ -5687,7 +5687,7 @@ agent.
 | Code                 | From   | Meaning                                                                         |
 | -------------------- | ------ | ------------------------------------------------------------------------------- |
 | `forbidden`          | server | the asking session is not an orchestrator, or belongs to no project             |
-| `not_found`          | server | the session named is not a worker of the orchestrator's project and owner       |
+| `not_found`          | server | the named worker is outside the project or the creator lost project access      |
 | `session_closed`     | server | the asking session ended, or is stopping and the request would change something |
 | `worker_closed`      | server | the worker is stopping or ended; it takes no message                            |
 | `limit_reached`      | server | the orchestrator already has as many workers alive as allowed                   |

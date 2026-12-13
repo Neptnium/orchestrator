@@ -1,3 +1,4 @@
+import { addOwner } from '../src/organizations/organization-store.js';
 // The orchestrator agent of a project: its home and session, the five tools
 // of its agent, every refusal, idempotency by request id, a server restart,
 // the timeline events and the waiting-worker link. Through the HTTP API and
@@ -123,6 +124,22 @@ beforeAll(async () => {
       password_hash: await hashPassword(SECOND_USER.password),
     })
     .execute();
+  await server.app
+    .get<Db>(DATABASE)
+    .transaction()
+    .execute(async (tx) => {
+      const user = await tx
+        .selectFrom('users')
+        .select('id')
+        .where('email', '=', SECOND_USER.email)
+        .executeTakeFirstOrThrow();
+      const id = randomUUID();
+      await tx
+        .insertInto('organizations')
+        .values({ id, name: 'Second organization', slug: 'second' })
+        .execute();
+      await addOwner(tx, id, user.id);
+    });
   await signIn();
 });
 

@@ -20,7 +20,6 @@ import {
   sealFor,
 } from '../environment/environment-cipher.js';
 import {
-  AuthService,
   consumeAuthAttempt,
   insertLoginSession,
   type OpenedLoginSession,
@@ -39,6 +38,7 @@ import {
   type SsoProviderRow,
   SsoProvidersService,
 } from './sso-providers.service.js';
+import { readMe } from '../organizations/organization-store.js';
 import { SSO_USER_PROVISIONING, type SsoUserProvisioning } from './sso-user-provisioning.js';
 
 /** Sign-ins one client address (or IPv6 /64) may start per minute. */
@@ -161,7 +161,6 @@ export class SsoLoginService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(OidcClient) private readonly oidc: OidcClient,
     @Inject(SsoProvidersService) private readonly providers: SsoProvidersService,
-    @Inject(AuthService) private readonly auth: AuthService,
     @Inject(SSO_USER_PROVISIONING) private readonly provisioning: SsoUserProvisioning,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
@@ -361,7 +360,8 @@ export class SsoLoginService {
       .transaction()
       .execute((tx) => this.signIn(tx, provider, subject, email, authoritative));
     await pruneLoginSessions(this.db);
-    const admin = await this.auth.isAdmin(signedIn.user.id);
+    const user = await readMe(this.db, { userId: signedIn.user.id });
+    if (user === null) throw new Error('Sign-in account disappeared');
     this.logger.info('sso sign-in', {
       provider: provider.slug,
       userId: signedIn.user.id,
@@ -369,7 +369,7 @@ export class SsoLoginService {
     });
     return {
       kind: 'ok',
-      user: { ...signedIn.user, admin },
+      user,
       session: signedIn.session,
       redirectPath: flow.redirectPath,
     };

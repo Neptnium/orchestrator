@@ -1,5 +1,6 @@
 import type { ProjectSourceControl } from '@app/protocol';
 import type { DbOrTx } from '../db/database.js';
+import { grantsByOrganization } from '../organizations/repository-grant-store.js';
 import { activePushRefusals, pushRefusalRepository } from './push-refusals.js';
 import { rankRecords, type SourceControlRegistry } from './source-control-registry.js';
 
@@ -16,18 +17,29 @@ import { rankRecords, type SourceControlRegistry } from './source-control-regist
  *
  * @param db - Connection or transaction.
  * @param registry - The source control registry.
- * @param repoUrls - Repository URLs (of projects).
- * @returns The description of each URL; null when no connection serves it.
+ * @param projects - Projects whose source control is described.
+ * @returns The description of each project; null when no connection serves it.
  */
 export async function describeSourceControl(
   db: DbOrTx,
   registry: SourceControlRegistry,
-  repoUrls: readonly string[],
+  projects: readonly { id: string; repoUrl: string; organizationId?: string | undefined }[],
 ): Promise<Map<string, ProjectSourceControl | null>> {
   const described = new Map<string, ProjectSourceControl | null>();
-  if (repoUrls.length === 0) return described;
-  const records = await registry.connections(db);
-  const heads = new Map(repoUrls.map((url) => [url, rankRecords(url, records)[0] ?? null]));
+  if (projects.length === 0) return described;
+  const [records, grants] = await Promise.all([
+    registry.connections(db),
+    grantsByOrganization(db, [
+      ...new Set(projects.flatMap((project) => project.organizationId ?? [])),
+    ]),
+  ]);
+  const heads = new Map(
+    projects.map((project) => [
+      project.id,
+      rankRecords(project.repoUrl, records, grants.get(project.organizationId ?? '') ?? [])[0] ??
+        null,
+    ]),
+  );
   const connectionIds = [...new Set([...heads.values()].flatMap((head) => head?.record.id ?? []))];
   const refused = await activePushRefusals(db, connectionIds);
   for (const [url, head] of heads) {

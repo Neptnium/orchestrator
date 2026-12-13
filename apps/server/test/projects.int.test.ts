@@ -1,3 +1,4 @@
+import { addOwner } from '../src/organizations/organization-store.js';
 // Projects, session metadata, the board and the project stream, through the
 // HTTP API against a real Postgres.
 import { randomUUID } from 'node:crypto';
@@ -68,6 +69,19 @@ beforeAll(async () => {
       password_hash: await hashPassword('second-user-password'),
     })
     .execute();
+  await db.transaction().execute(async (tx) => {
+    const user = await tx
+      .selectFrom('users')
+      .select('id')
+      .where('email', '=', 'second@example.com')
+      .executeTakeFirstOrThrow();
+    const id = randomUUID();
+    await tx
+      .insertInto('organizations')
+      .values({ id, name: 'Second organization', slug: 'second' })
+      .execute();
+    await addOwner(tx, id, user.id);
+  });
   other = new ApiClient(server.url);
   expect((await other.login('second@example.com', 'second-user-password')).status).toBe(200);
 });

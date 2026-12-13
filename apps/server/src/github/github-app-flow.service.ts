@@ -1,3 +1,4 @@
+import { mayManageSourceControl } from '../organizations/organization-access.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -281,7 +282,7 @@ export class GitHubAppFlowService {
         .executeTakeFirst();
       if (row?.provider !== 'github') return { error: 'state_invalid' as const };
       const connection = row.connection_id;
-      if (user?.admin !== true || user.id !== row.user_id) {
+      if (!mayManageSourceControl(user) || user.id !== row.user_id) {
         return { error: 'admin_required' as const, connection };
       }
       if (row.used_at !== null || row.served_at !== null) {
@@ -356,7 +357,7 @@ export class GitHubAppFlowService {
       consumeSourceControlState(tx, this.config.environmentKeys, {
         state: typeof record.state === 'string' ? record.state : undefined,
         provider: 'github',
-        userId: user?.admin === true ? user.id : null,
+        userId: mayManageSourceControl(user) ? user.id : null,
       }),
     );
     if (outcome.kind !== 'ok') {
@@ -485,7 +486,7 @@ export class GitHubAppFlowService {
         // The setup URL is public and the connection id known to project owners.
         ...(outcome === 'success' ? {} : { dedupe: repeatableRefusal(origin, connection, result) }),
       });
-    if (user?.admin !== true) {
+    if (!mayManageSourceControl(user)) {
       await recordInstall('denied', 'admin_required');
       return this.redirect(publicOrigin, { connection, error: 'admin_required' });
     }

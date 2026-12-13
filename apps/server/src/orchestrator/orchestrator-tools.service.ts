@@ -1,3 +1,5 @@
+import { accessDenial, type AuthorizationAction } from '@app/protocol';
+import { organizationActor } from '../organizations/organization-access.js';
 import { createHash } from 'node:crypto';
 import {
   HttpException,
@@ -134,6 +136,14 @@ export function workerNameFromTitle(title: string): string {
   return name.trim();
 }
 
+const TOOL_ACTIONS: Readonly<Record<OrchestratorToolOp, AuthorizationAction>> = {
+  list_workers: 'session.read',
+  read_worker_output: 'session.read',
+  create_worker: 'session.create',
+  message_worker: 'session.prompt',
+  stop_worker: 'session.manage',
+};
+
 /**
  * The tools of an orchestrator's agent: lists, creates, messages and stops
  * the workers of its project, and reads their recent output.
@@ -218,6 +228,21 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     // sandbox its token belongs to. One answer for "unknown" and "not yours".
     if (session?.sandbox_id !== sandboxId) {
       throw new ToolRefusal('forbidden', 'This runner may not ask for that session.');
+    }
+    if (session.role === 'orchestrator' && session.project_id !== null) {
+      const project = await this.db
+        .selectFrom('projects')
+        .select('organization_id')
+        .where('id', '=', session.project_id)
+        .executeTakeFirst();
+      if (project === undefined) throw new ToolRefusal('not_found');
+      const action = TOOL_ACTIONS[request.op];
+      const actor = await organizationActor(this.db, project.organization_id, {
+        id: session.owner_id,
+      });
+      const denial = accessDenial(actor, action);
+      if (denial !== null)
+        throw new ToolRefusal(denial === 'not_found' ? 'not_found' : 'forbidden');
     }
     switch (request.op) {
       case 'list_workers':

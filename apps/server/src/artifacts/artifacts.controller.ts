@@ -72,7 +72,11 @@ export class ArtifactsController {
    */
   @Get('artifacts')
   list(@CurrentUser() user: Me, @Query() query: unknown) {
-    return this.artifacts.list(user.id, parseInput(ArtifactListQuerySchema, query));
+    return this.artifacts.list(
+      user.id,
+      parseInput(ArtifactListQuerySchema, query),
+      user.currentOrganization?.id,
+    );
   }
 
   /**

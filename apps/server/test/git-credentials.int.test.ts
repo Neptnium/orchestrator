@@ -1,3 +1,4 @@
+import { grantTestRepository } from './repository-grant-fixtures.js';
 // Git credentials for sandboxes: `POST /api/runner/sessions/:id/git-credential`
 // in the real server, against the fake GitHub. What is checked here is what
 // keeps a credential where it belongs: who may ask, for which repository,
@@ -302,6 +303,7 @@ describe('git credentials on a server with a GitHub App', () => {
     server = await startTestServer(config, sandboxes);
     api = new ApiClient(server.url);
     await api.login();
+    await grantTestRepository(api);
     project = await api.json<Project>('POST', '/api/projects', {
       name: 'Widgets',
       repoUrl: WIDGETS_URL,
@@ -389,9 +391,11 @@ describe('git credentials on a server with a GitHub App', () => {
       expect(fake.tokens).toHaveLength(issuedBefore);
     }
 
-    // A worker without a project has no branch: it reads its repository only.
+    // A worker without a project has no branch and cannot use instance credentials.
     const loose = await attached({ name: 'no project', repoUrl: WIDGETS_URL });
-    expect((await credential(loose, { operation: 'fetch' })).status).toBe(200);
+    expect((await credential(loose, { operation: 'fetch' })).body).toMatchObject({
+      code: 'not_configured',
+    });
     expect((await credential(loose, { operation: 'push' })).body).toMatchObject({
       code: 'forbidden',
     });
@@ -456,7 +460,11 @@ describe('git credentials on a server with a GitHub App', () => {
 
     // A repository of the host the App is not installed on.
     const things = 'https://github.example/elsewhere/things.git';
-    const uninstalled = await attached({ name: 'not installed', repoUrl: things });
+    const unavailable = await api.json<Project>('POST', '/api/projects', {
+      name: 'Unavailable',
+      repoUrl: things,
+    });
+    const uninstalled = await attached({ name: 'not installed', projectId: unavailable.id });
     const refused = await credential(uninstalled, { operation: 'fetch', repoUrl: things });
     expect(GitCredentialErrorSchema.parse(refused.body)).toMatchObject({
       statusCode: 422,
@@ -1253,6 +1261,7 @@ describe('git credentials across a server restart', () => {
     try {
       const api = new ApiClient(before.url);
       await api.login();
+      await grantTestRepository(api);
       const project = await api.json<Project>('POST', '/api/projects', {
         name: 'Widgets',
         repoUrl: WIDGETS_URL,

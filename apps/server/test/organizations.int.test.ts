@@ -1,0 +1,573 @@
+import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import {
+  type CreatedInvitation,
+  DEFAULT_ORGANIZATION_NAME,
+  DEFAULT_ORGANIZATION_SLUG,
+  MAX_PENDING_INVITATIONS,
+  type Me,
+  OrganizationApiErrorSchema,
+  type OrganizationRole,
+  type OrganizationSummary,
+  type Project,
+  ROUTE_ACCESS,
+  type SessionDetail,
+} from '@app/protocol';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { isViewerStreamPath } from '../src/browser/viewer-request.js';
+import { hashToken, randomToken } from '../src/common/crypto.js';
+import { DATABASE, type Db } from '../src/db/database.js';
+import type { RunningServer } from '../src/server.js';
+import {
+  ADMIN_EMAIL,
+  ApiClient,
+  createTestDatabase,
+  FakeRunner,
+  ProjectSseReader,
+  SseReader,
+  startTestServer,
+  waitForSandboxStart,
+  StubSandboxProvider,
+  testConfig,
+  waitFor,
+} from './harness.js';
+
+const PASSWORD = 'invitation-fixture-password';
+const sandboxes = new StubSandboxProvider();
+let database: Awaited<ReturnType<typeof createTestDatabase>> | undefined;
+let server: RunningServer;
+let closeServer: (() => Promise<void>) | undefined;
+let db: Db;
+let owner: ApiClient;
+let defaultOrg: string;
+let blobDir: string | undefined;
+
+beforeAll(async () => {
+  database = await createTestDatabase();
+  const config = testConfig(database.url);
+  blobDir = config.blob.dir;
+  server = await startTestServer(config, sandboxes);
+  closeServer = () => server.close();
+  db = server.app.get<Db>(DATABASE);
+  owner = new ApiClient(server.url);
+  expect((await owner.login()).status).toBe(200);
+  const account = await owner.json<Me>('GET', '/api/auth/me');
+  defaultOrg = account.currentOrganization?.id ?? '';
+  expect(account).toMatchObject({
+    email: ADMIN_EMAIL,
+    admin: true,
+    currentOrganization: {
+      name: DEFAULT_ORGANIZATION_NAME,
+      slug: DEFAULT_ORGANIZATION_SLUG,
+      role: 'owner',
+    },
+  });
+});
+
+beforeEach(async () => {
+  await db.deleteFrom('login_attempts').execute();
+});
+
+afterAll(async () => {
+  await closeServer?.();
+  await database?.drop();
+  if (blobDir !== undefined) await rm(blobDir, { recursive: true, force: true });
+});
+
+async function org(name: string = randomUUID()): Promise<OrganizationSummary> {
+  return owner.json('POST', '/api/organizations', { name });
+}
+
+function invite(
+  id: string,
+  role: OrganizationRole,
+  email = `${randomUUID()}@example.test`,
+): Promise<CreatedInvitation> {
+  return owner.json('POST', `/api/organizations/${id}/invitations`, { email, role });
+}
+
+async function member(role: OrganizationRole, id: string): Promise<{ api: ApiClient; me: Me }> {
+  const invitation = await invite(id, role);
+  const api = new ApiClient(server.url);
+  const me = await api.json<Me>('POST', '/api/invitations/register', {
+    token: invitation.token,
+    password: PASSWORD,
+  });
+  expect((await api.login(invitation.email, PASSWORD)).status).toBe(200);
+  return { api, me };
+}
+
+async function error(response: Promise<Response>, status: number, code: string): Promise<void> {
+  const result = await response;
+  expect(result.status).toBe(status);
+  expect(OrganizationApiErrorSchema.parse(await result.json())).toMatchObject({
+    statusCode: status,
+    code,
+  });
+}
+
+it('keeps the registered Nest routes and authorization table in sync', () => {
+  interface RouteLayer {
+    route?: { path: string; methods: Record<string, boolean> };
+  }
+  const express = server.app.getHttpAdapter().getInstance() as { router: { stack: RouteLayer[] } };
+  const outside = new Set([
+    'GET /api/health',
+    'GET /api/setup',
+    'POST /api/setup',
+    'POST /api/auth/login',
+    'POST /api/auth/logout',
+    'POST /api/webhooks/github',
+    'POST /api/webhooks/github/:id',
+    'POST /api/runner/sessions/:id/artifacts',
+    'POST /api/runner/sessions/:sessionId/environment',
+    'POST /api/runner/sessions/:sessionId/agent-credential',
+    'GET /api/runner/sessions/:sessionId/attachments/:attachmentId',
+    'POST /api/runner/sessions/:sessionId/git-credential',
+  ]);
+  const actual = express.router.stack.flatMap(({ route }) =>
+    route === undefined
+      ? []
+      : Object.keys(route.methods).map((method) => `${method.toUpperCase()} ${route.path}`),
+  );
+  for (const excluded of outside) expect(actual).toContain(excluded);
+  const stream = '/api/sessions/:id/browser/stream';
+  expect(isViewerStreamPath(stream.replace(':id', randomUUID()))).toBe(true);
+  expect([...actual.filter((route) => !outside.has(route)), `GET ${stream}`].sort()).toEqual(
+    ROUTE_ACCESS.map(({ method, path }) => `${method} ${path}`).sort(),
+  );
+});
+
+it('creates unique slugs, keeps them on rename, and restricts project access even for instance admins', async () => {
+  const left = await org('Équipe locale');
+  const right = await org('Équipe locale');
+  expect([left.slug, right.slug]).toEqual(['equipe-locale', 'equipe-locale-2']);
+  await error(
+    owner.request('POST', '/api/organizations', { name: 'Another', slug: left.slug }),
+    409,
+    'slug_taken',
+  );
+  expect(
+    await owner.json('PATCH', `/api/organizations/${left.id}`, { name: 'Renamed' }),
+  ).toMatchObject({ name: 'Renamed', slug: left.slug });
+  await error(
+    owner.request('PATCH', `/api/organizations/${left.id}`, { slug: right.slug }),
+    409,
+    'slug_taken',
+  );
+
+  const { api, me } = await member('owner', left.id);
+  await error(
+    api.request('POST', '/api/organizations', { name: 'Forbidden' }),
+    403,
+    'instance_admin_required',
+  );
+  await error(api.request('GET', '/api/instance/organizations'), 403, 'instance_admin_required');
+  const project = await api.json<Project>('POST', '/api/projects', {
+    name: 'Private',
+    repoUrl: 'https://example.test/team/repo',
+  });
+  expect(project.organizationId).toBe(left.id);
+  await error(
+    api.request('DELETE', `/api/organizations/${left.id}`),
+    409,
+    'organization_not_empty',
+  );
+  await api.json(
+    'DELETE',
+    `/api/organizations/${left.id}/members/${(await owner.json<Me>('GET', '/api/auth/me')).id}`,
+    undefined,
+    [204],
+  );
+  await error(owner.request('GET', `/api/projects/${project.id}`), 404, 'not_found');
+  await error(owner.request('GET', `/api/projects?organizationId=${left.id}`), 404, 'not_found');
+  expect(await owner.json('GET', `/api/organizations/${left.id}`)).toMatchObject({
+    role: null,
+    memberCount: 1,
+  });
+  expect(await owner.json('GET', `/api/organizations/${left.id}/members`)).toMatchObject([
+    { userId: me.id, role: 'owner' },
+  ]);
+  expect(await owner.json('GET', '/api/instance/organizations')).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: left.id, role: null })]),
+  );
+  await owner.json('DELETE', `/api/organizations/${right.id}`, undefined, [204]);
+  await error(owner.request('GET', `/api/organizations/${right.id}`), 404, 'not_found');
+});
+
+it('serializes owner departures and falls back to the oldest remaining membership', async () => {
+  const first = await org();
+  const second = await org();
+  const { api, me } = await member('owner', first.id);
+  const extra = await invite(second.id, 'viewer', me.email);
+  const switched = await api.json<Me>('POST', '/api/invitations/accept', { token: extra.token });
+  expect(switched.currentOrganization?.id).toBe(second.id);
+  await error(
+    api.request('PUT', '/api/auth/me/organization', { organizationId: defaultOrg }),
+    404,
+    'not_found',
+  );
+  expect(
+    await api.json('PUT', '/api/auth/me/organization', { organizationId: first.id }),
+  ).toMatchObject({ currentOrganization: { id: first.id, role: 'owner' } });
+  const result = await Promise.all(
+    [owner, api].map((client) => client.request('POST', `/api/organizations/${first.id}/leave`)),
+  );
+  expect(result.map(({ status }) => status).sort()).toEqual([204, 409]);
+  expect(await result.find(({ status }) => status === 409)?.json()).toMatchObject({
+    code: 'last_owner',
+  });
+  const remaining = await owner.json<Array<{ userId: string; role: string }>>(
+    'GET',
+    `/api/organizations/${first.id}/members`,
+  );
+  expect(remaining).toHaveLength(1);
+  const last = remaining[0]?.userId ?? '';
+  await error(
+    owner.request('PATCH', `/api/organizations/${first.id}/members/${last}`, { role: 'member' }),
+    409,
+    'last_owner',
+  );
+  await error(
+    owner.request('DELETE', `/api/organizations/${first.id}/members/${last}`),
+    409,
+    'last_owner',
+  );
+  await owner.json('DELETE', `/api/organizations/${first.id}`, undefined, [204]);
+  expect(await api.json('GET', '/api/auth/me')).toMatchObject({
+    currentOrganization: { id: second.id },
+  });
+  await owner.json('DELETE', `/api/organizations/${second.id}`, undefined, [204]);
+  expect(await api.json('GET', '/api/auth/me')).toMatchObject({ currentOrganization: null });
+});
+
+it('selects a surviving membership when two of the account’s organizations are deleted concurrently', async () => {
+  const oldest = await org();
+  const next = await org();
+  const last = await org();
+  const { api, me } = await member('viewer', oldest.id);
+  for (const organization of [last, next]) {
+    const invitation = await invite(organization.id, 'viewer', me.email);
+    await api.json('POST', '/api/invitations/accept', { token: invitation.token });
+  }
+  expect(await api.json('GET', '/api/auth/me')).toMatchObject({
+    currentOrganization: { id: next.id },
+  });
+  await Promise.all(
+    [next, last].map(({ id }) =>
+      owner.json('DELETE', `/api/organizations/${id}`, undefined, [204]),
+    ),
+  );
+  expect(await api.json('GET', '/api/auth/me')).toMatchObject({
+    currentOrganization: { id: oldest.id },
+  });
+});
+
+it('issues one-time hashed invitations and checks expiry, account, and email errors in order', async () => {
+  const target = await org();
+  const invited = await invite(target.id, 'member');
+  const { token, email } = invited;
+  expect(new URL(invited.url).hash).toBe(`#${token}`);
+  const stored = await db
+    .selectFrom('organization_invitations')
+    .selectAll()
+    .where('id', '=', invited.id)
+    .executeTakeFirstOrThrow();
+  expect(stored.token_hash).toBe(hashToken(token));
+  const listed = await owner.json<Array<Record<string, unknown>>>(
+    'GET',
+    `/api/organizations/${target.id}/invitations`,
+  );
+  expect(listed).toMatchObject([{ id: invited.id, status: 'pending' }]);
+  expect(listed[0]).not.toHaveProperty('token');
+  expect(listed[0]).not.toHaveProperty('tokenHash');
+  expect(listed[0]).not.toHaveProperty('url');
+  expect(await owner.json('POST', '/api/invitations/preview', { token })).toMatchObject({
+    email,
+    accountExists: false,
+  });
+  await error(
+    owner.request('POST', '/api/invitations/accept', { token }),
+    403,
+    'invitation_email_mismatch',
+  );
+  const attempts = await Promise.all(
+    [1, 2].map(() =>
+      owner.request('POST', '/api/invitations/register', { token, password: PASSWORD }),
+    ),
+  );
+  expect(attempts.map(({ status }) => status).sort()).toEqual([200, 410]);
+  expect(attempts.find(({ status }) => status === 200)?.headers.get('set-cookie')).toContain(
+    'HttpOnly',
+  );
+  expect(await attempts.find(({ status }) => status === 410)?.json()).toMatchObject({
+    code: 'invitation_used',
+  });
+  await error(
+    owner.request('POST', `/api/organizations/${target.id}/invitations`, { email, role: 'viewer' }),
+    409,
+    'already_member',
+  );
+
+  const other = await org();
+  const first = await invite(other.id, 'viewer', email);
+  const second = await invite(other.id, 'member', email);
+  await error(
+    owner.request('POST', '/api/invitations/preview', { token: first.token }),
+    410,
+    'invitation_revoked',
+  );
+  expect(
+    await owner.json('POST', '/api/invitations/preview', { token: second.token }),
+  ).toMatchObject({ accountExists: true });
+  await error(
+    owner.request('POST', '/api/invitations/register', { token: second.token, password: PASSWORD }),
+    409,
+    'account_exists',
+  );
+  await db
+    .updateTable('organization_invitations')
+    .set({ expires_at: sql<Date>`now() - interval '1 second'` })
+    .where('id', '=', second.id)
+    .execute();
+  await error(
+    owner.request('POST', '/api/invitations/accept', { token: second.token }),
+    410,
+    'invitation_expired',
+  );
+  await error(
+    owner.request('POST', '/api/invitations/preview', { token: randomToken() }),
+    404,
+    'invitation_not_found',
+  );
+  await error(
+    owner.request('POST', '/api/invitations/preview', { token: randomToken() }),
+    404,
+    'invitation_not_found',
+  );
+  const limited = await owner.request('POST', '/api/invitations/preview', { token: randomToken() });
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get('retry-after')).toBe('60');
+});
+
+it('protects owner invitations from admins, including replacement, and makes revocation repeatable', async () => {
+  const target = await org();
+  const { api } = await member('admin', target.id);
+  const pending = await invite(target.id, 'owner');
+  const list = `/api/organizations/${target.id}/invitations`;
+  await error(api.request('DELETE', `${list}/${pending.id}`), 403, 'role_required');
+  await error(
+    api.request('POST', list, { email: pending.email, role: 'viewer' }),
+    403,
+    'role_required',
+  );
+  expect(
+    await owner.json('POST', '/api/invitations/preview', { token: pending.token }),
+  ).toMatchObject({ role: 'owner' });
+  await owner.json('DELETE', `${list}/${pending.id}`, undefined, [204]);
+  await owner.json('DELETE', `${list}/${pending.id}`, undefined, [204]);
+  await error(
+    owner.request('POST', '/api/invitations/preview', { token: pending.token }),
+    410,
+    'invitation_revoked',
+  );
+});
+
+it('shares project work with members, blocks viewer writes and raw reads, and closes open streams on removal', async () => {
+  const target = await org();
+  const { api, me } = await member('viewer', target.id);
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Shared',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId: target.id,
+  });
+  const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Shared session',
+    projectId: project.id,
+  });
+  const projectPath = `/api/projects/${project.id}`;
+  const sessionPath = `/api/sessions/${session.id}`;
+  expect(await api.json('GET', '/api/projects')).toMatchObject([
+    { id: project.id, organizationId: target.id },
+  ]);
+  expect(await api.json('GET', '/api/sessions')).toMatchObject([{ id: session.id }]);
+  expect(await api.json('GET', sessionPath)).toMatchObject({ id: session.id });
+  for (const [method, path, body] of [
+    ['PATCH', projectPath, { name: 'Changed' }],
+    ['POST', '/api/sessions', { name: 'New', projectId: project.id }],
+    ['POST', `${sessionPath}/prompts`, { text: 'Start' }],
+    ['PATCH', sessionPath, { title: 'Changed' }],
+    ['DELETE', sessionPath, undefined],
+    ['GET', `${sessionPath}/workspace/tree`, undefined],
+    ['GET', `${projectPath}/environment`, undefined],
+    ['POST', `${sessionPath}/browser/commands`, {}],
+  ] as const) {
+    await error(api.request(method, path, body), 403, 'role_required');
+  }
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(owner, session.id);
+  const runner = new FakeRunner(server.url, sandboxId, sandboxes.tokenOf(sandboxId));
+  await runner.connect([], ['browser']);
+  const sessionStream = new SseReader();
+  const projectStream = new ProjectSseReader();
+  try {
+    await sessionStream.open(`${server.url}${sessionPath}/stream`, api.cookieHeader);
+    await projectStream.open(`${server.url}${projectPath}/stream`, api.cookieHeader);
+    const change = `/api/organizations/${target.id}/members/${me.id}`;
+    await owner.json('PATCH', change, { role: 'member' });
+    expect(await api.json('PATCH', sessionPath, { title: 'Member edit' })).toMatchObject({
+      title: 'Member edit',
+    });
+    const ws = new WebSocket(server.url.replace(/^http/, 'ws') + `${sessionPath}/browser/stream`, {
+      headers: { cookie: api.cookieHeader, origin: server.url },
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+      const start = await waitFor(
+        () =>
+          runner.received.find(
+            (message) =>
+              message.type === 'browser.request' && message.request.op === 'screencast_start',
+          ),
+        'browser start',
+      );
+      if (start.type !== 'browser.request') throw new Error('Expected browser request');
+      runner.send({
+        type: 'browser.response',
+        requestId: start.requestId,
+        sessionId: session.id,
+        result: { status: 'ok' },
+      });
+      const closed = new Promise<number>((resolve) => ws.once('close', resolve));
+      await owner.json('PATCH', change, { role: 'viewer' });
+      expect(await closed).toBe(1008);
+    } finally {
+      ws.terminate();
+    }
+    await owner.json('DELETE', change, undefined, [204]);
+    await waitFor(
+      () => Promise.resolve(sessionStream.ended && projectStream.ended ? true : undefined),
+      'both streams ended',
+    );
+    await error(api.request('GET', sessionPath), 404, 'not_found');
+    expect(await owner.json('GET', sessionPath)).toMatchObject({ id: session.id });
+  } finally {
+    await sessionStream.close();
+    await projectStream.close();
+    await runner.close();
+  }
+});
+
+it('limits pending invitations while allowing replacement and preserving an already-member token', async () => {
+  const target = await org();
+  const me = await owner.json<Me>('GET', '/api/auth/me');
+  const pending = await invite(target.id, 'viewer');
+  const api = new ApiClient(server.url);
+  await api.json('POST', '/api/invitations/register', { token: pending.token, password: PASSWORD });
+  expect((await api.login(pending.email, PASSWORD)).status).toBe(200);
+  const other = await org();
+  const invited = await invite(other.id, 'member', pending.email);
+  const account = await api.json<Me>('GET', '/api/auth/me');
+  await db
+    .insertInto('organization_members')
+    .values({
+      organization_id: other.id,
+      user_id: account.id,
+      role: 'viewer',
+    })
+    .execute();
+  await error(
+    api.request('POST', '/api/invitations/accept', { token: invited.token }),
+    409,
+    'already_member',
+  );
+  expect(
+    await owner.json('POST', '/api/invitations/preview', { token: invited.token }),
+  ).toMatchObject({ email: pending.email });
+  await error(
+    owner.request('DELETE', `/api/organizations/${target.id}/invitations/${pending.id}`),
+    410,
+    'invitation_used',
+  );
+
+  await db
+    .insertInto('organization_invitations')
+    .values(
+      Array.from({ length: MAX_PENDING_INVITATIONS - 1 }, (_, index) => ({
+        id: randomUUID(),
+        organization_id: other.id,
+        email: `pending-${index}@example.test`,
+        role: 'viewer' as const,
+        token_hash: hashToken(randomToken()),
+        invited_by: me.id,
+        expires_at: sql<Date>`now() + interval '1 day'`,
+      })),
+    )
+    .execute();
+  await error(
+    owner.request('POST', `/api/organizations/${other.id}/invitations`, {
+      email: 'overflow@example.test',
+      role: 'member',
+    }),
+    409,
+    'limit_reached',
+  );
+  const replacement = await invite(other.id, 'member', 'pending-0@example.test');
+  expect(replacement).toMatchObject({ email: 'pending-0@example.test', status: 'pending' });
+});
+
+it('scopes artifacts by their session ahead of the current organization and hides content from viewers', async () => {
+  const source = await org();
+  const { api, me } = await member('viewer', source.id);
+  const unrelated = await org();
+  const link = await invite(unrelated.id, 'viewer', me.email);
+  await api.json('POST', '/api/invitations/accept', { token: link.token });
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Artifacts',
+    repoUrl: 'https://example.test/team/repo',
+    organizationId: source.id,
+  });
+  const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Artifact producer',
+    projectId: project.id,
+  });
+  const id = randomUUID();
+  await db
+    .insertInto('artifacts')
+    .values({
+      id,
+      session_id: session.id,
+      request_id: randomUUID(),
+      name: 'report.txt',
+      media_type: 'text/plain',
+      size: 2,
+      sha256: hashToken('ok'),
+    })
+    .execute();
+  expect(await api.json('GET', '/api/artifacts')).toMatchObject({ artifacts: [] });
+  expect(await api.json('GET', `/api/artifacts?organizationId=${source.id}`)).toMatchObject({
+    artifacts: [{ id }],
+  });
+  expect(await api.json('GET', `/api/artifacts?sessionId=${session.id}`)).toMatchObject({
+    artifacts: [{ id }],
+  });
+  expect(
+    (
+      await api.request(
+        'GET',
+        `/api/artifacts?sessionId=${session.id}&organizationId=${unrelated.id}`,
+      )
+    ).status,
+  ).toBe(400);
+  expect(
+    (await api.request('GET', `/api/artifacts?sessionId=${session.id}&projectId=none`)).status,
+  ).toBe(400);
+  expect(await api.json('GET', `/api/artifacts/${id}`)).toMatchObject({ id });
+  await error(api.request('GET', `/api/artifacts/${id}/content`), 403, 'role_required');
+  await error(api.request('DELETE', `/api/artifacts/${id}`), 403, 'role_required');
+});

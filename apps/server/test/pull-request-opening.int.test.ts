@@ -1,3 +1,4 @@
+import { grantTestRepository } from './repository-grant-fixtures.js';
 // Branches and pull requests of worker sessions, in the real server against
 // the fake GitHub and a scripted runner: the branch a runner is told, what
 // it reports back, and the pull request the server opens for the agent
@@ -333,6 +334,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     server.app.get(PullRequestSyncService).stop();
     api = new ApiClient(server.url);
     await api.login();
+    await grantTestRepository(api);
     project = await api.json<Project>('POST', '/api/projects', {
       name: 'Widgets',
       repoUrl: WIDGETS_URL,

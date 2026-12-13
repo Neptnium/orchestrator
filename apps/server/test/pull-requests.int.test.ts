@@ -1,3 +1,4 @@
+import { grantTestRepository } from './repository-grant-fixtures.js';
 // The pull request of a working session, end to end inside the real server:
 // discovery on the session's branch, the copy kept in Postgres and its
 // mapping onto the protocol's enums, conditional reads, backoff, the three
@@ -413,6 +414,7 @@ beforeAll(async () => {
   });
   sandboxes = new StubSandboxProvider();
   stack = await boot();
+  await grantTestRepository(stack.api);
   project = await stack.api.json<Project>('POST', '/api/projects', {
     name: 'widgets',
     repoUrl: REPO_URL,
@@ -969,7 +971,7 @@ describe('discovery and the stored copy', () => {
       display_name: 'late',
       status: 'connected' as const,
       status_reason: null,
-      details: JSON.stringify({}),
+      details: JSON.stringify({ appId: connectionId }),
       capabilities: JSON.stringify(['change_requests']),
       limitations: JSON.stringify([]),
       reach: null,
@@ -983,6 +985,7 @@ describe('discovery and the stored copy', () => {
       expect(retryIn(unserved)).toBeGreaterThan(30_000);
     });
     try {
+      await grantTestRepository(stack.api, connectionId, 'acme/tool');
       const stored = await stack.db
         .selectFrom('source_control_connections')
         .select('updated_at')
@@ -1030,13 +1033,14 @@ describe('discovery and the stored copy', () => {
         display_name: 'legacy',
         status: 'connected',
         status_reason: null,
-        details: JSON.stringify({}),
+        details: JSON.stringify({ appId: connectionId }),
         capabilities: JSON.stringify(['change_requests']),
         limitations: JSON.stringify([]),
         reach: null,
       })
       .execute();
     try {
+      await grantTestRepository(stack.api, connectionId, 'acme/tool');
       await stack.sync.tick();
       await settle(session.id);
       // Read through the connection (it has no key: its client is refused).
@@ -1070,13 +1074,14 @@ describe('discovery and the stored copy', () => {
         display_name: 'checks only',
         status: 'connected',
         status_reason: null,
-        details: JSON.stringify({}),
+        details: JSON.stringify({ appId: connectionId }),
         capabilities: JSON.stringify(['checks']),
         limitations: JSON.stringify([]),
         reach: null,
       })
       .execute();
     try {
+      await grantTestRepository(stack.api, connectionId, 'acme/tool');
       await stack.sync.tick();
       expect(await existingRow(session.id)).toMatchObject({
         sync_error_kind: 'unsupported',

@@ -1,3 +1,4 @@
+import { projectMembership } from '../organizations/resource-membership.js';
 import {
   Inject,
   Injectable,
@@ -296,7 +297,13 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
     ) {
       return null;
     }
-    if (await this.commands.findDetach(tx, parent.id)) return null;
+    const project = await tx
+      .selectFrom('projects')
+      .select('id')
+      .where('id', '=', parent.project_id)
+      .where(projectMembership(parent.owner_id))
+      .executeTakeFirst();
+    if (project === undefined || (await this.commands.findDetach(tx, parent.id))) return null;
     const sandbox = await tx
       .selectFrom('sandboxes')
       .select('runner_capabilities')
@@ -311,7 +318,8 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
       source?.kind === 'worker_waiting' && source.sessionId === worker.id;
     if ((await this.queuedSources(tx, parent.id)).some(noticed)) return null;
     const notificationId =
-      wait.reason === 'needs_input' && wait.event.type === 'permission.requested'
+      wait.reason === 'needs_input' &&
+      wait.event.type === 'permission.requested'
         ? await this.notifications.needsInputNotificationId(tx, {
             workerSessionId: worker.id,
             ownerId: worker.owner_id,

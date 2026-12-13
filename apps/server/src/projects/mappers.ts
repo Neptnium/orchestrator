@@ -10,6 +10,7 @@ import type { ProjectRow } from '../db/schema.js';
 export function toProject(row: ProjectRow): Project {
   return {
     id: row.id,
+    organizationId: row.organization_id,
     name: row.name,
     repoUrl: row.repo_url,
     defaultBranch: row.default_branch,

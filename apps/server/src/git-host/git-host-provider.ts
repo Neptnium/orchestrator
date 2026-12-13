@@ -6,6 +6,8 @@ export const GIT_HOST_PROVIDER = Symbol('GIT_HOST_PROVIDER');
 
 /** Names a repository on the git host. */
 export interface RepositoryRef {
+  /** Provider repository id when the caller pinned a resolved repository. */
+  id?: string;
   /** Account (user or organisation) owning the repository. */
   owner: string;
   /** Repository name, without the owner. */
@@ -57,6 +59,8 @@ export interface GitHostCallOptions {
 
 /** Asks for a credential limited to one repository. */
 export interface RepositoryCredentialRequest extends GitHostCallOptions {
+  /** Rechecks the canonical path the provider resolved immediately before minting. */
+  authorizeRepository?: (repository: RepositoryRef) => void;
   /** The one repository the credential is valid for. */
   repository: RepositoryRef;
   /** Permissions of the credential; at least one. */

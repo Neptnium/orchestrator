@@ -31,12 +31,14 @@ import type {
   ProjectSettingsInput,
   ProjectSandboxImage,
   SandboxBuildLog,
+  OrganizationRole,
   SandboxStatus,
   SessionActivity,
   SessionAutomation,
   SessionRole,
   SessionStatus,
   SourceControlAccountReach,
+  SourceControlRepository,
   SourceControlLimitation,
 } from '@app/protocol';
 import type { UsageReportsTable } from '../usage/usage-projection.js';
@@ -70,6 +72,60 @@ export interface UsersTable {
   /** scrypt hash (`password.ts`); null for an account created by a single sign-on, which has no password. */
   password_hash: string | null;
   created_at: GeneratedTimestamp;
+  instance_admin: Generated<boolean>;
+  current_organization_id: Generated<string | null>;
+}
+
+/** Table `organizations`. */
+export interface OrganizationsTable {
+  id: string;
+  name: string;
+  slug: string;
+  created_at: GeneratedTimestamp;
+}
+
+/** Table `organization_members`, keyed by organization and account. */
+export interface OrganizationMembersTable {
+  organization_id: string;
+  user_id: string;
+  role: OrganizationRole;
+  created_at: GeneratedTimestamp;
+}
+
+/** Table `organization_invitations`. Only the digest of a token is stored. */
+export interface OrganizationInvitationsTable {
+  id: string;
+  organization_id: string;
+  email: string;
+  role: OrganizationRole;
+  token_hash: string;
+  invited_by: string | null;
+  created_at: GeneratedTimestamp;
+  expires_at: Timestamp;
+  accepted_at: Generated<Date | null>;
+  accepted_by: Generated<string | null>;
+  revoked_at: Generated<Date | null>;
+}
+
+/** Table `repository_grants`, including grants on environment connections. */
+export interface RepositoryGrantsTable {
+  id: string;
+  organization_id: string;
+  connection_id: string;
+  connection_identity: string;
+  pattern: string;
+  created_by: string | null;
+  created_at: GeneratedTimestamp;
+}
+
+/** Per-project progress of the one-time repository grant backfill. */
+export interface RepositoryGrantMigrationTable {
+  project_id: string;
+  candidates: ColumnType<
+    Array<{ id: string; identity: string; stored: SourceControlRepository }> | null,
+    string | undefined,
+    string
+  >;
 }
 
 /** Table `auth_sessions`: login sessions; only the SHA-256 of the cookie token is stored. */
@@ -87,9 +143,10 @@ export interface LoginAttemptsTable {
   expires_at: Timestamp;
 }
 
-/** Table `projects`: a repository and its settings, owned by one user. */
+/** Table `projects`: an organization repository and its settings. */
 export interface ProjectsTable {
   id: string;
+  organization_id: string;
   owner_id: string;
   name: string;
   /** Repository every session of the project clones; never changes. */
@@ -373,6 +430,8 @@ export interface GitCredentialIssuancesTable {
   /** The provider's project the token belongs to, with `provider_token_id`. */
   provider_project_id: ColumnType<string | null, string | null | undefined, string | null>;
   /** When the provider itself stops accepting the token, when it differs from `token_expires_at`. */
+  organization_id: Generated<string | null>;
+  canonical_repository: Generated<string | null>;
   provider_expires_at: ColumnType<
     Date | null,
     Date | string | null | undefined,
@@ -397,6 +456,7 @@ export interface GitCredentialIssuancesTable {
  * can. JSON columns are written as JSON text and read parsed.
  */
 export interface SourceControlConnectionsTable {
+  authorization_revision: Generated<string | null>;
   id: string;
   provider: string;
   vcs: string;
@@ -681,6 +741,7 @@ export interface CuesTable {
  * project: `cron` and `time_zone` for a schedule, or `event_trigger`.
  */
 export interface AutomationsTable {
+  created_by: string;
   id: string;
   project_id: string;
   name: string;
@@ -703,6 +764,7 @@ export interface AutomationsTable {
 
 /** Durable reservation and result of an automation firing. */
 export interface AutomationRunsTable {
+  run_as: Generated<string | null>;
   id: string;
   automation_id: string;
   position: Generated<string>;
@@ -803,6 +865,11 @@ export interface Database extends NotificationTables {
   automation_review_states: AutomationReviewStatesTable;
   artifacts: ArtifactsTable;
   users: UsersTable;
+  organizations: OrganizationsTable;
+  organization_members: OrganizationMembersTable;
+  organization_invitations: OrganizationInvitationsTable;
+  repository_grants: RepositoryGrantsTable;
+  repository_grant_migration: RepositoryGrantMigrationTable;
   projects: ProjectsTable;
   auth_sessions: AuthSessionsTable;
   login_attempts: LoginAttemptsTable;

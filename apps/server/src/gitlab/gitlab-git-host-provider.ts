@@ -269,6 +269,7 @@ export class GitLabGitHostProvider implements GitHostProvider {
       'project',
     );
     const repository = repositoryRefOf(project.path_with_namespace);
+    request.authorizeRepository?.(repository);
     const expiry = gitLabTokenExpiry(this.now());
     const expiresAt = new Date(this.now() + GITLAB_SANDBOX_TOKEN_LIFETIME_MS);
     const projectId = String(project.id);
@@ -1019,6 +1020,7 @@ function tokenPath(token: ProviderTokenRef): string {
  * @throws GitHostError `validation` for a path GitLab cannot have.
  */
 function projectPath(repository: RepositoryRef): string {
+  if (repository.id !== undefined && /^\d+$/.test(repository.id)) return repository.id;
   const segments = [...repository.owner.split('/'), repository.name];
   const valid =
     segments.length >= 2 &&

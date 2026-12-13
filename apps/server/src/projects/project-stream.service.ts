@@ -1,4 +1,5 @@
 import type { AuthedRequest } from '../auth/auth.guard.js';
+import { OrganizationAccess, routeAction } from '../organizations/organization-access.js';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { NO_PROJECT, type ProjectScope } from '@app/protocol';
 import type { Response } from 'express';
@@ -27,6 +28,7 @@ export class ProjectStreamService {
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(OrganizationAccess) private readonly organizations: OrganizationAccess,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('project-stream');
@@ -49,12 +51,14 @@ export class ProjectStreamService {
     scope: ProjectScope,
   ): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
-    const authorized =
-      request.bearerStillValid ??
-      (async () =>
-        token !== undefined &&
-        token !== '' &&
-        (await this.auth.userForToken(token))?.id === actor.id);
+    const authorized = async (): Promise<boolean> => {
+      const user = request.bearerStillValid !== undefined
+        ? ((await request.bearerStillValid()) ? request.user : undefined)
+        : (token === undefined || token === '' ? undefined : await this.auth.userForToken(token));
+      if (user?.id !== actor.id) return false;
+      if (scope !== 'none') await this.organizations.checkProject(user, scope, routeAction('/api/projects/:scope/stream'));
+      return true;
+    };
     if (request.bearerStillValid === undefined && (token === undefined || token === '')) {
       throw new UnauthorizedException();
     }

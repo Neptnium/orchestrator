@@ -10,6 +10,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   Req,
   Res,
 } from '@nestjs/common';
@@ -18,6 +19,7 @@ import {
   type Board,
   CreateProjectRequestSchema,
   IdSchema,
+  OrganizationFilterQuerySchema,
   type Me,
   type Project,
   ProjectScopeSchema,
@@ -111,8 +113,8 @@ export function repositoryAddress(repoUrl: string): string | undefined {
 
 /**
  * Projects REST API, board and project stream. Every route requires a login
- * session; another user's project is "not found". Creations and changes are
- * recorded in the audit log.
+ * session and membership in the project's organization. Creations and changes
+ * are recorded in the audit log.
  */
 @Controller('api/projects')
 export class ProjectsController {
@@ -128,11 +130,15 @@ export class ProjectsController {
    * Lists the user's projects, archived ones included.
    *
    * @param user - Authenticated user.
+   * @param query - Optional explicit organization filter.
    * @returns `Project[]`, by name.
    */
   @Get()
-  list(@CurrentUser() user: Me): Promise<Project[]> {
-    return this.projects.list(user);
+  list(@CurrentUser() user: Me, @Query() query: unknown): Promise<Project[]> {
+    return this.projects.list(
+      user,
+      parseInput(OrganizationFilterQuerySchema, query).organizationId,
+    );
   }
 
   /**

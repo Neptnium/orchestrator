@@ -55,6 +55,7 @@ import { SourceControlSecrets } from './source-control/source-control-secrets.js
 import { EgressService } from './egress/egress.service.js';
 import { SsoProvidersService } from './sso/sso-providers.service.js';
 import { SourceControlService } from './source-control/source-control.service.js';
+import { RepositoryGrantMigration } from './organizations/repository-grant-migration.js';
 import { GitLabTokenRevocations } from './gitlab/gitlab-token-revocations.service.js';
 
 const CONTENT_SECURITY_POLICY = [
@@ -170,6 +171,7 @@ export async function startServer(
   await app.get(IssueTrackersService).start();
   await app.get(SsoProvidersService).start();
   await app.get(WebhooksService).rotateKeys();
+  await app.get(RepositoryGrantMigration).seed();
   const jobs = app.get(JobsService);
   await jobs.start();
   await modelGateway.start();

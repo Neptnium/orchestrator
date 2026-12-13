@@ -11,13 +11,15 @@ import { hashToken, randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import {
+  AuthService,
   consumeAuthAttempt,
   LoginThrottledException,
   type LoginResult,
   MAX_ACTIVE_LOGIN_CHECKS,
 } from './auth.service.js';
+import { createFirstAccount, lockUsers } from '../organizations/organization-store.js';
 import { hashPassword } from './password.js';
 import { newPasswordProblem } from './password-reset.js';
 
@@ -87,6 +89,7 @@ export class SetupService {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(AuthService) private readonly auth: AuthService,
   ) {
     this.logger = logger.child('setup');
   }
@@ -192,34 +195,18 @@ export class SetupService {
     }
 
     const email = input.email.toLowerCase();
-    const session = randomToken();
-    const expiresAt = new Date(Date.now() + this.config.sessionTtlHours * 3600_000);
     const id = randomUUID();
-    await this.db.transaction().execute(async (tx) => {
+    const result = await this.db.transaction().execute(async (tx) => {
       await lockUsers(tx);
       if (!(await this.isNeeded(tx))) throw new SetupUnavailableException();
       checkToken(await readToken(tx, true), presented);
-      await tx.insertInto('users').values({ id, email, password_hash: passwordHash }).execute();
+      await createFirstAccount(tx, id, email, passwordHash);
       await tx.deleteFrom('setup_tokens').execute();
-      await tx
-        .insertInto('auth_sessions')
-        .values({ token_hash: hashToken(session), user_id: id, expires_at: expiresAt })
-        .execute();
+      return this.auth.openSession(tx, id);
     });
     this.logger.info('first admin created on the setup page', { email });
-    return { user: { id, email }, token: session, expiresAt };
+    return result;
   }
-}
-
-/**
- * Blocks every other insert, update and delete on `users` (and every other
- * holder of this lock) until the transaction ends. Reads, and logins (which
- * take row share locks), are not blocked.
- *
- * @param tx - Transaction.
- */
-async function lockUsers(tx: Tx): Promise<void> {
-  await sql`lock table users in share row exclusive mode`.execute(tx);
 }
 
 /**

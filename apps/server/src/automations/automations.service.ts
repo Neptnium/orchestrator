@@ -1,3 +1,4 @@
+import { projectMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
@@ -41,13 +42,21 @@ export class AutomationsService {
    * Lists the user's automations across projects or for a single owned project.
    * @param ownerId - Authenticated user.
    * @param projectId - Optional project scope.
+   * @param organizationId - Selected organization for a list without a project.
    * @returns Definitions by name.
    */
-  async list(ownerId: string, projectId?: string): Promise<AutomationList> {
+  async list(
+    ownerId: string,
+    projectId?: string,
+    organizationId: string | null = null,
+  ): Promise<AutomationList> {
     let owned = this.owned(this.db, ownerId);
     if (projectId !== undefined) {
       await this.projects.requireOwned({ id: ownerId }, projectId);
       owned = owned.where('project_id', '=', projectId);
+    } else {
+      if (organizationId === null) return [];
+      owned = owned.where('projects.organization_id', '=', organizationId);
     }
     const rows = await owned.orderBy('automations.name').orderBy('automations.id').execute();
     return Promise.all(rows.map((row) => this.toAutomation(row)));
@@ -93,6 +102,7 @@ export class AutomationsService {
         .values({
           id: randomUUID(),
           project_id: projectId,
+          created_by: ownerId,
           name: request.name,
           prompt: request.prompt,
           cron: request.schedule?.cron ?? null,
@@ -187,7 +197,7 @@ export class AutomationsService {
     return db
       .selectFrom('automations')
       .innerJoin('projects', 'projects.id', 'automations.project_id')
-      .where('projects.owner_id', '=', ownerId)
+      .where(projectMembership(ownerId))
       .selectAll('automations')
       .select('projects.archived_at');
   }

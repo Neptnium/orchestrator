@@ -10,11 +10,14 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { type Me, personalTokenRouteScope } from '@app/protocol';
+import { type Me, personalTokenRouteScope, ROUTE_ACCESS } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { OrganizationAccess } from '../organizations/organization-access.js';
 import { PersonalTokensService } from '../public-api/personal-tokens.service.js';
 import { AuthService, LoginThrottledException, SESSION_COOKIE } from './auth.service.js';
+
+const routes = new Map(ROUTE_ACCESS.map((rule) => [`${rule.method} ${rule.path}`, rule]));
 
 const PUBLIC_KEY = 'orch:public';
 const BODYLESS_MUTATION_KEY = 'orch:bodyless-mutation';
@@ -69,6 +72,7 @@ export class AuthGuard implements CanActivate {
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(PersonalTokensService) private readonly tokens: PersonalTokensService,
+    @Inject(OrganizationAccess) private readonly organizations: OrganizationAccess,
   ) {}
 
   /**
@@ -111,6 +115,7 @@ export class AuthGuard implements CanActivate {
           scope,
           request.socket.remoteAddress ?? 'unknown',
         );
+        await this.authorizeRoute(request, user);
         request.user = user;
         request.bearerStillValid = () => this.tokens.isActive(tokenId, user.id, scope);
       } catch (error) {
@@ -125,8 +130,17 @@ export class AuthGuard implements CanActivate {
     if (token === undefined || token === '') throw new UnauthorizedException();
     const user = await this.auth.userForToken(token);
     if (user === null) throw new UnauthorizedException();
+    await this.authorizeRoute(request, user);
     request.user = user;
     return true;
+  }
+
+  private async authorizeRoute(request: Request, user: Me): Promise<void> {
+    const route = request.route as { path: string };
+    const method = request.method === 'HEAD' ? 'GET' : request.method;
+    const rule = routes.get(`${method} ${route.path}`);
+    if (rule === undefined) throw new Error(`Missing access rule for ${method} ${route.path}`);
+    await this.organizations.checkRoute(rule, request, user);
   }
 }
 

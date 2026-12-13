@@ -1,4 +1,5 @@
 import type { AuthedRequest } from '../auth/auth.guard.js';
+import { OrganizationAccess, routeAction } from '../organizations/organization-access.js';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { SSE_EVENT_NAMES } from '@app/protocol';
 import type { Response } from 'express';
@@ -48,6 +49,7 @@ export class SessionStreamService {
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(OrganizationAccess) private readonly organizations: OrganizationAccess,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
@@ -75,10 +77,14 @@ export class SessionStreamService {
     actor: Actor,
   ): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
-    const authorized =
-      request.bearerStillValid ??
-      (async () =>
-        token !== undefined && token !== '' && (await this.auth.userForToken(token)) !== null);
+    const authorized = async (): Promise<boolean> => {
+      const user = request.bearerStillValid !== undefined
+        ? ((await request.bearerStillValid()) ? request.user : undefined)
+        : (token === undefined || token === '' ? undefined : await this.auth.userForToken(token));
+      if (user?.id !== actor.id) return false;
+      await this.organizations.checkSession(user, sessionId, routeAction('/api/sessions/:id/stream'));
+      return true;
+    };
     if (request.bearerStillValid === undefined && (token === undefined || token === '')) {
       throw new UnauthorizedException();
     }

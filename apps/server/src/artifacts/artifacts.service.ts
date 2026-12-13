@@ -1,3 +1,4 @@
+import { projectMembership, sessionMembership } from '../organizations/resource-membership.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -190,20 +191,26 @@ export class ArtifactsService {
    * Reads a page of artifacts belonging to a user.
    * @param ownerId - Authenticated user.
    * @param query - Scope and pagination.
+   * @param currentOrganizationId - Default organization when no filter is provided.
    * @returns Artifacts and whether another page exists.
    */
   async list(
     ownerId: string,
     query: z.output<typeof ArtifactListQuerySchema>,
+    currentOrganizationId: string | null = null,
   ): Promise<ArtifactPage> {
-    let owned = this.owned(ownerId);
+    const organization =
+      query.projectId === undefined && query.sessionId === undefined
+        ? (query.organizationId ?? currentOrganizationId)
+        : undefined;
+    let owned = this.owned(ownerId, organization);
     if (query.projectId === 'none') owned = owned.where('sessions.project_id', 'is', null);
     else if (query.projectId !== undefined) {
       const project = await this.db
         .selectFrom('projects')
         .select('id')
         .where('id', '=', query.projectId)
-        .where('owner_id', '=', ownerId)
+        .where(projectMembership(ownerId))
         .executeTakeFirst();
       if (project === undefined) throw new NotFoundException('Project not found');
       owned = owned.where('sessions.project_id', '=', query.projectId);
@@ -213,7 +220,7 @@ export class ArtifactsService {
         .selectFrom('sessions')
         .select('id')
         .where('id', '=', query.sessionId)
-        .where('owner_id', '=', ownerId)
+        .where(sessionMembership(ownerId))
         .executeTakeFirst();
       if (session === undefined) throw new NotFoundException('Session not found');
       owned = owned.where('artifacts.session_id', '=', query.sessionId);
@@ -283,7 +290,7 @@ export class ArtifactsService {
         .where(
           'session_id',
           'in',
-          tx.selectFrom('sessions').select('id').where('owner_id', '=', ownerId),
+          tx.selectFrom('sessions').select('id').where(sessionMembership(ownerId)),
         )
         .returning('session_id')
         .executeTakeFirst();
@@ -311,10 +318,10 @@ export class ArtifactsService {
     if (count >= MAX_ARTIFACTS_PER_SESSION) throw uploadError('limit_reached');
   }
 
-  private owned(ownerId: string) {
+  private owned(ownerId: string, organizationId?: string | null) {
     return this.db
       .selectFrom('artifacts')
       .innerJoin('sessions', 'sessions.id', 'artifacts.session_id')
-      .where('sessions.owner_id', '=', ownerId);
+      .where(sessionMembership(ownerId, organizationId));
   }
 }

@@ -1,12 +1,24 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  grantedSourceControlMatches,
+  isRepositoryGranted,
   rankSourceControlConnections,
+  repositoryFromPath,
+  type RepositoryGrantRule,
   type SourceControlCoverage,
   type SourceControlRepository,
 } from '@app/protocol';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
-import { GitHostError, type GitHostProvider } from '../git-host/git-host-provider.js';
+import {
+  grantableConnection,
+  grantsByOrganization,
+} from '../organizations/repository-grant-store.js';
+import {
+  GitHostError,
+  type GitHostProvider,
+  type Repository,
+} from '../git-host/git-host-provider.js';
 import { UnconfiguredGitHostProvider } from '../git-host/unconfigured-git-host-provider.js';
 import {
   SOURCE_CONTROL_PROVIDER_KITS,
@@ -45,20 +57,25 @@ export interface SourceControlRecordMatch {
  *
  * @param repoUrl - Repository URL of a project or session.
  * @param records - Connections, from {@link SourceControlRegistry.connections}.
+ * @param grants - Rules restricting the ranking to one organization, or absent during migration.
  * @returns The connections of the URL's host, best first.
  */
 export function rankRecords(
   repoUrl: string,
   records: readonly SourceControlConnectionRecord[],
+  grants?: readonly RepositoryGrantRule[],
 ): SourceControlRecordMatch[] {
-  return rankSourceControlConnections(
+  const matches = rankSourceControlConnections(
     repoUrl,
-    records.map((record) => ({ ...candidateOf(record), record })),
-  ).map((match) => ({
-    record: match.connection.record,
-    repository: match.repository,
-    coverage: match.coverage,
-  }));
+    records.map((record) => ({ ...candidateOf(record), ...grantableConnection(record), record })),
+  );
+  return (grants === undefined ? matches : grantedSourceControlMatches(matches, grants)).map(
+    (match) => ({
+      record: match.connection.record,
+      repository: match.repository,
+      coverage: match.coverage,
+    }),
+  );
 }
 
 /** Message of the error a repository without a connection gets. */
@@ -81,7 +98,7 @@ const NOT_CONFIGURED_MESSAGE = 'No source control connection serves this reposit
 export class SourceControlRegistry {
   private readonly logger: JsonLogger;
   private readonly kits: ReadonlyMap<string, SourceControlProviderKit>;
-  private readonly clients = new Map<string, { key: number; git: Promise<GitHostProvider> }>();
+  private readonly clients = new Map<string, { key: string; git: Promise<GitHostProvider> }>();
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -175,13 +192,23 @@ export class SourceControlRegistry {
    * with their providers.
    *
    * @param repoUrl - Repository URL of a project or session.
+   * @param organizationId - The project organization, or null for a personal session.
    * @param providerKind - Restricts lookup to one provider when supplied.
    * @returns The connections of the URL's host; empty when none is
    *   (`not_configured`).
    */
-  async forRepository(repoUrl: string, providerKind?: string): Promise<SourceControlServing[]> {
+  async forRepository(
+    repoUrl: string,
+    organizationId: string | null,
+    providerKind?: string,
+  ): Promise<SourceControlServing[]> {
+    if (organizationId === null) return [];
+    const [records, grants] = await Promise.all([
+      this.connections(),
+      grantsByOrganization(this.db, [organizationId]),
+    ]);
     const servings: SourceControlServing[] = [];
-    for (const match of rankRecords(repoUrl, await this.connections())) {
+    for (const match of rankRecords(repoUrl, records, grants.get(organizationId) ?? [])) {
       if (providerKind !== undefined && match.record.provider !== providerKind) continue;
       servings.push({
         provider: await this.provider(match.record),
@@ -190,6 +217,49 @@ export class SourceControlRegistry {
       });
     }
     return servings;
+  }
+
+  /**
+   * Resolves the canonical repository and verifies its current grant before use.
+   *
+   * @param serving - Connection selected for the URL path.
+   * @param organizationId - Organization seeking access.
+   * @param signal - Abort signal for provider resolution.
+   * @returns The resolved repository and a check for subsequent provider resolution.
+   * @throws GitHostError when resolution fails or the canonical path is not covered.
+   */
+  async resolveGranted(
+    serving: SourceControlServing,
+    organizationId: string,
+    signal?: AbortSignal,
+  ): Promise<{ found: Repository; assertCovered: (repository: SourceControlRepository) => void }> {
+    const { provider, repository } = serving;
+    const found = await provider.repositories.getRepository(repository, {
+      signal: signal ?? AbortSignal.timeout(10_000),
+    });
+    const [current, grants] = await Promise.all([
+      this.connection(provider.connectionId),
+      grantsByOrganization(this.db, [organizationId]),
+    ]);
+    const bound = grantableConnection(provider.connection);
+    const assertCovered = (canonical: SourceControlRepository): void => {
+      if (
+        current !== null &&
+        grantableConnection(current).identity === bound.identity &&
+        isRepositoryGranted(grants.get(organizationId) ?? [], bound, canonical)
+      )
+        return;
+      this.logger.warn('canonical repository is outside the grant', {
+        connectionId: provider.connectionId,
+        stored: `${repository.owner}/${repository.name}`,
+        canonical: `${canonical.owner}/${canonical.name}`,
+      });
+      throw new GitHostError('not_configured', NOT_CONFIGURED_MESSAGE);
+    };
+    const canonical = repositoryFromPath(`${found.owner}/${found.name}`);
+    if (canonical === null) throw new GitHostError('not_configured', NOT_CONFIGURED_MESSAGE);
+    assertCovered(canonical);
+    return { found, assertCovered };
   }
 
   /**
@@ -204,23 +274,29 @@ export class SourceControlRegistry {
    * `not_configured`).
    *
    * @param repoUrl - Repository URL of a project or session.
+   * @param organizationId - The project organization, or null for a personal session.
    * @param use - The operation, given the serving connection.
    * @param providerKind - Restricts lookup to one provider when supplied.
+   * @param signal - Abort signal for canonical resolution.
    * @returns What `use` returned.
    * @throws GitHostError `not_configured` when no connection is on the URL's
    *   host, and whatever `use` threw.
    */
   async useRepository<T>(
     repoUrl: string,
-    use: (serving: SourceControlServing) => Promise<T>,
+    organizationId: string | null,
+    use: (serving: SourceControlServing & { canonical: Repository }) => Promise<T>,
+    signal?: AbortSignal,
     providerKind?: string,
   ): Promise<T> {
-    const servings = await this.forRepository(repoUrl, providerKind);
-    if (servings.length === 0) throw new GitHostError('not_configured', NOT_CONFIGURED_MESSAGE);
+    const servings = await this.forRepository(repoUrl, organizationId, providerKind);
+    if (organizationId === null || servings.length === 0)
+      throw new GitHostError('not_configured', NOT_CONFIGURED_MESSAGE);
     let first: GitHostError | null = null;
     for (const serving of servings) {
       try {
-        return await use(serving);
+        const { found } = await this.resolveGranted(serving, organizationId, signal);
+        return await use({ ...serving, canonical: found });
       } catch (error) {
         if (!(error instanceof GitHostError) || !error.notInstalled) throw error;
         first ??= error;
@@ -265,7 +341,7 @@ export class SourceControlRegistry {
   }
 
   private async git(record: SourceControlConnectionRecord): Promise<GitHostProvider> {
-    const key = record.updatedAt.getTime();
+    const key = `${record.updatedAt.getTime()}:${record.authorizationRevision ?? ''}:${grantableConnection(record).identity ?? ''}`;
     const cached = this.clients.get(record.id);
     if (cached?.key === key) return cached.git;
     const kit = this.kits.get(record.provider);

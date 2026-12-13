@@ -1,5 +1,6 @@
 import { ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID } from '@app/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { grantableConnection } from '../organizations/repository-grant-store.js';
 import { JsonLogger } from '../common/logger.js';
 import type { Db } from '../db/database.js';
 import { GitHostError, type GitHostProvider } from '../git-host/git-host-provider.js';
@@ -34,7 +35,7 @@ function record(
     status: 'connected',
     statusReason: null,
     statusMessage: null,
-    details: {},
+    details: { appId: id },
     capabilities: ALL,
     limitations: [],
     reach: [{ account: 'acme', repositories: 'all' }],
@@ -73,11 +74,27 @@ function registryWith(
     check: () => Promise.resolve(),
     environmentConnections: () => environment,
   };
-  const registry = new SourceControlRegistry({} as Db, [kit], new JsonLogger('error'));
+  const all = [...records, ...environment];
+  const grants = all.map((record) => ({
+    organization_id: ORGANIZATION,
+    connectionId: record.id,
+    connectionIdentity: grantableConnection(record).identity,
+    pattern: '*',
+  }));
+  const db = {
+    selectFrom: () => ({
+      select: () => ({ where: () => ({ execute: () => Promise.resolve(grants) }) }),
+    }),
+  };
+  const registry = new SourceControlRegistry(db as unknown as Db, [kit], new JsonLogger('error'));
+  vi.spyOn(registry, 'connection').mockImplementation((id) =>
+    Promise.resolve(all.find((record) => record.id === id) ?? null),
+  );
   vi.spyOn(registry, 'connections').mockResolvedValue([...records, ...environment]);
   return { registry, builds };
 }
 
+const ORGANIZATION = 'a0000000-0000-4000-8000-000000000100';
 const URL_OF = 'https://github.com/acme/widgets';
 const notInstalled = (): GitHostError =>
   new GitHostError('not_found', 'not installed', { status: 404, notInstalled: true });
@@ -109,14 +126,16 @@ describe('SourceControlRegistry', () => {
       },
       [environment],
     );
-    const ranked = await registry.forRepository(URL_OF);
+    const ranked = await registry.forRepository(URL_OF, ORGANIZATION);
     expect(ranked.map((serving) => [serving.provider.connectionId, serving.coverage])).toEqual([
       [selected.id, 'repository'],
       [environment.id, 'repository'],
       [other.id, 'none'],
     ]);
     expect(ranked[0]?.repository).toEqual({ owner: 'acme', name: 'widgets' });
-    expect(await registry.forRepository('https://gitlab.com/acme/widgets')).toEqual([]);
+    expect(await registry.forRepository('https://gitlab.com/acme/widgets', ORGANIZATION)).toEqual(
+      [],
+    );
   });
 
   it('moves to the next connection only when the first is not installed on the repository', async () => {
@@ -128,7 +147,7 @@ describe('SourceControlRegistry', () => {
       [first.id]: client(first.id, notInstalled()),
       [second.id]: client(second.id),
     });
-    const used = await registry.useRepository(URL_OF, (serving) =>
+    const used = await registry.useRepository(URL_OF, ORGANIZATION, (serving) =>
       serving.provider.repositories.getRepository(serving.repository),
     );
     expect(used).toMatchObject({ id: second.id });
@@ -145,7 +164,7 @@ describe('SourceControlRegistry', () => {
       [second.id]: client(second.id),
     });
     await expect(
-      registry.useRepository(URL_OF, (serving) =>
+      registry.useRepository(URL_OF, ORGANIZATION, (serving) =>
         serving.provider.repositories.getRepository(serving.repository),
       ),
     ).rejects.toBe(outage);
@@ -156,7 +175,7 @@ describe('SourceControlRegistry', () => {
       [second.id]: client(second.id, notInstalled()),
     });
     await expect(
-      refused.registry.useRepository(URL_OF, (serving) =>
+      refused.registry.useRepository(URL_OF, ORGANIZATION, (serving) =>
         serving.provider.repositories.getRepository(serving.repository),
       ),
     ).rejects.toBe(refusal);
@@ -164,7 +183,9 @@ describe('SourceControlRegistry', () => {
 
   it('answers not_configured when no connection is on the host', async () => {
     const { registry } = registryWith([], {});
-    await expect(registry.useRepository(URL_OF, () => Promise.resolve(1))).rejects.toMatchObject({
+    await expect(
+      registry.useRepository(URL_OF, ORGANIZATION, () => Promise.resolve(1)),
+    ).rejects.toMatchObject({
       kind: 'not_configured',
     });
   });

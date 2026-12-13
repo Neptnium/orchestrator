@@ -1,0 +1,348 @@
+import { BadRequestException, type HttpException, Inject, Injectable } from '@nestjs/common';
+import {
+  accessDenial,
+  AUTHORIZATION_MATRIX,
+  IdSchema,
+  isAllowed,
+  ROUTE_ACCESS,
+  ORGANIZATION_ERROR_HTTP_STATUS,
+  type AuthorizationAction,
+  type AuthorizationActor,
+  type Me,
+  type OrganizationErrorCode,
+  type OrganizationRole,
+  type RouteAccess,
+} from '@app/protocol';
+import type { Request } from 'express';
+import { apiError } from '../common/api-error.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+
+const messages: Record<OrganizationErrorCode, string> = {
+  not_found: 'Resource not found',
+  role_required: 'An organization role is required',
+  instance_admin_required: 'Instance admin access is required',
+  last_owner: 'The organization must have an owner',
+  slug_taken: 'The organization slug is taken',
+  organization_not_empty: 'The organization still owns projects',
+  already_member: 'The account is already a member',
+  account_exists: 'The account already exists',
+  invitation_not_found: 'Invitation not found',
+  invitation_expired: 'The invitation has expired',
+  invitation_revoked: 'The invitation has been revoked',
+  invitation_used: 'The invitation has already been used',
+  invitation_email_mismatch: 'The invitation belongs to another email address',
+  grant_exists: 'The repository grant already exists',
+  limit_reached: 'The organization has reached the limit',
+};
+
+/**
+ * Returns the HTTP error for a refusal defined by the organization contract.
+ *
+ * @param code - Refusal code from the protocol.
+ * @param requiredRole - Minimum role for a role refusal.
+ * @returns The exception with the HTTP status and API body.
+ */
+export function organizationError(
+  code: OrganizationErrorCode,
+  requiredRole?: OrganizationRole,
+): HttpException {
+  return apiError(ORGANIZATION_ERROR_HTTP_STATUS[code], messages[code], {
+    code,
+    ...(requiredRole === undefined ? {} : { requiredRole }),
+  });
+}
+
+/**
+ * Applies the management action to provider callback requests that use browser redirects.
+ *
+ * @param user - Account resolved from the callback's login cookie.
+ * @returns True when the account can manage an instance source control connection.
+ */
+export function mayManageSourceControl(user: Me | null): user is Me {
+  return (
+    user !== null &&
+    isAllowed({ role: null, instanceAdmin: user.admin === true }, 'source_control.manage')
+  );
+}
+
+/**
+ * Reads the action of an HTTP route whose authorization is rechecked outside Nest.
+ *
+ * @param path - Registered GET route pattern.
+ * @returns The route’s configured action.
+ * @throws Error when no corresponding route action exists.
+ */
+export function routeAction(path: string): AuthorizationAction {
+  const action = ROUTE_ACCESS.find((rule) => rule.method === 'GET' && rule.path === path)?.action;
+  if (action === undefined || action === null) throw new Error(`Missing access action for ${path}`);
+  return action;
+}
+
+/**
+ * Reads the caller's role and verifies that the named organization exists.
+ *
+ * @param db - Database or transaction.
+ * @param organizationId - Organization in scope.
+ * @param user - Authenticated caller.
+ * @returns The caller’s current role and instance admin flag.
+ * @throws HttpException when the organization does not exist.
+ */
+export async function organizationActor(
+  db: DbOrTx,
+  organizationId: string,
+  user: Pick<Me, 'id' | 'admin'>,
+): Promise<AuthorizationActor> {
+  const row = await db
+    .selectFrom('organizations')
+    .leftJoin('organization_members as membership', (join) =>
+      join
+        .onRef('membership.organization_id', '=', 'organizations.id')
+        .on('membership.user_id', '=', user.id),
+    )
+    .select('membership.role')
+    .where('organizations.id', '=', resourceId(organizationId))
+    .executeTakeFirst();
+  if (row === undefined) throw organizationError('not_found');
+  return { instanceAdmin: user.admin === true, role: row.role };
+}
+
+/**
+ * Enforces an action using the protocol's matrix and error codes.
+ *
+ * @param actor - Caller’s role in scope and instance admin flag.
+ * @param action - Action to authorize.
+ * @throws HttpException when the matrix refuses the caller.
+ */
+export function requireAction(actor: AuthorizationActor, action: AuthorizationAction): void {
+  const denial = accessDenial(actor, action);
+  if (denial === null) return;
+  if (denial === 'instance_admin_required' && action.startsWith('source_control.')) {
+    throw apiError(403, 'Only an admin manages source control connections', {
+      code: 'admin_required',
+    });
+  }
+  throw organizationError(
+    denial,
+    denial === 'role_required'
+      ? (AUTHORIZATION_MATRIX[action].minimumRole ?? undefined)
+      : undefined,
+  );
+}
+
+/**
+ * Validates an id from a resource path before querying Postgres.
+ *
+ * @param value - Unvalidated resource id.
+ * @returns The validated UUID.
+ * @throws BadRequestException for an invalid UUID.
+ */
+export function resourceId(value: unknown): string {
+  const result = IdSchema.safeParse(value);
+  if (!result.success) throw new BadRequestException('Invalid resource id');
+  return result.data.toLowerCase();
+}
+
+/**
+ * Organization selected for a list. A null result has no project content.
+ *
+ * @param user - Caller with a current organization, if selected.
+ * @param explicit - Organization id supplied by the request.
+ * @returns The organization id in scope, or null.
+ */
+export function selectedOrganization(
+  user: Pick<Me, 'currentOrganization'>,
+  explicit?: string,
+): string | null {
+  return explicit ?? user.currentOrganization?.id ?? null;
+}
+
+function filterId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  const parsed = IdSchema.safeParse(value);
+  if (!parsed.success) throw new BadRequestException('Invalid organization or session filter');
+  return parsed.data;
+}
+
+/** Resolves project authorization for HTTP requests and long-lived streams. */
+@Injectable()
+export class OrganizationAccess {
+  constructor(@Inject(DATABASE) private readonly db: Db) {}
+
+  /**
+   * Resolves and enforces the route's project, organization or instance action.
+   *
+   * @param rule - Rule for the matched HTTP route.
+   * @param req - Request carrying the resource selectors.
+   * @param user - Authenticated caller.
+   * @returns A promise that resolves when the route has been authorized.
+   * @throws HttpException if the route action is refused.
+   */
+  async checkRoute(rule: RouteAccess, req: Request, user: Me): Promise<void> {
+    const { action, resolver } = rule;
+    if (action === null) return;
+    if (resolver === 'instance') {
+      requireAction({ instanceAdmin: user.admin === true, role: null }, action);
+      return;
+    }
+    const { id, scope, sessionId } = req.params;
+    const projectFilter = req.query['projectId'];
+    const queryOrganization = req.query['organizationId'];
+    switch (resolver) {
+      case 'organization':
+        return this.checkOrganization(user, resourceId(id), action);
+      case 'organization_body':
+        return this.checkOrganization(
+          user,
+          selectedOrganization(user, filterId(bodyField(req, 'organizationId'))),
+          action,
+          true,
+        );
+      case 'organization_filter':
+        return this.checkOrganization(
+          user,
+          selectedOrganization(user, filterId(queryOrganization)),
+          action,
+        );
+      case 'project':
+        return this.checkProject(user, resourceId(id), action);
+      case 'project_scope':
+        if (scope === 'none') return;
+        return this.checkProject(user, resourceId(scope), action);
+      case 'body_project': {
+        const projectId = bodyField(req, 'projectId');
+        if (projectId === undefined || projectId === null) return;
+        return this.checkProject(user, resourceId(projectId), action);
+      }
+      case 'project_filter':
+      case 'artifact_filter': {
+        const organization = filterId(queryOrganization);
+        const session =
+          resolver === 'artifact_filter' ? filterId(req.query['sessionId']) : undefined;
+        if (session !== undefined) {
+          const row = await this.checkSession(user, session, action);
+          if (
+            (projectFilter !== undefined && projectFilter !== (row.project_id ?? 'none')) ||
+            (organization !== undefined && organization !== row.organization_id)
+          ) {
+            throw new BadRequestException('Artifact filters disagree with the session');
+          }
+          return;
+        }
+        if (
+          projectFilter === 'none' &&
+          (rule.path === '/api/sessions' || rule.path === '/api/artifacts')
+        )
+          return;
+        if (projectFilter !== undefined)
+          return this.checkProject(user, resourceId(projectFilter), action);
+        return this.checkOrganization(user, selectedOrganization(user, organization), action);
+      }
+      case 'session':
+        await this.checkSession(user, resourceId(id ?? sessionId), action);
+        return;
+      case 'cue':
+      case 'automation': {
+        const row = await this.db
+          .selectFrom(resolver === 'cue' ? 'cues' : 'automations')
+          .select('project_id')
+          .where('id', '=', resourceId(id))
+          .executeTakeFirst();
+        if (row === undefined) throw organizationError('not_found');
+        return this.checkProject(user, row.project_id, action);
+      }
+      case 'sandbox': {
+        const row = await this.db
+          .selectFrom('sessions')
+          .select('id')
+          .where('sandbox_id', '=', resourceId(id))
+          .executeTakeFirst();
+        if (row === undefined) throw organizationError('not_found');
+        await this.checkSession(user, row.id, action);
+        return;
+      }
+      case 'review':
+      case 'artifact': {
+        const table = resolver === 'review' ? 'review_runs' : 'artifacts';
+        const row = await this.db
+          .selectFrom(table)
+          .select('session_id')
+          .where('id', '=', resourceId(id))
+          .executeTakeFirst();
+        if (row === undefined) throw organizationError('not_found');
+        await this.checkSession(user, row.session_id, action);
+        return;
+      }
+      default:
+        throw new Error(`Missing access resolver for ${rule.method} ${rule.path}`);
+    }
+  }
+
+  /**
+   * Checks an action on a project against the caller's current membership.
+   *
+   * @param user - Authenticated caller.
+   * @param projectId - Project in scope.
+   * @param action - Action to authorize.
+   * @throws HttpException if the project is missing or the action is refused.
+   */
+  async checkProject(user: Me, projectId: string, action: AuthorizationAction): Promise<void> {
+    const row = await this.db
+      .selectFrom('projects')
+      .select('organization_id')
+      .where('id', '=', resourceId(projectId))
+      .executeTakeFirst();
+    if (row === undefined) throw organizationError('not_found');
+    await this.checkOrganization(user, row.organization_id, action);
+  }
+
+  /**
+   * Checks a session action, including ownership for personal sessions and orchestrators.
+   *
+   * @param user - Authenticated caller.
+   * @param sessionId - Session in scope.
+   * @param action - Action to authorize.
+   * @returns The project and organization selectors for the authorized session.
+   * @throws HttpException if the session is missing or the action is refused.
+   */
+  async checkSession(
+    user: Me,
+    sessionId: string,
+    action: AuthorizationAction,
+  ): Promise<{
+    project_id: string | null;
+    organization_id: string | null;
+  }> {
+    const row = await this.db
+      .selectFrom('sessions')
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select(['sessions.project_id', 'sessions.owner_id', 'sessions.role', 'projects.organization_id'])
+      .where('sessions.id', '=', resourceId(sessionId))
+      .executeTakeFirst();
+    if (row === undefined) throw organizationError('not_found');
+    if ((row.project_id === null || row.role === 'orchestrator') && row.owner_id !== user.id)
+      throw organizationError('not_found');
+    if (row.project_id !== null) {
+      await this.checkOrganization(user, row.organization_id, action, true);
+    }
+    return row;
+  }
+
+  private async checkOrganization(
+    user: Me,
+    organizationId: string | null,
+    action: AuthorizationAction,
+    required = false,
+  ): Promise<void> {
+    if (organizationId === null) {
+      if (required) throw organizationError('not_found');
+      return;
+    }
+    requireAction(await organizationActor(this.db, organizationId, user), action);
+  }
+}
+
+function bodyField(req: Request<unknown, unknown, unknown>, key: string): unknown {
+  return req.body !== null && typeof req.body === 'object' && key in req.body
+    ? (req.body as Record<string, unknown>)[key]
+    : undefined;
+}
