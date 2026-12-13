@@ -229,8 +229,8 @@ export function sourceControlErrorText(error: unknown): string {
  */
 export const browserNavigation = {
   /**
-   * Sends the browser to a page: the server's manifest form (GitHub), or
-   * GitLab's authorization.
+   * Sends the browser to a page: the server's manifest form (GitHub),
+   * GitLab's authorization, or an identity provider's sign-in (the login page).
    *
    * @param url - The page.
    */

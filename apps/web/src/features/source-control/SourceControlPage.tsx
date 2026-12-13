@@ -65,7 +65,8 @@ export interface SourceControlPageProps {
 
 /**
  * The instance settings page "Source control" (`/settings/source-control`),
- * in the instance settings frame (`InstanceSettingsLayout`). It lists the connections and connects GitHub (a one-click App)
+ * in the frame of every instance settings page ({@link InstanceSettingsLayout}).
+ * It lists the connections and connects GitHub (a one-click App)
  * and GitLab (an OAuth application); every provider callback comes back
  * here with its outcome or error in the URL.
  *

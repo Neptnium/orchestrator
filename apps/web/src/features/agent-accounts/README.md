@@ -5,9 +5,10 @@ The user settings page "Agent accounts" (`/settings/agent-accounts`,
 credentials each person gives the agents of their own sessions. There is no
 mockup; it reuses the settings modal's visual language (SPEC.md "Modal
 (project settings)"): the sections' navigation on the left (`SettingsNav`,
-shared with "Source control": "Your settings", then "Instance settings" for
-admins), the section on the right with its 20px title. On phones the
-navigation is hidden and the two options of an agent stack.
+shared with the instance settings pages: "Your settings", then "Instance
+settings" for admins: "Source control" and "Single sign-on"), the section on
+the right with its 20px title. On phones the navigation is a row of tabs
+above the section and the two options of an agent stack.
 
 ## Opening it
 
