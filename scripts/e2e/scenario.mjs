@@ -992,9 +992,17 @@ async function restrictedEgressFlow(client) {
     log(
       `egress: ${container} on ${restrictedNetwork} reached allowed.e2e.test, was refused denied.e2e.test (event seq ${notice.seq}), had no direct route`,
     );
+    // A live session is stopped before it is deleted (the route answers 409).
+    await client.json('POST', `/api/sessions/${created.id}/stop`);
+    await waitFor(
+      async () => (await client.session(created.id)).status === 'stopped',
+      'restricted session stopped',
+      90_000,
+    );
+    assert(!dockerOk('container', 'inspect', container), 'restricted sandbox container removed');
     assert(
       (await client.request('DELETE', `/api/sessions/${created.id}`)).status === 204,
-      'delete',
+      'delete the stopped restricted session',
     );
   } finally {
     dockerOk('rm', '-f', web, hostListener);
