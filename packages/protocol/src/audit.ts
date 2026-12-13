@@ -231,8 +231,20 @@ export function isSecretAuditMetadataKey(key: string): boolean {
   );
 }
 
-/** Schema of an audit event id: a positive decimal integer, increasing with each event. */
-export const AuditEventIdSchema = z.string().regex(/^[1-9][0-9]{0,18}$/);
+/** The largest audit event id: Postgres's `bigint` maximum, as text. */
+const MAX_AUDIT_EVENT_ID = '9223372036854775807';
+
+/**
+ * Schema of an audit event id: a positive decimal integer, increasing with
+ * each event, at most Postgres's `bigint` maximum (compared as text, never
+ * as a JavaScript number, which would lose digits).
+ */
+export const AuditEventIdSchema = z
+  .string()
+  .regex(/^[1-9][0-9]{0,18}$/)
+  .refine((value) => value.length < MAX_AUDIT_EVENT_ID.length || value <= MAX_AUDIT_EVENT_ID, {
+    error: 'Beyond the largest event id',
+  });
 
 /** Longest stored user agent, in characters. */
 export const MAX_AUDIT_USER_AGENT_LENGTH = 512;

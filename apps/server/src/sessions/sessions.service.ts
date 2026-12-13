@@ -71,6 +71,16 @@ export interface Actor {
   id: string;
 }
 
+/** What {@link SessionsService.answerPermission} queued. */
+export interface PermissionAnswerQueued {
+  /** The command id, as the route answers it. */
+  accepted: CommandAccepted;
+  /** The decision sent to the runner. */
+  decision: 'allow' | 'deny';
+  /** The option sent to the runner, or null. */
+  optionId: string | null;
+}
+
 /** Validated session details. Agent choices are passed separately to allow inheritance. */
 export type SessionCreationRequest = Omit<
   z.output<typeof CreateSessionRequestSchema>,
@@ -762,7 +772,9 @@ export class SessionsService {
    * @param sessionId - Session id.
    * @param requestId - Id from the `permission.requested` event.
    * @param answer - Validated answer.
-   * @returns The command id.
+   * @returns The command id, and the decision and option it queued (an
+   *   answer without an option can fall back to the other decision when the
+   *   request offers none for it).
    * @throws NotFoundException when the request does not exist; ConflictException when already answered.
    */
   async answerPermission(
@@ -770,7 +782,7 @@ export class SessionsService {
     sessionId: string,
     requestId: string,
     answer: z.output<typeof PermissionAnswerRequestSchema>,
-  ): Promise<CommandAccepted> {
+  ): Promise<PermissionAnswerQueued> {
     const session = await this.requireAcceptingInput(actor, sessionId);
     const events = await this.db
       .selectFrom('session_events')
@@ -793,13 +805,14 @@ export class SessionsService {
         'The option is unknown or contradicts the decision for this permission request',
       );
     }
-    return this.send(session, {
+    const accepted = await this.send(session, {
       kind: 'session.permission',
       sessionId,
       requestId,
       decision: choice.decision,
       optionId: choice.optionId,
     });
+    return { accepted, decision: choice.decision, optionId: choice.optionId };
   }
 
   /**

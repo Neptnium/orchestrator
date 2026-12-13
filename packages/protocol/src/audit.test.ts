@@ -56,8 +56,9 @@ describe('audit events', () => {
     expect(AuditEventSchema.safeParse(event({ outcome: 'maybe' })).success).toBe(false);
   });
 
-  it('refuse an id that is not a positive integer', () => {
-    for (const id of ['0', '-1', '1.5', 'abc', '']) {
+  it("refuse an id that is not a positive integer within Postgres's bigint", () => {
+    expect(AuditEventSchema.safeParse(event({ id: '9223372036854775807' })).success).toBe(true);
+    for (const id of ['0', '-1', '1.5', 'abc', '', '9223372036854775808', '9999999999999999999']) {
       expect(AuditEventSchema.safeParse(event({ id })).success).toBe(false);
     }
   });

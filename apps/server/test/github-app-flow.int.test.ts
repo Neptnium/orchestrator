@@ -568,6 +568,19 @@ describe('creating and installing the App', () => {
       ['failure', 'install_requested'],
     ]);
 
+    // A request whose check fails at GitHub is not a pending request.
+    fake.failNext({ path: /^\/app\/installations$/, status: 502, times: 5 });
+    await browse(`${gitHubAppSetupPath(id)}?setup_action=request`);
+    fake.clearFaults();
+    const failed = await db
+      .selectFrom('audit_events')
+      .select(['outcome', 'metadata'])
+      .where('action', '=', 'source_control.connection_install')
+      .where('target_id', '=', id)
+      .orderBy('id', 'desc')
+      .executeTakeFirstOrThrow();
+    expect([failed.outcome, failed.metadata.result]).toEqual(['failure', 'host_unavailable']);
+
     const reads = fake.requestsTo('GET', /^\/app\/installations$/).length;
     const anonymous = await browse(`${gitHubAppSetupPath(id)}?installation_id=42`, null);
     expect(settingsQuery(anonymous.location)).toEqual({ connection: id, error: 'admin_required' });

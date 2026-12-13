@@ -312,6 +312,17 @@ describe('recorded actions', () => {
       { type: 'turn.started', payload: { turnId: 't1' } },
       request('p1'),
       request('p2'),
+      {
+        type: 'permission.requested',
+        payload: {
+          turnId: 't1',
+          requestId: 'p3',
+          toolCallId: null,
+          title: 'Delete the branch',
+          description: null,
+          options: [{ optionId: 'never', label: 'Deny', kind: 'reject_once' }],
+        },
+      },
     ]);
     const path = `/api/sessions/${session.id}`;
     await waitFor(async () => {
@@ -322,10 +333,17 @@ describe('recorded actions', () => {
     await test.api.json('POST', `${path}/permissions/p2`, { decision: 'deny', optionId: 'no' });
     expect(await latest('permission.approve')).toMatchObject({
       target: { kind: 'session', id: session.id },
-      metadata: { requestId: 'p1', optionId: null },
+      // The option queued, chosen by the server from the decision.
+      metadata: { requestId: 'p1', optionId: 'yes', submitted: 'allow' },
     });
     expect(await latest('permission.deny')).toMatchObject({
       metadata: { requestId: 'p2', optionId: 'no' },
+    });
+    // "Allow" on a request that offers only a refusal queues a refusal: the
+    // event says what was queued, and what was asked.
+    await test.api.json('POST', `${path}/permissions/p3`, { decision: 'allow' });
+    expect(await latest('permission.deny')).toMatchObject({
+      metadata: { requestId: 'p3', optionId: 'never', submitted: 'allow' },
     });
     await test.api.json('POST', `${path}/config`, { approvalMode: 'auto_approve' });
     expect(await latest('session.config_update')).toMatchObject({
@@ -546,6 +564,11 @@ describe('admin API', () => {
     expect((await test.api.request('GET', `${AUDIT_EVENTS_PATH}?targetId=${target}`)).status).toBe(
       400,
     );
+    // A cursor above Postgres's bigint is an invalid query, not a server error.
+    const beyond = await test.api.request('GET', `${AUDIT_EVENTS_PATH}?cursor=9223372036854775808`);
+    expect(beyond.status).toBe(400);
+    const edge = await test.api.request('GET', `${AUDIT_EVENTS_PATH}?cursor=9223372036854775807`);
+    expect(edge.status).toBe(200);
   });
 
   it('pages newest first with a cursor', async () => {

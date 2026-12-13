@@ -501,13 +501,18 @@ export class GitHubAppFlowService {
     await this.kit.check(connection);
     const result = requested ? 'install_requested' : 'installed';
     // The audit log says what the check found, not what the callback claims:
-    // installed only once GitHub reports an installation; a request is
-    // pending while nothing is installed; anything else (no installation,
+    // installed only once GitHub reports an installation; a request only
+    // once the check confirms it pending; anything else (no installation,
     // GitHub failing) is a failure with the stored reason.
     const checked = await this.registry.connection(connection);
     if (checked?.status === 'connected') await recordInstall('success', 'installed');
-    else if (requested) await recordInstall('success', 'install_requested');
-    else await recordInstall('failure', checked?.statusReason ?? checked?.status ?? 'removed');
+    else if (
+      requested &&
+      checked?.status === 'action_required' &&
+      checked.statusReason === 'install_requested'
+    ) {
+      await recordInstall('success', 'install_requested');
+    } else await recordInstall('failure', checked?.statusReason ?? checked?.status ?? 'removed');
     return this.redirect(publicOrigin, { connection, outcome: result });
   }
 

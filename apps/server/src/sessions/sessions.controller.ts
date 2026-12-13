@@ -302,7 +302,7 @@ export class SessionsController {
    */
   @Post(':id/permissions/:requestId')
   @HttpCode(202)
-  answerPermission(
+  async answerPermission(
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Param('requestId') requestId: string,
@@ -312,17 +312,23 @@ export class SessionsController {
     const sessionId = parseInput(IdSchema, id);
     const permission = parseInput(RequestIdSchema, requestId);
     const answer = parseInput(PermissionAnswerRequestSchema, body);
-    return this.audit.audited(
+    const queued = await this.audit.audited(
       {
         action: answer.decision === 'allow' ? 'permission.approve' : 'permission.deny',
         actor: userActor(user),
         target: { kind: 'session', id: sessionId },
         origin: this.audit.origin(request),
         // Ids only: the request's title and description are the agent's text.
-        metadata: { requestId: permission, optionId: answer.optionId },
+        metadata: { requestId: permission, optionId: answer.optionId, submitted: answer.decision },
       },
       () => this.sessions.answerPermission(user, sessionId, permission, answer),
+      // What was queued, which can differ from what was submitted.
+      (queued) => ({
+        action: queued.decision === 'allow' ? 'permission.approve' : 'permission.deny',
+        metadata: { optionId: queued.optionId },
+      }),
     );
+    return queued.accepted;
   }
 
   /**
