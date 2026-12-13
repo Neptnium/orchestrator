@@ -12,6 +12,10 @@ import {
   EnvironmentVariableListSchema,
   EnvironmentVariableSchema,
   MAX_ENV_VALUE_LENGTH,
+  MAX_ENV_VARIABLES,
+  type Me,
+  organizationSecretsPath,
+  type OrganizationSummary,
   type Project,
   RunnerEnvironmentErrorSchema,
   type RunnerEnvironmentResponse,
@@ -23,8 +27,11 @@ import {
 } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { secrets } from '../src/common/secrets.js';
+import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
+import { AwsSecretsProvider } from '../src/environment/aws-secrets-provider.js';
+import { VaultSecretsProvider } from '../src/environment/vault-secrets-provider.js';
 import { parseEnvironmentKey } from '../src/environment/environment-cipher.js';
-import type { ApiClient } from './harness.js';
+import { type ApiClient, waitForSandboxStart } from './harness.js';
 import {
   attach,
   connectRunner,
@@ -842,6 +849,475 @@ describe('the session events', () => {
       expect(events).toContain('[redacted]');
     } finally {
       await stopSettingsServer(test);
+    }
+  });
+});
+
+describe('organization and external variables', () => {
+  const credential = randomUUID();
+  const awsValue = `aws-${LONG}`;
+  const vaultValue = `vault-${LONG}`;
+  const appRole = { roleId: randomUUID(), secretId: randomUUID() };
+  const vault = vi.fn<typeof fetch>((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL string');
+    if (url.endsWith('/auth/approle/login')) {
+      return Promise.resolve(
+        Response.json({ auth: { client_token: credential, lease_duration: 60 } }),
+      );
+    }
+    if (url.endsWith('/missing')) {
+      return Promise.resolve(new Response(vaultValue, { status: 404 }));
+    }
+    return Promise.resolve(Response.json({ data: { data: { field: vaultValue } } }));
+  });
+  const aws = vi
+    .fn<ConstructorParameters<typeof AwsSecretsProvider>[0]['send']>()
+    .mockResolvedValue({
+      $metadata: {},
+      SecretString: JSON.stringify({ field: awsValue }),
+    });
+  let test: SettingsTestServer;
+  let organizationId: string;
+
+  beforeAll(async () => {
+    test = await startSettingsServer(
+      { ORCH_ENVIRONMENT_KEY: KEY1, ORCH_LOG_LEVEL: 'debug' },
+      {
+        secretsProviders: {
+          vault: new VaultSecretsProvider(
+            { address: 'https://vault.example.test', mount: 'kv', auth: appRole },
+            vault,
+          ),
+          aws: new AwsSecretsProvider({ send: aws }),
+        },
+      },
+    );
+    const owner = await test.api.json<Me>('GET', '/api/auth/me');
+    organizationId = owner.currentOrganization?.id ?? '';
+    for (const name of ['SHARED', 'MASK']) {
+      expect(
+        (
+          await test.api.request('PUT', organizationSecretsPath(organizationId, name), {
+            value: LONG,
+          })
+        ).status,
+      ).toBe(200);
+    }
+  });
+
+  afterAll(async () => {
+    await stopSettingsServer(test);
+    const logs = output.join('');
+    expect(logs).not.toContain(credential);
+    expect(logs).not.toContain(appRole.secretId);
+  });
+
+  it('scopes names and writes by role and delivers only effective values with a names-only audit', async () => {
+    const project = await createProject(test.api);
+    const putShared = (name: string, input: unknown) =>
+      test.api.request('PUT', organizationSecretsPath(organizationId, name), input);
+    expect(
+      (
+        await putShared('OVERRIDE', {
+          reference: { provider: 'vault', path: 'masked', key: 'field' },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await putShared('FROM_VAULT', {
+          reference: { provider: 'vault', path: 'apps/build', key: 'field' },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await putShared('ESCAPE', {
+          reference: { provider: 'vault', path: '../other', key: 'field' },
+        })
+      ).status,
+    ).toBe(400);
+    expect((await put(test.api, project.id, 'OVERRIDE', 'project-only')).status).toBe(201);
+    expect((await put(test.api, project.id, 'MASK', '')).status).toBe(201);
+    expect(
+      (
+        await test.api.request('PUT', `/api/projects/${project.id}/environment/FROM_AWS`, {
+          reference: { provider: 'aws', path: 'apps/task', key: 'field' },
+        })
+      ).status,
+    ).toBe(201);
+    const mcpServers = [
+      {
+        name: 'tools',
+        type: 'http',
+        url: 'https://tools.example.test/mcp',
+        headers: [{ name: 'Authorization', from: 'FROM_VAULT' }],
+      },
+    ];
+    await test.api.json('PATCH', `/api/projects/${project.id}`, { settings: { mcpServers } });
+    expect(vault).not.toHaveBeenCalled();
+    expect(aws).not.toHaveBeenCalled();
+
+    const shared = await test.api.request('GET', organizationSecretsPath(organizationId));
+    expect(shared.headers.get('cache-control')).toBe('no-store');
+    expect(
+      EnvironmentVariableListSchema.parse(await shared.json()).map(({ name }) => name),
+    ).toEqual(['FROM_VAULT', 'MASK', 'OVERRIDE', 'SHARED']);
+    expect((await test.other.request('GET', organizationSecretsPath(organizationId))).status).toBe(
+      404,
+    );
+
+    const other = await test.other.json<Me>('GET', '/api/auth/me');
+    await test.db
+      .insertInto('organization_members')
+      .values({
+        organization_id: organizationId,
+        user_id: other.id,
+        role: 'viewer',
+      })
+      .execute();
+    expect((await test.other.request('GET', organizationSecretsPath(organizationId))).status).toBe(
+      403,
+    );
+    await test.db
+      .updateTable('organization_members')
+      .set({ role: 'member' })
+      .where('organization_id', '=', organizationId)
+      .where('user_id', '=', other.id)
+      .execute();
+
+    expect((await test.other.request('GET', organizationSecretsPath(organizationId))).status).toBe(
+      200,
+    );
+    expect(
+      (
+        await test.other.request('PUT', organizationSecretsPath(organizationId, 'SHARED'), {
+          value: 'denied',
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await test.other.request('DELETE', organizationSecretsPath(organizationId, 'SHARED')))
+        .status,
+    ).toBe(403);
+    const inherited = await test.other.json(
+      'GET',
+      `/api/projects/${project.id}/environment/inherited`,
+    );
+    expect(EnvironmentVariableListSchema.parse(inherited).map(({ name }) => name)).toEqual([
+      'FROM_VAULT',
+      'MASK',
+      'OVERRIDE',
+      'SHARED',
+    ]);
+
+    const session = await createSession(test.other, { projectId: project.id });
+    await waitForSandboxStart(test.other, session.id);
+    const expected = [
+      { name: 'FROM_AWS', value: awsValue },
+      { name: 'FROM_VAULT', value: vaultValue },
+      { name: 'OVERRIDE', value: 'project-only' },
+      { name: 'SHARED', value: LONG },
+    ];
+    expect(await runnerVariables(test, session)).toEqual(expected);
+    const requestId = randomUUID();
+    const response = await runnerRequest(
+      test,
+      session.id,
+      test.provider.tokenOf(session.sandboxId ?? ''),
+      {
+        requestId,
+        includeMcp: true,
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(RunnerProjectEnvironmentResponseSchema.parse(await response.json())).toEqual({
+      requestId,
+      variables: expected,
+      mcpServers,
+    });
+    expect(vault.mock.calls.map(([url]) => url)).toEqual([
+      'https://vault.example.test/v1/auth/approle/login',
+      `https://vault.example.test/v1/kv/data/${organizationId}/apps/build`,
+    ]);
+    expect(vault.mock.calls[1]?.[1]?.headers).toEqual({ 'X-Vault-Token': credential });
+    expect(aws).toHaveBeenCalledOnce();
+    expect(aws.mock.calls[0]?.[0].input).toEqual({ SecretId: `${organizationId}/apps/task` });
+    expect(aws.mock.calls[0]?.[1].abortSignal).toBeInstanceOf(AbortSignal);
+    const orgRows = await test.db
+      .selectFrom('organization_secrets')
+      .selectAll()
+      .where('organization_id', '=', organizationId)
+      .execute();
+    expect(orgRows.find(({ name }) => name === 'FROM_VAULT')).toMatchObject({
+      reference: { provider: 'vault', path: 'apps/build', key: 'field' },
+      value_encrypted: null,
+      key_id: null,
+      value_length: 0,
+    });
+    expect(orgRows.find(({ name }) => name === 'SHARED')?.value_encrypted?.includes(LONG)).toBe(
+      false,
+    );
+    const audits = await test.db
+      .selectFrom('audit_events')
+      .selectAll()
+      .where('organization_id', '=', organizationId)
+      .where('action', 'in', ['environment.variable_set', 'environment.delivered'])
+      .execute();
+    expect(audits).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          action: 'environment.variable_set',
+          target_kind: 'organization',
+          metadata: { name: 'SHARED' },
+        }),
+        expect.objectContaining({
+          action: 'environment.delivered',
+          actor_sandbox_id: session.sandboxId,
+          actor_session_id: session.id,
+          metadata: {
+            names: ['FROM_AWS', 'FROM_VAULT', 'OVERRIDE', 'SHARED'],
+            inheritedNames: ['FROM_VAULT', 'SHARED'],
+          },
+        }),
+      ]),
+    );
+    expect(JSON.stringify(audits)).not.toContain(LONG);
+    expect(JSON.stringify(audits)).not.toContain('apps/build');
+
+    const separate = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
+      name: `Separate ${randomUUID()}`,
+    });
+    const separateProject = await createProject(test.api, { organizationId: separate.id });
+    const separateSession = await createSession(test.api, { projectId: separateProject.id });
+    await waitForSandboxStart(test.api, separateSession.id);
+    expect(await runnerVariables(test, separateSession)).toEqual([]);
+    const unscoped = await createSession(test.api);
+    await waitForSandboxStart(test.api, unscoped.id);
+    expect(await runnerVariables(test, unscoped)).toEqual([]);
+
+    expect(
+      (await test.api.request('DELETE', organizationSecretsPath(organizationId, 'OVERRIDE')))
+        .status,
+    ).toBe(204);
+    const deleted = await test.db
+      .selectFrom('audit_events')
+      .select('metadata')
+      .where('organization_id', '=', organizationId)
+      .where('action', '=', 'environment.variable_delete')
+      .executeTakeFirstOrThrow();
+    expect(deleted.metadata).toEqual({ name: 'OVERRIDE' });
+    // The following tests use the shared store without any successful external entry.
+    expect(
+      (await test.api.request('DELETE', organizationSecretsPath(organizationId, 'FROM_VAULT')))
+        .status,
+    ).toBe(204);
+  });
+
+  it('delivers an inherited secret with policy-approved MCP and refuses both after a policy change', async () => {
+    const organization = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
+      name: `Policy and secrets ${randomUUID()}`,
+    });
+    const policyPath = `/api/organizations/${organization.id}/policies`;
+    const mcpServers = [
+      {
+        name: 'approved-mcp',
+        type: 'http',
+        url: 'https://tools.example.test/mcp',
+        headers: [{ name: 'Authorization', from: 'MCP_AUTH' }],
+      },
+    ];
+    await test.api.json('PUT', policyPath, { allowedMcpServers: mcpServers });
+    await test.api.json('PUT', organizationSecretsPath(organization.id, 'MCP_AUTH'), {
+      value: LONG,
+    });
+    const project = await createProject(test.api, { organizationId: organization.id });
+    await test.api.json('PATCH', `/api/projects/${project.id}`, { settings: { mcpServers } });
+    const session = await createSession(test.api, { projectId: project.id });
+    await waitForSandboxStart(test.api, session.id);
+    const token = test.provider.tokenOf(session.sandboxId ?? '');
+    const requestId = randomUUID();
+    const allowed = await runnerRequest(test, session.id, token, { requestId, includeMcp: true });
+    expect(allowed.status).toBe(200);
+    expect(RunnerProjectEnvironmentResponseSchema.parse(await allowed.json())).toEqual({
+      requestId,
+      variables: [{ name: 'MCP_AUTH', value: LONG }],
+      mcpServers,
+    });
+
+    await test.api.json('PUT', policyPath, { allowedMcpServers: [] });
+    await test.api.json('PUT', organizationSecretsPath(organization.id, 'UNREACHABLE'), {
+      reference: { provider: 'vault', path: 'missing', key: 'field' },
+    });
+    const vaultCalls = vault.mock.calls.length;
+    const deniedId = randomUUID();
+    const denied = await runnerRequest(test, session.id, token, {
+      requestId: deniedId,
+      includeMcp: true,
+    });
+    expect(denied.status).toBe(403);
+    const error: unknown = await denied.json();
+    expect(RunnerEnvironmentErrorSchema.parse(error)).toMatchObject({
+      code: 'policy_violation',
+      requestId: deniedId,
+      message:
+        'MCP server approved-mcp and its configuration are outside the organization policy allowlist.',
+    });
+    expect(error).not.toHaveProperty('variables');
+    expect(error).not.toHaveProperty('mcpServers');
+    expect(vault).toHaveBeenCalledTimes(vaultCalls);
+    const deliveries = await test.db
+      .selectFrom('audit_events')
+      .select(['action', 'outcome'])
+      .where('actor_session_id', '=', session.id)
+      .where('action', 'in', ['environment.delivered', 'environment.delivery_failed'])
+      .orderBy('id')
+      .execute();
+    expect(deliveries).toEqual([
+      { action: 'environment.delivered', outcome: 'success' },
+      { action: 'environment.delivery_failed', outcome: 'failure' },
+    ]);
+  });
+
+  it('refuses an older runner and reports a failed provider read without serving any values', async () => {
+    const project = await createProject(test.api);
+    const session = await createSession(test.api, { projectId: project.id });
+    await waitForSandboxStart(test.api, session.id);
+    const sandboxId = session.sandboxId ?? '';
+    const variable = organizationSecretsPath(organizationId, 'UNAVAILABLE');
+    expect(
+      (
+        await test.api.request('PUT', variable, {
+          reference: { provider: 'vault', path: 'missing', key: 'field' },
+        })
+      ).status,
+    ).toBe(200);
+    try {
+      const response = await runnerRequest(test, session.id, test.provider.tokenOf(sandboxId));
+      expect(response.status).toBe(502);
+      const body = await response.text();
+      expect(RunnerEnvironmentErrorSchema.parse(JSON.parse(body))).toMatchObject({
+        code: 'secret_unavailable',
+      });
+      expect(body).not.toContain(LONG);
+      expect(body).not.toContain('missing');
+      const audit = await test.db
+        .selectFrom('audit_events')
+        .select(['outcome', 'metadata'])
+        .where('action', '=', 'environment.delivery_failed')
+        .where('actor_session_id', '=', session.id)
+        .executeTakeFirstOrThrow();
+      expect(audit).toEqual({
+        outcome: 'failure',
+        metadata: { name: 'UNAVAILABLE', reason: 'secret_unavailable' },
+      });
+    } finally {
+      await test.api.request('DELETE', variable);
+    }
+
+    const olderSession = await createSession(test.api, { projectId: project.id });
+    await connectRunner(test, olderSession, ['scripts']);
+    await waitForStatus(test.api, olderSession.id, 'failed');
+    const failure = (await history(test.api, olderSession.id)).find(
+      ({ type }) => type === 'session.failed',
+    );
+    expect(failure?.payload).toMatchObject({
+      message:
+        "The project has environment variables, and the sandbox's runner cannot receive them (it does not announce environment): use a newer sandbox image",
+    });
+  });
+
+  it('applies the environment count limit to the merged delivery', async () => {
+    const project = await createProject(test.api);
+    const variables = Array.from({ length: MAX_ENV_VARIABLES }, (_, index) => ({
+      name: `LOCAL_${String(index)}`,
+      value: 'defined',
+    }));
+    expect(
+      (
+        await test.api.request('POST', `/api/projects/${project.id}/environment/import`, {
+          variables,
+        })
+      ).status,
+    ).toBe(200);
+    const session = await createSession(test.api, { projectId: project.id });
+    await waitForSandboxStart(test.api, session.id);
+    const response = await runnerRequest(
+      test,
+      session.id,
+      test.provider.tokenOf(session.sandboxId ?? ''),
+    );
+    expect(response.status).toBe(409);
+    expect(RunnerEnvironmentErrorSchema.parse(await response.json())).toMatchObject({
+      code: 'environment_limit',
+    });
+  });
+
+  it('audits shared variable removal at the end of the organization deletion grace period', async () => {
+    const { id } = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
+      name: `Temporary ${randomUUID()}`,
+    });
+    expect(
+      (await test.api.request('PUT', organizationSecretsPath(id, 'SHARED'), { value: LONG }))
+        .status,
+    ).toBe(200);
+    expect((await test.api.request('DELETE', `/api/organizations/${id}`)).status).toBe(204);
+    const variables = () =>
+      test.db
+        .selectFrom('organization_secrets')
+        .select('name')
+        .where('organization_id', '=', id)
+        .execute();
+    const worker = test.server.app.get(DataRetentionWorker);
+    await worker.sweep();
+    expect(await variables()).toEqual([{ name: 'SHARED' }]);
+    await test.db
+      .updateTable('organizations')
+      .set({ delete_at: new Date(0) })
+      .where('id', '=', id)
+      .execute();
+    await worker.sweep();
+    expect(await variables()).toEqual([]);
+    const audit = await test.db
+      .selectFrom('audit_events')
+      .select(['actor_kind', 'metadata'])
+      .where('organization_id', '=', id)
+      .where('action', '=', 'environment.variable_delete')
+      .executeTakeFirstOrThrow();
+    expect(audit).toEqual({ actor_kind: 'system', metadata: { names: ['SHARED'] } });
+  });
+
+  it('rotates shared ciphertext so it can be delivered after dropping the former key', async () => {
+    const project = await createProject(test.api);
+    const session = await createSession(test.api, { projectId: project.id });
+    await waitForSandboxStart(test.api, session.id);
+    const options = { database: test.database, provider: test.provider, secretsProviders: {} };
+    const rotated = await startSettingsServer(
+      {
+        ORCH_ENVIRONMENT_KEY: KEY2,
+        ORCH_ENVIRONMENT_PREVIOUS_KEYS: KEY1,
+      },
+      options,
+    );
+    try {
+      const row = await rotated.db
+        .selectFrom('organization_secrets')
+        .select('key_id')
+        .where('organization_id', '=', organizationId)
+        .where('name', '=', 'SHARED')
+        .executeTakeFirstOrThrow();
+      expect(row.key_id).toBe(parseEnvironmentKey(KEY2).id);
+    } finally {
+      await stopSettingsServer(rotated, true);
+    }
+    const current = await startSettingsServer({ ORCH_ENVIRONMENT_KEY: KEY2 }, options);
+    try {
+      expect(await runnerVariables(current, session)).toEqual([
+        { name: 'MASK', value: LONG },
+        { name: 'SHARED', value: LONG },
+      ]);
+    } finally {
+      await stopSettingsServer(current, true);
     }
   });
 });

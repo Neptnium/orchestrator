@@ -1474,7 +1474,8 @@ verification. The request and response schemas are in
 | Method and path                                  | Body                                     | Response                                                            |
 | ------------------------------------------------ | ---------------------------------------- | ------------------------------------------------------------------- |
 | `GET /api/projects/:id/environment`              |                                          | `EnvironmentVariable[]` (no value), see "Environment"               |
-| `PUT /api/projects/:id/environment/:name`        | `PutEnvironmentVariableRequest`          | 201 or 200 `EnvironmentVariable`; 409 `EnvironmentApiError`         |
+| `GET /api/projects/:id/environment/inherited`    |                                          | Shared `EnvironmentVariable[]`, see "Organization secrets"          |
+| `PUT /api/projects/:id/environment/:name`        | `PutSecretVariable`                      | 201 or 200 `EnvironmentVariable`; 409 `EnvironmentApiError`         |
 | `POST /api/projects/:id/environment/import`      | `ImportEnvironmentRequest`               | `EnvironmentVariable[]`; 409 `EnvironmentApiError`                  |
 | `DELETE /api/projects/:id/environment/:name`     |                                          | 204                                                                 |
 | `POST /api/runner/sessions/:id/environment`      | runner token, `RunnerEnvironmentRequest` | `RunnerEnvironmentResponse`, for runners only (see "Environment")   |
@@ -1728,6 +1729,8 @@ Both read the same table.
 | `session.manage`                | project      | `member`            | no             | yes    | Rename, pin, archive, stop or delete a session, change its automation, open its pull request, request or settle a review, delete an artifact |
 | `project.environment.read`      | project      | `member`            | no             | no     | List a project's environment variables (names, never values)                                                                                 |
 | `project.environment.manage`    | project      | `admin`             | no             | yes    | Set, import or delete a project's environment variables and secrets                                                                          |
+| `organization.secrets.read`     | organization | `member`            | no             | no     | List shared organization variable names and status                                                                                           |
+| `organization.secrets.manage`   | organization | `admin`             | no             | yes    | Set or delete shared organization variables and secrets                                                                                      |
 | `project.settings.edit`         | project      | `admin`             | no             | yes    | Edit a project's settings, archive it, and manage its cues                                                                                   |
 | `project.automations.manage`    | project      | `admin`             | no             | yes    | Create, edit or delete a project's scheduled automations                                                                                     |
 | `project.delete`                | project      | `owner`             | no             | yes    | Delete a project and everything in it                                                                                                        |
@@ -1773,7 +1776,7 @@ Both read the same table.
   the source control connections and the repository grants (which
   organization may use which repositories through them), and governs
   every organization (reads it
-  and its members, renames it, deletes it once empty, manages members and
+  and its members, renames it, schedules its deletion, manages members and
   invitations including the `owner` role, reads the audit log), member or
   not. It never reads or works in a project of an organization it is not a
   member of: to step in, it invites its own account and accepts, which the
@@ -1940,6 +1943,27 @@ returns HTTP 403 `policy_violation` with the reason and the agent does not start
 Declarations already loaded by running agents continue until those agents stop.
 The policy governs delivered MCP declarations. It cannot attest to the
 contents of a project executable or a remote MCP endpoint.
+
+### Organization secrets
+
+Shared variables are available to every project in the organization. The
+organization's members can list their names and use them in sessions. Owners
+and admins can create, replace and delete them. Instance administrator status
+alone grants no access. There is no separate team scope.
+
+| Route                                         | Body                | Answer                      |
+| --------------------------------------------- | ------------------- | --------------------------- |
+| `GET /api/organizations/:id/secrets`          |                     | 200 `EnvironmentVariable[]` |
+| `PUT /api/organizations/:id/secrets/:name`    | `PutSecretVariable` | 200 `EnvironmentVariable`   |
+| `DELETE /api/organizations/:id/secrets/:name` |                     | 204                         |
+| `GET /api/projects/:id/environment/inherited` |                     | 200 `EnvironmentVariable[]` |
+
+Both lists include names, whether a value has been configured, and the last
+update time. They include shared entries that a project overrides, so the
+project Environment tab can mark them. Every response includes
+`Cache-Control: no-store`. The request schema is in
+`packages/protocol/src/organization-secrets.ts`. See [Environment](#environment)
+for precedence, storage, and runner delivery.
 
 ### Invitations
 
@@ -2163,6 +2187,7 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `GET /api/projects/:id/orchestrator`                       | `project`             | `project.read`                     |
 | `POST /api/projects/:id/orchestrator`                      | `project`             | `session.create`                   |
 | `GET /api/projects/:id/environment`                        | `project`             | `project.environment.read`         |
+| `GET /api/projects/:id/environment/inherited`              | `project`             | `project.environment.read`         |
 | `PUT /api/projects/:id/environment/:name`                  | `project`             | `project.environment.manage`       |
 | `POST /api/projects/:id/environment/import`                | `project`             | `project.environment.manage`       |
 | `DELETE /api/projects/:id/environment/:name`               | `project`             | `project.environment.manage`       |
@@ -2265,40 +2290,43 @@ webhooks are not in it: their own credential decides. The existing routes:
 
 The new routes:
 
-| Method and path                                           | Resolver           | Action                      |
-| --------------------------------------------------------- | ------------------ | --------------------------- |
-| `PUT /api/auth/me/organization`                           | `own_membership`   | (own membership or token)   |
-| `GET /api/organizations`                                  | `personal`         | (own membership or token)   |
-| `POST /api/organizations`                                 | `instance`         | `organization.create`       |
-| `GET /api/instance/organizations`                         | `instance`         | `organization.list_all`     |
-| `GET /api/organizations/:id`                              | `organization`     | `organization.read`         |
-| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`       |
-| `DELETE /api/organizations/:id`                           | `organization`     | `organization.delete`       |
-| `GET /api/auth/me/data`                                   | `personal`         | (own data)                  |
-| `PUT /api/auth/me/data/deletion`                          | `personal`         | (own data)                  |
-| `DELETE /api/auth/me/data/deletion`                       | `personal`         | (own data)                  |
-| `POST /api/auth/me/data/exports`                          | `personal`         | (own data)                  |
-| `POST /api/auth/me/data/exports/:exportId/link`           | `personal`         | (own data)                  |
-| `GET /api/auth/me/data/downloads/:exportId`               | `personal`         | (requester and signed link) |
-| `GET /api/organizations/:id/data`                         | `organization`     | `organization.data.read`    |
-| `PUT /api/organizations/:id/data/retention`               | `organization`     | `organization.data.manage`  |
-| `PUT /api/organizations/:id/data/deletion`                | `organization`     | `organization.delete`       |
-| `DELETE /api/organizations/:id/data/deletion`             | `organization`     | `organization.delete`       |
-| `POST /api/organizations/:id/data/exports`                | `organization`     | `organization.data.manage`  |
-| `POST /api/organizations/:id/data/exports/:exportId/link` | `organization`     | `organization.data.manage`  |
-| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`         |
-| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`            |
-| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`            |
-| `POST /api/organizations/:id/leave`                       | `own_membership`   | (own membership or token)   |
-| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`          |
-| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`        |
-| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`        |
-| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)   |
-| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)   |
-| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)   |
-| `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`    |
-| `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage`  |
-| `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage`  |
+| Method and path                                           | Resolver           | Action                        |
+| --------------------------------------------------------- | ------------------ | ----------------------------- |
+| `PUT /api/auth/me/organization`                           | `own_membership`   | (own membership or token)     |
+| `GET /api/organizations`                                  | `personal`         | (own membership or token)     |
+| `POST /api/organizations`                                 | `instance`         | `organization.create`         |
+| `GET /api/instance/organizations`                         | `instance`         | `organization.list_all`       |
+| `GET /api/organizations/:id`                              | `organization`     | `organization.read`           |
+| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`         |
+| `DELETE /api/organizations/:id`                           | `organization`     | `organization.delete`         |
+| `GET /api/auth/me/data`                                   | `personal`         | (own data)                    |
+| `PUT /api/auth/me/data/deletion`                          | `personal`         | (own data)                    |
+| `DELETE /api/auth/me/data/deletion`                       | `personal`         | (own data)                    |
+| `POST /api/auth/me/data/exports`                          | `personal`         | (own data)                    |
+| `POST /api/auth/me/data/exports/:exportId/link`           | `personal`         | (own data)                    |
+| `GET /api/auth/me/data/downloads/:exportId`               | `personal`         | (requester and signed link)   |
+| `GET /api/organizations/:id/data`                         | `organization`     | `organization.data.read`      |
+| `PUT /api/organizations/:id/data/retention`               | `organization`     | `organization.data.manage`    |
+| `PUT /api/organizations/:id/data/deletion`                | `organization`     | `organization.delete`         |
+| `DELETE /api/organizations/:id/data/deletion`             | `organization`     | `organization.delete`         |
+| `POST /api/organizations/:id/data/exports`                | `organization`     | `organization.data.manage`    |
+| `POST /api/organizations/:id/data/exports/:exportId/link` | `organization`     | `organization.data.manage`    |
+| `GET /api/organizations/:id/secrets`                      | `organization`     | `organization.secrets.read`   |
+| `PUT /api/organizations/:id/secrets/:name`                | `organization`     | `organization.secrets.manage` |
+| `DELETE /api/organizations/:id/secrets/:name`             | `organization`     | `organization.secrets.manage` |
+| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`           |
+| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`              |
+| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`              |
+| `POST /api/organizations/:id/leave`                       | `own_membership`   | (own membership or token)     |
+| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`            |
+| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`          |
+| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`          |
+| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)     |
+| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)     |
+| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)     |
+| `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`      |
+| `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage`    |
+| `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage`    |
 
 `(callback)` marks a `GET` a provider redirects the browser to and that
 changes state (`RouteAccess.callback`): it is checked as a write.
@@ -6562,12 +6590,13 @@ Variables for the agent's processes, the scripts and the command cues of a
 project's sessions (`packages/protocol/src/environment.ts`). A value is
 write-only: the browser sends one (create, replace, import) and never gets
 one back, and no event, runner command or WebSocket message has a field
-for one. The server keeps values encrypted at rest.
+for one. The built-in provider seals values at rest. External providers hold
+the values and the database keeps only their references.
 
 | Route                                        | Body                                 | Answer                                     |
 | -------------------------------------------- | ------------------------------------ | ------------------------------------------ |
 | `GET /api/projects/:id/environment`          |                                      | `EnvironmentVariable[]`, by name           |
-| `PUT /api/projects/:id/environment/:name`    | `{ "value": "…" }`                   | 201 (created) or 200 `EnvironmentVariable` |
+| `PUT /api/projects/:id/environment/:name`    | `PutSecretVariable`                  | 201 (created) or 200 `EnvironmentVariable` |
 | `POST /api/projects/:id/environment/import`  | `{ "variables": [{ name, value }] }` | the whole list after the import            |
 | `DELETE /api/projects/:id/environment/:name` |                                      | 204                                        |
 
@@ -6579,7 +6608,7 @@ for one. The server keeps values encrypted at rest.
 ```
 
 - **The list cannot hold a value.** `EnvironmentVariableSchema` is strict:
-  `name`, `set` (a non-empty value is stored) and `updatedAt`, and a body
+  `name`, `set` (a non-empty value or external reference is configured) and `updatedAt`, and a body
   with any other field fails to parse.
 - **Names** are POSIX shell names (`[A-Za-z_][A-Za-z0-9_]*`, at most 128
   characters). Refused, case ignored: the prefix `ORCH_` (the product's
@@ -6588,19 +6617,39 @@ for one. The server keeps values encrypted at rest.
   variables of `SECRET_ENV_NAMES` (`isReservedEnvName`).
 - **Values** are text without a NUL character, up to 32 KiB, several lines
   allowed. An empty value is a variable that is not set (`set: false`): it
-  is not passed to the sandbox.
-- **Limits.** 100 variables per project, and 256 Ki characters of names and
-  values together (`environmentLength`); a change past them is refused as
-  a whole with 409 `EnvironmentApiError` (`limit_reached`).
+  is not passed to the sandbox. A project entry overrides the shared
+  entry of the same case-sensitive name, including when its value is
+  empty. Deleting the project entry restores inheritance.
+- **Limits.** Each scope holds at most 100 variable names and 256 Ki
+  characters of names and sealed values. A change past these limits is
+  refused with 409 `EnvironmentApiError` (`limit_reached`). The effective
+  environment is checked against the same limits at delivery, after applying
+  overrides and resolving external values.
 - **No key.** A server without `ORCH_ENVIRONMENT_KEY` refuses a change that
   sets a value with 409 `EnvironmentApiError` (`encryption_key_missing`);
-  it still lists, deletes and stores empty variables. The web app then
+  it still lists and deletes entries and stores empty variables and external references. The web app then
   says how to set the key (README.md, "Encryption key").
 - **Paste .env.** The browser reads the paste with `parseDotEnv` (a
   documented subset: comments, `export`, single and double quotes,
   multi-line double-quoted values, the last of a repeated name wins) and
   sends the result to the import route. Skipped lines are reported by
   number, never with their value.
+
+**External references.** Project and organization writes accept either
+`{ "value": "…" }` or
+`{ "reference": { "provider": "vault" | "aws", "path": "app/build", "key": "password" } }`.
+`path` is relative to the owning organization's UUID namespace. The server
+adds that UUID as the first path segment. The operator sets the Vault
+address and mount or AWS region on the server. An organization admin sets a
+relative path and a field. Vault requires a key. AWS reads the whole
+`SecretString` when the key is omitted and otherwise reads an exact
+top-level JSON string field.
+
+Only the effective references are fetched, when the runner asks for its
+environment. The server caches successful reads in memory for up to 30
+seconds, keyed by organization, provider, path and field. It keeps no
+external value in Postgres and delivers the entire environment or an error.
+See [external provider configuration](../apps/server/README.md#external-environment-providers).
 
 **How values reach the sandbox.** Over HTTP, with the runner token, as a
 git credential does (and for the same reasons: a runner command is stored
@@ -6620,27 +6669,41 @@ Authorization: Bearer <runner token>
 - Only a runner token opens the route, for a session attached to its
   sandbox (`not_found` otherwise, `session_closed` once it ended), answered
   with `Cache-Control: no-store`. The answer lists the set variables of the
-  session's project; a session without project gets none. Errors are
+  session's effective environment. A session without a project gets none. Errors are
   `RunnerEnvironmentError` bodies (`unauthorized` 401, `token_superseded`
   401, `insufficient_scope` 403: the route needs the `events` scope;
-  `not_found` 404, `session_closed` 410, `internal` 500).
+  `policy_violation` 403: the requested MCP declarations are outside the current allowlist;
+  `not_found` 404, `session_closed` 410, `environment_limit` 409,
+  `secret_unavailable` 502, `internal` 500). The provider's error body stays
+  on the server side and is discarded.
 - The runner asks once per session start, before the setup and the agent
   start (and again after a runner restart), waits 30 s per try, and tries 3
   times. It waits 1 s before the first retry and 2 s before the second.
-  Without an answer it writes a fatal `agent.error`
+  Policy is checked before any variable is opened or any external provider is called.
+  A policy or quota error fails immediately. If delivery fails, the runner writes a fatal `agent.error`
   (`environment_unavailable`) and starts neither. So a running session
   keeps the values it started with; restarting the session picks up a
   change.
 - **Redaction on both sides.** The runner registers every value with its
   `SecretRedactor` before it hands any to a process; the server registers
-  every value it stores or serves, and on start the values of the projects
-  of sessions that have not ended. A value shorter than 8 characters
+  sealed values it stores or serves, and on start the effective sealed
+  values of live sessions. The server registers external values briefly
+  during delivery. They are never published on the EventBus. A value shorter than 8 characters
   (`MIN_SECRET_LENGTH`) cannot be redacted (it would match ordinary text);
   the tab warns before saving one (`isRedactableEnvValue`).
 - The runner keeps the values in memory only: never in `state.json`, an
   event, a log line or a command line. It passes them as environment to the
   agent's processes, the scripts and the command cues, never to its own
   process or git's credential helper.
+
+A shared variable change commits with its `environment.variable_set` or
+`environment.variable_delete` audit event. When the organization deletion grace period ends, the
+retention worker records all removed variable names in the erasure transaction. Each successful non-empty
+delivery records `environment.delivered` before returning values. Its
+sandbox and session identify the actor, and metadata contains the names
+delivered and the subset inherited. `environment.delivery_failed` records
+the failure code and, when available, the variable name. Audit metadata
+contains neither values nor external paths.
 
 ### Cues
 
@@ -7164,9 +7227,11 @@ read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
 | `project.update`                        | user               | project                     | `fields`, and the default branch, branch prefix, colour, initial                                                                                             |
 | `session.config_update`                 | user               | session                     | `fields`, and the model, effort, approval mode                                                                                                               |
 | `permission.approve`, `permission.deny` | user               | session                     | `requestId`, queued `optionId`, `submitted`, `channel` (`web` or `slack`), and Slack's `channelId`. The action is the decision queued.                       |
-| `environment.variable_set`              | user               | project                     | `name`, `created`                                                                                                                                            |
-| `environment.variable_delete`           | user               | project                     | `name`                                                                                                                                                       |
+| `environment.variable_set`              | user               | project or organization     | `name`, `created` for project writes                                                                                                                         |
+| `environment.variable_delete`           | user or system     | project or organization     | `name` or `names` for organization deletion                                                                                                                  |
 | `environment.import`                    | user               | project                     | `names`                                                                                                                                                      |
+| `environment.delivered`                 | runner             | sandbox                     | `names`, `inheritedNames`                                                                                                                                    |
+| `environment.delivery_failed`           | runner             | sandbox                     | `reason`, `name` when known                                                                                                                                  |
 | `agent_credential.issue`                | runner             | session                     | `requestId`, `issued`; refused: `code`                                                                                                                       |
 | `source_control.connection_create`      | user / anonymous   | source_control_connection   | `provider`, `result`, the App's name and id, the base URL                                                                                                    |
 | `source_control.connection_install`     | user / anonymous   | source_control_connection   | `provider`, `result` (`installed` once the provider reports an installation, `install_requested`, `authorized`, or the error or the reason the check stored) |

@@ -8,6 +8,7 @@ import {
   policies,
   policyDefaults,
   provisioning,
+  secrets,
 } from './routes';
 
 declare module '../../app/registration' {
@@ -21,7 +22,8 @@ declare module '../../app/registration' {
       | typeof invitations
       | typeof policies
       | typeof policyDefaults
-      | typeof provisioning;
+      | typeof provisioning
+      | typeof secrets;
   }
 }
 
@@ -34,6 +36,7 @@ export default {
     { route: policies, order: 73 },
     { route: policyDefaults, order: 74 },
     { route: provisioning, order: 75 },
+    { route: secrets, order: 76 },
   ],
   sidebarSections: [{ id: 'organization', order: 5, Component: OrganizationSwitcher }],
 } satisfies FeatureRegistration;

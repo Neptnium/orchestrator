@@ -29,6 +29,7 @@ import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import type { ProjectRow, SandboxRow } from '../db/schema.js';
+import { effectiveEnvironment } from '../environment/environment-store.js';
 import { DefaultBranchResolver } from '../projects/default-branch.js';
 import { readDriverCatalog } from '../sessions/drivers.js';
 import {
@@ -249,15 +250,15 @@ export class ProjectSettingsService {
       delete command.scripts;
     }
     if (!supports('environment')) {
-      const variable = await this.db
+      const session = await this.db
         .selectFrom('sessions')
-        .innerJoin('project_environment', 'project_environment.project_id', 'sessions.project_id')
-        .select('project_environment.name')
-        .where('sessions.id', '=', command.sessionId)
-        .where('project_environment.value_length', '>', 0)
-        .limit(1)
+        .select('project_id')
+        .where('id', '=', command.sessionId)
         .executeTakeFirst();
-      if (variable !== undefined) {
+      if (
+        session?.project_id != null &&
+        (await effectiveEnvironment(this.db, session.project_id)).length > 0
+      ) {
         return "The project has environment variables, and the sandbox's runner cannot receive them (it does not announce environment): use a newer sandbox image";
       }
     }

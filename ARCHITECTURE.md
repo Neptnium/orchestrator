@@ -1072,15 +1072,17 @@ Details, the metric list and a dashboard: docs/observability.md.
     the viewer's socket has room). The excess is dropped, never queued.
     Frames that fail the checks are dropped after their metadata is read and
     are not counted against the cap.
-- **Project environment variables**: values are write-only. The browser
-  sends them and only ever gets names back; they are sealed in Postgres with
-  AES-256-GCM under a key derived from `ORCH_ENVIRONMENT_KEY` (no key: no
-  value is stored), bound to their project and name. Only a runner token
-  reads them, for a session of its sandbox, over HTTP with `no-store`, never
-  in a runner command, an event or a WebSocket frame. Every value is
-  registered with the redactor before the server stores or serves it. A
-  value shorter than 8 characters cannot be redacted. See
-  apps/server/README.md for rotating or losing the key.
+- **Environment variables**: organization variables are inherited by each
+  project; project definitions override by name. Values are write-only. The
+  built-in provider seals them in Postgres with AES-256-GCM using a key
+  derived from `ORCH_ENVIRONMENT_KEY`, bound to the scope and name. The
+  Vault KV v2 and AWS Secrets Manager providers resolve organization-scoped
+  references at delivery and cache successful reads briefly in memory.
+  Delivery requires the sandbox's runner token, uses HTTP with `no-store`,
+  and records an audit event by name. Provider failures stop startup
+  before Setup or the agent. The runner redacts the delivered values before
+  it starts processes. See apps/server/README.md for configuration and key
+  rotation.
 - **Metrics and traces**: never public by default. `GET /api/metrics` exists
   only with `ORCH_METRICS_TOKEN` and is compared in constant time; the login
   cookie does not open it. The separate metrics listener binds to

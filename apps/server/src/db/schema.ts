@@ -813,6 +813,8 @@ export interface ProjectEnvironmentTable {
   key_id: string | null;
   /** Length of the value in UTF-16 code units, for the limits. */
   value_length: number;
+  /** External reference, or null for a sealed or unset variable. */
+  reference: Generated<unknown>;
   updated_at: GeneratedTimestamp;
 }
 
@@ -824,6 +826,11 @@ export interface SandboxEnvironmentRedactionsTable {
   fingerprint: string;
   value_encrypted: Buffer;
   key_id: string;
+}
+
+/** Organization-wide variables inherited by its projects. */
+export interface OrganizationSecretsTable extends Omit<ProjectEnvironmentTable, 'project_id'> {
+  organization_id: string;
 }
 
 /** Project-specific, encrypted registry authentication. */
@@ -1087,6 +1094,7 @@ export interface Database extends NotificationTables {
   pull_request_actions: PullRequestActionsTable;
   project_environment: ProjectEnvironmentTable;
   sandbox_environment_redactions: SandboxEnvironmentRedactionsTable;
+  organization_secrets: OrganizationSecretsTable;
   project_sandbox_registry_credentials: ProjectSandboxRegistryCredentialsTable;
   cues: CuesTable;
   audit_events: AuditEventsTable;

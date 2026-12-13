@@ -385,6 +385,8 @@ export const RUNNER_ENVIRONMENT_ERROR_CODES = [
   'not_found',
   'session_closed',
   'policy_violation',
+  'secret_unavailable',
+  'environment_limit',
   'internal',
 ] as const;
 
@@ -401,6 +403,8 @@ export const RUNNER_ENVIRONMENT_HTTP_STATUS: Readonly<Record<RunnerEnvironmentEr
     not_found: 404,
     session_closed: 410,
     policy_violation: 403,
+    secret_unavailable: 502,
+    environment_limit: 409,
     internal: 500,
   };
 

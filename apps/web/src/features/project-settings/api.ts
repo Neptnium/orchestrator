@@ -8,6 +8,7 @@ import {
   EnvironmentVariableListSchema,
   EnvironmentVariableSchema,
   ProjectSchema,
+  OrganizationSecretListSchema,
   type AgentSettingProblem,
   type CreateCueRequest,
   type Cue,
@@ -17,6 +18,7 @@ import {
   type EnvironmentErrorCode,
   type EnvironmentVariable,
   type Project,
+  type PutSecretVariable,
   type UpdateCueRequest,
   type UpdateProjectRequest,
 } from '@app/protocol';
@@ -66,12 +68,26 @@ export function fetchEnvironment(projectId: string): Promise<EnvironmentVariable
 }
 
 /**
+ * Lists shared variables in the project's organization.
+ *
+ * @param projectId - The project UUID.
+ * @returns The inherited variable summaries.
+ */
+export function fetchInheritedEnvironment(projectId: string): Promise<EnvironmentVariable[]> {
+  return apiJson(
+    'GET',
+    projectPath(projectId, '/environment/inherited'),
+    OrganizationSecretListSchema,
+  );
+}
+
+/**
  * `PUT /api/projects/:id/environment/:name`: creates a variable or replaces
  * its value.
  *
  * @param projectId - Project id.
  * @param name - Variable name.
- * @param value - The value; a secret, sent once and never kept here.
+ * @param input - A write-only value or external reference.
  * @returns The variable, without its value.
  * @throws ApiRequestError when the request fails (409 `EnvironmentApiError`
  *   past the limits, 400 for a refused name or value).
@@ -79,13 +95,13 @@ export function fetchEnvironment(projectId: string): Promise<EnvironmentVariable
 export function putEnvironmentVariable(
   projectId: string,
   name: string,
-  value: string,
+  input: PutSecretVariable,
 ): Promise<EnvironmentVariable> {
   return apiJson(
     'PUT',
     projectPath(projectId, `/environment/${encodeURIComponent(name)}`),
     EnvironmentVariableSchema,
-    { value },
+    input,
   );
 }
 

@@ -1,3 +1,4 @@
+import type { ExternalSecretsProviders } from './environment/secrets-provider.js';
 import { WebhookDispatcher } from './webhooks/webhook-dispatcher.js';
 import { WebhooksService } from './webhooks/webhooks.service.js';
 import 'reflect-metadata';
@@ -102,6 +103,7 @@ export interface RunningServer {
  * @param logger - Root logger.
  * @param reviewInputs - Optional pull request and notification adapters.
  * @param automationClock - Optional clock for automation runs and previews.
+ * @param secretsProviders - Optional external adapters for tests.
  * @returns The running server.
  * @throws Error when the database is unreachable or a migration fails.
  */
@@ -111,6 +113,7 @@ export async function startServer(
   logger = new JsonLogger(config.logLevel),
   reviewInputs?: ReviewInputs,
   automationClock?: AutomationClock,
+  secretsProviders?: ExternalSecretsProviders,
 ): Promise<RunningServer> {
   registerConfigSecrets(config);
   const app = await NestFactory.create(
@@ -120,6 +123,7 @@ export async function startServer(
       sandboxProvider,
       ...(reviewInputs === undefined ? {} : { reviewInputs }),
       ...(automationClock === undefined ? {} : { automationClock }),
+      ...(secretsProviders === undefined ? {} : { secretsProviders }),
     }),
     {
       logger,

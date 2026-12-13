@@ -1,6 +1,6 @@
 import { MAX_ENV_TOTAL_LENGTH, MAX_ENV_VARIABLES } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
-import { environmentLimitProblem } from './environment.service.js';
+import { environmentLimitProblem } from './environment-limits.js';
 
 const variables = (count: number, length = 1) =>
   Array.from({ length: count }, (_, index) => ({ name: `V${String(index)}`, length }));

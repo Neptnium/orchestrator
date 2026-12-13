@@ -4,73 +4,44 @@ import { OrganizationPoliciesService } from '../organizations/organization-polic
 import { mcpPolicyViolations } from '../organizations/policy-checks.js';
 import { projectMembership } from '../organizations/resource-membership.js';
 import {
-  ENVIRONMENT_ERROR_HTTP_STATUS,
-  type EnvironmentApiError,
   type EnvironmentVariable,
-  EnvironmentVariableListSchema,
   type EnvVarEntry,
+  ExternalSecretReferenceSchema,
   isTerminalSessionStatus,
-  MAX_ENV_TOTAL_LENGTH,
-  MAX_ENV_VARIABLES,
+  type PutSecretVariable,
   type RunnerEnvironmentErrorCode,
   type RunnerProjectEnvironmentResponse,
   TERMINAL_SESSION_STATUSES,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import type { AuditOrigin, PendingAuditEntry } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
-import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import { projectSettingsOf } from '../project-settings/project-settings.service.js';
 import type { Actor } from '../sessions/sessions.service.js';
-import {
-  ENVIRONMENT_KEY_VARIABLE,
-  type EnvironmentKey,
-  openValue,
-  SealedValueError,
-  sealValue,
-} from './environment-cipher.js';
+import { SealedValueError, sealValue } from './environment-cipher.js';
 import { warnWithoutEnvironmentKey } from './environment-key-notice.js';
-
-/** A variable's name and the length of its value, which is all the limits need. */
-export interface EnvironmentSize {
-  /** Variable name. */
-  name: string;
-  /** Length of its value, in UTF-16 code units (0 when not set). */
-  length: number;
-}
-
-/**
- * Checks the limits of a project's environment after a change.
- *
- * @remarks
- * The change replaces the variables it names and adds the others; the
- * result may hold at most `MAX_ENV_VARIABLES` variables and
- * `MAX_ENV_TOTAL_LENGTH` characters of names and values
- * (`environmentLength`).
- *
- * @param existing - The project's variables now.
- * @param changes - The variables written.
- * @returns Why the change is refused (never quoting a value), or null.
- */
-export function environmentLimitProblem(
-  existing: readonly EnvironmentSize[],
-  changes: readonly EnvironmentSize[],
-): string | null {
-  const result = new Map(existing.map((variable) => [variable.name, variable.length]));
-  for (const change of changes) result.set(change.name, change.length);
-  if (result.size > MAX_ENV_VARIABLES) {
-    return `A project holds at most ${String(MAX_ENV_VARIABLES)} variables`;
-  }
-  let total = 0;
-  for (const [name, length] of result) total += name.length + length;
-  if (total > MAX_ENV_TOTAL_LENGTH) {
-    return `The names and values of a project may add up to ${String(MAX_ENV_TOTAL_LENGTH)} characters`;
-  }
-  return null;
-}
+import {
+  checkEnvironmentLimits,
+  environmentLimitProblem,
+  type EnvironmentSize,
+} from './environment-limits.js';
+import {
+  effectiveEnvironment,
+  type EffectiveVariable,
+  organizationSecretScope,
+  variableSummaries,
+} from './environment-store.js';
+import { OrganizationSecretsService } from './organization-secrets.service.js';
+import {
+  ExternalSecrets,
+  EXTERNAL_SECRET_TTL_MS,
+  SealedSecretsProvider,
+} from './secrets-provider.js';
 
 /** Refusal of the runner's environment route, with its protocol code. */
 export class RunnerEnvironmentRefusal extends Error {
@@ -78,10 +49,12 @@ export class RunnerEnvironmentRefusal extends Error {
    * Builds the refusal.
    *
    * @param code - The `RunnerEnvironmentError` code.
-   * @param message - Safe detail about the refusal.
+   * @param variableName - Name of the variable that failed, for auditing.
+   * @param message - Safe detail about a policy refusal.
    */
   constructor(
     readonly code: RunnerEnvironmentErrorCode,
+    readonly variableName?: string,
     message = RUNNER_REFUSAL_MESSAGES[code],
   ) {
     super(message);
@@ -98,15 +71,9 @@ const RUNNER_REFUSAL_MESSAGES: Readonly<Record<RunnerEnvironmentErrorCode, strin
   session_closed: 'The session ended',
   policy_violation: 'Project MCP servers violate policy',
   internal: 'The environment cannot be read now; ask again',
+  secret_unavailable: 'An external environment secret is unavailable',
+  environment_limit: 'The effective environment exceeds the sandbox limits',
 };
-
-/** A stored row as the service reads it to open its value. */
-interface SealedRow {
-  project_id: string;
-  name: string;
-  value_encrypted: Buffer | null;
-  key_id: string | null;
-}
 
 /**
  * A project's environment variables: write-only values, sealed at rest.
@@ -136,6 +103,11 @@ export class EnvironmentService implements OnModuleDestroy {
     @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(ExternalSecrets) private readonly external: ExternalSecrets,
+    @Inject(SealedSecretsProvider) private readonly sealed: SealedSecretsProvider,
+    @Inject(OrganizationSecretsService)
+    private readonly organizationSecrets: OrganizationSecretsService,
   ) {
     this.logger = logger.child('environment');
   }
@@ -165,33 +137,15 @@ export class EnvironmentService implements OnModuleDestroy {
     });
     await this.reseal();
     await this.resealRedactions();
-    const rows = await this.db
-      .selectFrom('project_environment')
-      .select(['project_id', 'name', 'value_encrypted', 'key_id'])
-      .where('value_length', '>', 0)
-      .where('project_id', 'in', (eb) =>
-        eb
-          .selectFrom('sessions')
-          .select('project_id')
-          .where('project_id', 'is not', null)
-          .where('status', 'not in', TERMINAL_SESSION_STATUSES)
-          .$narrowType<{ project_id: string }>(),
-      )
+    const projects = await this.db
+      .selectFrom('sessions')
+      .select('project_id')
+      .distinct()
+      .where('project_id', 'is not', null)
+      .where('status', 'not in', TERMINAL_SESSION_STATUSES)
+      .$narrowType<{ project_id: string }>()
       .execute();
-    let unreadable = 0;
-    for (const row of rows) {
-      try {
-        secrets.add(this.open(row));
-      } catch (error) {
-        if (!(error instanceof SealedValueError)) throw error;
-        unreadable++;
-      }
-    }
-    if (unreadable > 0) {
-      this.logger.warn('environment values of live sessions cannot be opened with the keys', {
-        count: unreadable,
-      });
-    }
+    for (const { project_id } of projects) await this.registerProject(project_id);
   }
 
   /**
@@ -208,12 +162,24 @@ export class EnvironmentService implements OnModuleDestroy {
   }
 
   /**
+   * Lists organization variables inherited by a project.
+   *
+   * @param actor - Member of the project's organization.
+   * @param projectId - Project UUID.
+   * @returns Shared variables, including those shadowed by a local definition.
+   */
+  async inherited(actor: Actor, projectId: string): Promise<EnvironmentVariable[]> {
+    const project = await this.ownedProject(this.db, actor, projectId, false);
+    return this.organizationSecrets.listForOrganization(project.organization_id);
+  }
+
+  /**
    * Creates a variable or replaces its value.
    *
    * @param actor - Owner.
    * @param projectId - Project id.
    * @param name - Valid variable name (`EnvVarNameSchema`).
-   * @param value - The value (`EnvValueSchema`); empty: not set.
+   * @param input - Write-only value or external reference.
    * @returns The variable (no value), and whether it was created.
    * @throws NotFoundException when the project is not the actor's.
    * @throws HttpException 409 `EnvironmentApiError` past the limits, or a
@@ -223,14 +189,20 @@ export class EnvironmentService implements OnModuleDestroy {
     actor: Actor,
     projectId: string,
     name: string,
-    value: string,
+    input: PutSecretVariable,
   ): Promise<{ variable: EnvironmentVariable; created: boolean }> {
     return this.db.transaction().execute(async (tx) => {
       await this.ownedProject(tx, actor, projectId, true);
       const existing = await this.sizes(tx, projectId);
-      this.checkLimits(existing, [{ name, length: value.length }]);
+      const value = 'value' in input ? input.value : '';
+      checkEnvironmentLimits(existing, [{ name, length: value.length }]);
       const created = !existing.some((variable) => variable.name === name);
-      await this.write(tx, projectId, [{ name, value }]);
+      await this.write(
+        tx,
+        projectId,
+        [{ name, value }],
+        'reference' in input ? input.reference : null,
+      );
       const variable = (await this.listIn(tx, projectId)).find((entry) => entry.name === name);
       if (variable === undefined) throw new Error('Variable missing after write');
       return { variable, created };
@@ -255,7 +227,7 @@ export class EnvironmentService implements OnModuleDestroy {
   ): Promise<EnvironmentVariable[]> {
     return this.db.transaction().execute(async (tx) => {
       await this.ownedProject(tx, actor, projectId, true);
-      this.checkLimits(
+      checkEnvironmentLimits(
         await this.sizes(tx, projectId),
         variables.map((variable) => ({ name: variable.name, length: variable.value.length })),
       );
@@ -285,106 +257,165 @@ export class EnvironmentService implements OnModuleDestroy {
   }
 
   /**
-   * The set variables of a session's project, with their values, for the
-   * session's runner.
-   *
-   * @remarks
-   * Every value is registered with the redactor before it is returned. A
-   * session without project gets none.
+   * Resolves the session's effective environment for its authenticated runner.
    *
    * @param sandboxId - Sandbox of the authenticated runner.
    * @param sessionId - Session the runner asks for.
    * @param includeMcp - Whether the runner accepts project MCP declarations.
-   * @returns The variables, by name, and requested declarations. Every `value` is a secret.
-   * @throws RunnerEnvironmentRefusal `not_found` (not this sandbox's
-   *   session), `session_closed` (ended), `policy_violation` (MCP declaration
-   *   refused), `internal` (a value no key opens).
+   * @param origin - Request origin for the audit event.
+   * @returns The variables, by name, and any requested MCP declarations.
+   * @throws RunnerEnvironmentRefusal when the runner cannot receive the environment.
    */
   async runnerEnvironment(
     sandboxId: string,
     sessionId: string,
     includeMcp: boolean,
+    origin: AuditOrigin,
   ): Promise<Omit<RunnerProjectEnvironmentResponse, 'requestId'>> {
     const session = await this.db
       .selectFrom('sessions')
-      .select(['sessions.project_id', 'sessions.status'])
-      .$if(includeMcp, (query) =>
-        query
-          .leftJoin('projects', 'projects.id', 'sessions.project_id')
-          .select(['projects.settings', 'projects.organization_id']),
-      )
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select(['sessions.project_id', 'sessions.status', 'projects.organization_id'])
+      .$if(includeMcp, (query) => query.select('projects.settings'))
       .where('sessions.id', '=', sessionId)
       .where('sessions.sandbox_id', '=', sandboxId)
       .executeTakeFirst();
     if (session === undefined) throw new RunnerEnvironmentRefusal('not_found');
-    if (isTerminalSessionStatus(session.status)) {
+    if (isTerminalSessionStatus(session.status))
       throw new RunnerEnvironmentRefusal('session_closed');
-    }
-    if (session.project_id === null) return { variables: [] };
+    if (session.project_id === null || session.organization_id === null) return { variables: [] };
+
+    const organizationId = session.organization_id;
+    const projectId = session.project_id;
     const mcpServers =
       session.settings == null
         ? undefined
         : projectSettingsOf({ settings: session.settings }).mcpServers;
-    if (mcpServers !== undefined && mcpServers.length > 0) {
-      const layers = await this.policies.layers(this.db, session.organization_id ?? null);
-      const violations = mcpPolicyViolations(layers, mcpServers);
-      if (violations.length > 0) {
-        throw new RunnerEnvironmentRefusal(
-          'policy_violation',
-          violations.map(({ message }) => message).join(' '),
-        );
-      }
-    }
-    const rows = await this.db
-      .selectFrom('project_environment')
-      .select(['project_id', 'name', 'value_encrypted', 'key_id'])
-      .where('project_id', '=', session.project_id)
-      .where('value_length', '>', 0)
-      .where('value_encrypted', 'is not', null)
-      .where('key_id', 'is not', null)
-      .$narrowType<{ value_encrypted: Buffer; key_id: string }>()
-      .orderBy(sql`name collate "C"`)
-      .execute();
-    const variables: EnvVarEntry[] = [];
-    for (const row of rows) {
-      let value: string;
-      try {
-        value = this.open(row);
-      } catch (error) {
-        if (!(error instanceof SealedValueError)) throw error;
-        this.logger.warn('an environment value cannot be opened', {
-          projectId: row.project_id,
-          name: row.name,
-          keyId: row.key_id,
-          reason: error.message,
-        });
-        throw new RunnerEnvironmentRefusal('internal');
-      }
-      secrets.add(value);
-      variables.push({ name: row.name, value });
-    }
-    if (variables.length > 0) {
-      await this.db
-        .insertInto('sandbox_environment_redactions')
-        .values(
-          rows.map((row) => ({
-            ...row,
-            sandbox_id: sandboxId,
-            fingerprint: createHash('sha256').update(row.value_encrypted).digest('hex'),
-          })),
-        )
-        .onConflict((conflict) => conflict.doNothing())
-        .execute();
-      this.bus.publish('project.environment', { projectId: session.project_id });
-    }
-    return {
-      variables,
-      ...(mcpServers === undefined ? {} : { mcpServers }),
+    const requestedMcp = mcpServers === undefined ? {} : { mcpServers };
+    const entry: PendingAuditEntry = {
+      action: 'environment.delivered',
+      actor: { kind: 'runner', sandboxId, sessionId },
+      target: { kind: 'sandbox', id: sandboxId },
+      origin,
+      organizationId,
+      projectId,
     };
+    try {
+      if (mcpServers !== undefined && mcpServers.length > 0) {
+        const layers = await this.policies.layers(this.db, organizationId);
+        const violations = mcpPolicyViolations(layers, mcpServers);
+        if (violations.length > 0) {
+          throw new RunnerEnvironmentRefusal(
+            'policy_violation',
+            undefined,
+            violations.map(({ message }) => message).join(' '),
+          );
+        }
+      }
+      const rows = await effectiveEnvironment(this.db, projectId);
+      if (rows.length === 0) return { variables: [], ...requestedMcp };
+      if (
+        environmentLimitProblem(
+          [],
+          rows.map((row) => ({ name: row.name, length: row.value_length })),
+        ) !== null
+      ) {
+        throw new RunnerEnvironmentRefusal('environment_limit');
+      }
+      const signal = AbortSignal.timeout(10_000);
+      const variables = await Promise.all(
+        rows.map((row) => this.resolveVariable(row, organizationId, signal)),
+      );
+      if (
+        environmentLimitProblem(
+          [],
+          variables.map(({ name, value }) => ({ name, length: value.length })),
+        ) !== null
+      ) {
+        throw new RunnerEnvironmentRefusal('environment_limit');
+      }
+      const snapshots = rows.flatMap((row) => {
+        if (row.inherited || row.value_encrypted === null || row.key_id === null) return [];
+        return [
+          {
+            sandbox_id: sandboxId,
+            project_id: projectId,
+            name: row.name,
+            fingerprint: createHash('sha256').update(row.value_encrypted).digest('hex'),
+            value_encrypted: row.value_encrypted,
+            key_id: row.key_id,
+          },
+        ];
+      });
+      if (snapshots.length > 0) {
+        await this.db
+          .insertInto('sandbox_environment_redactions')
+          .values(snapshots)
+          .onConflict((conflict) => conflict.doNothing())
+          .execute();
+      }
+      await this.audit.recordIn(this.db, {
+        ...entry,
+        outcome: 'success',
+        metadata: {
+          names: variables.map(({ name }) => name),
+          inheritedNames: rows.filter(({ inherited }) => inherited).map(({ name }) => name),
+        },
+      });
+      if (rows.some(({ reference }) => reference === null)) {
+        this.bus.publish('project.environment', { projectId });
+      }
+      return { variables, ...requestedMcp };
+    } catch (error) {
+      if (error instanceof RunnerEnvironmentRefusal) {
+        await this.audit.record({
+          ...entry,
+          action: 'environment.delivery_failed',
+          outcome: 'failure',
+          metadata: {
+            reason: error.code,
+            ...(error.variableName === undefined ? {} : { name: error.variableName }),
+          },
+        });
+      }
+      throw error;
+    }
+  }
+
+  private async resolveVariable(
+    row: EffectiveVariable,
+    organizationId: string,
+    signal: AbortSignal,
+  ): Promise<EnvVarEntry> {
+    if (row.reference !== null) {
+      try {
+        const reference = ExternalSecretReferenceSchema.parse(row.reference);
+        const value = await this.external.get({ ...reference, organizationId }, signal);
+        secrets.addExpiring(value, new Date(Date.now() + EXTERNAL_SECRET_TTL_MS), 0);
+        return { name: row.name, value };
+      } catch {
+        // Provider errors can contain credentials, paths or secret material.
+        throw new RunnerEnvironmentRefusal('secret_unavailable', row.name);
+      }
+    }
+    try {
+      const value = this.sealed.get(row);
+      secrets.add(value);
+      return { name: row.name, value };
+    } catch (error) {
+      if (!(error instanceof SealedValueError)) throw error;
+      this.logger.warn('an environment value cannot be opened', {
+        scope: row.scope,
+        name: row.name,
+        keyId: row.key_id,
+        reason: error.message,
+      });
+      throw new RunnerEnvironmentRefusal('internal', row.name);
+    }
   }
 
   /**
-   * Registers the environment versions the sandbox actually received, before its events are stored.
+   * Registers the project environment versions the sandbox actually received, before its events are stored.
    * Continues with the values this replica can open when a snapshot is unreadable.
    * @param sandboxId - Sandbox that sent the events.
    * @throws Error if the database read fails.
@@ -398,7 +429,7 @@ export class EnvironmentService implements OnModuleDestroy {
     let unreadable = 0;
     for (const row of rows) {
       try {
-        secrets.add(this.open(row));
+        secrets.add(this.sealed.get({ ...row, scope: row.project_id }));
       } catch (error) {
         if (!(error instanceof SealedValueError)) throw error;
         unreadable++;
@@ -423,7 +454,8 @@ export class EnvironmentService implements OnModuleDestroy {
     let unreadable = 0;
     for (const row of rows) {
       try {
-        const sealed = sealValue(current, row.project_id, row.name, this.open(row));
+        const value = this.sealed.get({ ...row, scope: row.project_id });
+        const sealed = sealValue(current, row.project_id, row.name, value);
         await this.db
           .updateTable('sandbox_environment_redactions')
           .set({ value_encrypted: sealed.sealed, key_id: sealed.keyId })
@@ -443,26 +475,21 @@ export class EnvironmentService implements OnModuleDestroy {
   }
 
   /**
-   * Registers a project's values with the redactor, after another server
-   * served them to a runner. A value no key opens is skipped (and logged).
+   * Registers sealed values for redaction when a runner starts on another server.
    *
-   * @param projectId - The project.
+   * @param projectId - Project whose effective variables were served.
    */
   private async registerProject(projectId: string): Promise<void> {
     try {
-      const rows = await this.db
-        .selectFrom('project_environment')
-        .select(['project_id', 'name', 'value_encrypted', 'key_id'])
-        .where('project_id', '=', projectId)
-        .where('value_length', '>', 0)
-        .execute();
+      const rows = await effectiveEnvironment(this.db, projectId);
       for (const row of rows) {
+        if (row.reference !== null) continue;
         try {
-          secrets.add(this.open(row));
+          secrets.add(this.sealed.get(row));
         } catch (error) {
           if (!(error instanceof SealedValueError)) throw error;
           this.logger.warn('an environment value cannot be opened', {
-            projectId: row.project_id,
+            scope: row.scope,
             name: row.name,
             keyId: row.key_id,
           });
@@ -476,43 +503,55 @@ export class EnvironmentService implements OnModuleDestroy {
     }
   }
 
-  /** Seals again, with the current key, every value sealed with a former key. */
+  /** Rotates ciphertext in both stores with a compare-and-swap on the old envelope. */
   private async reseal(): Promise<void> {
     const current = this.config.environmentKeys.current;
     if (current === null) return;
+    const columns = ['name', 'value_encrypted', 'key_id'] as const;
     const rows = await this.db
       .selectFrom('project_environment')
-      .select(['project_id', 'name', 'value_encrypted', 'key_id'])
-      .where('key_id', 'is not', null)
+      .select([...columns, 'project_id as id', sql<boolean>`false`.as('inherited')])
       .where('key_id', '!=', current.id)
+      .unionAll(
+        this.db
+          .selectFrom('organization_secrets')
+          .select([...columns, 'organization_id as id', sql<boolean>`true`.as('inherited')])
+          .where('key_id', '!=', current.id),
+      )
       .execute();
     let resealed = 0;
     let unreadable = 0;
     for (const row of rows) {
+      const scope = row.inherited ? organizationSecretScope(row.id) : row.id;
       let value: string;
       try {
-        value = this.open(row);
+        value = this.sealed.get({ ...row, scope });
       } catch (error) {
         if (!(error instanceof SealedValueError)) throw error;
         unreadable++;
         continue;
       }
-      const sealed = sealValue(current, row.project_id, row.name, value);
-      // Only if nobody replaced the value meanwhile.
-      await this.db
-        .updateTable('project_environment')
-        .set({ value_encrypted: sealed.sealed, key_id: sealed.keyId })
-        .where('project_id', '=', row.project_id)
-        .where('name', '=', row.name)
-        .where('key_id', '=', row.key_id)
-        .where('value_encrypted', '=', row.value_encrypted)
-        .execute();
-      resealed++;
+      const { value_encrypted, key_id } = this.sealed.seal(scope, row.name, value);
+      const result = await (row.inherited
+        ? this.db
+            .updateTable('organization_secrets')
+            .set({ value_encrypted, key_id })
+            .where('organization_id', '=', row.id)
+            .where('name', '=', row.name)
+            .where('value_encrypted', '=', row.value_encrypted)
+            .executeTakeFirst()
+        : this.db
+            .updateTable('project_environment')
+            .set({ value_encrypted, key_id })
+            .where('project_id', '=', row.id)
+            .where('name', '=', row.name)
+            .where('key_id', '=', row.key_id)
+            .where('value_encrypted', '=', row.value_encrypted)
+            .executeTakeFirst());
+      resealed += Number(result.numUpdatedRows);
     }
     if (resealed > 0) {
-      this.logger.info('environment values sealed again with the current key', {
-        count: resealed,
-      });
+      this.logger.info('environment values sealed again with the current key', { count: resealed });
     }
     if (unreadable > 0) {
       this.logger.warn(
@@ -522,73 +561,30 @@ export class EnvironmentService implements OnModuleDestroy {
     }
   }
 
-  /**
-   * Opens a stored value.
-   *
-   * @param row - The row.
-   * @returns The value.
-   * @throws SealedValueError when no key opens it.
-   */
-  private open(row: SealedRow): string {
-    if (row.value_encrypted === null || row.key_id === null) return '';
-    return openValue(this.config.environmentKeys, row.project_id, row.name, {
-      sealed: row.value_encrypted,
-      keyId: row.key_id,
-    });
-  }
-
-  /**
-   * Seals and writes variables (insert or replace).
-   *
-   * @param tx - The transaction, which holds the project's lock.
-   * @param projectId - Project id.
-   * @param variables - Names and values.
-   * @throws HttpException 409 `EnvironmentApiError` (`encryption_key_missing`)
-   *   when a non-empty value comes and the server has no key.
-   */
-  private async write(tx: Tx, projectId: string, variables: readonly EnvVarEntry[]): Promise<void> {
-    const key = this.config.environmentKeys.current;
-    if (key === null && variables.some((variable) => variable.value !== '')) {
-      const body: Pick<EnvironmentApiError, 'code'> = { code: 'encryption_key_missing' };
-      throw apiError(
-        ENVIRONMENT_ERROR_HTTP_STATUS,
-        `Environment values cannot be stored: the server has no ${ENVIRONMENT_KEY_VARIABLE}`,
-        body,
-      );
-    }
-    for (const variable of variables) {
-      // Ownership, limits and key availability have been checked for the whole write.
-      secrets.add(variable.value);
-      const sealed =
-        variable.value === ''
-          ? null
-          : sealValue(key as EnvironmentKey, projectId, variable.name, variable.value);
+  private async write(
+    tx: Tx,
+    projectId: string,
+    variables: readonly EnvVarEntry[],
+    reference: unknown = null,
+  ): Promise<void> {
+    const sealedVariables = variables.map(({ name, value }) => ({
+      name,
+      value,
+      sealed: this.sealed.seal(projectId, name, value),
+    }));
+    for (const { name, value, sealed } of sealedVariables) {
+      secrets.add(value);
       const columns = {
-        value_encrypted: sealed?.sealed ?? null,
-        key_id: sealed?.keyId ?? null,
-        value_length: variable.value.length,
+        ...sealed,
+        reference: reference === null ? null : JSON.stringify(reference),
         updated_at: sql<Date>`now()`,
       };
       await tx
         .insertInto('project_environment')
-        .values({ project_id: projectId, name: variable.name, ...columns })
+        .values({ project_id: projectId, name, ...columns })
         .onConflict((conflict) => conflict.columns(['project_id', 'name']).doUpdateSet(columns))
         .execute();
     }
-  }
-
-  /**
-   * Throws the `limit_reached` error when a change passes the limits.
-   *
-   * @param existing - The project's variables now.
-   * @param changes - The variables written.
-   * @throws HttpException 409 `EnvironmentApiError`.
-   */
-  private checkLimits(existing: EnvironmentSize[], changes: EnvironmentSize[]): void {
-    const problem = environmentLimitProblem(existing, changes);
-    if (problem === null) return;
-    const body: Pick<EnvironmentApiError, 'code'> = { code: 'limit_reached' };
-    throw apiError(ENVIRONMENT_ERROR_HTTP_STATUS, problem, body);
   }
 
   private async sizes(tx: Tx, projectId: string): Promise<EnvironmentSize[]> {
@@ -603,18 +599,11 @@ export class EnvironmentService implements OnModuleDestroy {
   private async listIn(db: Db | Tx, projectId: string): Promise<EnvironmentVariable[]> {
     const rows = await db
       .selectFrom('project_environment')
-      .select(['name', 'value_length', 'updated_at'])
+      .select(['name', 'value_length', 'updated_at', 'reference'])
       .where('project_id', '=', projectId)
       .orderBy(sql`name collate "C"`)
       .execute();
-    // Parsed with the strict schema: a value field added by mistake fails here.
-    return EnvironmentVariableListSchema.parse(
-      rows.map((row) => ({
-        name: row.name,
-        set: row.value_length > 0,
-        updatedAt: row.updated_at.toISOString(),
-      })),
-    );
+    return variableSummaries(rows);
   }
 
   /**
@@ -625,22 +614,18 @@ export class EnvironmentService implements OnModuleDestroy {
    * @param actor - Owner.
    * @param projectId - Project id.
    * @param lock - Whether to lock the row (`for update`).
+   * @returns The project's organization.
    * @throws NotFoundException when absent or owned by someone else.
    */
-  private async ownedProject(
-    db: Db | Tx,
-    actor: Actor,
-    projectId: string,
-    lock: boolean,
-  ): Promise<void> {
+  private async ownedProject(db: Db | Tx, actor: Actor, projectId: string, lock: boolean) {
     let query = db
       .selectFrom('projects')
-      .select('id')
+      .select('organization_id')
       .where('id', '=', projectId)
       .where(projectMembership(actor.id));
     if (lock) query = query.forUpdate();
-    if ((await query.executeTakeFirst()) === undefined) {
-      throw new NotFoundException('Project not found');
-    }
+    const project = await query.executeTakeFirst();
+    if (project === undefined) throw new NotFoundException('Project not found');
+    return project;
   }
 }

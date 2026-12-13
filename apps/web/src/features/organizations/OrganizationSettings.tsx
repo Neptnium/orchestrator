@@ -22,6 +22,7 @@ import { Invitations } from './Invitations';
 import { Members } from './Members';
 import { Policies } from './Policies';
 import { Provisioning } from './Provisioning';
+import { OrganizationSecrets } from './OrganizationSecrets';
 
 /** Information shared by the settings views for the currently selected organization. */
 export interface OrganizationSettingsProps {
@@ -38,7 +39,7 @@ export interface OrganizationSettingsProps {
 export function OrganizationSettings({
   section,
 }: {
-  section: 'general' | 'members' | 'invitations' | 'policies' | 'provisioning';
+  section: 'general' | 'members' | 'invitations' | 'policies' | 'provisioning' | 'secrets';
 }) {
   const { data: me } = useQuery(meQuery());
   const current = me?.currentOrganization;
@@ -56,6 +57,7 @@ export function OrganizationSettings({
     invitations: 'Invitations',
     policies: 'Policies',
     provisioning: 'Provisioning',
+    secrets: 'Secrets',
   }[section];
   const description = {
     general:
@@ -68,6 +70,8 @@ export function OrganizationSettings({
     policies:
       'Set requirements for projects in this organization. Projects with settings violations cannot start new sessions.',
     provisioning: 'Sync users and groups from your identity provider over SCIM 2.0.',
+    secrets:
+      'Shared variables for new sessions across the organization’s projects. Project variables take precedence.',
   }[section];
 
   return (
@@ -94,6 +98,8 @@ export function OrganizationSettings({
         />
       ) : section === 'provisioning' ? (
         <Provisioning key={organization.id} organization={organization} actor={actor} />
+      ) : section === 'secrets' ? (
+        <OrganizationSecrets key={organization.id} organization={organization} actor={actor} />
       ) : (
         <Invitations key={organization.id} organization={organization} actor={actor} />
       )}

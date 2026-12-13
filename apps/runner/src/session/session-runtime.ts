@@ -51,6 +51,7 @@ import {
   fetchProjectEnvironment,
   ProjectEnvironmentPolicyRefusal,
   type ProjectEnvironment,
+  EnvironmentDeliveryError,
   type EnvironmentEndpoint,
 } from '../environment/project-environment.js';
 import { SessionScripts, type ScriptWorkspace } from '../scripts/session-scripts.js';
@@ -662,26 +663,30 @@ export class SessionRuntime {
     const signal = this.attachAbort.signal;
     if (this.stopped()) return;
     const endpoint = this.deps.environmentEndpoint;
-    const environment =
-      endpoint === undefined
-        ? { variables: {}, mcpServers: [] }
-        : await fetchProjectEnvironment(
-            endpoint,
-            this.sessionId,
-            signal,
-            state.session.scripts === undefined,
-          ).catch((error: unknown) => {
-            if (error instanceof ProjectEnvironmentPolicyRefusal) return error;
-            throw error;
-          });
-    this.projectEnvironment =
-      environment instanceof ProjectEnvironmentPolicyRefusal ? null : environment;
+    let failure = 'Could not fetch the project environment';
+    try {
+      this.projectEnvironment =
+        endpoint === undefined
+          ? { variables: {}, mcpServers: [] }
+          : await fetchProjectEnvironment(
+              endpoint,
+              this.sessionId,
+              signal,
+              state.session.scripts === undefined,
+            );
+    } catch (error) {
+      if (!(
+        error instanceof EnvironmentDeliveryError ||
+        error instanceof ProjectEnvironmentPolicyRefusal
+      )) {
+        throw error;
+      }
+      this.projectEnvironment = null;
+      failure = secrets.redact(error.message);
+    }
     if (this.stopped()) return;
     if (this.projectEnvironment === null) {
-      this.agentFailure =
-        environment instanceof ProjectEnvironmentPolicyRefusal
-          ? secrets.redact(environment.message)
-          : 'Could not fetch the project environment';
+      this.agentFailure = failure;
       await this.emit({
         type: 'agent.error',
         payload: {

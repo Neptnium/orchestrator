@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  Header,
   Inject,
   Param,
   Post,
@@ -18,7 +19,7 @@ import {
   ImportEnvironmentRequestSchema,
   MAX_ENV_NAME_LENGTH,
   type Me,
-  PutEnvironmentVariableRequestSchema,
+  PutSecretVariableSchema,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -68,7 +69,7 @@ export class EnvironmentController {
    * @param user - Authenticated user.
    * @param id - Project id.
    * @param name - Variable name (`EnvVarNameSchema`: a shell name, not reserved).
-   * @param body - `PutEnvironmentVariableRequest`.
+   * @param body - A write-only value or external reference.
    * @param request - The request, for the audit log.
    * @param response - Receives the status and `Cache-Control: no-store`.
    * @returns The variable, without its value.
@@ -83,7 +84,7 @@ export class EnvironmentController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<EnvironmentVariable> {
     response.setHeader('Cache-Control', 'no-store');
-    const { value } = parseInput(PutEnvironmentVariableRequestSchema, body);
+    const input = parseInput(PutSecretVariableSchema, body);
     const projectId = parseInput(IdSchema, id);
     const variable = parseInput(EnvVarNameSchema, name);
     const result = await this.audit.audited(
@@ -94,11 +95,24 @@ export class EnvironmentController {
         origin: this.audit.origin(request),
         metadata: { name: variable },
       },
-      () => this.environment.put(user, projectId, variable, value),
+      () => this.environment.put(user, projectId, variable, input),
       (done) => ({ metadata: { created: done.created } }),
     );
     response.status(result.created ? 201 : 200);
     return result.variable;
+  }
+
+  /**
+   * Lists shared variables visible to members of the project's organization.
+   *
+   * @param user - Authenticated user.
+   * @param id - Project UUID.
+   * @returns Organization variable summaries.
+   */
+  @Get(':id/environment/inherited')
+  @Header('Cache-Control', 'no-store')
+  inherited(@CurrentUser() user: Me, @Param('id') id: string): Promise<EnvironmentVariable[]> {
+    return this.environment.inherited(user, parseInput(IdSchema, id));
   }
 
   /**

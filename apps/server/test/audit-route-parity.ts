@@ -7,6 +7,8 @@ import { auditPermissionAnswer } from '../src/audit/permission-answer.js';
 import { DataDeletion } from '../src/data-lifecycle/data-deletion.js';
 import { DataExports } from '../src/data-lifecycle/data-exports.js';
 import { LifecycleSettings } from '../src/data-lifecycle/data-settings.js';
+import { EnvironmentService } from '../src/environment/environment.service.js';
+import { OrganizationSecretsService } from '../src/environment/organization-secrets.service.js';
 import { GitHubAppFlowService } from '../src/github/github-app-flow.service.js';
 import { ScimController } from '../src/scim/scim.controller.js';
 import { ScimService } from '../src/scim/scim.service.js';
@@ -36,8 +38,6 @@ const exceptions: Readonly<Record<string, string>> = {
     'Consumes the already sealed code for the pending sign-in.',
   'POST /api/runner/sessions/:sessionId/git-credential':
     'Each issuance is recorded in the dedicated git_credential_issuances ledger.',
-  'POST /api/runner/sessions/:sessionId/environment':
-    'Reads and seals environment for the authorized runner; does not change settings.',
   'POST /api/runner/sessions/:id/artifacts': 'Stores a session output through runner admission.',
   'POST /api/webhooks/github': 'Signed provider event intake; synchronizes repo and session state.',
   'POST /api/webhooks/github/:id': 'Signed provider event intake for a registered connection.',
@@ -155,6 +155,40 @@ const delegated = new Map<string, AuditDelegate>([
   ['POST /api/organizations/:id/data/exports', requestArchive],
   ['POST /api/auth/me/data/exports/:exportId/link', linkArchive],
   ['POST /api/organizations/:id/data/exports/:exportId/link', linkArchive],
+  [
+    'POST /api/runner/sessions/:sessionId/environment',
+    {
+      call: 'this.environment.runnerEnvironment(',
+      target: EnvironmentService.prototype,
+      method: 'runnerEnvironment',
+    },
+  ],
+  [
+    'PUT /api/organizations/:id/secrets/:name',
+    {
+      call: 'this.variables.put(',
+      target: OrganizationSecretsService.prototype,
+      method: 'put',
+      next: {
+        call: 'this.change(',
+        target: OrganizationSecretsService.prototype,
+        method: 'change',
+      },
+    },
+  ],
+  [
+    'DELETE /api/organizations/:id/secrets/:name',
+    {
+      call: 'this.variables.remove(',
+      target: OrganizationSecretsService.prototype,
+      method: 'remove',
+      next: {
+        call: 'this.change(',
+        target: OrganizationSecretsService.prototype,
+        method: 'change',
+      },
+    },
+  ],
   [
     'GET /api/auth/me/data/downloads/:exportId',
     {

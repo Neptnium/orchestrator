@@ -9,6 +9,7 @@ import {
   RUNNER_ENVIRONMENT_TIMEOUT_MS,
   RunnerEnvironmentErrorSchema,
   RunnerProjectEnvironmentResponseSchema,
+  RUNNER_ENVIRONMENT_HTTP_STATUS,
   runnerEnvironmentPath,
 } from '@app/protocol';
 import { secrets } from '../secrets.js';
@@ -38,6 +39,22 @@ const MAX_RESPONSE_BYTES = (MAX_ENV_TOTAL_LENGTH + MAX_PROJECT_MCP_CONFIG_LENGTH
 /** Delay before the first retry, doubled for subsequent retries. */
 const INITIAL_RETRY_DELAY_MS = 1_000;
 
+/** A typed startup failure received from the server's environment route. */
+export class EnvironmentDeliveryError extends Error {
+  /**
+   * Builds a user-facing message from a validated error code.
+   *
+   * @param code - Why the server could not deliver the environment.
+   */
+  constructor(code: 'secret_unavailable' | 'environment_limit') {
+    super(
+      code === 'secret_unavailable'
+        ? 'Could not start the session because an external environment secret is unavailable'
+        : 'Could not start the session because its effective environment exceeds the sandbox limits',
+    );
+  }
+}
+
 /**
  * Fetches one in-memory snapshot for scripts and the agent. Only the routing
  * response of a server predating the endpoint implies an empty environment.
@@ -46,7 +63,8 @@ const INITIAL_RETRY_DELAY_MS = 1_000;
  * @param sessionId - Session being started.
  * @param signal - Aborted by detach or runner shutdown.
  * @param allowMissingRoute - Whether this session can come from an older server.
- * @returns The project environment snapshot, or null when unavailable.
+ * @returns The project environment snapshot, with values registered for redaction, or null when unavailable.
+ * @throws EnvironmentDeliveryError when a correlated external secret or quota failure persists.
  * @throws ProjectEnvironmentPolicyRefusal when project MCP settings violate policy.
  */
 export async function fetchProjectEnvironment(
@@ -56,6 +74,7 @@ export async function fetchProjectEnvironment(
   allowMissingRoute: boolean,
 ): Promise<ProjectEnvironment | null> {
   const path = runnerEnvironmentPath(sessionId);
+  let failure: EnvironmentDeliveryError | null = null;
   for (let attempt = 0; attempt < MAX_RUNNER_ENVIRONMENT_ATTEMPTS && !signal.aborted; attempt++) {
     try {
       if (attempt > 0) {
@@ -75,6 +94,27 @@ export async function fetchProjectEnvironment(
         redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(RUNNER_ENVIRONMENT_TIMEOUT_MS)]),
       });
+      if (
+        response.status === RUNNER_ENVIRONMENT_HTTP_STATUS.secret_unavailable ||
+        response.status === RUNNER_ENVIRONMENT_HTTP_STATUS.environment_limit
+      ) {
+        const error = RunnerEnvironmentErrorSchema.safeParse(await readResponse(response));
+        if (
+          error.success &&
+          error.data.requestId === requestId &&
+          error.data.statusCode === response.status
+        ) {
+          const { code } = error.data;
+          if (
+            (code === 'secret_unavailable' || code === 'environment_limit') &&
+            RUNNER_ENVIRONMENT_HTTP_STATUS[code] === response.status
+          ) {
+            failure = new EnvironmentDeliveryError(code);
+            if (code === 'environment_limit') break;
+          }
+        }
+        continue;
+      }
       if (response.status !== 200 && response.status !== 404 && response.status !== 403) {
         await response.body?.cancel();
         continue;
@@ -121,6 +161,7 @@ export async function fetchProjectEnvironment(
       // A transport or JSON error can include the response. Keep it in memory.
     }
   }
+  if (failure !== null && !signal.aborted) throw failure;
   return null;
 }
 

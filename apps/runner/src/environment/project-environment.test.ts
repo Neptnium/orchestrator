@@ -131,3 +131,30 @@ it('aborts an in-flight request without another try', async () => {
   expect(await fetchProjectEnvironment(endpoint, randomUUID(), abort.signal, true)).toBeNull();
   expect(get).toHaveBeenCalledOnce();
 });
+
+it('reports a correlated external secret failure after retrying, without exposing error text', async () => {
+  const externalDetail = randomUUID();
+  const get = vi.fn<typeof fetch>((_url, init) => {
+    if (typeof init?.body !== 'string') throw new Error('Expected a JSON body');
+    const { requestId } = JSON.parse(init.body) as { requestId: string };
+    return Promise.resolve(
+      Response.json(
+        {
+          statusCode: 502,
+          error: 'Bad Gateway',
+          code: 'secret_unavailable',
+          message: externalDetail,
+          requestId,
+        },
+        { status: 502 },
+      ),
+    );
+  });
+  vi.stubGlobal('fetch', get);
+  await expect(
+    fetchProjectEnvironment(endpoint, randomUUID(), new AbortController().signal, false),
+  ).rejects.toThrow(
+    'Could not start the session because an external environment secret is unavailable',
+  );
+  expect(get).toHaveBeenCalledTimes(MAX_RUNNER_ENVIRONMENT_ATTEMPTS);
+});

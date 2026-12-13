@@ -41,6 +41,7 @@ const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
 
 /** Tabs whose underlying data has a separate read permission. */
 const INTEGRATION_PERMISSIONS: Partial<Record<SettingsTab, AuthorizationAction>> = {
+  environment: 'project.environment.read',
   notifications: 'project.integration.read',
   'issue-tracker': 'project.integration.read',
   webhooks: 'project.webhooks.read',
@@ -105,7 +106,9 @@ export function SettingsModal({
     return action === undefined ? null : access(action);
   };
   const editReason =
-    (tab === null ? null : integrationReason(tab)) ?? access('project.settings.edit');
+    tab === 'environment'
+      ? integrationReason(tab)
+      : ((tab === null ? null : integrationReason(tab)) ?? access('project.settings.edit'));
 
   // Declared first: it records where focus was before the modal takes it.
   useFocusReturn(true, surfaceRef);
@@ -261,7 +264,14 @@ export function SettingsModal({
                   }}
                 />
               ) : editReason === null ? (
-                <TabContent tab={tab} project={project} />
+                tab === 'environment' ? (
+                  <EnvironmentTab
+                    project={project}
+                    canManage={access('project.environment.manage') === null}
+                  />
+                ) : (
+                  <TabContent tab={tab} project={project} />
+                )
               ) : (
                 <div className="px-7 pb-5 mobile:px-4">
                   <p className="m-0 font-medium">{project.name}</p>
@@ -280,7 +290,7 @@ export function SettingsModal({
 /** Props of {@link TabContent}. */
 interface TabContentProps {
   /** The tab. */
-  tab: SettingsTab;
+  tab: Exclude<SettingsTab, 'environment'>;
   /** The project, loaded. */
   project: Project;
 }
@@ -299,8 +309,6 @@ function TabContent({ tab, project }: TabContentProps) {
       return <AgentsTab project={project} />;
     case 'scripts':
       return <ScriptsTab project={project} />;
-    case 'environment':
-      return <EnvironmentTab project={project} />;
     case 'mcp':
       return <McpTab key={project.id} project={project} />;
     case 'cues':

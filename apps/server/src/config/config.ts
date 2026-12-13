@@ -21,6 +21,10 @@ import {
   LARGEST_BROWSER_FRAME_BYTES,
 } from '../browser/frame-rate-limiter.js';
 import { parseEgressAllowlist } from '../egress/egress-allowlist.js';
+import {
+  readExternalSecretsConfig,
+  type ExternalSecretsConfig,
+} from '../environment/external-secrets-config.js';
 import { type EnvironmentKeys, readEnvironmentKeys } from '../environment/environment-cipher.js';
 import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
 import { loadPushConfig, type PushConfig } from '../notifications/push-config.js';
@@ -628,6 +632,8 @@ export interface AppConfig {
    * stored. Secrets: never logged.
    */
   environmentKeys: EnvironmentKeys;
+  /** Optional external environment providers, configured on the server. */
+  externalSecrets: ExternalSecretsConfig;
   /**
    * The model gateway (docs/protocol.md, "Model gateway"): where it relays
    * each vendor API, and how long its tokens and usage rows live.
@@ -860,6 +866,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       maxSubscriptionsPerUser: c.ORCH_PUSH_SUBSCRIPTIONS_PER_USER,
     },
     environmentKeys,
+    externalSecrets: readExternalSecretsConfig(env),
     modelGateway: {
       credentials: modelProviderCredentials(env),
       upstreams: {

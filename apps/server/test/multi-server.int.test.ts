@@ -26,6 +26,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { sql } from 'kysely';
 import WebSocket from 'ws';
 import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
+import { AuditService } from '../src/audit/audit.service.js';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import { RedisEventBus } from '../src/bus/redis-event-bus.js';
@@ -36,6 +37,8 @@ import { DATABASE, type Db, type Tx } from '../src/db/database.js';
 import { EgressService } from '../src/egress/egress.service.js';
 import { parseEnvironmentKey, sealFor, sealValue } from '../src/environment/environment-cipher.js';
 import { EnvironmentService } from '../src/environment/environment.service.js';
+import { OrganizationSecretsService } from '../src/environment/organization-secrets.service.js';
+import { ExternalSecrets, SealedSecretsProvider } from '../src/environment/secrets-provider.js';
 import { GitLabConnections } from '../src/gitlab/gitlab-connections.service.js';
 import { FORWARDED_BY_HEADER } from '../src/instances/forwarding.js';
 import { ServerInstances } from '../src/instances/server-instances.service.js';
@@ -712,6 +715,10 @@ describe('two servers', () => {
       b.app.get(OrganizationPoliciesService),
       b.app.get<EventBus>(EVENT_BUS),
       new JsonLogger('error'),
+      b.app.get(AuditService),
+      b.app.get(ExternalSecrets),
+      new SealedSecretsProvider(config.environmentKeys),
+      b.app.get(OrganizationSecretsService),
     );
     try {
       const project = await apiA.json<{ id: string }>('POST', '/api/projects', {

@@ -25,7 +25,7 @@ import { IdSchema, TimestampSchema } from './common.js';
  *   closest action.
  * - `session.config_update`: the model, effort or approval mode of a live
  *   session.
- * - `environment.*`: project environment variables and secrets, by name.
+ * - `environment.*`: project and organization environment variables and deliveries, by name.
  * - `agent_credential.issue`: a runner asked a session's agent credential.
  * - `source_control.*`: connections created (a GitHub App stored, a GitLab
  *   application registered), installed (a GitHub App installation, a GitLab
@@ -65,6 +65,8 @@ export const AUDIT_ACTIONS = [
   'environment.variable_set',
   'environment.variable_delete',
   'environment.import',
+  'environment.delivered',
+  'environment.delivery_failed',
   'agent_credential.issue',
   'source_control.connection_create',
   'source_control.connection_install',

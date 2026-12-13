@@ -15,6 +15,7 @@ import { organizationsApi } from './api';
 export const organizationKeys = {
   all: ['organizations'] as const,
   list: ['organizations', 'mine'] as const,
+  secrets: (id: string) => ['organizations', id, 'secrets'] as const,
   members: (id: string) => ['organizations', id, 'members'] as const,
   invitations: (id: string) => ['organizations', id, 'invitations'] as const,
 };

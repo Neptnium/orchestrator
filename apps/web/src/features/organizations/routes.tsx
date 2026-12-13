@@ -44,6 +44,13 @@ export const provisioning = createRoute({
   path: '/settings/organization/provisioning',
   component: () => <OrganizationSettings section="provisioning" />,
 });
+
+/** The shared organization secrets route. */
+export const secrets = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/settings/organization/secrets',
+  component: () => <OrganizationSettings section="secrets" />,
+});
 /** The public invitation acceptance route. */
 export const invite = createRoute({
   getParentRoute: () => rootRoute,

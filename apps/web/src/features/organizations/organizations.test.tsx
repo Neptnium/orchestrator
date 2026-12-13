@@ -14,6 +14,7 @@ import {
   organizationMembersPath,
   organizationPath,
   scimSettingsPath,
+  organizationSecretsPath,
 } from '@app/protocol';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -648,4 +649,59 @@ describe('settings permissions', () => {
       ).toBe(false);
     },
   );
+});
+
+describe('organization environment', () => {
+  const path = organizationSecretsPath(team.id);
+  const shared = [{ name: 'BUILD_MODE', set: true, updatedAt: '2026-12-11T18:00:00.000Z' }];
+
+  it('lets an admin write a Vault reference in Secrets', async () => {
+    const app = await renderApp({
+      route: `${general}/secrets`,
+      mock: { organizationAccount: organizationAccount('admin') },
+      respond: ({ pathname, method }) => {
+        if (pathname === path && method === 'GET') return json(200, shared);
+        if (pathname === `${path}/FROM_VAULT` && method === 'PUT') {
+          return json(200, { ...shared[0], name: 'FROM_VAULT' });
+        }
+        return undefined;
+      },
+    });
+    await waitFor(() => hasText('BUILD_MODE'));
+    expect(named('nav a', 'Secrets')).not.toBeNull();
+    click(button('Add variable'));
+    typeInto(input('Name'), 'FROM_VAULT');
+    select('Source', 'vault');
+    typeInto(input('Secret path'), 'build/config');
+    typeInto(input('Field key'), 'mode');
+    click(button('Save variable'));
+    await waitFor(() =>
+      app.requests.some(
+        ({ method, path: requested }) => method === 'PUT' && requested === `${path}/FROM_VAULT`,
+      ),
+    );
+    expect(app.requests).toContainEqual({
+      method: 'PUT',
+      path: `${path}/FROM_VAULT`,
+      body: { reference: { provider: 'vault', path: 'build/config', key: 'mode' } },
+    });
+  });
+
+  it('shows inherited names and project overrides to members without write controls', async () => {
+    const project = { ...projectRecord(), organizationId: team.id };
+    const environment = `/api/projects/${project.id}/environment`;
+    await renderApp({
+      route: `/?settings=${project.id}&settingsTab=environment`,
+      mock: { organizationAccount: organizationAccount('member'), sampleProject: project },
+      respond: ({ pathname }) => {
+        if (pathname === environment || pathname === `${environment}/inherited`)
+          return json(200, shared);
+        return undefined;
+      },
+    });
+    await waitFor(() => hasText('Overridden by project'));
+    expect(hasText('Inherited from the organization')).toBe(true);
+    expect(named('button', 'Add variable')).toBeNull();
+    expect(named('button', 'Replace BUILD_MODE')).toBeNull();
+  });
 });
