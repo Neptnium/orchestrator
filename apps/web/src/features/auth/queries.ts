@@ -1,10 +1,11 @@
 import { queryOptions } from '@tanstack/react-query';
-import { fetchMe, fetchSetupStatus } from './api';
+import { fetchMe, fetchSetupStatus, fetchSsoLoginOptions } from './api';
 
 /** Query keys of the auth feature. */
 export const authKeys = {
   me: ['me'] as const,
   setup: ['setup'] as const,
+  sso: ['sso', 'login'] as const,
 };
 
 /**
@@ -30,6 +31,24 @@ export function setupQuery() {
   return queryOptions({
     queryKey: authKeys.setup,
     queryFn: fetchSetupStatus,
+    retry: false,
+    networkMode: 'always',
+  });
+}
+
+/**
+ * Query of the identity providers the login page offers. Read every time the
+ * page opens (an admin may have added one), not retried, and fetched even
+ * offline: when it fails (a server without single sign-on), the page shows
+ * the password form alone.
+ *
+ * @returns Query options for `GET /api/auth/sso`.
+ */
+export function ssoLoginQuery() {
+  return queryOptions({
+    queryKey: authKeys.sso,
+    queryFn: fetchSsoLoginOptions,
+    staleTime: 0,
     retry: false,
     networkMode: 'always',
   });

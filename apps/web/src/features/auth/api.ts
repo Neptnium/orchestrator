@@ -1,4 +1,15 @@
-import { MeSchema, type LoginRequest, type Me } from '@app/protocol';
+import {
+  MeSchema,
+  SSO_LOGIN_OPTIONS_PATH,
+  SsoLoginOptionsSchema,
+  SsoStartSchema,
+  ssoStartPath,
+  type LoginRequest,
+  type Me,
+  type SsoLoginOptions,
+  type SsoStart,
+  type SsoStartRequest,
+} from '@app/protocol';
 import { apiJson, apiVoid, type ResponseSchema } from '../../lib/http';
 import { runLogoutCleanup } from './before-logout';
 
@@ -91,4 +102,31 @@ export function fetchSetupStatus(): Promise<SetupStatus> {
  */
 export function completeSetup(request: SetupRequest): Promise<Me> {
   return apiJson('POST', '/api/setup', MeSchema, request);
+}
+
+/**
+ * `GET /api/auth/sso`: the identity providers the login page offers (public).
+ *
+ * @returns The providers, oldest first.
+ * @throws ApiRequestError when the request fails (404 from a server without
+ *   single sign-on).
+ */
+export function fetchSsoLoginOptions(): Promise<SsoLoginOptions> {
+  return apiJson('GET', SSO_LOGIN_OPTIONS_PATH, SsoLoginOptionsSchema);
+}
+
+/**
+ * `POST /api/auth/sso/:slug/start`: starts a sign-in. The server answers the
+ * provider's authorization URL and sets a short-lived cookie that binds the
+ * sign-in to this browser.
+ *
+ * @param slug - The provider's slug.
+ * @param request - Where to go after the sign-in.
+ * @returns Where to send the browser.
+ * @throws ApiRequestError: 404 unknown provider, 429 too many sign-ins
+ *   started, 502 provider unreachable, 409 the server cannot store the
+ *   sign-in.
+ */
+export function startSsoLogin(slug: string, request: SsoStartRequest): Promise<SsoStart> {
+  return apiJson('POST', ssoStartPath(slug), SsoStartSchema, request);
 }

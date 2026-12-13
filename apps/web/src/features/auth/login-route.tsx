@@ -1,4 +1,10 @@
-import { createRoute } from '@tanstack/react-router';
+import {
+  isSafeRedirectPath,
+  SSO_LOGIN_ERROR_PARAM,
+  SsoLoginErrorCodeSchema,
+  type SsoLoginErrorCode,
+} from '@app/protocol';
+import { createRoute, useNavigate } from '@tanstack/react-router';
 import { rootRoute } from '../../routes/root';
 import { LoginPage } from './LoginPage';
 import { redirectToSetupWhenNeeded } from './setup-route';
@@ -7,19 +13,24 @@ import { redirectToSetupWhenNeeded } from './setup-route';
 interface LoginSearch {
   /** Path to go back to after login. */
   redirect?: string;
+  /** Why a sign-in with an identity provider failed (`internal` for a code this client does not know). */
+  sso_error?: SsoLoginErrorCode;
 }
 
 /**
- * Keeps only same-site paths, so the redirect cannot send the user elsewhere.
+ * Keeps only same-site paths, so the redirect cannot send the user elsewhere,
+ * and reads a failed sign-in's code leniently.
  *
  * @param search - Raw search params.
  * @returns The validated search params.
  */
-function validateLoginSearch(search: Record<string, unknown>): LoginSearch {
+export function validateLoginSearch(search: Record<string, unknown>): LoginSearch {
   const { redirect } = search;
-  const safe =
-    typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//');
-  return safe ? { redirect } : {};
+  const ssoError = search[SSO_LOGIN_ERROR_PARAM];
+  return {
+    ...(typeof redirect === 'string' && isSafeRedirectPath(redirect) ? { redirect } : {}),
+    ...(ssoError === undefined ? {} : { sso_error: SsoLoginErrorCodeSchema.parse(ssoError) }),
+  };
 }
 
 /**
@@ -28,13 +39,27 @@ function validateLoginSearch(search: Record<string, unknown>): LoginSearch {
  * @returns The page.
  */
 function LoginRoutePage() {
-  const { redirect } = loginRoute.useSearch();
-  return <LoginPage redirect={redirect} />;
+  const { redirect, sso_error: ssoError } = loginRoute.useSearch();
+  const navigate = useNavigate();
+  return (
+    <LoginPage
+      redirect={redirect}
+      ssoError={ssoError}
+      onDismissSsoError={() => {
+        void navigate({
+          to: '/login',
+          search: redirect === undefined ? {} : { redirect },
+          replace: true,
+        });
+      }}
+    />
+  );
 }
 
 /**
  * `/login`: the login page, outside the shell. `?redirect=` is where to go
- * after login. While the server has no account, it opens the setup page.
+ * after login; `?sso_error=` is why a sign-in with an identity provider
+ * failed. While the server has no account, it opens the setup page.
  */
 export const loginRoute = createRoute({
   getParentRoute: () => rootRoute,

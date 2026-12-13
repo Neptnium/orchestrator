@@ -537,8 +537,9 @@ Details, the metric list and a dashboard: docs/observability.md.
   cross-site or when a supplied `Origin` differs from the direct request
   origin (scheme, host and port) or the configured `ORCH_PUBLIC_ORIGIN`.
   Forwarded host and scheme headers are ignored. Mutations require JSON.
-  Logout, cancel, stop and delete also accept empty requests. `AuthService` is
-  the only place that knows how users are authenticated (OIDC later). The
+  Logout, cancel, stop and delete also accept empty requests. `AuthService`
+  knows how passwords are checked; single sign-on (below) verifies identities
+  in `sso/` and opens the same sessions (`insertLoginSession`). The
   admin password is changed with the `reset-admin-password` command, which
   also revokes every login session. Postgres limits login attempts per IPv4
   address or IPv6 `/64`, with a second quota per email within that address or
@@ -575,6 +576,55 @@ Details, the metric list and a dashboard: docs/observability.md.
   window can spend the global quota and delay the setup a minute at a time,
   not take it over. Several server instances starting together each print a
   token; only the last one stored works.
+- **Single sign-on** (OpenID Connect, [docs/sso.md](docs/sso.md)): an admin
+  adds identity providers (issuer URL, client id and secret, allowed email
+  domains, password login on or off). The server reads the issuer's
+  discovery document before storing one and refuses a document whose issuer
+  differs, without the code flow or `S256`, signing ID tokens only with
+  symmetric algorithms, or naming a non-`https:` endpoint (`http:` only on
+  a loopback host). The client secret is write-only and sealed like project
+  environment values (AES-256-GCM, key derived from `ORCH_ENVIRONMENT_KEY`
+  with its own HKDF info `sso-secrets-v1`, bound to the provider's row,
+  sealed again with the current key at start). The library is `jose`
+  (6.3.1) with the standard primitives, not a full client library: the
+  checks are ours and tested against a fake provider
+  (`apps/server/test/fake-oidc.ts`).
+  A sign-in is a row of `sso_flows`: the SHA-256 of its 256-bit `state`, of
+  its `nonce` and of a binding cookie (`orch_sso`, HTTP-only,
+  `SameSite=Lax`, ten minutes, path `/api/auth/sso`), and its PKCE verifier
+  sealed. The callback consumes it in a short transaction before the
+  provider is asked anything: single use, ten minutes, and only from the
+  browser that started it (a callback link given to someone else signs
+  nobody in: login CSRF). Each provider has its own callback URL (by slug),
+  and the RFC 9207 `iss` parameter is checked when the provider sends or
+  announces it (mix-up). The code is exchanged with the client secret and
+  the verifier, outside any transaction. The ID token is checked with
+  `jose`: signature against the provider's key set (asymmetric algorithms
+  only), issuer, audience and `azp`, `exp` and `iat` (60 s of skew), `sub`,
+  then the nonce. Key sets and discovery documents are cached 15 minutes in
+  each server's memory (caches only); a key set is fetched again once per
+  validation when no key matches the token's key id, which follows key
+  rotation, and only tokens the server obtained itself are validated, so a
+  caller cannot drive those fetches. `email_verified` is required (Entra
+  ID's `xms_edov` counts as the same); the userinfo endpoint fills a missing
+  email when its `sub` matches. Accounts: the link (provider, subject) in
+  `sso_identities` first, so a changed email keeps working; else the account
+  with that verified email, linked now (one identity per account and
+  provider); else a new account without a password when the email's domain
+  is allowed; else refused. The last two steps need a provider that is
+  authoritative for the address: with Google (recognized by its issuer) only
+  a Gmail address or a Workspace account (`hd`), since a third-party address
+  on a consumer Google account was verified once and its mailbox may have
+  changed hands (`email_not_authoritative`). One transaction, under an advisory lock on the
+  email, does that and opens the login session; a new account goes through
+  `SsoUserProvisioning` in it (the organizations' hook, a no-op until E1).
+  `users.password_hash` is nullable: such accounts are unknown to password
+  login. A provider with password login off refuses a verified password for
+  its linked accounts and its domains (403 `sso_required`), never for the
+  first account (the admin), so a broken provider cannot lock the instance
+  out. Starting a sign-in is limited to 10 per minute per address or IPv6
+  `/64` (Postgres). Not covered: logout at the provider, revocation at the
+  provider ending sessions here, groups and roles, unlinking from the app.
 - **Runners**: one random token per sandbox, only its hash stored, presented
   as a bearer token on the WebSocket upgrade and on the routes under
   `/api/runner`. Docker authentication also checks the direct TCP peer
@@ -659,6 +709,10 @@ Details, the metric list and a dashboard: docs/observability.md.
   to public addresses (checked when the socket connects, so DNS answers
   pointing at loopback, private or link-local ranges are refused), without
   credentials or redirects. `ORCH_REPO_HEAD_LOOKUP=false` disables it.
+  Single sign-on calls the addresses of the providers an admin configured
+  (discovery document, key set, token and userinfo endpoints), private
+  addresses included (an internal Keycloak): `https:` only (or `http:` on a
+  loopback host), never redirected, 10 s and 512 KiB per answer.
 - **Audit log**: security-relevant actions (logins and refused ones,
   logouts, password resets, setup, settings, environment variables by name,
   agent credential requests, source control connections, projects,
@@ -878,6 +932,8 @@ Details, the metric list and a dashboard: docs/observability.md.
   configured secrets (including credential environment variables, admin and
   database passwords, the GitHub App key and webhook secret, and the
   environment keys), project environment values it stores or serves, the
+  identity providers' client secrets (not the PKCE verifiers of sign-ins,
+  which never reach a log, an event or an error), the
   first-run setup token (except in the line that prints it), and the values
   of git host tokens and model gateway tokens it issued until a day after
   their (first) expiry or until the server restarts, whichever comes first. The server redacts these in logs

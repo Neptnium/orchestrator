@@ -521,6 +521,8 @@ describe('with a key', () => {
       seq: () => String(seq),
       name: () => 'TOKEN',
       registry: () => 'registry.example.test',
+      // An identity provider's slug: none is configured, so the callback answers a redirect.
+      slug: () => 'nobody',
     };
     for (const route of gets) {
       const url = route.path.replace(/:(\w+)/g, (_, name: string) => {

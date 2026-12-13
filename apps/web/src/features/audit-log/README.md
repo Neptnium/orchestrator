@@ -4,7 +4,7 @@ The instance settings page "Audit log" (`/settings/audit-log`,
 `AUDIT_LOG_SETTINGS_PAGE_PATH`; docs/protocol.md "Audit log"): the
 security-relevant actions of the server, newest first, for admins. There is
 no mockup; it uses the instance settings frame (`InstanceSettingsLayout`,
-shared with "Source control"), and its table is derived from SPEC.md's
+shared with "Source control" and "Single sign-on"), and its table is derived from SPEC.md's
 settings rows: hairline rows, 13px secondary text, 12px meta lines, mono ids
 and addresses, the outcome as a dot and a word in its status colour.
 

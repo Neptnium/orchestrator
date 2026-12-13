@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
-import type { Me } from '@app/protocol';
+import { emailDomain, type Me } from '@app/protocol';
 import { sql } from 'kysely';
 import { clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig, PLACEHOLDER_ADMIN_PASSWORD } from '../config/config.js';
-import { DATABASE, type Db } from '../db/database.js';
+import { apiError } from '../common/api-error.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { type PasswordResetResult, resetUserPassword } from './password-reset.js';
 
@@ -42,6 +43,69 @@ export class LoginThrottledException extends HttpException {
   }
 }
 
+/**
+ * A password login refused because the account must sign in with an
+ * identity provider (its `passwordLogin` is off). Only answered once the
+ * password was verified, so it tells nothing to someone who does not know it.
+ */
+export class SsoRequiredException extends HttpException {
+  /**
+   * Builds the 403 that names the provider to use.
+   *
+   * @param providerName - Display name of the provider.
+   */
+  constructor(providerName: string) {
+    const message = `Password login is off for this account: sign in with ${providerName}.`;
+    super(apiError(HttpStatus.FORBIDDEN, message, { code: 'sso_required' }).getResponse(), 403);
+  }
+}
+
+/** A login session just opened, before its cookie is set. */
+export interface OpenedLoginSession {
+  /** Opaque token to put in the session cookie. Never logged. */
+  token: string;
+  /** When the login session expires. */
+  expiresAt: Date;
+}
+
+/**
+ * Opens a login session for an account: stores the SHA-256 of a new random
+ * token with its expiry. Password login, first-run setup and single sign-on
+ * all open sessions this way, so they behave the same afterwards (cookie,
+ * expiry, logout).
+ *
+ * @param db - Connection or transaction (the caller's checks and this insert
+ *   then commit together).
+ * @param userId - The account.
+ * @param ttlHours - Lifetime (`ORCH_SESSION_TTL_HOURS`).
+ * @returns The token and its expiry.
+ */
+export async function insertLoginSession(
+  db: DbOrTx,
+  userId: string,
+  ttlHours: number,
+): Promise<OpenedLoginSession> {
+  const token = randomToken();
+  const expiresAt = new Date(Date.now() + ttlHours * 3600_000);
+  await db
+    .insertInto('auth_sessions')
+    .values({ token_hash: hashToken(token), user_id: userId, expires_at: expiresAt })
+    .execute();
+  return { token, expiresAt };
+}
+
+/**
+ * Deletes expired login sessions.
+ *
+ * @param db - Connection or transaction.
+ */
+export async function pruneLoginSessions(db: DbOrTx): Promise<void> {
+  await db
+    .deleteFrom('auth_sessions')
+    .where('expires_at', '<', sql<Date>`now()`)
+    .execute();
+}
+
 /** Result of a successful login. */
 export interface LoginResult {
   /** The user. */
@@ -56,9 +120,11 @@ export interface LoginResult {
  * The only place that knows how users are authenticated.
  *
  * @remarks
- * Tonight: one admin seeded from the environment, scrypt password hashes,
- * opaque random session tokens stored as SHA-256 hashes. OIDC can be added
- * here later without touching controllers (they only see {@link Me}).
+ * Password login: scrypt password hashes, opaque random session tokens
+ * stored as SHA-256 hashes ({@link insertLoginSession}). Single sign-on
+ * (`sso/`) verifies the identity elsewhere and opens the same sessions;
+ * controllers only see {@link Me}. An account without a password (created
+ * by a sign-in) is treated as an unknown email here.
  */
 @Injectable()
 export class AuthService {
@@ -105,6 +171,7 @@ export class AuthService {
         .limit(PLACEHOLDER_CHECK_LIMIT)
         .execute();
       for (const account of accounts) {
+        if (account.password_hash === null) continue;
         if (await verifyPassword(PLACEHOLDER_ADMIN_PASSWORD, account.password_hash)) {
           this.warnPlaceholder(account.email);
         }
@@ -141,7 +208,9 @@ export class AuthService {
       .where('email', '=', email.toLowerCase())
       .executeTakeFirst();
     return (
-      user !== undefined && (await verifyPassword(PLACEHOLDER_ADMIN_PASSWORD, user.password_hash))
+      user?.password_hash !== undefined &&
+      user.password_hash !== null &&
+      (await verifyPassword(PLACEHOLDER_ADMIN_PASSWORD, user.password_hash))
     );
   }
 
@@ -176,11 +245,18 @@ export class AuthService {
    * transaction) therefore either commits first, and this login is refused,
    * or waits for this insert, and then revokes the new session too.
    *
+   * Once the password is verified, an identity provider whose
+   * `passwordLogin` is off may still refuse the login: when the account is
+   * linked to it or its email domain is one of the provider's allowed
+   * domains, unless the account is the admin (the break-glass account, so a
+   * broken provider never locks the instance out).
+   *
    * @param email - Email (case-insensitive).
    * @param password - Password.
    * @param address - Client IP address from the socket or a trusted proxy.
    * @returns The session, or null when the credentials are wrong.
    * @throws LoginThrottledException when a quota or local slot is exhausted.
+   * @throws SsoRequiredException (403) when the account must sign in with a provider.
    */
   async login(email: string, password: string, address: string): Promise<LoginResult | null> {
     const user = await this.verifyLogin(
@@ -190,8 +266,11 @@ export class AuthService {
     );
     if (user === null) return null;
     if (password === PLACEHOLDER_ADMIN_PASSWORD) this.warnPlaceholder(user.email);
-    const token = randomToken();
-    const expiresAt = new Date(Date.now() + this.config.sessionTtlHours * 3600_000);
+    const admin = await this.isAdmin(user.id);
+    if (!admin) {
+      const provider = await this.providerRequiredFor(user.id, user.email);
+      if (provider !== null) throw new SsoRequiredException(provider);
+    }
     const opened = await this.db.transaction().execute(async (tx) => {
       const current = await tx
         .selectFrom('users')
@@ -200,23 +279,44 @@ export class AuthService {
         .forShare()
         .executeTakeFirst();
       // Reset (or deleted) since it was verified: the password checked is no longer valid.
-      if (current?.password_hash !== user.password_hash) return false;
-      await tx
-        .insertInto('auth_sessions')
-        .values({ token_hash: hashToken(token), user_id: user.id, expires_at: expiresAt })
-        .execute();
-      return true;
+      if (current?.password_hash !== user.password_hash) return null;
+      return insertLoginSession(tx, user.id, this.config.sessionTtlHours);
     });
-    if (!opened) return null;
-    await this.db
-      .deleteFrom('auth_sessions')
-      .where('expires_at', '<', sql<Date>`now()`)
-      .execute();
-    return {
-      user: { id: user.id, email: user.email, admin: await this.isAdmin(user.id) },
-      token,
-      expiresAt,
-    };
+    if (opened === null) return null;
+    await pruneLoginSessions(this.db);
+    return { user: { id: user.id, email: user.email, admin }, ...opened };
+  }
+
+  /**
+   * Finds the identity provider that keeps an account from logging in with
+   * a password: one whose `passwordLogin` is off and to which the account is
+   * linked, or whose allowed domains include the account's email domain.
+   *
+   * @param userId - The account.
+   * @param email - Its email.
+   * @returns The display name of the oldest such provider, or null.
+   */
+  private async providerRequiredFor(userId: string, email: string): Promise<string | null> {
+    const row = await this.db
+      .selectFrom('sso_providers as p')
+      .select('p.display_name')
+      .where('p.password_login', '=', false)
+      .where((eb) =>
+        eb.or([
+          eb.exists(
+            eb
+              .selectFrom('sso_identities as i')
+              .select('i.subject')
+              .whereRef('i.provider_id', '=', 'p.id')
+              .where('i.user_id', '=', userId),
+          ),
+          sql<boolean>`${emailDomain(email)} = any(p.allowed_domains)`,
+        ]),
+      )
+      .orderBy('p.created_at')
+      .orderBy('p.id')
+      .executeTakeFirst();
+    return row?.display_name ?? null;
   }
 
   /**
@@ -282,12 +382,15 @@ export class AuthService {
         .select(['id', 'email', 'password_hash'])
         .where('email', '=', email)
         .executeTakeFirst();
-      if (user === undefined) {
+      // No account, or one without a password (single sign-on only): same work, same answer.
+      if (user?.password_hash === undefined || user.password_hash === null) {
         this.dummyHash ??= hashPassword(randomToken());
         await verifyPassword(password, await this.dummyHash);
         return null;
       }
-      return (await verifyPassword(password, user.password_hash)) ? user : null;
+      return (await verifyPassword(password, user.password_hash))
+        ? { ...user, password_hash: user.password_hash }
+        : null;
     } finally {
       this.activeLoginAddresses.delete(addressKey);
     }

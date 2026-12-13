@@ -68,6 +68,12 @@ import { IssueCommentDelivery } from './issue-trackers/issue-comment-delivery.se
 import { IssueTrackersController } from './issue-trackers/issue-trackers.controller.js';
 import { IssueTrackersService } from './issue-trackers/issue-trackers.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
+import { OidcClient } from './sso/oidc-client.js';
+import { SsoLoginController } from './sso/sso-login.controller.js';
+import { SsoLoginService } from './sso/sso-login.service.js';
+import { SsoProvidersService } from './sso/sso-providers.service.js';
+import { SsoSettingsController } from './sso/sso-settings.controller.js';
+import { NoOrganizationProvisioning, SSO_USER_PROVISIONING } from './sso/sso-user-provisioning.js';
 import { HealthController } from './health/health.controller.js';
 import { Metrics } from './observability/metrics.js';
 import { MetricsController } from './observability/metrics.controller.js';
@@ -200,6 +206,8 @@ export class AppModule {
         IssueTrackersController,
         GitHubAppController,
         EgressController,
+        SsoLoginController,
+        SsoSettingsController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: config },
@@ -250,6 +258,11 @@ export class AppModule {
         { provide: APP_GUARD, useClass: AuthGuard },
         AuthService,
         SetupService,
+        { provide: OidcClient, useFactory: () => new OidcClient() },
+        SsoProvidersService,
+        SsoLoginService,
+        // Organizations (E1) bind their own provisioning here: a new SSO user joins the default one.
+        { provide: SSO_USER_PROVISIONING, useClass: NoOrganizationProvisioning },
         EventLogService,
         CommandsService,
         JobsService,
