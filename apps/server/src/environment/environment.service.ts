@@ -9,6 +9,7 @@ import {
   MAX_ENV_TOTAL_LENGTH,
   MAX_ENV_VARIABLES,
   type RunnerEnvironmentErrorCode,
+  type RunnerProjectEnvironmentResponse,
   TERMINAL_SESSION_STATUSES,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -18,6 +19,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
+import { projectSettingsOf } from '../project-settings/project-settings.service.js';
 import type { Actor } from '../sessions/sessions.service.js';
 import {
   ENVIRONMENT_KEY_VARIABLE,
@@ -281,22 +283,32 @@ export class EnvironmentService implements OnModuleDestroy {
    *
    * @param sandboxId - Sandbox of the authenticated runner.
    * @param sessionId - Session the runner asks for.
-   * @returns The variables, by name. Every `value` is a secret.
+   * @param includeMcp - Whether the runner accepts project MCP declarations.
+   * @returns The variables, by name, and requested declarations. Every `value` is a secret.
    * @throws RunnerEnvironmentRefusal `not_found` (not this sandbox's
    *   session), `session_closed` (ended), `internal` (a value no key opens).
    */
-  async runnerEnvironment(sandboxId: string, sessionId: string): Promise<EnvVarEntry[]> {
+  async runnerEnvironment(
+    sandboxId: string,
+    sessionId: string,
+    includeMcp: boolean,
+  ): Promise<Omit<RunnerProjectEnvironmentResponse, 'requestId'>> {
     const session = await this.db
       .selectFrom('sessions')
-      .select(['project_id', 'status'])
-      .where('id', '=', sessionId)
-      .where('sandbox_id', '=', sandboxId)
+      .select(['sessions.project_id', 'sessions.status'])
+      .$if(includeMcp, (query) =>
+        query
+          .leftJoin('projects', 'projects.id', 'sessions.project_id')
+          .select('projects.settings'),
+      )
+      .where('sessions.id', '=', sessionId)
+      .where('sessions.sandbox_id', '=', sandboxId)
       .executeTakeFirst();
     if (session === undefined) throw new RunnerEnvironmentRefusal('not_found');
     if (isTerminalSessionStatus(session.status)) {
       throw new RunnerEnvironmentRefusal('session_closed');
     }
-    if (session.project_id === null) return [];
+    if (session.project_id === null) return { variables: [] };
     const rows = await this.db
       .selectFrom('project_environment')
       .select(['project_id', 'name', 'value_encrypted', 'key_id'])
@@ -325,7 +337,12 @@ export class EnvironmentService implements OnModuleDestroy {
     if (variables.length > 0) {
       this.bus.publish('project.environment', { projectId: session.project_id });
     }
-    return variables;
+    return {
+      variables,
+      ...(session.settings == null
+        ? {}
+        : { mcpServers: projectSettingsOf({ settings: session.settings }).mcpServers }),
+    };
   }
 
   /**

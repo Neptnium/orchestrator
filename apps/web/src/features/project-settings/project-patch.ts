@@ -103,6 +103,9 @@ export function changeApplied(
     checks.push(answer.defaultBranchAuto === request.defaultBranchAuto);
   }
   const settings = request.settings;
+  if (settings?.mcpServers !== undefined) {
+    checks.push(sameValue(answer.settings.mcpServers, expected.settings.mcpServers));
+  }
   if (settings?.sandboxImage !== undefined) {
     checks.push(sameValue(answer.settings.sandboxImage, expected.settings.sandboxImage));
   }

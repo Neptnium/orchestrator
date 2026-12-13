@@ -38,6 +38,7 @@ import {
   type TurnResult,
   FatalDriverError,
 } from './agent-driver.js';
+import { resolveMcpServers } from './project-mcp.js';
 import { RUNNER_VERSION } from '../version.js';
 import { secrets } from '../secrets.js';
 import { readImageSize } from './image-size.js';
@@ -423,9 +424,27 @@ class ClaudeCodeSession implements AgentSession {
     });
     const browserInstructions = this.ctx.browserInstructions;
     const supportsInstructions = initialized.agentCapabilities?.sessionCapabilities?.systemPrompt;
+    const servers = resolveMcpServers(
+      this.ctx.mcp,
+      initialized.agentCapabilities?.mcpCapabilities ?? {},
+    );
+    const mcpServers: acp.McpServer[] = servers.map((server) =>
+      server.type === 'stdio'
+        ? {
+            // The pinned v1 adapter identifies stdio by the absence of a type field.
+            name: server.name,
+            command: server.command,
+            args: server.args,
+            env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+          }
+        : {
+            ...server,
+            headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
+          },
+    );
     const created = await connection.agent.request(acp.methods.agent.session.new, {
       cwd: this.ctx.workdir,
-      mcpServers: [],
+      mcpServers,
       ...(browserInstructions === undefined || supportsInstructions == null
         ? {}
         : {

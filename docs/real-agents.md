@@ -27,6 +27,27 @@ records tools still awaiting a final update as failed with the message
 “The turn ended before the tool finished.” Tools with a final update keep
 their reported result.
 
+## Project MCP servers
+
+Configure servers in the project's **MCP servers** tab. Both real drivers run
+stdio servers in the session's workspace inside the sandbox and connect to
+Streamable HTTP servers from that sandbox. The agent driver owns the child
+process through the CLI's MCP lifecycle.
+
+- Claude Code receives declarations on ACP `session/new`. Remote transports
+  follow the adapter's advertised capabilities: `http` for Streamable HTTP
+  and `sse` for legacy HTTP+SSE.
+- Codex receives `config.mcp_servers` on app-server `thread/start`.
+  Codex supports stdio and Streamable HTTP, so legacy SSE declarations are
+  skipped with a timeline notice.
+- The fake driver responds to `[fake:mcp]` with the configured server names.
+
+Project credentials reach the CLI in the in-memory session configuration, with
+no CLI arguments or configuration files containing their values. In restricted
+sandboxes the agent CLIs inherit the configured egress proxy. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp)
+and [Codex MCP configuration](https://developers.openai.com/codex/mcp) describe
+the native transports.
+
 ## Agent accounts: each user's own credentials
 
 Settings, **Agent accounts** (`/settings/agent-accounts`, the key icon at the

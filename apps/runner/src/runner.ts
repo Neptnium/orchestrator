@@ -79,6 +79,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'automation.prompts',
   'scripts',
   'environment',
+  'project.mcp',
   'command.receipts',
   'agent_credential.fetch',
   'model_gateway',

@@ -44,6 +44,7 @@ export * from './organizations.js';
 export * from './outgoing-webhooks.js';
 export * from './permission.js';
 export * from './project-settings.js';
+export * from './project-mcp.js';
 export * from './sandbox-image.js';
 export * from './project-stream.js';
 export * from './projects.js';

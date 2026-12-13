@@ -139,7 +139,10 @@ belongs to the sandbox.
    session. Sandbox → `running`. The server then sends every pending command.
 4. **Attach.** On the `attach` command the runner prepares the workspace
    (clones `repoUrl` into `/data/workspace` if given), starts the session's
-   `AgentDriver`, and emits `session.ready`.
+   `AgentDriver`, and emits `session.ready`. The runner reads project MCP
+   declarations with the authenticated environment request and resolves their
+   references in the sandbox. Agent CLIs start stdio MCP children and route
+   remote connections through the configured egress proxy in restricted mode.
 5. **Prompt.** `POST /api/sessions/:id/prompts` stores a `prompt` command and
    publishes a "commands pending" signal on the EventBus. The instance holding
    the runner socket sends it; the runner persists the command id, acks it,

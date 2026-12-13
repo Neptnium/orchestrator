@@ -7,9 +7,12 @@ import {
   MIN_SECRET_LENGTH,
   TimestampSchema,
 } from './common.js';
+import { SECRET_ENV_NAMES } from './environment-names.js';
 import { EventPayloadSchemas, type SessionEventType } from './events.js';
 import { GitShaSchema } from './git.js';
 import { WorkspaceEntryPathSchema, WorkspacePathSchema } from './workspace.js';
+
+export { SECRET_ENV_NAMES } from './environment-names.js';
 
 /** Text that replaces a redacted secret. */
 export const REDACTED = '[redacted]';
@@ -61,22 +64,6 @@ function unwrapSchema(schema: z.ZodType): z.ZodType {
  * redacted media type would no longer match its pattern.
  */
 export const REDACTED_MEDIA_TYPE = 'application/octet-stream';
-
-/**
- * Environment variables that hold credentials. Their values are registered
- * for redaction, and child processes only get the ones they need.
- */
-export const SECRET_ENV_NAMES = [
-  'CLAUDE_CODE_OAUTH_TOKEN',
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_AUTH_TOKEN',
-  'OPENAI_API_KEY',
-  'CODEX_API_KEY',
-  'ORCH_RUNNER_TOKEN',
-  'ORCH_AGENT_CREDENTIAL_KEY',
-  'GITHUB_TOKEN',
-  'GH_TOKEN',
-] as const;
 
 /**
  * Removes known secret values from text and structured data.

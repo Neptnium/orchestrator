@@ -43,6 +43,9 @@ const FIXTURE_PROMPT = 'Please check the project and write the scripted timeline
  */
 export const FAKE_GIT_FLOW_MARKER = '[fake:git]';
 
+/** Prompt that lists the configured MCP server names without opening them. */
+export const FAKE_MCP_LIST_PROMPT = '[fake:mcp]';
+
 /** File the fake agent's git flow appends a line to and commits. */
 export const FAKE_GIT_FLOW_FILE = 'fake-agent-change.md';
 
@@ -110,7 +113,7 @@ export class FakeAgentDriver implements AgentDriver {
   /**
    * Starts a fake session; nothing to spawn.
    *
-   * @param ctx - Session context; only `workdir` is used.
+   * @param ctx - Session context with the working directory, environment and MCP declarations.
    * @returns The session.
    */
   startSession(ctx: DriverSessionContext): Promise<AgentSession> {
@@ -118,7 +121,13 @@ export class FakeAgentDriver implements AgentDriver {
       ctx.emit?.({ type: 'usage.updated', payload: { ...this.usage, driver: 'fake' } });
     }
     return Promise.resolve(
-      new FakeAgentSession(ctx.workdir, this.speed, ctx.env ?? {}, this.gitCommandTimeoutMs),
+      new FakeAgentSession(
+        ctx.workdir,
+        this.speed,
+        ctx.env ?? {},
+        this.gitCommandTimeoutMs,
+        ctx.mcp?.servers.map(({ name }) => name) ?? [],
+      ),
     );
   }
 }
@@ -150,12 +159,14 @@ class FakeAgentSession implements AgentSession {
    * @param speed - Delay multiplier.
    * @param env - Variables the session's commands get (the runner's tools, no prompts).
    * @param gitCommandTimeoutMs - Deadline of each command of the git flow.
+   * @param mcpServerNames - Configured server names, for the MCP list prompt.
    */
   constructor(
     private readonly workdir: string,
     private readonly speed: number,
     private readonly env: Readonly<Record<string, string>>,
     private readonly gitCommandTimeoutMs: number,
+    private readonly mcpServerNames: readonly string[],
   ) {}
 
   modelCatalog(): AgentModelCatalog {
@@ -181,6 +192,19 @@ class FakeAgentSession implements AgentSession {
    * @throws AbortError when the turn is cancelled; Error when a fake tool fails unexpectedly.
    */
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    if (turn.text.trim() === FAKE_MCP_LIST_PROMPT) {
+      turn.signal.throwIfAborted();
+      turn.emit({
+        type: 'assistant.delta',
+        payload: {
+          turnId: turn.turnId,
+          messageId: `${turn.turnId}-mcp`,
+          text:
+            this.mcpServerNames.length === 0 ? 'No MCP servers' : this.mcpServerNames.join('\n'),
+        },
+      });
+      return { stopReason: 'end_turn', usage: null };
+    }
     for (const [index, attachment] of (turn.attachments ?? []).entries()) {
       const bytes = await readFile(attachment.path, { signal: turn.signal });
       const digest = createHash('sha256').update(bytes).digest('hex');

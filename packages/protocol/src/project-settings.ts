@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ProjectMcpServersSchema } from './project-mcp.js';
 import { ProjectSandboxImageSchema } from './sandbox-image.js';
 import {
   AgentEffortSchema,
@@ -122,6 +123,7 @@ export const ProjectSettingsSchema = z.object({
   scripts: ProjectScriptsSchema.prefault({}),
   egress: ProjectEgressSchema.prefault({}),
   sandboxImage: ProjectSandboxImageSchema.nullable().default(null),
+  mcpServers: ProjectMcpServersSchema.default([]),
 });
 
 /** A project's settings, see {@link ProjectSettingsSchema}. */
@@ -141,6 +143,7 @@ export const DEFAULT_PROJECT_SETTINGS: Readonly<ProjectSettings> = {
   scripts: NO_PROJECT_SCRIPTS,
   egress: DEFAULT_PROJECT_EGRESS,
   sandboxImage: null,
+  mcpServers: [],
 };
 
 /**
@@ -166,6 +169,7 @@ export const ProjectSettingsPatchSchema = z
       .optional(),
     workerAutomation: SessionAutomationPatchSchema.optional(),
     sandboxImage: ProjectSandboxImageSchema.nullable().optional(),
+    mcpServers: ProjectMcpServersSchema.optional(),
     scripts: z
       .object({
         setup: SetupStepListSchema.optional(),
@@ -208,6 +212,7 @@ export function applyProjectSettingsPatch(
       cleanup: patch.scripts?.cleanup ?? current.scripts.cleanup,
     },
     egress: patch.egress ?? current.egress,
+    mcpServers: patch.mcpServers ?? current.mcpServers,
     sandboxImage: patch.sandboxImage === undefined ? current.sandboxImage : patch.sandboxImage,
   };
 }

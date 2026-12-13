@@ -153,6 +153,24 @@ describe('the decision route', () => {
     expect((await decide(address, 'npm.pkgs.example', 443)).allow).toBe(false);
   });
 
+  it('keeps a declared MCP endpoint subject to the live host and port allowlist', async () => {
+    const project = await createProject(test.api);
+    await test.api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: {
+        mcpServers: [{ name: 'tools', type: 'http', url: 'https://tools.example.test:8443/mcp' }],
+      },
+    });
+    const { session, address } = await restrictedSession({ projectId: project.id });
+    await attach(test, session, ['project.mcp']);
+    expect((await decide(address, 'tools.example.test', 8443)).reason).toBe('not_allowed');
+
+    await test.api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: { egress: { allowedHosts: ['tools.example.test:8443'] } },
+    });
+    expect((await decide(address, 'tools.example.test', 8443)).allow).toBe(true);
+    expect((await decide(address, 'tools.example.test', 443)).allow).toBe(false);
+  });
+
   it('refuses an address that is no running restricted sandbox, and an invalid host', async () => {
     expect(await decide('10.89.255.1', 'allowed.example')).toEqual({
       allow: false,

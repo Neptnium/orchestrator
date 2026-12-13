@@ -270,6 +270,7 @@ async function runTurn(
     onFatal?: DriverSessionContext['onFatal'];
     emit?: DriverSessionContext['emit'];
     browserInstructions?: string;
+    mcp?: DriverSessionContext['mcp'];
     attachments?: readonly DriverAttachment[];
   } = {},
 ) {
@@ -285,6 +286,7 @@ async function runTurn(
     workdir: '/w',
     log: createLogger('silent'),
     browserInstructions: options.browserInstructions,
+    mcp: options.mcp,
     onFatal: options.onFatal,
     emit: options.emit,
   });
@@ -1041,4 +1043,92 @@ describe('CodexDriver (app-server, scripted)', () => {
       'cli_auth_credentials_store = "file"',
     );
   });
+});
+
+it('configures MCP in the thread and projects MCP inputs and results as tool events', async () => {
+  const server = new FakeAppServer();
+  const unavailable = vi.fn();
+  server.turnScript = (reply) => {
+    const scope = { threadId: 'thr-1', turnId: 'turn-1' };
+    const item = {
+      id: 'mcp-1',
+      type: 'mcpToolCall',
+      server: 'docs',
+      tool: 'lookup',
+      arguments: { page: 'index' },
+    };
+    reply({ turn: { id: 'turn-1', status: 'inProgress', items: [] } });
+    server.notify('item/started', { ...scope, item: { ...item, status: 'inProgress' } });
+    server.notify('item/completed', {
+      ...scope,
+      item: {
+        ...item,
+        status: 'completed',
+        result: { content: [{ type: 'text', text: 'found' }] },
+      },
+    });
+    server.notify('turn/completed', {
+      threadId: 'thr-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+  };
+  const run = await runTurn(
+    server,
+    () => Promise.resolve({ decision: 'deny', optionId: null }),
+    undefined,
+    {
+      mcp: {
+        servers: [
+          {
+            name: 'local',
+            type: 'stdio',
+            command: 'node',
+            args: ['fixture.mjs'],
+            env: [{ name: 'MODE', from: 'LOCAL_MODE' }],
+          },
+          {
+            name: 'docs',
+            type: 'http',
+            url: 'https://tools.example.test/mcp',
+            headers: [{ name: 'X-Mode', from: 'LOCAL_MODE' }],
+          },
+          { name: 'legacy', type: 'sse', url: 'https://tools.example.test/sse', headers: [] },
+        ],
+        variables: { LOCAL_MODE: 'ready' },
+        directHosts: [],
+        unavailable,
+      },
+    },
+  );
+  try {
+    await run.result;
+    expect(server.received.find(({ method }) => method === 'thread/start')?.params?.config).toEqual(
+      {
+        mcp_servers: {
+          local: { command: 'node', args: ['fixture.mjs'], cwd: '/w', env: { MODE: 'ready' } },
+          docs: { url: 'https://tools.example.test/mcp', http_headers: { 'X-Mode': 'ready' } },
+        },
+      },
+    );
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith(
+      'legacy',
+      expect.stringContaining('transport'),
+    );
+    expect(run.events).toMatchObject([
+      {
+        type: 'tool.call',
+        payload: { toolCallId: 'mcp-1', title: 'docs: lookup', input: { page: 'index' } },
+      },
+      {
+        type: 'tool.result',
+        payload: {
+          toolCallId: 'mcp-1',
+          status: 'completed',
+          output: '{"content":[{"type":"text","text":"found"}]}',
+        },
+      },
+    ]);
+  } finally {
+    await run.session.close();
+  }
 });

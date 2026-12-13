@@ -47,6 +47,7 @@ import type {
   ModelGatewayApi,
   PromptSource,
 } from '@app/protocol';
+import type { DriverMcpSettings } from './project-mcp.js';
 import type { Logger } from '../log.js';
 
 /** Event types a driver may emit; every other type is written by the runner itself. */
@@ -207,6 +208,8 @@ export interface DriverSessionContext {
     /** The gateway's base URL for that API, as the sandbox reaches the server. */
     baseUrl: string;
   };
+  /** In-memory project MCP settings for this start. */
+  mcp?: DriverMcpSettings;
   /** Instructions for the session's browser tool, when available. */
   browserInstructions?: string;
   /** Selection requested at attach or recovered after restart. */

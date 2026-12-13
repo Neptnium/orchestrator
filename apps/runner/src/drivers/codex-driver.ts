@@ -36,6 +36,7 @@ import {
   type TurnResult,
 } from './agent-driver.js';
 import { JsonLineRpc, RpcRequestError, type RpcError } from './json-line-rpc.js';
+import { resolveMcpServers } from './project-mcp.js';
 import { RUNNER_VERSION } from '../version.js';
 
 /** Executable of the Codex CLI installed in the agents image. */
@@ -232,8 +233,17 @@ const Item = z.object({
   commandActions: z.array(z.object({ path: z.string().nullish() })).optional(),
   server: z.string().optional(),
   tool: z.string().optional(),
+  arguments: z.unknown().optional(),
+  result: z.unknown().optional(),
+  error: z.unknown().optional(),
   query: z.string().optional(),
 });
+const McpToolResult = z.object({
+  content: z.array(z.unknown()),
+  structuredContent: z.unknown().optional(),
+  isError: z.boolean().optional(),
+});
+const McpToolError = z.object({ message: z.string() });
 const TurnScope = z.object({ threadId: Id, turnId: Id });
 const Delta = TurnScope.extend({
   itemId: LocalId,
@@ -479,11 +489,21 @@ class CodexSession implements AgentSession {
     const account = await rpc.request('account/read', {}, AccountResult);
     this.loggedIn = account.account != null || !account.requiresOpenaiAuth;
     this.account = account.account;
+    const servers = resolveMcpServers(this.ctx.mcp, { http: true });
+    const mcpServers = Object.fromEntries(
+      servers.map((server) => [
+        server.name,
+        server.type === 'stdio'
+          ? { command: server.command, args: server.args, env: server.env, cwd: this.ctx.workdir }
+          : { url: server.url, http_headers: server.headers },
+      ]),
+    );
     const started = await rpc.request(
       'thread/start',
       {
         cwd: this.ctx.workdir,
         ...CODEX_THREAD_SETTINGS,
+        ...(servers.length === 0 ? {} : { config: { mcp_servers: mcpServers } }),
         developerInstructions: this.ctx.browserInstructions,
       },
       ThreadStartResult,
@@ -1297,10 +1317,16 @@ class CodexTurn {
   private emitResult(item: CodexItem): void {
     const state = this.openTools.get(item.id);
     this.openTools.delete(item.id);
-    const failed = item.status === 'failed' || item.status === 'declined';
+    const mcp = item.type === 'mcpToolCall' ? McpToolResult.safeParse(item.result).data : undefined;
+    const failed = item.status === 'failed' || item.status === 'declined' || mcp?.isError === true;
     const changes = item.changes ?? state?.item.changes ?? [];
     let output = item.aggregatedOutput ?? '';
     if (item.type === 'fileChange') output = changes.map((change) => change.diff).join('\n');
+    if (item.type === 'mcpToolCall') {
+      output =
+        McpToolError.safeParse(item.error).data?.message ??
+        (mcp === undefined ? '' : JSON.stringify(mcp));
+    }
     if (item.status === 'declined' && output === '') output = 'Declined';
     const result =
       item.aggregatedOutput == null && state !== undefined
@@ -1431,6 +1457,8 @@ function toolInput(item: CodexItem): unknown {
       return { command: item.command ?? null, cwd: item.cwd ?? null };
     case 'fileChange':
       return { paths: (item.changes ?? []).map((change) => change.path) };
+    case 'mcpToolCall':
+      return item.arguments ?? null;
     case 'webSearch':
       return { query: item.query ?? null };
     default:

@@ -16,6 +16,7 @@ import {
   RunnerEnvironmentErrorSchema,
   type RunnerEnvironmentResponse,
   RunnerEnvironmentResponseSchema,
+  RunnerProjectEnvironmentResponseSchema,
   runnerArtifactUploadPath,
   runnerEnvironmentPath,
   type SessionDetail,
@@ -26,6 +27,7 @@ import { parseEnvironmentKey } from '../src/environment/environment-cipher.js';
 import type { ApiClient } from './harness.js';
 import {
   attach,
+  connectRunner,
   createProject,
   createSession,
   history,
@@ -33,6 +35,7 @@ import {
   type SettingsTestServer,
   startSettingsServer,
   stopSettingsServer,
+  waitForStatus,
 } from './settings-harness.js';
 
 const KEY1 = randomBytes(32).toString('base64');
@@ -146,6 +149,65 @@ describe('with a key', () => {
 
   afterAll(async () => {
     await stopSettingsServer(test);
+  });
+
+  it('stores MCP references, and delivers only the current project configuration to its runner', async () => {
+    const project = await createProject(test.api);
+    const path = `/api/projects/${project.id}`;
+    const config = [
+      {
+        name: 'docs',
+        type: 'http',
+        url: 'https://tools.example.test/mcp',
+        headers: [{ name: 'Authorization', from: 'MCP_AUTH' }],
+      },
+    ];
+    expect((await put(test.api, project.id, 'MCP_AUTH', LONG)).status).toBe(201);
+    const invalid = [{ ...config[0], headers: [{ name: 'Authorization', value: LONG }] }];
+    expect(
+      (await test.api.request('PATCH', path, { settings: { mcpServers: invalid } })).status,
+    ).toBe(400);
+    expect(
+      (await test.other.request('PATCH', path, { settings: { mcpServers: config } })).status,
+    ).toBe(404);
+    const saved = await test.api.json<Project>('PATCH', path, { settings: { mcpServers: config } });
+    expect(saved.settings.mcpServers).toEqual(config);
+    expect(JSON.stringify(await test.api.json('GET', path))).not.toContain(LONG);
+    const row = await test.db
+      .selectFrom('projects')
+      .select('settings')
+      .where('id', '=', project.id)
+      .executeTakeFirstOrThrow();
+    expect(JSON.stringify(row.settings)).not.toContain(LONG);
+
+    const legacy = await createSession(test.api, { projectId: project.id });
+    await connectRunner(test, legacy, ['environment']);
+    await waitForStatus(test.api, legacy.id, 'failed');
+    expect(JSON.stringify(await history(test.api, legacy.id))).toContain('cannot configure them');
+
+    const session = await createSession(test.api, { projectId: project.id });
+    const { command } = await attach(test, session, ['environment', 'project.mcp']);
+    const token = test.provider.tokenOf(session.sandboxId ?? '');
+    const requestId = randomUUID();
+    const request = { requestId, includeMcp: true };
+    const response = await runnerRequest(test, session.id, token, request);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(RunnerProjectEnvironmentResponseSchema.parse(await response.json())).toEqual({
+      requestId,
+      variables: [{ name: 'MCP_AUTH', value: LONG }],
+      mcpServers: config,
+    });
+    expect(
+      await (await runnerRequest(test, session.id, token, { requestId })).json(),
+    ).not.toHaveProperty('mcpServers');
+    expect((await runnerRequest(test, session.id, null, request)).status).toBe(401);
+    expect(JSON.stringify(command)).not.toContain('MCP_AUTH');
+
+    await test.api.json('PATCH', path, { settings: { mcpServers: [] } });
+    expect(await (await runnerRequest(test, session.id, token, request)).json()).toMatchObject({
+      mcpServers: [],
+    });
   });
 
   it('creates (201), replaces (200), lists by name without values, and deletes', async () => {

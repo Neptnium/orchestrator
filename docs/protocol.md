@@ -1136,6 +1136,7 @@ resent on every connection):
 | `redaction.stream`       | redacts across chunks, tool events and synthetic message IDs (`SecretStream`, see "Orchestrator agent")           |
 | `scripts`                | runs the `scripts` of `session.attach`, handles `session.run_script` and `session.stop_script`, writes `script.*` |
 | `environment`            | gets the project's environment from the server, registers each value for redaction, stores none                   |
+| `project.mcp`            | requests project MCP declarations with the environment and supplies them at agent startup                         |
 | `artifacts`              | gives the agent its artifact tool, uploads the files (see "Artifacts"), writes `artifact.created`                 |
 | `automation.prompts`     | copies the prompt source `automation` into `user.message`                                                         |
 | `command.receipts`       | persists command receipts until settlement and reconciles them on reconnect                                       |
@@ -6019,8 +6020,8 @@ to drop frames for a slow one.
 
 ## Project settings
 
-The project settings modal has five tabs: General, Agents, Scripts,
-Environment and Cues. What the project stores with itself is
+The project settings modal includes settings for agents, scripts, environment
+variables, MCP servers and cues. What the project stores with itself is
 `Project.settings` (`packages/protocol/src/project-settings.ts`):
 
 ```json
@@ -6047,6 +6048,7 @@ Environment and Cues. What the project stores with itself is
     "autoReview": true
   },
   "sandboxImage": null,
+  "mcpServers": [],
   "scripts": {
     "setup": [
       {
@@ -6080,9 +6082,59 @@ least one part) changes them; `applyProjectSettingsPatch` gives the result:
 a role in `agents` is replaced whole (the tab sends its four choices),
 `workerAutomation` changes the toggles it names, a phase in `scripts`
 replaces that phase's whole list ("Save changes"), and `egress.allowedHosts`
-replaces the whole list. The answer is the
-`Project`. Running sessions keep what they started with: settings apply to
-sessions created afterwards.
+replaces the whole list. `mcpServers` also replaces the whole list. The answer
+is the `Project`. Running agents keep the MCP configuration they started with.
+
+### MCP servers
+
+Project settings → **MCP servers** configures the Model Context Protocol servers
+available to the project's agents. The owner can also set these declarations
+with `PATCH /api/projects/:id`:
+
+```json
+{
+  "settings": {
+    "mcpServers": [
+      {
+        "name": "local-tools",
+        "type": "stdio",
+        "command": "node",
+        "args": ["tools/mcp.mjs"],
+        "env": [{ "name": "TOOL_MODE", "from": "PROJECT_TOOL_MODE" }]
+      },
+      {
+        "name": "docs",
+        "type": "http",
+        "url": "https://tools.example.com/mcp",
+        "headers": [{ "name": "Authorization", "from": "MCP_AUTHORIZATION" }]
+      }
+    ]
+  }
+}
+```
+
+- A project can hold up to 16 servers and 32 Ki characters of serialized MCP
+  settings. Names are unique regardless of case. An empty list clears them.
+- Use `stdio` for an executable in the sandbox. Arguments are passed individually.
+  Any server dependencies must already be installed in the image or by Setup.
+- Use `http` for Streamable HTTP or `sse` for the older HTTP+SSE transport.
+  Use an absolute HTTP(S) URL with no credentials, query or fragment. With
+  restricted egress, listing an endpoint grants no access. Add its host and
+  port to an applicable allowlist. Denied external connections are reported
+  by the proxy using `network.denied`.
+- Values in `env` and `headers` come from `from`, the name of a project
+  environment variable. Enter the complete value in **Environment**, including
+  any authentication scheme such as the `Bearer ` prefix. Commands, arguments
+  and URLs are public project settings and must contain only non-secret literals.
+- The runner requests declarations with `includeMcp: true` in its environment
+  request. It uses that same snapshot to resolve references before agent
+  startup. A missing variable, invalid header value or unsupported transport
+  skips that server and reports a nonfatal `agent.error` (`mcp_configuration`).
+  An older runner without the `project.mcp` capability cannot attach a project
+  session with MCP declarations.
+- Agents report MCP tool activity using the existing `tool.call` and
+  `tool.result` events. See [Real agents](real-agents.md#project-mcp-servers)
+  for driver support.
 
 ### Sandbox image
 

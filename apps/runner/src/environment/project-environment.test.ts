@@ -72,7 +72,7 @@ it('recovers from a short transport outage without exhausting all attempts', asy
   try {
     expect(
       await fetchProjectEnvironment(endpoint, randomUUID(), new AbortController().signal, true),
-    ).toEqual({ PROJECT_MODE: 'ready' });
+    ).toEqual({ variables: { PROJECT_MODE: 'ready' }, mcpServers: [] });
     expect(get).toHaveBeenCalledTimes(2);
   } finally {
     clearTimeout(recovery);

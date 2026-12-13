@@ -26,7 +26,7 @@ import { fixtureSessionPath } from '../shared/sessions.ts';
  */
 
 /** The settings tabs a URL can open. */
-export type SettingsTabFixture = 'general' | 'agents' | 'scripts' | 'environment' | 'cues';
+export type SettingsTabFixture = 'general' | 'agents' | 'scripts' | 'environment' | 'mcp' | 'cues';
 
 /**
  * URL of a page with cctf-2's settings open, as the mockups draw them (over
