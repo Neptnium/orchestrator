@@ -136,7 +136,6 @@ import { ProjectSettingsService } from './project-settings/project-settings.serv
 import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { OrganizationAccess } from './organizations/organization-access.js';
-import { DefaultOrganizationSsoProvisioning } from './organizations/organization-store.js';
 import { OrganizationPoliciesController } from './organizations/organization-policies.controller.js';
 import { OrganizationPoliciesService } from './organizations/organization-policies.service.js';
 import { OrganizationsController } from './organizations/organizations.controller.js';
@@ -336,7 +335,7 @@ export class AppModule {
         SsoLoginService,
         SamlService,
         ScimService,
-        { provide: SSO_USER_PROVISIONING, useClass: DefaultOrganizationSsoProvisioning },
+        { provide: SSO_USER_PROVISIONING, useValue: { userCreated: () => Promise.resolve() } },
         OrganizationAccess,
         OrganizationsService,
         InvitationsService,

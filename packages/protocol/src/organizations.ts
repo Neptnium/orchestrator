@@ -1,6 +1,6 @@
 import { PREVIEW_GRANT_PATH } from './preview.js';
 import { z } from 'zod';
-import { hasDefinedField, IdSchema, TimestampSchema } from './common.js';
+import { IdSchema, TimestampSchema } from './common.js';
 import { APP_DISPLAY_NAME, APP_SLUG } from './naming.js';
 import type {
   SourceControlCandidate,
@@ -80,9 +80,7 @@ export const MAX_ORGANIZATION_SLUG_LENGTH = 40;
  * Schema of an organization slug: lowercase letters, digits and inner `-`.
  *
  * @remarks
- * Unique on the instance. Set at creation (from the name when not given,
- * {@link organizationSlug}) and changed only when a request names a new
- * one: renaming keeps it, so links that carry it keep working.
+ * The slug stays stable when the display name changes.
  */
 export const OrganizationSlugSchema = z
   .string()
@@ -141,12 +139,11 @@ export const OrganizationSchema = z.object({
 export type Organization = z.infer<typeof OrganizationSchema>;
 
 /**
- * Schema of an organization in a list, with the caller's role in it.
+ * Schema of the organization, with the caller's role in it.
  *
  * @remarks
- * `role` is null only for an instance admin reading an organization they
- * are not a member of (`GET /api/organizations/:id`,
- * `GET /api/instance/organizations`).
+ * The deployment organization always includes the caller's role. Null is
+ * accepted for older servers.
  */
 export const OrganizationSummarySchema = OrganizationSchema.extend({
   role: OrganizationRoleSchema.nullable(),
@@ -157,52 +154,27 @@ export const OrganizationSummarySchema = OrganizationSchema.extend({
 export type OrganizationSummary = z.infer<typeof OrganizationSummarySchema>;
 
 /**
- * Schema of `GET /api/organizations` (the caller's organizations) and
- * `GET /api/instance/organizations` (every organization, instance admins
- * only), by name.
+ * Schema of `GET /api/organizations`, a list containing the deployment
+ * organization.
  */
 export const OrganizationListSchema = z.array(OrganizationSummarySchema);
 
-/** Response of the organization lists. */
+/** Response of organization discovery. */
 export type OrganizationList = z.infer<typeof OrganizationListSchema>;
 
-/**
- * Schema of `POST /api/organizations` (instance admins only).
- *
- * @remarks
- * Without `slug` the server derives one from the name
- * ({@link organizationSlug}) and makes it unique; a `slug` already taken is
- * refused (`slug_taken`). The caller becomes the organization's owner.
- */
-export const CreateOrganizationRequestSchema = z.object({
+/** Schema of the organization's name edit. */
+export const UpdateOrganizationRequestSchema = z.strictObject({
   name: OrganizationNameSchema,
-  slug: OrganizationSlugSchema.optional(),
 });
-
-/** Body of `POST /api/organizations`. */
-export type CreateOrganizationRequest = z.infer<typeof CreateOrganizationRequestSchema>;
-
-/**
- * Schema of `PATCH /api/organizations/:id`: the fields to change, at least
- * one. A `slug` already taken is refused (`slug_taken`).
- */
-export const UpdateOrganizationRequestSchema = z
-  .object({
-    name: OrganizationNameSchema.optional(),
-    slug: OrganizationSlugSchema.optional(),
-  })
-  .refine(hasDefinedField, 'Nothing to update');
 
 /** Body of `PATCH /api/organizations/:id`. */
 export type UpdateOrganizationRequest = z.infer<typeof UpdateOrganizationRequestSchema>;
 
 /**
- * Schema of the organization `Me` names as current, with the caller's role.
+ * Schema of the deployment organization in `Me`, with the caller's role.
  *
  * @remarks
- * Always one the caller is a member of. List and create routes that are
- * not given an organization act in it (see "Organizations and access",
- * "Which organization a route acts in").
+ * All accounts are members. Organization-scoped routes use its id.
  */
 export const CurrentOrganizationSchema = z.object({
   id: IdSchema,
@@ -215,25 +187,13 @@ export const CurrentOrganizationSchema = z.object({
 export type CurrentOrganization = z.infer<typeof CurrentOrganizationSchema>;
 
 /**
- * Schema of `PUT /api/auth/me/organization`: chooses the current
- * organization. Answers `Me`; an organization the caller is not a member
- * of is 404 `not_found`.
- */
-export const SetCurrentOrganizationRequestSchema = z.object({
-  organizationId: IdSchema,
-});
-
-/** Body of `PUT /api/auth/me/organization`. */
-export type SetCurrentOrganizationRequest = z.infer<typeof SetCurrentOrganizationRequestSchema>;
-
-/**
  * Schema of the `organizationId` query a list route accepts
  * (`GET /api/projects`, and `GET /api/sessions`, `GET /api/automations`,
  * `GET /api/artifacts` without a `projectId`).
  *
  * @remarks
- * Absent: the current organization. A tab can name its organization on
- * every request, so switching in another tab never changes what it lists.
+ * An omitted filter uses the deployment organization. A supplied id must
+ * match the deployment organization.
  */
 export const OrganizationFilterQuerySchema = z.object({
   organizationId: IdSchema.optional(),
@@ -845,9 +805,6 @@ export function grantedSourceControlMatches<T extends SourceControlCandidate & G
  * - `instance_admin_required`: the action is the instance admin's.
  * - `last_owner`: the change would leave the organization without an owner
  *   (demote, remove or leave the last one).
- * - `slug_taken`: another organization has the slug.
- * - `organization_not_empty`: the organization still owns projects
- *   (archived ones included); delete or move them first.
  * - `already_member`: the email or account already belongs to a member.
  * - `account_exists`: registering through an invitation for an email that
  *   already has an account; log in, then accept.
@@ -866,8 +823,6 @@ export const ORGANIZATION_ERROR_CODES = [
   'role_required',
   'instance_admin_required',
   'last_owner',
-  'slug_taken',
-  'organization_not_empty',
   'already_member',
   'account_exists',
   'invitation_not_found',
@@ -891,8 +846,6 @@ export const ORGANIZATION_ERROR_HTTP_STATUS: Readonly<Record<OrganizationErrorCo
   role_required: 403,
   instance_admin_required: 403,
   last_owner: 409,
-  slug_taken: 409,
-  organization_not_empty: 409,
   already_member: 409,
   account_exists: 409,
   invitation_not_found: 404,
@@ -957,7 +910,6 @@ export const AUTHORIZATION_ACTIONS = [
   'organization.policies.manage',
   'provisioning.read',
   'provisioning.manage',
-  'organization.delete',
   'organization.data.read',
   'organization.data.manage',
   'members.manage',
@@ -967,8 +919,6 @@ export const AUTHORIZATION_ACTIONS = [
   'audit_log.read',
   'budgets.read',
   'budgets.manage',
-  'organization.create',
-  'organization.list_all',
   'source_control.read',
   'source_control.manage',
   'project.integration.read',
@@ -1224,7 +1174,7 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     minimumRole: 'owner',
     instanceAdmin: true,
     writes: true,
-    summary: 'Rename the organization or change its slug',
+    summary: 'Rename the organization',
   },
   'provisioning.read': {
     scope: 'organization',
@@ -1239,13 +1189,6 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: true,
     writes: true,
     summary: 'Manage the organization provisioning credential and role mappings',
-  },
-  'organization.delete': {
-    scope: 'organization',
-    minimumRole: 'owner',
-    instanceAdmin: true,
-    writes: true,
-    summary: 'Schedule or cancel deletion of the organization and its projects',
   },
   'organization.data.read': {
     scope: 'organization',
@@ -1266,7 +1209,7 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     minimumRole: 'admin',
     instanceAdmin: true,
     writes: true,
-    summary: "Change a member's role or remove a member (see mayChangeRole)",
+    summary: "Change a member's role (see mayChangeRole)",
   },
   'invitations.read': {
     scope: 'organization',
@@ -1310,20 +1253,6 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: true,
     writes: false,
     summary: "Read the organization's audit log",
-  },
-  'organization.create': {
-    scope: 'instance',
-    minimumRole: null,
-    instanceAdmin: true,
-    writes: true,
-    summary: 'Create an organization (its creator becomes its owner)',
-  },
-  'organization.list_all': {
-    scope: 'instance',
-    minimumRole: null,
-    instanceAdmin: true,
-    writes: false,
-    summary: 'List every organization of the instance',
   },
   'source_control.read': {
     scope: 'instance',
@@ -1580,8 +1509,6 @@ export function wouldLeaveNoOwner(
  * - `organization`: the path's `:id` is an organization id.
  * - `organization_body`: the body's `organizationId`, or the current
  *   organization (`POST /api/projects`).
- * - `own_membership`: the caller's own membership in the organization the
- *   path or body names; any role (leave, choose the current organization).
  * - `instance`: no organization; instance actions.
  * - `personal`: the caller's own data (usage, notifications, attachments,
  *   push subscriptions, the driver catalog); no organization.
@@ -1607,7 +1534,6 @@ export const ORGANIZATION_RESOLVERS = [
   'body_project',
   'organization',
   'organization_body',
-  'own_membership',
   'instance',
   'personal',
   'invitation_token',
@@ -1620,10 +1546,9 @@ export type OrganizationResolver = (typeof ORGANIZATION_RESOLVERS)[number];
 
 /**
  * Resolvers that check no action of the matrix: the caller acts on their
- * own data or membership, or is admitted with an invitation, directory, or runner credential.
+ * own data, or is admitted with an invitation, directory, or runner credential.
  */
 export const SELF_RESOLVERS: readonly OrganizationResolver[] = [
-  'own_membership',
   'personal',
   'invitation_token',
   'external_identity',
@@ -1697,7 +1622,6 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/runner/sessions/:sessionId/turn-admission', 'runner_token', null, 'new'),
   // The account.
   route('GET', '/api/auth/me', 'personal', null),
-  route('PUT', '/api/auth/me/organization', 'own_membership', null, 'new'),
   route('GET', '/api/auth/tokens', 'personal', null),
   route('POST', '/api/auth/tokens', 'personal', null),
   route('DELETE', '/api/auth/tokens/:id', 'personal', null),
@@ -1927,11 +1851,8 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   sourceControlCallback('/api/source-control/gitlab/callback'),
   // Organizations, members and invitations.
   route('GET', '/api/organizations', 'personal', null, 'new'),
-  route('POST', '/api/organizations', 'instance', 'organization.create', 'new'),
-  route('GET', '/api/instance/organizations', 'instance', 'organization.list_all', 'new'),
   route('GET', '/api/organizations/:id', 'organization', 'organization.read', 'new'),
   route('PATCH', '/api/organizations/:id', 'organization', 'organization.update', 'new'),
-  route('DELETE', '/api/organizations/:id', 'organization', 'organization.delete', 'new'),
   route('GET', '/api/organizations/:id/policies', 'organization', 'organization.read', 'new'),
   route(
     'PUT',
@@ -2008,14 +1929,6 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   ),
   route('GET', '/api/organizations/:id/members', 'organization', 'organization.read', 'new'),
   route('PATCH', '/api/organizations/:id/members/:userId', 'organization', 'members.manage', 'new'),
-  route(
-    'DELETE',
-    '/api/organizations/:id/members/:userId',
-    'organization',
-    'members.manage',
-    'new',
-  ),
-  route('POST', '/api/organizations/:id/leave', 'own_membership', null, 'new'),
   route('GET', '/api/organizations/:id/invitations', 'organization', 'invitations.read', 'new'),
   route('POST', '/api/organizations/:id/invitations', 'organization', 'invitations.manage', 'new'),
   route(
@@ -2052,12 +1965,6 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
 
 /** Root of the organization routes. */
 export const ORGANIZATIONS_API_PATH = '/api/organizations';
-
-/** Path of every organization of the instance (`GET`, instance admins only). */
-export const INSTANCE_ORGANIZATIONS_PATH = '/api/instance/organizations';
-
-/** Path that chooses the current organization (`PUT`, {@link SetCurrentOrganizationRequestSchema}). */
-export const CURRENT_ORGANIZATION_PATH = '/api/auth/me/organization';
 
 /** Path of the repository grants (`POST`, instance admins only, {@link CreateRepositoryGrantRequestSchema}). */
 export const INSTANCE_REPOSITORY_GRANTS_PATH = '/api/instance/repository-grants';
@@ -2096,7 +2003,7 @@ export const INVITATION_ACCEPT_PATH = '/api/invitations/accept';
 export const INVITATION_REGISTER_PATH = '/api/invitations/register';
 
 /**
- * Path of one organization: `GET`, `PATCH`, `DELETE`.
+ * Path of the organization: `GET` and `PATCH`.
  *
  * @param organizationId - Organization id.
  * @returns The path, for example `/api/organizations/<id>`.
@@ -2107,8 +2014,7 @@ export function organizationPath(organizationId: string): string {
 }
 
 /**
- * Path of an organization's members (`GET`), or of one member (`PATCH`,
- * `DELETE`) when `userId` is given.
+ * Path of the organization's members (`GET`), or of one member (`PATCH`) when `userId` is given.
  *
  * @param organizationId - Organization id.
  * @param userId - Member's account id, for one member.
@@ -2118,17 +2024,6 @@ export function organizationPath(organizationId: string): string {
 export function organizationMembersPath(organizationId: string, userId?: string): string {
   const members = `${organizationPath(organizationId)}/members`;
   return userId === undefined ? members : `${members}/${IdSchema.parse(userId)}`;
-}
-
-/**
- * Path that makes the caller leave an organization (`POST`, 204).
- *
- * @param organizationId - Organization id.
- * @returns The path, for example `/api/organizations/<id>/leave`.
- * @throws ZodError when the id is not a UUID.
- */
-export function organizationLeavePath(organizationId: string): string {
-  return `${organizationPath(organizationId)}/leave`;
 }
 
 /**

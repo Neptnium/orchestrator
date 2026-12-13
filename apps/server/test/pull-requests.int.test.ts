@@ -2799,7 +2799,7 @@ describe('webhook', () => {
 });
 
 describe('ownership', () => {
-  it('answers 404 to a user who does not own the session', async () => {
+  it('shares pull request reads with organization members', async () => {
     const session = await createSession('mine');
     openPull(session.branch ?? '');
     await syncNow(session.id);
@@ -2816,7 +2816,7 @@ describe('ownership', () => {
 
     for (const route of ['pull-request', 'activity']) {
       const path = `/api/sessions/${session.id}/${route}`;
-      expect((await other.request('GET', path)).status, path).toBe(404);
+      expect((await other.request('GET', path)).status, path).toBe(200);
       expect((await stack.api.request('GET', path)).status, path).toBe(200);
       expect((await fetch(`${stack.server.url}${path}`)).status, path).toBe(401);
       expect(

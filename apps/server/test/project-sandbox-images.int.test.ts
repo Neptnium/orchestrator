@@ -72,8 +72,8 @@ describe('project sandbox images', () => {
     const path = `/api/projects/${project.id}/sandbox-registry/${REGISTRY}`;
     expect(await test.api.json('PUT', path, LOGIN)).toEqual({ configured: true });
     expect(await test.api.json('GET', path)).toEqual({ configured: true });
-    expect((await test.other.request('GET', path)).status).toBe(404);
-    expect((await test.other.request('PUT', path, LOGIN)).status).toBe(404);
+    expect((await test.other.request('GET', path)).status).toBe(403);
+    expect((await test.other.request('PUT', path, LOGIN)).status).toBe(403);
     expect(
       await test.db
         .selectFrom('audit_events')
@@ -85,8 +85,8 @@ describe('project sandbox images', () => {
       outcome: 'denied',
       metadata: {
         route: 'PUT /api/projects/:id/sandbox-registry/:registry',
-        status: 404,
-        code: 'not_found',
+        status: 403,
+        code: 'role_required',
       },
     });
 

@@ -27,11 +27,7 @@ import {
 } from '../../../test/fixtures/v2/audit-log/data.ts';
 import { account } from '../../../test/fixtures/v2/auth/account.ts';
 import type { MockRequest } from '../../../test/fixtures/v2/contracts.ts';
-import {
-  organizationAccount,
-  secondTeam,
-  team,
-} from '../../../test/fixtures/v2/organizations/data';
+import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { json } from '../../../test/fixtures/v2/responses.ts';
 import { AUDIT_ADMIN_REQUIRED_TEXT, AUDIT_MISSING_TEXT, auditExportUrl } from './api';
 import { auditFilterOf, validateAuditLogSearch } from './search';
@@ -325,7 +321,7 @@ describe('who may read it', () => {
         organizationAccount: organizationAccount('admin'),
         auditEvents: auditEvents.slice(0, 2).map((event, index) => ({
           ...event,
-          organizationId: index === 0 ? team.id : secondTeam.id,
+          organizationId: index === 0 ? team.id : '7c5dfb9f-eb19-43f3-a697-acb579800621',
         })),
       },
     });

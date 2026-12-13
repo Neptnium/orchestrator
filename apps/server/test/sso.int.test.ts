@@ -7,7 +7,6 @@ import {
   type CreateSsoProviderRequest,
   DEFAULT_ORGANIZATION_SLUG,
   type Me,
-  type OrganizationSummary,
   type Project,
   ssoCallbackPath,
   type SsoLoginOptions,
@@ -427,18 +426,13 @@ describe('sign-in', () => {
     expect((await again.me())?.id).toBe(user.id);
   });
 
-  it('provisions into the same default organization after its slug is changed and reused', async () => {
+  it('provisions into the same deployment organization after renaming it', async () => {
     const account = await admin.json<Me>('GET', '/api/auth/me');
     const original = account.currentOrganization;
-    if (original == null) throw new Error('No default organization');
+    if (original == null) throw new Error('No deployment organization');
     const path = `/api/organizations/${original.id}`;
-    await admin.json('PATCH', path, { slug: 'renamed-default' });
-    let separate: OrganizationSummary | undefined;
+    await admin.json('PATCH', path, { name: 'Renamed organization' });
     try {
-      separate = await admin.json<OrganizationSummary>('POST', '/api/organizations', {
-        name: 'Separate organization',
-        slug: DEFAULT_ORGANIZATION_SLUG,
-      });
       fake.signIn({
         sub: 'jit-after-rename',
         email: 'new-after-rename@acme.test',
@@ -447,19 +441,15 @@ describe('sign-in', () => {
       const browser = new Browser();
       expect(await browser.signIn(fake, 'acme')).toBe('/');
       expect(await browser.me()).toMatchObject({
-        currentOrganization: { id: original.id, slug: 'renamed-default', role: 'member' },
+        currentOrganization: {
+          id: original.id,
+          name: 'Renamed organization',
+          slug: original.slug,
+          role: 'member',
+        },
       });
     } finally {
-      if (separate !== undefined) {
-        await admin.json('DELETE', `/api/organizations/${separate.id}`, undefined, [204]);
-        await db
-          .updateTable('organizations')
-          .set({ delete_at: sql<Date>`now() - interval '1 minute'` })
-          .where('id', '=', separate.id)
-          .execute();
-        await server.app.get(DataRetentionWorker).sweep();
-      }
-      await admin.json('PATCH', path, { slug: DEFAULT_ORGANIZATION_SLUG });
+      await admin.json('PATCH', path, { name: original.name });
     }
   });
 

@@ -24,8 +24,9 @@ export interface ProvisioningSsoProvider {
  * account and its link.
  *
  * @remarks
- * The server enrolls a new account in the default organization here. It runs in the
- * transaction that creates the account and its link, so a failure rolls
+ * Postgres enrolls new accounts in the deployment organization on insertion.
+ * This hook runs in the transaction that creates the account and its link,
+ * so a failure rolls
  * the account back and the sign-in fails (`internal`). Accounts that already
  * exist and are only linked do not go through it. The implementation is bound to
  * {@link SSO_USER_PROVISIONING} in `app.module.ts`.

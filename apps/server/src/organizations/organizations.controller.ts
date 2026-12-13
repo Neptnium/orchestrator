@@ -1,17 +1,5 @@
+import { Body, Controller, Get, Inject, Param, Patch, Req } from '@nestjs/common';
 import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  HttpCode,
-  Inject,
-  Param,
-  Patch,
-  Post,
-  Req,
-} from '@nestjs/common';
-import {
-  CreateOrganizationRequestSchema,
   IdSchema,
   UpdateMemberRequestSchema,
   UpdateOrganizationRequestSchema,
@@ -24,7 +12,7 @@ import {
 import type { Request } from 'express';
 import { userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
-import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
+import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { DataDeletion } from '../data-lifecycle/data-deletion.js';
 import { resourceId } from './organization-access.js';
@@ -40,52 +28,14 @@ export class OrganizationsController {
   ) {}
 
   /**
-   * Lists the caller's memberships.
+   * Discovers the deployment organization.
    *
    * @param user - Authenticated caller.
-   * @returns Organization summaries.
+   * @returns A list containing the deployment organization.
    */
   @Get('organizations')
   list(@CurrentUser() user: Me): Promise<OrganizationList> {
-    return this.organizations.list(user, false);
-  }
-
-  /**
-   * Lists all organizations for the instance administrator.
-   *
-   * @param user - Authenticated caller.
-   * @returns Organization summaries.
-   */
-  @Get('instance/organizations')
-  listAll(@CurrentUser() user: Me): Promise<OrganizationList> {
-    return this.organizations.list(user, true);
-  }
-
-  /**
-   * Creates an organization owned by the instance administrator who requests it.
-   *
-   * @param user - Authenticated caller.
-   * @param body - Request body.
-   * @param request - HTTP request for audit attribution.
-   * @returns The created organization.
-   */
-  @Post('organizations')
-  create(
-    @CurrentUser() user: Me,
-    @Body() body: unknown,
-    @Req() request: Request,
-  ): Promise<OrganizationSummary> {
-    const input = parseInput(CreateOrganizationRequestSchema, body);
-    return this.audit.audited(
-      {
-        action: 'organization.create',
-        actor: userActor(user),
-        target: { kind: 'organization', id: null },
-        origin: this.audit.origin(request),
-      },
-      () => this.organizations.create(user, input),
-      (org) => ({ target: { kind: 'organization', id: org.id }, organizationId: org.id }),
-    );
+    return this.organizations.list(user);
   }
 
   /**
@@ -101,7 +51,7 @@ export class OrganizationsController {
   }
 
   /**
-   * Renames an organization or changes its slug.
+   * Renames the organization.
    *
    * @param user - Authenticated caller.
    * @param id - Organization id.
@@ -121,7 +71,7 @@ export class OrganizationsController {
       {
         action: 'organization.update',
         actor: userActor(user),
-        target: { kind: 'organization', id: id },
+        target: { kind: 'organization', id },
         origin: this.audit.origin(request),
         organizationId: IdSchema.safeParse(id).data ?? null,
         metadata: { fields: Object.keys(input) },
@@ -131,114 +81,3 @@ export class OrganizationsController {
   }
 
   /**
-   * Schedules deletion of an organization and its projects.
-   *
-   * @param user - Authenticated caller.
-   * @param id - Organization id.
-   * @param request - HTTP request for audit attribution.
-   * @returns A promise that resolves once deletion is scheduled.
-   */
-  @Delete('organizations/:id')
-  @BodylessMutation()
-  @HttpCode(204)
-  delete(@CurrentUser() user: Me, @Param('id') id: string, @Req() request: Request): Promise<void> {
-    return this.deletion.set(user, resourceId(id), true, this.audit.origin(request));
-  }
-
-  /**
-   * Lists the organization's members.
-   *
-   * @param id - Organization id.
-   * @returns The organization’s members.
-   */
-  @Get('organizations/:id/members')
-  members(@Param('id') id: string): Promise<OrganizationMemberList> {
-    return this.organizations.members(id);
-  }
-
-  /**
-   * Changes a member's role.
-   *
-   * @param user - Authenticated caller.
-   * @param id - Organization id.
-   * @param userId - Member account id.
-   * @param body - Request body.
-   * @param request - HTTP request for audit attribution.
-   * @returns The updated membership.
-   */
-  @Patch('organizations/:id/members/:userId')
-  changeRole(
-    @CurrentUser() user: Me,
-    @Param('id') id: string,
-    @Param('userId') userId: string,
-    @Body() body: unknown,
-    @Req() request: Request,
-  ): Promise<OrganizationMember> {
-    const { role } = parseInput(UpdateMemberRequestSchema, body);
-    return this.audit.audited(
-      {
-        action: 'organization.member_role_update',
-        actor: userActor(user),
-        target: { kind: 'user', id: IdSchema.safeParse(userId).data ?? null },
-        origin: this.audit.origin(request),
-        organizationId: IdSchema.safeParse(id).data ?? null,
-        metadata: { role },
-      },
-      () => this.organizations.changeRole(user, id, userId, role),
-    );
-  }
-
-  /**
-   * Removes a member.
-   *
-   * @param user - Authenticated caller.
-   * @param id - Organization id.
-   * @param userId - Member account id.
-   * @param request - HTTP request for audit attribution.
-   * @returns A promise that resolves after removal.
-   */
-  @Delete('organizations/:id/members/:userId')
-  @BodylessMutation()
-  @HttpCode(204)
-  remove(
-    @CurrentUser() user: Me,
-    @Param('id') id: string,
-    @Param('userId') userId: string,
-    @Req() request: Request,
-  ): Promise<void> {
-    return this.audit.audited(
-      {
-        action: 'organization.member_remove',
-        actor: userActor(user),
-        target: { kind: 'user', id: IdSchema.safeParse(userId).data ?? null },
-        origin: this.audit.origin(request),
-        organizationId: IdSchema.safeParse(id).data ?? null,
-      },
-      () => this.organizations.remove(user, id, userId),
-    );
-  }
-
-  /**
-   * Removes the caller's own membership.
-   *
-   * @param user - Authenticated caller.
-   * @param id - Organization id.
-   * @param request - HTTP request for audit attribution.
-   * @returns A promise that resolves after departure.
-   */
-  @Post('organizations/:id/leave')
-  @BodylessMutation()
-  @HttpCode(204)
-  leave(@CurrentUser() user: Me, @Param('id') id: string, @Req() request: Request): Promise<void> {
-    return this.audit.audited(
-      {
-        action: 'organization.member_remove',
-        actor: userActor(user),
-        target: { kind: 'user', id: user.id },
-        origin: this.audit.origin(request),
-        organizationId: IdSchema.safeParse(id).data ?? null,
-      },
-      () => this.organizations.remove(user, id, user.id, true),
-    );
-  }
-}

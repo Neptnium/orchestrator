@@ -22,13 +22,13 @@ export default [
         name: 'organization-settings',
         route: base,
         mock: owner,
-        waitFor: 'button:has-text("Delete organization")',
+        waitFor: 'input[required][maxlength]',
       },
       {
         name: 'organization-members',
         route: `${base}/members`,
         mock: owner,
-        waitFor: 'button[aria-label="Leave organization"]:disabled',
+        waitFor: 'ul[aria-label="Members"]',
       },
       {
         name: 'organization-invitations',

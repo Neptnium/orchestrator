@@ -1,9 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
   type CreatedPersonalToken,
-  type CreatedInvitation,
   type Me,
-  type OrganizationSummary,
   type PersonalToken,
   type PersonalTokenScope,
   type ProjectWebhook,
@@ -103,7 +101,12 @@ it('stores hashes, checks scopes and ownership, and keeps token management and r
   expect((await test.other.request('DELETE', `${TOKENS}/${created.id}`)).status).toBe(404);
 
   const other = await mint(['session.read'], test.other);
-  expect((await client.request('GET', path, undefined, bearer(other.token))).status).toBe(404);
+  expect((await client.request('GET', path, undefined, bearer(other.token))).status).toBe(200);
+  const personal = await createSession(test.api, {});
+  expect(
+    (await client.request('GET', `/api/sessions/${personal.id}`, undefined, bearer(other.token)))
+      .status,
+  ).toBe(404);
   expect(
     (
       await client.request(
@@ -209,22 +212,13 @@ it('queues selected project events once with the producer transaction', async ()
     403,
   );
   const session = await createSession(test.api, { projectId: project.id });
-  const separate = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-    name: 'Webhook isolation fixture',
-  });
   const other = await test.other.json<Me>('GET', '/api/auth/me');
-  const invitation = await test.api.json<CreatedInvitation>(
-    'POST',
-    `/api/organizations/${separate.id}/invitations`,
-    {
-      email: other.email,
-      role: 'owner',
-    },
-  );
-  await test.other.json('POST', '/api/invitations/accept', { token: invitation.token });
+  const organizationId = other.currentOrganization?.id;
+  await test.api.json('PATCH', `/api/organizations/${organizationId}/members/${other.id}`, {
+    role: 'admin',
+  });
   const otherProject = await createProject(test.other);
   await createSession(test.other, { projectId: otherProject.id });
-  expect((await test.other.request('GET', path)).status).toBe(404);
   expect(
     (
       await test.other.request('POST', `/api/projects/${otherProject.id}/webhooks`, {

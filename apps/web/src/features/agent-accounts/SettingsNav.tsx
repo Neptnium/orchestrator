@@ -80,10 +80,7 @@ export function SettingsNav() {
       <SectionLink to={ACCOUNT_DATA_SETTINGS_PATH} icon="file" label="Data" />
       {current != null && access('organization.read') === null && (
         <>
-          <div className="px-2.5 pt-4 pb-2 text-meta text-ink-3 [overflow-wrap:anywhere] mobile:hidden">
-            {current.name}
-          </div>
-          <SectionLink to="/settings/organization" icon="gear" label="General" />
+          <SectionLink to="/settings/organization" icon="gear" label="Organization" />
           <SectionLink to="/settings/organization/members" icon="list" label="Members" />
           {access('invitations.read') === null && (
             <SectionLink

@@ -268,21 +268,22 @@ it('validates automation agents against the project owner’s reported models', 
   }
 });
 
-it('checks project ownership on every scoped route and enforces the project limit', async () => {
+it('checks roles on scoped routes and enforces the project limit', async () => {
   const { id } = await project();
   const automation = await create(id, { enabled: false });
-  for (const [method, path, body] of [
-    ['GET', `/api/automations?projectId=${id}`],
-    ['POST', `/api/projects/${id}/automations`, { name: 'No', prompt: 'No', schedule }],
-    ['GET', `/api/automations/${automation.id}`],
-    ['PATCH', `/api/automations/${automation.id}`, { enabled: true }],
-    ['DELETE', `/api/automations/${automation.id}`],
-    ['POST', `/api/automations/${automation.id}/run`],
-    ['GET', `/api/automations/${automation.id}/runs`],
+  for (const [method, path, status, body] of [
+    ['GET', `/api/automations?projectId=${id}`, 200, undefined],
+    ['POST', `/api/projects/${id}/automations`, 403, { name: 'No', prompt: 'No', schedule }],
+    ['GET', `/api/automations/${automation.id}`, 200, undefined],
+    ['PATCH', `/api/automations/${automation.id}`, 403, { enabled: true }],
+    ['DELETE', `/api/automations/${automation.id}`, 403, undefined],
+    ['GET', `/api/automations/${automation.id}/runs`, 200, undefined],
   ] as const) {
-    expect((await other.request(method, path, body)).status).toBe(404);
+    expect((await other.request(method, path, body)).status).toBe(status);
   }
-  expect(await other.json('GET', '/api/automations')).toEqual([]);
+  expect(await other.json('GET', '/api/automations')).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: automation.id })]),
+  );
   const projectOwner = await db
     .selectFrom('projects')
     .select('owner_id')
@@ -360,14 +361,9 @@ it('records a failed scheduled run when its creator loses session creation acces
     .where('email', '=', 'automation-other@example.com')
     .executeTakeFirstOrThrow();
   const organizationId = projectRow.organization_id;
-  await db
-    .insertInto('organization_members')
-    .values({
-      organization_id: organizationId,
-      user_id: creator.id,
-      role: 'admin',
-    })
-    .execute();
+  await api.json('PATCH', `/api/organizations/${organizationId}/members/${creator.id}`, {
+    role: 'admin',
+  });
   try {
     const automation = AutomationSchema.parse(
       await other.json('POST', `/api/projects/${id}/automations`, {
@@ -392,11 +388,9 @@ it('records a failed scheduled run when its creator loses session creation acces
     });
     expect(typeof run.message).toBe('string');
   } finally {
-    await db
-      .deleteFrom('organization_members')
-      .where('organization_id', '=', organizationId)
-      .where('user_id', '=', creator.id)
-      .execute();
+    await api.json('PATCH', `/api/organizations/${organizationId}/members/${creator.id}`, {
+      role: 'member',
+    });
   }
 });
 

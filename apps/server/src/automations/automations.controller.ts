@@ -25,6 +25,7 @@ import { userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { selectedOrganization } from '../organizations/organization-access.js';
 import { AutomationRunsService } from './automation-runs.service.js';
 import { AutomationSchedules } from './automation-schedules.service.js';
 import { AutomationsService } from './automations.service.js';
@@ -55,7 +56,7 @@ export class AutomationsController {
     return this.automations.list(
       user.id,
       filter.projectId,
-      filter.organizationId ?? user.currentOrganization?.id,
+      selectedOrganization(user, filter.organizationId) ?? undefined,
     );
   }
 

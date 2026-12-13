@@ -1,8 +1,6 @@
 import {
   CreatedInvitationSchema,
   CreateInvitationRequestSchema,
-  CreateOrganizationRequestSchema,
-  CURRENT_ORGANIZATION_PATH,
   INVITATION_ACCEPT_PATH,
   INVITATION_PREVIEW_PATH,
   INVITATION_REGISTER_PATH,
@@ -14,16 +12,13 @@ import {
   OrganizationListSchema,
   OrganizationMemberListSchema,
   OrganizationMemberSchema,
-  OrganizationSummarySchema,
   RegisterWithInvitationRequestSchema,
-  SetCurrentOrganizationRequestSchema,
   UpdateMemberRequestSchema,
   UpdateOrganizationRequestSchema,
   invitationUrl,
   isAllowed,
   mayChangeRole,
   mayRevokeInvitation,
-  organizationSlug,
   wouldLeaveNoOwner,
   type Invitation,
   type InvitationPreview,
@@ -48,7 +43,6 @@ import {
   sampleInvitationPreview,
   sampleInvitationToken,
   sampleMembers,
-  secondTeam,
   team,
 } from './data.ts';
 
@@ -56,8 +50,6 @@ declare module '../contracts.ts' {
   interface MockApiOptions {
     /** The account returned by auth routes in an organization scenario. */
     organizationAccount?: Me;
-    /** Organization memberships for the active account. */
-    organizations?: OrganizationSummary[];
     /** Memberships in the primary fixture organization. */
     organizationMembers?: OrganizationMember[];
     /** Invitations in the primary fixture organization. */
@@ -66,8 +58,6 @@ declare module '../contracts.ts' {
     invitationPreview?: InvitationPreview;
     /** Error returned by public invitation token routes. */
     invitationError?: OrganizationErrorCode;
-    /** Organizations in which deletion encounters a project. */
-    organizationsWithProjects?: string[];
   }
 }
 
@@ -81,9 +71,12 @@ export function organizationFailure(code: OrganizationErrorCode): MockResponse {
   });
 }
 
-function mine(options: Readonly<MockApiOptions>) {
-  const role = options.organizationAccount?.currentOrganization?.role ?? 'owner';
-  return options.organizations ?? [{ ...team, role }, secondTeam];
+function deploymentOrganization(options: Readonly<MockApiOptions>): OrganizationSummary {
+  return {
+    ...team,
+    ...options.organizationAccount?.currentOrganization,
+    memberCount: roster(options).length,
+  };
 }
 
 function roster(options: Readonly<MockApiOptions>) {
@@ -100,7 +93,7 @@ function invitationToken(invitation: Invitation) {
 
 function preview(options: Readonly<MockApiOptions>, invitation?: Invitation): InvitationPreview {
   if (invitation === undefined) return options.invitationPreview ?? sampleInvitationPreview;
-  const org = mine(options).find(({ id }) => id === invitation.organizationId) ?? team;
+  const org = deploymentOrganization(options);
   return {
     organizationName: org.name,
     organizationSlug: org.slug,
@@ -112,7 +105,7 @@ function preview(options: Readonly<MockApiOptions>, invitation?: Invitation): In
 }
 
 function invitedAccount(info: InvitationPreview, options: Readonly<MockApiOptions>): Me {
-  const org = mine(options).find(({ slug }) => slug === info.organizationSlug) ?? team;
+  const org = deploymentOrganization(options);
   return {
     ...account,
     email: info.email,
@@ -122,18 +115,6 @@ function invitedAccount(info: InvitationPreview, options: Readonly<MockApiOption
       name: info.organizationName,
       slug: info.organizationSlug,
       role: info.role,
-    },
-  };
-}
-
-function exit(options: Readonly<MockApiOptions>, id: string): Partial<MockApiOptions> {
-  const organizations = mine(options).filter((org) => org.id !== id);
-  const next = organizations[0];
-  return {
-    organizations,
-    organizationAccount: {
-      ...(options.organizationAccount ?? account),
-      currentOrganization: next?.role == null ? null : { ...next, role: next.role },
     },
   };
 }
@@ -208,8 +189,8 @@ function organizationRoute(
     options: Readonly<MockApiOptions>,
     match: readonly string[],
   ): Reply => {
-    const organization = mine(options).find(({ id }) => id === match[1]);
-    return organization === undefined
+    const organization = deploymentOrganization(options);
+    return organization.id !== match[1]
       ? { response: organizationFailure('not_found') }
       : run(request, options, organization, match[2] ?? '');
   };
@@ -225,24 +206,18 @@ function organizationRoute(
   };
 }
 
-function memberRoute(method: 'PATCH' | 'DELETE' | 'POST') {
+function memberRoute() {
   return organizationRoute(
-    method,
-    method === 'POST' ? '/leave' : '/members/([^/]+)',
+    'PATCH',
+    '/members/([^/]+)',
     (request, options, organization, userId) => {
-      const actor = {
-        role: organization.role,
-        instanceAdmin: options.organizationAccount?.admin === true,
-      };
+      const me = options.organizationAccount ?? account;
+      const actor = { role: organization.role, instanceAdmin: me.admin === true };
       const people = roster(options);
-      const member = people.find(
-        (person) =>
-          person.userId ===
-          (method === 'POST' ? (options.organizationAccount ?? account).id : userId),
-      );
+      const member = people.find((person) => person.userId === userId);
       if (member === undefined) return { response: organizationFailure('not_found') };
-      const role = method === 'PATCH' ? UpdateMemberRequestSchema.parse(request.body).role : null;
-      if (method !== 'POST' && !mayChangeRole(actor, member.role, role))
+      const { role } = UpdateMemberRequestSchema.parse(request.body);
+      if (!mayChangeRole(actor, member.role, role))
         return { response: organizationFailure('role_required') };
       if (
         wouldLeaveNoOwner(
@@ -250,38 +225,30 @@ function memberRoute(method: 'PATCH' | 'DELETE' | 'POST') {
           member.role,
           role,
         )
-      ) {
+      )
         return { response: organizationFailure('last_owner') };
-      }
-      const organizationMembers = people.flatMap((person) =>
-        person !== member ? [person] : role === null ? [] : [{ ...person, role }],
-      );
-      const patch =
-        method === 'POST'
-          ? exit(options, organization.id)
-          : {
-              organizationMembers,
-              organizations: mine(options).map((org) =>
-                org.id !== organization.id
-                  ? org
-                  : {
-                      ...org,
-                      memberCount: organizationMembers.length,
-                      role:
-                        member.userId === (options.organizationAccount ?? account).id
-                          ? role
-                          : org.role,
-                    },
-              ),
-            };
-      return { response: role === null ? noContent() : json(200, { ...member, role }), patch };
+      const updated = { ...member, role };
+      return {
+        response: json(200, updated),
+        patch: {
+          organizationMembers: people.map((person) => (person === member ? updated : person)),
+          ...(userId === me.id && me.currentOrganization != null
+            ? {
+                organizationAccount: {
+                  ...me,
+                  currentOrganization: { ...me.currentOrganization, role },
+                },
+              }
+            : {}),
+        },
+      };
     },
   );
 }
 
 export default {
   samples: [
-    { name: 'organizations', schema: OrganizationListSchema, value: [team, secondTeam] },
+    { name: 'organization discovery', schema: OrganizationListSchema, value: [team] },
     { name: 'organization account', schema: MeSchema, value: organizationAccount() },
     {
       name: 'organization members',
@@ -294,45 +261,7 @@ export default {
     {
       method: 'GET',
       path: ORGANIZATIONS_API_PATH,
-      respond: (_request, options) => json(200, mine(options)),
-    },
-    {
-      method: 'POST',
-      path: ORGANIZATIONS_API_PATH,
-      respond: ({ body }, options) => {
-        if (options.organizationAccount?.admin !== true)
-          return organizationFailure('instance_admin_required');
-        const { name, slug = organizationSlug(name) } = CreateOrganizationRequestSchema.parse(body);
-        return json(201, {
-          ...team,
-          name,
-          slug,
-          id: fixtureId(24, mine(options).length + 1),
-          memberCount: 1,
-        });
-      },
-      update: ({ status, body }, _request, options) =>
-        status === 201
-          ? { organizations: [...mine(options), OrganizationSummarySchema.parse(JSON.parse(body))] }
-          : {},
-    },
-    {
-      method: 'PUT',
-      path: CURRENT_ORGANIZATION_PATH,
-      respond: ({ body }, options) => {
-        const { organizationId } = SetCurrentOrganizationRequestSchema.parse(body);
-        const current = mine(options).find(({ id }) => id === organizationId);
-        return current?.role == null
-          ? organizationFailure('not_found')
-          : json(200, {
-              ...(options.organizationAccount ?? account),
-              currentOrganization: current,
-            });
-      },
-      update: ({ status, body }, _request, options) =>
-        status === 200
-          ? { organizationAccount: MeSchema.parse(JSON.parse(body)), organizations: mine(options) }
-          : {},
+      respond: (_request, options) => json(200, [deploymentOrganization(options)]),
     },
     organizationRoute('GET', '', (_request, _options, organization) => ({
       response: json(200, organization),
@@ -350,7 +279,6 @@ export default {
       return {
         response: json(200, updated),
         patch: {
-          organizations: mine(options).map((org) => (org.id === updated.id ? updated : org)),
           organizationAccount: {
             ...(options.organizationAccount ?? account),
             currentOrganization: updated.role === null ? null : { ...updated, role: updated.role },
@@ -358,28 +286,13 @@ export default {
         },
       };
     }),
-    organizationRoute('DELETE', '', (_request, options, organization) => {
-      if (
-        !isAllowed(
-          { role: organization.role, instanceAdmin: options.organizationAccount?.admin === true },
-          'organization.delete',
-        )
-      ) {
-        return { response: organizationFailure('role_required') };
-      }
-      return options.organizationsWithProjects?.includes(organization.id)
-        ? { response: organizationFailure('organization_not_empty') }
-        : { response: noContent(), patch: exit(options, organization.id) };
-    }),
     organizationRoute('GET', '/members', (_request, options) => ({
       response: json(
         200,
         roster(options).map((member) => OrganizationMemberSchema.parse(member)),
       ),
     })),
-    memberRoute('PATCH'),
-    memberRoute('DELETE'),
-    memberRoute('POST'),
+    memberRoute(),
     organizationRoute('GET', '/invitations', (_request, options, organization) => ({
       response: isAllowed(
         { role: organization.role, instanceAdmin: options.organizationAccount?.admin === true },

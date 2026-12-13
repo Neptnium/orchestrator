@@ -176,7 +176,7 @@ describe('with a key', () => {
     ).toBe(400);
     expect(
       (await test.other.request('PATCH', path, { settings: { mcpServers: config } })).status,
-    ).toBe(404);
+    ).toBe(403);
     const saved = await test.api.json<Project>('PATCH', path, { settings: { mcpServers: config } });
     expect(saved.settings.mcpServers).toEqual(config);
     expect(JSON.stringify(await test.api.json('GET', path))).not.toContain(LONG);
@@ -439,20 +439,20 @@ describe('with a key', () => {
     ]);
   });
 
-  it("answers 404 for another user's project", async () => {
+  it('allows member reads and requires an admin to change project environment', async () => {
     const project = await createProject(test.api);
     await put(test.api, project.id, 'TOKEN', LONG);
     const base = `/api/projects/${project.id}/environment`;
-    expect((await test.other.request('GET', base)).status).toBe(404);
-    expect((await put(test.other, project.id, 'TOKEN', 'x')).status).toBe(404);
+    expect((await list(test.other, project.id)).map((entry) => entry.name)).toEqual(['TOKEN']);
+    expect((await put(test.other, project.id, 'TOKEN', 'x')).status).toBe(403);
     expect(
       (
         await test.other.request('POST', `${base}/import`, {
           variables: [{ name: 'A', value: 'b' }],
         })
       ).status,
-    ).toBe(404);
-    expect((await test.other.request('DELETE', `${base}/TOKEN`)).status).toBe(404);
+    ).toBe(403);
+    expect((await test.other.request('DELETE', `${base}/TOKEN`)).status).toBe(403);
     expect((await list(test.api, project.id)).map((entry) => entry.name)).toEqual(['TOKEN']);
   });
 

@@ -1459,9 +1459,8 @@ Bodies extended with the projects, board and composer contracts:
   repository (provider, VCS, status, capabilities) or null. Both are optional rather than defaulted: absent means
   a server from before source control connections (not an admin, nothing said
   about the host).
-- With organizations (see "Organizations and access"): `Me` also returns
-  `currentOrganization` and `Project` also returns `organizationId`, both
-  optional (absent: a server from before organizations).
+- `Me` returns the deployment organization in `currentOrganization`, and
+  `Project` returns `organizationId`. Older servers can omit these fields.
   `CreateProjectRequest` also takes `organizationId`, and
   `GET /api/projects`, `GET /api/sessions`, `GET /api/automations` and
   `GET /api/artifacts` take an `organizationId` query.
@@ -1619,7 +1618,6 @@ pull request.
 | `POST /api/runner/sessions/:id/artifacts?…`               | runner token, the file's bytes   | 201 `Artifact` (200 for a repeated `requestId`), for runners only           |
 | `GET /api/source-control/...`                             | see "Source control"             | the source control connections, for admins                                  |
 | `/api/organizations/...`, `/api/invitations/...`          | see "Organizations and access"   | organizations, members and invitations                                      |
-| `PUT /api/auth/me/organization`                           | `SetCurrentOrganizationRequest`  | `Me`, see "Organizations and access"                                        |
 | `POST /api/webhooks/github/:connectionId`                 | a signed GitHub webhook delivery | 202, as `POST /api/webhooks/github`, for a connection's App                 |
 
 Example `SessionDetail`:
@@ -1759,24 +1757,21 @@ Sessions belong to a project, or to none (project-less chats).
 
 ## Organizations and access
 
-Several people work together in **organizations**. This section is the
-contract shared by the server and the web app
-(`packages/protocol/src/organizations.ts`).
+Each deployment has one **organization**, created with the first
+administrator. All accounts are members. Organization-scoped routes keep
+their existing paths and UUID selectors.
 
 ### Model
 
 - **Organization**: `id`, `name`, `slug`, `createdAt`
-  (`OrganizationSchema`). The slug is unique on the instance; it is derived
-  from the name at creation (`organizationSlug`, made unique with `-2`,
-  `-3`) unless the request names one, and renaming keeps it.
-- **Membership**: one per account and organization, with a **role**:
-  `owner`, `admin`, `member` or `viewer` (`ORGANIZATION_ROLES`, most
-  powerful first; `roleAtLeast` compares them). An organization always has
-  at least one owner.
-- **Project**: owned by exactly one organization (`Project.organizationId`).
-  Its sessions, cues, automations, environment, reviews and artifacts
-  belong to that organization through it. A project never moves between
-  organizations through the API (a later addition if needed).
+  (`OrganizationSchema`). A name edit preserves the id and slug.
+- **Membership**: every account has a role in the organization. Roles
+  are `owner`, `admin`, `member` and `viewer`, in descending order.
+  The organization always has at least one owner.
+- **Project**: scoped to the deployment organization
+  (`Project.organizationId`). Its sessions, cues, automations,
+  environment, reviews and artifacts belong to the organization through
+  the project.
   Its visibility controls which organization members see the project and its
   contents.
 - **Project-less session** (a chat without a project): belongs to the
@@ -1789,11 +1784,8 @@ contract shared by the server and the web app
   first account (first-run setup or `ORCH_ADMIN_EMAIL`) has it. It is
   distinct from every organization role: an instance admin who is a
   `viewer` of an organization works in its projects as a viewer.
-- **Current organization**: `Me.currentOrganization` (`id`, `name`, `slug`
-  and the caller's `role`), or null for an account that belongs to no
-  organization. Stored per account; `PUT /api/auth/me/organization`
-  changes it. When the account leaves it or is removed, the server falls
-  back to the account's oldest remaining membership, or null.
+- **Current organization**: `Me.currentOrganization` carries the
+  organization's `id`, `name`, `slug` and the caller's `role`.
 - Each account keeps its own notifications, push subscriptions, usage
   meters, attachments and driver catalog: they belong to no organization.
 
@@ -1832,17 +1824,14 @@ Both read the same table.
 | `project.create`                | organization | `admin`             | no             | yes    | Create a project in the organization                                                                                                         |
 | `organization.read`             | organization | `viewer`            | yes            | no     | Read the organization and its members                                                                                                        |
 | `organization.policies.manage`  | organization | `admin`             | no             | yes    | Replace organization policies                                                                                                                |
-| `organization.update`           | organization | `owner`             | yes            | yes    | Rename the organization or change its slug                                                                                                   |
-| `organization.delete`           | organization | `owner`             | yes            | yes    | Schedule or cancel deletion of the organization and its projects                                                                             |
+| `organization.update`           | organization | `owner`             | yes            | yes    | Rename the organization                                                                                                                      |
 | `organization.data.read`        | organization | `owner`             | yes            | no     | Read organization data settings                                                                                                              |
 | `organization.data.manage`      | organization | `owner`             | no             | yes    | Change retention and export organization data                                                                                                |
-| `members.manage`                | organization | `admin`             | yes            | yes    | Change a member's role or remove a member (see mayChangeRole)                                                                                |
+| `members.manage`                | organization | `admin`             | yes            | yes    | Change a member's role (see mayChangeRole)                                                                                                   |
 | `invitations.read`              | organization | `admin`             | yes            | no     | List the organization's invitations (their emails, roles and states)                                                                         |
 | `invitations.manage`            | organization | `admin`             | yes            | yes    | Create and revoke invitations (see mayChangeRole)                                                                                            |
 | `repository_grants.read`        | organization | `admin`             | yes            | no     | List the repositories the instance admin lets the organization use (repository grants)                                                       |
 | `audit_log.read`                | organization | `admin`             | yes            | no     | Read the organization's audit log                                                                                                            |
-| `organization.create`           | instance     | instance admin only | yes            | yes    | Create an organization (its creator becomes its owner)                                                                                       |
-| `organization.list_all`         | instance     | instance admin only | yes            | no     | List every organization of the instance                                                                                                      |
 | `source_control.read`           | instance     | instance admin only | yes            | no     | Read the source control connections and the options of their settings page                                                                   |
 | `source_control.manage`         | instance     | instance admin only | yes            | yes    | Create, check and remove source control connections (GitHub Apps, GitLab applications)                                                       |
 | `project.integration.read`      | project      | `admin`             | no             | no     | Read protected project integration settings                                                                                                  |
@@ -1867,17 +1856,10 @@ Both read the same table.
 - An **admin** shapes the projects (settings, environment, automations,
   creation), can access every project, and manages members and invitations
   below `owner`.
-- An **owner** owns the organization (rename, delete) and deletes projects.
-- The **instance admin** creates organizations, lists all of them, manages
-  the source control connections and the repository grants (which
-  organization may use which repositories through them), and governs
-  every organization (reads it
-  and its members, renames it, schedules its deletion, manages members and
-  invitations including the `owner` role, reads the audit log), member or
-  not. It never reads or works in a project of an organization it is not a
-  member of: to step in, it invites its own account and accepts, which the
-  organization sees. This is how an organization that lost its last owner
-  gets one back.
+- An **owner** renames the organization and manages all roles.
+- The **instance admin** manages the source control connections and
+  repository grants, governs the organization, and can read the
+  instance-wide audit log. Project access uses their organization role.
 
 `project.delete` reserves the owner role until a project deletion route exists.
 Audit reads and exports are scoped to one organization for organization
@@ -1886,9 +1868,7 @@ and audit routes retain their published `admin_required` response.
 
 Refusals (`accessDenial`):
 
-- not a member of the resource's organization: 404 `not_found`, exactly as
-  a resource of another account answered before, so nothing tells a
-  foreign resource from a missing one;
+- an unknown organization or resource id: 404 `not_found`;
 - a member whose role is too low: 403 `role_required`, with `requiredRole`;
 - an instance action without the flag: 403 `instance_admin_required`. The
   source control routes keep answering their own 403 `admin_required`
@@ -1900,22 +1880,12 @@ Role changes (`mayChangeRole`, `assignableRoles`, `wouldLeaveNoOwner`):
 - an admin may give `admin`, `member` or `viewer` to someone who is not an
   owner, and may not touch an owner;
 - members and viewers change no role;
-- no change may leave the organization without an owner: demoting,
-  removing or the departure of the last owner is 409 `last_owner`;
-- anyone may leave (`POST /api/organizations/:id/leave`), the last owner
-  excepted. `DELETE /api/organizations/:id/members/:userId` with the
-  caller's own id is the same departure.
+- demoting the last owner returns 409 `last_owner`.
 
-Access is read from Postgres on every request: a role change or removal
-applies to the next request. A long-lived connection checks its route's
-action again (`ROUTE_ACCESS`), not only the login, wherever it revalidates
-the login session, and ends when the action is refused: the project and
-session streams at each page and once a second while idle (they end when
-the membership is gone), and the live browser's viewer stream
-(`GET /api/sessions/:id/browser/stream`, `session.browser.view`) at each
-periodic login check of its relay, so a member demoted to viewer, or
-removed, stops receiving frames. Sessions a removed member started stay in
-the project.
+Postgres supplies the current role on every request. Long-lived
+connections revalidate their route action as well as the login. A member
+demoted to viewer, for example, stops receiving live browser frames on
+the viewer stream's next periodic check.
 
 ### Organization usage and budgets
 
@@ -2023,27 +1993,24 @@ ends, the archive cannot be linked or downloaded and the account can request
 a fresh export. Personal archives built before this migration lack that
 provenance and require a fresh request.
 
-### Organizations and members
+### Organization and members
 
-| Method and path                                 | Body                            | Response                                                                                |
-| ----------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------- |
-| `GET /api/organizations`                        |                                 | `OrganizationList`: the caller's organizations with their role, by name                 |
-| `GET /api/instance/organizations`               |                                 | `OrganizationList`: every organization (`role` null where not a member); instance admin |
-| `POST /api/organizations`                       | `CreateOrganizationRequest`     | 201 `OrganizationSummary`, the caller its owner; 409 `slug_taken`; instance admin       |
-| `GET /api/organizations/:id`                    |                                 | `OrganizationSummary`                                                                   |
-| `GET /api/organizations/:id/policies`           | `organization`                  | `organization.read`                                                                     |
-| `PUT /api/organizations/:id/policies`           | `organization`                  | `organization.policies.manage`                                                          |
-| `PATCH /api/organizations/:id`                  | `UpdateOrganizationRequest`     | `OrganizationSummary`; 409 `slug_taken`                                                 |
-| `DELETE /api/organizations/:id`                 |                                 | 204, schedules deletion with a seven-day grace period (see "Data lifecycle")            |
-| `GET /api/organizations/:id/members`            |                                 | `OrganizationMemberList`: owners first, then by email                                   |
-| `PATCH /api/organizations/:id/members/:userId`  | `UpdateMemberRequest`           | `OrganizationMember`; 403 `role_required`, 409 `last_owner`                             |
-| `DELETE /api/organizations/:id/members/:userId` |                                 | 204; 403 `role_required`, 409 `last_owner`                                              |
-| `POST /api/organizations/:id/leave`             |                                 | 204; 409 `last_owner`                                                                   |
-| `PUT /api/auth/me/organization`                 | `SetCurrentOrganizationRequest` | `Me`; 404 when the caller is not a member                                               |
+| Method and path                                | Body                        | Response                                                                        |
+| ---------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------- |
+| `GET /api/organizations`                       |                             | `OrganizationList` containing the deployment organization and the caller's role |
+| `GET /api/organizations/:id`                   |                             | `OrganizationSummary`                                                           |
+| `PATCH /api/organizations/:id`                 | `UpdateOrganizationRequest` | `OrganizationSummary` with the updated display name                             |
+| `GET /api/organizations/:id/members`           |                             | `OrganizationMemberList`: owners first, then by email                           |
+| `PATCH /api/organizations/:id/members/:userId` | `UpdateMemberRequest`       | `OrganizationMember`; 403 `role_required`, 409 `last_owner`                     |
+| `GET /api/organizations/:id/policies`          |                             | `PolicySettings`, including inherited defaults and affected projects            |
+| `PUT /api/organizations/:id/policies`          | `OrganizationPolicy`        | Updated `PolicySettings`                                                        |
 
-`organizationPath`, `organizationMembersPath`, `organizationLeavePath`,
-`organizationInvitationsPath`, `ORGANIZATIONS_API_PATH`,
-`INSTANCE_ORGANIZATIONS_PATH` and `CURRENT_ORGANIZATION_PATH` build them.
+`organizationPath`, `organizationMembersPath` and
+`organizationInvitationsPath` build the scoped paths. The current
+deployment's id is available in `GET /api/auth/me` and organization
+discovery. Creation, deletion, switching, leaving and membership-only
+removal have no API routes.
+
 Errors are `OrganizationApiError` bodies (the API error, `code`, and
 `requiredRole` for `role_required`):
 
@@ -2053,8 +2020,6 @@ Errors are `OrganizationApiError` bodies (the API error, `code`, and
 | `role_required`             | 403    |
 | `instance_admin_required`   | 403    |
 | `last_owner`                | 409    |
-| `slug_taken`                | 409    |
-| `organization_not_empty`    | 409    |
 | `already_member`            | 409    |
 | `account_exists`            | 409    |
 | `invitation_not_found`      | 404    |
@@ -2178,7 +2143,7 @@ later addition: the server answers a link once, and the admin shares it.
 | `GET /api/organizations/:id/invitations`                  |                                 | `InvitationList`, newest first, at most 200, never a token                                                        |
 | `DELETE /api/organizations/:id/invitations/:invitationId` |                                 | 204 (also when already revoked); 403 `role_required` (`mayRevokeInvitation`); 410 `invitation_used` once accepted |
 | `POST /api/invitations/preview`                           | `InvitationTokenRequest`        | `InvitationPreview`; no login                                                                                     |
-| `POST /api/invitations/accept`                            | `InvitationTokenRequest`        | `Me`, the organization now current; login required                                                                |
+| `POST /api/invitations/accept`                            | `InvitationTokenRequest`        | `Me` with the effective role; login required                                                                      |
 | `POST /api/invitations/register`                          | `RegisterWithInvitationRequest` | `Me`, sets the session cookie; no login                                                                           |
 
 - **Create**: `email` (trimmed, lower-cased), `role`, `expiresInHours`
@@ -2210,11 +2175,10 @@ later addition: the server answers a link once, and the admin shares it.
   whether to ask the invitee to log in and accept, or to choose a password
   and register.
 - **Accept** (login required): the signed-in account's email must be the
-  invited one (403 `invitation_email_mismatch`); an account that is
-  already a member gets 409 `already_member` and the invitation stays
-  pending. The membership is created with the invited role, the invitation
-  marked accepted, and the organization becomes the current one, in one
-  transaction.
+  invited one (403 `invitation_email_mismatch`). If the account was
+  provisioned after the invitation was issued, acceptance applies the
+  higher of its current role and the invited role. The role and the
+  invitation state update in one transaction.
 - **Register** (no login): creates the account with the invited email and
   the password (the rules of the first-run setup: at least 8 characters,
   not the `.env.example` placeholder), accepts the invitation and opens a
@@ -2223,10 +2187,9 @@ later addition: the server answers a link once, and the admin shares it.
 - **Checks**, in this order on every token route: unknown token 404
   `invitation_not_found`; revoked 410 `invitation_revoked`; accepted 410
   `invitation_used`; expired 410 `invitation_expired`; then the email and
-  membership checks above. The three public routes charge the login
+  account checks above. The three public routes charge the login
   quotas of the caller's address (`consumeAuthAttempt`), unknown tokens
   included, and answer 429 like login.
-- Deleting an organization deletes its invitations.
 
 ### Repository grants
 
@@ -2305,7 +2268,7 @@ admin lets one organization use one connection for some repositories.
 | `DELETE /api/instance/repository-grants/:id`   |                                | 204; the connection stops serving the organization's matching projects at their next use                 |
 
 At most 200 grants per organization (`MAX_REPOSITORY_GRANTS`). Deleting a
-connection or an organization deletes its grants. Revoking a grant stops
+connection deletes its grants. Revoking a grant stops
 new credentials at once, and the tokens it leaves uncovered are revoked as
 when a connection is removed ("Removing a connection").
 
@@ -2322,26 +2285,21 @@ the request at the endpoint.
 
 ### Which organization a route acts in
 
-Existing routes keep their paths. Ids are UUIDs, so each resource finds its
-organization (`ORGANIZATION_RESOLVERS`): a project id gives its
-organization, a session id its project's, a cue, automation, review or
-artifact id its project's. List routes take an optional `organizationId`
-query (`OrganizationFilterQuerySchema`; absent: the current organization),
-so a browser tab can name its organization on every request and never
-follow a switch made in another tab. Creating a project takes an optional
-`organizationId` in `CreateProjectRequest` (absent: the current
-organization). With a `projectId`, `POST /api/sessions` acts in the
-project's organization; without one, the session is the caller's alone.
+The caller's deployment organization is read from the same membership
+for both cookies and personal access tokens. Organization-scoped paths
+take its id. Optional `organizationId` filters and project creation
+bodies use that id when omitted and reject a different one. Project,
+session and other resource IDs still resolve the resource before applying
+its access rule. Without a project, a session belongs to its creator.
 
 - `GET /api/artifacts` with a `sessionId` resolves the session first
   (`artifact_filter`): its project's organization, or the caller alone for
-  a project-less session, whatever the current organization; 404 when the
+  a project-less session; 404 when the
   caller cannot read the session. A `projectId` or `organizationId` sent
   with it must name the session's project or organization, else 400.
 - `GET /api/sessions` and `GET /api/artifacts` with `projectId=none` list
   the caller's own project-less sessions (and their artifacts); without a
-  `projectId`, the given or current organization's plus the caller's own
-  project-less ones. `GET /api/automations` without a `projectId` lists the
+  `projectId`, the deployment organization's plus the caller's own project-less ones. `GET /api/automations` without a `projectId` lists the
   organization's.
 - `GET /api/projects/none/stream` streams the caller's project-less
   sessions.
@@ -2494,13 +2452,9 @@ The new routes:
 
 | Method and path                                           | Resolver           | Action                        |
 | --------------------------------------------------------- | ------------------ | ----------------------------- |
-| `PUT /api/auth/me/organization`                           | `own_membership`   | (own membership or token)     |
 | `GET /api/organizations`                                  | `personal`         | (own membership or token)     |
-| `POST /api/organizations`                                 | `instance`         | `organization.create`         |
-| `GET /api/instance/organizations`                         | `instance`         | `organization.list_all`       |
 | `GET /api/organizations/:id`                              | `organization`     | `organization.read`           |
 | `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`         |
-| `DELETE /api/organizations/:id`                           | `organization`     | `organization.delete`         |
 | `GET /api/auth/me/data`                                   | `personal`         | (own data)                    |
 | `PUT /api/auth/me/data/deletion`                          | `personal`         | (own data)                    |
 | `DELETE /api/auth/me/data/deletion`                       | `personal`         | (own data)                    |
@@ -2509,8 +2463,6 @@ The new routes:
 | `GET /api/auth/me/data/downloads/:exportId`               | `personal`         | (requester and signed link)   |
 | `GET /api/organizations/:id/data`                         | `organization`     | `organization.data.read`      |
 | `PUT /api/organizations/:id/data/retention`               | `organization`     | `organization.data.manage`    |
-| `PUT /api/organizations/:id/data/deletion`                | `organization`     | `organization.delete`         |
-| `DELETE /api/organizations/:id/data/deletion`             | `organization`     | `organization.delete`         |
 | `POST /api/organizations/:id/data/exports`                | `organization`     | `organization.data.manage`    |
 | `POST /api/organizations/:id/data/exports/:exportId/link` | `organization`     | `organization.data.manage`    |
 | `GET /api/organizations/:id/secrets`                      | `organization`     | `organization.secrets.read`   |
@@ -2518,8 +2470,6 @@ The new routes:
 | `DELETE /api/organizations/:id/secrets/:name`             | `organization`     | `organization.secrets.manage` |
 | `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`           |
 | `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`              |
-| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`              |
-| `POST /api/organizations/:id/leave`                       | `own_membership`   | (own membership or token)     |
 | `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`            |
 | `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`          |
 | `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`          |

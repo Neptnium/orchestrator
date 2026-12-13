@@ -5,18 +5,16 @@ import {
   HttpCode,
   Inject,
   Post,
-  Put,
   Req,
   Res,
   UnauthorizedException,
 } from '@nestjs/common';
-import { LoginRequestSchema, SetCurrentOrganizationRequestSchema, type Me } from '@app/protocol';
+import { LoginRequestSchema, type Me } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { ANONYMOUS_ACTOR, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { OrganizationsService } from '../organizations/organizations.service.js';
 import { parseInput } from '../common/validation.js';
 import { type AuthedRequest, BodylessMutation, CurrentUser, Public } from './auth.guard.js';
 import {
@@ -54,7 +52,6 @@ const THROTTLED_LOGIN_AUDIT_WINDOW_SECONDS = 60;
 export class AuthController {
   constructor(
     @Inject(AuthService) private readonly auth: AuthService,
-    @Inject(OrganizationsService) private readonly organizations: OrganizationsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(AuditService) private readonly audit: AuditService,
   ) {}
@@ -168,19 +165,5 @@ export class AuthController {
   @Get('me')
   me(@CurrentUser() user: Me): Me {
     return user;
-  }
-  /**
-   * Makes the selected membership the caller's current organization.
-   *
-   * @param user - Signed-in caller.
-   * @param body - Current organization selection.
-   * @returns The updated account.
-   */
-  @Put('me/organization')
-  setOrganization(@CurrentUser() user: Me, @Body() body: unknown): Promise<Me> {
-    return this.organizations.setCurrent(
-      user,
-      parseInput(SetCurrentOrganizationRequestSchema, body).organizationId,
-    );
   }
 }

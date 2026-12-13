@@ -180,20 +180,20 @@ it('streams bytes, deduplicates concurrent retries, and lists before an event ar
   expect(ArtifactSchema.parse(await api.json('GET', `/api/artifacts/${artifact.id}`))).toEqual(
     artifact,
   );
-  expect((await other.request('GET', scope)).status).toBe(404);
-  expect((await other.request('GET', `/api/artifacts?sessionId=${worker.session.id}`)).status).toBe(
-    404,
-  );
-  expect(await other.json('GET', '/api/artifacts')).toEqual({ artifacts: [], hasMore: false });
-  for (const [method, suffix] of [
-    ['GET', ''],
-    ['GET', '/content'],
-    ['DELETE', ''],
-  ] as const) {
-    expect((await other.request(method, `/api/artifacts/${artifact.id}${suffix}`)).status).toBe(
-      404,
-    );
-  }
+  const viewer = await db
+    .selectFrom('users')
+    .select('id')
+    .where('email', '=', 'artifact-other@example.com')
+    .executeTakeFirstOrThrow();
+  await db
+    .updateTable('organization_members')
+    .set({ role: 'viewer' })
+    .where('user_id', '=', viewer.id)
+    .execute();
+  expect(await other.json('GET', scope)).toEqual(page);
+  expect(await other.json('GET', `/api/artifacts/${artifact.id}`)).toEqual(artifact);
+  expect((await other.request('GET', `/api/artifacts/${artifact.id}/content`)).status).toBe(403);
+  expect((await other.request('DELETE', `/api/artifacts/${artifact.id}`)).status).toBe(403);
 
   const download = await api.request('GET', `/api/artifacts/${artifact.id}/content`);
   expect(download.status).toBe(200);

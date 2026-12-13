@@ -1,6 +1,5 @@
 import {
   CreatedInvitationSchema,
-  CURRENT_ORGANIZATION_PATH,
   INVITATION_ACCEPT_PATH,
   INVITATION_PREVIEW_PATH,
   INVITATION_REGISTER_PATH,
@@ -8,17 +7,13 @@ import {
   InvitationPreviewSchema,
   MeSchema,
   OrganizationApiErrorSchema,
-  OrganizationListSchema,
   OrganizationMemberListSchema,
   OrganizationMemberSchema,
   OrganizationSummarySchema,
-  ORGANIZATIONS_API_PATH,
   organizationInvitationsPath,
-  organizationLeavePath,
   organizationMembersPath,
   organizationPath,
   type CreateInvitationRequest,
-  type CreateOrganizationRequest,
   type OrganizationRole,
   type UpdateOrganizationRequest,
 } from '@app/protocol';
@@ -26,21 +21,12 @@ import { ApiRequestError, apiJson, apiVoid, errorMessage } from '../../lib/http'
 
 /** Organization management endpoints and their validated responses. */
 export const organizationsApi = {
-  list: (signal?: AbortSignal) =>
-    apiJson('GET', ORGANIZATIONS_API_PATH, OrganizationListSchema, undefined, signal),
-  create: (body: CreateOrganizationRequest) =>
-    apiJson('POST', ORGANIZATIONS_API_PATH, OrganizationSummarySchema, body),
   update: (id: string, body: UpdateOrganizationRequest) =>
     apiJson('PATCH', organizationPath(id), OrganizationSummarySchema, body),
-  select: (organizationId: string) =>
-    apiJson('PUT', CURRENT_ORGANIZATION_PATH, MeSchema, { organizationId }),
   members: (id: string, signal?: AbortSignal) =>
     apiJson('GET', organizationMembersPath(id), OrganizationMemberListSchema, undefined, signal),
   changeRole: (id: string, userId: string, role: OrganizationRole) =>
     apiJson('PATCH', organizationMembersPath(id, userId), OrganizationMemberSchema, { role }),
-  removeMember: (id: string, userId: string) =>
-    apiVoid('DELETE', organizationMembersPath(id, userId)),
-  leave: (id: string) => apiVoid('POST', organizationLeavePath(id)),
   invitations: (id: string, signal?: AbortSignal) =>
     apiJson('GET', organizationInvitationsPath(id), InvitationListSchema, undefined, signal),
   invite: (id: string, body: CreateInvitationRequest) =>
@@ -78,10 +64,6 @@ export function organizationErrorText(error: unknown): string {
   switch (detail?.code) {
     case 'last_owner':
       return 'Assign another owner first. Every organization must have at least one owner.';
-    case 'organization_not_empty':
-      return 'Delete all projects in this organization before deleting it.';
-    case 'slug_taken':
-      return 'That organization address is already in use.';
     case 'role_required':
       return detail.requiredRole
         ? `This action requires the ${detail.requiredRole} role or higher.`

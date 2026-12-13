@@ -1,4 +1,3 @@
-import { addOwner } from '../src/organizations/organization-store.js';
 // The orchestrator agent of a project: its home and session, the five tools
 // of its agent, every refusal, idempotency by request id, a server restart,
 // the timeline events and the waiting-worker link. Through the HTTP API and
@@ -130,22 +129,6 @@ beforeAll(async () => {
       password_hash: await hashPassword(SECOND_USER.password),
     })
     .execute();
-  await server.app
-    .get<Db>(DATABASE)
-    .transaction()
-    .execute(async (tx) => {
-      const user = await tx
-        .selectFrom('users')
-        .select('id')
-        .where('email', '=', SECOND_USER.email)
-        .executeTakeFirstOrThrow();
-      const id = randomUUID();
-      await tx
-        .insertInto('organizations')
-        .values({ id, name: 'Second organization', slug: 'second' })
-        .execute();
-      await addOwner(tx, id, user.id);
-    });
   await signIn();
 });
 
@@ -579,7 +562,6 @@ describe('orchestrator home', () => {
 
   it('reserves one dormant conversation on first open, independently for each owner', async () => {
     const project = await createProject();
-    const theirProject = await createProject({}, other);
     const openPath = `${homePath(project.id)}/open`;
     const opens = await Promise.all(
       Array.from({ length: 8 }, () => api.json('POST', openPath, {})),
@@ -589,11 +571,11 @@ describe('orchestrator home', () => {
     expect(first).toMatchObject({ status: 'stopped', sandboxId: null, lastSeq: 0 });
     expect(new Set(reservations.map((session) => session?.id)).size).toBe(1);
     expect(await sessionIds(project.id, 'orchestrator')).toEqual([first?.id]);
-    const theirs = OrchestratorHomeSchema.parse(
-      await other.json('POST', `${homePath(theirProject.id)}/open`, {}),
-    );
+    const theirs = OrchestratorHomeSchema.parse(await other.json('POST', openPath, {}));
     expect(theirs.session?.id).not.toBe(first?.id);
-    expect((await other.request('POST', openPath, {})).status).toBe(404);
+    expect(await sessionIds(project.id, 'orchestrator')).toEqual(
+      expect.arrayContaining([first?.id, theirs.session?.id]),
+    );
 
     const started = await ensure(project.id, { model: 'chosen-at-first-prompt' });
     expect(started.status).toBe(200);
@@ -618,7 +600,7 @@ describe('orchestrator home', () => {
     expect(
       (await api.request('PATCH', `/api/sessions/${first.id}`, { archived: true })).status,
     ).toBe(409);
-    expect((await other.request('POST', path, { sessionId: first.id })).status).toBe(404);
+    expect((await other.request('POST', path, { sessionId: first.id })).status).toBe(409);
     expect((await api.request('POST', path, { sessionId: child.id })).status).toBe(409);
 
     const replacements = await Promise.all(
@@ -653,7 +635,7 @@ describe('orchestrator home', () => {
     expect(await api.json('GET', archivePath)).toEqual([
       { sessionId: first.id, archivedAt: (await detailOf(first.id)).archivedAt },
     ]);
-    expect((await other.request('GET', archivePath)).status).toBe(404);
+    expect(await other.json('GET', archivePath)).toMatchObject([]);
     const all = await api.json<SessionSummary[]>('GET', '/api/sessions');
     expect(all.some((session) => session.id === first.id || session.id === replacement?.id)).toBe(
       false,
@@ -781,11 +763,9 @@ describe('orchestrator home', () => {
     }
   });
 
-  it('answers 404 for a project that is not the user’s, and refuses bad requests', async () => {
+  it('answers 404 for a missing project and refuses bad requests', async () => {
     const project = await createProject();
     const path = homePath(project.id);
-    expect((await other.request('GET', path)).status).toBe(404);
-    expect((await other.request('POST', path, {})).status).toBe(404);
     expect((await api.request('GET', homePath(randomUUID()))).status).toBe(404);
     expect((await api.request('POST', homePath(randomUUID()), {})).status).toBe(404);
     expect((await api.request('GET', homePath('not-a-uuid'))).status).toBe(400);
@@ -1592,7 +1572,7 @@ describe('what an orchestrator may not do', () => {
       projectId: project.id,
       role: 'reviewer',
     });
-    const theirProject = await createProject({}, other);
+    const theirProject = await createProject();
     const theirs = await createSession({ name: 'theirs', projectId: theirProject.id }, other);
     const unreachable = [
       elsewhere.id,

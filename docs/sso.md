@@ -289,8 +289,8 @@ The account linking order is the same as OpenID Connect. SAML trusts the
 configured IdP to be authoritative for addresses in its signed assertions.
 An organization provider can link existing accounts only if they already
 belong to that organization, and cannot sign in the instance administrator.
-New accounts in an allowed domain join the selected organization as members.
-Instance-wide providers enroll new accounts in the default organization.
+New accounts in an allowed domain join the deployment organization as
+members, whether the provider is instance-wide or scoped to the organization.
 When SCIM should control onboarding and roles, leave the SAML allowed
 domains empty, have an instance admin approve the organization's SCIM email
 domains, and provision users before they sign in.
@@ -316,16 +316,14 @@ role mapped to a group’s display name applies. Group changes recalculate
 roles for affected members. SCIM groups can grant viewer, member or admin.
 Ownership is managed in the app.
 
-Setting `active` to false disables the account instance-wide. It revokes
-its browser sessions and personal access tokens, removes the provisioning
-organization’s membership, and queues stops for all sessions owned by the
-account, including personal and other-organization sessions. The runner
-gets the normal stop request, and the sandbox cleanup still runs if it
-fails to detach. Shared session history and workspace volumes are retained.
-Other users' sessions continue. If the account owns an organization,
-transfer ownership before deprovisioning. Setting `active` to true restores
-the directory membership based on current mappings. The user signs in again
-and creates any personal tokens they need.
+Setting `active` to false disables the account, revokes its browser
+sessions and personal access tokens, and queues stops for all sessions
+it owns. The account keeps its organization membership, role, and shared
+history. The runner receives the normal stop request, and sandbox cleanup
+runs even if it fails to detach. Transfer ownership before deprovisioning
+an owner. Setting `active` to true re-enables access and reapplies the
+directory's current role mappings to the same membership. The user signs
+in again and creates any personal tokens they need.
 
 Deleting a User also removes it from the directory and its groups.
 The disabled app account remains to preserve ownership and history, and its

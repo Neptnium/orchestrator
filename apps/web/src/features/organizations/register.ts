@@ -1,5 +1,4 @@
 import type { FeatureRegistration } from '../../app/registration';
-import { OrganizationSwitcher } from './OrganizationSwitcher';
 import {
   general,
   invitations,
@@ -41,5 +40,4 @@ export default {
     { route: secrets, order: 76 },
     { route: usage, order: 77 },
   ],
-  sidebarSections: [{ id: 'organization', order: 5, Component: OrganizationSwitcher }],
 } satisfies FeatureRegistration;

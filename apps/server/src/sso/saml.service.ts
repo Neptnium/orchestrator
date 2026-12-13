@@ -230,9 +230,12 @@ export class SamlService {
             if (organizationId === undefined)
               return this.provisioning.userCreated(db, user, provider);
             await db
-              .insertInto('organization_members')
-              .values({ organization_id: organizationId, user_id: user.id, role: 'member' })
-              .execute();
+              .updateTable('organization_members')
+              .set({ role: 'member' })
+              .where('organization_id', '=', organizationId)
+              .where('user_id', '=', user.id)
+              .returning('user_id')
+              .executeTakeFirstOrThrow();
           },
         });
         const user = await readMe(tx, { userId: signedIn.user.id });

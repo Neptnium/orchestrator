@@ -110,7 +110,7 @@ it('authorizes organization admins by membership and instance defaults by instan
   expect((await editor.login(invitation.email, 'policy-fixture-password')).status).toBe(200);
   expect((await editor.request('GET', policyPath(organizationId))).status).toBe(200);
   expect((await editor.request('PUT', DEFAULTS_PATH, {})).status).toBe(403);
-  expect((await test.other.request('PUT', policyPath(organizationId), {})).status).toBe(404);
+  expect((await test.other.request('PUT', policyPath(organizationId), {})).status).toBe(403);
 
   await editor.json('PUT', policyPath(organizationId), { maxApprovalMode: 'auto' });
   await test.api.json('PUT', DEFAULTS_PATH, { maxApprovalMode: 'approve_for_me' });
@@ -133,10 +133,7 @@ it('authorizes organization admins by membership and instance defaults by instan
 });
 
 it('lets governance writes finish during provisioning while policy writes wait', async () => {
-  const org = await test.api.json<{ id: string }>('POST', '/api/organizations', {
-    name: randomUUID(),
-  });
-  const project = await createProject(test.api, { organizationId: org.id });
+  const project = await createProject(test.api, { organizationId: defaultOrganization });
   let releaseCreate!: () => void;
   const paused = new Promise<void>((resolve) => {
     releaseCreate = resolve;
@@ -158,7 +155,7 @@ it('lets governance writes finish during provisioning while policy writes wait',
     governance = test.api
       .request('POST', '/api/projects', {
         name: randomUUID(),
-        organizationId: org.id,
+        organizationId: defaultOrganization,
         repoUrl: project.repoUrl,
         defaultBranch: 'main',
       })
@@ -180,7 +177,9 @@ it('lets governance writes finish during provisioning while policy writes wait',
     expect(governanceOutcome).toBe(201);
 
     policyWrites = [
-      test.api.request('PUT', policyPath(org.id.toUpperCase()), { maxApprovalMode: 'auto' }),
+      test.api.request('PUT', policyPath(defaultOrganization.toUpperCase()), {
+        maxApprovalMode: 'auto',
+      }),
       test.api.request('PUT', DEFAULTS_PATH, { maxApprovalMode: 'approve_for_me' }),
     ];
     await waitFor(async () => {
@@ -199,15 +198,12 @@ it('lets governance writes finish during provisioning while policy writes wait',
 });
 
 it('reports legacy settings, lets admins repair them by section and refuses starts until repaired', async () => {
-  const org = await test.api.json<{ id: string }>('POST', '/api/organizations', {
-    name: randomUUID(),
-  });
-  const project = await createProject(test.api, { organizationId: org.id });
+  const project = await createProject(test.api, { organizationId: defaultOrganization });
   const other = await createProject(test.api);
   await test.api.json('PATCH', projectPath(project), {
     settings: { egress: { allowedHosts: ['*.example.test'] }, sandboxResources: { cpus: 2 } },
   });
-  const blocked = await test.api.json<PolicySettings>('PUT', policyPath(org.id), {
+  const blocked = await test.api.json<PolicySettings>('PUT', policyPath(defaultOrganization), {
     allowedExtraHosts: ['packages.example.test'],
     sandboxResources: { cpus: 0.75, memoryBytes: 128 * 1024 ** 2, pidsLimit: 80 },
   });
@@ -246,11 +242,9 @@ it('reports legacy settings, lets admins repair them by section and refuses star
     memoryBytes: 128 * 1024 ** 2,
     pidsLimit: 80,
   });
-  expect(test.provider.specs.get(unrelated.sandboxId ?? '')?.resources.cpus).toBe(
-    test.config.sandbox.cpus,
-  );
+  expect(test.provider.specs.get(unrelated.sandboxId ?? '')?.resources.cpus).toBe(0.75);
 
-  await test.api.json('PUT', policyPath(org.id), { requireRestrictedEgress: true });
+  await test.api.json('PUT', policyPath(defaultOrganization), { requireRestrictedEgress: true });
   await refused(
     test.api.request('POST', '/api/sessions', { name: 'blocked', projectId: project.id }),
     'requireRestrictedEgress',

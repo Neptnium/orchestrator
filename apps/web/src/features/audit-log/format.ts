@@ -218,7 +218,7 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
     actions: ['automation.create', 'automation.update', 'automation.delete', 'automation.run'],
   },
   {
-    label: 'Organizations',
+    label: 'Organization',
     actions: [
       'organization.create',
       'organization.update',

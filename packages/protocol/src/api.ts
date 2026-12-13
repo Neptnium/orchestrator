@@ -89,16 +89,14 @@ export type LoginRequest = z.infer<typeof LoginRequestSchema>;
  * @remarks
  * `admin`: the account is the instance admin, an instance-level flag
  * distinct from any organization role (see `AuthorizationActor`): it
- * manages the source control connections, creates organizations and
- * governs every organization (`AUTHORIZATION_MATRIX`). The first account
+ * manages the source control connections and governs the organization
+ * (`AUTHORIZATION_MATRIX`). The first account
  * (first-run setup, or `ORCH_ADMIN_EMAIL`) is one. Optional rather than
  * defaulted, so code that builds a `Me` keeps compiling until it sets the
  * flag: absent reads as false, and a client then shows no admin page.
  *
- * `currentOrganization`: the organization list and create routes act in
- * when the request names none, with the caller's role in it; null when the
- * account belongs to no organization. Optional for the same reason: absent
- * means a server from before organizations.
+ * `currentOrganization`: the deployment organization with the caller's role.
+ * Older servers can omit the field or return null.
  */
 export const MeSchema = z.object({
   id: IdSchema,
