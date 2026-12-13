@@ -21,6 +21,7 @@ import {
 import { checkGitLabDraft, isGitLabCom, isOnService, type GitLabDraftProblems } from './format';
 import { CopyValue } from './parts';
 import { useBackForwardReset } from './use-back-forward-reset';
+import { useLoginRecovery } from './use-login-recovery';
 
 /** Props of {@link GitLabConnectForm}. */
 export interface GitLabConnectFormProps {
@@ -102,6 +103,7 @@ export function GitLabConnectForm({
   useBackForwardReset(() => {
     setPhase('idle');
   });
+  const recoverLogin = useLoginRecovery();
 
   const submit = async (): Promise<void> => {
     if (busy) return;
@@ -122,6 +124,7 @@ export function GitLabConnectForm({
     try {
       connection = await registerGitLab(checked.request);
     } catch (caught) {
+      if (recoverLogin(caught)) return;
       setError(`${sourceControlErrorText(caught)} Enter the secret again to retry.`);
       setPhase('idle');
       return;
@@ -140,6 +143,7 @@ export function GitLabConnectForm({
       setPhase('leaving');
       browserNavigation.assign(start.authorizeUrl);
     } catch (caught) {
+      if (recoverLogin(caught)) return;
       onAuthorizeFailed(connection, sourceControlErrorText(caught));
     }
   };

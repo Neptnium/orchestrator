@@ -326,7 +326,15 @@ function Connections({
     else headingRef.current?.focus();
   });
 
-  const replace = (connection: SourceControlConnection): void => {
+  // A check only updates a row still listed: its answer may arrive after the
+  // connection was removed, and must not bring it back.
+  const update = (connection: SourceControlConnection): void => {
+    queryClient.setQueryData<SourceControlConnectionList>(sourceControlKeys.connections, (list) =>
+      list?.map((entry) => (entry.id === connection.id ? connection : entry)),
+    );
+  };
+  // A registration adds the new connection (or updates it, if a refresh listed it first).
+  const add = (connection: SourceControlConnection): void => {
     queryClient.setQueryData<SourceControlConnectionList>(sourceControlKeys.connections, (list) =>
       list === undefined
         ? [connection]
@@ -434,7 +442,7 @@ function Connections({
             <GitLabConnectForm
               options={options}
               provider={openProvider}
-              onRegistered={replace}
+              onRegistered={add}
               onAuthorizeFailed={(connection, message) => {
                 setNotice({
                   tone: 'error',
@@ -469,7 +477,7 @@ function Connections({
               connection={connection}
               now={now}
               highlighted={connection.id === highlighted}
-              onChecked={replace}
+              onChecked={update}
               onRemove={() => {
                 remove.reset();
                 setRemoving(connection);

@@ -17,6 +17,7 @@ import {
   type GitHubOwner,
 } from './format';
 import { useBackForwardReset } from './use-back-forward-reset';
+import { useLoginRecovery } from './use-login-recovery';
 
 /** Choices of the account that owns the App. */
 const OWNERS: readonly { value: GitHubOwner; label: string; description: string }[] = [
@@ -68,6 +69,7 @@ export function GitHubConnectForm({ options, provider, onCancel }: GitHubConnect
   useBackForwardReset(() => {
     setPhase('idle');
   });
+  const recoverLogin = useLoginRecovery();
 
   const submit = async (): Promise<void> => {
     if (busy) return;
@@ -91,6 +93,7 @@ export function GitHubConnectForm({ options, provider, onCancel }: GitHubConnect
       setPhase('leaving');
       browserNavigation.assign(gitHubManifestFormUrl(start.state));
     } catch (caught) {
+      if (recoverLogin(caught)) return;
       setError(sourceControlErrorText(caught));
       setPhase('idle');
     }

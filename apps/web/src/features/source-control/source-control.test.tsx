@@ -471,6 +471,32 @@ describe('the connections', () => {
     expect(focused()?.textContent).toBe('Connections');
   });
 
+  it('does not bring back a removed connection when a check started before answers after', async () => {
+    let releaseCheck = (): void => undefined;
+    const checkHeld = new Promise<void>((resolve) => {
+      releaseCheck = resolve;
+    });
+    const app = await openPage({
+      respond: async (request) => {
+        if (request.pathname === sourceControlCheckPath(GITHUB_PENDING_ID)) await checkHeld;
+        return undefined;
+      },
+    });
+    click(button('Check cctf-ci now'));
+    await waitFor(() => sent(app, 'POST', sourceControlCheckPath(GITHUB_PENDING_ID)).length === 1);
+    click(button('Remove cctf-ci'));
+    await waitFor(() => document.querySelector('[role="dialog"]'));
+    click(button('Remove'));
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    expect(() => card('cctf-ci')).toThrow();
+
+    // The check succeeded on the server before the removal; its answer arrives last.
+    releaseCheck();
+    await settle();
+    expect(() => card('cctf-ci')).toThrow();
+    expect(hasText('4 connections')).toBe(true);
+  });
+
   it('keeps the confirmation open with the reason when a removal is refused', async () => {
     await openPage({
       respond: (request) =>
@@ -527,6 +553,31 @@ describe('the connections', () => {
     expect(sent(app, 'POST', gitLabAuthorizePath(GITLAB_PENDING_ID))).toHaveLength(2);
     expect(button('Authorize gitlab.com on GitLab').textContent).toBe('Opening GitLab…');
     expect(button('Authorize gitlab.com on GitLab').disabled).toBe(true);
+  });
+  it('keeps a pending authorization pending when Check now is pressed meanwhile', async () => {
+    const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
+    let releaseAuthorize = (): void => undefined;
+    const authorizeHeld = new Promise<void>((resolve) => {
+      releaseAuthorize = resolve;
+    });
+    const app = await openPage({
+      respond: async (request) => {
+        if (request.pathname === gitLabAuthorizePath(GITLAB_PENDING_ID)) await authorizeHeld;
+        return undefined;
+      },
+    });
+    click(button('Authorize gitlab.com on GitLab'));
+    await waitFor(() => sent(app, 'POST', gitLabAuthorizePath(GITLAB_PENDING_ID)).length === 1);
+    click(button('Check gitlab.com now'));
+    await waitFor(() => sent(app, 'POST', sourceControlCheckPath(GITLAB_PENDING_ID)).length === 1);
+    await settle();
+    expect(button('Authorize gitlab.com on GitLab').disabled).toBe(true);
+    click(button('Authorize gitlab.com on GitLab'));
+    releaseAuthorize();
+    await waitFor(() => assign.mock.calls.length === 1);
+    await settle();
+    expect(sent(app, 'POST', gitLabAuthorizePath(GITLAB_PENDING_ID))).toHaveLength(1);
+    expect(assign).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -788,6 +839,39 @@ describe('connecting GitLab', () => {
     expect(assign).not.toHaveBeenCalled();
     expect(focused()).toBe(button('Connect GitLab'));
   });
+});
+
+describe('an expired login', () => {
+  it.each([
+    ['registering a GitLab application', GITLAB_APPLICATIONS_PATH, 'gitlab'],
+    ['starting a GitLab authorization', gitLabAuthorizePath(NEW_SOURCE_CONTROL_ID), 'gitlab'],
+    ['starting a GitHub App', GITHUB_APP_MANIFEST_PATH, 'github'],
+  ] as const)(
+    'opens the login page, back to this page after, when %s answers 401',
+    async (_case, path, form) => {
+      const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
+      const app = await openPage({
+        mock: { sourceControlConnections: withoutGitLabCom },
+        respond: (request) =>
+          request.pathname === path
+            ? json(401, { statusCode: 401, error: 'Unauthorized', message: 'Not logged in' })
+            : undefined,
+      });
+      if (form === 'gitlab') {
+        click(button('Connect GitLab'));
+        typeInto(input('Application ID'), 'b4c1d2e3');
+        typeInto(input('Secret'), SECRET);
+        click(button('Register and authorize'));
+      } else {
+        click(button('Connect GitHub'));
+        click(button('Continue to GitHub'));
+      }
+      await waitFor(() => app.router.state.location.pathname === '/login');
+      expect(app.router.state.location.search).toEqual({ redirect: PAGE });
+      expect(assign).not.toHaveBeenCalled();
+      expect(document.body.innerHTML).not.toContain(SECRET);
+    },
+  );
 });
 
 describe('back from a provider', () => {

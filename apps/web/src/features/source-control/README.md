@@ -53,6 +53,12 @@ variables manage).
   as soon as it is sent, never put in the URL, storage or a log.
 - Back from a provider through the browser's back-forward cache resets the
   "Opening GitHub…" state (`useBackForwardReset`).
+- The forms' plain requests do not go through the query client, so a 401
+  (expired login) is relayed to it (`useLoginRecovery`): the app opens the
+  login page and comes back here, as for any other request.
+- A check's answer only updates a row still listed (it may arrive after the
+  connection was removed); only a registration adds one. A row's actions
+  never reset each other while pending.
 
 Tests use the mock routes of `test/fixtures/v2/source-control/` (scenarios:
 `sourceControlConnections`, `sourceControlState`, `sourceControlEncryption`,

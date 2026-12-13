@@ -198,7 +198,9 @@ export function ConnectionCard({
           authorizing={authorize.isPending}
           onAuthorize={() => {
             setAuthorizeError(null);
-            check.reset();
+            // Only a finished check's error: resetting a pending one would
+            // detach it while its request goes on, and enable a second one.
+            if (check.isError) check.reset();
             authorize.mutate();
           }}
         />
@@ -219,7 +221,9 @@ export function ConnectionCard({
           aria-label={`Check ${connection.displayName} now`}
           disabled={check.isPending}
           onClick={() => {
-            authorize.reset();
+            // Only a finished authorization's error: a pending one keeps its
+            // button disabled until it answers (and the browser leaves).
+            if (authorize.isError) authorize.reset();
             setAuthorizeError(null);
             check.mutate();
           }}
