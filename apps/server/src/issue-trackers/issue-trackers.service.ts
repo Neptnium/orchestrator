@@ -175,7 +175,15 @@ export class IssueTrackersService {
         .selectAll()
         .where('project_id', '=', projectId)
         .executeTakeFirst();
-      const sameScope = previous?.provider === provider && isDeepStrictEqual(previous.scope, scope);
+      const previousTracker = previous === undefined ? null : publicTracker(previous);
+      // The Jira Cloud ID selects the endpoint for the credential. The site
+      // and project key identify the tickets and their existing comments.
+      const sameScope =
+        previous?.provider === provider &&
+        (provider === 'jira' && previousTracker?.provider === 'jira'
+          ? previousTracker.site === request.site &&
+            previousTracker.projectKey === request.projectKey
+          : isDeepStrictEqual(previous.scope, scope));
       const id = sameScope ? previous.id : randomUUID();
       const envelope =
         provider === 'github' || key === null
@@ -189,13 +197,13 @@ export class IssueTrackersService {
                 ...(provider === 'jira' ? { email: request.email } : {}),
               }),
             );
-      const credentials = { sealed: envelope?.sealed ?? null, key_id: envelope?.keyId ?? null };
+      const settings = {
+        scope: JSON.stringify(scope),
+        sealed: envelope?.sealed ?? null,
+        key_id: envelope?.keyId ?? null,
+      };
       if (sameScope) {
-        await tx
-          .updateTable('project_issue_trackers')
-          .set(credentials)
-          .where('id', '=', id)
-          .execute();
+        await tx.updateTable('project_issue_trackers').set(settings).where('id', '=', id).execute();
       } else {
         await tx.deleteFrom('project_issue_trackers').where('project_id', '=', projectId).execute();
         await tx
@@ -204,8 +212,7 @@ export class IssueTrackersService {
             id,
             project_id: projectId,
             provider,
-            scope: JSON.stringify(scope),
-            ...credentials,
+            ...settings,
           })
           .execute();
       }

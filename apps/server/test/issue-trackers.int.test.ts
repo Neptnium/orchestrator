@@ -32,11 +32,14 @@ import {
 const GITHUB = 'https://github.example';
 const REPO = `${GITHUB}/acme/widgets`;
 const JIRA_SITE = 'demo.atlassian.net';
+const JIRA_CLOUD_ID = randomUUID();
+const JIRA_SCOPED_PATH = `/ex/jira/${JIRA_CLOUD_ID}`;
 const TEAM = randomUUID();
 const OTHER_TEAM = randomUUID();
 const LINEAR_ISSUE = randomUUID();
 const LINEAR_COMMENT = randomUUID();
 const jiraToken = randomUUID();
+const jiraScopedToken = randomUUID();
 const linearToken = randomUUID();
 const jiraIssue = {
   id: '1042',
@@ -89,22 +92,25 @@ function mockTrackers(): void {
     const payload: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
     expect(init?.redirect).toBe('error');
 
-    if (url.origin === `https://${JIRA_SITE}`) {
+    const jiraScoped =
+      url.origin === 'https://api.atlassian.com' && url.pathname.startsWith(`${JIRA_SCOPED_PATH}/`);
+    if (url.origin === `https://${JIRA_SITE}` || jiraScoped) {
+      const token = jiraScoped ? jiraScopedToken : jiraToken;
+      const path = jiraScoped ? url.pathname.slice(JIRA_SCOPED_PATH.length) : url.pathname;
       expect(headers.get('authorization')).toBe(
-        `Basic ${Buffer.from(`jira-user@example.com:${jiraToken}`).toString('base64')}`,
+        `Basic ${Buffer.from(`jira-user@example.com:${token}`).toString('base64')}`,
       );
-      if (method === 'POST' && url.pathname === '/rest/api/3/search/jql') {
+      if (method === 'POST' && path === '/rest/api/3/search/jql') {
         expect((payload as { jql?: string }).jql).toContain('project = "ENG"');
         return Response.json({ issues: [jiraIssue, { ...jiraIssue, id: '1099', key: 'OPS-99' }] });
       }
-      if (method === 'GET' && url.pathname === '/rest/api/3/issue/1042')
-        return Response.json(jiraIssue);
-      if (method === 'GET' && url.pathname === '/rest/api/3/issue/1099') {
+      if (method === 'GET' && path === '/rest/api/3/issue/1042') return Response.json(jiraIssue);
+      if (method === 'GET' && path === '/rest/api/3/issue/1099') {
         return Response.json({ ...jiraIssue, id: '1099', key: 'OPS-99' });
       }
       if (
-        url.pathname === '/rest/api/3/issue/1042/comment' ||
-        url.pathname === '/rest/api/3/issue/1042/comment/100'
+        path === '/rest/api/3/issue/1042/comment' ||
+        path === '/rest/api/3/issue/1042/comment/100'
       ) {
         jiraComments.push({ method, path: url.pathname, payload });
         return Response.json({ id: '100' });
@@ -421,6 +427,18 @@ it('seals Jira credentials, uses ADF, checks issue scope, and protects settings 
       },
     },
   ]);
+  const rotated = await api.json<IssueTrackerSettings>('PUT', linkPath(id), {
+    ...settings,
+    token: jiraScopedToken,
+    cloudId: JIRA_CLOUD_ID,
+  });
+  expect(rotated.tracker).toMatchObject({ id: trackerId, cloudId: JIRA_CLOUD_ID });
+  const association = await db
+    .selectFrom('session_issues')
+    .select(['tracker_id', 'comment_id'])
+    .where('session_id', '=', session.id)
+    .executeTakeFirstOrThrow();
+  expect(association).toEqual({ tracker_id: trackerId, comment_id: '100' });
   await db
     .updateTable('pull_requests')
     .set({ state: 'closed' })
@@ -429,7 +447,7 @@ it('seals Jira credentials, uses ADF, checks issue scope, and protects settings 
   await delivery.tick();
   expect(jiraComments.at(-1)).toMatchObject({
     method: 'PUT',
-    path: '/rest/api/3/issue/1042/comment/100',
+    path: `${JIRA_SCOPED_PATH}/rest/api/3/issue/1042/comment/100`,
   });
 
   const replacement = await link(id, { provider: 'linear', teamId: TEAM, token: linearToken });

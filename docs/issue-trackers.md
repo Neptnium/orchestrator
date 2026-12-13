@@ -28,8 +28,10 @@ description. You can edit the task's display title before starting.
 The server requires `ORCH_ENVIRONMENT_KEY` to store Jira or Linear
 credentials. It seals them in Postgres and returns only the link's
 non-secret settings. To replace a token, save the same tracker scope with the
-new credential. Use the same provider account if it must edit comments that
-account created. To rotate the server's encryption key, configure the former
+new credential. For Jira, keep the same site and project key when switching
+between classic and scoped tokens. Add or remove the Cloud ID as needed.
+Use the same provider account if it must edit comments that account created.
+To rotate the server's encryption key, configure the former
 key in `ORCH_ENVIRONMENT_PREVIOUS_KEYS` and restart the server so it can
 re-seal the stored credentials.
 
