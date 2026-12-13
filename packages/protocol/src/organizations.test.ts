@@ -15,7 +15,9 @@ import {
   CreateRepositoryGrantRequestSchema,
   grantedSourceControlMatches,
   instanceRepositoryGrantPath,
+  exactGrantPattern,
   isRepositoryGranted,
+  migrationGrantPatterns,
   issuancesLosingCoverage,
   repositoryFromPath,
   organizationRepositoryGrantsPath,
@@ -703,6 +705,43 @@ describe('repository grants', () => {
     expect(
       issuancesLosingCoverage(tokens, [exact], connections[0]!).map((token) => token.id),
     ).toEqual(['settled-under-wildcard']);
+  });
+
+  it('binds GitLab grants to the verified account, and matches nothing while unverified', () => {
+    const gitlab = (accountId?: string) =>
+      sourceControlConnectionIdentity({
+        provider: 'gitlab',
+        repositoryHost: 'gitlab.example.com',
+        appId: 'app-1',
+        ...(accountId === undefined ? {} : { accountId }),
+      });
+    expect(gitlab('42')).toBe('gitlab:gitlab.example.com:app-1:42');
+    const grants = [{ connectionId: ID, connectionIdentity: gitlab('42'), pattern: 'acme/*' }];
+    const api = { owner: 'acme', name: 'api' };
+    expect(isRepositoryGranted(grants, { id: ID, identity: gitlab('42') }, api)).toBe(true);
+    // Reauthorized by another GitLab user: same row, host and application, other account.
+    expect(isRepositoryGranted(grants, { id: ID, identity: gitlab('77') }, api)).toBe(false);
+    // Reauthorized and not yet verified: ineligible.
+    expect(isRepositoryGranted(grants, { id: ID, identity: null }, api)).toBe(false);
+  });
+
+  it('seeds the stored and the canonical path of a moved repository', () => {
+    const stored = { owner: 'Acme', name: 'API' };
+    expect(exactGrantPattern(stored)).toBe('acme/api');
+    expect(RepositoryGrantPatternSchema.safeParse(exactGrantPattern(stored)).success).toBe(true);
+    expect(migrationGrantPatterns(stored, { owner: 'other/team', name: 'api' })).toEqual([
+      'acme/api',
+      'other/team/api',
+    ]);
+    expect(migrationGrantPatterns(stored, { owner: 'acme', name: 'api' })).toEqual(['acme/api']);
+    expect(migrationGrantPatterns(stored, null)).toEqual(['acme/api']);
+    // Both seeded grants let the working project through the canonical check.
+    const grants = migrationGrantPatterns(stored, { owner: 'other/team', name: 'api' }).map(
+      (pattern) => grant(ID, pattern),
+    );
+    expect(isRepositoryGranted(grants, connections[0]!, { owner: 'other/team', name: 'api' })).toBe(
+      true,
+    );
   });
 
   it('stops a grant when its connection changes identity', () => {

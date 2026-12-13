@@ -561,10 +561,11 @@ export const RepositoryGrantPatternSchema = z
  *
  * A grant is bound to the connection's identity when it is made
  * ({@link sourceControlConnectionIdentity}: provider, repository host, App
- * or application), not only to its id: the environment's `ORCH_GITHUB_*`
- * App keeps one id whatever it is configured to, so a grant made for one
- * App must not carry over to another App, or another host, with the same
- * paths. A grant whose identity is not the connection's current one is
+ * or application, and for GitLab the verified account), not only to its
+ * id: the environment's `ORCH_GITHUB_*` App keeps one id whatever it is
+ * configured to, and a GitLab reauthorization can store another user's
+ * tokens in the same row, so a grant made for one App, host or account
+ * must not carry over to another. A grant whose identity is not the connection's current one is
  * `stale`: it covers nothing until the instance admin makes it again.
  */
 export const RepositoryGrantSchema = z.object({
@@ -616,19 +617,27 @@ export type CreateRepositoryGrantRequest = z.input<typeof CreateRepositoryGrantR
  *
  * @remarks
  * `appId` is the GitHub App's id, or the GitLab application's id (its
- * client id). None of the three is secret. The environment's App gets a new
- * identity when `ORCH_GITHUB_*` names another App or host, which makes its
- * grants stale.
+ * client id). `accountId` is the verified GitLab user the connection's
+ * OAuth tokens belong to (GitLab's `currentUser` id), since what a GitLab
+ * connection reaches is what that user can reach; a GitHub App has none
+ * (what it reaches is its installations). None of these is secret. The
+ * identity changes, and the connection's grants become stale, when
+ * `ORCH_GITHUB_*` names another App or host, or when a GitLab
+ * reauthorization stores the tokens of another user.
  *
- * @param input - The connection's provider, repository host and App or application id.
- * @returns `<provider>:<host, lower-cased>:<appId>`.
+ * @param input - The connection's provider, repository host, App or
+ *   application id, and the verified GitLab account id.
+ * @returns `<provider>:<host, lower-cased>:<appId>`, then `:<accountId>`
+ *   when there is one.
  */
 export function sourceControlConnectionIdentity(input: {
   provider: string;
   repositoryHost: string;
   appId: string;
+  accountId?: string;
 }): string {
-  return `${input.provider}:${input.repositoryHost.toLowerCase()}:${input.appId}`;
+  const base = `${input.provider}:${input.repositoryHost.toLowerCase()}:${input.appId}`;
+  return input.accountId === undefined ? base : `${base}:${input.accountId}`;
 }
 
 /** What a grant check needs of a grant: its connection, that connection's identity then, and its pattern. */
@@ -641,8 +650,12 @@ export type RepositoryGrantRule = Pick<
 export interface GrantableConnection {
   /** Connection id. */
   readonly id: string;
-  /** Its current identity ({@link sourceControlConnectionIdentity}). */
-  readonly identity: string;
+  /**
+   * Its current identity ({@link sourceControlConnectionIdentity}), or null
+   * while it is not verified (a GitLab connection reauthorized and not yet
+   * checked against `currentUser`): then no grant matches it.
+   */
+  readonly identity: string | null;
 }
 
 /**
@@ -706,12 +719,50 @@ export function isRepositoryGranted(
   connection: GrantableConnection,
   repository: SourceControlRepository,
 ): boolean {
+  if (connection.identity === null) return false;
   return grants.some(
     (grant) =>
       grant.connectionId === connection.id &&
       grant.connectionIdentity === connection.identity &&
       repositoryGrantCovers(grant.pattern, repository),
   );
+}
+
+/**
+ * Builds the exact grant pattern of a repository.
+ *
+ * @param repository - The repository.
+ * @returns `<namespace>/<name>`, lower-cased.
+ */
+export function exactGrantPattern(repository: SourceControlRepository): string {
+  return `${repository.owner}/${repository.name}`.toLowerCase();
+}
+
+/**
+ * Lists the exact patterns the migration grants for one existing project on
+ * one connection.
+ *
+ * @remarks
+ * The path the stored URL names, and the canonical path the provider
+ * resolved it to when they differ (a moved GitLab project or a renamed
+ * GitHub repository that the project still names by its old URL), so the
+ * canonical check ({@link isRepositoryGranted}) keeps allowing a project
+ * that works today. Without a resolution (the provider did not answer),
+ * only the stored path; the server resolves again at its next start.
+ *
+ * @param stored - The repository the project's URL names.
+ * @param canonical - The repository the provider resolved, or null when it did not answer.
+ * @returns One or two patterns, the stored one first.
+ */
+export function migrationGrantPatterns(
+  stored: SourceControlRepository,
+  canonical: SourceControlRepository | null,
+): string[] {
+  const patterns = [exactGrantPattern(stored)];
+  if (canonical !== null && exactGrantPattern(canonical) !== patterns[0]) {
+    patterns.push(exactGrantPattern(canonical));
+  }
+  return patterns;
 }
 
 /**

@@ -1851,13 +1851,20 @@ admin lets one organization use one connection for some repositories.
   a grant covers it, no connection serves it.
 - **Identity**: a grant is bound to the identity its connection had when
   it was made (`sourceControlConnectionIdentity`: provider, repository
-  host, App or application id), not only to the connection id. The
-  environment's `ORCH_GITHUB_*` App keeps one id whatever it is configured
-  to and has no row to delete, so when the configuration names another App
-  or host its grants become `stale`: they cover nothing (an exact grant
-  never carries over to a same-path repository of the new App or host),
-  the list shows them with `stale: true`, and the instance admin makes them
-  again.
+  host, App or application id, and for GitLab the verified account id),
+  not only to the connection id. When the identity changes, its grants
+  become `stale`: they cover nothing, the list shows them with
+  `stale: true`, and the instance admin makes them again. Two cases need
+  it:
+  - the environment's `ORCH_GITHUB_*` App keeps one id whatever it is
+    configured to and has no row to delete, so naming another App or host
+    must not let an exact grant carry over to a same-path repository;
+  - a GitLab connection reaches what its user can, and a reauthorization
+    may store another user's tokens in the same row (same host and
+    application). The server verifies the user (`currentUser`) when it
+    stores new tokens; until it has, the connection's identity is null and
+    no grant matches it; another account gives another identity, so a
+    wildcard never extends to repositories only the new user reaches.
 - **Settlement**: a credential is handed out only after a last grant check
   in the transaction that records it. Grant changes and settlements of one
   organization and connection are serialized by one lock on that pair (a
@@ -2078,9 +2085,16 @@ organizations starts:
    whole ranked list, not only its head: today the server moves on to the
    next connection when the first says it is not installed on the
    repository, and that fallback must keep working), bound to each
-   connection's current identity. Existing projects keep their credentials
-   and pull requests, and nothing wider than their own repositories is
-   granted. Behaviour change: sessions without a project no longer get a
+   connection's current identity. For each project and connection, the
+   server asks the provider to resolve the repository and grants the stored
+   path and, when it differs, the canonical one (`migrationGrantPatterns`):
+   a project that still names a moved GitLab project or a renamed GitHub
+   repository by its old URL works today through the provider's redirect,
+   and must keep passing the canonical check. When the provider does not
+   answer, the stored path is granted and the resolution is tried again at
+   the next start (the marker records each pair resolved). Existing
+   projects keep their credentials and pull requests, and nothing wider
+   than their own repositories is granted. Behaviour change: sessions without a project no longer get a
    repository credential (public clones only).
 
 A new instance has no account when the migration runs, so step 4 creates
