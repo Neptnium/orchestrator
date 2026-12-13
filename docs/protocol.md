@@ -7517,8 +7517,9 @@ user_agent, metadata`), metadata as JSON; a cell a spreadsheet would run
 The signed-in app lists discovered ports with
 `GET /api/sessions/:id/preview/ports` (returns `{ ports: number[] }`).
 `POST /api/sessions/:id/preview/grants` takes `{ port: number }` and returns
-`{ url: string }` for a reported port. Both use the session's
-`session.read` authorization. The URL opens on the dedicated preview
+`{ url: string }` for a reported port. Listing uses `session.read`.
+Grant issuance and the dedicated origin use `session.preview`, available
+to users who can read the session. The URL opens on the dedicated preview
 origin. Its `GET /.well-known/orch-preview-grant?grant=…` exchanges the
 one-time grant for a scoped browser cookie and redirects to `/`. The
 remaining paths (including WebSocket upgrades) are authorized with that

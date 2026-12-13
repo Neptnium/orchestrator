@@ -52,6 +52,7 @@ import {
   type OrganizationResolver,
   type OrganizationRole,
   organizationSlug,
+  PREVIEW_GRANT_PATH,
   OrganizationSlugSchema,
   OrganizationSummarySchema,
   ProjectSchema,
@@ -119,22 +120,17 @@ describe('authorization matrix', () => {
     }
   });
 
-  it('never lets a viewer write', () => {
-    for (const action of AUTHORIZATION_ACTIONS) {
-      const rule = AUTHORIZATION_MATRIX[action];
-      if (rule.writes) {
-        expect(rule.minimumRole, action).not.toBe('viewer');
-        expect(isAllowed(actor('viewer'), action), action).toBe(false);
-      }
-    }
-    const viewerMay = AUTHORIZATION_ACTIONS.filter((action) => isAllowed(actor('viewer'), action));
-    expect(viewerMay.length).toBeGreaterThan(0);
-    for (const action of viewerMay) expect(AUTHORIZATION_MATRIX[action].writes, action).toBe(false);
+  it('limits viewer writes to private previews', () => {
+    const allowedWrites = AUTHORIZATION_ACTIONS.filter(
+      (action) => AUTHORIZATION_MATRIX[action].writes && isAllowed(actor('viewer'), action),
+    );
+    expect(allowedWrites).toEqual(['session.preview']);
   });
 
-  it('lets a viewer read the project and its sessions, not raw sandbox content', () => {
+  it('gives viewers session reads and private previews with the existing raw content restrictions', () => {
     expect(isAllowed(actor('viewer'), 'project.read')).toBe(true);
     expect(isAllowed(actor('viewer'), 'session.read')).toBe(true);
+    expect(isAllowed(actor('viewer'), 'session.preview')).toBe(true);
     expect(isAllowed(actor('viewer'), 'organization.read')).toBe(true);
     expect(isAllowed(actor('viewer'), 'session.workspace.read')).toBe(false);
     expect(isAllowed(actor('viewer'), 'session.browser.view')).toBe(false);
@@ -300,9 +296,13 @@ describe('route access', () => {
     const keys = ROUTE_ACCESS.map((route) => `${route.method} ${route.path}`);
     expect(new Set(keys).size).toBe(keys.length);
     for (const route of ROUTE_ACCESS) {
-      expect(route.path.startsWith('/api/'), route.path).toBe(true);
+      if (route.origin === undefined) expect(route.path.startsWith('/api/'), route.path).toBe(true);
       expect(route.path, route.path).not.toMatch(/[?#]/);
     }
+    const previewPaths = ROUTE_ACCESS.filter((route) => route.origin === 'preview').map(
+      (route) => `${route.method} ${route.path}`,
+    );
+    expect(previewPaths).toEqual([`GET ${PREVIEW_GRANT_PATH}`, 'ALL /*previewPath']);
   });
 
   it('checks an action on every route but those of the caller’s own data', () => {
@@ -327,9 +327,10 @@ describe('route access', () => {
     }
   });
 
-  it('marks only the connection flows’ browser callbacks as GETs that write', () => {
+  it('marks connection callbacks and preview grant redemption as GETs that write', () => {
     const callbacks = ROUTE_ACCESS.filter((route) => route.callback).map((route) => route.path);
     expect(callbacks).toEqual([
+      PREVIEW_GRANT_PATH,
       '/api/source-control/github/manifest/form',
       '/api/source-control/github/callback',
       '/api/source-control/github/:id/setup',
@@ -340,11 +341,18 @@ describe('route access', () => {
     }
   });
 
-  it('never lets a viewer through a mutating route that checks an action', () => {
-    for (const route of ROUTE_ACCESS) {
-      if (route.method === 'GET' || route.action === null) continue;
-      expect(isAllowed(actor('viewer'), route.action), `${route.method} ${route.path}`).toBe(false);
-    }
+  it('allows viewers to issue and redeem their own grants and send preview requests', () => {
+    const permitted = ROUTE_ACCESS.filter(
+      (route) =>
+        route.action !== null &&
+        (route.method !== 'GET' || route.callback) &&
+        isAllowed(actor('viewer'), route.action),
+    ).map((route) => `${route.method} ${route.path}`);
+    expect(permitted).toEqual([
+      'POST /api/sessions/:id/preview/grants',
+      `GET ${PREVIEW_GRANT_PATH}`,
+      'ALL /*previewPath',
+    ]);
   });
 
   it('covers the actions the routes need, and keeps project-scoped paths unchanged', () => {

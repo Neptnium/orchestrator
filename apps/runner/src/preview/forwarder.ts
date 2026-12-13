@@ -8,16 +8,11 @@ import {
   PreviewFlow,
   PreviewHeadersMessageSchema,
   PreviewOpenMessageSchema,
-  type PreviewHeadersMessage,
   type PreviewOpenMessage,
   type PreviewSignal,
   type RunnerMessage,
 } from '@app/protocol';
 
-type Send = (
-  message:
-    PreviewSignal | PreviewHeadersMessage | Extract<RunnerMessage, { type: 'preview.ready' }>,
-) => boolean;
 const MAX_SANDBOX_STREAMS = 2 * PREVIEW_MAX_STREAMS;
 const TARGET = '127.0.0.1';
 
@@ -39,7 +34,10 @@ export class PreviewForwarder {
   constructor(
     private readonly allows: (port: number) => Promise<boolean>,
     private readonly attached: (sessionId: string) => boolean,
-    private readonly send: Send,
+    private readonly send: (
+      message:
+        PreviewSignal | Extract<RunnerMessage, { type: 'preview.ready' | 'preview.headers' }>,
+    ) => boolean,
   ) {}
 
   /** Closes the connection's streams; no bytes can carry over to a reconnect. */

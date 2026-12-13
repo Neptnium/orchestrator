@@ -18,6 +18,8 @@ import {
 import type { Request, Response } from 'express';
 import { browserOrigin, CurrentUser } from '../auth/auth.guard.js';
 import { SESSION_COOKIE } from '../auth/auth.service.js';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { parseInput } from '../common/validation.js';
 import { resourceId } from '../organizations/organization-access.js';
@@ -28,6 +30,7 @@ import { PreviewGrants } from './preview-grants.service.js';
 export class PreviewController {
   constructor(
     @Inject(PreviewGrants) private readonly grants: PreviewGrants,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -67,6 +70,16 @@ export class PreviewController {
     const origin = browserOrigin(request, this.config.publicOrigin);
     if (typeof loginToken !== 'string' || origin === null) throw new UnauthorizedException();
     const { port } = parseInput(PreviewGrantInputSchema, body);
-    return this.grants.issue(user, loginToken, resourceId(id), port, origin, request);
+    const sessionId = resourceId(id);
+    return this.audit.audited(
+      {
+        action: 'preview.grant_issue',
+        actor: userActor(user),
+        target: { kind: 'session', id: sessionId },
+        origin: this.audit.origin(request),
+        metadata: { port },
+      },
+      () => this.grants.issue(loginToken, sessionId, port, origin),
+    );
   }
 }

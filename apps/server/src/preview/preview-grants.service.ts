@@ -61,78 +61,61 @@ export class PreviewGrants {
   }
 
   /** Issues a signed URL for a login with read access to a published port.
-   * @param user - Authenticated account.
    * @param loginToken - The app login cookie.
    * @param sessionId - Authorized session.
    * @param port - Requested preview port.
    * @param appOrigin - The origin allowed to frame the preview.
-   * @param request - For auditing.
    * @returns A one-use URL.
+   * @throws HttpException for a disallowed app origin, unavailable port or exceeded grant quota.
    */
   async issue(
-    user: Me,
     loginToken: string,
     sessionId: string,
     port: number,
     appOrigin: string,
-    request: IncomingMessage,
   ): Promise<PreviewGrant> {
     const address = this.origins.address(sessionId, port);
-    return this.audit.audited(
-      {
-        action: 'preview.grant_issue',
-        actor: userActor(user),
-        target: { kind: 'session', id: sessionId },
-        origin: this.audit.origin(request),
-        metadata: { port },
-      },
-      async () => {
-        if (!this.origins.permits(appOrigin, address)) {
-          throw new HttpException(
-            'Configure a separate HTTPS preview site for this app origin',
-            503,
-          );
-        }
-        const target = await this.target(sessionId);
-        if (!target?.preview_ports.includes(port))
-          throw new NotFoundException('Preview port is not available');
-        const nonce = randomToken();
-        const loginHash = hashToken(loginToken);
-        const signature = await this.sign(nonce, address.origin);
-        await this.db.transaction().execute(async (tx) => {
-          await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.preview.${loginHash}`}, 0))`.execute(
-            tx,
-          );
-          await sql`delete from preview_grants where id in (
-            select id from preview_grants where expires_at <= now() order by expires_at limit 64 for update skip locked
-          )`.execute(tx);
-          const { count } = await tx
-            .selectFrom('preview_grants')
-            .select((eb) => eb.fn.countAll<string>().as('count'))
-            .where('login_hash', '=', loginHash)
-            .where('expires_at', '>', sql<Date>`now()`)
-            .executeTakeFirstOrThrow();
-          if (Number(count) >= MAX_GRANTS_PER_LOGIN)
-            throw new HttpException('Too many preview grants', 429);
-          await tx
-            .insertInto('preview_grants')
-            .values({
-              id: hashToken(nonce),
-              login_hash: loginHash,
-              session_id: sessionId,
-              sandbox_id: target.sandbox_id,
-              generation: target.generation,
-              port,
-              origin: address.origin,
-              app_origin: appOrigin,
-              expires_at: sql<Date>`now() + make_interval(secs => ${GRANT_SECONDS})`,
-              cookie_hash: null,
-            })
-            .execute();
-        });
-        return { url: `${address.origin}${PREVIEW_GRANT_PATH}?grant=${nonce}.${signature}` };
-      },
-    );
+    if (!this.origins.permits(appOrigin, address)) {
+      throw new HttpException('Configure a separate HTTPS preview site for this app origin', 503);
+    }
+    const target = await this.target(sessionId);
+    if (!target?.preview_ports.includes(port))
+      throw new NotFoundException('Preview port is not available');
+    const nonce = randomToken();
+    const loginHash = hashToken(loginToken);
+    const signature = await this.sign(nonce, address.origin);
+    await this.db.transaction().execute(async (tx) => {
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.preview.${loginHash}`}, 0))`.execute(
+        tx,
+      );
+      await sql`delete from preview_grants where id in (
+        select id from preview_grants where expires_at <= now() order by expires_at limit 64 for update skip locked
+      )`.execute(tx);
+      const { count } = await tx
+        .selectFrom('preview_grants')
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where('login_hash', '=', loginHash)
+        .where('expires_at', '>', sql<Date>`now()`)
+        .executeTakeFirstOrThrow();
+      if (Number(count) >= MAX_GRANTS_PER_LOGIN)
+        throw new HttpException('Too many preview grants', 429);
+      await tx
+        .insertInto('preview_grants')
+        .values({
+          id: hashToken(nonce),
+          login_hash: loginHash,
+          session_id: sessionId,
+          sandbox_id: target.sandbox_id,
+          generation: target.generation,
+          port,
+          origin: address.origin,
+          app_origin: appOrigin,
+          expires_at: sql<Date>`now() + make_interval(secs => ${GRANT_SECONDS})`,
+          cookie_hash: null,
+        })
+        .execute();
+    });
+    return { url: `${address.origin}${PREVIEW_GRANT_PATH}?grant=${nonce}.${signature}` };
   }
 
   /** Exchanges a valid grant exactly once for a host-only browser credential.
@@ -229,7 +212,7 @@ export class PreviewGrants {
     let organizationId: string | null;
     try {
       organizationId = (
-        await this.organizations.checkSession(user, address.sessionId, 'session.read')
+        await this.organizations.checkSession(user, address.sessionId, 'session.preview')
       ).organization_id;
     } catch (error) {
       if (error instanceof HttpException && [401, 403, 404].includes(error.getStatus()))

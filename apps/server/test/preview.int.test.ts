@@ -6,6 +6,7 @@ import {
   parseServerMessage,
   type PreviewGrant,
   type PreviewPorts,
+  type Project,
   type SessionDetail,
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -35,6 +36,7 @@ let api: ApiClient;
 let databaseConnection: Db;
 let runner: FakeRunner;
 let path: string;
+let organizationId: string;
 
 beforeAll(async () => {
   const database = await createTestDatabase();
@@ -52,8 +54,20 @@ beforeAll(async () => {
   api = new ApiClient(b.url);
   await api.login();
 
+  const project = await api.json<Project>('POST', '/api/projects', {
+    name: 'Preview tests',
+    repoUrl: 'https://github.com/example/preview.git',
+    defaultBranch: 'main',
+  });
+  const row = await databaseConnection
+    .selectFrom('projects')
+    .select('organization_id')
+    .where('id', '=', project.id)
+    .executeTakeFirstOrThrow();
+  organizationId = row.organization_id;
   const session = await api.json<SessionDetail>('POST', '/api/sessions', {
     name: 'Private preview',
+    projectId: project.id,
   });
   path = `/api/sessions/${session.id}/preview`;
   await waitForSandboxStart(api, session.id);
@@ -218,6 +232,22 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
     404,
   );
 
+  await databaseConnection
+    .insertInto('organization_members')
+    .values({ organization_id: organizationId, user_id: id, role: 'viewer' })
+    .execute();
+  const viewerGrant = await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders);
+  expect(viewerGrant.status).toBe(201);
+  const viewerAddress = new URL(((await viewerGrant.json()) as PreviewGrant).url);
+  const viewerCookie = await redeem(viewerAddress);
+  expect((await previewRequest(b, viewerAddress, '/', { cookie: viewerCookie })).status).toBe(200);
+  await databaseConnection
+    .deleteFrom('organization_members')
+    .where('organization_id', '=', organizationId)
+    .where('user_id', '=', id)
+    .execute();
+  expect((await previewRequest(b, viewerAddress, '/', { cookie: viewerCookie })).status).toBe(401);
+
   const client = new ApiClient(b.url);
   await client.login();
   const address = await issue(client);
@@ -251,6 +281,24 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
   expect(message).toMatchObject({ port: PORT });
   if (message?.type !== 'preview.open') throw new Error('Missing forwarded request');
   expect(message.headers.some(([name]) => name === 'cookie')).toBe(false);
+
+  expect((await previewRequest(b, address, '/mutation', { cookie }, 'POST')).status).toBe(200);
+  const previewActions = [
+    'preview.grant_issue',
+    'preview.grant_redeem',
+    'preview.request',
+  ] as const;
+  await waitFor(async () => {
+    const events = await databaseConnection
+      .selectFrom('audit_events')
+      .select('action')
+      .where('organization_id', '=', organizationId)
+      .where('outcome', '=', 'success')
+      .where('action', 'in', previewActions)
+      .execute();
+    const actions = new Set(events.map(({ action }) => action));
+    return previewActions.every((action) => actions.has(action)) || undefined;
+  }, 'organization-scoped preview audit entries');
 
   await client.request('POST', '/api/auth/logout', {});
   expect((await previewRequest(b, address, '/', { cookie })).status).toBe(401);
