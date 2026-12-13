@@ -1987,6 +1987,14 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `GET /api/auth/me`                               | `personal`            | (own data)                         |
 | `GET /api/drivers`                               | `personal`            | (own data)                         |
 | `GET /api/usage`                                 | `personal`            | (own data)                         |
+| `GET /api/agent-accounts`                        | `personal`            | (own data)                         |
+| `POST /api/agent-accounts`                       | `personal`            | (own data)                         |
+| `DELETE /api/agent-accounts/:id`                 | `personal`            | (own data)                         |
+| `PUT /api/agent-accounts/default`                | `personal`            | (own data)                         |
+| `POST /api/agent-accounts/logins`                | `personal`            | (own data)                         |
+| `GET /api/agent-accounts/logins/:id`             | `personal`            | (own data)                         |
+| `POST /api/agent-accounts/logins/:id/code`       | `personal`            | (own data)                         |
+| `POST /api/agent-accounts/logins/:id/cancel`     | `personal`            | (own data)                         |
 | `POST /api/attachments`                          | `personal`            | (own data)                         |
 | `DELETE /api/attachments/:id`                    | `personal`            | (own data)                         |
 | `GET /api/notifications`                         | `personal`            | (own data)                         |
