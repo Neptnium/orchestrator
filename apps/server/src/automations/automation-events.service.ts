@@ -12,6 +12,7 @@ import {
   MAX_AUTOMATION_EVENT_CHECKS,
   MAX_AUTOMATION_EVENT_ID_LENGTH,
   MAX_GIT_REF_LENGTH,
+  MAX_PULL_REQUEST_REVIEWS,
   MAX_PULL_REQUEST_TITLE_LENGTH,
   type SessionStatus,
   type SourceControlProviderKind,
@@ -19,7 +20,7 @@ import {
 import { sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
-import type { SessionRow } from '../db/schema.js';
+import type { ReviewTrackState, SessionRow } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import {
   type PullRequestEventSpec,
@@ -200,13 +201,16 @@ export class AutomationEventsService {
    * and numbers the requests for changes of each review (its episodes).
    *
    * @remarks
-   * Only for a project that listens to `pull_request.changes_requested`. A
-   * candidate (a request the session's own readings show as new) is a new
-   * episode unless the project already saw this review request changes and
-   * not change since: a session replacing a deleted one, or a second session
-   * on the pull request, reads the same request with no submission time of
-   * its own on GitLab. A review first seen requesting changes outside a
-   * candidate (tracking just started) is recorded without an event.
+   * Kept whatever the automations listening (one paused while a reviewer
+   * approves must not leave a stale request behind). A candidate (a request
+   * the session's own readings show as new) is a new episode unless the
+   * project already saw this review request changes and not change since: a
+   * session replacing a deleted one, or a second session on the pull
+   * request, reads the same request with no submission time of its own on
+   * GitLab. A review first seen requesting changes outside a candidate
+   * (tracking just started) is recorded without an event. A review a
+   * complete reading no longer lists (a GitLab reviewer removed) becomes
+   * `absent`, its episodes kept, so asking it again is a new request.
    *
    * @param tx - The reading's transaction.
    * @param projectId - The session's project.
@@ -223,9 +227,6 @@ export class AutomationEventsService {
     specs: readonly PullRequestEventSpec[],
   ): Promise<Map<string, number>> {
     const episodes = new Map<string, number>();
-    if ((await this.listenersOf(tx, projectId, 'pull_request.changes_requested')).length === 0) {
-      return episodes;
-    }
     const candidates = new Set(
       specs.flatMap((spec) =>
         spec.kind === 'pull_request.changes_requested' && spec.review !== null
@@ -243,30 +244,32 @@ export class AutomationEventsService {
           .execute()
       ).map((row) => [row.review_id, row]),
     );
-    for (const review of reviews) {
-      const before = stored.get(review.id);
-      const requests = review.state === 'changes_requested';
-      const newRequest = requests && before?.state !== 'changes_requested';
-      const episode = (before?.episode ?? 0) + (newRequest ? 1 : 0);
-      if (newRequest && candidates.has(review.id)) episodes.set(review.id, episode);
-      if (before?.state === review.state) continue;
+    const write = async (reviewId: string, state: ReviewTrackState, episode: number) => {
       await tx
         .insertInto('automation_review_states')
-        .values({
-          project_id: projectId,
-          scope,
-          review_id: review.id,
-          state: review.state,
-          episode,
-        })
+        .values({ project_id: projectId, scope, review_id: reviewId, state, episode })
         .onConflict((conflict) =>
-          conflict.columns(['project_id', 'scope', 'review_id']).doUpdateSet({
-            state: review.state,
-            episode,
-            updated_at: sql<Date>`now()`,
-          }),
+          conflict
+            .columns(['project_id', 'scope', 'review_id'])
+            .doUpdateSet({ state, episode, updated_at: sql<Date>`now()` }),
         )
         .execute();
+    };
+    for (const review of reviews) {
+      const before = stored.get(review.id);
+      const newRequest = review.state === 'changes_requested' && before?.state !== review.state;
+      const episode = (before?.episode ?? 0) + (newRequest ? 1 : 0);
+      if (newRequest && candidates.has(review.id)) episodes.set(review.id, episode);
+      if (before?.state !== review.state) await write(review.id, review.state, episode);
+    }
+    // A list cut at its limit may leave out reviews that are still there.
+    if (reviews.length < MAX_PULL_REQUEST_REVIEWS) {
+      const listed = new Set(reviews.map((review) => review.id));
+      for (const [reviewId, row] of stored) {
+        if (!listed.has(reviewId) && row.state !== 'absent') {
+          await write(reviewId, 'absent', row.episode);
+        }
+      }
     }
     return episodes;
   }

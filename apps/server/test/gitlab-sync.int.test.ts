@@ -314,4 +314,48 @@ describe('the pull request sync on GitLab', () => {
     expect(again[1]).toMatch(/#2$/);
     expect(again[1]?.replace(/#2$/, '')).toBe(first[0]?.replace(/#1$/, ''));
   });
+
+  it('keeps review states while automations rest, and after a reviewer is removed', async () => {
+    const requests = async () =>
+      (await eventRuns(onGitLab))
+        .filter((run) => run.event?.kind === 'pull_request.changes_requested')
+        .map((run) => run.event?.id ?? '')
+        .sort();
+    const pause = async (enabled: boolean) => {
+      for (const automation of [onGitLab, onGitHub]) {
+        await test.api.json('PATCH', `/api/automations/${automation.id}`, { enabled });
+      }
+    };
+    expect(await requests()).toHaveLength(2);
+
+    // No automation listens while the reviewer approves; one listens again
+    // when they request changes again: a new request.
+    await pause(false);
+    mergeRequest.reviewers = [
+      { username: 'bea', state: 'approved' },
+      { username: 'cy', state: 'approved' },
+    ];
+    await syncNow();
+    await pause(true);
+    mergeRequest.reviewers = [
+      { username: 'bea', state: 'requested_changes' },
+      { username: 'cy', state: 'approved' },
+    ];
+    await syncNow();
+    await settleEvents();
+    expect((await requests()).at(-1)).toMatch(/#3$/);
+
+    // The reviewer is removed, then asked again and requests changes.
+    mergeRequest.reviewers = [{ username: 'cy', state: 'approved' }];
+    await syncNow();
+    mergeRequest.reviewers = [
+      { username: 'bea', state: 'requested_changes' },
+      { username: 'cy', state: 'approved' },
+    ];
+    await syncNow();
+    await settleEvents();
+    const all = await requests();
+    expect(all).toHaveLength(4);
+    expect(all.at(-1)).toMatch(/#4$/);
+  });
 });

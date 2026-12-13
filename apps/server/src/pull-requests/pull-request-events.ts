@@ -102,12 +102,13 @@ export function checksOccurrence(
 }
 
 /**
- * Tells whether a reading changed the state of a review, or linked another
- * pull request: the server then updates what it keeps about its reviews.
+ * Tells whether a reading changed the state of a review, removed one, or
+ * linked another pull request: the server then updates what it keeps about
+ * its reviews.
  *
  * @param before - The stored row.
  * @param after - The reading.
- * @returns True when a review appeared or changed state, or the pull request is another.
+ * @returns True when a review appeared, changed state or left, or the pull request is another.
  */
 export function reviewStatesChanged(
   before: PullRequestEventsBefore,
@@ -115,7 +116,11 @@ export function reviewStatesChanged(
 ): boolean {
   if (before.number !== after.number) return after.reviews.length > 0;
   const states = new Map(before.reviews.map((review) => [review.id, review.state]));
-  return after.reviews.some((review) => states.get(review.id) !== review.state);
+  const listed = new Set(after.reviews.map((review) => review.id));
+  return (
+    after.reviews.some((review) => states.get(review.id) !== review.state) ||
+    before.reviews.some((review) => !listed.has(review.id))
+  );
 }
 
 /**

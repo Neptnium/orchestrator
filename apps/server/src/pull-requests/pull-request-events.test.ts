@@ -259,6 +259,8 @@ describe('pullRequestEvents', () => {
         reviews: [review('1', 'approved'), review('2', 'commented')],
       }),
     ).toBe(true);
+    // A reviewer removed (GitLab): its review leaves the list.
+    expect(reviewStatesChanged(before, { ...open, reviews: [] })).toBe(true);
     expect(reviewStatesChanged(before, { ...open, number: 8, reviews: [] })).toBe(false);
     expect(
       reviewStatesChanged(before, { ...open, number: 8, reviews: [review('1', 'approved')] }),

@@ -472,6 +472,35 @@ describe('event triggers', () => {
     );
   });
 
+  it('fire no CI event while a check source cannot be read', async () => {
+    // Check runs readable, commit statuses not: the failing status is unseen.
+    const limited = fake.addInstallation({
+      account: 'nostatus',
+      permissions: { metadata: 'read', contents: 'write', pull_requests: 'write', checks: 'read' },
+    });
+    const repository = fake.addRepository({ owner: 'nostatus', name: 'tool' });
+    expect(limited.repositoryIds.has(repository.id)).toBe(true);
+    const project = await api.json<Project>('POST', '/api/projects', {
+      name: `No statuses ${randomUUID().slice(0, 8)}`,
+      repoUrl: `${WEB}/nostatus/tool`,
+    });
+    const automation = await createAutomation(project.id, {
+      events: ['ci.passed', 'ci.failed', 'pull_request.opened'],
+    });
+    const session = await createSession(project.id, 'no-statuses');
+    fake.addBranch(repository, session.branch ?? '');
+    const pull = fake.addPullRequest(repository, { head: session.branch ?? '' });
+    fake.addCheckRun(repository, pull.head.sha, { name: 'build', conclusion: 'success' });
+    fake.addStatus(repository, pull.head.sha, { context: 'ci/deploy', state: 'failure' });
+    await syncNow(session.id);
+    await syncNow(session.id);
+    await quiesce();
+    expect((await rowOf(session.id))?.etags.parts).toMatchObject({ statuses: 'unreadable' });
+    expect((await eventRunsOf(automation.id)).map((run) => run.event?.kind)).toEqual([
+      'pull_request.opened',
+    ]);
+  });
+
   it('pass the branch, provider and project filters', async () => {
     const project = await newProject();
     const other = await newProject();

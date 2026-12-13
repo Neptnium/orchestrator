@@ -6309,13 +6309,17 @@ finds the same id and a new occurrence gets a new one: `<checks>` is a
 digest of the check runs' ids and the commit statuses' report times
 (`checksOccurrence`: a rerun on the same head commit that fails again is
 another event, even when it finished between two readings; whether a check
-still ran is read from every check, not from the 200 a copy keeps),
+still ran is read from every check, not from the 200 a copy keeps; while
+the server's identity may not read a check source, check runs or commit
+statuses, the result is unknown: no CI event, and the last one stays),
 `<updated>` the host's last change time, `<episode>` how many times the
 review requested changes, counted per project and pull request
 (`automation_review_states`): a reviewer who requests changes again after
 an approval is another event (GitLab keeps one review per reviewer, with no
 submission time), and a session that replaces a deleted one, or a second
-session on the pull request, finds the same episode. "Review requested" is the
+session on the pull request, finds the same episode. The states are kept
+whether or not an automation listens, and a reviewer a complete reading no
+longer lists becomes `absent`: asked again, their request is a new one. "Review requested" is the
 pull request becoming ready for review: the server does not read the
 reviewers a pull request asks for.
 

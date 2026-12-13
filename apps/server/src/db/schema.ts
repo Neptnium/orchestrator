@@ -641,6 +641,12 @@ export interface AutomationEventDeliveriesTable {
 }
 
 /**
+ * The state of a review as `automation_review_states` keeps it: its state on
+ * the git host, or `absent` once a complete reading no longer lists it.
+ */
+export type ReviewTrackState = PullRequestReviewState | 'absent';
+
+/**
  * The last state of each review of a pull request, per project, and how many
  * times it requested changes (its episodes, which name the events).
  */
@@ -649,7 +655,7 @@ export interface AutomationReviewStatesTable {
   /** The pull request, as event ids name it: `<provider>:<owner>/<name>#<number>`. */
   scope: string;
   review_id: string;
-  state: PullRequestReviewState;
+  state: ReviewTrackState;
   episode: number;
   updated_at: GeneratedTimestamp;
 }

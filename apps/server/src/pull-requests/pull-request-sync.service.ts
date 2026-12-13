@@ -1025,13 +1025,18 @@ export class PullRequestSyncService {
     // Event automations, decided against the locked row like the changes. A
     // superseded reading records them too: the copy it stored is what the
     // next reading compares with, and each event names the head it saw.
+    // A check source the server's identity may not read (checks without
+    // statuses, or the reverse) leaves the result unknown: a failing status
+    // it cannot see must not let the checks it can see pass.
+    const checksRead =
+      snapshot.validators.checkRuns !== UNREADABLE && snapshot.validators.statuses !== UNREADABLE;
     const after = {
       number,
       state: copy.state,
       head_sha: copy.head_sha,
       checks_state: copy.checks_state,
-      checksPending: pr.checks.pending,
-      checksKey: checksOccurrence(snapshot.checkRuns, snapshot.status),
+      checksPending: checksRead ? pr.checks.pending : null,
+      checksKey: checksRead ? checksOccurrence(snapshot.checkRuns, snapshot.status) : null,
       updatedAt: copy.host_updated_at.toISOString(),
       reviews: copy.reviews,
     };
@@ -1045,9 +1050,11 @@ export class PullRequestSyncService {
       failingChecks: pr.checks.failing.map((check) => check.name),
     });
     // What the next reading compares with: a completed result is kept until
-    // another one; another pull request starts from none.
+    // another one (an unknown result keeps it too); another pull request
+    // starts from none.
     const ci = ciOccurrence(after);
-    patch.checks_pending = pr.checks.pending;
+    if (checksRead) patch.checks_pending = pr.checks.pending;
+    else if (row.number !== number) patch.checks_pending = null;
     if (ci !== null) patch.ci_occurrence = ci;
     else if (row.number !== number) patch.ci_occurrence = null;
 
