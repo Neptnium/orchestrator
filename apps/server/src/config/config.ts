@@ -224,6 +224,7 @@ const ConfigSchema = z.object({
   CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
   OPENAI_API_KEY: z.string().min(1).optional(),
+  ORCH_SANDBOX_IDLE_STOP_MINUTES: z.coerce.number().min(0).max(525600).default(0),
   ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
   ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(64).default(2048),
   ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
@@ -487,6 +488,7 @@ export interface AppConfig {
   internalUrl: string | null;
   /** Sandbox settings. */
   sandbox: {
+    idleStopMinutes: number;
     provider: 'docker' | 'kubernetes';
     /** Kubernetes API, storage and sandbox network settings. */
     kubernetes: KubernetesSandboxConfig;
@@ -796,6 +798,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     instanceId: c.ORCH_INSTANCE_ID,
     internalUrl: c.ORCH_INTERNAL_URL ?? null,
     sandbox: {
+      idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,
       provider: c.ORCH_SANDBOX_PROVIDER,
       kubernetes: {
         namespace: c.ORCH_KUBERNETES_NAMESPACE,

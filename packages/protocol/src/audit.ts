@@ -154,6 +154,8 @@ export const AUDIT_ACTIONS = [
   'preview.grant_issue',
   'preview.grant_redeem',
   'preview.request',
+  'sandbox.idle_stop',
+  'sandbox.wake',
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */

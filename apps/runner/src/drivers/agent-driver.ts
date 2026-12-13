@@ -180,6 +180,15 @@ export interface DriverSessionContext {
   sessionId: string;
   /** Working directory of the agent: the cloned repository or the empty workspace. */
   workdir: string;
+  /** Conversation metadata on the session's persistent volume. */
+  conversation?: {
+    /** Native id assigned by a previously started driver, if any. */
+    id: string | undefined;
+    /** Directory holding the session's persistent files. */
+    directory: string;
+    /** Persists the native conversation id before accepting the next turn. */
+    saveId: (id: string) => Promise<void>;
+  };
   /**
    * Environment variables the agent's processes need on top of the
    * driver's own: the runner's tools on `PATH` (`orch-pr`), the session id

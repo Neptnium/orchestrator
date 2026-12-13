@@ -3,6 +3,7 @@ import {
   ProjectSettingsPatchSchema,
   GitBranchNameSchema,
   ProjectNameSchema,
+  SandboxIdleMinutesSchema,
   workerBranchName,
   type Project,
   type UpdateProjectRequest,
@@ -483,6 +484,64 @@ function SandboxLimits({ project }: RowProps) {
 }
 
 /**
+ * Edits the project's optional override of the instance idle timeout.
+ * @param props - Project to edit.
+ */
+function IdleStopRow({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  const { editing, setEditing, pencil } = useRowEditor();
+  const minutes = project.settings.sandboxIdleStopMinutes;
+  const saved = minutes === null ? '' : String(minutes);
+
+  return (
+    <SettingRow label="Stop idle sandboxes">
+      {editing === null ? (
+        <span className="inline-flex items-center gap-1 text-ink-2">
+          {minutes === null ? 'Instance default' : minutes === 0 ? 'Off' : `After ${saved} min`}
+          <Saving pending={patch.isPending} />
+          <PencilButton
+            ref={pencil}
+            label="Edit sandbox idle timeout"
+            onClick={() => {
+              setEditing('open');
+            }}
+          />
+        </span>
+      ) : (
+        <InlineEditor
+          label="Idle timeout in minutes"
+          unsavedKey="general.sandboxIdleStop"
+          unsavedLabel="the sandbox idle timeout"
+          saved={saved}
+          initial={editing === 'open' ? saved : editing.draft}
+          initialError={editing === 'open' ? null : editing.error}
+          placeholder="Blank uses instance default, 0 turns off"
+          validate={(value) =>
+            value.trim() === ''
+              ? null
+              : schemaError(SandboxIdleMinutesSchema, Number(value), 'minutes between 0 and 525600')
+          }
+          onSubmit={(value) => {
+            setEditing(null);
+            patch.mutate(
+              { settings: { sandboxIdleStopMinutes: value.trim() === '' ? null : Number(value) } },
+              {
+                onError: (error) => {
+                  setEditing({ draft: value, error: errorMessage(error) });
+                },
+              },
+            );
+          }}
+          onCancel={() => {
+            setEditing(null);
+          }}
+        />
+      )}
+    </SettingRow>
+  );
+}
+
+/**
  * The General tab.
  *
  * @param props - The project.
@@ -501,6 +560,7 @@ export function GeneralTab({ project }: RowProps) {
         <DefaultBranchRow project={project} />
         <PrefixRow project={project} />
       </section>
+      <IdleStopRow project={project} />
       <SandboxImageSection key={project.id} project={project} />
       <SandboxLimits project={project} />
       <section aria-label="Pull requests">

@@ -700,6 +700,11 @@ export class SessionBrowser {
     return (await this.refresh(live)) ?? live.shown;
   }
 
+  /** Whether a viewer is currently streaming frames. */
+  get isViewed(): boolean {
+    return this.stream !== null;
+  }
+
   /**
    * Closes the browser.
    *

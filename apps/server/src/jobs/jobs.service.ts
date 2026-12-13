@@ -22,7 +22,8 @@ export interface JobPayloads {
   /** Repair notification counts above the retention limit. */
   'notifications.retain': Record<string, never>;
   /** Create and start the container of a sandbox. */
-  'sandbox.provision': { sandboxId: string };
+  'sandbox.provision': { sandboxId: string; resume?: boolean };
+  'sandbox.sleep': { sandboxId: string; sessionId: string; commandId: string };
   /** Record a scheduled firing. */
   'automation.run': { automationId: string };
   /** Launch a recorded run and queue its prompt. */
@@ -114,6 +115,7 @@ const QUEUES: Record<
   'automation.event': { retryLimit: 5, expireInSeconds: 60 },
   'automations.retain': { retryLimit: 3, expireInSeconds: 120 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
+  'sandbox.sleep': { retryLimit: 3, expireInSeconds: 60 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
   'reviews.reconcile': { retryLimit: 5, expireInSeconds: 60 },
   // Also retried while the git host fails: about 2, 4 and 8 seconds apart.

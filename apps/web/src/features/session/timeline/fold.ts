@@ -724,6 +724,15 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
         detail: null,
       });
       return;
+    case 'session.sleeping':
+      push(state, {
+        ...base,
+        kind: 'note',
+        noteKind: 'ready',
+        text: 'Sandbox went to sleep',
+        detail: null,
+      });
+      return;
     case 'session.ready': {
       const { workdir, runnerVersion } = event.payload;
       const detail = `${workdir} · runner ${runnerVersion}`;

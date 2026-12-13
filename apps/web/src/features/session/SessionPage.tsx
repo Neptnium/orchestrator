@@ -1,3 +1,4 @@
+import { SandboxWakeStatus } from './SandboxWakeStatus';
 import {
   APP_DISPLAY_NAME,
   SESSION_ROLE_LABELS,
@@ -356,6 +357,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
               Session status: {SESSION_STATUS_LABELS[status]}
             </p>
             <StreamIndicator state={streamState} />
+            <SandboxWakeStatus sandbox={session?.sandbox} sessionStatus={status} />
             {notice !== undefined && (
               <p role="alert" className="px-7 text-red">
                 {notice}

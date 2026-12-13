@@ -499,12 +499,19 @@ export class ReviewsService {
     command: Extract<RunnerCommand, { kind: 'session.prompt' }>,
     grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
     send: () => void,
-  ): Promise<{ dispatched: boolean; refused: RunnerGrantRefusal | null }> {
+  ): Promise<{ dispatched: boolean; refused: RunnerGrantRefusal | null; deferred?: true }> {
     const source = command.source;
     const { sandboxId } = grant;
     return this.db.transaction().execute(async (tx) => {
       const refused = await checkRunnerGrant(tx, grant, true);
       if (refused !== null) return { dispatched: false, refused };
+      const sandbox = await tx
+        .selectFrom('sandboxes')
+        .select(['status', 'wake_attempt_id'])
+        .where('id', '=', sandboxId)
+        .executeTakeFirstOrThrow();
+      if (sandbox.status === 'idle_stopping' || sandbox.wake_attempt_id !== null)
+        return { dispatched: false, refused: null, deferred: true };
       let target = tx
         .selectFrom('sessions')
         .select('id')

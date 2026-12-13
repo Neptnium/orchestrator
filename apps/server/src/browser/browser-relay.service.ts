@@ -25,6 +25,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { type FrameDropReason, Metrics } from '../observability/metrics.js';
 import { proxyUpgrade } from '../instances/forwarding.js';
+import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { RunnerForwarding } from '../instances/runner-forwarding.service.js';
 import { RunnerGateway } from '../runner-gateway/runner-gateway.js';
 import type { RunnerLink } from '../runner-gateway/runner-link.js';
@@ -154,6 +155,7 @@ export class BrowserRelay implements OnModuleDestroy {
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(OrganizationAccess) private readonly organizations: OrganizationAccess,
     @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(EVENT_BUS) bus: EventBus,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
@@ -640,6 +642,16 @@ export class BrowserRelay implements OnModuleDestroy {
   /** Pings every viewer, and drops the ones that did not answer the previous ping. */
   private pingViewers(): void {
     for (const watch of this.watches.values()) {
+      if (watch.link !== null && [...watch.viewers].some((viewer) => viewer.alive)) {
+        void this.sandboxes
+          .touchForAccess(watch.sandboxId, watch.sessionId, 2 * VIEWER_PING_MS)
+          .catch((error: unknown) => {
+            this.logger.warn('could not renew browser activity', {
+              sessionId: watch.sessionId,
+              error: String(error),
+            });
+          });
+      }
       for (const viewer of watch.viewers) {
         if (!viewer.alive) {
           viewer.socket.terminate();
@@ -769,6 +781,9 @@ export class BrowserRelay implements OnModuleDestroy {
       else if (error.getStatus() === 404) reject(404, 'Not Found');
       else throw error;
       return;
+    }
+    if (!isTerminalSessionStatus(session.status) && session.sandbox?.status !== 'wake_failed') {
+      await this.sandboxes.touchForAccess(session.sandboxId, session.id, 2 * VIEWER_PING_MS);
     }
     // The runner may be connected to another server: that server takes the
     // viewer, and checks it again. Unreachable, the viewer is answered here.

@@ -9,6 +9,7 @@ import {
   PreviewPortsMessageSchema,
   PreviewReadyMessageSchema,
 } from './preview.js';
+import { SANDBOX_SLEEP_CAPABILITY, SandboxSleepCommandSchema } from './sandbox-idle.js';
 import { OrchestratorRestartContextSchema } from './orchestrator-lifecycle.js';
 import { AgentEffortSchema, ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AttachmentListSchema } from './attachments.js';
@@ -147,6 +148,7 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  * ones are ignored, not refused.
  */
 export const RUNNER_CAPABILITIES = [
+  SANDBOX_SLEEP_CAPABILITY,
   'session.configure',
   'session.cancel_prompt',
   'prompt.attachments',
@@ -204,6 +206,7 @@ const commandBase = {
  * until acked, so a runner must treat them idempotently by `commandId`.
  */
 export const RunnerCommandSchema = z.discriminatedUnion('kind', [
+  SandboxSleepCommandSchema,
   z.object({
     ...commandBase,
     kind: z.literal('session.attach'),

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ProjectMcpServersSchema } from './project-mcp.js';
 import { SandboxResourceLimitsSchema } from './organization-policies.js';
+import { SandboxIdleMinutesSchema } from './sandbox-idle.js';
 import { ProjectSandboxImageSchema } from './sandbox-image.js';
 import {
   AgentEffortSchema,
@@ -124,6 +125,7 @@ export const ProjectSettingsSchema = z.object({
   scripts: ProjectScriptsSchema.prefault({}),
   egress: ProjectEgressSchema.prefault({}),
   sandboxImage: ProjectSandboxImageSchema.nullable().default(null),
+  sandboxIdleStopMinutes: SandboxIdleMinutesSchema.nullable().default(null),
   mcpServers: ProjectMcpServersSchema.default([]),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
 });
@@ -145,6 +147,7 @@ export const DEFAULT_PROJECT_SETTINGS: Readonly<ProjectSettings> = {
   scripts: NO_PROJECT_SCRIPTS,
   egress: DEFAULT_PROJECT_EGRESS,
   sandboxImage: null,
+  sandboxIdleStopMinutes: null,
   mcpServers: [],
 };
 
@@ -171,6 +174,7 @@ export const ProjectSettingsPatchSchema = z
       .optional(),
     workerAutomation: SessionAutomationPatchSchema.optional(),
     sandboxImage: ProjectSandboxImageSchema.nullable().optional(),
+    sandboxIdleStopMinutes: SandboxIdleMinutesSchema.nullable().optional(),
     mcpServers: ProjectMcpServersSchema.optional(),
     sandboxResources: SandboxResourceLimitsSchema.nullable().optional(),
     scripts: z
@@ -224,6 +228,10 @@ export function applyProjectSettingsPatch(
     },
     egress: patch.egress ?? current.egress,
     mcpServers: patch.mcpServers ?? current.mcpServers,
+    sandboxIdleStopMinutes:
+      patch.sandboxIdleStopMinutes === undefined
+        ? current.sandboxIdleStopMinutes
+        : patch.sandboxIdleStopMinutes,
     sandboxImage: patch.sandboxImage === undefined ? current.sandboxImage : patch.sandboxImage,
     ...sandboxResourcePatch(current.sandboxResources, patch.sandboxResources),
   };

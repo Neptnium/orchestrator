@@ -1,4 +1,5 @@
 import { addAbortListener } from 'node:events';
+import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -310,12 +311,13 @@ export class ClaudeCodeDriver implements AgentDriver {
     ctx.startupSignal?.throwIfAborted();
     // The token comes from the server at each start. The model gateway
     // supplies its own token and URL when it handles the Anthropic API.
+    const configDir =
+      this.options.configDir ??
+      (ctx.conversation === undefined ? undefined : join(ctx.conversation.directory, 'claude'));
     const environment = agentEnvironment(this.options.env ?? globalThis.process.env, {
       ...ctx.env,
       ...CLAUDE_CONTAINER_ENV,
-      ...(this.options.configDir === undefined
-        ? {}
-        : { CLAUDE_CONFIG_DIR: this.options.configDir }),
+      ...(configDir === undefined ? {} : { CLAUDE_CONFIG_DIR: configDir }),
       ...ctx.credential,
       ...claudeGatewayEnvironment(ctx.modelGateway),
     });
@@ -471,18 +473,38 @@ class ClaudeCodeSession implements AgentSession {
             headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
           },
     );
-    const created = await connection.agent.request(acp.methods.agent.session.new, {
+    const request: acp.NewSessionRequest = {
       cwd: this.ctx.workdir,
       mcpServers,
       ...(browserInstructions === undefined || supportsInstructions == null
         ? {}
         : {
             systemPrompt: {
-              mode: 'append',
-              content: [{ type: 'text', text: browserInstructions }],
+              mode: 'append' as const,
+              content: [{ type: 'text' as const, text: browserInstructions }],
             },
           }),
-    });
+    };
+    const previousId = this.ctx.conversation?.id;
+    if (previousId !== undefined && initialized.agentCapabilities?.loadSession !== true) {
+      throw new Error('The Claude adapter cannot load the saved conversation');
+    }
+    const created: acp.NewSessionResponse =
+      previousId === undefined
+        ? await connection.agent.request<acp.NewSessionResponse>(
+            acp.methods.agent.session.new,
+            request,
+          )
+        : {
+            ...(await connection.agent.request<acp.LoadSessionResponse>(
+              acp.methods.agent.session.load,
+              {
+                ...request,
+                sessionId: previousId,
+              },
+            )),
+            sessionId: previousId,
+          };
     this.acpSessionId = created.sessionId;
     this.updateConfigOptions(created.configOptions ?? []);
     const model = this.modelOption('model');
@@ -526,6 +548,7 @@ class ClaudeCodeSession implements AgentSession {
         'permission_mode_unavailable',
       );
     }
+    if (previousId === undefined) await this.ctx.conversation?.saveId(created.sessionId);
     this.enforcing = true;
     this.reportUsage();
     this.readUsage(connection, initialized.agentCapabilities);

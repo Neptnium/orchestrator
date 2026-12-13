@@ -26,6 +26,8 @@ const SHA2 = `065ae1e${'0'.repeat(33)}`;
 const EXAMPLES: Record<SessionEventType, unknown> = {
   'session.created': { name: 'Fix bug', repoUrl: null, driver: 'fake', sandboxId: ID2 },
   'session.restarted': { sandboxId: ID2 },
+  'session.sleeping': { commandId: ID },
+  'session.resume_result': { attemptId: ID, error: 'Could not load conversation' },
   'session.ready': { workdir: '/data/workspace', driver: 'fake', runnerVersion: '0.0.0' },
   'session.configured': { commandId: ID, model: 'opus', effort: 'xhigh', approvalMode: 'auto' },
   'agent.models': {

@@ -116,18 +116,22 @@ export class FakeAgentDriver implements AgentDriver {
    * @param ctx - Session context with the working directory, environment and MCP declarations.
    * @returns The session.
    */
-  startSession(ctx: DriverSessionContext): Promise<AgentSession> {
+  async startSession(ctx: DriverSessionContext): Promise<AgentSession> {
     if (this.usage !== undefined) {
       ctx.emit?.({ type: 'usage.updated', payload: { ...this.usage, driver: 'fake' } });
     }
-    return Promise.resolve(
-      new FakeAgentSession(
-        ctx.workdir,
-        this.speed,
-        ctx.env ?? {},
-        this.gitCommandTimeoutMs,
-        ctx.mcp?.servers.map(({ name }) => name) ?? [],
-      ),
+    const conversation = ctx.conversation;
+    const id = conversation?.id ?? randomUUID();
+    if (conversation !== undefined && conversation.id === undefined) {
+      await conversation.saveId(id);
+    }
+    return new FakeAgentSession(
+      ctx.workdir,
+      this.speed,
+      ctx.env ?? {},
+      this.gitCommandTimeoutMs,
+      ctx.mcp?.servers.map(({ name }) => name) ?? [],
+      conversation === undefined ? undefined : join(conversation.directory, `fake-${id}.txt`),
     );
   }
 }
@@ -160,6 +164,7 @@ class FakeAgentSession implements AgentSession {
    * @param env - Variables the session's commands get (the runner's tools, no prompts).
    * @param gitCommandTimeoutMs - Deadline of each command of the git flow.
    * @param mcpServerNames - Configured server names, for the MCP list prompt.
+   * @param transcript - Disk transcript for the scripted remember and recall prompts.
    */
   constructor(
     private readonly workdir: string,
@@ -167,6 +172,7 @@ class FakeAgentSession implements AgentSession {
     private readonly env: Readonly<Record<string, string>>,
     private readonly gitCommandTimeoutMs: number,
     private readonly mcpServerNames: readonly string[],
+    private readonly transcript?: string,
   ) {}
 
   modelCatalog(): AgentModelCatalog {
@@ -192,6 +198,19 @@ class FakeAgentSession implements AgentSession {
    * @throws AbortError when the turn is cancelled; Error when a fake tool fails unexpectedly.
    */
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    const remember = turn.text.match(/^\[fake:remember\] (.+)$/);
+    if (this.transcript !== undefined && (remember !== null || turn.text === '[fake:recall]')) {
+      turn.signal.throwIfAborted();
+      if (remember?.[1] !== undefined) {
+        await writeFile(this.transcript, remember[1], { mode: 0o600, flush: true });
+      }
+      const text = await readFile(this.transcript, 'utf8');
+      turn.emit({
+        type: 'assistant.delta',
+        payload: { turnId: turn.turnId, messageId: `${turn.turnId}-memory`, text },
+      });
+      return { stopReason: 'end_turn', usage: null };
+    }
     if (turn.text.trim() === FAKE_MCP_LIST_PROMPT) {
       turn.signal.throwIfAborted();
       turn.emit({

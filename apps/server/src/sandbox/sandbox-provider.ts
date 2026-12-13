@@ -20,6 +20,8 @@ export interface SandboxSpec {
   image: string;
   /** Check that the runner bundle still exists before starting a custom image. */
   verifyRunner?: boolean;
+  /** Require this existing workspace volume when recreating the compute unit. */
+  existingVolumeRef?: string;
   /** Environment variables of the sandbox's main process. */
   env: Record<string, string>;
   /** Resource limits. */

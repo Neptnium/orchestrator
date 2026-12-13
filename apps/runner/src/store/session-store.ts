@@ -86,6 +86,8 @@ export const SessionStateSchema = z.object({
   }),
   /** True once the attach procedure (workspace and driver start) finished, successfully or not. */
   attached: z.boolean(),
+  /** Native conversation id written before the first turn. */
+  driverConversationId: z.string().min(1).optional(),
   /** Set by a `session.detach` command; the session accepts no more prompts. */
   detached: z.object({ reason: z.string() }).nullable(),
   /** Durable command receipts retained until the server confirms settlement. */
@@ -1154,6 +1156,7 @@ function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
     case 'browser.opened':
       summary.browserOpen = true;
       break;
+    case 'session.sleeping':
     case 'browser.closed':
       summary.browserOpen = false;
       break;

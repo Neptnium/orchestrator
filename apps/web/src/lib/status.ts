@@ -55,6 +55,10 @@ export const SESSION_STATUS_TONES: Record<SessionStatus, StatusTone> = {
 
 /** Label of each sandbox status. */
 export const SANDBOX_STATUS_LABELS: Record<SandboxStatus, string> = {
+  idle_stopping: 'Going to sleep',
+  sleeping: 'Sleeping',
+  waking: 'Waking up',
+  wake_failed: 'Wake-up failed',
   provisioning: 'Provisioning',
   starting: 'Starting',
   running: 'Running',
@@ -66,6 +70,10 @@ export const SANDBOX_STATUS_LABELS: Record<SandboxStatus, string> = {
 
 /** Status hue of each sandbox status. */
 export const SANDBOX_STATUS_TONES: Record<SandboxStatus, StatusTone> = {
+  idle_stopping: 'idle',
+  sleeping: 'idle',
+  waking: 'blue',
+  wake_failed: 'red',
   provisioning: 'idle',
   starting: 'idle',
   running: 'green',

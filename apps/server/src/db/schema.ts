@@ -311,6 +311,12 @@ export interface SandboxesTable {
   /** Last usable port snapshot, scoped to the connection that reported it. */
   preview_ports: Generated<number[]>;
   preview_ports_connection_id: Generated<string | null>;
+  /** Most recent authorized workspace, browser or wake activity. */
+  idle_browser_until: ColumnType<Date | null, undefined, Date | string | null>;
+  idle_activity_at: ColumnType<Date | null, undefined, Date | string | null>;
+  /** Quiesce command for the current idle stop and subsequent wake. */
+  wake_attempt_id: ColumnType<string | null, undefined, string | null>;
+  idle_command_id: ColumnType<string | null, undefined, string | null>;
   /** Whether a failed sandbox still needs its container removed. */
   cleanup_pending: Generated<boolean>;
   /** A replaced or cleared orchestrator workspace to release once terminal. */

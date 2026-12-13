@@ -7548,3 +7548,34 @@ sending the next chunk. The receiver acknowledges after writing to the local
 stream. `preview.end { streamId }` ends a direction.
 `preview.abort { streamId, reason }` ends both directions. Streams are tied
 to one connection, are never persisted or replayed, and close on disconnect.
+
+## Idle sandbox sleep and wake
+
+A project can set `settings.sandboxIdleStopMinutes` through the existing
+project settings PATCH. A number is the timeout in minutes, zero disables
+idle stops, and null inherits `ORCH_SANDBOX_IDLE_STOP_MINUTES` (default zero).
+
+The session remains ready while its sandbox sleeps. Session detail reports
+the sandbox as `idle_stopping`, `sleeping`, `waking`, `starting`, or
+`wake_failed` during the transition. A wake failure includes a redacted
+`statusReason`. Clients can keep the composer available while compute is
+starting. Authorized workspace and browser requests request wake-up. The
+existing live request is retried once the runner becomes available.
+
+- A runner advertises `sandbox.sleep` in its hello. The server sends a
+  `sandbox.sleep` command with the normal session and command IDs. The runner
+  rejects it when a turn, pending prompt, script, background task, workspace
+  or browser request, or active viewer still needs the sandbox.
+- On acceptance the runner closes the agent and browser, appends the single
+  `session.sleeping {commandId}` event to its durable buffer, and acknowledges
+  the command. The server uses the committed, ordered event as its proof that
+  it can stop and remove compute. The workspace volume stays mounted on the
+  replacement container or Pod. The outstanding command receipts and
+  event sequence carry over.
+- The replacement runner receives a new token and an
+  `ORCH_SANDBOX_WAKE_ATTEMPT` ID. It restores the driver conversation and emits
+  `session.resume_result {attemptId, error}` with a null error on success.
+  The server uses the result for that specific attempt to release the pending
+  command outbox or expose a retryable wake failure.
+
+See [Idle sandboxes](sandbox-idle.md) for the idle policy and operational behavior.

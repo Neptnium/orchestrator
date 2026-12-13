@@ -231,10 +231,18 @@ export class CommandsService {
   async pending(sandboxId: string): Promise<RunnerCommand[]> {
     const rows = await this.db
       .selectFrom('runner_commands')
-      .select('command')
-      .where('sandbox_id', '=', sandboxId)
-      .where('status', '=', 'pending')
-      .orderBy('position')
+      .innerJoin('sandboxes', 'sandboxes.id', 'runner_commands.sandbox_id')
+      .select('runner_commands.command')
+      .where('runner_commands.sandbox_id', '=', sandboxId)
+      .where('runner_commands.status', '=', 'pending')
+      .where('sandboxes.wake_attempt_id', 'is', null)
+      .where((eb) =>
+        eb.or([
+          eb('sandboxes.status', '!=', 'idle_stopping'),
+          eb('runner_commands.kind', '=', 'sandbox.sleep'),
+        ]),
+      )
+      .orderBy('runner_commands.position')
       .execute();
     return rows.map((row) => row.command as RunnerCommand);
   }
