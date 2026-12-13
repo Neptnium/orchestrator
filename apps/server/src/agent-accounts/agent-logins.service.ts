@@ -21,6 +21,7 @@ import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { RunnerTls } from '../runner-tls/runner-tls.service.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { AgentLoginRow } from '../db/schema.js';
 import { SealedValueError } from '../environment/environment-cipher.js';
@@ -82,6 +83,7 @@ export class AgentLoginsService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(RunnerTls) private readonly runnerTls: RunnerTls,
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
     @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
     @Inject(LOGGER) logger: JsonLogger,
@@ -592,7 +594,7 @@ export class AgentLoginsService {
           image: this.config.sandbox.agentsImage,
           env: {
             ...this.config.sandbox.runnerEnv,
-            ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
+            ...this.runnerTls.environment(),
             ORCH_SANDBOX_ID: loginId,
             ORCH_RUNNER_TOKEN: token,
             [AGENT_LOGIN_ENV]: row.agent,

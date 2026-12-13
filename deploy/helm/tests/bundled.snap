@@ -93,6 +93,9 @@ spec:
     - name: http
       port: 3000
       targetPort: http
+    - name: runner-tls
+      port: 3443
+      targetPort: runner-tls
 
 ---
 # Source: orch/templates/server.yaml
@@ -144,6 +147,8 @@ spec:
           ports:
             - name: http
               containerPort: 3000
+            - name: runner-tls
+              containerPort: 3443
           envFrom:
             - secretRef:
                 name: "test-app-settings"
@@ -174,9 +179,11 @@ spec:
             - name: ORCH_KUBERNETES_SERVER_NAMESPACE
               value: "chart-app"
             - name: ORCH_KUBERNETES_SERVER_PORT
-              value: '3000'
+              value: '3443'
+            - name: ORCH_RUNNER_TLS_PORT
+              value: '3443'
             - name: ORCH_RUNNER_SERVER_URL
-              value: "ws://orch-chart.chart-app.svc:3000"
+              value: "wss://orch-chart.chart-app.svc:3443"
             - name: ORCH_KUBERNETES_VOLUME_MIB
               value: "4096"
             - name: ORCH_KUBERNETES_STORAGE_CLASS

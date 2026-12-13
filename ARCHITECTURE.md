@@ -132,10 +132,12 @@ belongs to the sandbox.
    stored, in `runner_tokens`, with its scopes and the sandbox's new
    generation), asks the `SandboxProvider` to create the volume and the compute unit
    (`orch-sbx-<id>`) with `ORCH_SERVER_URL`, `ORCH_SANDBOX_ID` and
-   `ORCH_RUNNER_TOKEN` in its environment, and starts it. Sandbox → `starting`.
-3. **Connect.** The runner dials `ws://server:3000/api/runner` with
-   `Authorization: Bearer <token>`, sends `hello` with the last seq it holds per
-   session, and receives `welcome` with the last seq the server stored per
+   `ORCH_RUNNER_TOKEN` in its environment, along with the internal TLS CA
+   certificate, and starts it. Sandbox → `starting`.
+3. **Connect.** The runner dials `wss://server:3443/api/runner`, verifies the
+   server certificate against the provisioned CA, and presents
+   `Authorization: Bearer <token>`. It sends `hello` with the last seq it holds
+   per session and receives `welcome` with the last seq the server stored per
    session. Sandbox → `running`. The server then sends every pending command.
 4. **Attach.** On the `attach` command the runner prepares the workspace
    (clones `repoUrl` into `/data/workspace` if given), starts the session's
@@ -808,7 +810,7 @@ Details, the metric list and a dashboard: docs/observability.md.
   - `GET /containers/json` through the proxy lists every container of the
     host (names and labels), not only sandboxes.
   - Sandboxes on the same network can reach each other. The runner channel
-    uses plaintext `ws://` by default. Peer-address checks rely on the
+    uses TLS by default. Peer-address checks rely on the
     Docker network and do not authenticate the process within a sandbox.
     Any process in the originating sandbox can use its runner token or
     relay requests through that sandbox.
@@ -869,13 +871,12 @@ Details, the metric list and a dashboard: docs/observability.md.
   sandbox row (a new container gets a new pair). The server never trusts a
   key from a request, so no other container on the sandbox network, whether
   it listens or rewrites traffic, can open a credential response or have one
-  sealed to its own key. The WebSocket commands are not authenticated end to
-  end, though: a container able to rewrite traffic (raw sockets) could
-  inject commands into a ready runner, whose agent can read its own
-  credential, so sandboxes created before the `NET_RAW` drop must be stopped
-  before the upgraded server starts (docs/real-agents.md, "Upgrading"). The
-  rest of the runner channel (the runner token, events, commands, git credentials, environment
-  values) is still clear text on the internal Docker network. The runner
+  sealed to its own key. TLS protects the WebSocket and runner HTTP routes,
+  including tokens, events, commands, git credentials and environment
+  values. The public CA is provisioned with the sandbox; the server uses
+  a CA supplied from secrets or one whose key is sealed in Postgres.
+  Legacy sandboxes can temporarily use plaintext in compatibility mode
+  (see [Runner channel TLS](docs/runner-tls.md)). The runner
   opens the answer, registers it for redaction before any Setup output is
   captured, and sets it in the agent process's environment only. It keeps it
   in memory: never in its own environment, its store, a log line or an
@@ -939,8 +940,9 @@ Details, the metric list and a dashboard: docs/observability.md.
     browser is a process of the sandbox and uses its network alone: the
     internet (in restricted egress mode, the allowed hosts through the
     egress proxy); what the agent serves inside the sandbox (`localhost`); the
-    server's port 3000 on the sandbox network (the runner's own way in: a
-    page without a login cookie gets the login page and the public API);
+    server's port 3000 on the sandbox network (a page without a login
+    cookie gets the login page and the public API) and the internal runner
+    TLS listener, which authenticates runner or model gateway credentials;
     other sandboxes on the same network (the known risk below); and the
     Docker host's own services where the engine gives containers a way to
     them (see "Known limitations"). It cannot reach the Docker socket proxy

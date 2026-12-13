@@ -54,6 +54,7 @@ export * from './public-api.js';
 export * from './redaction.js';
 export * from './reviews.js';
 export * from './runner.js';
+export * from './runner-tls.js';
 export * from './runner-tokens.js';
 export * from './automation-events.js';
 export * from './scheduled-automations.js';

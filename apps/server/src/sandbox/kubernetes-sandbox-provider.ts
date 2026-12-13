@@ -39,7 +39,7 @@ export interface KubernetesSandboxConfig {
   instanceId: string;
   /** Namespace of the server Pod that receives runner traffic. */
   serverNamespace: string;
-  /** TCP port of the server Pod itself. */
+  /** TCP port of the runner listener on the server Pod, used by the sandbox NetworkPolicy. */
   serverPort: number;
   /** Requested capacity of each workspace PVC in MiB. */
   volumeMiB: number;

@@ -138,6 +138,7 @@ import {
 } from './pull-requests/pull-requests.service.js';
 import { SessionActivityService } from './pull-requests/session-activity.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
+import { RunnerTls } from './runner-tls/runner-tls.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox/sandbox-provider.js';
 import { ProjectSandboxImages } from './sandbox/project-sandbox-images.service.js';
 import { RepositoryBuildContext } from './sandbox/repository-build-context.js';
@@ -316,6 +317,7 @@ export class AppModule {
         AutomationEventsService,
         AutomationRunsService,
         SandboxesService,
+        RunnerTls,
         GitCredentialsService,
         AgentAccountsService,
         AgentLoginsService,

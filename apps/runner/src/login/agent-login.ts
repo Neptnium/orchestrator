@@ -24,6 +24,7 @@ import {
   runnerAgentLoginPromptPath,
   runnerAgentLoginResultPath,
 } from '@app/protocol';
+import { readRunnerCa } from '../connection/runner-tls.js';
 import { agentEnvironment } from '../drivers/agent-process.js';
 import type { Logger } from '../log.js';
 import { secrets } from '../secrets.js';
@@ -43,6 +44,8 @@ import { secrets } from '../secrets.js';
 export interface AgentLoginConfig {
   /** Server base URL for HTTP (`http(s)://`). */
   serverUrl: string;
+  /** Installation CA certificate installed at process startup. */
+  caCertificate?: string;
   /** The sign-in id (`ORCH_SANDBOX_ID`). */
   loginId: string;
   /** Bearer token of the sign-in. Secret: never logged. */
@@ -156,6 +159,7 @@ export function loadAgentLoginConfig(env: NodeJS.ProcessEnv): AgentLoginConfig {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error('ORCH_SERVER_URL must be an http(s) or ws(s) URL');
   }
+  const caCertificate = readRunnerCa(env, url.href);
   const agentHome = env[AGENT_HOME_ENV] ?? AGENT_HOME_DIR;
   if (!agentHome.startsWith('/')) throw new Error(`${AGENT_HOME_ENV} must be an absolute path`);
   let command: string[] | undefined;
@@ -173,6 +177,7 @@ export function loadAgentLoginConfig(env: NodeJS.ProcessEnv): AgentLoginConfig {
   }
   return {
     serverUrl: url.origin + url.pathname.replace(/\/+$/, ''),
+    ...(caCertificate === undefined ? {} : { caCertificate }),
     loginId: loginId.data,
     runnerToken,
     agent: agent.data,

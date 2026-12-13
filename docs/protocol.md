@@ -4323,26 +4323,16 @@ What this protects against, and what it does not:
   active.** The sandbox's private key never crosses the network, so another
   container on the sandbox network, even one with raw sockets that captures
   or rewrites traffic, sees only ciphertext and cannot have the answer
-  sealed to a key of its own. The runner token travels in clear, so whoever
-  captures it can ask in the sandbox's place, but the answer opens only with
-  that sandbox's private key; it cannot be replayed to another session or
-  request either, and a changed byte fails the tag.
-- **The control channel is not.** The WebSocket commands are not
-  authenticated end to end on the plain channel: a peer that can rewrite
-  traffic could inject commands into a ready runner, whose agent runs as the
-  user that can read its own credential. That takes raw sockets, which no
-  sandbox created since `NET_RAW` was dropped (#60) has; older sandboxes
-  must be stopped before the upgraded server starts (docs/real-agents.md,
-  "Upgrading"), and no container with raw sockets may share the sandbox
-  network.
-- **What can read the container's environment can open it**: the sandbox's
-  own processes (the accepted risk of SEC-01: the agent can read its own
-  credential anyway) and whoever can `docker inspect` or `docker exec` the
-  container.
-- **The rest of the runner channel stays clear text** on the internal Docker
-  network by default (`ws://`, `http://`): the runner token, events,
-  commands, git credentials and environment values. TLS for the runner
-  channel is planned (ARCHITECTURE.md, "Planned next").
+  sealed to a key of its own. The credential cannot be replayed to another
+  session or request, and a changed byte fails the tag.
+- **The runner channel uses TLS by default.** Runners verify the
+  server with their provisioned public CA. TLS protects tokens, events,
+  commands, git credentials and environment values in transit. Older
+  sandboxes can still use their original plaintext endpoint in
+  compatibility mode. See [Runner channel TLS](runner-tls.md).
+- **What can read the container’s environment can open it.** This includes
+  the sandbox’s own processes and infrastructure operators with access to
+  the container.
 
 **When the runner asks.** Before Setup, at attach and again whenever it
 restarts the agent (runner restart recovery), so every value is registered

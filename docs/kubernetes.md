@@ -24,12 +24,12 @@ Kubernetes claims.
 | `ORCH_KUBERNETES_NAMESPACE`        | `default`              | Existing namespace for Pods, PVCs and NetworkPolicies.      |
 | `ORCH_KUBERNETES_KUBECONFIG`       | In-cluster credentials | Explicit kubeconfig file path. Its current context is used. |
 | `ORCH_KUBERNETES_SERVER_NAMESPACE` | Sandbox namespace      | Namespace of the server Pod.                                |
-| `ORCH_KUBERNETES_SERVER_PORT`      | `3000`                 | TCP port on the server Pod itself.                          |
+| `ORCH_KUBERNETES_SERVER_PORT`      | Runner listener port   | TCP port on the server Pod itself, normally `3443`.         |
 | `ORCH_KUBERNETES_STORAGE_CLASS`    | Cluster default        | StorageClass for the sandbox claims.                        |
 | `ORCH_KUBERNETES_VOLUME_MIB`       | `10240`                | Requested PVC size in MiB per sandbox.                      |
 | `ORCH_KUBERNETES_EGRESS_CIDRS`     | Empty                  | Comma-separated IP CIDRs for additional outbound TCP.       |
 | `ORCH_INSTANCE_ID`                 | `default`              | Unique installation label, limited to 63 characters.        |
-| `ORCH_RUNNER_SERVER_URL`           | `ws://server:3000`     | Direct server URL as seen from the sandbox Pod.             |
+| `ORCH_RUNNER_SERVER_URL`           | `wss://server:3443`    | Internal TLS URL as seen from the sandbox Pod.              |
 
 The provider applies `ORCH_SANDBOX_CPUS` (rounded to millicores) and
 `ORCH_SANDBOX_MEMORY_MB` as both CPU and memory requests and limits. Kubernetes
@@ -54,10 +54,12 @@ capacity if a hard workspace size limit is required.
 Label the server **Pod template** with `orch.role=server` and
 `orch.instance=<ORCH_INSTANCE_ID>`. Use its internal ClusterIP Service in
 `ORCH_RUNNER_SERVER_URL` and preserve the Pod's source IP to the server. The
-runner uses the same direct HTTP and WebSocket endpoint; forwarding headers,
+runner uses the same direct HTTPS and WebSocket endpoint; forwarding headers,
 ingress proxies and source NAT can prevent address verification. The server
 checks the direct socket peer against the IPs of the running sandbox Pod and
-verifies the runner token provisioned for that Pod.
+verifies the runner token provisioned for that Pod. The Pod receives the public
+CA certificate in its environment. To configure that CA or upgrade existing
+Pods gradually, see [Runner channel TLS](runner-tls.md).
 
 Each policy denies sandbox ingress and permits egress to the matching server
 Pods on the configured port and to `kube-system` DNS Pods labeled
@@ -182,6 +184,10 @@ run the application server and a disposable Postgres inside the cluster.
    YAML
    kubectl --context kind-orch-e10 -n orch-e10 rollout status deployment/postgres --timeout=5m
 
+   openssl rand -base64 32 | tr -d '\n' |
+     kubectl --context kind-orch-e10 -n orch-e10 create secret generic runner-settings \
+       --from-file=ORCH_ENVIRONMENT_KEY=/dev/stdin
+
    kubectl --context kind-orch-e10 -n orch-e10 apply -f - <<'YAML'
    apiVersion: v1
    kind: Service
@@ -190,7 +196,10 @@ run the application server and a disposable Postgres inside the cluster.
    spec:
      selector: { orch.role: server, orch.instance: kind-e10 }
      ports:
-       - port: 3000
+       - name: http
+         port: 3000
+       - name: runner-tls
+         port: 3443
    ---
    apiVersion: apps/v1
    kind: Deployment
@@ -210,6 +219,8 @@ run the application server and a disposable Postgres inside the cluster.
              imagePullPolicy: Never
              readinessProbe:
                httpGet: { path: /api/health, port: 3000 }
+             envFrom:
+               - secretRef: { name: runner-settings }
              env:
                - { name: ORCH_DATABASE_URL, value: 'postgres://postgres:local-kind-only@postgres:5432/postgres' }
                - { name: ORCH_SANDBOX_PROVIDER, value: kubernetes }
@@ -217,7 +228,7 @@ run the application server and a disposable Postgres inside the cluster.
                - { name: ORCH_KUBERNETES_VOLUME_MIB, value: '1024' }
                - { name: ORCH_INSTANCE_ID, value: kind-e10 }
                - { name: ORCH_SANDBOX_IMAGE, value: 'orch-sandbox:e10' }
-               - { name: ORCH_RUNNER_SERVER_URL, value: 'ws://server.orch-e10.svc.cluster.local:3000' }
+               - { name: ORCH_RUNNER_SERVER_URL, value: 'wss://server.orch-e10.svc.cluster.local:3443' }
    YAML
    kubectl --context kind-orch-e10 -n orch-e10 rollout status deployment/server --timeout=5m
    kubectl --context kind-orch-e10 -n orch-e10 port-forward service/server 3000:3000

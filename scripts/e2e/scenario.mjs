@@ -801,6 +801,13 @@ async function agentCredentialFlow(client) {
     details.Config.Env.some((entry) => entry.startsWith('ORCH_RUNNER_TOKEN=')),
     'docker inspect shows the container environment',
   );
+  assert(details.Config.Env.includes('ORCH_SERVER_URL=wss://server:3443'), 'runner dials TLS');
+  assert(
+    details.Config.Env.some((entry) =>
+      entry.startsWith('ORCH_RUNNER_CA_CERT=-----BEGIN CERTIFICATE-----'),
+    ),
+    'sandbox trusts the internal runner CA',
+  );
   assert(
     !details.Config.Env.some((entry) => entry.startsWith('CLAUDE_CODE_OAUTH_TOKEN=')),
     'no Claude token in the container environment',

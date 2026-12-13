@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { type IncomingMessage, type Server, STATUS_CODES } from 'node:http';
+import type { Server as HttpsServer } from 'node:https';
 import type { Duplex } from 'node:stream';
+import { TLSSocket } from 'node:tls';
 import { Inject, Injectable } from '@nestjs/common';
 import { SpanKind, trace } from '@opentelemetry/api';
 import {
@@ -199,21 +201,26 @@ export class RunnerGateway {
   }
 
   /**
-   * Starts accepting runner connections on the HTTP server's upgrade requests.
+   * Starts accepting runner connections and public browser upgrades.
    *
-   * @param server - The Node HTTP server Nest listens on.
+   * @param server - The public HTTP server Nest listens on.
+   * @param tlsServer - The internal runner HTTPS listener, if enabled.
    */
-  attach(server: Server): void {
-    server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+  attach(server: Server, tlsServer: HttpsServer | null = null): void {
+    const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
       // The whole handler is caught: any failure (a URL that does not parse,
       // a database error during authentication) closes this socket only.
-      this.handleUpgrade(request, socket, head).catch((error: unknown) => {
-        this.logger.warn('runner upgrade failed', {
-          error: error instanceof Error ? error.message : 'unknown error',
-        });
-        socket.destroy();
-      });
-    });
+      this.handleUpgrade(request, socket, head, request.socket instanceof TLSSocket).catch(
+        (error: unknown) => {
+          this.logger.warn('runner upgrade failed', {
+            error: error instanceof Error ? error.message : 'unknown error',
+          });
+          socket.destroy();
+        },
+      );
+    };
+    server.on('upgrade', upgrade);
+    tlsServer?.on('upgrade', upgrade);
     this.unsubscribe.push(
       this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
         const connection = this.connections.get(sandboxId);
@@ -315,6 +322,7 @@ export class RunnerGateway {
     request: IncomingMessage,
     socket: Duplex,
     head: Buffer,
+    secure: boolean,
   ): Promise<void> {
     // Until `ws` takes over, nobody listens for errors on the raw socket: a
     // client resetting the connection (common after a 401) would otherwise be
@@ -328,8 +336,13 @@ export class RunnerGateway {
     if (path !== RUNNER_WS_PATH) {
       // Another WebSocket of the server (the browser viewer stream): it added
       // its own error listener before answering that it takes the socket.
-      if (this.listener?.upgrade?.(request, socket, head) === true) socket.off('error', onError);
+      if (!secure && this.listener?.upgrade?.(request, socket, head) === true)
+        socket.off('error', onError);
       else socket.destroy();
+      return;
+    }
+    if (!secure && this.config.sandbox.runnerTls?.required === true) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
     const auth = await this.sandboxes

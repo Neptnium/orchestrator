@@ -54,6 +54,19 @@ describe('loadConfigFromEnv', () => {
     }
   });
 
+  it('fails closed for a provisioned CA with a plaintext URL or invalid PEM', () => {
+    expect(() => loadConfigFromEnv({ ...valid, ORCH_RUNNER_CA_CERT: 'invalid' })).toThrow(
+      /requires a wss:\/\/ or https:\/\/ ORCH_SERVER_URL/,
+    );
+    expect(() =>
+      loadConfigFromEnv({
+        ...valid,
+        ORCH_SERVER_URL: 'wss://server:3443',
+        ORCH_RUNNER_CA_CERT: 'invalid',
+      }),
+    ).toThrow(/must be a PEM CA certificate/);
+  });
+
   it('uses the same detach and cleanup defaults as the Compose example', () => {
     const example = parseEnv(
       readFileSync(new URL('../../../deploy/compose/.env.example', import.meta.url), 'utf8'),

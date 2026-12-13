@@ -82,9 +82,10 @@ a configuration error naming the missing one.
 ### Encryption key
 
 Project environment values and source control connections (GitHub, GitLab)
-are stored encrypted with `ORCH_ENVIRONMENT_KEY`. Without it the server
-starts, logs a warning and stores neither. On a new installation, set it
-before connecting GitHub or GitLab, from the repository root. The file is
+are stored encrypted with `ORCH_ENVIRONMENT_KEY`. The server also uses it to
+seal the internal runner CA signing key unless you supply a CA. On a new
+installation, set the key from the repository root. See
+[Runner channel TLS](docs/runner-tls.md) for existing sandboxes and external CAs. The file is
 made readable by you only first, and each step runs only if the one before
 it succeeded:
 

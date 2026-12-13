@@ -63,6 +63,7 @@ export function testConfig(databaseUrl: string, overrides: Record<string, string
     ORCH_DATABASE_URL: databaseUrl,
     ORCH_LISTEN_HOST: '127.0.0.1',
     ORCH_LISTEN_PORT: '0',
+    ORCH_RUNNER_TLS_MODE: 'off',
     ORCH_LOG_LEVEL: 'error',
     ORCH_ADMIN_EMAIL: ADMIN_EMAIL,
     ORCH_ADMIN_PASSWORD: ADMIN_PASSWORD,
@@ -288,6 +289,7 @@ export class FakeRunner {
     private readonly serverUrl: string,
     readonly sandboxId: string,
     private readonly token: string,
+    private readonly ca?: string,
   ) {}
 
   /** Connects and completes hello/welcome. */
@@ -298,6 +300,7 @@ export class FakeRunner {
     this.welcome = null;
     const socket = new WebSocket(`${this.serverUrl.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
       headers: { authorization: `Bearer ${this.token}` },
+      ca: this.ca,
     });
     this.socket = socket;
     socket.on('message', (data) => {

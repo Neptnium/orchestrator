@@ -4,11 +4,12 @@ import 'reflect-metadata';
 import { existsSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { TLSSocket } from 'node:tls';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ARTIFACT_UPLOAD_TIMEOUT_MS } from '@app/protocol';
 import cookieParser from 'cookie-parser';
-import express, { type NextFunction, type Request, type Response } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { Server } from 'node:http';
 import { AgentAccountsService } from './agent-accounts/agent-accounts.service.js';
 import { AgentLoginsService } from './agent-accounts/agent-logins.service.js';
@@ -47,6 +48,7 @@ import type { ReviewInputs } from './reviews/review-inputs.js';
 import { ReviewReconciler } from './reviews/review-reconciler.js';
 import { PullRequestSyncService } from './pull-requests/pull-request-sync.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
+import { RunnerTls } from './runner-tls/runner-tls.service.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { IssueCommentDelivery } from './issue-trackers/issue-comment-delivery.service.js';
@@ -75,6 +77,8 @@ export interface RunningServer {
   url: string;
   /** URL of the separate metrics listener (`ORCH_METRICS_PORT`), or null when there is none. */
   metricsUrl: string | null;
+  /** Local URL of the internal HTTPS listener, or null when disabled. */
+  runnerTlsUrl: string | null;
   /** Stops accepting work, closes connections and the database pool. */
   close(): Promise<void>;
 }
@@ -125,6 +129,20 @@ export async function startServer(
   if (config.metrics !== null || config.tracing !== null) {
     app.use(httpObservability(config.metrics === null ? null : app.get(Metrics)));
   }
+  app.use((request: Request, response: Response, next: NextFunction) => {
+    const runnerRoute =
+      /^\/api\/runner(?:\/|$)/i.test(request.path) || ModelGatewayService.handles(request.url);
+    if (request.socket instanceof TLSSocket) {
+      if (!runnerRoute) {
+        response.sendStatus(404);
+        return;
+      }
+    } else if (runnerRoute && config.sandbox.runnerTls?.required === true) {
+      response.status(403).json({ message: 'Runner TLS required' });
+      return;
+    }
+    next();
+  });
   app.use((_request: Request, response: Response, next: NextFunction) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
@@ -158,7 +176,20 @@ export async function startServer(
     else parseJson(req, res, next);
   });
 
-  await migrateToLatest(app.get<Db>(DATABASE));
+  const db = app.get<Db>(DATABASE);
+  const runnerTls = app.get(RunnerTls);
+  let tlsServer: Awaited<ReturnType<RunnerTls['prepare']>> = null;
+  let runnerTlsUrl: string | null;
+  try {
+    await migrateToLatest(db);
+    tlsServer = await runnerTls.prepare(app.getHttpAdapter().getInstance() as Express);
+    runnerTlsUrl = await runnerTls.listen(tlsServer);
+  } catch (error) {
+    await runnerTls.close(tlsServer).catch(() => undefined);
+    await app.close();
+    await db.destroy();
+    throw error;
+  }
   const servers = app.get(ServerInstances);
   await servers.register();
   await app.get(AuthService).seedAdmin();
@@ -204,7 +235,7 @@ export async function startServer(
   server.requestTimeout = ARTIFACT_UPLOAD_TIMEOUT_MS;
   await app.listen(config.listenPort, config.listenHost);
   const gateway = app.get(RunnerGateway);
-  gateway.attach(server);
+  gateway.attach(server, tlsServer);
   const blobCleanup = app.get(BlobCleanupService);
   blobCleanup.start();
   const issueComments = app.get(IssueCommentDelivery);
@@ -231,10 +262,12 @@ export async function startServer(
     app,
     url,
     metricsUrl,
+    runnerTlsUrl,
     close: () => {
       closing ??= (async () => {
         await metricsEndpoint.stop();
         gateway.close();
+        await runnerTls.close(tlsServer);
         sandboxes.stop();
         agentLogins.stop();
         grantBackfillAbort.abort();
@@ -251,7 +284,7 @@ export async function startServer(
         // SSE responses never end on their own.
         server.closeAllConnections();
         await app.close();
-        await app.get<Db>(DATABASE).destroy();
+        await db.destroy();
       })();
       return closing;
     },
