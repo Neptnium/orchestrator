@@ -399,6 +399,7 @@ export interface AgentHostTurnsTable {
   prompt: string;
   checkpoint: string | null;
   host_id: string | null;
+  catalog_ready: Generated<boolean>;
   expires_at: Date;
   step: ColumnType<HostedStep | null, string | null, string | null>;
   answer: ColumnType<HostedToolAnswer | null, string | null, string | null>;

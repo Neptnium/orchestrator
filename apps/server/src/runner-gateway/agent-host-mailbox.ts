@@ -81,6 +81,7 @@ export class AgentHostMailbox {
           prompt: request.text,
           checkpoint: request.checkpoint,
           host_id: null,
+          catalog_ready: false,
           expires_at: claimDeadline,
           step: null,
           answer: null,
@@ -196,13 +197,23 @@ export class AgentHostMailbox {
           .executeTakeFirst();
         if (turn === undefined) return { reply: inactive };
 
-        if (request.action === 'step' && turn.step !== null) {
+        if (request.action === 'ready' && (turn.driver !== 'claude-code' || turn.step !== null)) {
+          return { reply: inactive };
+        }
+        if (
+          request.action === 'step' &&
+          (turn.step !== null ||
+            (turn.driver === 'claude-code' &&
+              !turn.catalog_ready &&
+              request.step.kind !== 'failed'))
+        ) {
           return { reply: inactive };
         }
         await tx
           .updateTable('agent_host_turns')
           .set({
             expires_at: leaseDeadline,
+            ...(request.action === 'ready' && { catalog_ready: true }),
             ...(request.action === 'step' && { step: JSON.stringify(request.step), answer: null }),
           })
           .where('session_id', '=', turn.session_id)

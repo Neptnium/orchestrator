@@ -821,7 +821,12 @@ its answer. The current runner generation and socket ID fence every exchange.
 Only a session configured for hosted execution with an eligible driver can start a mailbox.
 Experimental Claude claims require an enabled host capability and the TLS listener.
 The claim reply can carry a model gateway token bound to the host peer and lease.
-The token stays off the sandbox channel.
+The token stays off the sandbox channel. Before sending a tool or a successful
+terminal step, the Claude supervisor sends `action: "ready"` with the session
+and turn IDs after checking the CLI's effective tool catalog. This marks only
+the current host lease ready. The model gateway holds an early request for up
+to two seconds for readiness and refuses any request without it. A startup
+failure can be sent without readiness.
 
 Mailboxes hold at most one tool step and its bounded result per session.
 Postgres makes them visible across server instances, and the gateway clears

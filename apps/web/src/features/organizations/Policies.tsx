@@ -168,7 +168,9 @@ function PolicyForm({
                 value={mode}
                 defaultChecked={settings.allowedAgentExecutionModes?.includes(mode)}
               />
-              {mode === 'in_sandbox' ? 'In sandbox' : 'Agent host'}
+              {mode === 'in_sandbox'
+                ? 'In sandbox'
+                : 'Agent host (experimental, not verified against the real agent)'}
             </label>
           ))}
         </RestrictList>

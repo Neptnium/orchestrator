@@ -51,6 +51,15 @@ export const HostedStepSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('failed'), reason: z.string().max(256).optional() }),
 ]);
 
+/** Output of the isolated process. Readiness is consumed by the host supervisor. */
+export const HostedProcessStepSchema = z.union([
+  HostedStepSchema,
+  z.object({ kind: z.literal('ready') }),
+]);
+
+/** A readiness signal, workspace tool call, or terminal result from an isolated process. */
+export type HostedProcessStep = z.infer<typeof HostedProcessStepSchema>;
+
 /** A tool call or terminal reply from the host. */
 export type HostedStep = z.infer<typeof HostedStepSchema>;
 
@@ -101,6 +110,7 @@ export const HostedSandboxReplySchema = z.object({
 export const HostedHostMessageSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('claim'), claude: z.literal(true).optional() }),
   z.object({ action: z.literal('poll'), ...turn }),
+  z.object({ action: z.literal('ready'), ...turn }),
   z.object({ action: z.literal('step'), ...turn, step: HostedStepSchema }),
 ]);
 

@@ -1101,7 +1101,9 @@ Details, the metric list and a dashboard: docs/observability.md.
   host service, while its tools execute in the session sandbox. The sandbox
   receives neither an agent credential grant nor a CLI account mount. The fake
   needs no model credential. Experimental Claude uses a credential bound
-  to the active host lease at the model gateway. Its real CLI remains
+  to the active host lease at the model gateway. The host checks the CLI's
+  effective tool catalog before authorizing that lease for provider requests
+  or forwarding workspace calls. Its real CLI remains
   unverified in hosted mode.
   See docs/real-agents.md and docs/protocol.md, "Agent credential", "Model
   gateway" and "Agent accounts".

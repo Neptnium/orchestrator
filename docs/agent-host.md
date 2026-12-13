@@ -72,39 +72,75 @@ The Claude adapter runs in a private turn home. The launcher grants access
 only to that home and the immutable runtime files. A second Landlock ruleset
 applies to the native Claude process, narrowing executable access to the
 pinned binary and its loader. A syscall filter blocks the cross-process
-memory inspection interfaces. The child cannot start a host shell. CLAUDE.md,
-project configuration, plugins, and hooks are excluded from the launched
-session. The prompt is passed as text with a fixed prefix, and the CLI's slash
-commands are disabled. The host-provided MCP server offers `shell`, `read`,
-`write`, `edit`, `search`, and `list`. Every call goes to the sandbox.
-Sandbox permissions still govern shell and file edits.
+memory inspection interfaces. Homes for concurrent turns are siblings, and
+neither ruleset grants access to the parent directory or another turn's home.
+The host kills the process group and deletes the private home at turn end.
+
+| Claude capability                    | Hosted configuration                                                                                                                                                                                                                                                        |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Built-in tools                       | `options.tools: []` removes the native catalog, including Bash, file tools, search, WebFetch, WebSearch, and Agent. `ENABLE_TOOL_SEARCH=false` loads the six workspace MCP tools upfront. [Tool search settings](https://code.claude.com/docs/en/mcp#configure-tool-search) |
+| Settings and repository instructions | `settingSources: []` excludes user, project and local settings. The adapter starts in an empty private home with no repository mount, `CLAUDE.md`, or endpoint-managed settings file.                                                                                       |
+| Hooks                                | `disableAllHooks: true` disables configured hooks. The adapter's own SDK callbacks track ACP events and MCP tool IDs. Their code is part of the pinned runtime and any callback runs within the same confinement.                                                           |
+| Slash commands                       | `--disable-slash-commands` disables CLI slash dispatch. A fixed prefix makes the ACP prompt plain text even when the user message starts with a slash.                                                                                                                      |
+| Subagents, plugins and skills        | `agents: {}`, `plugins: []` and `skills: []` supply no extensions. The catalog excludes the Agent and Skill tools, so an advertised built-in agent definition cannot be invoked.                                                                                            |
+| Local MCP configuration              | `strictMcpConfig: true` admits only the supplied workspace declaration. The ACP client implements no filesystem or terminal methods. [Agent SDK options](https://code.claude.com/docs/en/agent-sdk/typescript#options)                                                      |
+
+In the pinned packages, `@agentclientprotocol/claude-agent-acp/dist/v1/acp-agent.js:8383`
+selects the explicit tool list and `:3444` forwards filtered raw SDK messages.
+`@anthropic-ai/claude-agent-sdk/sdk.d.ts:6961` defines the effective first-turn
+`system/init` catalog. The host checks that it reports exactly the six
+workspace MCP tools, the connected workspace server, the expected executable
+version and private working directory, and empty skill and plugin lists. A
+missing or unexpected catalog fails the turn before workspace tools or a
+model request can proceed.
+
+The host-provided MCP server offers `shell`, `read`, `write`, `edit`,
+`search`, and `list`. Every call goes to the sandbox. Sandbox permissions
+still govern shell and file edits.
 
 The server issues Claude one model gateway token per live host lease. It
 binds the token to the authenticated TLS peer, session, sandbox generation,
-and host connection. The supervisor passes it to the confined process.
+and host connection. The supervisor passes it to the confined process in
+memory and the adapter supplies it to the CLI through its environment.
 The lease is checked at the model gateway on requests and while they run.
 The Anthropic API key stays at the server. Subscription credentials are
 unavailable in hosted mode.
 
 ### Manual verification for the owner
 
-On a compatible Linux host with runner TLS and an Anthropic model gateway
-configured, enable experimental Claude and start a Claude Code session in
-a test project. Ask it to list and search the checkout, read a fixture,
-create and edit a scratch file, then run `pwd`. Approve the write, edit and
-shell prompts individually. Confirm each operation appears as a workspace
-MCP tool and `pwd` reports the sandbox checkout. Try a read with an absolute
-host path and verify that the workspace tool rejects it. Deny a second write
-and confirm the scratch file does not change. Check that the normal model
-gateway meters the turn. Stop or sleep the sandbox, then verify that another
-turn uses a fresh host process and uses the saved conversation context.
+1. On a Landlock-capable Linux host with runner TLS and an Anthropic model
+   gateway route, enable experimental Claude and start a Claude Code session
+   in a test project set to **Agent host**.
+2. Ask Claude to list the checkout, search for a known string, read the
+   matching file, write and edit a scratch file, and run `pwd`. Approve the
+   edits and command. Check that the timeline records each operation, `pwd`
+   identifies the sandbox checkout, and the model gateway records the turn.
+   Ask it to read `/etc/passwd` via the workspace read tool and deny a second
+   scratch-file write. Check that the read is rejected and the file is unchanged.
+3. Let the sandbox sleep, then ask Claude what it wrote. Check that the
+   sandbox wakes and the new host process uses the previous context.
+
+The same Linux host can exercise the OS boundary independently of Claude.
+Build the `agent-host-claude` target with the tag `agent-host-claude:test`.
+From the repository root, run the launcher against the scripted fixture.
+It proves that a confined process can write its own home, while a sibling
+home's marker and a host shell both fail with `EACCES`. Exit 125 means the
+kernel or container policy does not provide the required confinement.
+
+```sh
+docker run --rm --label orch.managed=true --network none \
+  --cap-drop ALL --security-opt no-new-privileges --read-only \
+  --tmpfs /tmp:rw,mode=1777 \
+  --mount "type=bind,source=$PWD/apps/runner/test/fixtures/hosted-confinement.mjs,target=/opt/runner/runner.mjs,readonly" \
+  agent-host-claude:test
+```
 
 ## Tool latency
 
 In the two-replica Postgres integration test on one machine, a hosted
-workspace list took 70.7 ms from issuing the tool to receiving the result.
+workspace list took 79.4 ms from issuing the tool to receiving the result.
 A direct directory listing on the same workspace took 0.1 ms. The added
-time for that sample was about 71 ms, including the workspace adapter,
+time for that sample was about 79 ms, including the workspace adapter,
 gateway checks and both polling intervals. A preceding run measured a
 125.3 ms hosted round trip. Human approval and command runtime are separate
 from that list measurement.
@@ -128,16 +164,16 @@ sandbox fences the host out of the mailbox. In both cases a later turn can
 use a fresh process. Interrupted tools are never replayed automatically.
 The host destroys a child and its home after its turn. The sandbox can
 then sleep normally. Wake retains the workspace and timeline, and the
-next turn creates a fresh host process and supplies the fake conversation checkpoint.
+next turn creates a fresh host process and supplies the conversation checkpoint.
 
-| Feature            | Behavior in hosted fake sessions                                                                                                                            |
+| Feature            | Behavior in hosted sessions                                                                                                                                 |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Live browser       | The browser and viewer remain sandbox-owned. A `browse https://…` prompt requests the sandbox's `orch-browser open` command with normal approval.           |
+| Live browser       | The browser and viewer remain sandbox-owned. A sandbox command can call `orch-browser open` with normal approval. The fake accepts `browse https://…`.      |
 | Project scripts    | Setup, cleanup, and command cues execute in the sandbox.                                                                                                    |
 | Files panel        | Listings, previews, and change summaries still use the sandbox checkout.                                                                                    |
 | Idle stop and wake | The existing sandbox lifecycle applies. Hosted processes are already stopped between turns.                                                                 |
 | Session handoff    | The existing ownership and continuation flows apply. In-place handoff happens between turns. A continuation uses the receiving project's current selection. |
-| Model gateway      | The fake has no provider calls. Hosted provider credentials and model gateway use require a supported real driver.                                          |
+| Model gateway      | The fake has no provider calls. Experimental Claude uses the Anthropic route with a per-turn gateway token.                                                 |
 
 The hosted fake's script covers tool transport. Its sandbox-only fixture
 flows for reviews, orchestrator tools and attachments are outside this script.

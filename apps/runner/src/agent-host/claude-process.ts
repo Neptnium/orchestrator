@@ -8,6 +8,7 @@ import {
   HostedToolAnswerSchema,
   HostedTurnInputSchema,
   ModelGatewayTokenSchema,
+  type HostedProcessStep,
   type HostedStep,
   type HostedTool,
 } from '@app/protocol';
@@ -20,6 +21,26 @@ export const HOST_CONFINEMENT = '/opt/runner/orch-agent-confine';
 
 const CLAUDE_ADAPTER =
   '/opt/agent-cli/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js';
+const workspaceTools = ['list', 'read', 'write', 'edit', 'search', 'shell'].map(
+  (name) => `mcp__workspace__${name}`,
+);
+const ToolReport = z.object({
+  sessionId: z.string(),
+  message: z.object({
+    type: z.literal('system'),
+    subtype: z.literal('init'),
+    claude_code_version: z.literal('2.1.341'),
+    cwd: z.string(),
+    tools: z.array(z.string()),
+    mcp_servers: z.tuple([
+      z.object({ name: z.literal('workspace'), status: z.literal('connected') }),
+    ]),
+    skills: z.tuple([]),
+    plugins: z.tuple([]),
+  }),
+});
+const toolReportError = 'Hosted Claude could not verify that only sandbox MCP tools are enabled.';
+
 const options = {
   tools: [],
   settingSources: [],
@@ -29,9 +50,7 @@ const options = {
   strictMcpConfig: true,
   allowDangerouslySkipPermissions: false,
   settings: { disableAllHooks: true },
-  allowedTools: ['list', 'read', 'write', 'edit', 'search', 'shell'].map(
-    (name) => `mcp__workspace__${name}`,
-  ),
+  allowedTools: workspaceTools,
   persistSession: false,
   extraArgs: { 'disable-slash-commands': null },
 } as const;
@@ -42,15 +61,17 @@ const input = HostedTurnInputSchema.extend({
   gatewayUrl: z.url(),
 });
 
-function send(step: HostedStep): void {
+function send(step: HostedProcessStep): void {
   process.stdout.write(JSON.stringify(step) + '\n');
 }
 
 /**
  * Runs a single experimental Claude turn inside the Linux confinement launcher.
  * Project settings, files, shell, and MCP commands are never sourced here.
+ *
+ * @param adapter - The immutable ACP adapter entry point.
  */
-export async function runHostedClaudeProcess(): Promise<void> {
+export async function runHostedClaudeProcess(adapter = CLAUDE_ADAPTER): Promise<void> {
   const home = process.env.HOME;
   if (home === undefined || process.env.ORCH_AGENT_HOST_NATIVE !== '1') {
     throw new Error('Hosted Claude requires the Linux confinement launcher');
@@ -65,7 +86,7 @@ export async function runHostedClaudeProcess(): Promise<void> {
       throw new Error('Hosted Claude requires TLS');
     secrets.add(turn.credential);
 
-    const child = spawn(process.execPath, [CLAUDE_ADAPTER], {
+    const child = spawn(process.execPath, [adapter], {
       cwd: home,
       env: {
         HOME: home,
@@ -77,6 +98,7 @@ export async function runHostedClaudeProcess(): Promise<void> {
         CLAUDE_CONFIG_DIR: home,
         CLAUDE_CODE_EXECUTABLE: HOST_CONFINEMENT,
         ORCH_AGENT_HOST_NATIVE: '1',
+        ENABLE_TOOL_SEARCH: 'false',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         DISABLE_AUTOUPDATER: '1',
       },
@@ -109,15 +131,28 @@ export async function runHostedClaudeProcess(): Promise<void> {
     child.on('exit', disconnect);
     child.stdin.on('error', disconnect);
     try {
-      send(await runClaudeAcpTurn(target, home, turn, forward, stopped.signal));
+      send(
+        await runClaudeAcpTurn(
+          target,
+          home,
+          turn,
+          forward,
+          () => {
+            send({ kind: 'ready' });
+          },
+          stopped.signal,
+        ),
+      );
     } finally {
       child.kill('SIGKILL');
     }
-  } catch {
+  } catch (error) {
     send({
       kind: 'failed',
       reason:
-        'Hosted Claude initialization or turn failed. Check the host and model gateway configuration.',
+        error instanceof Error && error.message === toolReportError
+          ? toolReportError
+          : 'Hosted Claude initialization or turn failed. Check the host and model gateway configuration.',
     });
   } finally {
     lines.close();
@@ -132,6 +167,7 @@ export async function runHostedClaudeProcess(): Promise<void> {
  * @param home - The turn's empty private directory.
  * @param turn - The prompt, chosen model, and bounded previous context.
  * @param forward - The current turn's relay to the sandbox.
+ * @param ready - Authorizes the model gateway once the CLI reports the expected tool catalog.
  * @param signal - Aborted when the adapter disconnects.
  * @returns The final assistant text and conversation checkpoint.
  */
@@ -143,22 +179,53 @@ export async function runClaudeAcpTurn(
     tool: HostedTool,
     signal: AbortSignal,
   ) => Promise<z.infer<typeof HostedToolAnswerSchema>>,
+  ready: () => void,
   signal: AbortSignal,
 ): Promise<Extract<HostedStep, { kind: 'done' }>> {
   signal.throwIfAborted();
   const mcp = new McpOverAcpProvider();
   let sessionId: string | undefined;
   let live = false;
+  let verified = false;
   let text = '';
+  let acceptReport = () => {};
+  let rejectReport = () => {};
+  const report = new Promise<void>((resolve, reject) => {
+    acceptReport = resolve;
+    rejectReport = () => {
+      reject(new Error(toolReportError));
+    };
+  });
+  void report.catch(() => undefined);
   const app = acp
     .client({ name: 'orch-agent-host' })
     .onRequest(acp.methods.client.mcp.message, mcp.handleRequest)
     .onRequest(acp.methods.client.session.requestPermission, () => ({
       outcome: { outcome: 'cancelled' as const },
     }))
+    .onNotification('_claude/sdkMessage', z.unknown(), ({ params }) => {
+      const received = ToolReport.safeParse(params);
+      if (
+        !live ||
+        verified ||
+        !received.success ||
+        received.data.sessionId !== sessionId ||
+        received.data.message.cwd !== home ||
+        received.data.message.tools.length !== workspaceTools.length ||
+        workspaceTools.some((name) => !received.data.message.tools.includes(name))
+      ) {
+        verified = false;
+        rejectReport();
+        connection.close();
+        return;
+      }
+      verified = true;
+      ready();
+      acceptReport();
+    })
     .onNotification(acp.methods.client.session.update, ({ params }) => {
       if (
-        live &&
+        verified &&
         sessionId === params.sessionId &&
         params.update.sessionUpdate === 'agent_message_chunk' &&
         params.update.content.type === 'text'
@@ -178,7 +245,7 @@ export async function runClaudeAcpTurn(
     admit: (request) => {
       if (
         request.method === 'tools/call' &&
-        (!live || (request.sessionId !== undefined && request.sessionId !== sessionId))
+        (!verified || (request.sessionId !== undefined && request.sessionId !== sessionId))
       ) {
         request.rejectSession();
       }
@@ -192,19 +259,24 @@ export async function runClaudeAcpTurn(
     if (initialized.agentCapabilities?.mcpCapabilities?.acp !== true) {
       throw new Error('Claude ACP did not advertise MCP-over-ACP');
     }
-    const session = await connection.agent.request(acp.methods.agent.session.new, {
-      cwd: home,
-      mcpServers: [registration.declaration],
-      _meta: {
-        claudeCode: {
-          options: { ...options, ...(turn.model === null ? {} : { model: turn.model }) },
+    const session = await connection.agent
+      .request(acp.methods.agent.session.new, {
+        cwd: home,
+        mcpServers: [registration.declaration],
+        _meta: {
+          claudeCode: {
+            options: { ...options, ...(turn.model === null ? {} : { model: turn.model }) },
+            emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
+          },
         },
-      },
-    });
+      })
+      .catch(() => {
+        throw new Error(toolReportError);
+      });
     sessionId = z.object({ sessionId: z.string().min(1) }).parse(session).sessionId;
     live = true;
     const history = turn.checkpoint === null ? '' : `\nRecent conversation:\n${turn.checkpoint}\n`;
-    await connection.agent.request(acp.methods.agent.session.prompt, {
+    const prompt = connection.agent.request(acp.methods.agent.session.prompt, {
       sessionId,
       prompt: [
         {
@@ -213,6 +285,17 @@ export async function runClaudeAcpTurn(
         },
       ],
     });
+    const timeout = setTimeout(rejectReport, 10_000);
+    try {
+      await Promise.all([
+        report,
+        prompt.finally(() => {
+          if (!verified) rejectReport();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
     const redacted = secrets.redact(text);
     return {
       kind: 'done',

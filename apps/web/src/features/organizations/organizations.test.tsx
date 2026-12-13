@@ -100,6 +100,7 @@ describe('organization settings', () => {
       },
     });
     await waitFor(() => hasText('All project settings comply.'));
+    expect(hasText('Agent host (experimental, not verified against the real agent)')).toBe(true);
     const checkbox = document.querySelector<HTMLInputElement>('input[name="restrictEgress"]');
     if (checkbox === null) throw new Error('Missing restricted egress checkbox');
     click(checkbox);

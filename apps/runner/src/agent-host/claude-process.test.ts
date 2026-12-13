@@ -32,6 +32,7 @@ it('disables local tools and routes only the declared workspace MCP calls', asyn
       expect(params.cwd).toBe('/isolated');
       expect(params._meta).toMatchObject({
         claudeCode: {
+          emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
           options: {
             tools: [],
             settingSources: [],
@@ -74,6 +75,42 @@ it('disables local tools and routes only the declared workspace MCP calls', asyn
         'shell',
         'write',
       ]);
+      await expect(
+        client.request(acp.methods.client.fs.readTextFile, {
+          sessionId: params.sessionId,
+          path: '/another-home/token',
+        }),
+      ).rejects.toMatchObject({ code: -32601 });
+      await expect(
+        client.request(acp.methods.client.terminal.create, {
+          sessionId: params.sessionId,
+          command: 'sh',
+        }),
+      ).rejects.toMatchObject({ code: -32601 });
+      await expect(
+        mcp.request(
+          client,
+          workspace.serverId,
+          'tools/call',
+          { name: 'list' },
+          {
+            sessionId: params.sessionId,
+          },
+        ),
+      ).rejects.toThrow();
+      await client.notify('_claude/sdkMessage', {
+        sessionId: params.sessionId,
+        message: {
+          type: 'system',
+          subtype: 'init',
+          claude_code_version: '2.1.341',
+          cwd: '/isolated',
+          tools: listed.result.tools.map(({ name }) => `mcp__workspace__${name}`),
+          mcp_servers: [{ name: 'workspace', status: 'connected' }],
+          skills: [],
+          plugins: [],
+        },
+      });
       await expect(
         mcp.request(
           client,
@@ -129,10 +166,60 @@ it('disables local tools and routes only the declared workspace MCP calls', asyn
         calls.push(tool);
         return Promise.resolve({ callId: randomUUID(), ok: true, output: 'Sandbox README' });
       },
+      () => undefined,
       new AbortController().signal,
     );
     expect(calls).toEqual([{ kind: 'read', path: 'README.md' }]);
     expect(result).toMatchObject({ kind: 'done', text: 'Read it.' });
+  } finally {
+    app.close();
+  }
+});
+
+it.each(['Bash', 'missing'])('fails closed with a %s tool report', async (unexpected) => {
+  const toClient = new TransformStream<acp.AnyMessage, acp.AnyMessage>();
+  const toAgent = new TransformStream<acp.AnyMessage, acp.AnyMessage>();
+  const app = acp
+    .agent()
+    .onRequest(acp.methods.agent.initialize, () => ({
+      protocolVersion: acp.PROTOCOL_VERSION,
+      agentCapabilities: { mcpCapabilities: { acp: true } },
+    }))
+    .onRequest(acp.methods.agent.session.new, () => ({ sessionId: 'session' }))
+    .onRequest(acp.methods.agent.session.prompt, async ({ client }) => {
+      if (unexpected !== 'missing') {
+        await client.notify('_claude/sdkMessage', {
+          sessionId: 'session',
+          message: {
+            type: 'system',
+            subtype: 'init',
+            claude_code_version: '2.1.341',
+            cwd: '/isolated',
+            tools: [unexpected],
+            mcp_servers: [{ name: 'workspace', status: 'connected' }],
+            skills: [],
+            plugins: [],
+          },
+        });
+      }
+      return { stopReason: 'end_turn' as const };
+    })
+    .connect({ readable: toAgent.readable, writable: toClient.writable });
+  try {
+    await expect(
+      runClaudeAcpTurn(
+        { readable: toClient.readable, writable: toAgent.writable },
+        '/isolated',
+        { text: 'hello', model: null, checkpoint: null },
+        () => {
+          throw new Error('Unexpected sandbox tool');
+        },
+        () => {
+          throw new Error('Unexpected authorization');
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('could not verify that only sandbox MCP tools are enabled');
   } finally {
     app.close();
   }

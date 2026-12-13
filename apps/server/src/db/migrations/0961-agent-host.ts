@@ -24,6 +24,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       prompt text not null,
       checkpoint text,
       host_id uuid,
+      catalog_ready boolean not null default false,
       expires_at timestamptz not null,
       step jsonb,
       answer jsonb

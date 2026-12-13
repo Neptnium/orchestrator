@@ -1,13 +1,14 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcessByStdio } from 'node:child_process';
 import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import {
   AGENT_HOST_WS_PATH,
-  HostedStepSchema,
+  HostedProcessStepSchema,
   modelGatewayBaseUrl,
   type HostedHostMessage,
   type ServerMessage,
@@ -21,8 +22,23 @@ import { HOST_CONFINEMENT } from './claude-process.js';
 type Reply = Extract<ServerMessage, { type: 'agent_host.host_reply' }>;
 type Turn = NonNullable<Reply['turn']>;
 
-/** Runs one agent host connection and its isolated agent process. */
-class AgentHost {
+type LaunchClaude = (
+  home: string,
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+) => ChildProcessByStdio<Writable, Readable, null>;
+
+const launchConfinedClaude: LaunchClaude = (home, env, signal) =>
+  spawn(HOST_CONFINEMENT, [], {
+    cwd: home,
+    env,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'ignore'],
+    signal,
+  });
+
+/** Runs one agent host connection and supervises its isolated agent process. */
+export class AgentHost {
   private readonly connection: ServerConnection;
   private online = false;
   private receive: ((reply: Reply | null) => void) | null = null;
@@ -33,6 +49,7 @@ class AgentHost {
     private readonly entry: string,
     private readonly log: Logger,
     private readonly claude: boolean,
+    private readonly launchClaude: LaunchClaude = launchConfinedClaude,
   ) {
     this.connection = new ServerConnection({
       url,
@@ -139,25 +156,19 @@ class AgentHost {
       env.NODE_EXTRA_CA_CERTS = ca;
       env.SSL_CERT_FILE = ca;
     }
-    const child = spawn(
-      claude ? HOST_CONFINEMENT : process.execPath,
-      claude
-        ? []
-        : [
+    const child = claude
+      ? this.launchClaude(home, env, processSignal)
+      : spawn(
+          process.execPath,
+          [
             '--permission',
             `--allow-fs-read=${this.entry}`,
             `--allow-fs-read=${home}`,
             `--allow-fs-write=${home}`,
             this.entry,
           ],
-      {
-        cwd: home,
-        env,
-        detached: claude,
-        stdio: ['pipe', 'pipe', 'ignore'],
-        signal: processSignal,
-      },
-    );
+          { cwd: home, env, stdio: ['pipe', 'pipe', 'ignore'], signal: processSignal },
+        );
     const closed = new Promise<void>((resolve) => {
       child.once('close', () => {
         resolve();
@@ -199,7 +210,12 @@ class AgentHost {
         }
         if (line.done) break;
         nextLine = lines.next();
-        const step = HostedStepSchema.parse(JSON.parse(line.value));
+        const step = HostedProcessStepSchema.parse(JSON.parse(line.value));
+        if (step.kind === 'ready') {
+          if (!claude || !(await this.exchange({ action: 'ready', ...ids }, processSignal)).active)
+            return;
+          continue;
+        }
         const startedAt = performance.now();
         const sent = await this.exchange({ action: 'step', ...ids, step }, processSignal);
         if (!sent.active || step.kind !== 'tool') return;

@@ -1,4 +1,5 @@
 import { BlockList, isIP } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   type AgentDriverId,
@@ -186,8 +187,13 @@ export class ModelGatewayTokensService {
       return null;
     }
     const tokenHash = hashToken(token);
-    const row = await validTokens(this.db, [tokenHash])
+    const query = validTokens(this.db, [tokenHash], false, true)
       .leftJoin('projects as p', 'p.id', 's.project_id')
+      .leftJoin('agent_host_turns as ready', (join) =>
+        join
+          .onRef('ready.session_id', '=', 't.session_id')
+          .onRef('ready.turn_id', '=', 't.host_turn_id'),
+      )
       .select([
         't.peer_address',
         's.owner_id',
@@ -195,11 +201,24 @@ export class ModelGatewayTokensService {
         't.session_id',
         't.api',
         't.sandbox_id',
+        't.host_turn_id',
+        'ready.catalog_ready',
         's.project_id',
         'p.organization_id',
-      ])
-      .executeTakeFirst();
+      ]);
+    let row = await query.executeTakeFirst();
     if (row?.api !== api || !samePeer(row.peer_address, remoteAddress)) return null;
+    if (row.host_turn_id !== null && row.catalog_ready !== true) {
+      // CLI init and the first model request travel on independent connections.
+      // Hold the request body at the gateway until the host checks the CLI catalog.
+      const deadline = performance.now() + 2000;
+      do {
+        await delay(50);
+        row = await query.executeTakeFirst();
+        if (row === undefined) return null;
+      } while (!row.catalog_ready && performance.now() < deadline);
+      if (!row.catalog_ready) return null;
+    }
     const driver = AgentDriverIdSchema.safeParse(row.driver);
     if (!driver.success) return null;
     // At every request: the token expires the idle time after its last use.
@@ -301,9 +320,15 @@ export class ModelGatewayTokensService {
  * @param tokenHashes - Hashes to check, at least one.
  * @param inFlight - For requests already running: the idle expiry is not
  *   checked, their activity renews it.
+ * @param allowUnready - Include live hosted turns whose CLI is still reporting its catalog.
  * @returns The query, to add the columns to.
  */
-function validTokens(db: DbOrTx, tokenHashes: readonly string[], inFlight = false) {
+function validTokens(
+  db: DbOrTx,
+  tokenHashes: readonly string[],
+  inFlight = false,
+  allowUnready = false,
+) {
   return db
     .selectFrom('model_gateway_tokens as t')
     .innerJoin('sessions as s', (join) =>
@@ -330,6 +355,8 @@ function validTokens(db: DbOrTx, tokenHashes: readonly string[], inFlight = fals
             .whereRef('h.runner_connection_id', '=', 'b.runner_connection_id')
             .whereRef('h.generation', '=', 'b.generation')
             .where('h.expires_at', '>', sql<Date>`clock_timestamp()`)
+            .where(sql<boolean>`(h.step is null or h.step->>'kind' = 'tool')`)
+            .$if(!allowUnready, (query) => query.where('h.catalog_ready', '=', true))
             .where('b.runner_connected', '=', true),
         ),
       ]),
