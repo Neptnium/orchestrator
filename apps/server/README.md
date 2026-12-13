@@ -774,15 +774,17 @@ listener, added before the first `await`.
 `ORCH_ENVIRONMENT_KEY` (the base64 of 32 random bytes:
 `openssl rand -base64 32`) seals project environment values and the secrets
 of source control connections, each under its own key derived with HKDF
-(`src/environment/environment-cipher.ts`). It is optional. Without it the
-server starts and logs one warning naming what is off and where the key goes
+(`src/environment/environment-cipher.ts`). The built-in runner CA also uses
+this key. Supply a CA to enable runner TLS without it (see
+[Runner channel TLS](../../docs/runner-tls.md)). When the server runs without
+the settings key, it logs one warning naming what is off and where the key goes
 (`src/environment/environment-key-notice.ts`); it then stores no value (409
 `encryption_key_missing`) and offers no connection (`encryptionAvailable:
 false`), and the web app shows the steps below. A value that is not 32 bytes
 of base64 stops the server with a configuration error that never quotes it.
 
-Generate one only for a new installation, before connecting GitHub or
-GitLab. An installation that already stored values or connections needs the
+Generate one when first configuring settings encryption. An installation
+that already stored values or connections needs the
 key it used: a new key enables new writes but cannot open what the former
 one sealed (the values stay listed as set, the connections go to `error`
 with `key_unavailable`). Put the former key back as `ORCH_ENVIRONMENT_KEY`,
@@ -877,8 +879,10 @@ network IP. Use the Compose stack with Docker Desktop, where routing from a
 sandbox to the host can rewrite its source IP.
 
 Leave out the two `ORCH_ADMIN_*` variables to try the first-run setup page
-instead (the token is printed at start). Add `ORCH_ENVIRONMENT_KEY` (see
-"Encryption key") to store environment values and source control connections.
+instead (the token is printed at start). Set `ORCH_ENVIRONMENT_KEY` (see
+"Encryption key") to seal the runner CA signing key, environment values and
+source control connections. Reuse the same key on subsequent starts. See
+[Runner channel TLS](../../docs/runner-tls.md).
 
 ```bash
 docker run -d --name orch-dev-pg --label orch.managed=dev -e POSTGRES_PASSWORD=orch -p 127.0.0.1:5432:5432 postgres:17.12-alpine3.25
@@ -886,7 +890,7 @@ pnpm build
 ORCH_DATABASE_URL=postgres://postgres:orch@127.0.0.1:5432/postgres \
 ORCH_ADMIN_EMAIL=admin@example.com ORCH_ADMIN_PASSWORD=change-me-now \
 ORCH_DOCKER_HOST=unix:///var/run/docker.sock ORCH_SANDBOX_NETWORK=bridge \
-ORCH_RUNNER_SERVER_URL="ws://$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'):3000" \
+ORCH_RUNNER_SERVER_URL="wss://$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'):3443" \
 ORCH_BLOB_DIR=.data/blobs \
 node apps/server/dist/main.js
 ```

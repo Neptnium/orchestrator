@@ -1221,7 +1221,14 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
 
 it('passes MCP connections through ACP and projects a real local stdio tool call', async () => {
   const agent = scriptedAgent({ mcp: true });
-  const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+  const driver = new ClaudeCodeDriver({
+    env: {
+      NODE_EXTRA_CA_CERTS: '/dev/null',
+      SSL_CERT_FILE: '/image/ca.pem',
+      PRIVATE_VAR: 'unused',
+    },
+    connect: () => ({ target: agent.app, process: null }),
+  });
   const events: DriverEvent[] = [];
   const session = await driver.startSession({
     sessionId: 's',
@@ -1250,6 +1257,13 @@ it('passes MCP connections through ACP and projects a real local stdio tool call
   });
   try {
     expect(agent.seen.mcpServers[0]).not.toHaveProperty('type');
+    expect(agent.seen.mcpServers[0]).toMatchObject({
+      env: [
+        { name: 'NODE_EXTRA_CA_CERTS', value: '/dev/null' },
+        { name: 'SSL_CERT_FILE', value: '/image/ca.pem' },
+        { name: 'FIXTURE_MODE', value: 'ready' },
+      ],
+    });
     expect(agent.seen.mcpServers[1]).toEqual({
       name: 'events',
       type: 'sse',

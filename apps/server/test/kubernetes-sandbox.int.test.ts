@@ -1,6 +1,15 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import type { EventsPage, SessionDetail } from '@app/protocol';
-import type { V1Pod } from '@kubernetes/client-node';
+import { request } from 'node:https';
+import {
+  RUNNER_CA_CERT_ENV,
+  RunnerProjectEnvironmentResponseSchema,
+  runnerEnvironmentPath,
+  type EventsPage,
+  type ProjectMcpServer,
+  type SessionDetail,
+} from '@app/protocol';
+import type { V1NetworkPolicy, V1Pod } from '@kubernetes/client-node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { KubernetesSandboxProvider } from '../src/sandbox/kubernetes-sandbox-provider.js';
@@ -15,6 +24,7 @@ import {
   waitFor,
   waitForSandboxStart,
 } from './harness.js';
+import { createProject } from './settings-harness.js';
 
 const namespace = 'integration-sandboxes';
 
@@ -36,6 +46,11 @@ describe('Kubernetes sandbox lifecycle with Postgres', () => {
       ORCH_SANDBOX_PROVIDER: 'kubernetes',
       ORCH_KUBERNETES_NAMESPACE: namespace,
       ORCH_KUBERNETES_KUBECONFIG: kubernetes.kubeconfigPath,
+      ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+      ORCH_RUNNER_TLS_MODE: 'required',
+      ORCH_RUNNER_TLS_PORT: '0',
+      ORCH_KUBERNETES_SERVER_PORT: '3443',
+      ORCH_RUNNER_SERVER_URL: 'wss://127.0.0.1:3443',
     });
     cleanups.push(() => rm(config.blob.dir, { recursive: true, force: true }));
     server = await startTestServer(
@@ -55,10 +70,11 @@ describe('Kubernetes sandbox lifecycle with Postgres', () => {
     for (const cleanup of cleanups.reverse()) await cleanup();
   });
 
-  async function provision(name: string) {
+  async function provision(name: string, projectId?: string) {
     const session = await api.json<SessionDetail>('POST', '/api/sessions', {
       name,
       driver: 'fake',
+      projectId,
     });
     await waitForSandboxStart(api, session.id);
     const sandbox = await server.app
@@ -71,13 +87,16 @@ describe('Kubernetes sandbox lifecycle with Postgres', () => {
     const podName = sandbox.provider_ref ?? '';
     const pvcName = sandbox.volume_ref ?? '';
     const resources = kubernetes.store(namespace);
-    expect(resources.networkpolicies.has(podName)).toBe(true);
+    const policy = resources.networkpolicies.get(podName) as V1NetworkPolicy | undefined;
+    expect(policy?.spec?.egress?.[0]?.ports).toEqual([{ protocol: 'TCP', port: 3443 }]);
     expect(resources.persistentvolumeclaims.has(pvcName)).toBe(true);
     const pod = resources.pods.get(podName) as V1Pod | undefined;
     expect(pod?.spec?.schedulingGates).toEqual([]);
-    const token = pod?.spec?.containers[0]?.env?.find(
-      ({ name }) => name === 'ORCH_RUNNER_TOKEN',
-    )?.value;
+    const env = pod?.spec?.containers[0]?.env;
+    expect(env).toContainEqual({ name: 'ORCH_SERVER_URL', value: 'wss://127.0.0.1:3443' });
+    const ca = env?.find(({ name }) => name === RUNNER_CA_CERT_ENV)?.value;
+    expect(ca).toMatch(/^-----BEGIN CERTIFICATE-----/);
+    const token = env?.find(({ name }) => name === 'ORCH_RUNNER_TOKEN')?.value;
     if (pod === undefined || token === undefined)
       throw new Error('test pod or runner token missing');
     pod.status = {
@@ -94,22 +113,23 @@ describe('Kubernetes sandbox lifecycle with Postgres', () => {
         },
       ],
     };
-    return { session, pod, podName, pvcName, sandboxId: sandbox.id, token };
+    return { session, pod, podName, pvcName, sandboxId: sandbox.id, token, ca };
   }
 
-  function fakeRunner(sandboxId: string, token: string) {
-    const runner = new FakeRunner(server.url, sandboxId, token);
+  function fakeRunner(sandboxId: string, token: string, ca: string | undefined) {
+    const runner = new FakeRunner(server.runnerTlsUrl ?? '', sandboxId, token, ca);
     runners.push(runner);
     return runner;
   }
 
   it('authenticates the Pod by its address, then retains the PVC until Delete', async () => {
-    const { session, pod, podName, pvcName, sandboxId, token } = await provision('Kubernetes stop');
-    await expect(fakeRunner(sandboxId, token).connect()).rejects.toThrow('HTTP 401');
+    const { session, pod, podName, pvcName, sandboxId, token, ca } =
+      await provision('Kubernetes stop');
+    await expect(fakeRunner(sandboxId, token, ca).connect()).rejects.toThrow('HTTP 401');
     if (pod.status === undefined) throw new Error('Pod status missing');
     pod.status.podIP = '127.0.0.1';
 
-    const runner = fakeRunner(sandboxId, token);
+    const runner = fakeRunner(sandboxId, token, ca);
     await runner.connect();
     expect((await runner.nextCommand('session.attach')).sessionId).toBe(session.id);
     await runner.emit(session.id, 2, [
@@ -143,10 +163,10 @@ describe('Kubernetes sandbox lifecycle with Postgres', () => {
   });
 
   it('persists an OOM crash reported by the Pod status', async () => {
-    const { session, pod, sandboxId, token } = await provision('Kubernetes OOM');
+    const { session, pod, sandboxId, token, ca } = await provision('Kubernetes OOM');
     if (pod.status === undefined) throw new Error('Pod status missing');
     pod.status.podIP = '127.0.0.1';
-    const runner = fakeRunner(sandboxId, token);
+    const runner = fakeRunner(sandboxId, token, ca);
     await runner.connect();
     await runner.nextCommand('session.attach');
     const runnerStatus = pod.status.containerStatuses?.[0];
@@ -164,5 +184,63 @@ describe('Kubernetes sandbox lifecycle with Postgres', () => {
     const crash = events.find(({ type }) => type === 'session.crashed');
     expect(crash?.payload).toMatchObject({ oomKilled: true, exitCode: 137 });
     expect((await api.request('DELETE', path)).status).toBe(204);
+  });
+
+  it('serves stdio MCP settings to the authenticated Pod over HTTPS', async () => {
+    const project = await createProject(api);
+    const mcpServers: ProjectMcpServer[] = [
+      { name: 'local', type: 'stdio', command: 'node', args: ['fixture.mjs'], env: [] },
+    ];
+    expect(
+      (
+        await api.request('PATCH', `/api/projects/${project.id}`, {
+          settings: { mcpServers },
+        })
+      ).status,
+    ).toBe(200);
+    const { session, pod, sandboxId, token, ca } = await provision('Kubernetes MCP', project.id);
+    if (pod.status === undefined) throw new Error('Pod status missing');
+    pod.status.podIP = '127.0.0.1';
+    const runner = fakeRunner(sandboxId, token, ca);
+    await runner.connect([], ['environment', 'project.mcp']);
+    await runner.nextCommand('session.attach');
+
+    const requestId = randomUUID();
+    const body = JSON.stringify({ requestId, includeMcp: true });
+    const response = await new Promise<{ status: number | undefined; text: string }>(
+      (resolve, reject) => {
+        const req = request(
+          new URL(runnerEnvironmentPath(session.id), server.runnerTlsUrl ?? ''),
+          {
+            method: 'POST',
+            ca,
+            headers: {
+              authorization: `Bearer ${token}`,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+            },
+          },
+          (incoming) => {
+            let text = '';
+            incoming.setEncoding('utf8');
+            incoming.on('data', (chunk: string) => {
+              text += chunk;
+            });
+            incoming.once('error', reject);
+            incoming.once('end', () => {
+              resolve({ status: incoming.statusCode, text });
+            });
+          },
+        );
+        req.once('error', reject);
+        req.end(body);
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(RunnerProjectEnvironmentResponseSchema.parse(JSON.parse(response.text))).toEqual({
+      requestId,
+      variables: [],
+      mcpServers,
+    });
   });
 });

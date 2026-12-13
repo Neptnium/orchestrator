@@ -1,5 +1,6 @@
 import { AGENT_CREDENTIAL_KEY_ENV, AGENT_HOME_ENV, IdSchema } from '@app/protocol';
 import { loadBrowserConfig, type BrowserConfig } from './browser/config.js';
+import { readRunnerCa } from './connection/runner-tls.js';
 import { parseAgentCredentialKey } from './environment/agent-credential.js';
 import { LOG_LEVELS, type LogLevel } from './log.js';
 import { DEFAULT_EVENT_LOG_MAX_BYTES } from './store/session-store.js';
@@ -29,8 +30,10 @@ export const DEFAULT_AGENT_DEADLINES: Readonly<AgentDeadlines> = {
  * or built directly by tests.
  */
 export interface RunnerConfig extends AgentDeadlines {
-  /** Base WebSocket URL of the server (`ws://server:3000`); the runner path is appended. */
+  /** Base WebSocket URL of the server; the runner path is appended. */
   serverUrl: string;
+  /** Installation CA certificate installed at process startup. */
+  caCertificate?: string;
   /** Id of the sandbox this runner serves (UUID), sent in `hello`. */
   sandboxId: string;
   /** Bearer token of the sandbox. Secret: never logged. */
@@ -103,6 +106,14 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
   const problems: string[] = [];
 
   const serverUrl = parseServerUrl(env.ORCH_SERVER_URL, problems);
+  let caCertificate: string | undefined;
+  if (serverUrl !== '') {
+    try {
+      caCertificate = readRunnerCa(env, serverUrl);
+    } catch (error) {
+      problems.push((error as Error).message);
+    }
+  }
 
   const sandboxId = env.ORCH_SANDBOX_ID ?? '';
   if (sandboxId === '') problems.push('ORCH_SANDBOX_ID is required');
@@ -189,6 +200,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
   if (problems.length > 0) throw new ConfigError(problems);
   return {
     serverUrl,
+    ...(caCertificate === undefined ? {} : { caCertificate }),
     sandboxId,
     runnerToken,
     ...(agentCredentialKey === '' ? {} : { agentCredentialKey }),
@@ -260,7 +272,7 @@ function byteLimit(
  */
 function parseServerUrl(value: string | undefined, problems: string[]): string {
   if (value === undefined || value === '') {
-    problems.push('ORCH_SERVER_URL is required (for example ws://server:3000)');
+    problems.push('ORCH_SERVER_URL is required (for example wss://server:3443)');
     return '';
   }
   const url = URL.parse(value);

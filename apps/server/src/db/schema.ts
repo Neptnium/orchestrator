@@ -858,6 +858,12 @@ export interface ArtifactsTable {
 
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
+  runner_ca: {
+    singleton: boolean;
+    certificate: string;
+    sealed: Buffer;
+    key_id: string;
+  };
   automations: AutomationsTable;
   automation_runs: AutomationRunsTable;
   automation_firings: AutomationFiringsTable;

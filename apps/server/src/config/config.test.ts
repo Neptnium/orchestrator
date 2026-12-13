@@ -19,6 +19,8 @@ describe('config', () => {
     const config = loadConfig(base);
     expect(config.listenPort).toBe(3000);
     expect(config.sandbox.provider).toBe('docker');
+    expect(config.sandbox.runnerServerUrl).toBe('wss://server:3443');
+    expect(config.sandbox.runnerTls).toEqual({ port: 3443, required: true, externalCa: null });
     expect(config.admin?.email).toBe('admin@example.com');
     expect(config.sandbox.memoryBytes).toBe(2048 * 1024 * 1024);
     expect(config.sandbox.runnerEnv).toEqual({
@@ -42,11 +44,29 @@ describe('config', () => {
     expect(sandbox.kubernetes).toMatchObject({
       namespace: 'sandbox-jobs',
       serverNamespace: 'sandbox-jobs',
+      serverPort: 3443,
       kubeconfigPath: '/etc/kube/config',
       egressCidrs: ['192.0.2.0/24', '2001:db8::/32'],
       storageClass: 'sandbox-storage',
       volumeMiB: 4096,
     });
+  });
+
+  it('provisions a secure endpoint even when compatibility accepts plaintext runners', () => {
+    const { sandbox } = loadConfig({
+      ...base,
+      ORCH_RUNNER_TLS_MODE: 'compatibility',
+      ORCH_RUNNER_TLS_PORT: '9443',
+    });
+    expect(sandbox.runnerServerUrl).toBe('wss://server:9443');
+    expect(sandbox.runnerTls?.required).toBe(false);
+    expect(sandbox.kubernetes.serverPort).toBe(9443);
+    expect(() => loadConfig({ ...base, ORCH_RUNNER_SERVER_URL: 'ws://server:3000' })).toThrow(
+      /ORCH_RUNNER_SERVER_URL/,
+    );
+    expect(() => loadConfig({ ...base, ORCH_RUNNER_CA_CERT_FILE: '/run/ca.pem' })).toThrow(
+      /ORCH_RUNNER_CA_KEY/,
+    );
   });
 
   it.each([

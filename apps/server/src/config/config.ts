@@ -159,7 +159,7 @@ const ConfigSchema = z.object({
   ORCH_KUBERNETES_NAMESPACE: kubernetesNamespace.default('default'),
   ORCH_KUBERNETES_KUBECONFIG: optional(z.string().trim().min(1)),
   ORCH_KUBERNETES_SERVER_NAMESPACE: optional(kubernetesNamespace),
-  ORCH_KUBERNETES_SERVER_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  ORCH_KUBERNETES_SERVER_PORT: optional(z.coerce.number().int().min(1).max(65535)),
   ORCH_KUBERNETES_VOLUME_MIB: z.coerce.number().int().min(1).default(10240),
   ORCH_KUBERNETES_STORAGE_CLASS: optional(z.string().trim().min(1)),
   ORCH_KUBERNETES_EGRESS_CIDRS: kubernetesCidrs,
@@ -210,7 +210,13 @@ const ConfigSchema = z.object({
   ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(64).default(2048),
   ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
   ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),
-  ORCH_RUNNER_SERVER_URL: z.string().default('ws://server:3000'),
+  ORCH_RUNNER_SERVER_URL: optional(z.string()),
+  ORCH_RUNNER_TLS_MODE: z.enum(['required', 'compatibility', 'off']).default('required'),
+  ORCH_RUNNER_TLS_PORT: z.coerce.number().int().min(0).max(65535).default(3443),
+  ORCH_RUNNER_CA_CERT: optional(z.string()),
+  ORCH_RUNNER_CA_KEY: optional(z.string()),
+  ORCH_RUNNER_CA_CERT_FILE: optional(z.string()),
+  ORCH_RUNNER_CA_KEY_FILE: optional(z.string()),
   ORCH_FAKE_SPEED: z.string().optional(),
   ORCH_AGENT_STARTUP_TIMEOUT_MS: z.string().optional(),
   ORCH_AGENT_CANCEL_GRACE_MS: z.string().optional(),
@@ -487,6 +493,12 @@ export interface AppConfig {
     maxActive: number;
     /** Base URL runners dial (as seen from inside a sandbox). */
     runnerServerUrl: string;
+    /** Runner-facing listener and CA configuration. Null disables the TLS listener. */
+    runnerTls: {
+      port: number;
+      required: boolean;
+      externalCa: { certificate: string; key: string; fromFiles: boolean } | null;
+    } | null;
     /** Extra environment passed to every runner (for example `ORCH_FAKE_SPEED`). */
     runnerEnv: Record<string, string>;
     stopTimeoutSeconds: number;
@@ -659,6 +671,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     throw new Error(`Invalid configuration: ${details}`);
   }
   const c = parsed.data;
+  const runnerTls = resolveRunnerTls(c);
+  const runnerPort = runnerTls?.port ?? c.ORCH_LISTEN_PORT;
+  const runnerServerUrl = resolveRunnerUrl(
+    c.ORCH_RUNNER_SERVER_URL,
+    runnerPort,
+    runnerTls !== null,
+  );
   if (c.ORCH_SANDBOX_PROVIDER === 'kubernetes') {
     if (!/^[a-z0-9](?:[a-z0-9_.-]{0,61}[a-z0-9])?$/.test(c.ORCH_INSTANCE_ID)) {
       throw new Error('Invalid configuration: ORCH_INSTANCE_ID must be a Kubernetes label value');
@@ -753,7 +772,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
         kubeconfigPath: c.ORCH_KUBERNETES_KUBECONFIG,
         instanceId: c.ORCH_INSTANCE_ID,
         serverNamespace: c.ORCH_KUBERNETES_SERVER_NAMESPACE ?? c.ORCH_KUBERNETES_NAMESPACE,
-        serverPort: c.ORCH_KUBERNETES_SERVER_PORT,
+        serverPort: c.ORCH_KUBERNETES_SERVER_PORT ?? runnerPort,
         volumeMiB: c.ORCH_KUBERNETES_VOLUME_MIB,
         storageClass: c.ORCH_KUBERNETES_STORAGE_CLASS,
         egressCidrs: c.ORCH_KUBERNETES_EGRESS_CIDRS,
@@ -774,7 +793,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       memoryBytes: c.ORCH_SANDBOX_MEMORY_MB * 1024 * 1024,
       pidsLimit: c.ORCH_SANDBOX_PIDS_LIMIT,
       maxActive: c.ORCH_MAX_SANDBOXES,
-      runnerServerUrl: c.ORCH_RUNNER_SERVER_URL,
+      runnerServerUrl,
+      runnerTls,
       runnerEnv,
       stopTimeoutSeconds: c.ORCH_STOP_TIMEOUT_SECONDS,
       monitorIntervalMs: c.ORCH_MONITOR_INTERVAL_MS,
@@ -881,6 +901,67 @@ function checkedUpstreamUrl(variable: string, value: string): string {
     );
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+}
+
+function resolveRunnerTls(c: z.infer<typeof ConfigSchema>): AppConfig['sandbox']['runnerTls'] {
+  if (c.ORCH_RUNNER_TLS_MODE === 'off') return null;
+  const certificate = c.ORCH_RUNNER_CA_CERT;
+  const key = c.ORCH_RUNNER_CA_KEY;
+  const certificateFile = c.ORCH_RUNNER_CA_CERT_FILE;
+  const keyFile = c.ORCH_RUNNER_CA_KEY_FILE;
+  if (
+    (certificate === undefined) !== (key === undefined) ||
+    (certificateFile === undefined) !== (keyFile === undefined) ||
+    (certificate !== undefined && certificateFile !== undefined)
+  ) {
+    throw new Error(
+      'Invalid configuration: set ORCH_RUNNER_CA_CERT and ORCH_RUNNER_CA_KEY, or their _FILE variants, as a pair',
+    );
+  }
+  if (c.ORCH_RUNNER_TLS_PORT !== 0 && c.ORCH_RUNNER_TLS_PORT === c.ORCH_LISTEN_PORT) {
+    throw new Error(
+      'Invalid configuration: ORCH_RUNNER_TLS_PORT must differ from ORCH_LISTEN_PORT',
+    );
+  }
+  return {
+    port: c.ORCH_RUNNER_TLS_PORT,
+    required: c.ORCH_RUNNER_TLS_MODE === 'required',
+    externalCa:
+      certificate !== undefined && key !== undefined
+        ? { certificate, key, fromFiles: false }
+        : certificateFile !== undefined && keyFile !== undefined
+          ? { certificate: certificateFile, key: keyFile, fromFiles: true }
+          : null,
+  };
+}
+
+function resolveRunnerUrl(raw: string | undefined, port: number, tls: boolean): string {
+  const url = URL.parse(
+    raw ?? `${tls ? 'wss' : 'ws'}://server:${String(port || (tls ? 3443 : 3000))}`,
+  );
+  const secure = url?.protocol === 'wss:' || url?.protocol === 'https:';
+  if (
+    url === null ||
+    (!secure && (tls || (url.protocol !== 'ws:' && url.protocol !== 'http:'))) ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    (tls && url.pathname !== '/')
+  ) {
+    throw new Error(
+      'Invalid configuration: ORCH_RUNNER_SERVER_URL must be a secure origin with runner TLS enabled',
+    );
+  }
+  if (tls) {
+    const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    if (isIP(host) === 0 && !/^[a-z0-9._-]+$/i.test(host)) {
+      throw new Error(
+        'Invalid configuration: ORCH_RUNNER_SERVER_URL must name a DNS host or IP address',
+      );
+    }
+  }
+  return url.href.replace(/\/+$/, '');
 }
 
 /**

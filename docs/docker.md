@@ -99,7 +99,8 @@ Docker may still finish a mutation it has already accepted.
 
 ### Secrets
 
-The environment holds the runner token (and agent credentials in M8).
+The environment holds the runner token, the agent credential sealing key
+and the public runner CA certificate.
 dockerode serializes every create option into the query string unless told
 otherwise, and query strings end up in proxy and daemon logs; the provider
 passes an explicit query (`name` only) and body. Errors and logs never contain
@@ -114,8 +115,9 @@ inspect endpoint, checks the ownership labels and verifies the provisioned
 token. The runner must reach the server without a proxy or NAT that rewrites
 its source address. This check limits off-sandbox use of a stolen token.
 Processes inside the sandbox can still read and use its token or relay
-requests through it. The shared network and its default plaintext runner
-channel remain in use.
+requests through it. Runner WebSocket and HTTP traffic use the internal
+TLS listener on port 3443 by default. See [Runner channel TLS](runner-tls.md)
+for CA configuration and legacy sandbox upgrades.
 
 ## Network egress
 

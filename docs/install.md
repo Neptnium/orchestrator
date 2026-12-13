@@ -12,8 +12,9 @@ bash scripts/install.sh
 On a fresh checkout the installer writes a random PostgreSQL password to
 `deploy/compose/.env` and a base64-encoded 32-byte `ORCH_ENVIRONMENT_KEY` to
 `.env.secrets` at the repository root. It creates both files with mode 600
-and keeps existing files. The key encrypts project environment values and
-source control credentials. Back it up alongside your database.
+and keeps existing files. The key encrypts project environment values,
+source control credentials and the internal runner CA signing key. Back it
+up alongside your database.
 
 For a fresh Linux Docker Engine install, the installer sets `ORCH_DOCKER_GID`
 to the group that owns `/var/run/docker.sock` so the socket proxy can open it.
@@ -32,6 +33,8 @@ proxy and see the [server's request policy](../apps/server/README.md#http-reques
 If `deploy/compose/.env` already exists, the installer uses the existing
 configuration. To enable encryption on an older install or restore a key
 from backup, follow the [encryption key guide](../README.md#encryption-key).
+To keep existing sandboxes connected while upgrading, follow
+[Runner channel TLS](runner-tls.md) before restarting the server.
 For a fresh install with a custom `ORCH_SECRETS_FILE`, export the path before
 running the installer and keep that setting for later Compose commands.
 Relative paths are resolved from `deploy/compose`.
@@ -76,10 +79,11 @@ kubectl -n orch-system create secret generic orch-db \
   --from-file=ORCH_DATABASE_URL=/secure/path/database-url
 ```
 
-Optional server settings and credentials such as `ORCH_ENVIRONMENT_KEY`,
-admin credentials, or Git provider credentials go in an existing Secret
-with keys matching the server's environment variable names. To create a
-fresh environment key directly in an application Secret:
+Provide `ORCH_ENVIRONMENT_KEY` or a supplied CA for the internal runner
+listener. The key and other server settings, such as admin and Git provider
+credentials, go in an existing Secret with keys matching the server's
+environment variable names. To create a fresh environment key directly in
+an application Secret:
 
 ```sh
 openssl rand -base64 32 | tr -d '\n' |
@@ -172,7 +176,8 @@ sandbox:
 The default sandbox namespace is the release namespace. For a separate
 namespace, create it before the Helm install and set `sandbox.namespace`.
 Helm places a namespaced Role and RoleBinding there for the server service
-account. The sandbox Pods reach the server through its ClusterIP service.
+account. The sandbox Pods reach the runner TLS listener on port 3443 through
+the server's ClusterIP service.
 Use a policy-capable CNI that preserves their source IP on that path and
 provides access to cluster DNS. The provider creates workspace claims
 using `sandbox.storageClass` and `sandbox.volumeMiB`. Set

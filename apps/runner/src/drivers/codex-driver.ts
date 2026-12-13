@@ -22,6 +22,7 @@ import {
   type EventPayload,
 } from '@app/protocol';
 import { z } from 'zod';
+import { CHILD_TLS_ENV_NAMES } from '../connection/runner-tls.js';
 import { ToolOutput } from './timeline-details.js';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import {
@@ -508,6 +509,7 @@ class CodexSession implements AgentSession {
                 'NO_PROXY',
                 'no_proxy',
                 'NODE_USE_ENV_PROXY',
+                ...CHILD_TLS_ENV_NAMES,
               ],
             }
           : { url: server.url, http_headers: server.headers },

@@ -1118,6 +1118,8 @@ it('configures MCP in the thread and projects MCP inputs and results as tool eve
               'NO_PROXY',
               'no_proxy',
               'NODE_USE_ENV_PROXY',
+              'NODE_EXTRA_CA_CERTS',
+              'SSL_CERT_FILE',
             ],
           },
           docs: { url: 'https://tools.example.test/mcp', http_headers: { 'X-Mode': 'ready' } },

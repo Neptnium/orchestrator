@@ -46,7 +46,8 @@ Project credentials reach the CLI in the in-memory session configuration, with
 no CLI arguments or configuration files containing their values. In restricted
 sandboxes the agent CLIs inherit the configured egress proxy. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp)
 and [Codex MCP configuration](https://developers.openai.com/codex/mcp) describe
-the native transports.
+the native transports. Stdio servers receive the sandbox’s CA bundle through
+`NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE`.
 
 ## Agent accounts: each user's own credentials
 
@@ -170,18 +171,10 @@ stored in the database, never sent to the browser and never in an image. The
 server and the runner redact its exact value in logs, stored event text and
 outgoing runner frames; a tool can still expose it in a transformed form.
 
-The runner channel is plain `http://` by default, on a network the sandboxes
-share. The seal protects the credential response: the sandbox's private key
-never crosses the network, so another container on it, whether it only
-listens or rewrites traffic, cannot open a captured answer or have one sealed
-to a key of its own. It does not protect the rest of the runner channel: the
-runner token, events, git credentials, project environment values and the
-server's WebSocket commands are clear text on that internal Docker network,
-and a container able to rewrite traffic could inject commands into a ready
-runner, whose agent can read its own credential. Rewriting traffic takes raw
-sockets: no sandbox created since `NET_RAW` was dropped (#60) has them, and
-older ones must be stopped before the upgraded server starts (see
-"Upgrading"). TLS for the runner channel is planned.
+The seal protects the credential response with the sandbox’s private key.
+TLS also protects the runner’s WebSocket and HTTP traffic. A temporary
+compatibility mode lets existing sandboxes reconnect during the upgrade.
+See [Runner channel TLS](runner-tls.md).
 
 What remains, an accepted risk for a single owner in Manual permission mode
 (the same exposure as running the CLI on your own machine): Claude Code and

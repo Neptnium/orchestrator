@@ -397,7 +397,8 @@ ends a device-code login wait immediately. See [Real agents](../../docs/real-age
 
 | Variable                          | Default     | Meaning                                                                                  |
 | --------------------------------- | ----------- | ---------------------------------------------------------------------------------------- |
-| `ORCH_SERVER_URL`                 | required    | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)               |
+| `ORCH_SERVER_URL`                 | required    | Server base URL, `wss://server:3443` (`http(s)://` is mapped to `ws(s)://`)              |
+| `ORCH_RUNNER_CA_CERT`             | provisioned | Public PEM CA certificate used to verify the server.                                     |
 | `ORCH_SANDBOX_ID`                 | required    | Sandbox id (UUID)                                                                        |
 | `ORCH_RUNNER_TOKEN`               | required    | Sandbox bearer token. Filtered from child environments, still readable via `/proc`.      |
 | `ORCH_DATA_DIR`                   | `/data`     | Persistent volume (absolute path)                                                        |

@@ -38,6 +38,7 @@ import { cleanupAllowanceMs } from '../project-settings/project-settings.service
 import { CommandsService } from '../sessions/commands.service.js';
 import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
 import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
+import { RunnerTls } from '../runner-tls/runner-tls.service.js';
 import {
   SANDBOX_PROVIDER,
   SandboxImageError,
@@ -100,6 +101,7 @@ export class SandboxesService {
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ProjectSandboxImages) private readonly images: ProjectSandboxImages,
     @Inject(ServerInstances) private readonly servers: ServerInstances,
+    @Inject(RunnerTls) private readonly runnerTls: RunnerTls,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('sandboxes');
@@ -266,7 +268,7 @@ export class SandboxesService {
         ...(restrictedEgress
           ? egressProxyEnvironment(this.config.egress.proxyUrl, this.config.sandbox.runnerServerUrl)
           : {}),
-        ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
+        ...this.runnerTls.environment(),
         ORCH_SANDBOX_ID: sandboxId,
         ORCH_RUNNER_TOKEN: token,
         [AGENT_CREDENTIAL_KEY_ENV]: credentialKey.privateKey,

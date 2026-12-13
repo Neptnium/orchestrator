@@ -6,6 +6,7 @@
  * @packageDocumentation
  */
 import { ConfigError, loadConfigFromEnv, type RunnerConfig } from './config.js';
+import { configureRunnerTls } from './connection/runner-tls.js';
 import { createLogger, errorMessage, LOG_LEVELS } from './log.js';
 import {
   type AgentLoginConfig,
@@ -27,6 +28,7 @@ async function signIn(): Promise<void> {
   let config: AgentLoginConfig;
   try {
     config = loadAgentLoginConfig(process.env);
+    configureRunnerTls(config.caCertificate);
   } catch (error) {
     log.error('Invalid sign-in configuration', { error: errorMessage(error) });
     process.exitCode = 1;
@@ -63,6 +65,7 @@ async function main(): Promise<void> {
   let config: RunnerConfig;
   try {
     config = loadConfigFromEnv(process.env);
+    configureRunnerTls(config.caCertificate);
   } catch (error) {
     const log = createLogger('info');
     if (error instanceof ConfigError) {

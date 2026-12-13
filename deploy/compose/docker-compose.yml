@@ -233,7 +233,9 @@ services:
       ORCH_INTERNAL_URL: http://server-a:3000
       # How runners in sandboxes reach this server (alias on the sandbox
       # network, which the second server of the multi profile shares).
-      ORCH_RUNNER_SERVER_URL: ws://server:3000
+      ORCH_RUNNER_TLS_MODE: ${ORCH_RUNNER_TLS_MODE:-required}
+      ORCH_RUNNER_TLS_PORT: ${ORCH_RUNNER_TLS_PORT:-3443}
+      ORCH_RUNNER_SERVER_URL: ${ORCH_RUNNER_SERVER_URL:-}
     # Agent credentials (CLAUDE_CODE_OAUTH_TOKEN), served by the server to the
     # runner of a claude-code session when it starts the agent, never put in a
     # sandbox's environment. Optional: without the file the claude-code

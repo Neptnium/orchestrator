@@ -58,6 +58,7 @@ const ISSUE_TRACKER_SECRETS_INFO = 'issue-tracker-secrets-v1';
 
 /** HKDF info string for webhook destinations and signing secrets. */
 const OUTGOING_WEBHOOKS_INFO = 'outgoing-webhooks-v1';
+const RUNNER_CA_INFO = 'runner-ca-v1';
 
 /**
  * What a sealed value is for: each purpose has its own derived key.
@@ -71,7 +72,7 @@ const OUTGOING_WEBHOOKS_INFO = 'outgoing-webhooks-v1';
  * of project issue trackers. `sandbox_registry`: project registry logins.
  * `sso`: the client secrets of identity providers and the PKCE verifiers of
  * sign-ins in progress. `outgoing_webhooks`: the receiver URL and signing
- * secret.
+ * secret. `runner_ca`: the private signing key of the internal runner CA.
  */
 export type SealPurpose =
   | 'environment'
@@ -81,7 +82,8 @@ export type SealPurpose =
   | 'issue_tracker'
   | 'sandbox_registry'
   | 'sso'
-  | 'outgoing_webhooks';
+  | 'outgoing_webhooks'
+  | 'runner_ca';
 
 /** Keys derived from a configured secret to seal values for each purpose. */
 export interface EnvironmentKey {
@@ -103,6 +105,8 @@ export interface EnvironmentKey {
   readonly ssoKey: Buffer;
   /** The AES-256 key for outgoing webhook configuration. */
   readonly outgoingWebhooksKey: Buffer;
+  /** The AES-256 key for the internal runner CA signing key. */
+  readonly runnerCaKey: Buffer;
 }
 
 /** The keys of a server: one that seals, and every one that may open. */
@@ -150,6 +154,7 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
   const sandboxRegistryKey = derive(SANDBOX_REGISTRY_SECRETS_INFO);
   const ssoKey = derive(SSO_SECRETS_INFO);
   const outgoingWebhooksKey = derive(OUTGOING_WEBHOOKS_INFO);
+  const runnerCaKey = derive(RUNNER_CA_INFO);
   raw.fill(0);
   return {
     id,
@@ -161,6 +166,7 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
     sandboxRegistryKey,
     ssoKey,
     outgoingWebhooksKey,
+    runnerCaKey,
   };
 }
 
@@ -245,6 +251,8 @@ function purposeKey(key: EnvironmentKey, purpose: SealPurpose): Buffer {
       return key.ssoKey;
     case 'outgoing_webhooks':
       return key.outgoingWebhooksKey;
+    case 'runner_ca':
+      return key.runnerCaKey;
   }
 }
 

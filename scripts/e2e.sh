@@ -36,6 +36,7 @@ export ORCH_ADMIN_PASSWORD=e2e-password-123
 export ORCH_POSTGRES_PASSWORD=e2e-postgres
 export ORCH_SANDBOX_MEMORY_MB=1024
 export ORCH_FAKE_SPEED="${E2E_FAKE_SPEED:-1}"
+export ORCH_RUNNER_TLS_MODE=required
 export ORCH_SECRETS_FILE=/dev/null
 # The agents image is the default image, which has no agent CLI: a
 # claude-code session can fetch its credential but never runs an agent.
@@ -95,6 +96,8 @@ trap 'exit 143' TERM
 E2E_SECRETS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/orch-e2e-secrets.XXXXXXXX")"
 export E2E_AGENT_CREDENTIAL="e2e-dummy-agent-credential-$(node -e 'process.stdout.write(require("node:crypto").randomBytes(16).toString("hex"))')"
 printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$E2E_AGENT_CREDENTIAL" > "$E2E_SECRETS_DIR/agent.env"
+node -e 'console.log("ORCH_ENVIRONMENT_KEY=" + require("node:crypto").randomBytes(32).toString("base64"))' \
+  >> "$E2E_SECRETS_DIR/agent.env"
 export ORCH_SECRETS_FILE="$E2E_SECRETS_DIR/agent.env"
 
 echo "e2e: building and starting the stack (project $PROJECT, port $PORT)"
