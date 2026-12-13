@@ -292,8 +292,15 @@ async function* entries(
     select * from audit_events where ${about}
   `,
     'bigint',
-  ))
-    yield json(`audit/${event.id}.json`, toAuditEvent(event));
+  )) {
+    const auditEvent = toAuditEvent(event);
+    if (scope === null && event.actor_user_id !== userId) {
+      auditEvent.actor = { kind: event.actor_kind === 'system' ? 'system' : 'anonymous' };
+      auditEvent.ip = null;
+      auditEvent.userAgent = null;
+    }
+    yield json(`audit/${event.id}.json`, auditEvent);
+  }
 
   const usage = scope === null ? sql`user_id = ${userId}` : sql`organization_id = ${scope}`;
   for await (const request of pages(

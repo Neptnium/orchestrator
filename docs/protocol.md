@@ -7054,6 +7054,8 @@ Postgres snapshot. A ready archive expires after 24 hours.
 The account archive includes its settings, memberships, usage, owned
 sessions in organizations it can still access, personal sessions,
 attachments and audit records about the account or those sessions.
+Personal archives include actor identities, IP addresses and user agents
+only for the requester's own actions.
 An organization archive includes the organization's settings, projects,
 project sessions, attachments and audit records. Project orchestrator
 conversations remain private to their creator. Session directories hold

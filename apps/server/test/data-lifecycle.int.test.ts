@@ -3,6 +3,10 @@ import { rm } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import {
   artifactBlobKey,
+  AuditEventSchema,
+  DataDownloadSchema,
+  DataExportSchema,
+  DataSettingsSchema,
   type DataDownload,
   type DataExport,
   type DataSettings,
@@ -256,6 +260,73 @@ it('exports scoped sessions, settings and file bytes and spends a signed link on
       .where('export_id', '=', mine.id)
       .execute(),
   ).toEqual([]);
+});
+
+it('redacts another actor’s identity and request origin from a personal archive', async () => {
+  const { org } = await project();
+  const member = await newAccount(org.id);
+  const adminUserAgent = 'organization admin fixture browser';
+  const selfOrigin = { ip: '192.0.2.14', userAgent: 'member fixture browser' };
+
+  const roleChange = await owner.request(
+    'PATCH',
+    `/api/organizations/${org.id}/members/${member.id}`,
+    { role: 'viewer' },
+    { 'user-agent': adminUserAgent },
+  );
+  expect(roleChange.status).toBe(200);
+  expect((await member.request('GET', `/api/audit/events?organizationId=${org.id}`)).status).toBe(
+    403,
+  );
+  const stored = await db
+    .selectFrom('audit_events')
+    .selectAll()
+    .where('action', '=', 'organization.member_role_update')
+    .where('target_id', '=', member.id)
+    .executeTakeFirstOrThrow();
+  expect(stored.actor_user_id).toBe(me.id);
+  expect(stored.actor_label).toBe(me.email);
+  expect(stored.user_agent).toBe(adminUserAgent);
+  expect(stored.ip).not.toBeNull();
+
+  await audit.record({
+    action: 'auth.login',
+    actor: userActor(member),
+    target: { kind: 'user', id: member.id },
+    origin: selfOrigin,
+    outcome: 'success',
+  });
+  const queued = await member.request('POST', `${accountPath}/exports`);
+  expect(queued.status).toBe(202);
+  const { id } = DataExportSchema.parse(await queued.json());
+  await waitFor(async () => {
+    const response = await member.request('GET', accountPath);
+    const settings = DataSettingsSchema.parse(await response.json());
+    return settings.exports.find((row) => row.id === id)?.status === 'ready' || undefined;
+  }, 'personal archive to be ready');
+  const link = await member.request('POST', `${accountPath}/exports/${id}/link`);
+  const { url } = DataDownloadSchema.parse(await link.json());
+  const download = await member.request('GET', url);
+  expect(download.status).toBe(200);
+  const archive = readArchive(Buffer.from(await download.arrayBuffer()));
+  const events = [...archive].flatMap(([path, value]) =>
+    path.startsWith('audit/') ? [AuditEventSchema.parse(JSON.parse(value.toString()))] : [],
+  );
+
+  expect(events.find(({ action }) => action === 'organization.member_role_update')).toMatchObject({
+    actor: { kind: 'anonymous' },
+    target: { kind: 'user', id: member.id },
+    ip: null,
+    userAgent: null,
+  });
+  const exportedRoleChange = archive.get(`audit/${stored.id}.json`)?.toString();
+  expect(exportedRoleChange).not.toContain(me.id);
+  expect(exportedRoleChange).not.toContain(me.email);
+  expect(exportedRoleChange).not.toContain(adminUserAgent);
+  expect(events.find(({ action }) => action === 'auth.login')).toMatchObject({
+    actor: { kind: 'user', userId: member.id, label: member.email },
+    ...selfOrigin,
+  });
 });
 
 it('allows membership edits while an organization archive is reading file bytes', async () => {
