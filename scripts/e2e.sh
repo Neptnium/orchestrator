@@ -91,7 +91,7 @@ printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$E2E_AGENT_CREDENTIAL" > "$E2E_SECRETS_DI
 export ORCH_SECRETS_FILE="$E2E_SECRETS_DIR/agent.env"
 
 echo "e2e: building and starting the stack (project $PROJECT, port $PORT)"
-compose build server sandbox-image
+compose build server sandbox-image egress-proxy
 compose up -d --no-build --pull never
 check_resources audit
 

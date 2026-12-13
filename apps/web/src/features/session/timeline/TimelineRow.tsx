@@ -34,6 +34,7 @@ const NOTE_ICONS: Record<NoteKind, IconName> = {
   ready: 'check',
   detached: 'info',
   history: 'info',
+  network: 'shield',
 };
 
 /**

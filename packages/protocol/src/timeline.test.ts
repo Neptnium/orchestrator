@@ -408,6 +408,7 @@ describe('capabilities', () => {
       'command.receipts',
       'agent_credential.fetch',
       'model_gateway',
+      'network.denied',
     ]);
   });
 

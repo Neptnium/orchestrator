@@ -3,7 +3,7 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
-import { GitBranchNameSchema } from '@app/protocol';
+import { GitBranchNameSchema, NON_PUBLIC_IPV4_RANGES, NON_PUBLIC_IPV6_RANGES } from '@app/protocol';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 
@@ -57,40 +57,8 @@ export class NonPublicDestinationError extends Error {
 /** Address ranges the lookup never connects to: everything but the public internet. */
 const NON_PUBLIC = ((): BlockList => {
   const list = new BlockList();
-  const ipv4: [string, number][] = [
-    ['0.0.0.0', 8], // "this" network
-    ['10.0.0.0', 8], // private
-    ['100.64.0.0', 10], // carrier-grade NAT
-    ['127.0.0.0', 8], // loopback
-    ['169.254.0.0', 16], // link-local, cloud metadata endpoints
-    ['172.16.0.0', 12], // private
-    ['192.0.0.0', 24], // IETF protocol assignments
-    ['192.0.2.0', 24], // documentation
-    ['192.88.99.0', 24], // 6to4 relay anycast
-    ['192.168.0.0', 16], // private
-    ['198.18.0.0', 15], // benchmarking
-    ['198.51.100.0', 24], // documentation
-    ['203.0.113.0', 24], // documentation
-    ['224.0.0.0', 4], // multicast
-    ['240.0.0.0', 4], // reserved, broadcast
-  ];
-  // IPv4-mapped addresses (`::ffff:a.b.c.d`) are checked against the IPv4
-  // rules by `BlockList` itself.
-  const ipv6: [string, number][] = [
-    ['::', 96], // unspecified, loopback, IPv4-compatible
-    ['64:ff9b::', 96], // NAT64, embeds an IPv4 address
-    ['64:ff9b:1::', 48], // local-use NAT64
-    ['100::', 64], // discard
-    ['2001::', 23], // IETF protocol assignments, Teredo
-    ['2001:db8::', 32], // documentation
-    ['2002::', 16], // 6to4, embeds an IPv4 address
-    ['fc00::', 7], // unique local
-    ['fe80::', 10], // link-local
-    ['fec0::', 10], // site-local (deprecated)
-    ['ff00::', 8], // multicast
-  ];
-  for (const [network, prefix] of ipv4) list.addSubnet(network, prefix, 'ipv4');
-  for (const [network, prefix] of ipv6) list.addSubnet(network, prefix, 'ipv6');
+  for (const [network, prefix] of NON_PUBLIC_IPV4_RANGES) list.addSubnet(network, prefix, 'ipv4');
+  for (const [network, prefix] of NON_PUBLIC_IPV6_RANGES) list.addSubnet(network, prefix, 'ipv6');
   return list;
 })();
 

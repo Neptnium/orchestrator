@@ -1,0 +1,202 @@
+// Restricted network egress: what a restricted sandbox is created with, and
+// the decisions the server gives the egress proxy, through the HTTP API
+// against a real Postgres (the proxy itself is tested in apps/egress-proxy).
+import { EGRESS_DECISION_PATH, type EgressDecision } from '@app/protocol';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { DATABASE, type Db } from '../src/db/database.js';
+import { EgressService, type ResolveAddresses } from '../src/egress/egress.service.js';
+import { ApiClient, waitFor } from './harness.js';
+import {
+  attach,
+  createProject,
+  createSession,
+  READY,
+  type SettingsTestServer,
+  startSettingsServer,
+  stopSettingsServer,
+} from './settings-harness.js';
+
+let test: SettingsTestServer;
+let proxy: ApiClient;
+let egress: EgressService;
+let resolve: ResolveAddresses;
+/** Address the stub provider gives the next restricted sandbox. */
+let nextAddress = 10;
+
+beforeAll(async () => {
+  test = await startSettingsServer({
+    ORCH_EGRESS_MODE: 'restricted',
+    ORCH_EGRESS_ALLOWLIST: 'allowed.example,*.cdn.example:8443',
+    // The test client connects from loopback: it plays the proxy.
+    ORCH_EGRESS_PROXY_URL: 'http://localhost:3128',
+    ORCH_RUNNER_SERVER_URL: 'ws://orch-server:3000',
+  });
+  proxy = new ApiClient(test.server.url);
+  egress = test.server.app.get(EgressService);
+  resolve = egress.resolveAddresses;
+});
+
+afterEach(async () => {
+  for (const cleanup of test.cleanups.splice(0).reverse()) await cleanup();
+  egress.now = () => Date.now();
+  egress.resolveAddresses = resolve;
+  test.config.egress.mode = 'restricted';
+});
+
+afterAll(async () => {
+  await stopSettingsServer(test);
+});
+
+/**
+ * Starts a session whose sandbox is running at a new restricted address.
+ *
+ * @param body - Session fields.
+ * @returns The session and the address.
+ */
+async function restrictedSession(body: Record<string, unknown> = {}) {
+  const session = await createSession(test.api, body);
+  const address = `10.89.0.${String(nextAddress++)}`;
+  test.provider.restrictedAddresses.set(address, session.sandboxId ?? '');
+  return { session, address };
+}
+
+/**
+ * Asks the decision route as the proxy.
+ *
+ * @param address - The client's address.
+ * @param host - Destination host.
+ * @param port - Destination port.
+ * @returns The decision.
+ */
+function decide(address: string, host: string, port = 443): Promise<EgressDecision> {
+  return proxy.json<EgressDecision>('POST', EGRESS_DECISION_PATH, { address, host, port });
+}
+
+describe('a sandbox in restricted mode', () => {
+  it('is created without a route out and with the proxy in its environment', async () => {
+    const { session } = await restrictedSession();
+    const spec = await waitFor(() => test.provider.specs.get(session.sandboxId ?? ''), 'spec');
+    expect(spec.restrictedEgress).toBe(true);
+    expect(spec.env).toMatchObject({
+      HTTP_PROXY: 'http://localhost:3128',
+      HTTPS_PROXY: 'http://localhost:3128',
+      http_proxy: 'http://localhost:3128',
+      https_proxy: 'http://localhost:3128',
+      NO_PROXY: 'localhost,127.0.0.1,::1,orch-server',
+      no_proxy: 'localhost,127.0.0.1,::1,orch-server',
+      NODE_USE_ENV_PROXY: '1',
+    });
+  });
+});
+
+describe('the decision route', () => {
+  it('allows the installation, git host and repository hosts, and the project additions', async () => {
+    const project = await createProject(test.api);
+    const { session, address } = await restrictedSession({ projectId: project.id });
+    await attach(test, session);
+    expect(await decide(address, 'allowed.example')).toEqual({
+      allow: true,
+      reason: 'allowed',
+      ttlSeconds: 10,
+    });
+    expect((await decide(address, 'Allowed.Example.', 80)).allow).toBe(true);
+    expect((await decide(address, 'a.cdn.example', 8443)).allow).toBe(true);
+    // The project's repository host (https://example.com/acme/app.git).
+    expect((await decide(address, 'example.com')).allow).toBe(true);
+    // A rule without a port allows 80 and 443 only.
+    expect((await decide(address, 'allowed.example', 22)).reason).toBe('not_allowed');
+    expect((await decide(address, 'extra.example')).reason).toBe('not_allowed');
+
+    await test.api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: { egress: { allowedHosts: ['extra.example', '*.pkgs.example:8080'] } },
+    });
+    expect((await decide(address, 'extra.example')).allow).toBe(true);
+    expect((await decide(address, 'npm.pkgs.example', 8080)).allow).toBe(true);
+    expect((await decide(address, 'npm.pkgs.example', 443)).allow).toBe(false);
+  });
+
+  it('refuses an address that is no running restricted sandbox, and an invalid host', async () => {
+    expect(await decide('10.89.255.1', 'allowed.example')).toEqual({
+      allow: false,
+      reason: 'unknown_sandbox',
+      ttlSeconds: 2,
+    });
+    const { address } = await restrictedSession();
+    expect((await decide(address, 'not a host')).reason).toBe('invalid_host');
+  });
+
+  it('tells the session through its runner, once a minute per host and port', async () => {
+    const { session, address } = await restrictedSession();
+    const { runner } = await attach(test, session, ['network.denied']);
+    await runner.emit(session.id, 2, READY);
+    expect((await decide(address, 'denied.example')).reason).toBe('not_allowed');
+    expect(await runner.nextCommand('session.network_denied')).toMatchObject({
+      sessionId: session.id,
+      host: 'denied.example',
+      port: 443,
+    });
+    // Within the minute: refused again, told once.
+    expect((await decide(address, 'denied.example')).allow).toBe(false);
+    expect((await decide(address, 'denied.example', 80)).allow).toBe(false);
+    expect((await runner.nextCommand('session.network_denied')).port).toBe(80);
+    const later = Date.now() + 61_000;
+    egress.now = () => later;
+    expect((await decide(address, 'denied.example')).allow).toBe(false);
+    expect((await runner.nextCommand('session.network_denied')).port).toBe(443);
+    const told = await test.server.app
+      .get<Db>(DATABASE)
+      .selectFrom('runner_commands')
+      .select('id')
+      .where('session_id', '=', session.id)
+      .where('kind', '=', 'session.network_denied')
+      .execute();
+    expect(told).toHaveLength(3);
+  });
+
+  it('settles the notice for a runner that does not report denials', async () => {
+    const { session, address } = await restrictedSession();
+    const { runner } = await attach(test, session, []);
+    await runner.emit(session.id, 2, READY);
+    await decide(address, 'old-runner.example');
+    const db = test.server.app.get<Db>(DATABASE);
+    const settled = await waitFor(async () => {
+      const row = await db
+        .selectFrom('runner_commands')
+        .select(['status', 'error'])
+        .where('session_id', '=', session.id)
+        .where('kind', '=', 'session.network_denied')
+        .executeTakeFirst();
+      return row?.status === 'rejected' ? row : undefined;
+    }, 'settled notice');
+    expect(settled.error).toBe('Runner does not report network denials');
+    expect(
+      runner.received.some((m) => m.type === 'command' && m.command.kind !== 'session.attach'),
+    ).toBe(false);
+  });
+
+  it('allows everything in open mode', async () => {
+    test.config.egress.mode = 'open';
+    expect(await decide('10.89.255.2', 'anything.example', 25)).toEqual({
+      allow: true,
+      reason: 'open_mode',
+      ttlSeconds: 10,
+    });
+  });
+
+  it('answers only the proxy, and refuses a body that is not a request', async () => {
+    egress.resolveAddresses = () => Promise.resolve(['192.0.2.200']);
+    const later = Date.now() + 120_000;
+    egress.now = () => later;
+    const refused = await proxy.request('POST', EGRESS_DECISION_PATH, {
+      address: '10.89.0.1',
+      host: 'allowed.example',
+      port: 443,
+    });
+    expect(refused.status).toBe(403);
+    egress.resolveAddresses = resolve;
+    egress.now = () => later + 60_000;
+    const invalid = await proxy.request('POST', EGRESS_DECISION_PATH, { host: 'x' });
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers.get('cache-control')).toBe('no-store');
+  });
+});

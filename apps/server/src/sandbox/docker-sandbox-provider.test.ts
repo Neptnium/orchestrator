@@ -515,3 +515,107 @@ describe('mapContainerState', () => {
     expect(mapContainerState({ ...base, Error: 'boom' }).error).toBe('boom');
   });
 });
+
+describe('DockerSandboxProvider with a restricted network', () => {
+  const RESTRICTED = 'orch-sandboxes-restricted';
+  const OTHER_ID = '1c9f7d2f-6e3b-4d4c-8f80-2b3c4d5e6f70';
+  let restricted: DockerSandboxProvider;
+
+  beforeAll(() => {
+    const { port } = server.address() as AddressInfo;
+    restricted = new DockerSandboxProvider({
+      dockerHost: `tcp://127.0.0.1:${port}`,
+      network: 'orch-sandboxes',
+      restrictedNetwork: RESTRICTED,
+      instanceId: INSTANCE,
+    });
+  });
+
+  function createRoutes(): void {
+    route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
+    route('POST', '/containers/create', { status: 201, json: { Id: 'abc' } });
+  }
+
+  it('creates a restricted sandbox on the restricted network, others on the open one', async () => {
+    createRoutes();
+    await restricted.create({ ...spec, restrictedEgress: true });
+    await restricted.create(spec);
+    const modes = requests
+      .filter((r) => r.url.startsWith('/containers/create'))
+      .map((r) => (JSON.parse(r.body) as { HostConfig: { NetworkMode: string } }).HostConfig);
+    expect(modes.map((config) => config.NetworkMode)).toEqual([RESTRICTED, 'orch-sandboxes']);
+  });
+
+  it('refuses a restricted sandbox when no restricted network is configured', async () => {
+    createRoutes();
+    await expect(provider.create({ ...spec, restrictedEgress: true })).rejects.toThrow(
+      /no restricted network configured/,
+    );
+    expect(requests).toEqual([]);
+    expect(
+      () =>
+        new DockerSandboxProvider({
+          dockerHost: 'tcp://127.0.0.1:1',
+          network: 'n',
+          restrictedNetwork: ' ',
+          instanceId: INSTANCE,
+        }),
+    ).toThrow(/restrictedNetwork/);
+  });
+
+  it('authenticates a runner on either network', async () => {
+    const container = {
+      ...inspectBody(ownLabels, {}, [`ORCH_RUNNER_TOKEN=${SECRET}`]),
+      NetworkSettings: {
+        Networks: { [RESTRICTED]: { IPAddress: '10.89.0.5', GlobalIPv6Address: '' } },
+      },
+    };
+    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: container });
+    await expect(restricted.runnerAddresses(SANDBOX_ID, SECRET)).resolves.toEqual(['10.89.0.5']);
+    // The provider without a restricted network does not look there.
+    await expect(provider.runnerAddresses(SANDBOX_ID, SECRET)).resolves.toEqual([]);
+  });
+
+  it('finds the running sandbox at an address on the restricted network only', async () => {
+    const listed = (
+      sandboxId: string,
+      networks: Record<string, { IPAddress: string; GlobalIPv6Address: string }>,
+      state = 'running',
+    ) => ({
+      Id: sandboxId,
+      Labels: { ...ownLabels, 'orch.sandbox.id': sandboxId },
+      State: state,
+      NetworkSettings: { Networks: networks },
+    });
+    route('GET', '/containers/json', {
+      status: 200,
+      json: [
+        listed(SANDBOX_ID, { 'orch-sandboxes': { IPAddress: '10.89.0.7', GlobalIPv6Address: '' } }),
+        listed(OTHER_ID, {
+          [RESTRICTED]: { IPAddress: '10.89.0.8', GlobalIPv6Address: 'fd00::8' },
+        }),
+        listed('not-a-uuid', { [RESTRICTED]: { IPAddress: '10.89.0.9', GlobalIPv6Address: '' } }),
+      ],
+    });
+    await expect(restricted.sandboxAt('10.89.0.8')).resolves.toBe(OTHER_ID);
+    await expect(restricted.sandboxAt('::ffff:10.89.0.8')).resolves.toBe(OTHER_ID);
+    await expect(restricted.sandboxAt('FD00::8')).resolves.toBe(OTHER_ID);
+    // On the open network, or a container without a valid sandbox id: none.
+    await expect(restricted.sandboxAt('10.89.0.7')).resolves.toBeNull();
+    await expect(restricted.sandboxAt('10.89.0.9')).resolves.toBeNull();
+    const list = requests.find((r) => r.url.startsWith('/containers/json'));
+    const filters = JSON.parse(new URL(list!.url, 'http://x').searchParams.get('filters')!) as {
+      label: string[];
+      status: string[];
+    };
+    expect(filters).toEqual({
+      label: ['orch.managed=true', `orch.instance=${INSTANCE}`],
+      status: ['running'],
+    });
+    // Without a restricted network, nothing is looked up.
+    requests = [];
+    await expect(provider.sandboxAt('10.89.0.8')).resolves.toBeNull();
+    expect(requests).toEqual([]);
+  });
+});

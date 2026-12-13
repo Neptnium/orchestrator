@@ -33,6 +33,9 @@ Run the stack: see README.md, "Quick start".
   client), `store/` (on-disk buffer), `session/` (turn wrapper, workspace),
   `drivers/` (AgentDriver, fake driver, registry), `browser/` (the
   sandbox's Chromium, its frames, the `orch-browser` command).
+- `apps/egress-proxy/src`: the egress proxy of sandboxes in restricted
+  egress mode; the server's side is `apps/server/src/egress`
+  (`docs/docker.md`, "Network egress").
 - Live browser: `apps/runner/src/browser` and `apps/server/src/browser`
   (relay of frames to viewers). ARCHITECTURE.md, "Live browser".
 - `apps/web/src`: `routes/`, `components/`, `lib/` (API client, SSE hook,

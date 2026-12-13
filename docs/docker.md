@@ -43,8 +43,9 @@ Container settings:
 - image, environment and (tests only) command from the `SandboxSpec`; the
   environment is sent in the request body only (see "Secrets" below);
 - the volume mounted at `/data` (a `volume` mount, never a bind mount);
-- `NetworkMode` = the configured sandbox network, which must already exist
-  (created by compose);
+- `NetworkMode` = the configured sandbox network (`ORCH_SANDBOX_NETWORK`), or
+  the restricted one (`ORCH_SANDBOX_RESTRICTED_NETWORK`) in restricted egress
+  mode; it must already exist (created by compose). See "Network egress";
 - `Memory` = `MemorySwap` = `memoryBytes` (no swap, so the OOM killer acts at
   the limit and the server sees `oomKilled`), `NanoCpus` = `cpus × 10⁹`,
   `PidsLimit`;
@@ -110,6 +111,169 @@ Processes inside the sandbox can still read and use its token or relay
 requests through it. The shared network and its default plaintext runner
 channel remain in use.
 
+## Network egress
+
+How sandboxes reach the internet (owner's SEC-01 decision: restricted
+egress before several users and autonomous modes). Code:
+`apps/egress-proxy` (the proxy), `apps/server/src/egress/` (the decisions),
+`packages/protocol/src/egress.ts` (rules and wire formats).
+
+### Modes
+
+`ORCH_EGRESS_MODE` on the server:
+
+| Mode                 | Network of new sandboxes                                   | Their way out                               |
+| -------------------- | ---------------------------------------------------------- | ------------------------------------------- |
+| `open` (the default) | `ORCH_SANDBOX_NETWORK`, a normal bridge                    | direct, as before restricted egress existed |
+| `restricted`         | `ORCH_SANDBOX_RESTRICTED_NETWORK`, `internal: true` bridge | the egress proxy only, to allowed hosts     |
+
+Compose always creates both networks, so switching needs no network to be
+recreated: set the variable and restart the server. A sandbox keeps the
+network it was created on until it is provisioned again (a new session, or
+a restart of the session's sandbox); its runner is still recognized on
+either network. Stop the running sessions after switching to `restricted`
+if none may keep direct egress.
+
+Networks in `restricted` mode:
+
+```
+ restricted sandbox ──┐  sandboxes-restricted (internal: no route out)
+                      ├──▶ server:3000 (runner WebSocket and routes, unchanged)
+                      └──▶ egress-proxy:3128 ──▶ egress (bridge) ──▶ internet
+                                │
+                                └── POST /api/egress/decisions ──▶ server
+```
+
+The egress proxy is the only container on the restricted network and on a
+network with a route out (`egress`, where nothing else is attached). The
+server is on the restricted network too (alias `server`), as on the open
+one, so runners dial it directly as before: the server still checks their
+direct address. It forwards nothing.
+
+### The proxy
+
+A small Node proxy written for this purpose (`apps/egress-proxy`, image
+`images/egress-proxy`, pinned `node:24.24.0-bookworm-slim` like the other
+images, no dependency but zod). It holds no secret and no policy. For each
+new destination it asks the server with the client's address and the
+destination, then resolves the name itself and connects:
+
+- `CONNECT host:port` (HTTPS, and any TLS client): decided on the host name
+  the client names; once allowed, bytes are relayed both ways. No TLS
+  interception: the proxy never sees the content.
+- absolute-form plain HTTP (`GET http://host/path`): decided on the URL's
+  host, which replaces the `Host` header sent on, so a request cannot name
+  one host and address another.
+- `GET /healthz` (origin-form) answers `200` for the health check; other
+  origin-form requests `400`, upgrades `501`.
+
+Refusals carry a `Proxy-Status` header (RFC 9209) and a one-line text body:
+`403` `http_request_denied` (not on the allowlist), `403`
+`destination_ip_prohibited` (see below), `502` (DNS or connection failure),
+`503` `proxy_internal_error` (the server did not answer: the proxy fails
+closed). `curl` prints `CONNECT tunnel failed, response 403`; git, npm and
+pip print a similar error.
+
+**Non-public destinations.** Whatever the server allowed, the proxy connects
+only to public addresses: a name that resolves (or rebinds) to a loopback,
+private, link-local (cloud metadata `169.254.169.254`), CGNAT or other
+special address is refused, with the ranges of
+`NON_PUBLIC_IPV4_RANGES`/`NON_PUBLIC_IPV6_RANGES` (the same the server uses
+for its own outbound requests). The operator can allow networks of their
+own, such as a registry on the LAN: `ORCH_EGRESS_PRIVATE_NETWORKS`
+(CIDR list, on the proxy).
+
+Answers are cached in the proxy for the time the server gives (10 s; 2 s
+for an address that is not a sandbox), per client address, host and port,
+so a package install does not ask the server for each connection. A change
+of the allowlist therefore applies within 10 s.
+
+Why not a well-known proxy (Squid, tinyproxy): the allowlist is per project
+and lives in Postgres, and a refusal must reach the session. A stock proxy
+would need its configuration regenerated and reloaded on each change, and
+its logs parsed to surface refusals; this one asks the server, which knows
+the sandbox, its sessions and their projects.
+
+Compose runs it read-only, with every capability dropped,
+`no-new-privileges`, 256 MB and 256 processes, as the image's `node` user.
+
+### Who is asking
+
+The proxy identifies its client by the TCP source address on the restricted
+network: the server finds the running sandbox at that address
+(`SandboxProvider.sandboxAt`, one `GET /containers/json` filtered on this
+installation's labels). As for runner authentication, this relies on the
+Docker network: a sandbox cannot change its address or forge packets
+(`NET_RAW` dropped, no `NET_ADMIN`). No credential is put in the proxy URL,
+so every client works, Chromium included.
+
+The decision route (`POST /api/egress/decisions`) answers only the proxy:
+the server checks that the direct socket peer is one of the addresses of the
+host of `ORCH_EGRESS_PROXY_URL` (the compose service name, resolved by
+Docker's DNS, which a sandbox cannot change), and refuses anyone else with
+`403`.
+
+### The allowlist
+
+A rule is `host`, `*.domain` (every name under it, not the domain itself)
+or an IP address, each allowing ports 80 and 443, or the one port of
+`host:port`. Names are compared after IDNA and lowercase normalization; a
+bare `*` and `*.tld` are refused. A destination is allowed when one rule of
+these matches:
+
+1. the installation's list, `ORCH_EGRESS_ALLOWLIST`: comma- or
+   space-separated; unset, empty or the word `default` stands for the
+   built-in list (`DEFAULT_EGRESS_ALLOWLIST`: the npm, PyPI, crates.io, Go,
+   RubyGems and Maven registries, nodejs.org, Debian's archive, github.com
+   and its download hosts, gitlab.com, and the Anthropic and OpenAI APIs
+   Claude Code and Codex use), so `default,pkgs.example.com` adds a host;
+2. the configured git hosts: the GitHub App's repository and API hosts and
+   the base URL of every source control connection;
+3. the host of each session's repository (the project's own repository);
+4. each session's project additions, `ProjectSettings.egress.allowedHosts`
+   (`PATCH /api/projects/:id`, up to 100 rules; no settings tab yet).
+
+### In the sandbox
+
+A restricted sandbox gets `HTTP_PROXY`, `HTTPS_PROXY`, their lowercase
+spellings (curl reads `http_proxy` only), `NO_PROXY`/`no_proxy`
+(`localhost,127.0.0.1,::1` and the server's host from
+`ORCH_RUNNER_SERVER_URL`, so the runner never goes through the proxy) and
+`NODE_USE_ENV_PROXY=1` (Node's own `fetch` and `http` then honour them).
+git, npm, pnpm, pip, curl, Claude Code, Codex and Chromium read these
+variables. The sandbox image keeps them across `sudo` (`env_keep`), so
+`sudo apt-get install` works. A tool that ignores proxy variables, or a
+protocol other than HTTP(S) (git over SSH, raw TCP), has no way out.
+DNS of outside names does not resolve inside the sandbox: the proxy
+resolves them.
+
+### Refusals in the session
+
+Each refusal is logged by the server (`egress denied`, with the sandbox,
+its sessions, host and port; the time is the line's) and sent to the
+sandbox's sessions as the `session.network_denied` command, which the
+runner writes as a `network.denied` event: the timeline shows "Network
+access blocked" with the host. Both at most once a minute per sandbox,
+host and port. The proxy logs its refusals too (client address, host,
+port, once a minute). A runner older than this feature does not get the
+command; the server's log line remains. A refusal for a non-public address
+is only in the proxy's log.
+
+### What it does not cover
+
+- An allowed host is a way out for anything sent to it: github.com accepts
+  pushes and gists to any account whose token the agent has, a model API
+  any request. Restricted egress narrows where data can go; it does not
+  stop exfiltration through an allowed service.
+- No TLS interception: a client can name an allowed host in `CONNECT` and
+  another one in TLS SNI or HTTP `Host` behind a shared front (domain
+  fronting on a CDN). The proxy cannot see it.
+- Sandboxes on the restricted network still reach each other and the
+  server, as on the open network (ARCHITECTURE.md, "Known risks").
+- Docker can give a released address to a new container: for up to 10 s
+  (the proxy's cache), a new sandbox could get the answers of the sandbox
+  that had its address before.
+
 ## Endpoints the provider calls
 
 All addressed by name, unversioned paths (dockerode's default):
@@ -126,7 +290,7 @@ All addressed by name, unversioned paths (dockerode's default):
 | `POST`   | `/containers/orch-sbx-<id>/start`     | `start`                                                        |
 | `POST`   | `/containers/orch-sbx-<id>/stop`      | `stop`                                                         |
 | `DELETE` | `/containers/orch-sbx-<id>`           | `remove`                                                       |
-| `GET`    | `/containers/json?all=true&filters=…` | `list`                                                         |
+| `GET`    | `/containers/json?all=true&filters=…` | `list`, `sandboxAt` (restricted egress)                        |
 | `GET`    | `/_ping`                              | `ping()` (health check)                                        |
 
 ## Socket proxy
@@ -262,7 +426,11 @@ namespaces, or a Kubernetes provider with admission policies.
   against a fake Docker API (request shapes, env kept out of URLs, error
   redaction, idempotency branches, ownership checks);
   `socket-proxy-flags.test.ts` checks the allowlist regexes against the
-  endpoints above and that this page lists every flag verbatim.
+  endpoints above and that this page lists every flag verbatim. Restricted
+  egress: the proxy (`apps/egress-proxy/src/*.test.ts`: allow, deny,
+  non-public addresses, fail closed, headers), the rules
+  (`packages/protocol/src/egress.test.ts`) and the server's decisions
+  (`apps/server/test/egress.int.test.ts`, with Postgres).
 - Integration (`pnpm --filter @app/server test:integration`, Docker
   required, skipped when `ORCH_SKIP_DOCKER_TESTS=1`):
   `docker-sandbox-provider.int.test.ts` uses `node:24.24.0-bookworm-slim` with

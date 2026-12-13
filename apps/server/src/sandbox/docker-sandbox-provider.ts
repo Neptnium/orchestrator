@@ -56,8 +56,14 @@ export interface DockerSandboxProviderConfig {
    * `unix:///path/to/docker.sock` (tests). See {@link parseDockerHost}.
    */
   dockerHost: string;
-  /** Existing Docker network every sandbox joins (`ORCH_SANDBOX_NETWORK`). */
+  /** Existing Docker network sandboxes join (`ORCH_SANDBOX_NETWORK`), with direct egress. */
   network: string;
+  /**
+   * Existing internal Docker network of sandboxes created with
+   * `restrictedEgress` (`ORCH_SANDBOX_RESTRICTED_NETWORK`): no route out,
+   * only the server and the egress proxy. Absent: such a spec is refused.
+   */
+  restrictedNetwork?: string;
   /**
    * Installation id, stored in the `orch.instance` label. Two installations on
    * one Docker host must use different ids: every method refuses to act on a
@@ -213,6 +219,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   private readonly docker: Docker;
   private readonly requestTimeoutMs: number;
   private readonly network: string;
+  private readonly restrictedNetwork: string | null;
   private readonly instanceId: string;
   private readonly logger: DockerSandboxLogger | undefined;
 
@@ -220,7 +227,8 @@ export class DockerSandboxProvider implements SandboxProvider {
    * Creates the dockerode client; no Docker call is made until a method runs.
    *
    * @param config - Docker endpoint, sandbox network, installation id, logger.
-   * @throws Error when `dockerHost` is invalid or `instanceId` / `network` is empty.
+   * @throws Error when `dockerHost` is invalid or `instanceId` / `network`
+   *   / `restrictedNetwork` is empty.
    */
   constructor(config: DockerSandboxProviderConfig) {
     if (config.instanceId.trim() === '') {
@@ -229,9 +237,13 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (config.network.trim() === '') {
       throw new Error('DockerSandboxProvider: network must not be empty');
     }
+    if (config.restrictedNetwork?.trim() === '') {
+      throw new Error('DockerSandboxProvider: restrictedNetwork must not be empty');
+    }
     this.requestTimeoutMs = config.requestTimeoutMs ?? 15_000;
     this.docker = new Docker(parseDockerHost(config.dockerHost));
     this.network = config.network;
+    this.restrictedNetwork = config.restrictedNetwork ?? null;
     this.instanceId = config.instanceId;
     this.logger = config.logger;
   }
@@ -276,6 +288,10 @@ export class DockerSandboxProvider implements SandboxProvider {
     const secrets = Object.values(spec.env);
     validateSandboxId('create', sandboxId);
     validateSpec(spec);
+    const networkMode = spec.restrictedEgress === true ? this.restrictedNetwork : this.network;
+    if (networkMode === null) {
+      throw new DockerSandboxError('create', sandboxId, 'no restricted network configured', null);
+    }
     const handle: SandboxHandle = {
       sandboxId,
       providerRef: sandboxContainerName(sandboxId),
@@ -319,7 +335,9 @@ export class DockerSandboxProvider implements SandboxProvider {
       Env: Object.entries(spec.env).map(([key, value]) => `${key}=${value}`),
       Labels: labels,
       HostConfig: {
-        NetworkMode: this.network,
+        // A restricted sandbox's network is internal: no route out but the
+        // egress proxy and the server, its only other members.
+        NetworkMode: networkMode,
         CapDrop: ['NET_RAW'],
         Mounts: mounts,
         Memory: spec.resources.memoryBytes,
@@ -467,7 +485,12 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * Looks up the live endpoint on the configured Docker network.
+   * Looks up the live endpoint on the sandbox networks.
+   *
+   * @remarks
+   * Both networks count, so a sandbox created before the egress mode
+   * changed keeps its runner until it is provisioned again (then on the
+   * current mode's network).
    *
    * @param sandboxId - Sandbox id, checked against the container labels.
    * @param token - Provisioned token, checked to distinguish containers reusing the name.
@@ -483,10 +506,72 @@ export class DockerSandboxProvider implements SandboxProvider {
     ) {
       return [];
     }
-    const network = info.NetworkSettings.Networks[this.network];
-    return network === undefined
-      ? []
-      : [network.IPAddress, network.GlobalIPv6Address].filter(Boolean);
+    return this.sandboxNetworks().flatMap((name) => {
+      const network = info.NetworkSettings.Networks[name];
+      return network === undefined
+        ? []
+        : [network.IPAddress, network.GlobalIPv6Address].filter(Boolean);
+    });
+  }
+
+  /**
+   * Finds the running sandbox at an address on the restricted network.
+   *
+   * @remarks
+   * One `GET /containers/json` filtered on this installation's labels: the
+   * list carries each container's state and network addresses. Docker
+   * hands a released address to a later container, so the answer is only
+   * as fresh as this call.
+   *
+   * @param address - IP address of the egress proxy's client.
+   * @returns The sandbox id, or null when no running sandbox of this
+   *   installation has the address (or no restricted network is configured).
+   * @throws DockerSandboxError when Docker fails.
+   */
+  async sandboxAt(address: string): Promise<string | null> {
+    if (this.restrictedNetwork === null) return null;
+    const wanted = normalizeAddress(address);
+    let containers: Docker.ContainerInfo[];
+    try {
+      containers = await this.request((abortSignal) =>
+        this.docker.listContainers({
+          filters: {
+            label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${this.instanceId}`],
+            status: ['running'],
+          },
+          abortSignal,
+        }),
+      );
+    } catch (error) {
+      throw wrapError('list', '*', error, []);
+    }
+    for (const container of containers) {
+      const sandboxId = container.Labels[LABEL_SANDBOX_ID];
+      const network = container.NetworkSettings.Networks[this.restrictedNetwork];
+      if (
+        sandboxId !== undefined &&
+        SANDBOX_ID_PATTERN.test(sandboxId) &&
+        container.State === 'running' &&
+        network !== undefined &&
+        [network.IPAddress, network.GlobalIPv6Address].some(
+          (candidate) => candidate !== '' && normalizeAddress(candidate) === wanted,
+        )
+      ) {
+        return sandboxId;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The networks a sandbox of this installation can be on.
+   *
+   * @returns The open network, then the restricted one when configured.
+   */
+  private sandboxNetworks(): string[] {
+    return this.restrictedNetwork === null
+      ? [this.network]
+      : [this.network, this.restrictedNetwork];
   }
 
   /**
@@ -853,6 +938,19 @@ function wrapError(
     redact(detail.trim(), secrets),
     statusCodeOf(error),
   );
+}
+
+/**
+ * Normalizes an IP address for comparison: lowercase, and an IPv4-mapped
+ * IPv6 address (`::ffff:a.b.c.d`, how a dual-stack listener reports an
+ * IPv4 peer) as its IPv4 address.
+ *
+ * @param address - An IP address.
+ * @returns The comparable form.
+ */
+function normalizeAddress(address: string): string {
+  const lower = address.toLowerCase();
+  return lower.startsWith('::ffff:') && lower.includes('.') ? lower.slice(7) : lower;
 }
 
 /**

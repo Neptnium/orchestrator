@@ -28,7 +28,8 @@ interface ItemBase {
 }
 
 /** What a {@link NoteItem} reports, so the view can pick an icon. */
-export type NoteKind = 'created' | 'cloning' | 'workspace' | 'ready' | 'detached' | 'history';
+export type NoteKind =
+  'created' | 'cloning' | 'workspace' | 'ready' | 'detached' | 'history' | 'network';
 
 /** A short informational line (session created, workspace ready, …). */
 export interface NoteItem extends ItemBase {

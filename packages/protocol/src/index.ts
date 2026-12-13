@@ -8,7 +8,8 @@
  * settings, scripts, environment variables, cues, scheduled automations,
  * artifacts, runner token scopes, the agent credential route, agent
  * accounts, source control connections, GitLab merge requests, and
- * organizations and access (roles, the authorization matrix, invitations).
+ * organizations and access (roles, the authorization matrix, invitations),
+ * and restricted network egress.
  *
  * @packageDocumentation
  */
@@ -26,6 +27,7 @@ export * from './board.js';
 export * from './browser.js';
 export * from './common.js';
 export * from './cues.js';
+export * from './egress.js';
 export * from './environment.js';
 export * from './events.js';
 export * from './frames.js';

@@ -522,6 +522,18 @@ export const EventPayloadSchemas = {
   /** Written by the runner when the session's browser closed while the session goes on. */
   'browser.closed': z.object({ reason: BrowserCloseReasonSchema }),
   /**
+   * Written by the runner when the server tells it (`session.network_denied`)
+   * that the egress proxy refused a connection of the sandbox: the host is
+   * not on the sandbox's allowlist (`restricted` mode, see `egress.ts`). At
+   * most one per host and port a minute; the command that failed shows the
+   * proxy's refusal itself (`403`).
+   */
+  'network.denied': z.object({
+    /** Destination host, normalized (`normalizeEgressHost`). */
+    host: z.string().min(1).max(255),
+    port: z.int().min(1).max(65_535),
+  }),
+  /**
    * Written by the runner when it starts a script run: a Setup step (before
    * the agent starts), a Cleanup step (while the session is detached) or a
    * command cue the user ran (`session.run_script`); see `scripts.ts`. It

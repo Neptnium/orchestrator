@@ -110,6 +110,7 @@ A session's history is an append-only list of events, stored in
 | `browser.navigated`          | runner | unchanged                              |
 | `browser.agent_browsing`     | runner | unchanged                              |
 | `browser.closed`             | runner | unchanged                              |
+| `network.denied`             | runner | unchanged                              |
 | `script.started`             | runner | unchanged                              |
 | `script.finished`            | runner | unchanged                              |
 | `artifact.created`           | runner | unchanged                              |
@@ -585,6 +586,16 @@ time without use) or `crashed`.
 { "reason": "idle" }
 ```
 
+`network.denied` (runner): the egress proxy refused a connection of the
+sandbox in restricted egress mode, as the server told the runner with
+`session.network_denied` (see "Network egress"). `host` is normalized
+(lowercase, IDNA, an IPv6 address without brackets), 1 to 255 characters;
+`port` 1 to 65,535. At most one per sandbox, host and port a minute.
+
+```json
+{ "host": "pypi.org", "port": 443 }
+```
+
 `script.started` / `script.finished` (runner): a script run, see
 "Scripts": a Setup step, a Cleanup step or a command cue (`origin`). `runId`
 pairs the two. `title` is 1 to 200 characters, `command` 1 to 4,000,
@@ -1028,6 +1039,7 @@ Every command has `commandId`, `sessionId` and `kind`.
 | `session.fail_pull_request` | `requestId`, `code`, `message`                                                                             | Emit `pull_request.failed` and answer the agent's waiting request with the error.                                                                                                            |
 | `session.run_script`        | `cueId`, `title`, `command`, `timeLimitMinutes` (1 to 30)                                                  | Run a command cue in the workspace (`script.started`, `script.finished`). Rejected before the agent started or while another command cue runs.                                               |
 | `session.stop_script`       | `scriptCommandId`                                                                                          | Stop the run of that `session.run_script` (`script.finished`, `stopped`). Rejected when unknown or finished.                                                                                 |
+| `session.network_denied`    | `host`, `port`                                                                                             | Emit `network.denied`: the egress proxy refused a connection of the sandbox (see "Network egress"). Rejected once the session is detached.                                                   |
 
 `session.attach.branch` is the session's branch (`workerBranchName`, the
 strict `GitBranchNameSchema`); `baseBranch` the branch to start it from
@@ -1127,6 +1139,7 @@ resent on every connection):
 | `command.receipts`       | persists command receipts until settlement and reconciles them on reconnect                                       |
 | `agent_credential.fetch` | fetches the agent credential sealed to its sandbox's key before Setup, hands it to the agent process only         |
 | `model_gateway`          | applies a credential's `modelGateway`: points the agent CLI at the server's model gateway with the gateway token  |
+| `network.denied`         | handles `session.network_denied` and writes `network.denied`                                                      |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`, and `browser` when a
@@ -1174,7 +1187,10 @@ cue for a session whose runner did not announce `scripts`. It sends a
 prompt whose source is `automation` only to a runner that announced
 `automation.prompts`, as for `orchestrator.prompts`. An artifact is only
 saved by a runner that announced `artifacts`: the server needs nothing from
-an older one.
+an older one. It sends `session.network_denied` only to a runner that
+announced `network.denied`, and settles one stored for an older runner
+with an error, so it is not resent forever; the server's log line stays
+the record of the refusal.
 
 Two additions go from the runner to the server, so the rule is the other
 way round: a runner sends them only once the server showed that it knows
@@ -2645,6 +2661,51 @@ model it applies to) and reports the account through `account/read`.
 - `limitReachedAt`: when usage reaches 100 % at its average pace since the
   window started, if that is before the reset ("At this pace you hit the
   limit on Thursday").
+
+## Network egress
+
+In `restricted` egress mode (`ORCH_EGRESS_MODE`, `EgressMode`) a sandbox
+reaches the internet only through the egress proxy, which asks the server
+about each new destination (deployment: docs/docker.md, "Network egress").
+Rules and wire formats: `packages/protocol/src/egress.ts`.
+
+**Rules** (`parseEgressRule`, `egressRuleMatches`): `host`, `*.domain`
+(every name under the domain, not the domain itself) or an IP address
+(`[v6]` with a port), each with an optional `:port`; without one, ports 80
+and 443 (`EGRESS_DEFAULT_PORTS`). Hosts are compared after
+`normalizeEgressHost` (WHATWG URL host parsing: lowercase, IDNA to ASCII,
+every IPv4 spelling to a dotted quad, a trailing dot dropped). A bare `*`,
+`*.tld`, a wildcard on an address and a port outside 1 to 65,535 are
+refused. A sandbox's allowlist is the installation's
+(`ORCH_EGRESS_ALLOWLIST`), the configured git hosts, the host of each of
+its sessions' repositories, and each session's project's
+`settings.egress.allowedHosts` (`ProjectEgressSchema`).
+
+**Decision route.** `POST /api/egress/decisions` (`EGRESS_DECISION_PATH`),
+no cookie or token: only the egress proxy may call it, recognized by its
+direct socket peer (an address of the host of `ORCH_EGRESS_PROXY_URL`);
+anyone else gets `403`, a body that is not a request `400`. Answers say
+`Cache-Control: no-store`.
+
+```json
+{ "address": "172.30.0.5", "host": "pypi.org", "port": 443 }
+{ "allow": true, "reason": "allowed", "ttlSeconds": 10 }
+{ "allow": false, "reason": "not_allowed", "ttlSeconds": 10 }
+```
+
+`address` is the client's address as the proxy's socket saw it (the
+sandbox on the restricted network); `host` as the client wrote it. The
+server normalizes the host (`invalid_host` when it is not one), allows
+everything in `open` mode (`open_mode`), finds the running sandbox at the
+address (`unknown_sandbox`, `ttlSeconds` 2), then answers `allowed` or
+`not_allowed`. The proxy may reuse an answer for `ttlSeconds` (at most 300)
+for the same address, host and port, and refuses when the server cannot
+answer.
+
+**Refusals in the session.** On `not_allowed` the server logs the refusal
+and stores a `session.network_denied` command for each session of the
+sandbox that has not ended, at most once a minute per sandbox, host and
+port; the runner writes `network.denied` (capability `network.denied`).
 
 ## Source control
 
@@ -5746,7 +5807,8 @@ Environment and Cues. What the project stores with itself is
     "cleanup": [
       { "name": null, "command": "docker compose down", "timeLimitMinutes": 2, "enabled": true }
     ]
-  }
+  },
+  "egress": { "allowedHosts": ["pkgs.example.com", "*.cdn.example.com:8443"] }
 }
 ```
 
@@ -5754,15 +5816,18 @@ Every field has a default: a stored `{}` parses to
 `DEFAULT_PROJECT_SETTINGS`, where each role has `FALLBACK_ROLE_AGENT` (the
 fake driver, default model and effort, `approve_for_me`: what a session got
 before settings existed), `workerAutomation` is `DEFAULT_WORKER_AUTOMATION`
-and there are no scripts. Nothing in settings is secret: they go to the
+and there are no scripts and no egress addition. `egress.allowedHosts`
+(up to 100 rules, see "Network egress") has no tab yet: set it with
+`PATCH`. Nothing in settings is secret: they go to the
 browser with the project. Environment variables and cues are resources of
 their own (a value must never reach the browser; a cue has an id).
 
 `PATCH /api/projects/:id` with `settings` (`ProjectSettingsPatch`, at
 least one part) changes them; `applyProjectSettingsPatch` gives the result:
 a role in `agents` is replaced whole (the tab sends its four choices),
-`workerAutomation` changes the toggles it names, and a phase in `scripts`
-replaces that phase's whole list ("Save changes"). The answer is the
+`workerAutomation` changes the toggles it names, a phase in `scripts`
+replaces that phase's whole list ("Save changes"), and `egress.allowedHosts`
+replaces the whole list. The answer is the
 `Project`. Running sessions keep what they started with: settings apply to
 sessions created afterwards.
 

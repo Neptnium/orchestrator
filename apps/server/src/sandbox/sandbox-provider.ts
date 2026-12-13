@@ -21,6 +21,12 @@ export interface SandboxSpec {
   /** Resource limits. */
   resources: SandboxResources;
   /**
+   * True to create the sandbox without a route out (`restricted` egress
+   * mode): it reaches the server and the egress proxy only. Absent or false:
+   * the provider's network with direct egress.
+   */
+  restrictedEgress?: boolean;
+  /**
    * Command override, for tests and debugging only. When absent the image's
    * entrypoint (the runner) runs.
    */
@@ -121,6 +127,16 @@ export interface SandboxProvider {
    * Returns no addresses when the provider cannot verify that identity.
    */
   runnerAddresses(sandboxId: string, token: string): Promise<string[]>;
+
+  /**
+   * Returns the sandbox whose running compute unit has an address on the
+   * restricted network (`SandboxSpec.restrictedEgress`): the egress proxy
+   * sees its clients by that address.
+   *
+   * @param address - An IP address, as a socket peer gives it.
+   * @returns The sandbox id, or null when no running sandbox has it.
+   */
+  sandboxAt(address: string): Promise<string | null>;
 
   /**
    * Removes the compute unit (forcefully) and, when `removeVolume` is true, the

@@ -131,6 +131,21 @@ export class StubSandboxProvider implements SandboxProvider {
     return Promise.resolve(running && expectedToken === token ? [this.runnerAddress] : []);
   }
 
+  /**
+   * Sandbox ids by their address on the restricted network, as a test sets
+   * them; the sandbox must be running.
+   */
+  readonly restrictedAddresses = new Map<string, string>();
+
+  sandboxAt(address: string): Promise<string | null> {
+    const sandboxId = this.restrictedAddresses.get(address);
+    return Promise.resolve(
+      sandboxId !== undefined && this.states.get(sandboxId)?.status === 'running'
+        ? sandboxId
+        : null,
+    );
+  }
+
   remove(sandboxId: string, options: { removeVolume: boolean }): Promise<void> {
     this.states.delete(sandboxId);
     this.removed.push({ sandboxId, removeVolume: options.removeVolume });
