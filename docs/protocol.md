@@ -1276,6 +1276,7 @@ session cookie; the routes under `/api/source-control` require an admin's
 | `POST /api/runner/sessions/:id/git-credential`   | `GitCredentialRequest`              | `GitCredentialResponse`; runner token only (see "Git credentials")              |
 | `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                                 |
 | `POST /api/attachments`                          | file bytes, see "Attachments"       | 201 `AttachmentRef`                                                             |
+| `DELETE /api/attachments/:id`                    |                                     | 204; 404 `not_found`, 409 `in_use` once a prompt named it (see "Attachments")   |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                                |
 | `POST /api/webhooks/github`                      | a signed GitHub webhook delivery    | 202; for the `ORCH_GITHUB_*` App, see [github.md](github.md), "Webhook"         |
 
@@ -1807,6 +1808,19 @@ attachment answers 404, and a runner that fetches one gets `not_found`. A
 prompt that names an attachment whose upload has not finished (its bytes are
 not stored yet) answers 409.
 
+The owner deletes an attachment no prompt has named with
+`DELETE /api/attachments/:id` (`attachmentPath`), for example a file removed
+from the message being written: `204`, the row goes at once and its bytes
+shortly after (the same deletion queue as retention). Errors are
+`AttachmentDeleteError` bodies (the API error plus `code`, status from
+`ATTACHMENT_DELETE_HTTP_STATUS`): `not_found` 404 when the caller has no
+attachment with this id (never uploaded, already deleted or expired, or
+another user's), `in_use` 409 once a prompt named it. A named attachment
+stays with the session history, and a queued prompt may still need its
+bytes: only the retention rules above delete it. An upload still running
+when its attachment is deleted fails and stores nothing. The web app deletes
+a file the user removes from a draft once its upload has finished.
+
 #### Downloading the bytes (runner)
 
 A runner fetches the bytes of an attachment over HTTP, authenticated with
@@ -1842,13 +1856,27 @@ Authorization: Bearer <runner token>
   starts (so the prompt leaves the queue), the runner writes a non-fatal
   `agent.error` with code `attachment_unavailable` naming the file, and the
   turn ends with `error` without running the agent.
-- **Where.** The runner keeps the bytes outside the workspace (under its
-  session directory on the volume, so they are never committed by accident).
+- **Where.** The runner keeps the bytes outside the workspace (in an
+  `attachments` directory under its session directory on the volume, so they
+  are never committed by accident), until the session closes. An attachment
+  named again in the same session reuses the file already there when its
+  size and digest still match the reference (an agent may have changed it),
+  without downloading it again. A download is written under a temporary
+  name and renamed once verified; a runner that starts removes the
+  temporary files a crash left. Before downloading a prompt's files, the
+  runner deletes the least recently used files of the session that the
+  prompt does not name until the session's files, the new ones included,
+  fit in `MAX_STAGED_ATTACHMENT_BYTES` (500 MiB).
   For Claude Code, the runner uses ACP `image` or `resource` content blocks
-  for supported files within the inline limits. Larger files and formats
-  that Claude Code cannot embed use an ACP `resource_link` to the verified
-  local file. For Codex, the prompt lists each attachment's name and local
-  file path and includes a `localImage` input for each image.
+  for supported files within the inline limits. Inline files stay in the
+  agent's conversation and are sent again with every later request, so the
+  limits bound each file, each prompt and the whole session (as much as one
+  prompt in all, and at most 20 image and PDF blocks); an image is embedded
+  only when its header gives its dimensions and neither exceeds 8000 pixels.
+  Larger files, files beyond these limits and formats that Claude Code
+  cannot embed use an ACP `resource_link` to the verified local file. For
+  Codex, the prompt lists each attachment's name and local file path and
+  includes a `localImage` input for each image.
 - **Capability.** `prompt.attachments`: a runner announcing it handles
   `attachments` on `session.prompt` and downloads them this way. The server
   sends attachments only to such runners, so no new capability is needed.

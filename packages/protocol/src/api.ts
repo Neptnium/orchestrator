@@ -10,7 +10,11 @@ import {
   ModelListSourceSchema,
 } from './agent.js';
 import { ArtifactUploadErrorCodeSchema } from './artifacts.js';
-import { AttachmentDownloadErrorCodeSchema, MAX_ATTACHMENTS_PER_PROMPT } from './attachments.js';
+import {
+  AttachmentDeleteErrorCodeSchema,
+  AttachmentDownloadErrorCodeSchema,
+  MAX_ATTACHMENTS_PER_PROMPT,
+} from './attachments.js';
 import {
   SESSION_AUTOMATION_OFF,
   SessionAutomationPatchSchema,
@@ -333,6 +337,18 @@ export const AttachmentDownloadErrorSchema = ApiErrorSchema.extend({
 
 /** Error body of the attachment download route. */
 export type AttachmentDownloadError = z.infer<typeof AttachmentDownloadErrorSchema>;
+
+/**
+ * Schema of the error body of the attachment delete route
+ * (`attachmentPath`): the usual API error, plus the delete error code (its
+ * HTTP status is `ATTACHMENT_DELETE_HTTP_STATUS`).
+ */
+export const AttachmentDeleteErrorSchema = ApiErrorSchema.extend({
+  code: AttachmentDeleteErrorCodeSchema,
+});
+
+/** Error body of the attachment delete route. */
+export type AttachmentDeleteError = z.infer<typeof AttachmentDeleteErrorSchema>;
 
 /**
  * Schema of the body of a refused runner WebSocket upgrade

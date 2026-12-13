@@ -40,6 +40,7 @@ import {
 } from './agent-driver.js';
 import { RUNNER_VERSION } from '../version.js';
 import { secrets } from '../secrets.js';
+import { readImageSize } from './image-size.js';
 import { replacementLines, ToolOutput } from './timeline-details.js';
 import { sliceText } from '../session/event-bounds.js';
 
@@ -90,12 +91,37 @@ const CLAUDE_TEXT_RESOURCE_TYPES = new Set([
 
 // Bound base64 expansion, request size, and text context before reading files.
 // Larger files remain accessible through an ACP link to the verified local copy.
+// 3 MiB is 4 MiB of base64, under the smallest per-image limit (5 MB on Bedrock).
 const MAX_INLINE_FILE_BYTES = 3 * 1024 * 1024;
 const MAX_INLINE_PROMPT_BYTES = 12 * 1024 * 1024;
 const MAX_INLINE_TEXT_FILE_BYTES = 32 * 1024;
 const MAX_INLINE_TEXT_PROMPT_BYTES = 64 * 1024;
+// Inline files stay in the conversation and are resent with every later
+// request, so the whole session gets no more than one prompt could carry
+// (16 MiB of base64, under the smallest documented request limit, 20 MB).
+const MAX_INLINE_SESSION_BYTES = MAX_INLINE_PROMPT_BYTES;
+// Above 20 image and document blocks in one request, history included, the
+// API applies a stricter per-image dimension limit to every image.
+const MAX_INLINE_SESSION_VISUALS = 20;
+// The API's documented maximum width and height of an image.
+const MAX_INLINE_IMAGE_PIXELS = 8000;
 
-async function promptBlocks(turn: TurnContext): Promise<acp.ContentBlock[]> {
+/** What a session may still embed inline, for its whole conversation. */
+interface InlineBudget {
+  /** Bytes of files. */
+  bytes: number;
+  /** Image and PDF blocks. */
+  visuals: number;
+}
+
+/**
+ * Builds the ACP prompt of a turn: the text, then each attachment embedded
+ * when it fits the file, prompt and session budgets, else linked.
+ * @param turn - The turn and its verified attachments.
+ * @param session - Remaining session budget, charged for what is embedded.
+ * @returns The prompt blocks.
+ */
+async function promptBlocks(turn: TurnContext, session: InlineBudget): Promise<acp.ContentBlock[]> {
   const prompt: acp.ContentBlock[] = [{ type: 'text', text: turn.text }];
   let remainingBytes = MAX_INLINE_PROMPT_BYTES;
   let remainingTextBytes = MAX_INLINE_TEXT_PROMPT_BYTES;
@@ -108,18 +134,41 @@ async function promptBlocks(turn: TurnContext): Promise<acp.ContentBlock[]> {
       CLAUDE_TEXT_RESOURCE_TYPES.has(mimeType) ||
       mimeType.startsWith('text/') ||
       /\+(json|xml)$/.test(mimeType);
-    const supported = image || text || mimeType === 'application/pdf';
+    const visual = image || mimeType === 'application/pdf';
     const fileBudget = text
       ? Math.min(MAX_INLINE_TEXT_FILE_BYTES, remainingTextBytes)
       : MAX_INLINE_FILE_BYTES;
-    if (!supported || size > fileBudget || size > remainingBytes) {
+    const link = (): void => {
       prompt.push({ type: 'resource_link', name, size, mimeType, uri });
+    };
+    if (
+      !(visual || text) ||
+      size > fileBudget ||
+      size > Math.min(remainingBytes, session.bytes) ||
+      (visual && session.visuals <= 0)
+    ) {
+      link();
       continue;
     }
-    const blob = await readFile(path, { encoding: 'base64', signal: turn.signal });
+    const bytes = await readFile(path, { signal: turn.signal });
+    if (image) {
+      // An image the API cannot take would stay in the history and fail every later request.
+      const dimensions = readImageSize(bytes, mimeType);
+      if (
+        dimensions === null ||
+        dimensions.width > MAX_INLINE_IMAGE_PIXELS ||
+        dimensions.height > MAX_INLINE_IMAGE_PIXELS
+      ) {
+        link();
+        continue;
+      }
+    }
+    const blob = bytes.toString('base64');
     if (image) prompt.push({ type: 'image', data: blob, mimeType, uri });
     else prompt.push({ type: 'resource', resource: { blob, mimeType, uri } });
     remainingBytes -= size;
+    session.bytes -= size;
+    if (visual) session.visuals -= 1;
     if (text) remainingTextBytes -= size;
   }
   return prompt;
@@ -267,6 +316,11 @@ class ClaudeCodeSession implements AgentSession {
   private enforcing = false;
   /** The error that stopped this session for good, if any. */
   private fatal: FatalDriverError | null = null;
+  /** Inline attachments stay in this ACP session's history, resent with each request. */
+  private readonly inline: InlineBudget = {
+    bytes: MAX_INLINE_SESSION_BYTES,
+    visuals: MAX_INLINE_SESSION_VISUALS,
+  };
 
   constructor(
     private readonly ctx: DriverSessionContext,
@@ -672,7 +726,7 @@ class ClaudeCodeSession implements AgentSession {
     };
     turn.signal.addEventListener('abort', onAbort, { once: true });
     try {
-      const prompt = await promptBlocks(turn);
+      const prompt = await promptBlocks(turn, this.inline);
       turn.signal.throwIfAborted();
       const response = await connection.agent.request(acp.methods.agent.session.prompt, {
         sessionId,

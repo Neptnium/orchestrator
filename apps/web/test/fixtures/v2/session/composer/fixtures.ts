@@ -5,7 +5,7 @@ import {
   type CommandAccepted,
 } from '@app/protocol';
 import type { FixtureContribution } from '../../contracts.ts';
-import { error, json } from '../../responses.ts';
+import { error, json, noContent } from '../../responses.ts';
 import { fixtureId } from '../../shared/ids.ts';
 import { sessionEndpoint } from '../route.ts';
 import { drivers, uploadedAttachment } from './catalog.ts';
@@ -27,6 +27,8 @@ export default {
   routes: [
     { method: 'GET', path: '/api/drivers', respond: () => json(200, drivers) },
     { method: 'POST', path: '/api/attachments', respond: () => json(201, uploadedAttachment) },
+    // The mock keeps no uploads: any unsent attachment can be deleted.
+    { method: 'DELETE', path: /^\/api\/attachments\/([^/]+)$/, respond: () => noContent() },
     sessionEndpoint('POST', /\/(?:prompts|cancel)/, () =>
       json(202, {
         commandId: fixtureId(4, 99),

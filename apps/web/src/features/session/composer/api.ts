@@ -1,5 +1,6 @@
 import {
   ApiErrorSchema,
+  attachmentPath,
   AttachmentRefSchema,
   CommandAcceptedSchema,
   MAX_ATTACHMENT_NAME_LENGTH,
@@ -10,12 +11,13 @@ import {
   type CommandAccepted,
   type SessionConfigRequest,
 } from '@app/protocol';
-import { ApiRequestError, apiJson } from '../../../lib/http';
+import { ApiRequestError, apiJson, apiVoid } from '../../../lib/http';
 
 /*
  * Composer routes of the REST API (docs/protocol.md, "Composer"): settings of
- * a running session, cancelling a queued prompt, prompts with attachments and
- * the attachment upload. Responses are validated with the protocol schemas.
+ * a running session, cancelling a queued prompt, prompts with attachments,
+ * the attachment upload and the deletion of an unsent attachment. Responses
+ * are validated with the protocol schemas.
  */
 
 /** Path of the attachment upload route. */
@@ -224,4 +226,17 @@ export function uploadAttachment(file: File, options: UploadOptions = {}): Promi
     signal?.addEventListener('abort', onAbort);
     xhr.send(file);
   });
+}
+
+/**
+ * `DELETE /api/attachments/:id`: deletes an uploaded file no prompt named,
+ * with its bytes (docs/protocol.md, "Attachments").
+ *
+ * @param attachmentId - Id of the file's reference.
+ * @returns Resolves once the server deleted it (204).
+ * @throws ApiRequestError with status 404 when it is already gone, 409 when
+ *   a prompt named it.
+ */
+export function deleteAttachment(attachmentId: string): Promise<void> {
+  return apiVoid('DELETE', attachmentPath(attachmentId));
 }

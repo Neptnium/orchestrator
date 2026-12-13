@@ -16,7 +16,7 @@ import type { KeyObject } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ArtifactUploads } from './artifacts/uploads.js';
-import { AttachmentDownloads } from './attachments/downloads.js';
+import { AttachmentDownloads, removeStaleAttachments } from './attachments/downloads.js';
 import { BrowserManager, type BrowserOverrides } from './browser/browser-manager.js';
 import { DEFAULT_BROWSER_CONFIG } from './browser/config.js';
 import { DEFAULT_CHUNK_MAX_BYTES, type RunnerConfig } from './config.js';
@@ -245,6 +245,17 @@ export class Runner {
     // Before any session: agents and git use the tools as soon as they run.
     await this.startTools();
     const stores = await SessionStore.loadAll(this.root, this.log, config.eventLogMaxBytes);
+    // No turn runs yet: remove the attachment files a crash left half-written.
+    await Promise.all(
+      stores.map((store) =>
+        removeStaleAttachments(store.dir).catch((error: unknown) => {
+          this.log.warn('Could not remove stale attachment files', {
+            sessionId: store.sessionId,
+            error: errorMessage(error),
+          });
+        }),
+      ),
+    );
     await this.browsers.start();
     for (const store of stores) {
       this.sessions.set(store.sessionId, this.createRuntime(store));
