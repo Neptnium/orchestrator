@@ -3,6 +3,8 @@ import { APP_GUARD } from '@nestjs/core';
 import { AGENT_CREDENTIAL_PROVIDER } from './agent-credentials/agent-credential-provider.js';
 import { AgentCredentialsService } from './agent-credentials/agent-credentials.service.js';
 import { EnvAgentCredentialProvider } from './agent-credentials/env-agent-credential-provider.js';
+import { ModelGatewayTokensService } from './model-gateway/model-gateway-tokens.service.js';
+import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { RunnerAgentCredentialController } from './agent-credentials/runner-agent-credential.controller.js';
 import { ArtifactsController } from './artifacts/artifacts.controller.js';
 import { ArtifactsService } from './artifacts/artifacts.service.js';
@@ -222,6 +224,8 @@ export class AppModule {
           provide: AGENT_CREDENTIAL_PROVIDER,
           useFactory: () => new EnvAgentCredentialProvider(config.agentCredentials),
         },
+        ModelGatewayTokensService,
+        ModelGatewayService,
         AgentCredentialsService,
         SessionsService,
         SessionStreamService,

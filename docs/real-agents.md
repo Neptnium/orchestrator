@@ -3,11 +3,11 @@
 Sessions choose a driver when they are created (`driver` in
 `POST /api/sessions`, or the "Agent" select in the web app):
 
-| Driver           | Agent                                                           | Protocol                                              | Credential                                                                                                            |
-| ---------------- | --------------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                  |
-| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | Claude subscription token, `CLAUDE_CODE_OAUTH_TOKEN`, in the server environment, fetched by the runner at agent start |
-| `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | ChatGPT subscription, device-code login inside the sandbox                                                            |
+| Driver           | Agent                                                           | Protocol                                              | Credential                                                                                                                                                                     |
+| ---------------- | --------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                                                                           |
+| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | an Anthropic API key through the model gateway; else the Claude subscription token, `CLAUDE_CODE_OAUTH_TOKEN`, in the server environment, fetched by the runner at agent start |
+| `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | an OpenAI API key through the model gateway; else ChatGPT subscription, device-code login inside the sandbox                                                                   |
 
 Real drivers run in the **agents image** (`images/sandbox/Dockerfile`, target
 `agents`, tag `orch-sandbox-agents:local`), which adds both CLIs at pinned
@@ -224,6 +224,51 @@ by `turn/start`. The runner queues up to 256 messages and 8 MiB of turn traffic
 while waiting for that reply. Exceeding either limit closes the connection.
 An approval for a different thread or turn is cancelled.
 
+## API keys through the model gateway
+
+A session whose agent account is an API key (Anthropic for Claude Code,
+OpenAI for Codex) does not get a credential: its agent gets the URL of the
+server's model gateway and a short-lived token, and the server relays its
+model requests to the vendor with the key (docs/protocol.md, "Model
+gateway"). The key never enters the sandbox, so the agent and the commands
+it runs cannot read it, unlike a subscription token (SEC-01).
+
+1. Put the key in the secrets file the server loads (`.env.secrets`, see
+   `deploy/compose/.env.example`): `ANTHROPIC_API_KEY=...` for Claude Code,
+   `OPENAI_API_KEY=...` for Codex. Today such a key serves every user and
+   takes precedence over `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code; the
+   agent accounts page (Q2) will store keys per user, through the same
+   `AgentCredentialProvider.apiKeyFor`.
+2. Rebuild the agents image from the same version as the server (its runner
+   must announce `model_gateway`; an older one makes such a session fail
+   with a reason that says so), restart the server, and start a session as
+   usual.
+
+What the agent process gets:
+
+- **Claude Code**: `ANTHROPIC_BASE_URL=http://server:3000/api/model-gateway/anthropic`
+  (the runner's own server URL) and `ANTHROPIC_AUTH_TOKEN=<gateway token>`;
+  no `CLAUDE_CODE_OAUTH_TOKEN`.
+- **Codex**: a custom model provider given on its command line, never
+  written to the sandbox volume:
+  `codex -c model_provider="model_gateway" -c model_providers.model_gateway.base_url="http://server:3000/api/model-gateway/openai/v1" -c model_providers.model_gateway.env_key="OPENAI_API_KEY" -c model_providers.model_gateway.wire_api="responses" app-server`,
+  with `OPENAI_API_KEY=<gateway token>`. A custom provider needs no ChatGPT
+  login, so no device code is shown.
+
+The token is bound to the session, its sandbox's current generation and the
+sandbox's address, and revoked when the session stops or ends, the sandbox
+stops, crashes or is provisioned again, or the runner restarts the agent (a
+new token replaces it). It also expires after
+`ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS` (24 hours) without a request: a
+session left idle longer fails its next model request; restart it. When the key
+goes away (or the account becomes a subscription), the next model request of
+its sessions is refused (`key_not_configured`).
+
+Each request is recorded with the tokens the vendor reported
+(`usage_model_requests`), for budgets. Subscriptions never go through the
+gateway: Anthropic's terms forbid relaying Claude.ai credentials (see "Terms
+of use"), so a session without an API key keeps today's delivery.
+
 ## What was verified tonight against the real Claude Code
 
 With `scripts/real-claude-check.sh` (agents image, real token, empty
@@ -267,7 +312,19 @@ The first real run found that the adapter starts sessions in `auto` mode
   package source, never run), not against the adapter itself. The first
   `tool.call` title is the adapter's placeholder ("Preparing file…"); the
   permission card has the real title.
-- Token usage is not reported (`usage: null`) for either real driver.
+- Token usage is not reported (`usage: null`) for either real driver; with
+  an API key, the model gateway records the tokens of each request.
+- **The model gateway has never carried a real CLI's traffic.** Verified
+  against a fake vendor API on real Postgres: SSE streamed without
+  buffering, the key in place of the token, headers and body relayed,
+  vendor errors relayed, cancellation when the caller disconnects and when
+  the session stops, token scope, expiry and revocation, usage recording, and
+  the key never in an event, a log line, a row in clear or a container's
+  environment. The driver side is tested on the environment and arguments
+  each CLI gets (no CLI runs in tests). Not run: a real Claude Code or Codex
+  session through the gateway, so whether Codex 0.176.0 accepts the `-c`
+  provider overrides before `app-server` is taken from Codex's documentation,
+  not observed.
 - Several real sessions at once share one subscription's rate limits.
 
 ## Terms of use
@@ -276,7 +333,9 @@ Both vendors restrict how subscription logins may be used by third-party
 products. Anthropic's Agent SDK documentation says third-party developers may
 not offer claude.ai login or rate limits in their products without approval,
 and OpenAI's app-server documentation says app-server authentication is not
-permitted for commercial or hosted services. Using your own subscription in
+permitted for commercial or hosted services. Customer-provisioned API keys
+are allowed (code.claude.com/docs/en/legal-and-compliance.md): that is what
+the model gateway relays, and only that. Using your own subscription in
 your own self-hosted instance is a different case from offering it to other
 users; check the current terms before distributing or hosting this for
 others.

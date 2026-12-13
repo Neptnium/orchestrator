@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { IdSchema, MIN_SECRET_LENGTH } from './common.js';
+import { MODEL_GATEWAY_TOKEN_ENV, ModelGatewayGrantSchema } from './model-gateway.js';
 import type { SECRET_ENV_NAMES } from './redaction.js';
 import { RUNNER_AUTH_ERROR_CODES, RUNNER_AUTH_HTTP_STATUS } from './runner-tokens.js';
 
 /*
- * The agent credential: what an agent CLI needs to reach its model (today
- * the Claude subscription token), delivered by the server to the runner
+ * The agent credential: what an agent CLI needs to reach its model (the
+ * Claude subscription token, or a model gateway token), delivered by the server to the runner
  * when the runner starts the agent, and by the runner to the agent process
  * only. It crosses the network sealed to a key of the sandbox
  * ({@link SealedAgentCredentialSchema}), so the plain `ws://`/`http://`
@@ -20,8 +21,9 @@ import { RUNNER_AUTH_ERROR_CODES, RUNNER_AUTH_HTTP_STATUS } from './runner-token
  * @remarks
  * Every name is one of `SECRET_ENV_NAMES`: the runner strips them from every
  * other child process, and a project variable cannot use them. Adding a name
- * (for example a model gateway's base URL) is a protocol change; the drivers
- * apply whatever variables the server sends.
+ * is a protocol change; the drivers apply whatever variables the server
+ * sends. A model gateway's base URL is not a variable: the runner builds it
+ * (`ModelGatewayGrantSchema`).
  */
 export const AGENT_CREDENTIAL_ENV_NAMES = [
   'CLAUDE_CODE_OAUTH_TOKEN',
@@ -62,18 +64,34 @@ export type AgentCredentialVariable = z.infer<typeof AgentCredentialVariableSche
 /**
  * Schema of what a sealed agent credential holds once opened (JSON): the
  * variables to set in the agent process's environment, each name at most
- * once.
+ * once, and whether the agent reaches its model through the server's model
+ * gateway.
+ *
+ * @remarks
+ * With `modelGateway`, the only variable is the gateway token in the API's
+ * `MODEL_GATEWAY_TOKEN_ENV`, and the runner points the CLI at the gateway
+ * (docs/protocol.md, "Model gateway"). A runner that does not know the field
+ * would send the token to the vendor instead, so the server only sends it
+ * to one that announces `model_gateway`.
  */
-export const AgentCredentialPayloadSchema = z.object({
-  variables: z
-    .array(AgentCredentialVariableSchema)
-    .min(1)
-    .max(AGENT_CREDENTIAL_ENV_NAMES.length)
-    .refine(
-      (variables) => new Set(variables.map(({ name }) => name)).size === variables.length,
-      'Each variable appears once',
-    ),
-});
+export const AgentCredentialPayloadSchema = z
+  .object({
+    variables: z
+      .array(AgentCredentialVariableSchema)
+      .min(1)
+      .max(AGENT_CREDENTIAL_ENV_NAMES.length)
+      .refine(
+        (variables) => new Set(variables.map(({ name }) => name)).size === variables.length,
+        'Each variable appears once',
+      ),
+    modelGateway: ModelGatewayGrantSchema.optional(),
+  })
+  .refine(
+    ({ variables, modelGateway }) =>
+      modelGateway === undefined ||
+      (variables.length === 1 && variables[0]?.name === MODEL_GATEWAY_TOKEN_ENV[modelGateway.api]),
+    'A model gateway credential holds the gateway token only',
+  );
 
 /** The opened agent credential. Every `value` is a secret. */
 export type AgentCredentialPayload = z.infer<typeof AgentCredentialPayloadSchema>;

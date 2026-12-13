@@ -6,11 +6,15 @@ import {
   type AgentCredentialVariable,
   AgentDriverIdSchema,
   isTerminalSessionStatus,
+  MODEL_GATEWAY_API_OF_DRIVER,
+  MODEL_GATEWAY_TOKEN_ENV,
+  type ModelGatewayGrant,
   type SealedAgentCredential,
 } from '@app/protocol';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { ModelGatewayTokensService } from '../model-gateway/model-gateway-tokens.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import type { SandboxRow } from '../db/schema.js';
 import {
@@ -19,6 +23,15 @@ import {
   AgentCredentialNotConfigured,
 } from './agent-credential-provider.js';
 import { sealAgentCredential } from './credential-seal.js';
+
+/** The runner capability that applies a model gateway credential. */
+export const MODEL_GATEWAY_CAPABILITY = 'model_gateway';
+
+/** Reason given when the session uses the model gateway and its runner cannot. */
+export const STALE_RUNNER_FOR_GATEWAY =
+  "The session's agent account is an API key, so its agent must use the model gateway, and " +
+  "the sandbox's runner cannot (it does not announce model_gateway): rebuild the agents image " +
+  '(ORCH_SANDBOX_AGENTS_IMAGE) from the same version as the server';
 
 /** Message of each refusal; none quotes a value. */
 const REFUSAL_MESSAGES: Readonly<Record<AgentCredentialErrorCode, string>> = {
@@ -66,6 +79,7 @@ export class AgentCredentialsService {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(AGENT_CREDENTIAL_PROVIDER) private readonly provider: AgentCredentialProvider,
+    @Inject(ModelGatewayTokensService) private readonly gatewayTokens: ModelGatewayTokensService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('agent-credentials');
@@ -78,20 +92,28 @@ export class AgentCredentialsService {
    * @remarks
    * Every value is registered with the redactor before it is sealed. The
    * answer never holds a value in clear: only the sandbox's private key,
-   * which never leaves its container's environment, opens it.
+   * which never leaves its container's environment, opens it. When the
+   * provider has an API key for the session (`apiKeyFor`), the credential is
+   * a model gateway token instead (docs/protocol.md, "Model gateway"), and
+   * only for a runner that announces `model_gateway`.
    *
-   * @param sandbox - Sandbox of the authenticated runner, with its public key.
+   * @param sandbox - Sandbox of the authenticated runner, with its public key
+   *   and what its runner announced.
+   * @param runner - The generation of the runner's token, and the address it
+   *   asked from (already checked against its sandbox's).
    * @param sessionId - Session whose agent the runner starts.
    * @param requestId - The request's correlation id, sealed with the answer.
    * @returns The sealed credential; null when the driver needs none.
    * @throws AgentCredentialRefusal `not_found` (not this sandbox's session),
    *   `session_closed` (ended, stopping, or with a detach queued), `not_configured` (the driver needs a
-   *   credential the server does not have, with the provider's reason),
+   *   credential the server does not have, with the provider's reason, or
+   *   the session uses the gateway and its runner cannot),
    *   `no_sandbox_key` (a sandbox created without a key) or `internal` (an
    *   unknown driver, or variables the protocol refuses).
    */
   async forRunner(
-    sandbox: Pick<SandboxRow, 'id' | 'agent_credential_key'>,
+    sandbox: Pick<SandboxRow, 'id' | 'agent_credential_key' | 'runner_capabilities'>,
+    runner: { generation: number; peerAddress: string },
     sessionId: string,
     requestId: string,
   ): Promise<SealedAgentCredential | null> {
@@ -116,8 +138,34 @@ export class AgentCredentialsService {
     if (!driver.success) throw this.refuse(new AgentCredentialRefusal('internal'), fields);
 
     let variables: AgentCredentialVariable[];
+    let modelGateway: ModelGatewayGrant | undefined;
     try {
-      variables = await this.provider.credentialFor({ sessionId, driver: driver.data });
+      const subject = { sessionId, driver: driver.data };
+      const api = MODEL_GATEWAY_API_OF_DRIVER[driver.data];
+      const apiKey = api === null ? null : await this.provider.apiKeyFor(subject);
+      if (api !== null && apiKey?.vendor === api) {
+        // The key stays here; the agent gets a token for the gateway.
+        if (!sandbox.runner_capabilities.includes(MODEL_GATEWAY_CAPABILITY)) {
+          throw new AgentCredentialNotConfigured(driver.data, STALE_RUNNER_FOR_GATEWAY);
+        }
+        const token = await this.gatewayTokens.issue({
+          sessionId,
+          api,
+          sandboxId: sandbox.id,
+          generation: runner.generation,
+          peerAddress: runner.peerAddress,
+        });
+        if (token === null) {
+          throw this.refuse(new AgentCredentialRefusal('session_closed'), {
+            ...fields,
+            driver: driver.data,
+          });
+        }
+        variables = [{ name: MODEL_GATEWAY_TOKEN_ENV[api], value: token }];
+        modelGateway = { api };
+      } else {
+        variables = await this.provider.credentialFor(subject);
+      }
     } catch (error) {
       if (!(error instanceof AgentCredentialNotConfigured)) throw error;
       throw this.refuse(new AgentCredentialRefusal('not_configured', error.message), {
@@ -125,14 +173,23 @@ export class AgentCredentialsService {
         driver: driver.data,
       });
     }
-    // Before anything else can see them.
-    for (const { value } of variables) secrets.add(value);
-    const served = { ...fields, driver: driver.data, names: variables.map(({ name }) => name) };
+    // Before anything else can see them. A gateway token was registered,
+    // for a bounded time, when it was issued.
+    if (modelGateway === undefined) for (const { value } of variables) secrets.add(value);
+    const served = {
+      ...fields,
+      driver: driver.data,
+      names: variables.map(({ name }) => name),
+      ...(modelGateway === undefined ? {} : { modelGateway: modelGateway.api }),
+    };
     if (variables.length === 0) {
       this.logger.info('agent credential served', served);
       return null;
     }
-    const payload = AgentCredentialPayloadSchema.safeParse({ variables });
+    const payload = AgentCredentialPayloadSchema.safeParse({
+      variables,
+      ...(modelGateway === undefined ? {} : { modelGateway }),
+    });
     if (!payload.success) {
       // A value too short to redact, a name the runner would refuse: never answered.
       throw this.refuse(new AgentCredentialRefusal('internal'), { ...fields, driver: driver.data });

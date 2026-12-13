@@ -505,11 +505,37 @@ session and eight requests waiting per runner connection.
     of Docker's init or the runner via `/proc`, even without sudo. Anyone
     who can inspect the container can also read it.
   - `sudo` inside the sandbox defeats `no-new-privileges`; see future work.
+- **Model gateway (API keys never enter the sandbox)**: a session whose
+  agent account is an API key (Anthropic for `claude-code`, OpenAI for
+  `codex`) reaches its model through the server. The server keeps no key of
+  its own: `AgentCredentialProvider.apiKeyFor` answers it (today the
+  server's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` for every user; the
+  agent accounts store, Q2, per user), registered for redaction. The agent
+  process gets only the gateway's URL (`ANTHROPIC_BASE_URL`, or a Codex
+  provider given on its command line) and a gateway token (`mgw_…`, 256 bits), delivered as the
+  agent credential below. The server stores the token's SHA-256, bound to the
+  session, its API, the sandbox's generation and the address the runner
+  asked from; issuing one revokes the session's older ones. The gateway
+  (`/api/model-gateway/{anthropic,openai}/…`, outside the login, browsers
+  refused) checks at each request that the token is live (unrevoked, used
+  within `ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`), its session live on that
+  sandbox without a stop queued, the sandbox at that generation, the request
+  from that address and for that API; then it relays the request with the
+  key in the vendor's header, streaming both bodies without buffering, with
+  size, idle and total limits, and records the tokens the vendor reported
+  (`usage_model_requests`). It aborts the vendor request when the agent's
+  connection closes, and stops a request in flight when its token stops
+  holding (bus signals and a 15 s check). Subscription logins never go
+  through it (Anthropic's terms, DECISIONS.md "Q2"). What a compromised
+  sandbox can still do: spend its owner's key through the gateway while its
+  session is live (no budget yet), from its own address only. See
+  docs/protocol.md, "Model gateway".
 - **Agent credentials**: none stored by the server. `CLAUDE_CODE_OAUTH_TOKEN`
   comes from the server's environment (compose loads `.env.secrets`) and is
   never in a container's environment (`docker inspect` does not show it).
   The server serves it on demand behind one interface
-  (`AgentCredentialProvider`, today `EnvAgentCredentialProvider`): before
+  (`AgentCredentialProvider`, today `EnvAgentCredentialProvider`; when its
+  `apiKeyFor` answers a key, a gateway token is served instead): before
   the runner runs Setup and starts the agent of a `claude-code` session, it
   asks the agent credential route with its runner token, for a session
   attached to its sandbox. The answer is sealed (X25519, HKDF-SHA256,
@@ -532,10 +558,13 @@ session and eight requests waiting per runner connection.
   event, and git, the credential helper, scripts, cues and the browser never
   get it. A runner that does this announces `agent_credential.fetch`; in a
   sandbox the server provisioned with a key, a `claude-code` session is never
-  attached to an older one (it fails with "rebuild the agents image"). Accepted risk: the agent and the commands it
+  attached to an older one (it fails with "rebuild the agents image"), and a
+  gateway token goes only to a runner that announces `model_gateway`.
+  Accepted risk: the agent and the commands it
   runs share one user (with passwordless sudo), so they can still read the
   token from the agent process, or the key from the container's
-  environment, via `/proc`. Codex logs in with a device code inside its
+  environment, via `/proc`: a subscription token, or with an API key only the
+  short-lived gateway token, never the key. Codex logs in with a device code inside its
   sandbox and keeps its credentials on the sandbox volume; the device code
   is shown in the session history on purpose. See docs/real-agents.md and
   docs/protocol.md, "Agent credential".
@@ -645,16 +674,16 @@ session and eight requests waiting per runner connection.
   database passwords, the GitHub App key and webhook secret, and the
   environment keys), project environment values it stores or serves, the
   first-run setup token (except in the line that prints it), and the values
-  of git host tokens it issued until a day after their expiry or until the
-  server restarts, whichever comes first. The server redacts these in logs
+  of git host tokens and model gateway tokens it issued until a day after
+  their (first) expiry or until the server restarts, whichever comes first. The server redacts these in logs
   and stored events. In events, only free-form content is rewritten
   (text, titles, outputs, tool inputs with their property names): enum
   values and identifiers stay as they are, so an event stays valid even when
   a secret equals a protocol value. Only known values are caught: a
   credential the server and runner never held (for example one a tool
   prints from a file) is not. The server also redacts tokens that match
-  known formats (`runner_…` for newly issued runner tokens and `ghs_…` for
-  GitHub), including after a restart. Older unprefixed runner tokens still
+  known formats (`runner_…` for newly issued runner tokens, `mgw_…` for model
+  gateway tokens and `ghs_…` for GitHub), including after a restart. Older unprefixed runner tokens still
   rely on runner-side redaction. See docs/github.md, "Secrets".
 
 ## Known limitations
@@ -744,14 +773,18 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
   the internal Docker network.
 - Git access through short-lived, single-repository tokens issued by the
   server, the repository taken from the session, never from the sandbox.
-- A server-side model gateway, so agent credentials leave the sandbox: the
-  sandbox gets a short-lived session token and the server adds the real
-  credential. API keys first; for subscription logins, check in the vendors'
-  documentation and terms that it is allowed and works before building it.
-- Restricted network egress for sandboxes.
+- Restricted network egress for sandboxes (the model gateway, built for API
+  keys, is the other prerequisite below).
 - The model gateway and restricted egress are prerequisites before any
   autonomous permission mode on untrusted repositories and before several
-  users (owner's SEC-01 decision, 2026-12-12 21:48).
+  users (owner's SEC-01 decision, 2026-12-12 21:48). The gateway covers API
+  keys; subscription logins stay in the sandbox (Anthropic's terms forbid
+  relaying them), so these modes need API keys.
+- Model gateway follow-ups: budgets on the recorded usage (E13), refreshing
+  the gateway token without restarting the agent (Claude Code's
+  `apiKeyHelper`, Codex's provider `auth.command`) so it can be shorter-lived,
+  and per-user keys from the agent accounts store (Q2, implementing
+  `apiKeyFor`).
 - Event-triggered automations, session handoff, dev-server preview, team
   features (audit log, budgets, policies), Redis EventBus for several server
   instances, S3 BlobStore, Kubernetes SandboxProvider.

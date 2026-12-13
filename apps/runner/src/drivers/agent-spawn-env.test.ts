@@ -13,7 +13,7 @@ import { ClaudeCodeDriver } from './claude-code-driver.js';
 import { CodexDriver } from './codex-driver.js';
 
 const { spawns } = vi.hoisted(() => ({
-  spawns: [] as Array<{ command: string; env: NodeJS.ProcessEnv }>,
+  spawns: [] as Array<{ command: string; args: string[]; env: NodeJS.ProcessEnv }>,
 }));
 
 vi.mock('./agent-process.js', async (importOriginal) => {
@@ -26,7 +26,7 @@ vi.mock('./agent-process.js', async (importOriginal) => {
       env: NodeJS.ProcessEnv,
       stopGraceMs?: number,
     ) {
-      spawns.push({ command, env: { ...env } });
+      spawns.push({ command, args: [...args], env: { ...env } });
       super(command, args, cwd, env, stopGraceMs);
     }
   }
@@ -55,13 +55,20 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const context = (credential?: Record<string, string>) => ({
+const context = (
+  credential?: Record<string, string>,
+  modelGateway?: { api: 'anthropic' | 'openai'; baseUrl: string },
+) => ({
   sessionId: 's',
   workdir: dir,
   log: createLogger('silent'),
-  env: { ORCH_SESSION_ID: 's' },
+  // A project variable cannot redirect the agent away from the gateway.
+  env: { ORCH_SESSION_ID: 's', ANTHROPIC_BASE_URL: 'https://elsewhere.invalid' },
   ...(credential === undefined ? {} : { credential }),
+  ...(modelGateway === undefined ? {} : { modelGateway }),
 });
+
+const GATEWAY_TOKEN = `mgw_${'Q'.repeat(43)}`;
 
 describe('agent process environment', () => {
   it('claude-code: the credential the server answered, never a token of the runner environment', async () => {
@@ -100,5 +107,55 @@ describe('agent process environment', () => {
       expect(JSON.stringify(env)).not.toContain(STALE);
       expect(env).not.toHaveProperty('ORCH_RUNNER_TOKEN');
     }
+  });
+
+  it('claude-code with the model gateway: the gateway token and URL, no subscription token', async () => {
+    const driver = new ClaudeCodeDriver({ env: RUNNER_ENV });
+    await expect(
+      driver.startSession(
+        context(
+          { ANTHROPIC_AUTH_TOKEN: GATEWAY_TOKEN },
+          { api: 'anthropic', baseUrl: 'http://server:3000/api/model-gateway/anthropic' },
+        ),
+      ),
+    ).rejects.toBeInstanceOf(DriverUnavailableError);
+    const env = spawns[0]?.env;
+    expect(env?.ANTHROPIC_AUTH_TOKEN).toBe(GATEWAY_TOKEN);
+    expect(env?.ANTHROPIC_BASE_URL).toBe('http://server:3000/api/model-gateway/anthropic');
+    expect(env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(JSON.stringify(env)).not.toContain(STALE);
+  });
+
+  it('codex with the model gateway: a provider for the gateway, given on the command line', async () => {
+    const driver = new CodexDriver(dir, { env: RUNNER_ENV, codexHome: join(dir, 'codex-home') });
+    await expect(
+      driver.startSession(
+        context(
+          { OPENAI_API_KEY: GATEWAY_TOKEN },
+          { api: 'openai', baseUrl: 'http://server:3000/api/model-gateway/openai/v1' },
+        ),
+      ),
+    ).rejects.toBeInstanceOf(DriverUnavailableError);
+    expect(spawns[0]?.args).toEqual([
+      '-c',
+      'model_provider="model_gateway"',
+      '-c',
+      'model_providers.model_gateway.name="Model gateway"',
+      '-c',
+      'model_providers.model_gateway.base_url="http://server:3000/api/model-gateway/openai/v1"',
+      '-c',
+      'model_providers.model_gateway.env_key="OPENAI_API_KEY"',
+      '-c',
+      'model_providers.model_gateway.wire_api="responses"',
+      'app-server',
+    ]);
+    expect(spawns[0]?.env.OPENAI_API_KEY).toBe(GATEWAY_TOKEN);
+    expect(JSON.stringify(spawns[0]?.args)).not.toContain(GATEWAY_TOKEN);
+
+    // Without the gateway, Codex starts as before.
+    spawns.length = 0;
+    await expect(driver.startSession(context({}))).rejects.toBeInstanceOf(DriverUnavailableError);
+    expect(spawns[0]?.args).toEqual(['app-server']);
   });
 });

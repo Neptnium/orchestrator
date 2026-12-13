@@ -1,5 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { REDACTED, SECRET_ENV_NAMES, SecretRedactor, type SessionEventType } from '@app/protocol';
+import {
+  MODEL_GATEWAY_TOKEN_PREFIX,
+  REDACTED,
+  SECRET_ENV_NAMES,
+  SecretRedactor,
+  type SessionEventType,
+} from '@app/protocol';
 import type { AppConfig } from '../config/config.js';
 import { privateKeySecretParts } from '../github/github-app-key.js';
 import { GITHUB_INSTALLATION_TOKEN_FORMAT } from '../github/github-installation-tokens.js';
@@ -39,6 +45,17 @@ const RUNNER_TOKEN_FORMAT: SecretFormat = {
   ),
   partialTail: new RegExp(
     `(?<!${RUNNER_TOKEN_CHAR})${RUNNER_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{0,42}$`,
+  ),
+};
+
+/** The prefix and the 43 base64url characters of a model gateway token. */
+const MODEL_GATEWAY_TOKEN_FORMAT: SecretFormat = {
+  pattern: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${MODEL_GATEWAY_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{43}(?!${RUNNER_TOKEN_CHAR})`,
+    'g',
+  ),
+  partialTail: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${MODEL_GATEWAY_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{0,42}$`,
   ),
 };
 
@@ -328,7 +345,10 @@ export function registerConfigSecrets(config: AppConfig): void {
   secrets.addFormat(GITHUB_INSTALLATION_TOKEN_FORMAT);
   for (const format of GITLAB_SECRET_FORMATS) secrets.addFormat(format);
   secrets.addFormat(RUNNER_TOKEN_FORMAT);
+  secrets.addFormat(MODEL_GATEWAY_TOKEN_FORMAT);
   secrets.add(config.agentCredentials.claudeCodeOauthToken);
+  secrets.add(config.agentCredentials.anthropicApiKey);
+  secrets.add(config.agentCredentials.openaiApiKey);
   secrets.add(config.admin?.password);
   secrets.add(config.push.encryptionKey);
   for (const key of config.environmentKeys.texts) secrets.add(key);

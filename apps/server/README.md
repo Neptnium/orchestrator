@@ -25,7 +25,7 @@ through the socket proxy.
 | `src/environment/`       | Project environment variables: sealed values, browser and runner routes                                          |
 | `src/cues/`              | Cues API, running a cue in a session, stopping a command cue                                                     |
 | `src/events/`            | Append-only event log, ingest, status and activity projection                                                    |
-| `src/usage/`             | Usage projection and authenticated account usage API                                                             |
+| `src/usage/`             | Usage projection, authenticated account usage API, tokens of each model gateway request                          |
 | `src/sandboxes/`         | Sandbox lifecycle: provisioning and stop jobs, crash monitor, runner tokens (scopes, generations)                |
 | `src/runner-gateway/`    | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget                                            |
 | `src/browser/`           | Live browser: command route, viewer WebSocket, relay of frames                                                   |
@@ -38,6 +38,7 @@ through the socket proxy.
 | `src/gitlab/`            | GitLab: OAuth application and refresh, REST client, provider, sandbox tokens and their revocation                |
 | `src/git-credentials/`   | Git credentials for sandboxes: the runner route, rules, limit, record                                            |
 | `src/agent-credentials/` | `AgentCredentialProvider` interface, server-environment implementation, sealing to the sandbox key, runner route |
+| `src/model-gateway/`     | Model gateway: relay to the vendor APIs, gateway tokens, retention                                               |
 | `test/`                  | Integration harness: test Postgres, stub provider, scripted runner,                                              |
 |                          | fake GitHub server (`fake-github.ts`)                                                                            |
 

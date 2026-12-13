@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { MAX_ARTIFACT_BYTES } from '@app/protocol';
+import { MAX_ARTIFACT_BYTES, type ModelGatewayApi } from '@app/protocol';
 import { z } from 'zod';
 import {
   DEFAULT_RELAY_BYTES_PER_SECOND,
@@ -109,6 +109,8 @@ const ConfigSchema = z.object({
   ORCH_SANDBOX_AGENTS_IMAGE: z.string().default('orch-sandbox-agents:local'),
   ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: z.string().default(''),
   CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
+  ANTHROPIC_API_KEY: z.string().min(1).optional(),
+  OPENAI_API_KEY: z.string().min(1).optional(),
   ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
   ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(64).default(2048),
   ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
@@ -220,6 +222,15 @@ const ConfigSchema = z.object({
   // Checked by readEnvironmentKeys, whose errors name the variable, never the key.
   ORCH_ENVIRONMENT_KEY: optional(z.string()),
   ORCH_ENVIRONMENT_PREVIOUS_KEYS: optional(z.string()),
+  // Checked by checkedUpstreamUrl.
+  ORCH_MODEL_GATEWAY_ANTHROPIC_URL: z.string().default('https://api.anthropic.com'),
+  ORCH_MODEL_GATEWAY_OPENAI_URL: z.string().default('https://api.openai.com'),
+  ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .default(24 * 60 * 60),
+  ORCH_MODEL_USAGE_RETENTION_DAYS: z.coerce.number().int().min(1).default(400),
 });
 
 /**
@@ -315,7 +326,17 @@ export interface AppConfig {
    * credential"); never in a container's environment, never logged, never
    * stored in the database.
    */
-  agentCredentials: { claudeCodeOauthToken: string | null };
+  agentCredentials: {
+    claudeCodeOauthToken: string | null;
+    /**
+     * Anthropic API key for every user (`ANTHROPIC_API_KEY`): `claude-code`
+     * sessions then use the model gateway. The agent accounts store (Q2)
+     * replaces it with per-user keys.
+     */
+    anthropicApiKey: string | null;
+    /** OpenAI API key for every user (`OPENAI_API_KEY`): `codex` sessions then use the model gateway. */
+    openaiApiKey: string | null;
+  };
   /** Event bus implementation. */
   eventBus: 'memory';
   /** Byte limits for stored session history and each page sent to a reader. */
@@ -385,6 +406,22 @@ export interface AppConfig {
    * stored. Secrets: never logged.
    */
   environmentKeys: EnvironmentKeys;
+  /**
+   * The model gateway (docs/protocol.md, "Model gateway"): where it relays
+   * each vendor API, and how long its tokens and usage rows live.
+   */
+  modelGateway: {
+    /** Base URL of each vendor API, without a trailing slash (`ORCH_MODEL_GATEWAY_*_URL`). */
+    upstreams: Readonly<Record<ModelGatewayApi, string>>;
+    /**
+     * A gateway token expires after this many seconds without a request
+     * (`ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`); its session's end, or its
+     * sandbox's, revokes it before.
+     */
+    tokenIdleSeconds: number;
+    /** Usage rows older than this many days are deleted (`ORCH_MODEL_USAGE_RETENTION_DAYS`). */
+    usageRetentionDays: number;
+  };
   /** Project settings. */
   projects: {
     /**
@@ -475,7 +512,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       monitorIntervalMs: c.ORCH_MONITOR_INTERVAL_MS,
       runnerConnectTimeoutSeconds: c.ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS,
     },
-    agentCredentials: { claudeCodeOauthToken: c.CLAUDE_CODE_OAUTH_TOKEN ?? null },
+    agentCredentials: {
+      claudeCodeOauthToken: c.CLAUDE_CODE_OAUTH_TOKEN ?? null,
+      anthropicApiKey: c.ANTHROPIC_API_KEY ?? null,
+      openaiApiKey: c.OPENAI_API_KEY ?? null,
+    },
     eventBus: c.ORCH_EVENT_BUS,
     history: {
       maxSessionBytes: c.ORCH_SESSION_HISTORY_MAX_BYTES,
@@ -520,8 +561,48 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       maxSubscriptionsPerUser: c.ORCH_PUSH_SUBSCRIPTIONS_PER_USER,
     },
     environmentKeys,
+    modelGateway: {
+      upstreams: {
+        anthropic: checkedUpstreamUrl(
+          'ORCH_MODEL_GATEWAY_ANTHROPIC_URL',
+          c.ORCH_MODEL_GATEWAY_ANTHROPIC_URL,
+        ),
+        openai: checkedUpstreamUrl(
+          'ORCH_MODEL_GATEWAY_OPENAI_URL',
+          c.ORCH_MODEL_GATEWAY_OPENAI_URL,
+        ),
+      },
+      tokenIdleSeconds: c.ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS,
+      usageRetentionDays: c.ORCH_MODEL_USAGE_RETENTION_DAYS,
+    },
     projects: { repoHeadLookup: c.ORCH_REPO_HEAD_LOOKUP },
   };
+}
+
+/**
+ * Checks the base URL of a vendor API the model gateway relays to.
+ *
+ * @param variable - Name of the variable, for the error.
+ * @param value - Configured URL.
+ * @returns The URL without a trailing slash.
+ * @throws Error naming the variable when the value is not an http(s) URL
+ *   without credentials, query or fragment.
+ */
+function checkedUpstreamUrl(variable: string, value: string): string {
+  const url = URL.parse(value);
+  if (
+    url === null ||
+    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== ''
+  ) {
+    throw new Error(
+      `Invalid configuration: ${variable}: must be an http(s) URL without credentials, query or fragment`,
+    );
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 
 /**

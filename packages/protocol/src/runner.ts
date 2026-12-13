@@ -117,6 +117,10 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  *   and copies it into `user.message`; implies `prompt.source`.
  * - `command.receipts`: the runner keeps durable receipts until the server
  *   confirms settlement. Both sides support receipt reconciliation on reconnect.
+ * - `model_gateway`: the runner applies the `modelGateway` part of an agent
+ *   credential: it points the agent CLI at the server's model gateway with
+ *   the gateway token (docs/protocol.md, "Model gateway"). The server sends
+ *   a gateway credential to no other runner.
  *
  * Capabilities are plain strings on the wire, so a newer runner's unknown
  * ones are ignored, not refused.
@@ -148,6 +152,7 @@ export const RUNNER_CAPABILITIES = [
   'automation.prompts',
   'command.receipts',
   'agent_credential.fetch',
+  'model_gateway',
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */

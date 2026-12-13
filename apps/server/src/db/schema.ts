@@ -20,6 +20,8 @@ import type {
   SourceControlLimitation,
 } from '@app/protocol';
 import type { UsageReportsTable } from '../usage/usage-projection.js';
+import type { UsageModelRequestsTable } from '../usage/usage-model-requests.js';
+import type { ModelGatewayTokensTable } from '../model-gateway/model-gateway-tables.js';
 import type {
   PullRequestActionsTable,
   PullRequestsTable,
@@ -539,6 +541,8 @@ export interface Database extends NotificationTables {
   attachments: AttachmentsTable;
   blob_deletions: BlobDeletionsTable;
   usage_reports: UsageReportsTable;
+  usage_model_requests: UsageModelRequestsTable;
+  model_gateway_tokens: ModelGatewayTokensTable;
   review_runs: ReviewRunsTable;
   git_credential_issuances: GitCredentialIssuancesTable;
   source_control_connections: SourceControlConnectionsTable;

@@ -25,6 +25,7 @@ import { EnvironmentService } from './environment/environment.service.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
+import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { PushService } from './notifications/push.service.js';
 import { PullRequestsService } from './pull-requests/pull-requests.service.js';
@@ -103,6 +104,16 @@ export async function startServer(
     response.setHeader('Referrer-Policy', 'same-origin');
     next();
   });
+  // The model gateway streams raw bodies both ways and authenticates with its
+  // own tokens: before cookies, the JSON parser and the login guard.
+  const modelGateway = app.get(ModelGatewayService);
+  app.use((request: Request, response: Response, next: NextFunction) => {
+    if (!ModelGatewayService.handles(request.url)) {
+      next();
+      return;
+    }
+    void modelGateway.handle(request, response);
+  });
   app.use(cookieParser());
   serveWebApp(app, config.webDist, logger);
   const parseJson = jsonBodyParser();
@@ -125,6 +136,7 @@ export async function startServer(
   await app.get(SourceControlSecrets).start();
   const jobs = app.get(JobsService);
   await jobs.start();
+  await modelGateway.start();
   await app.get(NotificationsService).start();
   await app.get(PushService).start();
   await app.get(AttachmentRetentionService).start();

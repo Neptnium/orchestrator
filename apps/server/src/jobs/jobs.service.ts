@@ -52,6 +52,8 @@ export interface JobPayloads {
   'source_control.cleanup': { stage: 'scan' } | { connectionId: string };
   /** Revoke a sandbox token the provider can revoke by id (`git_credential_issuances` row). */
   'sandbox_token.revoke': { issuanceId: string };
+  /** Delete model gateway tokens that no longer hold and usage rows past retention (`ModelGatewayService`). */
+  'model_gateway.retain': Record<string, never>;
 }
 
 /** Name of a job queue. */
@@ -94,6 +96,7 @@ const QUEUES: Record<
     retryDelay: 30,
     retryDelayMax: 900,
   },
+  'model_gateway.retain': { retryLimit: 3, expireInSeconds: 300 },
 };
 
 /**
@@ -135,6 +138,7 @@ export class JobsService {
     await boss.schedule('automations.retain', '43 * * * *', {});
     await boss.schedule('source_control.check', '*/15 * * * *', { stage: 'scan' });
     await boss.schedule('source_control.cleanup', '*/15 * * * *', { stage: 'scan' });
+    await boss.schedule('model_gateway.retain', '29 * * * *', {});
     this.boss = boss;
   }
 

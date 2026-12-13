@@ -1,6 +1,7 @@
-import type { AgentCredentialVariable } from '@app/protocol';
+import { type AgentCredentialVariable, MODEL_GATEWAY_API_OF_DRIVER } from '@app/protocol';
 import type { AppConfig } from '../config/config.js';
 import {
+  type AgentApiKey,
   type AgentCredentialProvider,
   type AgentCredentialSubject,
   AgentCredentialNotConfigured,
@@ -18,8 +19,11 @@ export const CLAUDE_TOKEN_NOT_CONFIGURED =
  * `claude-code` gets `CLAUDE_CODE_OAUTH_TOKEN` (the Claude subscription token
  * of `agentCredentials.claudeCodeOauthToken`, registered for redaction when
  * the server starts). `codex` and `fake` get none: Codex logs in with a
- * device code inside the sandbox. Nothing is cached: a token changed in the
- * environment reaches the next agent start after a server restart.
+ * device code inside the sandbox. `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`
+ * are the API keys of every user ({@link apiKeyFor}): with one, the
+ * driver's sessions use the model gateway, and the subscription token is not
+ * served to them. Nothing is cached: a value changed in the environment
+ * reaches the next agent start after a server restart.
  */
 export class EnvAgentCredentialProvider implements AgentCredentialProvider {
   /**
@@ -51,5 +55,29 @@ export class EnvAgentCredentialProvider implements AgentCredentialProvider {
       case 'fake':
         return Promise.resolve([]);
     }
+  }
+
+  /**
+   * Returns the server-wide API key of a session's driver.
+   *
+   * @remarks
+   * Already registered with the redactor when the server started
+   * (`registerConfigSecrets`).
+   *
+   * @param subject - Session and driver.
+   * @returns `ANTHROPIC_API_KEY` for `claude-code`, `OPENAI_API_KEY` for
+   *   `codex`, with no account; null when it is not set, and for `fake`.
+   */
+  apiKeyFor(subject: AgentCredentialSubject): Promise<AgentApiKey | null> {
+    const vendor = MODEL_GATEWAY_API_OF_DRIVER[subject.driver];
+    const value =
+      vendor === 'anthropic'
+        ? this.credentials.anthropicApiKey
+        : vendor === 'openai'
+          ? this.credentials.openaiApiKey
+          : null;
+    return Promise.resolve(
+      vendor === null || value === null ? null : { vendor, value, accountId: null },
+    );
   }
 }
