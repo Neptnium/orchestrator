@@ -325,6 +325,12 @@ export class FakeGitLab {
   projectAccessTokensAcceptOAuth = true;
   /** Whether `external: true` sticks on a project bot user. False models a GitLab that ignores it. */
   externalSticksOnBots = true;
+  /**
+   * Origin of the pages it reports, for example `https://127.0.0.1:50123`:
+   * a real GitLab's pages are https, which the stored copy of a merge
+   * request requires. Default: its own (plain http) origin.
+   */
+  webOrigin: string | null = null;
 
   private readonly server: Server;
   private readonly faults: FakeFault[] = [];
@@ -363,6 +369,11 @@ export class FakeGitLab {
   /** Host of its repository URLs. */
   get host(): string {
     return new URL(this.url).host;
+  }
+
+  /** Origin of the pages it reports (`web_url`, `http_url_to_repo`): {@link FakeGitLab.webOrigin}, or its own. */
+  get web(): string {
+    return this.webOrigin ?? this.url;
   }
 
   async close(): Promise<void> {
@@ -1060,7 +1071,7 @@ export class FakeGitLab {
       username: user.username,
       name: user.name,
       state: user.state,
-      web_url: `${this.url}/${user.username}`,
+      web_url: `${this.web}/${user.username}`,
       bot: user.bot,
     };
     if (user.isAdmin) body.is_admin = true;
@@ -1099,7 +1110,7 @@ export class FakeGitLab {
       name: user.name,
       state: user.state,
       bot: user.bot,
-      web_url: `${this.url}/${user.username}`,
+      web_url: `${this.web}/${user.username}`,
     };
     if (admin) {
       body.is_admin = user.isAdmin;
@@ -1155,7 +1166,7 @@ export class FakeGitLab {
           author_email: `${commit.authorName.toLowerCase()}@example.com`,
           authored_date: commit.date,
           committed_date: commit.date,
-          web_url: `${this.url}/${project.path}/-/commit/${commit.sha}`,
+          web_url: `${this.web}/${project.path}/-/commit/${commit.sha}`,
         })),
       );
     }
@@ -1279,7 +1290,7 @@ export class FakeGitLab {
           ref: null,
           status: job.status,
           name: job.name,
-          target_url: `${this.url}/${project.path}/-/jobs/${job.id}`,
+          target_url: `${this.web}/${project.path}/-/jobs/${job.id}`,
           description: null,
           created_at: job.startedAt,
           started_at: job.startedAt,
@@ -1524,8 +1535,8 @@ export class FakeGitLab {
       default_branch: project.defaultBranch,
       visibility: project.visibility,
       archived: project.archived,
-      http_url_to_repo: `${this.url}/${project.path}.git`,
-      web_url: `${this.url}/${project.path}`,
+      http_url_to_repo: `${this.web}/${project.path}.git`,
+      web_url: `${this.web}/${project.path}`,
     };
   }
 
@@ -1553,7 +1564,7 @@ export class FakeGitLab {
       draft: merge.draft,
       work_in_progress: merge.draft,
       sha: merge.sha,
-      web_url: `${this.url}/${project.path}/-/merge_requests/${merge.iid}`,
+      web_url: `${this.web}/${project.path}/-/merge_requests/${merge.iid}`,
       detailed_merge_status: merge.detailedMergeStatus,
       has_conflicts: merge.hasConflicts,
       merge_status: 'can_be_merged',
@@ -1591,7 +1602,7 @@ export class FakeGitLab {
       stage: job.stage,
       status: job.status,
       allow_failure: job.allowFailure,
-      web_url: `${this.url}/${project.path}/-/jobs/${job.id}`,
+      web_url: `${this.web}/${project.path}/-/jobs/${job.id}`,
       created_at: job.startedAt,
       started_at: job.startedAt,
       finished_at: job.finishedAt,
@@ -1605,7 +1616,7 @@ export class FakeGitLab {
       id: user?.id ?? 1,
       username,
       name: user?.name ?? username,
-      web_url: `${this.url}/${username}`,
+      web_url: `${this.web}/${username}`,
     };
   }
 
