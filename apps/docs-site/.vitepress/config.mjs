@@ -41,6 +41,7 @@ export default defineConfig({
   ],
   rewrites: (page) => (page.startsWith(pagesPrefix) ? page.slice(pagesPrefix.length) : page),
   outDir: 'dist',
+  cacheDir: 'build/cache',
   vite: {
     publicDir: fileURLToPath(new URL('../build/public', import.meta.url)),
     // Markdown lives above this package, so resolve Vue from VitePress.
