@@ -571,7 +571,10 @@ describe('with a key', () => {
 
     const idFor = (path: string): string => {
       if (path.startsWith('/api/projects')) return project.id;
-      if (path.startsWith('/api/organizations') && project.organizationId !== undefined) {
+      if (
+        (path.startsWith('/api/organizations') || path.startsWith('/api/scim/v2/')) &&
+        project.organizationId !== undefined
+      ) {
         return project.organizationId;
       }
       if (path.startsWith('/api/sessions')) return session.id;
@@ -588,6 +591,8 @@ describe('with a key', () => {
       id: idFor,
       scope: idFor,
       hookId: () => hook.id,
+      kind: () => 'Users',
+      resourceId: () => randomUUID(),
       sessionId: () => session.id,
       attachmentId: () => randomUUID(),
       seq: () => String(seq),
@@ -614,6 +619,7 @@ describe('with a key', () => {
       ) {
         expect(response.ok, route.path).toBe(true);
       }
+      if (url.startsWith('/api/scim/v2/')) expect(response.status, route.path).toBe(401);
       // Streams never end: read what they send in a moment.
       const stream = route.path.endsWith('/stream');
       const text = stream ? await readFor(response, 1_500) : await response.text();
