@@ -121,6 +121,7 @@ it('keeps the registered Nest routes and authorization table in sync', () => {
     'POST /api/setup',
     'POST /api/auth/login',
     'POST /api/auth/logout',
+    'POST /api/egress/decisions',
     'POST /api/webhooks/github',
     'POST /api/webhooks/github/:id',
     'POST /api/runner/agent-logins/:id/prompt',

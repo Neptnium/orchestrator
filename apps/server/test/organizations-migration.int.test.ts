@@ -12,8 +12,8 @@ import { sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
-import { createDatabase, MIGRATIONS, migrateToLatest } from '../src/db/database.js';
-import * as migration from '../src/db/migrations/0910-organizations.js';
+import { createDatabase, migrateToLatest } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import { FakeGitHub } from './fake-github.js';
 import {
   ADMIN_EMAIL,
@@ -59,10 +59,10 @@ it('migrates existing accounts and projects once and seeds only their repository
       headers: { location: '/repos/acme/Existing' },
     });
 
-    const name =
-      Object.entries(MIGRATIONS).find(([, candidate]) => candidate === migration)?.[0] ?? '';
-    expect(name).not.toBe('');
-    const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
+    const name = '0036-organizations';
+    const migrations = await migrationProvider.getMigrations();
+    expect(migrations[name]).toBeDefined();
+    const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));
     const prior = new Migrator({ db, provider: { getMigrations: () => Promise.resolve(earlier) } });
     expect((await prior.migrateToLatest()).error).toBeUndefined();
     const adminId = randomUUID();
