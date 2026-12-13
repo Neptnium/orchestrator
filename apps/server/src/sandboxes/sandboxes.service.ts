@@ -439,7 +439,7 @@ export class SandboxesService {
    * @returns True when the worker and sandbox were failed.
    */
   async failWorkerStart(
-    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
     commandId: string,
     reason: string,
     isCurrent: () => boolean,
@@ -458,7 +458,15 @@ export class SandboxesService {
         .executeTakeFirst();
       if (command === undefined) return null;
       const sandbox = await this.lockForEnd(tx, sandboxId);
-      if (sandbox?.status !== 'running' || sandbox.generation !== grant.generation) return null;
+      // Under the lock a hello takes too: a connection a newer one replaced,
+      // on any server, ends nothing.
+      if (
+        sandbox?.status !== 'running' ||
+        sandbox.generation !== grant.generation ||
+        connectionRefusal(sandbox, grant) !== null
+      ) {
+        return null;
+      }
       const worker = await tx
         .selectFrom('sessions')
         .select('status')
@@ -496,16 +504,18 @@ export class SandboxesService {
    * @returns True when the sandbox was failed by this call.
    */
   async failUnsupported(
-    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
     message: string,
     isCurrent: () => boolean,
   ): Promise<boolean> {
     const { sandboxId } = grant;
     const ended = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lockForEnd(tx, sandboxId);
+      // Under the lock a hello takes too: a replaced connection ends nothing.
       if (
         sandbox?.status !== 'running' ||
         sandbox.generation !== grant.generation ||
+        connectionRefusal(sandbox, grant) !== null ||
         !isCurrent()
       ) {
         return null;

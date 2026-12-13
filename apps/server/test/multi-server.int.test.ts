@@ -648,6 +648,31 @@ describe('two servers', () => {
     expect((await sandboxes.runnerRefusals([older])).get(sandboxId)).toBe('replaced');
   });
 
+  it('never lets a replaced connection fail its sandbox', async () => {
+    const { session } = await attached(a, apiB, []);
+    const sandboxId = session.sandboxId ?? '';
+    const before = await sandboxRow(sandboxId);
+    const replacement = new FakeRunner(b.url, sandboxId, provider.tokenOf(sandboxId));
+    cleanups.push(() => replacement.close());
+    await replacement.connect([{ sessionId: session.id, lastSeq: 2 }], []);
+    const older = {
+      sandboxId,
+      generation: before.generation,
+      scopes: ['events' as const],
+      connectionId: before.runner_connection_id ?? '',
+    };
+    // A still takes its old connection for current: the signal has not arrived.
+    expect(
+      await a.app.get(SandboxesService).failUnsupported(older, 'unsupported', () => true),
+    ).toBe(false);
+    const sandbox = await db
+      .selectFrom('sandboxes')
+      .select('status')
+      .where('id', '=', sandboxId)
+      .executeTakeFirstOrThrow();
+    expect(sandbox.status).toBe('running');
+  });
+
   it('keeps the runners of the other servers when a server starts, and releases those of a gone one', async () => {
     const { session } = await attached(a, apiB, []);
     const sandboxId = session.sandboxId ?? '';
