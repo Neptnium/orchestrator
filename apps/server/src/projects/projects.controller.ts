@@ -20,8 +20,10 @@ import { ProjectStreamService } from './project-stream.service.js';
 import { ProjectsService } from './projects.service.js';
 
 /** One audit event a project update records: its action and details. */
-interface ProjectChange {
+export interface ProjectChange {
+  /** The action to record. */
   action: AuditAction;
+  /** Its details. */
   metadata: Record<string, unknown>;
 }
 

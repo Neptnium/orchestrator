@@ -80,7 +80,7 @@ export interface AuditEntry {
   dedupe?: { key: string; windowSeconds: number };
 }
 
-/** An entry before its outcome is known, for {@link AuditService.audited}. */
+/** An entry before its outcome is known, for `AuditService.audited`. */
 export type PendingAuditEntry = Omit<AuditEntry, 'outcome'>;
 
 /**
