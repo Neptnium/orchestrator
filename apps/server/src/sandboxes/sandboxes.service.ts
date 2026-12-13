@@ -17,7 +17,6 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import type { Job, JobWithMetadata } from 'pg-boss';
-import { AgentAccountsService } from '../agent-accounts/agent-accounts.service.js';
 import { createSandboxCredentialKey } from '../agent-credentials/credential-seal.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
@@ -76,7 +75,6 @@ export class SandboxesService {
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(JobsService) private readonly jobs: JobsService,
-    @Inject(AgentAccountsService) private readonly agentAccounts: AgentAccountsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('sandboxes');
@@ -252,7 +250,18 @@ export class SandboxesService {
       .orderBy('created_at')
       .executeTakeFirst();
     if (session === undefined || !isAgentAccountAgent(session.driver)) return null;
-    const account = await this.agentAccounts.defaultAccount(tx, session.owner_id, session.driver);
+    // Shared lock: a removal of the account waits until this container
+    // exists, so its volume is never deleted (and re-created empty) between
+    // this read and the container's creation; Docker then refuses to delete
+    // a volume in use, and the removal tries again later.
+    const account = await tx
+      .selectFrom('agent_accounts')
+      .select(['id', 'kind', 'signed_in', 'removing'])
+      .where('user_id', '=', session.owner_id)
+      .where('agent', '=', session.driver)
+      .where('is_default', '=', true)
+      .forShare()
+      .executeTakeFirst();
     return account?.kind === 'cli_login' && account.signed_in && !account.removing
       ? account.id
       : null;
