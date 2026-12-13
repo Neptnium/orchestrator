@@ -74,6 +74,22 @@ describe('project sandbox images', () => {
     expect(await test.api.json('GET', path)).toEqual({ configured: true });
     expect((await test.other.request('GET', path)).status).toBe(404);
     expect((await test.other.request('PUT', path, LOGIN)).status).toBe(404);
+    expect(
+      await test.db
+        .selectFrom('audit_events')
+        .select(['outcome', 'metadata'])
+        .where('action', '=', 'access.denied')
+        .where('target_id', '=', project.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      outcome: 'denied',
+      metadata: {
+        route: 'PUT /api/projects/:id/sandbox-registry/:registry',
+        status: 404,
+        code: 'not_found',
+      },
+    });
+
     const row = await test.db
       .selectFrom('project_sandbox_registry_credentials')
       .selectAll()
@@ -116,6 +132,23 @@ describe('project sandbox images', () => {
 
     expect((await test.api.request('DELETE', path)).status).toBe(204);
     expect(await test.api.json('GET', path)).toEqual({ configured: false });
+    const { id: actorId } = await test.api.json<{ id: string }>('GET', '/api/auth/me');
+    const events = await test.db
+      .selectFrom('audit_events')
+      .select(['action', 'actor_user_id', 'organization_id', 'metadata'])
+      .where('target_id', '=', project.id)
+      .where('action', 'in', ['project.registry_login_set', 'project.registry_login_remove'])
+      .orderBy('id')
+      .execute();
+    expect(events).toEqual(
+      ['project.registry_login_set', 'project.registry_login_remove'].map((action) => ({
+        action,
+        actor_user_id: actorId,
+        organization_id: project.organizationId,
+        metadata: { registry: REGISTRY },
+      })),
+    );
+
     expect((await patchImage(project, null)).status).toBe(200);
     const defaultSession = await createSession(test.api, { projectId: project.id });
     await waitForSandboxStart(test.api, defaultSession.id);

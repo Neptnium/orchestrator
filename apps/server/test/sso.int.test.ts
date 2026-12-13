@@ -8,6 +8,7 @@ import {
   DEFAULT_ORGANIZATION_SLUG,
   type Me,
   type OrganizationSummary,
+  type Project,
   ssoCallbackPath,
   type SsoLoginOptions,
   type SsoProvider,
@@ -361,7 +362,7 @@ describe('provider settings', () => {
 });
 
 describe('sign-in', () => {
-  it('creates an account just in time for an allowed domain, without a password', async () => {
+  it('provisions an allowed identity as a member and enforces that role', async () => {
     fake.signIn({ sub: 'jit-1', email: 'New.User@ACME.test', emailVerified: true });
     const browser = new Browser();
     expect(await browser.signIn(fake, 'acme')).toBe('/');
@@ -370,6 +371,33 @@ describe('sign-in', () => {
       email: 'new.user@acme.test',
       admin: false,
       currentOrganization: { slug: DEFAULT_ORGANIZATION_SLUG, role: 'member' },
+    });
+    const project = await admin.json<Project>('POST', '/api/projects', {
+      name: 'SSO role fixture',
+      repoUrl: 'https://example.test/team/repo',
+    });
+    const path = `/api/projects/${project.id}`;
+    expect((await browser.request('GET', path)).status).toBe(200);
+    const denied = await browser.request('PATCH', path, { name: 'Member edit' });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ code: 'role_required', requiredRole: 'admin' });
+    const session = await browser.request('POST', '/api/sessions', {
+      name: 'Member session',
+      projectId: project.id,
+    });
+    expect(session.status).toBe(201);
+    expect(await session.json()).toMatchObject({ projectId: project.id });
+    await expect(
+      db
+        .selectFrom('audit_events')
+        .select(['actor_user_id', 'outcome', 'metadata'])
+        .where('action', '=', 'sso.login')
+        .where('target_id', '=', me?.id ?? '')
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({
+      actor_user_id: me?.id,
+      outcome: 'success',
+      metadata: { provider: 'acme' },
     });
     const user = await db
       .selectFrom('users')

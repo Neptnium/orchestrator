@@ -13,6 +13,9 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import express, { type Request, type Response } from 'express';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
+import { auditPermissionAnswer } from '../audit/permission-answer.js';
 import { Public, RawMutation } from '../auth/auth.guard.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { organizationActor, requireAction } from '../organizations/organization-access.js';
@@ -30,6 +33,7 @@ export class SlackInteractionsController {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(ChatDestinationsService) private readonly destinations: ChatDestinationsService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   /**
@@ -88,10 +92,12 @@ export class SlackInteractionsController {
 
     const notice = await this.db
       .selectFrom('notifications')
-      .selectAll()
-      .where('id', '=', action.notificationId)
-      .where('user_id', '=', target.user_id)
-      .where('type', '=', 'needs_input')
+      .innerJoin('users', 'users.id', 'notifications.user_id')
+      .selectAll('notifications')
+      .select('users.email')
+      .where('notifications.id', '=', action.notificationId)
+      .where('notifications.user_id', '=', target.user_id)
+      .where('notifications.type', '=', 'needs_input')
       .executeTakeFirst();
     if (notice?.session_id == null || notice.request_seq === null) return;
     const permission = await notificationPermission(this.db, notice);
@@ -99,38 +105,47 @@ export class SlackInteractionsController {
       (option) => option.kind === (action.decision === 'allow' ? 'allow_once' : 'reject_once'),
     );
     if (permission === null || option === undefined) return;
+    const actor = { id: target.user_id, email: notice.email };
+    const { session_id: sessionId, request_seq: requestSeq } = notice;
+    const answer = { decision: action.decision, optionId: option.optionId };
     try {
-      await this.sessions.answerPermission(
-        { id: target.user_id },
-        notice.session_id,
-        permission.requestId,
-        { decision: action.decision, optionId: option.optionId },
+      await auditPermissionAnswer(
+        this.audit,
         {
-          requestSeq: notice.request_seq,
-          authorize: async (tx) => {
-            await this.destinations.lockOwner(tx, target.user_id);
-            if (notice.project_id !== null) {
-              const project = await tx
-                .selectFrom('projects')
-                .select('organization_id')
-                .where('id', '=', notice.project_id)
-                .executeTakeFirst();
-              if (project === undefined) throw new NotFoundException('Project not found');
-              requireAction(
-                await organizationActor(tx, project.organization_id, { id: target.user_id }),
-                'session.approve_permission',
-              );
-            }
-            const current = await this.destinations.effective(
-              tx,
-              target.user_id,
-              notice.project_id,
-            );
-            if (!current.some((row) => row.id === target.id)) {
-              throw new ForbiddenException('This Slack destination is no longer active');
-            }
-          },
+          actor: userActor(actor),
+          target: { kind: 'session', id: sessionId },
+          origin: this.audit.origin(request),
+          metadata: { channel: 'slack', channelId: action.channelId },
         },
+        permission.requestId,
+        answer,
+        () =>
+          this.sessions.answerPermission(actor, sessionId, permission.requestId, answer, {
+            requestSeq,
+            authorize: async (tx) => {
+              await this.destinations.lockOwner(tx, target.user_id);
+              if (notice.project_id !== null) {
+                const project = await tx
+                  .selectFrom('projects')
+                  .select('organization_id')
+                  .where('id', '=', notice.project_id)
+                  .executeTakeFirst();
+                if (project === undefined) throw new NotFoundException('Project not found');
+                requireAction(
+                  await organizationActor(tx, project.organization_id, actor),
+                  'session.approve_permission',
+                );
+              }
+              const current = await this.destinations.effective(
+                tx,
+                target.user_id,
+                notice.project_id,
+              );
+              if (!current.some((row) => row.id === target.id)) {
+                throw new ForbiddenException('This Slack destination is no longer active');
+              }
+            },
+          }),
       );
     } catch (error) {
       // Slack retries deliveries. A duplicate or expired button has no further effect.

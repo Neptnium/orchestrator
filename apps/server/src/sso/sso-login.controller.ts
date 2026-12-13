@@ -21,6 +21,8 @@ import {
   SsoStartRequestSchema,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
+import { ANONYMOUS_ACTOR, repeatableRefusal, userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { apiError } from '../common/api-error.js';
 import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { parseInput } from '../common/validation.js';
@@ -56,6 +58,7 @@ function single(value: unknown): string | undefined {
 export class SsoLoginController {
   constructor(
     @Inject(SsoLoginService) private readonly login: SsoLoginService,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(SsoProvidersService) private readonly providers: SsoProvidersService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -170,10 +173,39 @@ export class SsoLoginController {
       callbackQuery,
       (request.cookies as Record<string, string> | undefined)?.[SSO_BROWSER_COOKIE],
     );
+    const auditOrigin = this.audit.origin(request);
     if (result.kind === 'error') {
+      // Unknown or replayed flows do not identify a sign-in to record.
+      if (
+        result.code !== 'state_invalid' &&
+        result.code !== 'state_expired' &&
+        result.code !== 'state_used' &&
+        result.code !== 'provider_removed'
+      ) {
+        await this.audit.record({
+          action: 'sso.login',
+          actor: ANONYMOUS_ACTOR,
+          target: { kind: 'user', id: null },
+          origin: auditOrigin,
+          outcome:
+            result.code === 'internal' || result.code === 'provider_unavailable'
+              ? 'failure'
+              : 'denied',
+          metadata: { code: result.code },
+          dedupe: repeatableRefusal(auditOrigin, result.code),
+        });
+      }
       response.redirect(303, `${origin}${ssoLoginErrorUrl(result.code)}`);
       return;
     }
+    await this.audit.record({
+      action: 'sso.login',
+      actor: userActor(result.user),
+      target: { kind: 'user', id: result.user.id },
+      origin: auditOrigin,
+      outcome: 'success',
+      metadata: { provider: parsedSlug.data },
+    });
     setSessionCookie(response, { user: result.user, ...result.session }, this.config.cookieSecure);
     response.redirect(303, `${origin}${result.redirectPath}`);
   }

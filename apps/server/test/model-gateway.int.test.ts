@@ -42,6 +42,7 @@ import { ApiClient, waitFor, waitForSandboxStart } from './harness.js';
 import { openAgentCredential } from './open-agent-credential.js';
 import {
   attach,
+  createProject,
   createSession,
   history,
   READY,
@@ -194,8 +195,9 @@ async function credentialOf(session: SessionDetail): Promise<AgentCredentialPayl
 async function gatewaySession(
   driver: 'claude-code' | 'codex',
   capabilities = CAPABILITIES,
+  projectId?: string,
 ): Promise<{ session: SessionDetail; token: string }> {
-  const session = await createSession(test.api, { driver });
+  const session = await createSession(test.api, { driver, projectId });
   const { runner } = await attach(test, session, capabilities);
   await runner.emit(session.id, 2, READY);
   const payload = await credentialOf(session);
@@ -1089,6 +1091,28 @@ describe('regional model routing', () => {
     expect(
       residencyAllows((await readModelRouting(test.db, organizationId)).select('anthropic')),
     ).toBe(false);
+  });
+
+  it('applies the residency rules of the session project’s organization', async () => {
+    const { targets } = await providerFakes();
+    const project = await createProject(test.api);
+    const organizationId = project.organizationId;
+    if (organizationId === undefined) throw new Error('Project has no organization');
+    const { token } = await gatewaySession('claude-code', CAPABILITIES, project.id);
+    await writeModelRouting(test.db, organizationId, { ...defaults, allowedRegions: [] });
+    try {
+      await anthropicRefusal(
+        await gateway('/anthropic/v1/messages', token, { model: 'requested' }),
+        403,
+        'residency_denied',
+      );
+      expect(targets).toEqual([]);
+    } finally {
+      await test.db
+        .deleteFrom('model_routing_settings')
+        .where('organization_id', '=', organizationId)
+        .execute();
+    }
   });
 
   it('relays a mapped Anthropic request and refuses a changed policy or redirect before egress', async () => {

@@ -187,6 +187,7 @@ export class ProjectsController {
    * @param id - Project id.
    * @param registry - Registry host.
    * @param body - Write-only username and password.
+   * @param request - HTTP request for audit attribution.
    * @returns A boolean configuration status.
    */
   @Put(':id/sandbox-registry/:registry')
@@ -195,12 +196,23 @@ export class ProjectsController {
     @Param('id') id: string,
     @Param('registry') registry: string,
     @Body() body: unknown,
+    @Req() request: Request,
   ) {
-    const project = await this.projects.requireOwned(user, parseInput(IdSchema, id));
-    return this.registry.put(
-      project.id,
-      parseInput(SandboxRegistrySchema, registry),
-      parseInput(SandboxRegistryCredentialSchema, body),
+    const projectId = parseInput(IdSchema, id);
+    const host = parseInput(SandboxRegistrySchema, registry);
+    const input = parseInput(SandboxRegistryCredentialSchema, body);
+    return this.audit.audited(
+      {
+        action: 'project.registry_login_set',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin: this.audit.origin(request),
+        metadata: { registry: host },
+      },
+      async () => {
+        await this.projects.requireOwned(user, projectId);
+        return this.registry.put(projectId, host, input);
+      },
     );
   }
 
@@ -209,6 +221,7 @@ export class ProjectsController {
    * @param user - Authenticated user.
    * @param id - Project id.
    * @param registry - Registry host.
+   * @param request - HTTP request for audit attribution.
    */
   @Delete(':id/sandbox-registry/:registry')
   @BodylessMutation()
@@ -217,9 +230,23 @@ export class ProjectsController {
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Param('registry') registry: string,
+    @Req() request: Request,
   ): Promise<void> {
-    const project = await this.projects.requireOwned(user, parseInput(IdSchema, id));
-    await this.registry.remove(project.id, parseInput(SandboxRegistrySchema, registry));
+    const projectId = parseInput(IdSchema, id);
+    const host = parseInput(SandboxRegistrySchema, registry);
+    await this.audit.audited(
+      {
+        action: 'project.registry_login_remove',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin: this.audit.origin(request),
+        metadata: { registry: host },
+      },
+      async () => {
+        await this.projects.requireOwned(user, projectId);
+        await this.registry.remove(projectId, host);
+      },
+    );
   }
 
   /**

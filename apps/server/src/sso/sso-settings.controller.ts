@@ -23,6 +23,8 @@ import {
 import type { Request, Response } from 'express';
 import { parseInput } from '../common/validation.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, browserOrigin, CurrentUser } from '../auth/auth.guard.js';
 import { ssoError, SsoProvidersService } from './sso-providers.service.js';
 
@@ -64,6 +66,7 @@ function providerIdOf(id: string): string {
 export class SsoSettingsController {
   constructor(
     @Inject(SsoProvidersService) private readonly providers: SsoProvidersService,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -132,7 +135,17 @@ export class SsoSettingsController {
     requireAdmin(user);
     response.setHeader('Cache-Control', 'no-store');
     const input = parseInput(CreateSsoProviderRequestSchema, body);
-    return this.providers.create(user.id, input, this.origin(request));
+    return this.audit.audited(
+      {
+        action: 'sso.provider_create',
+        actor: userActor(user),
+        target: { kind: 'instance', id: null },
+        origin: this.audit.origin(request),
+        metadata: { fields: Object.keys(input) },
+      },
+      () => this.providers.create(user.id, input, this.origin(request)),
+      (created) => ({ metadata: { providerId: created.id } }),
+    );
   }
 
   /**
@@ -160,7 +173,16 @@ export class SsoSettingsController {
     response.setHeader('Cache-Control', 'no-store');
     const providerId = providerIdOf(id);
     const input = parseInput(UpdateSsoProviderRequestSchema, body);
-    return this.providers.update(providerId, input, this.origin(request));
+    return this.audit.audited(
+      {
+        action: 'sso.provider_update',
+        actor: userActor(user),
+        target: { kind: 'instance', id: null },
+        origin: this.audit.origin(request),
+        metadata: { providerId, fields: Object.keys(input) },
+      },
+      () => this.providers.update(providerId, input, this.origin(request)),
+    );
   }
 
   /**
@@ -168,14 +190,29 @@ export class SsoSettingsController {
    *
    * @param user - Authenticated user.
    * @param id - Provider id.
+   * @param request - HTTP request for audit attribution.
    * @throws HttpException 403 `admin_required`, 404 `not_found`.
    */
   @BodylessMutation()
   @Delete('providers/:id')
   @HttpCode(204)
-  async remove(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {
+  async remove(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Req() request: Request,
+  ): Promise<void> {
     requireAdmin(user);
-    await this.providers.remove(providerIdOf(id));
+    const providerId = providerIdOf(id);
+    await this.audit.audited(
+      {
+        action: 'sso.provider_remove',
+        actor: userActor(user),
+        target: { kind: 'instance', id: null },
+        origin: this.audit.origin(request),
+        metadata: { providerId },
+      },
+      () => this.providers.remove(providerId),
+    );
   }
 
   /**

@@ -149,6 +149,17 @@ export class AuditService {
               .executeTakeFirst()
           )?.organization_id ?? null
         );
+      case 'cue':
+        return (
+          (
+            await db
+              .selectFrom('cues')
+              .innerJoin('projects', 'projects.id', 'cues.project_id')
+              .select('projects.organization_id')
+              .where('cues.id', '=', id)
+              .executeTakeFirst()
+          )?.organization_id ?? null
+        );
       case 'automation':
         return (
           (

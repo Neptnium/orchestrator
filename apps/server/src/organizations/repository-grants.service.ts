@@ -113,10 +113,11 @@ export class RepositoryGrantsService {
    * Removes a grant and queues revocation when no remaining grant covers an outstanding token.
    *
    * @param id - Grant to remove.
+   * @returns The organization whose grant was removed.
    * @throws HttpException when the grant does not exist.
    */
-  async delete(id: string): Promise<void> {
-    await this.db.transaction().execute(async (tx) => {
+  async delete(id: string): Promise<string> {
+    return this.db.transaction().execute(async (tx) => {
       const row = await tx
         .selectFrom('repository_grants')
         .selectAll()
@@ -158,6 +159,7 @@ export class RepositoryGrantsService {
       );
       for (const issuance of [...lost, ...unknown])
         await this.revocations.revokeIssuedNow(tx, issuance.id);
+      return row.organization_id;
     });
   }
 }

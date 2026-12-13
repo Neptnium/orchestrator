@@ -560,9 +560,9 @@ it('keeps permanent orchestrator conversations and archives private within a sha
   expect(await owner.json('GET', path)).toMatchObject({ session: { id: first.session?.id } });
 });
 
-it('rechecks the project membership of a personal access token on requests and open streams', async () => {
+it('enforces current organization roles for scoped tokens on requests and open streams', async () => {
   const target = await org();
-  const { api, me } = await member('viewer', target.id);
+  const { api, me } = await member('admin', target.id);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Bearer stream',
     repoUrl: 'https://example.test/team/repo',
@@ -570,12 +570,21 @@ it('rechecks the project membership of a personal access token on requests and o
   });
   const path = `/api/projects/${project.id}`;
   const token = await api.json<CreatedPersonalToken>('POST', '/api/auth/tokens', {
-    name: 'Project reader',
-    scopes: ['project.read'],
+    name: 'Project editor',
+    scopes: ['project.read', 'project.settings.edit'],
     expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
   });
   const headers = { authorization: `Bearer ${token.token}` };
-  expect((await api.request('GET', path, undefined, headers)).status).toBe(200);
+  const bearer = new ApiClient(server.url);
+  expect((await bearer.request('GET', path, undefined, headers)).status).toBe(200);
+  expect((await bearer.request('PATCH', path, { name: 'Allowed edit' }, headers)).status).toBe(200);
+  await owner.json('PATCH', `/api/organizations/${target.id}/members/${me.id}`, { role: 'viewer' });
+  await error(
+    bearer.request('PATCH', path, { name: 'Viewer edit' }, headers),
+    403,
+    'role_required',
+  );
+  expect((await bearer.request('GET', path, undefined, headers)).status).toBe(200);
   const stream = await fetch(`${server.url}${path}/stream`, {
     headers,
     signal: AbortSignal.timeout(10_000),
@@ -583,7 +592,7 @@ it('rechecks the project membership of a personal access token on requests and o
   expect(stream.status).toBe(200);
   await owner.json('DELETE', `/api/organizations/${target.id}/members/${me.id}`, undefined, [204]);
   await stream.text();
-  await error(api.request('GET', path, undefined, headers), 404, 'not_found');
+  await error(bearer.request('GET', path, undefined, headers), 404, 'not_found');
 });
 
 it('lets organization admins read only their organization’s audit events and protects integration settings', async () => {

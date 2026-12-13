@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Param, Post, Req, Res } from '@nestjs/common';
 import {
   chosenAgentFields,
   ClearOrchestratorRequestSchema,
@@ -8,7 +8,9 @@ import {
   type OrchestratorHome,
   type OrchestratorArchive,
 } from '@app/protocol';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { OrchestratorService } from './orchestrator.service.js';
@@ -20,7 +22,10 @@ import { OrchestratorService } from './orchestrator.service.js';
  */
 @Controller('api/projects')
 export class OrchestratorController {
-  constructor(@Inject(OrchestratorService) private readonly orchestrator: OrchestratorService) {}
+  constructor(
+    @Inject(OrchestratorService) private readonly orchestrator: OrchestratorService,
+    @Inject(AuditService) private readonly audit: AuditService,
+  ) {}
 
   /**
    * Reads the project's orchestrator session and the suggestions. Starts no
@@ -46,6 +51,7 @@ export class OrchestratorController {
    * @param user - Authenticated user.
    * @param id - Project id.
    * @param body - `EnsureOrchestratorRequest`: driver, model, effort, approvalMode.
+   * @param request - HTTP request for audit attribution.
    * @param response - Express response.
    */
   @Post(':id/orchestrator')
@@ -53,14 +59,21 @@ export class OrchestratorController {
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Body() body: unknown,
+    @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
-    const request = parseInput(EnsureOrchestratorRequestSchema, body);
-    const { home, created } = await this.orchestrator.ensure(
-      user,
-      parseInput(IdSchema, id),
-      chosenAgentFields(body, request),
-      request.sessionId,
+    const input = parseInput(EnsureOrchestratorRequestSchema, body);
+    const projectId = parseInput(IdSchema, id);
+    const { home, created } = await this.audit.audited(
+      {
+        action: 'orchestrator.ensure',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin: this.audit.origin(request),
+      },
+      () =>
+        this.orchestrator.ensure(user, projectId, chosenAgentFields(body, input), input.sessionId),
+      (result) => ({ metadata: { created: result.created, sessionId: result.home.session?.id } }),
     );
     response.status(created ? 201 : 200).json(home);
   }
@@ -68,12 +81,27 @@ export class OrchestratorController {
    * Reserves the current conversation on first open, with no sandbox.
    * @param user - Authenticated user.
    * @param id - Project id.
+   * @param request - HTTP request for audit attribution.
    * @returns The current conversation and suggestions.
    */
   @Post(':id/orchestrator/open')
   @HttpCode(200)
-  open(@CurrentUser() user: Me, @Param('id') id: string): Promise<OrchestratorHome> {
-    return this.orchestrator.open(user, parseInput(IdSchema, id));
+  open(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Req() request: Request,
+  ): Promise<OrchestratorHome> {
+    const projectId = parseInput(IdSchema, id);
+    return this.audit.audited(
+      {
+        action: 'orchestrator.open',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin: this.audit.origin(request),
+      },
+      () => this.orchestrator.open(user, projectId),
+      (home) => ({ metadata: { sessionId: home.session?.id } }),
+    );
   }
 
   /**
@@ -81,6 +109,7 @@ export class OrchestratorController {
    * @param user - Authenticated user.
    * @param id - Project id.
    * @param body - The conversation to clear.
+   * @param request - HTTP request for audit attribution.
    * @returns The current conversation and suggestions.
    */
   @Post(':id/orchestrator/clear')
@@ -89,9 +118,21 @@ export class OrchestratorController {
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Body() body: unknown,
+    @Req() request: Request,
   ): Promise<OrchestratorHome> {
     const { sessionId } = parseInput(ClearOrchestratorRequestSchema, body);
-    return this.orchestrator.clear(user, parseInput(IdSchema, id), sessionId);
+    const projectId = parseInput(IdSchema, id);
+    return this.audit.audited(
+      {
+        action: 'orchestrator.clear',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin: this.audit.origin(request),
+        metadata: { sessionId },
+      },
+      () => this.orchestrator.clear(user, projectId, sessionId),
+      (home) => ({ metadata: { nextSessionId: home.session?.id } }),
+    );
   }
   /**
    * Lists the owner's archived conversations for this project.

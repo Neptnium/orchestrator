@@ -56,8 +56,27 @@ export async function recordRouteRefusal(
 ): Promise<void> {
   const parsedId = IdSchema.safeParse(request.params['id']);
   const id = parsedId.success ? parsedId.data : null;
-  const events = refusalEvents(`${rule.method} ${rule.path}`, id, request, user);
+  const key = `${rule.method} ${rule.path}`;
+  const events = refusalEvents(key, id, request, user);
   const failure = auditFailureOf(error);
+  const denied = failure.outcome === 'denied' || failure.metadata['status'] === 404;
+  if (events.length === 0 && denied && (rule.method !== 'GET' || rule.callback)) {
+    const kind = rule.resolver;
+    const targetKind =
+      kind === 'project' || kind === 'session' || kind === 'automation' || kind === 'organization'
+        ? kind
+        : 'instance';
+    await audit.record({
+      action: 'access.denied',
+      actor: userActor(user),
+      target: { kind: targetKind, id: targetKind === 'instance' ? null : id },
+      ...(targetKind === 'organization' && { organizationId: id }),
+      origin: audit.origin(request),
+      outcome: 'denied',
+      metadata: { route: key, ...failure.metadata },
+    });
+    return;
+  }
   for (const event of events) {
     await audit.record({
       ...event,
@@ -112,6 +131,7 @@ function refusalEvents(key: string, id: string | null, request: Request, user: M
               target: { kind: 'session', id },
               metadata: {
                 requestId,
+                channel: 'web',
                 optionId: data.optionId,
                 submitted: data.decision,
               },

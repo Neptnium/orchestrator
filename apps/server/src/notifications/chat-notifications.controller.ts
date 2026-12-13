@@ -9,6 +9,7 @@ import {
   Param,
   Post,
   Put,
+  Req,
 } from '@nestjs/common';
 import {
   type ChatNotificationSettings,
@@ -17,6 +18,9 @@ import {
   type Me,
   SetChatDestinationSchema,
 } from '@app/protocol';
+import type { Request } from 'express';
+import { userActor } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { ChatDeliveryService } from './chat-delivery.service.js';
 import { ChatDestinationsService } from './chat-destinations.service.js';
@@ -40,6 +44,7 @@ export class ChatNotificationsController {
   constructor(
     @Inject(ChatDestinationsService) private readonly destinations: ChatDestinationsService,
     @Inject(ChatDeliveryService) private readonly delivery: ChatDeliveryService,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   /**
@@ -63,6 +68,7 @@ export class ChatNotificationsController {
    * @param projectId - Optional project scope.
    * @param name - Provider.
    * @param body - Write-only credentials or project opt-out.
+   * @param request - HTTP request for audit attribution.
    */
   @Put(':provider')
   @HttpCode(204)
@@ -71,10 +77,22 @@ export class ChatNotificationsController {
     @Param('id') projectId: string | undefined,
     @Param('provider') name: string,
     @Body() body: unknown,
+    @Req() request: Request,
   ): Promise<void> {
     const parsed = SetChatDestinationSchema.safeParse(body);
     if (!parsed.success) throw new BadRequestException('Invalid chat destination settings');
-    await this.destinations.set(user.id, scope(projectId), provider(name), parsed.data);
+    const project = scope(projectId);
+    const chatProvider = provider(name);
+    await this.audit.audited(
+      {
+        action: 'chat_destination.set',
+        actor: userActor(user),
+        target: { kind: project === null ? 'user' : 'project', id: project ?? user.id },
+        origin: this.audit.origin(request),
+        metadata: { provider: chatProvider },
+      },
+      () => this.destinations.set(user.id, project, chatProvider, parsed.data),
+    );
   }
 
   /**
@@ -82,6 +100,7 @@ export class ChatNotificationsController {
    * @param user - Authenticated user.
    * @param projectId - Optional project scope.
    * @param name - Provider.
+   * @param request - HTTP request for audit attribution.
    */
   @Delete(':provider')
   @HttpCode(204)
@@ -90,8 +109,20 @@ export class ChatNotificationsController {
     @CurrentUser() user: Me,
     @Param('id') projectId: string | undefined,
     @Param('provider') name: string,
+    @Req() request: Request,
   ): Promise<void> {
-    await this.destinations.remove(user.id, scope(projectId), provider(name));
+    const project = scope(projectId);
+    const chatProvider = provider(name);
+    await this.audit.audited(
+      {
+        action: 'chat_destination.remove',
+        actor: userActor(user),
+        target: { kind: project === null ? 'user' : 'project', id: project ?? user.id },
+        origin: this.audit.origin(request),
+        metadata: { provider: chatProvider },
+      },
+      () => this.destinations.remove(user.id, project, chatProvider),
+    );
   }
 
   /**
@@ -99,6 +130,7 @@ export class ChatNotificationsController {
    * @param user - Authenticated user.
    * @param projectId - Optional project scope.
    * @param name - Provider.
+   * @param request - HTTP request for audit attribution.
    */
   @Post(':provider/test')
   @HttpCode(204)
@@ -107,9 +139,22 @@ export class ChatNotificationsController {
     @CurrentUser() user: Me,
     @Param('id') projectId: string | undefined,
     @Param('provider') name: string,
+    @Req() request: Request,
   ): Promise<void> {
-    const target = scope(projectId);
-    await this.destinations.status(user.id, target);
-    await this.delivery.test(user.id, target, provider(name));
+    const project = scope(projectId);
+    const chatProvider = provider(name);
+    await this.audit.audited(
+      {
+        action: 'chat_destination.test',
+        actor: userActor(user),
+        target: { kind: project === null ? 'user' : 'project', id: project ?? user.id },
+        origin: this.audit.origin(request),
+        metadata: { provider: chatProvider },
+      },
+      async () => {
+        await this.destinations.status(user.id, project);
+        await this.delivery.test(user.id, project, chatProvider);
+      },
+    );
   }
 }

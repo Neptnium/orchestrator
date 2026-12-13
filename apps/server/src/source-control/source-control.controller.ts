@@ -118,6 +118,7 @@ export class SourceControlController {
    *
    * @param user - Authenticated user.
    * @param id - Connection id.
+   * @param request - HTTP request for audit attribution.
    * @param response - Receives `Cache-Control: no-store`.
    * @returns The connection after the check.
    */
@@ -127,11 +128,21 @@ export class SourceControlController {
   async check(
     @CurrentUser() user: Me,
     @Param('id') id: string,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<SourceControlConnection> {
     requireAdmin(user);
     response.setHeader('Cache-Control', 'no-store');
-    return this.sourceControl.check(connectionIdOf(id));
+    const connectionId = connectionIdOf(id);
+    return this.audit.audited(
+      {
+        action: 'source_control.connection_check',
+        actor: userActor(user),
+        target: { kind: 'source_control_connection', id: connectionId },
+        origin: this.audit.origin(request),
+      },
+      () => this.sourceControl.check(connectionId),
+    );
   }
 
   /**
