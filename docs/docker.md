@@ -179,9 +179,9 @@ range, the first subordinate UID and GID correspond to container UID/GID 0.
 
 #### Manual Linux verification
 
-Use a separate test daemon and a source checkout with the fake driver. For
-rootless Docker, select the local rootless context and prepare its socket
-and cgroup delegation:
+Use a separate test daemon on a Linux host with cgroup v2 and a source
+checkout with the fake driver. For rootless Docker, select the local
+rootless context and prepare its socket and cgroup delegation:
 
 ```bash
 export DOCKER_CONTEXT=rootless
@@ -245,11 +245,41 @@ without CPU delegation, startup should fail with the cgroup prerequisite
 in the installer or server logs. Run the tests on separate daemons to
 avoid remapping or replacing an existing deployment.
 
+#### Verified on Docker Desktop
+
+The full Compose e2e passed in both profiles on macOS with Docker Desktop
+(Engine 29.1.3, cgroup v2). Both runs exercised fake-driver turns, the live
+browser, and backup and restore. A disposable sandbox installed a local
+test package with the standard profile's reduced capabilities. The hardened Docker
+integration verified sudo refusal, empty effective and bounding capability
+sets, no-new-privileges, and seccomp filtering.
+
 #### Not verified
 
 - Native Linux rootless Docker and `userns-remap`. See the commands above.
 - Kubernetes runtime enforcement and pod user namespaces on a real cluster.
-  The provider tests verify both Pod specifications against a fake API.
+  The provider tests verify both Pod specifications against a fake API. On
+  an eligible cluster, follow the [Kubernetes smoke test](kubernetes.md#manual-smoke-test-with-kind)
+  with `ORCH_SANDBOX_PROFILE=hardened`, `ORCH_KUBERNETES_POD_PIDS_LIMIT=512`
+  and `ORCH_KUBERNETES_USER_NAMESPACES=true` set on the server. Use a cluster
+  with kubelet `podPidsLimit: 512` and user namespace support. After a fake
+  turn completes, check the pod's `hostUsers` and runner process:
+
+  ```bash
+  kube() { kubectl --context kind-orch-e10 -n orch-e10 "$@"; }
+  pod="$(kube get pods -l orch.instance=kind-e10,orch.role=sandbox -o jsonpath='{.items[0].metadata.name}')"
+  kube get pod "$pod" -o jsonpath='{.spec.hostUsers}{"\n"}'
+  kube exec "$pod" -c runner -- sh -ec '
+    id
+    cat /proc/self/uid_map
+    grep -E "^(CapEff|CapBnd|NoNewPrivs|Seccomp):" /proc/self/status
+    test -w /data && test -w /tmp
+    if sudo -n true; then exit 1; fi
+  '
+  ```
+
+  Expect `hostUsers: false`, UID 1001 with a remapped host UID, zero
+  capabilities, `NoNewPrivs: 1` and `Seccomp: 2`.
 
 ### Idempotency
 
