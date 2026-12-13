@@ -9,14 +9,16 @@ import pg from 'pg';
  * use: a pool checkout has no deadline, and a statement timeout only starts
  * once a connection is checked out. Here connecting (the startup handshake
  * included) and each query take at most `timeoutMs`, enforced by the client
- * and, for queries, by Postgres too (`statement_timeout`, lock waits
- * included), and the whole work at most twice that. The connection is closed
- * without waiting, so a connection that stopped answering never delays the
- * caller.
+ * and, for queries, by Postgres too, and the whole work at most twice that.
+ * The work runs in a read-only transaction whose `statement_timeout` (lock
+ * waits included) is set after the handshake with `SET LOCAL`, not as a
+ * startup parameter, which PgBouncer refuses by default. The connection is
+ * closed without waiting, so a connection that stopped answering never
+ * delays the caller.
  *
  * @param connectionString - Postgres connection string.
  * @param timeoutMs - Limit of connecting and of each query.
- * @param work - What to do with the connected client.
+ * @param work - What to do with the connected client, inside the transaction.
  * @returns What the work returns.
  * @throws Error when connecting or the work fails or takes too long.
  */
@@ -29,14 +31,20 @@ export async function withShortLivedClient<T>(
     connectionString,
     connectionTimeoutMillis: timeoutMs,
     query_timeout: timeoutMs,
-    statement_timeout: timeoutMs,
   });
   // A connection that dies fails the work; it must not be an uncaught error.
   client.on('error', () => undefined);
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
-      client.connect().then(() => work(client)),
+      (async () => {
+        await client.connect();
+        await client.query('begin transaction read only');
+        await client.query(`set local statement_timeout = ${Math.ceil(timeoutMs).toString()}`);
+        const result = await work(client);
+        await client.query('commit');
+        return result;
+      })(),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           reject(new Error('Database work timed out'));

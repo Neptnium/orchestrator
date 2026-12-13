@@ -3,6 +3,7 @@ import { connect, createServer, type Socket } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/config.js';
+import { withShortLivedClient } from '../src/db/short-lived-client.js';
 import { HealthController } from '../src/health/health.controller.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -286,5 +287,15 @@ describe('health probes', () => {
       for (const socket of sockets) socket.destroy();
       await new Promise((resolve) => proxy.close(resolve));
     }
+  });
+
+  it('runs probe and scrape queries under a statement timeout set after connecting', async () => {
+    const { rows } = await withShortLivedClient(database.url, 1_500, (client) =>
+      client.query<{ statement_timeout: string; transaction_read_only: string }>(
+        'select current_setting($1) as statement_timeout, current_setting($2) as transaction_read_only',
+        ['statement_timeout', 'transaction_read_only'],
+      ),
+    );
+    expect(rows[0]).toEqual({ statement_timeout: '1500ms', transaction_read_only: 'on' });
   });
 });
