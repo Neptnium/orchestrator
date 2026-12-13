@@ -224,6 +224,22 @@ describe('authorizing', () => {
     const replay = await followCallback(callback, test.api.cookieHeader);
     expect(replay.searchParams.get('error')).toBe('state_used');
     expect(fake.requestsTo('POST', /^\/oauth\/token$/)).toHaveLength(1);
+
+    // The registration and both callbacks are in the audit log, without a secret.
+    const audited = await test.db
+      .selectFrom('audit_events')
+      .select(['action', 'outcome', 'metadata'])
+      .where('target_id', '=', created.id)
+      .orderBy('id')
+      .execute();
+    expect(audited.map((event) => [event.action, event.outcome, event.metadata.result])).toEqual([
+      ['source_control.connection_create', 'success', undefined],
+      ['source_control.connection_install', 'success', 'authorized'],
+      ['source_control.connection_install', 'failure', 'state_used'],
+    ]);
+    const text = JSON.stringify(audited);
+    expect(text).not.toContain(application.secret);
+    expect(text).not.toContain(issued?.accessToken ?? 'no token');
   });
 
   it('answers the callback with a redirect for every failure', async () => {

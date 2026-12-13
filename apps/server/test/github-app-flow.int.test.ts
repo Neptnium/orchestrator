@@ -350,6 +350,33 @@ describe('creating and installing the App', () => {
       await api.json('GET', sourceControlConnectionPath(started.connectionId)),
     );
     expect(installed).toMatchObject({ status: 'connected', statusReason: null });
+    // Both steps are in the audit log, without a secret of the App.
+    const audited = await db
+      .selectFrom('audit_events')
+      .select(['action', 'outcome', 'actor_kind', 'metadata'])
+      .where('target_id', '=', started.connectionId)
+      .orderBy('id')
+      .execute();
+    expect(audited).toMatchObject([
+      {
+        action: 'source_control.connection_create',
+        outcome: 'success',
+        actor_kind: 'user',
+        metadata: { provider: 'github', result: 'created', app: app.name, appId: app.id },
+      },
+      {
+        action: 'source_control.connection_create',
+        outcome: 'failure',
+        metadata: { result: 'state_used' },
+      },
+      {
+        action: 'source_control.connection_install',
+        outcome: 'success',
+        metadata: { provider: 'github', result: 'installed' },
+      },
+    ]);
+    expect(JSON.stringify(audited)).not.toContain(app.clientSecret);
+    expect(JSON.stringify(audited)).not.toContain(keyLine);
     expect(GitHubConnectionDetailsSchema.parse(installed.details).installations).toMatchObject([
       { account: { login: 'acme', type: 'organization' }, repositorySelection: 'selected' },
     ]);
@@ -434,6 +461,24 @@ describe('creating and installing the App', () => {
     expect(settingsQuery((await browse(`${GITHUB_APP_CALLBACK_PATH}?code=x`)).location)).toEqual({
       error: 'state_invalid',
     });
+
+    // Each refusal of a known flow is in the audit log; a state naming none is not.
+    const audited = await db
+      .selectFrom('audit_events')
+      .select(['target_id', 'outcome', 'actor_kind', 'metadata'])
+      .where('action', '=', 'source_control.connection_create')
+      .where('target_id', 'in', [refused.connectionId, failing.connectionId, pending.connectionId])
+      .orderBy('id')
+      .execute();
+    expect(
+      audited.map((row) => [row.target_id, row.outcome, row.actor_kind, row.metadata.result]),
+    ).toEqual([
+      [refused.connectionId, 'failure', 'user', 'conversion_failed'],
+      [failing.connectionId, 'failure', 'user', 'host_unavailable'],
+      [pending.connectionId, 'denied', 'anonymous', 'admin_required'],
+      [pending.connectionId, 'denied', 'user', 'admin_required'],
+      [pending.connectionId, 'success', 'user', 'created'],
+    ]);
   });
 
   it('keeps the connection limit when callbacks complete flows started below it', async () => {
