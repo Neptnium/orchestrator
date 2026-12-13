@@ -255,11 +255,22 @@ jobs:
       # A job may be skipped only because `changes` found documentation only.
       - name: Require every job to succeed
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          JOB_RESULTS: |-
+            changes ${{ needs.changes.result }}
+            lint ${{ needs.lint.result }}
+            unit ${{ needs.unit.result }}
+            integration-1 ${{ needs.integration-1.result }}
+            integration-2 ${{ needs.integration-2.result }}
+            integration-3 ${{ needs.integration-3.result }}
         run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          if ! jq -e '.changes.outputs.code as $code | length > 0 and all(.[];
-            .result == "success" or (.result == "skipped" and $code == "false"))' <<< "$NEEDS" > /dev/null; then
-            echo "::error::A required CI job did not succeed."
-            exit 1
-          fi
+          failed=0
+          while read -r job result; do
+            printf '%s: %s\n' "$job" "$result"
+            if [[ $result == success || ( $result == skipped && $CODE_CHANGED == false ) ]]; then
+              continue
+            fi
+            echo "::error::$job did not succeed."
+            failed=1
+          done <<< "$JOB_RESULTS"
+          exit "$failed"

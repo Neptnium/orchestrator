@@ -12,7 +12,7 @@ GitHub assigns each job to a runner that matches all three labels.
   account and host or VM for CI. Install Docker Engine and its CLI, and verify
   that the runner account can run `docker info` without `sudo`. Keep Docker's
   published loopback ports local to the runner.
-- Install Git, Bash, curl, jq, tar and standard Linux utilities, including
+- Install Git, Bash, curl, tar and standard Linux utilities, including
   `sha256sum` and `unzip`. Allow outbound access to GitHub Actions and its cache,
   the package registry, Node.js downloads, the Helm download and the Docker
   registries used by the integration fixtures. The pinned setup actions install
