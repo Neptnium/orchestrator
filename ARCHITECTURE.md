@@ -178,13 +178,13 @@ in the server's (or runner's) module wiring. Adding an implementation means:
 implement the interface, add a config value, add a branch in the factory,
 add tests that run the shared contract tests if they exist.
 
-| Interface         | Package | Tonight                                                                                   | Selected by                  | Later                                                                    |
-| ----------------- | ------- | ----------------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------ |
-| `AgentDriver`     | runner  | `FakeAgentDriver` (default), `ClaudeCodeDriver` (ACP), `CodexDriver` (`codex app-server`) | per session (`driver` field) | more agents                                                              |
-| `SandboxProvider` | server  | `DockerSandboxProvider`                                                                   | `ORCH_SANDBOX_PROVIDER`      | Kubernetes                                                               |
-| `EventBus`        | server  | `InMemoryEventBus`                                                                        | `ORCH_EVENT_BUS`             | Redis (or Postgres LISTEN/NOTIFY)                                        |
-| `BlobStore`       | server  | `LocalDiskBlobStore`                                                                      | `ORCH_BLOB_STORE`            | S3                                                                       |
-| `GitHostProvider` | server  | `GitHubGitHostProvider` (a GitHub App), or none                                           | `ORCH_GIT_HOST`              | GitLab; per source control connection (`SourceControlProvider`, planned) |
+| Interface         | Package | Tonight                                                                                   | Selected by                  | Later                             |
+| ----------------- | ------- | ----------------------------------------------------------------------------------------- | ---------------------------- | --------------------------------- |
+| `AgentDriver`     | runner  | `FakeAgentDriver` (default), `ClaudeCodeDriver` (ACP), `CodexDriver` (`codex app-server`) | per session (`driver` field) | more agents                       |
+| `SandboxProvider` | server  | `DockerSandboxProvider`                                                                   | `ORCH_SANDBOX_PROVIDER`      | Kubernetes                        |
+| `EventBus`        | server  | `InMemoryEventBus`                                                                        | `ORCH_EVENT_BUS`             | Redis (or Postgres LISTEN/NOTIFY) |
+| `BlobStore`       | server  | `LocalDiskBlobStore`                                                                      | `ORCH_BLOB_STORE`            | S3                                |
+| `GitHostProvider` | server  | `GitHubGitHostProvider` per GitHub App connection, wrapped as a `SourceControlProvider`   | the connection's provider    | GitLab                            |
 
 - **AgentDriver** is shaped around structured events (assistant chunks, tool
   calls and results, permission requests with allow/deny, turn completed,
@@ -214,9 +214,9 @@ add tests that run the shared contract tests if they exist.
   docs/github.md); it keeps only rebuildable caches (the tokens of its own
   calls until shortly before expiry, answers for conditional requests). A
   credential handed to a sandbox is never cached.
-- **SourceControlProvider** (planned; contracts in docs/protocol.md, "Source
-  control"). The server will work with several source control connections at
-  once, added by an admin from the app:
+- **SourceControlProvider** (`apps/server/src/source-control/`; contracts in
+  docs/protocol.md, "Source control"). The server works with several source
+  control connections at once, added by an admin from the app:
   - **What a connection is:** a GitHub App, or a GitLab user. Each has a
     provider (`github`, `gitlab`), a version control system (`vcs`, `git`
     today) and the capabilities it declares (fetch and push credentials,
@@ -224,9 +224,14 @@ add tests that run the shared contract tests if they exist.
     declares push only for a credential it confines to one repository,
     reads included: GitLab's sandboxes push only on gitlab.com, or through
     External bots with an administrator's connection, and fetch otherwise.
-  - **What replaces `GIT_HOST_PROVIDER`:** a `SourceControlProvider` per
-    connection, and a registry that chooses the connection serving a
-    repository URL (`selectSourceControlConnection`).
+  - **What replaced `GIT_HOST_PROVIDER`:** a `SourceControlProvider` per
+    connection, and `SourceControlRegistry`, which ranks the connections that
+    may serve a repository URL (`rankSourceControlConnections`) at each use
+    and moves to the next one only when the provider says the first is not
+    installed on the repository. Each provider plugs a kit into it
+    (`SOURCE_CONTROL_PROVIDER_KITS`: build a client, check a connection,
+    revoke its grant). Secrets are sealed in Postgres
+    (`source_control_secrets`, a key derived from `ORCH_ENVIRONMENT_KEY`).
   - **What stays:** `GitHostProvider` is kept unchanged as the operations of
     a `git` connection. GitHub's and GitLab's implementations implement it,
     and the registry wraps them. The `ORCH_GITHUB_*` App stays, as the

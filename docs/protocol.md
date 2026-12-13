@@ -2347,6 +2347,7 @@ flow. The webhooks need no login, because each delivery is signed.
 | `POST /api/source-control/connections/:id/check`                          |                         | `SourceControlConnection`, after asking the provider (reach, capabilities, status)                                                              |
 | `DELETE /api/source-control/connections/:id`                              |                         | 204: out of use at once; cleanup of its sandbox tokens continues ("Removing a connection"); 409 `environment_managed`                           |
 | `POST /api/source-control/github/manifest`                                | `StartGitHubAppRequest` | 201 `GitHubManifestStart`; 409 `encryption_key_missing`, `limit_reached`                                                                        |
+| `GET /api/source-control/github/manifest/form?state=`                     | (browser, from the app) | 200 a page that posts the manifest to GitHub (its own CSP), once per state; or 303 to the settings page with an error                           |
 | `GET /api/source-control/github/callback?code=&state=`                    | (browser, from GitHub)  | 303 to GitHub's installation page, or to the settings page with an error                                                                        |
 | `GET /api/source-control/github/:id/setup?installation_id=&setup_action=` | (browser, from GitHub)  | 303 to the settings page                                                                                                                        |
 | `POST /api/source-control/gitlab/applications`                            | `RegisterGitLabRequest` | 201 `SourceControlConnection` (`action_required`, `authorization_required`); 409 `already_connected`, `encryption_key_missing`, `limit_reached` |
@@ -2553,11 +2554,28 @@ The GitHub App Manifest flow
    }
    ```
 
-   The browser builds a form, `<form method="post" action="{postUrl}">`,
-   with one field `manifest` holding `JSON.stringify(manifest)`, and submits
-   it. `postUrl` comes from `gitHubAppManifestPostUrl`: either
-   `<baseUrl>/settings/apps/new?state=…` or
-   `<baseUrl>/organizations/<org>/settings/apps/new?state=…`.
+   The server keeps the manifest with the state. The browser then
+   **navigates** to the server's own form page,
+   `GET /api/source-control/github/manifest/form?state=<state>`. That page
+   holds `<form method="post" action="{postUrl}">` with one field `manifest`
+   (`JSON.stringify(manifest)`) and submits it at once with a nonce'd inline
+   script (a button without JavaScript). `postUrl` comes from
+   `gitHubAppManifestPostUrl`: either `<baseUrl>/settings/apps/new?state=…`
+   or `<baseUrl>/organizations/<org>/settings/apps/new?state=…`. Why a page
+   of the server: the web app's Content-Security-Policy allows
+   `form-action 'self'` only, so the app cannot post to GitHub itself.
+   - **Its own policy:** `default-src 'none'`, `script-src 'nonce-…'` (a new
+     nonce per answer), `form-action` limited to the flow's GitHub base URL
+     (`https://github.com` or the GitHub Enterprise Server's origin),
+     `base-uri 'none'`, `frame-ancestors 'none'`, and
+     `Cache-Control: no-store`. Every other answer keeps the app's strict
+     policy.
+   - **Single use, bound to the admin:** it answers once per state, to the
+     login of the admin who started the flow, before the state expires. Its
+     failures redirect (303) to the settings page like a callback:
+     `admin_required` (another login, or none), `state_invalid`,
+     `state_expired`, and `state_used` once the page was served. The state
+     itself stays valid for GitHub's callback.
 
 2. **The manifest** (`buildGitHubAppManifest`, `GitHubAppManifestSchema`):
    - **URLs:** every URL is on the server's public origin, which is

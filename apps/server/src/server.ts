@@ -109,7 +109,7 @@ export async function startServer(
     // File uploads and the signed GitHub webhook both need the original bytes.
     if (
       req.method === 'POST' &&
-      /^\/api\/(?:attachments|webhooks\/github|runner\/sessions\/[^/]+\/artifacts)\/?$/i.test(
+      /^\/api\/(?:attachments|webhooks\/github(?:\/[^/]+)?|runner\/sessions\/[^/]+\/artifacts)\/?$/i.test(
         req.path,
       )
     )

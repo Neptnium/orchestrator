@@ -33,7 +33,8 @@ through the socket proxy.
 | `src/bus/`, `src/blob/`  | `EventBus` and `BlobStore` interfaces and implementations                                                        |
 | `src/pull-requests/`     | Pull request of each worker: sync job, stored copy, toggles, webhook                                             |
 | `src/git-host/`          | `GitHostProvider` interface, its errors, selection by configuration                                              |
-| `src/github/`            | GitHub App: JWT, single-repository tokens, REST client, webhook check                                            |
+| `src/source-control/`    | Source control connections: store, sealed secrets, flow states, registry, kits, generic routes, cleanup          |
+| `src/github/`            | GitHub App: JWT, single-repository tokens, REST client, webhook check, kit, one-click App flow                   |
 | `src/git-credentials/`   | Git credentials for sandboxes: the runner route, rules, limit, record                                            |
 | `src/agent-credentials/` | `AgentCredentialProvider` interface, server-environment implementation, sealing to the sandbox key, runner route |
 | `test/`                  | Integration harness: test Postgres, stub provider, scripted runner,                                              |

@@ -367,6 +367,20 @@ export interface SourceControlStatesTable {
   created_at: GeneratedTimestamp;
 }
 
+/**
+ * Table `github_manifest_forms`: the manifest of each GitHub App creation
+ * in progress, served once as the form posted to GitHub (migration
+ * `0090-source-control-github-manifests`).
+ */
+export interface GitHubManifestFormsTable {
+  /** The flow's state (`source_control_states.state_hash`). */
+  state_hash: Buffer;
+  /** The manifest, as `buildGitHubAppManifest` wrote it. */
+  manifest: ColumnType<Record<string, unknown>, string, string>;
+  /** When the form page was served; null before. */
+  served_at: NullableTimestamp;
+}
+
 /** Table `source_control_push_refusals`: the last refusal of push credentials per repository. */
 export interface SourceControlPushRefusalsTable {
   connection_id: string;
@@ -531,6 +545,7 @@ export interface Database extends NotificationTables {
   source_control_secrets: SourceControlSecretsTable;
   source_control_states: SourceControlStatesTable;
   source_control_push_refusals: SourceControlPushRefusalsTable;
+  github_manifest_forms: GitHubManifestFormsTable;
   session_branches: SessionBranchesTable;
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;
   orchestrator_requests: OrchestratorRequestsTable;

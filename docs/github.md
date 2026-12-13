@@ -8,12 +8,12 @@ ARCHITECTURE.md, "Security model", [protocol.md](protocol.md), "Source
 control" (providers, connections and their routes), and [gitlab.md](gitlab.md).
 
 **Status.** The server issues short-lived credentials for sandboxes, opens pull
-requests from sessions, and follows linked pull requests through a GitHub App
-configured with environment variables. Postgres holds the pull request state,
-checks, reviews and mergeability used by the session automation and board.
-Connecting Apps from the app (the one-click flow below) is specified in
-[protocol.md](protocol.md), "Source control"; the server implements it next. Until
-then, the environment variables are the way.
+requests from sessions, and follows linked pull requests, through GitHub Apps:
+the ones connected from the app (the one-click flow below) and the one the
+environment variables configure. Postgres holds the connections (their
+secrets sealed), the pull request state, checks, reviews and mergeability used
+by the session automation and board. The settings page that drives the
+one-click flow is the web app's ([protocol.md](protocol.md), "Source control").
 
 ## Without GitHub
 
@@ -32,7 +32,10 @@ permissions the server needs, then GitHub's own page installs it.
    proposed; GitHub App names are unique and at most 34 characters).
 2. **Create GitHub App.** The browser takes you to GitHub with the App
    described in advance (a "manifest"): its name, its pages on this server,
-   its permissions and events. Check the name and click "Create GitHub App".
+   its permissions and events. It goes through a page of the server
+   (`/api/source-control/github/manifest/form`) that posts the manifest to
+   GitHub, under a policy that lets it post to that GitHub only. Check the
+   name and click "Create GitHub App".
 3. **Back on the server.** GitHub sends you back with a one-time code; the
    server exchanges it for the App's id, private key, client secret and
    webhook secret, stores the secrets encrypted, and takes you straight to
@@ -593,7 +596,8 @@ suites", "Statuses" and "Pushes".
 
 `installation` and `installation_repositories` deliveries (GitHub sends them
 to every App) make the server read the App's installations again, with the
-App's own JWT: like every delivery, a hint, never data.
+App's own JWT (a `source_control.check` job for the connection): like every
+delivery, a hint, never data.
 
 A delivery is a hint, never data: nothing of it is stored. The server
 selects the followed sessions of the delivery's repository by the pull
@@ -609,6 +613,7 @@ nothing. Polling continues either way, so a lost delivery only costs time.
 | 413    | larger than 5 MB                                                  |
 | 415    | not `application/json`                                            |
 | 501    | no webhook secret is configured (or no git host)                  |
+| 404    | `/api/webhooks/github/:id`: no such GitHub connection             |
 
 ## Tests and the fake GitHub server
 
@@ -636,10 +641,17 @@ it issue tokens in either form GitHub has used (40 characters, or the
 `node:` modules and runs under plain Node, so a later change can start it as
 its own process for the end-to-end test.
 
-The one-click flow adds to the fake what it calls: the manifest conversion
-(`POST /app-manifests/{code}/conversions`, a code valid once and for an
-hour, a new key pair per App), the App's installations (`GET /app`,
-`GET /app/installations`), and several Apps at once.
+The one-click flow adds to the fake what it calls, and several Apps at once:
+`createManifestCode(manifest, owner)` does what GitHub's "Create GitHub App"
+page does with a posted manifest (it hands out a code, valid once and for an
+hour), and the server's `POST /app-manifests/{code}/conversions` then
+creates the App with a key pair of its own (`addApp` scripts one directly).
+Each installation belongs to one App (`addInstallation({ appId })`): an
+App's JWT only sees, and only gets tokens for, its own installations. It
+also answers `GET /app`, `GET /app/installations` and
+`GET /installation/repositories`. The flow itself is tested in
+`apps/server/test/github-app-flow.int.test.ts`, the generic routes in
+`apps/server/test/source-control-routes.int.test.ts`.
 
 The server's side of sandbox credentials and pull requests is tested in
 `apps/server/test/git-credentials.int.test.ts`,
@@ -671,9 +683,17 @@ GitHub and scripted runners.
   instances each keep their own, which costs requests, not correctness.
 - Write operations other than opening a pull request (comment, merge, update
   a branch) and the GraphQL API.
-- The one-click flow is specified, not built yet (see Status). Its GitHub
-  Enterprise Server URLs (`/settings/apps/new` and the API under `/api/v3`)
-  follow github.com's and are not confirmed on a real server.
+- The one-click flow runs against the fake only. Its GitHub Enterprise
+  Server URLs (`/settings/apps/new` and the API under `/api/v3`) follow
+  github.com's and are not confirmed on a real server, nor is a GitHub
+  Enterprise Server that sends the manifest's form post through a login
+  redirect to another origin (the form page's `form-action` allows the
+  GitHub's own origin only).
+- The check of the environment's App is kept in each server's memory (it
+  has no row): another server instance checks it on its own, and until its
+  first check (an hour after start, on demand, or on an `installation`
+  delivery) it ranks as reaching every repository of its host, as before
+  connections existed.
 - Not run against github.com or a GitHub Enterprise Server: every test uses
   the fake. In particular it is not known whether GitHub's ETag changes when
   only the pagination of a list changes, nor whether its 304 carries a `Link`
