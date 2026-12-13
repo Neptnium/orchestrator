@@ -1,4 +1,4 @@
-import type { PullRequestChecksSource } from '@app/protocol';
+import type { PullRequestChecksSource, SandboxTokenLookup } from '@app/protocol';
 
 /** Injection token of the configured {@link GitHostProvider}. */
 export const GIT_HOST_PROVIDER = Symbol('GIT_HOST_PROVIDER');
@@ -74,6 +74,45 @@ export interface RepositoryCredentialRequest extends GitHostCallOptions {
    * cuts nobody else off. Always a new credential, so `fresh` adds nothing.
    */
   exclusive?: boolean;
+  /**
+   * The caller's current token of this repository, to rotate instead of
+   * issuing a new one, on a host that rotates tokens (GitLab's project
+   * access tokens: the rotation revokes it at once and keeps its bot user).
+   * Only a token that is not revoked yet: rotating a revoked token makes
+   * GitLab revoke its whole family. When the rotation is refused, a new
+   * token is issued instead. Hosts that cannot rotate ignore it.
+   */
+  rotate?: ProviderTokenRef;
+}
+
+/**
+ * Names a token the host can revoke by id: a GitLab deploy token or project
+ * access token handed to a sandbox.
+ */
+export interface ProviderTokenRef {
+  /** Kind of token, which selects the host's endpoint. */
+  kind: 'deploy_token' | 'project_access_token';
+  /** The host's numeric id of the project the token belongs to. */
+  projectId: string;
+  /** The host's id of the token (never its value). */
+  tokenId: string;
+}
+
+/** A token the host can revoke, as {@link RepositoryCredential.providerToken} reports it. */
+export interface ProviderToken extends ProviderTokenRef {
+  /** When the host itself stops accepting the token (GitLab: 00:00 UTC of its date). */
+  expiresAt: Date;
+}
+
+/**
+ * What a revocation of a {@link ProviderTokenRef} found, for
+ * `sandboxTokenRevocationState`.
+ */
+export interface ProviderTokenRevocation {
+  /** HTTP status of the revocation's answer; null when none came. */
+  deleteStatus: number | null;
+  /** What a lookup found after a 404; null when none was made. */
+  lookup: SandboxTokenLookup | null;
 }
 
 /**
@@ -96,6 +135,14 @@ export interface RepositoryCredential {
   repository: RepositoryRef;
   /** The permissions it carries. */
   permissions: RepositoryPermissions;
+  /**
+   * The host's own id and expiry of the token, when the host can revoke it
+   * by id (GitLab): the caller records it, never the value, and schedules
+   * its revocation. Absent on hosts that cannot (GitHub).
+   */
+  providerToken?: ProviderToken;
+  /** True when the token replaced {@link RepositoryCredentialRequest.rotate}, which the host revoked. */
+  rotated?: boolean;
 }
 
 /** A repository, as the host describes it. */
@@ -518,6 +565,18 @@ export interface GitHostProvider {
    * request is `fresh` or `exclusive`.
    */
   issueRepositoryCredential(request: RepositoryCredentialRequest): Promise<RepositoryCredential>;
+
+  /**
+   * Revokes a token this provider issued with a
+   * {@link RepositoryCredential.providerToken}, and says what the host
+   * answered. After a 404 it looks the token up, since a host can answer 404
+   * for a project the server's identity no longer sees while the token
+   * still works. Only on hosts that revoke by id (GitLab).
+   */
+  revokeRepositoryCredential?(
+    token: ProviderTokenRef,
+    options?: GitHostCallOptions,
+  ): Promise<ProviderTokenRevocation>;
 
   /** Reads a repository. */
   getRepository(repository: RepositoryRef, options?: GitHostCallOptions): Promise<Repository>;
