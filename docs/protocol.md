@@ -5074,7 +5074,9 @@ new session.
 
 `PUT /api/sessions/:id/agent-account { accountId }` switches an idle,
 gateway-backed session to another API key for the same agent. Null resolves
-the current default. A session must finish its queued turns before switching.
+the current default. Session detail includes `modelGatewayApi`, the chosen
+gateway API or null, so clients can offer matching keys even on the default
+model. A session must finish its queued turns before switching.
 A CLI sign-in uses a volume selected when provisioning the sandbox, so a change
 of login requires a new sandbox. `GET /api/drivers` accepts optional
 `organizationId` and `accountId` to return the selected account's model

@@ -1,5 +1,6 @@
 import {
   type AgentDriverId,
+  type ModelGatewayApi,
   isAgentAccountAgent,
   modelProvider,
   usesModelProvider,
@@ -25,6 +26,7 @@ export interface AccountPickerProps {
   onChange: (value: string | undefined) => void;
   disabled?: boolean;
   apiOnly?: boolean;
+  modelGatewayApi?: ModelGatewayApi | null | undefined;
   label?: string;
 }
 
@@ -41,6 +43,7 @@ export function AccountPicker({
   onChange,
   disabled = false,
   apiOnly = false,
+  modelGatewayApi,
   label = 'Account',
 }: AccountPickerProps) {
   const { data: user } = useQuery(meQuery());
@@ -55,7 +58,8 @@ export function AccountPicker({
         (!apiOnly || account.kind === 'api_key'),
     ) ?? [];
   const provider = usesModelProvider(driver)
-    ? (modelProvider(model) ??
+    ? (modelGatewayApi ??
+      modelProvider(model) ??
       (apiOnly ? usable.find((account) => account.id === value)?.provider : null))
     : null;
   const options = usable.filter((account) => provider == null || account.provider === provider);
