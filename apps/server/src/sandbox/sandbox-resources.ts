@@ -1,4 +1,4 @@
-import { LABEL_PREFIX } from '@app/protocol';
+import { LABEL_PREFIX, type SandboxComputeLimits } from '@app/protocol';
 
 /** Label marking a resource as managed by the orchestrator (`orch.managed`). */
 export const LABEL_MANAGED = `${LABEL_PREFIX}managed`;
@@ -22,10 +22,13 @@ export const SANDBOX_ID_PATTERN =
 export const MIN_SANDBOX_MEMORY_MIB = 64;
 
 /**
- * Gives back only memory above the normal starting allocation.
- * @param startingMemoryBytes - Memory for a fresh sandbox under its current policy.
- * @returns The lower bound for live requests and for reusing a saved grant on wake.
+ * Gives back only compute above the normal starting allocation.
+ * @param starting - CPU and memory for a fresh sandbox under its current policy.
+ * @returns The lower bounds for live requests and for reusing a saved grant on wake.
  */
-export function sandboxResizeMemoryFloor(startingMemoryBytes: number): number {
-  return Math.max(startingMemoryBytes, MIN_SANDBOX_MEMORY_MIB * 1024 ** 2);
+export function sandboxResizeFloor(starting: SandboxComputeLimits): SandboxComputeLimits {
+  return {
+    cpus: Math.max(starting.cpus, 0.1),
+    memoryBytes: Math.max(starting.memoryBytes, MIN_SANDBOX_MEMORY_MIB * 1024 ** 2),
+  };
 }

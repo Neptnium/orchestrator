@@ -51,7 +51,7 @@ import {
   SandboxResizeRefused,
   type SandboxProvider,
 } from '../sandbox/sandbox-provider.js';
-import { sandboxResizeMemoryFloor } from '../sandbox/sandbox-resources.js';
+import { sandboxResizeFloor } from '../sandbox/sandbox-resources.js';
 import { checkRunnerGrant, type RunnerGrant } from './runner-tokens.js';
 
 type RequestRow = Selectable<ResourceRequestsTable>;
@@ -59,6 +59,11 @@ type ResizeJob = JobPayloads['sandbox.resources'];
 
 const OPEN = ['pending', 'applying'] as const;
 const RECOVER_AFTER_SECONDS = 300;
+const APPLICATION_TIMEOUT_MS = 15 * 60_000;
+
+function applicationDeadline(createdAt: Date): Date {
+  return new Date(createdAt.getTime() + APPLICATION_TIMEOUT_MS);
+}
 
 /**
  * Reads the persisted CPU and memory of a sandbox.
@@ -93,7 +98,7 @@ function limitRefusal(
   limits: SandboxComputeLimits,
   maximum: SandboxComputeLimits,
   organizationCaps: SandboxResourceLimits | undefined,
-  startingMemoryBytes: number,
+  starting: SandboxComputeLimits,
 ) {
   const maximumExceeded = exceeds(limits, maximum);
   if (
@@ -109,15 +114,21 @@ function limitRefusal(
         : 'The request exceeds the organization policy cap on sandbox resources.',
     };
   }
-  const minimum = sandboxResizeMemoryFloor(startingMemoryBytes);
-  if (limits.memoryBytes < minimum) {
-    return {
-      decision: 'below_memory_floor',
-      message: `The request is below the minimum memory of ${String(minimum)} bytes for this sandbox.`,
-    };
-  }
   if (maximumExceeded) {
     return { decision: 'hard_maximum', message: 'The request exceeds the hard instance maximum.' };
+  }
+  const minimum = sandboxResizeFloor(starting);
+  if (limits.cpus < minimum.cpus) {
+    return {
+      decision: 'below_cpu_floor',
+      message: `The request is below the minimum CPU limit of ${String(minimum.cpus)} cores for this sandbox.`,
+    };
+  }
+  if (limits.memoryBytes < minimum.memoryBytes) {
+    return {
+      decision: 'below_memory_floor',
+      message: `The request is below the minimum memory of ${String(minimum.memoryBytes)} bytes for this sandbox.`,
+    };
   }
   return null;
 }
@@ -246,7 +257,7 @@ export class ResourceRequestsService {
         input,
         this.config.sandbox.resourceMax,
         organizationSandboxResourceCaps(layers),
-        starting.memoryBytes,
+        starting,
       );
       const alreadyGranted =
         limits?.cpus === input.cpus && limits.memoryBytes === input.memoryBytes;
@@ -504,7 +515,7 @@ export class ResourceRequestsService {
     return row.expired;
   }
 
-  private async queueApply(tx: Tx, { id, sandbox_id }: RequestRow): Promise<void> {
+  private async queueApply(tx: Tx, { id, sandbox_id, created_at }: RequestRow): Promise<void> {
     await this.jobs.send(
       'sandbox.resources',
       { requestId: id, sandboxId: sandbox_id, stage: 'apply' },
@@ -515,6 +526,11 @@ export class ResourceRequestsService {
       { requestId: id, sandboxId: sandbox_id, stage: 'recover' },
       { db: tx, startAfter: RECOVER_AFTER_SECONDS },
     );
+    await this.jobs.send(
+      'sandbox.resources',
+      { requestId: id, sandboxId: sandbox_id, stage: 'expire' },
+      { db: tx, startAfter: applicationDeadline(created_at) },
+    );
   }
 
   private async work(data: ResizeJob, job: JobWithMetadata<ResizeJob>): Promise<void> {
@@ -524,6 +540,7 @@ export class ResourceRequestsService {
       const row = await tx
         .selectFrom('resource_requests')
         .selectAll()
+        .select(sql<Date>`clock_timestamp()`.as('checked_at'))
         .where('id', '=', data.requestId)
         .where('sandbox_id', '=', data.sandboxId)
         .executeTakeFirst();
@@ -536,8 +553,19 @@ export class ResourceRequestsService {
         else
           await this.jobs.send('sandbox.resources', data, { db: tx, startAfter: row.expires_at });
       }
-      if (data.stage !== 'expire' && row.state === 'applying') {
-        result = await this.apply(tx, sandbox, row, job, signal);
+      if (row.state === 'applying') {
+        if (row.checked_at >= applicationDeadline(row.created_at)) {
+          result = await this.settle(
+            tx,
+            sandbox,
+            row,
+            'failed',
+            'The resource change did not finish within 15 minutes of the request.',
+            { action: 'sandbox.resources.apply', actor: SYSTEM_ACTOR, outcome: 'failure' },
+          );
+        } else if (data.stage !== 'expire') {
+          result = await this.apply(tx, sandbox, row, job, signal);
+        }
       }
       await this.jobs.complete(tx, job, signal);
       return result?.session_id;
@@ -633,7 +661,7 @@ export class ResourceRequestsService {
       limits,
       this.config.sandbox.resourceMax,
       organizationSandboxResourceCaps(layers),
-      starting.memoryBytes,
+      starting,
     );
   }
 

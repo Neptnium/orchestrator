@@ -26,9 +26,9 @@ installation's starting limits. The instance policy can set a higher ceiling so 
 small and grows automatically when needed. The organization and project policy
 fields also cap the starting allocation.
 
-An agent can give back extra memory down to the normal starting allocation
-under the current policy, with an absolute minimum of 64 MiB. Requests below
-this floor are denied. A request within the hard caps and both automatic
+An agent can give back extra CPU or memory down to the normal starting
+allocation under the current policy, with absolute minimums of 0.1 CPU cores
+and 64 MiB of memory. Requests below either floor are denied. A request within the hard caps and both automatic
 ceilings is approved immediately. A request within the hard caps but over an
 automatic ceiling waits up to five minutes for the current session owner. The
 owner receives a notification with a link to the session, where the timeline
@@ -55,11 +55,12 @@ and container status to see when the new limits take effect. On clusters where
 the resize subresource is unavailable or refuses the change, the request fails
 and the existing Pod keeps running. See [Kubernetes container resize](https://kubernetes.io/docs/tasks/configure-pod-container/resize-container-resources/).
 
-An open request keeps its sandbox awake until it is settled.
+An open request keeps its sandbox awake until it is settled. If a request is
+still applying 15 minutes after submission, the server marks it failed so new
+requests and sleep can proceed.
 The session details show the last granted allocation. The next wake on the
-existing volume uses those limits within the current memory floor and hard
-maximum. Wake raises a saved memory grant below the floor to the current
-minimum. If the organization cap is below the memory floor, wake reports the
-conflicting policy and keeps the volume available for retry after a policy
-update. A sandbox created before this feature shows its allocation after its
+existing volume uses those limits within the current CPU and memory floors
+and hard maxima. Wake raises a saved grant below a floor to the current
+minimum. If a hard cap is below a floor, wake reports the conflict and keeps
+the volume available for retry after the cap is raised. A sandbox created before this feature shows its allocation after its
 next provisioning or successful resize.

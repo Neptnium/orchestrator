@@ -7717,7 +7717,8 @@ the server.
 Requests start in `pending` when they need the owner's decision and
 `applying` when auto-approved. The operator maximum and the organization
 policy cap both apply to every grant. The terminal states are `approved`,
-`denied`, `expired` and `failed`. For Kubernetes, `approved` means the API
+`denied`, `expired` and `failed`. A request still applying 15 minutes after
+submission becomes `failed`. For Kubernetes, `approved` means the API
 accepted the change. The request message identifies when application by the
 node is asynchronous. A `resource_requested` notification links to the
 session and is marked read when the request is settled.

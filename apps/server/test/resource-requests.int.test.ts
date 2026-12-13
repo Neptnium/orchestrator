@@ -242,6 +242,65 @@ it('denies memory below the starting allocation before auto-approval or owner re
   });
 });
 
+it('denies CPU below the starting allocation and repairs a saved CPU grant on wake', async () => {
+  const session = await attach('Unsafe CPU shrink');
+  for (const cpus of [0.05, 1]) {
+    const result = await submit(session, { id: randomUUID(), cpus, memoryBytes: 2 * GIB });
+    expect(result.request?.state).toBe('denied');
+    expect(result.request?.message).toContain('minimum CPU');
+  }
+  expect(provider.resizes.some(({ sandboxId }) => sandboxId === session.sandboxId)).toBe(false);
+
+  const sleeping = await sleepSandbox(session);
+  await db
+    .updateTable('sandboxes')
+    .where('id', '=', session.sandboxId)
+    .set({
+      resources_resized: true,
+      resource_cpus: 0.05,
+      resource_memory_bytes: 2 * GIB,
+    })
+    .execute();
+  await wakeSandbox(session);
+  expect(provider.specs.get(session.sandboxId)).toMatchObject({
+    existingVolumeRef: sleeping.volume_ref,
+    resources: { cpus: 2, memoryBytes: 2 * GIB },
+  });
+});
+
+it('fails a stale applying request and releases the sandbox for requests and sleep', async () => {
+  const session = await attach('Stale resize');
+  const limits = { cpus: 3, memoryBytes: 4 * GIB };
+  const id = randomUUID();
+  await submit(session, { ...limits, id });
+  expect((await settled(session, id)).request?.state).toBe('approved');
+
+  await db.transaction().execute(async (tx) => {
+    await tx
+      .updateTable('resource_requests')
+      .where('id', '=', id)
+      .set({
+        state: 'applying',
+        created_at: sql<Date>`clock_timestamp() - interval '16 minutes'`,
+      })
+      .execute();
+    const expiry = await sql<{ id: string }>`
+      update pgboss.job set start_after = clock_timestamp()
+      where name = 'sandbox.resources' and data->>'requestId' = ${id} and data->>'stage' = 'expire'
+      returning id
+    `.execute(tx);
+    expect(expiry.rows).toHaveLength(1);
+  });
+
+  expect(await settled(session, id)).toMatchObject({
+    limits,
+    request: { state: 'failed' },
+  });
+  const next = await submit(session, { ...limits, id: randomUUID() });
+  expect(next.request?.state).toBe('approved');
+  expect((await sleepSandbox(session)).status).toBe('sleeping');
+});
+
 it('brings saved grants within the memory floor and organization cap on wake', async () => {
   const session = await attach('Legacy shrink');
   const sleeping = await sleepSandbox(session);

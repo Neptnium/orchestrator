@@ -63,7 +63,7 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
-import { sandboxResizeMemoryFloor } from '../sandbox/sandbox-resources.js';
+import { sandboxResizeFloor } from '../sandbox/sandbox-resources.js';
 import { idleCandidates, sleepConfirmed } from './idle-queries.js';
 import { egressProxyEnvironment } from '../egress/egress-environment.js';
 import { EventLogService } from '../events/event-log.service.js';
@@ -534,19 +534,20 @@ export class SandboxesService {
     }
     const maximum = this.config.sandbox.resourceMax;
     const organizationCaps = organizationSandboxResourceCaps(layers);
-    const memoryFloor = sandboxResizeMemoryFloor(defaults.memoryBytes);
+    const minimum = sandboxResizeFloor(defaults);
+    const cpuCap = Math.min(maximum.cpus, organizationCaps?.cpus ?? Infinity);
     const memoryCap = Math.min(maximum.memoryBytes, organizationCaps?.memoryBytes ?? Infinity);
-    if (memoryCap < memoryFloor) {
+    if (cpuCap < minimum.cpus || memoryCap < minimum.memoryBytes) {
       throw new SandboxImageError(
-        'The organization policy cap is below the minimum memory needed to wake this sandbox. Raise the cap and retry.',
+        'The instance maximum or organization policy cap is below the minimum CPU or memory needed to wake this sandbox. Raise the cap and retry.',
       );
     }
     return {
       resources: {
         ...defaults,
-        cpus: Math.min(sandbox.resource_cpus, maximum.cpus, organizationCaps?.cpus ?? Infinity),
+        cpus: Math.min(Math.max(sandbox.resource_cpus, minimum.cpus), cpuCap),
         memoryBytes: Math.min(
-          Math.max(Number(sandbox.resource_memory_bytes), memoryFloor),
+          Math.max(Number(sandbox.resource_memory_bytes), minimum.memoryBytes),
           memoryCap,
         ),
       },

@@ -18,8 +18,9 @@ export const RESOURCE_TOOL_HELP = `orch-resources: view or request sandbox CPU a
 
 Use absolute totals, for example --cpu 4 --memory 8GiB. CPU supports up to
 three decimal places. Memory accepts bytes or KiB, MiB, GiB, KB, MB and GB.
-A request waits for the decision and prints the outcome. Owner approval can
-take up to five minutes. Set a shell timeout of at least five minutes when
+Requests must meet the sandbox's starting allocation, with a minimum of
+0.1 CPU cores and 64 MiB of memory. A request waits for the decision and
+prints the outcome. Owner approval can take up to five minutes. Set a shell timeout of at least five minutes when
 available, with extra time for the provider to apply the change. If the shell
 times out, repeat the request with the same CPU and memory. This resumes an
 in-flight request or reports matching limits that are already granted.
