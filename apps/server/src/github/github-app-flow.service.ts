@@ -344,8 +344,9 @@ export class GitHubAppFlowService {
         apiUrl: gitHubApiUrl(flow.baseUrl),
         userAgent: `${APP_SLUG}-server`,
         redact: (text) => secrets.redact(text),
-        registerSecret: (value) => {
-          secrets.add(value);
+        registerSecret: (value, expiresAt) => {
+          if (expiresAt === null) secrets.add(value);
+          else secrets.addExpiring(value, expiresAt);
         },
       }).convertManifest(parsed.data.code, AbortSignal.timeout(30_000));
     } catch (error) {

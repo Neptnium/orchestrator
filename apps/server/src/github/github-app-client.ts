@@ -21,6 +21,9 @@ import { AccessTokenSchema, parseGitHub } from './github-schemas.js';
 /** Most selected repositories kept per installation; beyond, the selection is unknown. */
 export const MAX_INSTALLATION_REPOSITORIES = 1000;
 
+/** How long GitHub accepts a manifest's code, in milliseconds. */
+const MANIFEST_CODE_TTL_MS = 60 * 60 * 1000;
+
 /** Items asked per page: GitHub's maximum. */
 const PAGE_SIZE = 100;
 
@@ -294,7 +297,10 @@ export class GitHubAppClient {
    *
    * @remarks
    * Every secret of the answer is registered for redaction before anything
-   * else can see it. The code is valid once, for one hour.
+   * else can see it. The code is valid once, for one hour: until GitHub
+   * consumes it, it is a credential too. It is registered for redaction for
+   * that hour before the call, and a failure's message names the path with
+   * `{code}` in its place (a network failure leaves the code valid).
    *
    * @param code - The code GitHub sent back with the browser.
    * @param signal - Aborts the call.
@@ -303,14 +309,32 @@ export class GitHubAppClient {
    *   code (expired, used), and the transport's errors.
    */
   async convertManifest(code: string, signal?: AbortSignal): Promise<GitHubAppConversion> {
-    const answer = await this.http.request({
-      method: 'POST',
-      path: `/app-manifests/${encodeURIComponent(code)}/conversions`,
-      auth: GITHUB_ANONYMOUS_AUTH,
-      signal,
-      // Exchanging twice is not possible: the code is single use.
-      retryTransient: false,
-    });
+    // Until GitHub consumes it, the code alone exchanges for the App's key and
+    // secrets: redacted for its hour, and never named in a failure.
+    this.registerSecret(code, new Date(this.now() + MANIFEST_CODE_TTL_MS));
+    const path = `/app-manifests/${encodeURIComponent(code)}/conversions`;
+    let answer: Awaited<ReturnType<GitHubHttp['request']>>;
+    try {
+      answer = await this.http.request({
+        method: 'POST',
+        path,
+        auth: GITHUB_ANONYMOUS_AUTH,
+        signal,
+        // Exchanging twice is not possible: the code is single use.
+        retryTransient: false,
+      });
+    } catch (error) {
+      if (!(error instanceof GitHostError)) throw error;
+      const message = error.message
+        .replaceAll(path, '/app-manifests/{code}/conversions')
+        .replaceAll(encodeURIComponent(code), '{code}')
+        .replaceAll(code, '{code}');
+      throw new GitHostError(error.kind, message, {
+        status: error.status,
+        retryAt: error.retryAt,
+        notInstalled: error.notInstalled,
+      });
+    }
     const record = z.record(z.string(), z.unknown()).safeParse(answer.body);
     if (record.success) {
       // First of all, whatever the rest of the answer looks like.
