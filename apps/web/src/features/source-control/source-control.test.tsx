@@ -55,6 +55,7 @@ import {
   MISSING_ROUTES_TEXT,
 } from './api';
 import { callbackErrorText } from './format';
+import { sourceControlKeys } from './queries';
 import { validateSourceControlSearch } from './routes';
 
 afterEach(() => {
@@ -983,6 +984,10 @@ describe('connecting GitLab', () => {
           ? sourceControlError('limit_reached', '10 flows started and not finished')
           : late.respond(request),
     });
+    const { queryClient } = app.router.options.context;
+    const listIsIdle = () =>
+      queryClient.getQueryState(sourceControlKeys.connections)?.fetchStatus === 'idle';
+    await waitFor(listIsIdle);
     late.start();
     await waitFor(() => sent(app, 'GET', SOURCE_CONTROL_CONNECTIONS_PATH).length === 2);
     click(button('Connect GitLab'));
@@ -990,8 +995,12 @@ describe('connecting GitLab', () => {
     typeInto(input('Secret'), SECRET);
     click(button('Register and authorize'));
     await waitFor(() => document.querySelector('form[aria-label="Connect GitLab"]') === null);
-    expect(card('gitlab.com')).toBeDefined();
+    await waitFor(() => card('gitlab.com'));
 
+    // Let the post-registration refresh finish before the stale reply arrives.
+    await waitFor(
+      () => sent(app, 'GET', SOURCE_CONTROL_CONNECTIONS_PATH).length === 3 && listIsIdle(),
+    );
     late.release();
     await settle();
     expect(card('gitlab.com').textContent).toContain('Action required');
