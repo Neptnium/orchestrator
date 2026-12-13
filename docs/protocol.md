@@ -2450,11 +2450,24 @@ webhooks are not in it: their own credential decides. The existing routes:
 
 The new routes:
 
-| Method and path                                           | Resolver           | Action                        |
-| --------------------------------------------------------- | ------------------ | ----------------------------- |
-| `GET /api/organizations`                                  | `personal`         | (own membership or token)     |
-| `GET /api/organizations/:id`                              | `organization`     | `organization.read`           |
-| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`         |
+| Method and path                                           | Resolver           | Action                         |
+| --------------------------------------------------------- | ------------------ | ------------------------------ |
+| `GET /api/organizations`                                  | `personal`         | (own membership or token)      |
+| `GET /api/organizations/:id`                              | `organization`     | `organization.read`            |
+| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`          |
+| `GET /api/organizations/:id/policies`                     | `organization`     | `organization.read`            |
+| `PUT /api/organizations/:id/policies`                     | `organization`     | `organization.policies.manage` |
+| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`            |
+| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`               |
+| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`             |
+| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`           |
+| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`           |
+| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)      |
+| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)      |
+| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)      |
+| `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`       |
+| `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage`     |
+| `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage`     |
 | `GET /api/auth/me/data`                                   | `personal`         | (own data)                    |
 | `PUT /api/auth/me/data/deletion`                          | `personal`         | (own data)                    |
 | `DELETE /api/auth/me/data/deletion`                       | `personal`         | (own data)                    |
@@ -2468,25 +2481,14 @@ The new routes:
 | `GET /api/organizations/:id/secrets`                      | `organization`     | `organization.secrets.read`   |
 | `PUT /api/organizations/:id/secrets/:name`                | `organization`     | `organization.secrets.manage` |
 | `DELETE /api/organizations/:id/secrets/:name`             | `organization`     | `organization.secrets.manage` |
-| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`           |
-| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`              |
-| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`            |
-| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`          |
-| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`          |
-| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)     |
-| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)     |
-| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)     |
-| `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`      |
-| `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage`    |
-| `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage`    |
 
 `(callback)` marks a `GET` a provider redirects the browser to and that
 changes state (`RouteAccess.callback`): it is checked as a write.
 
-### Migration plan
+### Initial organization migration
 
-One migration, in one transaction, when the server that implements
-organizations starts:
+The original organization migration introduced the schema in one
+transaction:
 
 1. Create `organizations` (`id`, `name`, `slug` unique, `created_at`),
    `organization_members` (`organization_id`, `user_id`, `role`,
@@ -2540,14 +2542,19 @@ organizations starts:
    than their own repositories is granted. Behaviour change: sessions without a project no longer get a
    repository credential (public clones only).
 
-A new instance has no account when the migration runs, so step 4 creates
-nothing. The first-run setup and the `ORCH_ADMIN_EMAIL` seed then create
-the default organization in the transaction that creates the first
-account, with that account as its owner and `instance_admin` set. From
-then on, new accounts come only from invitations.
+### Single-organization upgrade
 
-Reverting drops the new tables and columns. Nothing is lost: projects and
-sessions kept their `owner_id`.
+On a fresh deployment, first-run setup or the `ORCH_ADMIN_EMAIL` seed
+creates the organization with the first account as its owner and
+instance administrator. Postgres enrolls subsequent accounts when they
+are inserted.
+
+On upgrade from several organizations, the oldest row survives, with
+ties broken by id. Members keep their highest role and projects move with
+their existing ids and project data. The surviving organization keeps its
+configuration. The migration logs discarded organization ids and counts
+of discarded configuration, including invitations and repository grants.
+Recovery of discarded configuration requires a pre-upgrade backup.
 
 ## Session metadata
 
