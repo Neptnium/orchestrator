@@ -22,6 +22,7 @@ import {
   toPullRequestDetail,
   toSessionPullRequestSummary,
   UnusablePullRequestError,
+  withFirstSeenTimes,
 } from './pull-request-mapping.js';
 import type { PullRequestRow } from './pull-request-tables.js';
 
@@ -590,5 +591,52 @@ describe('sameCopy', () => {
     expect(sameCopy(row, { ...copy, checks: [] })).toBe(false);
     expect(sameCopy(row, { ...copy, host_updated_at: new Date(0) })).toBe(false);
     expect(sameCopy({ ...row, closed_at: null }, { ...copy, closed_at: new Date(0) })).toBe(false);
+  });
+});
+
+describe('withFirstSeenTimes', () => {
+  const review = (
+    id: string,
+    state: 'approved' | 'changes_requested' | 'pending',
+    submittedAt: string | null,
+  ) => ({
+    id,
+    source: 'host' as const,
+    author: id,
+    state,
+    summary: '',
+    commitSha: null,
+    submittedAt,
+    url: null,
+  });
+  const now = new Date('2026-12-13T10:00:00.000Z');
+
+  it('dates an undated review when first seen, then keeps that time', () => {
+    const first = withFirstSeenTimes([review('reviewer:1', 'changes_requested', null)], [], now);
+    expect(first[0]?.submittedAt).toBe(now.toISOString());
+    const later = withFirstSeenTimes(
+      [review('reviewer:1', 'changes_requested', null)],
+      first,
+      new Date('2026-12-13T11:00:00.000Z'),
+    );
+    expect(later[0]?.submittedAt).toBe(now.toISOString());
+  });
+
+  it('dates it anew when its state changed, and leaves dated and pending reviews alone', () => {
+    const previous = [review('reviewer:1', 'changes_requested', '2026-12-01T00:00:00.000Z')];
+    const reviews = withFirstSeenTimes(
+      [
+        review('reviewer:1', 'approved', null),
+        review('reviewer:2', 'approved', '2026-12-02T00:00:00.000Z'),
+        review('reviewer:3', 'pending', null),
+      ],
+      previous,
+      now,
+    );
+    expect(reviews.map((item) => item.submittedAt)).toEqual([
+      now.toISOString(),
+      '2026-12-02T00:00:00.000Z',
+      null,
+    ]);
   });
 });

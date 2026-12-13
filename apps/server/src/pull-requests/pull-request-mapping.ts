@@ -340,6 +340,42 @@ export function toReviews(reviews: readonly Review[]): PullRequestReview[] {
 }
 
 /**
+ * Gives a time to the host's reviews that came without one, so they count.
+ *
+ * @remarks
+ * GitLab keeps one state per reviewer and dates only approvals
+ * (`approved_at`); a reviewer who asked for changes has no time, and
+ * `decidingReviews` leaves out a review without one. Such a review keeps the
+ * time of the stored copy's review with the same id and state, else it gets
+ * `now`: when the server first saw it in that state (docs/protocol.md,
+ * "Merge requests on GitLab", "Reviews"). Pending reviews keep no time.
+ *
+ * @param reviews - The reviews just read.
+ * @param previous - The reviews of the stored copy.
+ * @param now - The database's clock.
+ * @returns The reviews, every submitted one with a time.
+ */
+export function withFirstSeenTimes(
+  reviews: readonly PullRequestReview[],
+  previous: readonly PullRequestReview[],
+  now: Date,
+): PullRequestReview[] {
+  return reviews.map((review) => {
+    if (review.submittedAt !== null || review.state === 'pending' || review.source !== 'host') {
+      return review;
+    }
+    const seen = previous.find(
+      (before) =>
+        before.source === 'host' &&
+        before.id === review.id &&
+        before.state === review.state &&
+        before.submittedAt !== null,
+    );
+    return { ...review, submittedAt: seen?.submittedAt ?? now.toISOString() };
+  });
+}
+
+/**
  * Maps the commits of the git host to the DTO's commits.
  *
  * @param commits - Commits, oldest first.
@@ -370,6 +406,9 @@ export function toCommits(commits: readonly HostCommit[]): PullRequestCommit[] {
  *
  * @param snapshot - What the sync read.
  * @param builtInReviews - Completed built-in reviews of this pull request.
+ * @param seen - The stored copy's reviews and the database's clock, to date
+ *   the host's reviews that came without a time ({@link withFirstSeenTimes});
+ *   null to leave them undated.
  * @returns The copy columns.
  * @throws UnusablePullRequestError when the protocol cannot carry the pull
  *   request: its page is not an `https` URL of at most 500 characters, a
@@ -378,6 +417,7 @@ export function toCommits(commits: readonly HostCommit[]): PullRequestCommit[] {
 export function toPullRequestCopy(
   snapshot: HostSnapshot,
   builtInReviews: readonly BuiltInReview[] = [],
+  seen: { previousReviews: readonly PullRequestReview[]; now: Date } | null = null,
 ): PullRequestCopy {
   const { pull } = snapshot;
   if (!PullRequestUrlSchema.safeParse(pull.url).success) {
@@ -390,7 +430,10 @@ export function toPullRequestCopy(
   }
   const head = branchOf(pull.head.ref, pull.head.sha);
   const base = branchOf(pull.base.ref, pull.base.sha);
-  const reviews = toReviews(snapshot.reviews);
+  const reviews =
+    seen === null
+      ? toReviews(snapshot.reviews)
+      : withFirstSeenTimes(toReviews(snapshot.reviews), seen.previousReviews, seen.now);
   if (builtInReviews.length > 0) {
     reviews.push(...builtInReviews);
     reviews.sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));

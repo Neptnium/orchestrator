@@ -22,6 +22,10 @@ import {
   toSourceControlConnection,
 } from './source-control-records.js';
 import { SourceControlRegistry } from './source-control-registry.js';
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from './sandbox-token-revocations.js';
 import { SourceControlSecrets } from './source-control-secrets.js';
 import { deleteSourceControlStates, pruneSourceControlStates } from './source-control-states.js';
 
@@ -72,6 +76,7 @@ export class SourceControlService {
     @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
     @Inject(SourceControlSecrets) private readonly secrets: SourceControlSecrets,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly revocations: SandboxTokenRevocations,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('source-control');
@@ -182,6 +187,9 @@ export class SourceControlService {
         .executeTakeFirst();
       if (row === undefined) return false;
       await deleteSourceControlStates(tx, id);
+      // Every token it handed to a sandbox is revoked at once; its grant
+      // stays until those revocations are settled.
+      await this.revocations.revokeOutstanding(tx, { connectionId: id });
       // The first look once its last token can no longer be used; the scan
       // every 15 minutes covers a lost job.
       const outstanding = await this.outstandingUntil(tx, id);
@@ -292,7 +300,9 @@ export class SourceControlService {
    * Tells until when a connection's sandbox tokens may still be used.
    *
    * @remarks
-   * An issued token counts until it is settled or its expiry passes. A
+   * An issued token, and any token the provider issued and the server
+   * recorded (one recorded while it was issued, or one the provider could
+   * not revoke), counts until it is settled or its expiry passes. A
    * request still `pending` counts too, until {@link PENDING_ISSUANCE_MS}
    * after it was asked: the provider may be issuing its token right now,
    * and the credential route records it as issued even when the connection
@@ -309,7 +319,7 @@ export class SourceControlService {
         select coalesce(provider_expires_at, token_expires_at) as until
         from git_credential_issuances
         where connection_id = ${connectionId}
-          and outcome = 'issued'
+          and (outcome = 'issued' or provider_token_id is not null)
           and revocation_settled_at is null
           and coalesce(provider_expires_at, token_expires_at) > now()
         union all

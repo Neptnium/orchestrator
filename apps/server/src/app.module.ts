@@ -43,6 +43,10 @@ import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
 import { GitHubAppController } from './github/github-app.controller.js';
 import { GitHubAppFlowService } from './github/github-app-flow.service.js';
 import { GitHubSourceControlKit } from './github/github-source-control-kit.js';
+import { GitLabConnections } from './gitlab/gitlab-connections.service.js';
+import { GitLabController } from './gitlab/gitlab.controller.js';
+import { GitLabTokenRevocations } from './gitlab/gitlab-token-revocations.service.js';
+import { SANDBOX_TOKEN_REVOCATIONS } from './source-control/sandbox-token-revocations.js';
 import {
   SOURCE_CONTROL_PROVIDER_KITS,
   type SourceControlProviderKit,
@@ -155,6 +159,7 @@ export class AppModule {
         PullRequestsController,
         GitHubWebhookController,
         EnvironmentController,
+        GitLabController,
         RunnerEnvironmentController,
         RunnerAgentCredentialController,
         CuesController,
@@ -180,12 +185,16 @@ export class AppModule {
         },
         GitHubSourceControlKit,
         GitHubAppFlowService,
+        GitLabConnections,
+        GitLabTokenRevocations,
+        { provide: SANDBOX_TOKEN_REVOCATIONS, useExisting: GitLabTokenRevocations },
         {
           provide: SOURCE_CONTROL_PROVIDER_KITS,
-          inject: [GitHubSourceControlKit],
-          useFactory: (github: GitHubSourceControlKit): readonly SourceControlProviderKit[] => [
-            github,
-          ],
+          inject: [GitHubSourceControlKit, GitLabConnections],
+          useFactory: (
+            github: GitHubSourceControlKit,
+            gitlab: GitLabConnections,
+          ): readonly SourceControlProviderKit[] => [github, gitlab],
         },
         SourceControlSecrets,
         SourceControlRegistry,

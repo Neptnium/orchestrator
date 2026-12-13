@@ -11,14 +11,23 @@ import {
   GitCredentialResponseSchema,
   grantableRepositoryAccess,
   hasSourceControlCapability,
+  isTerminalSessionStatus,
   pushCredentialFailureScope,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
-import { DATABASE, type Db } from '../db/database.js';
-import { GitHostError, type RepositoryCredential } from '../git-host/git-host-provider.js';
+import { DATABASE, type Db, type Tx } from '../db/database.js';
+import {
+  GitHostError,
+  type ProviderTokenRef,
+  type RepositoryCredential,
+} from '../git-host/git-host-provider.js';
 import { isPushRefused, recordPushRefusal } from '../source-control/push-refusals.js';
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
 import {
   SourceControlRegistry,
   type SourceControlServing,
@@ -123,6 +132,8 @@ export function refusalOfGitHostError(error: unknown): GitCredentialRefusal {
 interface PreparedIssuance {
   /** Id of the row written in `git_credential_issuances`. */
   issuanceId: string;
+  /** The session the credential is for. */
+  sessionId: string;
   /** Repository of the session row, as the first serving connection names it. */
   repository: { owner: string; name: string };
   /** Access to the repository's content `decideGitCredential` allowed. */
@@ -167,9 +178,12 @@ interface IssuedCredential {
  *   `[redacted]`, until a day after it expires; a server that restarts has
  *   lost it, and then redacts the token by its format, see `SecretFormat`.)
  *
- * Ending a session ends issuance at once (`session_closed`). The tokens it
- * already received are not revoked: nothing records which tokens a session
- * received. They stop working when they expire (an hour on GitHub).
+ * Ending a session ends issuance at once (`session_closed`). A token the
+ * provider can revoke by id (GitLab's) is recorded by its id, never its
+ * value, and revoked at its announced expiry, when the session ends and when
+ * its connection is removed (`SandboxTokenRevocations`). A GitHub token
+ * cannot be revoked by id: it stops working when it expires, an hour after
+ * issuance.
  */
 @Injectable()
 export class GitCredentialsService {
@@ -178,6 +192,7 @@ export class GitCredentialsService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly revocations: SandboxTokenRevocations,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('git-credentials');
@@ -214,14 +229,14 @@ export class GitCredentialsService {
     }
     const repository = `${prepared.repository.owner}/${prepared.repository.name}`;
     let answer: GitCredentialResponse;
-    let served: { connectionId: string; access: 'read' | 'write' };
+    let served: IssuedCredential & { connectionId: string };
     try {
       const issued = await this.issueFromConnections(prepared, request, fields);
       // Before anything else can see it. The provider registers it too: a
       // provider that forgot would otherwise leave it readable in events.
       secrets.addExpiring(issued.credential.token, issued.credential.expiresAt);
       answer = this.checked(request.requestId, issued.credential, issued.access);
-      served = { connectionId: issued.connectionId, access: issued.access };
+      served = issued;
     } catch (error) {
       const refusal = error instanceof GitCredentialRefusal ? error : refusalOfGitHostError(error);
       this.logger.warn('git credential not issued', {
@@ -232,33 +247,46 @@ export class GitCredentialsService {
       });
       // The row already says a request was made; if its outcome cannot be
       // written it stays `pending`, and the runner still gets its answer.
-      await this.settle(prepared.issuanceId, { outcome: 'failed', errorCode: refusal.code }).catch(
-        (failure: unknown) => {
-          this.logger.error('git credential record not completed', {
-            ...fields,
-            error: failure instanceof Error ? failure.message : 'unknown error',
-          });
-        },
-      );
+      await settleIssuance(this.db, this.revocations, prepared.issuanceId, {
+        outcome: 'failed',
+        errorCode: refusal.code,
+      }).catch((failure: unknown) => {
+        this.logger.error('git credential record not completed', {
+          ...fields,
+          error: failure instanceof Error ? failure.message : 'unknown error',
+        });
+      });
       throw refusal;
     }
     // Recorded before it is handed out: a token whose record could not be
     // completed is not answered (it is never used and expires).
-    const live = await this.settle(prepared.issuanceId, {
+    const handed = await settleIssuance(this.db, this.revocations, prepared.issuanceId, {
       outcome: 'issued',
       expiresAt: answer.expiresAt,
       connectionId: served.connectionId,
+      sessionId: prepared.sessionId,
       access: served.access,
+      credential: served.credential,
     });
-    if (!live) {
-      // Removed while the provider issued it: recorded (the removal waits for
-      // it), never handed out.
-      this.logger.warn('git credential not handed out: its connection was removed', {
+    if (handed !== 'handed') {
+      // Its connection was removed, or its session ended, while the provider
+      // issued it (recorded and revoked at once), or a newer request of the
+      // session rotated it, or a rotation still held the session's lock at
+      // the deadline: never handed out. The last two get a transient answer,
+      // so git asks again.
+      this.logger.warn('git credential not handed out', {
         ...fields,
         repository,
         connectionId: served.connectionId,
+        reason: handed,
       });
-      throw new GitCredentialRefusal('not_configured');
+      throw new GitCredentialRefusal(
+        handed === 'ended'
+          ? 'session_closed'
+          : handed === 'removed'
+            ? 'not_configured'
+            : 'host_unavailable',
+      );
     }
     this.logger.info('git credential issued', {
       ...fields,
@@ -291,7 +319,14 @@ export class GitCredentialsService {
     let first: GitHostError | null = null;
     for (const serving of prepared.servings) {
       try {
-        const issued = await this.issueFrom(serving, prepared.access, request, fields);
+        const issued = await this.issueFrom(
+          serving,
+          prepared.sessionId,
+          prepared.issuanceId,
+          prepared.access,
+          request,
+          fields,
+        );
         return { ...issued, connectionId: serving.provider.connectionId };
       } catch (error) {
         if (!(error instanceof GitHostError) || !error.notInstalled) throw error;
@@ -313,7 +348,14 @@ export class GitCredentialsService {
    * hour. "Not installed" is never a refusal: the caller tries the next
    * connection.
    *
+   * A write credential is asked through
+   * {@link SandboxTokenRevocations.issueExclusive}: one at a time per
+   * session, with the session's token to rotate on a provider that rotates
+   * (GitLab).
+   *
    * @param serving - The connection and the repository on it.
+   * @param sessionId - The session the credential is for.
+   * @param issuanceId - The request's row of `git_credential_issuances`.
    * @param asked - The access `decideGitCredential` allowed.
    * @param request - The runner's request.
    * @param fields - Log fields of the request.
@@ -323,6 +365,8 @@ export class GitCredentialsService {
    */
   private async issueFrom(
     serving: SourceControlServing,
+    sessionId: string,
+    issuanceId: string,
     asked: 'read' | 'write',
     request: GitCredentialRequest,
     fields: Record<string, unknown>,
@@ -334,16 +378,36 @@ export class GitCredentialsService {
     const access = grantableRepositoryAccess(asked, provider, { pushRefused });
     const credentials = provider.credentials;
     if (access === null || credentials === null) throw new GitCredentialRefusal('not_configured');
-    const ask = (level: 'read' | 'write'): Promise<RepositoryCredential> =>
+    const ask = (
+      level: 'read' | 'write',
+      rotate: ProviderTokenRef | null = null,
+      signal: AbortSignal = AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS),
+    ): Promise<RepositoryCredential> =>
       credentials.issueRepositoryCredential({
         repository,
         permissions: { contents: level },
         fresh: request.fresh,
         exclusive: true,
-        signal: AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS),
+        signal,
+        ...(rotate === null ? {} : { rotate }),
       });
     try {
-      return { credential: await ask(access), access };
+      if (access === 'read') return { credential: await ask('read'), access };
+      // One deadline for the waits (a slot, as a bounded number of issuances
+      // hold a database connection at once, and the session's lock) and for
+      // the provider's answer.
+      const deadline = Date.now() + GIT_CREDENTIAL_ISSUE_TIMEOUT_MS;
+      return await this.revocations.issueExclusive(
+        { sessionId, connectionId: provider.connectionId, issuanceId, deadline },
+        async (rotate) => ({
+          credential: await ask(
+            'write',
+            rotate,
+            AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          ),
+          access,
+        }),
+      );
     } catch (error) {
       if (access !== 'write' || !(error instanceof GitHostError) || error.notInstalled) throw error;
       const scope = pushCredentialFailureScope(error.kind);
@@ -486,7 +550,7 @@ export class GitCredentialsService {
           completed_at: null,
         })
         .execute();
-      return { issuanceId, repository, access: decision.access, servings };
+      return { issuanceId, sessionId: session.id, repository, access: decision.access, servings };
     });
   }
 
@@ -529,58 +593,151 @@ export class GitCredentialsService {
     if (!answer.success) throw new GitCredentialRefusal('host_unavailable');
     return answer.data;
   }
+}
 
-  /**
-   * Completes the record of a request once the git host answered.
-   *
-   * @param issuanceId - Row written by {@link GitCredentialsService.prepare}.
-   * @param result - How the request ended; an issued credential also names the
-   *   connection that issued it and the access it carries.
-   * @returns False when an issued credential's connection was removed
-   *   meanwhile: the token is recorded but must not be handed out.
-   */
-  private async settle(
-    issuanceId: string,
-    result:
-      | {
-          outcome: 'issued';
-          expiresAt: string;
-          connectionId: string;
-          access: 'read' | 'write';
-        }
-      | { outcome: 'failed'; errorCode: GitCredentialErrorCode },
-  ): Promise<boolean> {
-    return this.db.transaction().execute(async (tx) => {
-      // The serving connection's row, shared-locked: a removal (an update of
-      // that row) either committed before, and the token is not handed out,
-      // or waits for this transaction and then counts the issued token as
-      // outstanding. The environment's App has no row and is never removed.
-      const live =
-        result.outcome !== 'issued' ||
-        result.connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID ||
-        (await tx
-          .selectFrom('source_control_connections')
-          .select('id')
-          .where('id', '=', result.connectionId)
-          .where('removed_at', 'is', null)
-          .forShare()
-          .executeTakeFirst()) !== undefined;
-      await tx
-        .updateTable('git_credential_issuances')
-        .set({
-          outcome: result.outcome,
-          error_code: result.outcome === 'failed' ? result.errorCode : null,
-          token_expires_at: result.outcome === 'issued' ? result.expiresAt : null,
-          completed_at: sql<Date>`now()`,
-          ...(result.outcome === 'issued'
-            ? { connection_id: result.connectionId, access: result.access }
-            : {}),
-        })
-        .where('id', '=', issuanceId)
-        .execute();
-      return live;
-    });
+/** How long the settlement of a push credential waits for the session's token lock, in milliseconds. */
+export const GIT_CREDENTIAL_SETTLE_TIMEOUT_MS = 5000;
+
+/** What the settlement of an issued credential decided. */
+export type IssuanceSettlement = 'handed' | 'removed' | 'ended' | 'superseded' | 'busy';
+
+/** How a credential request ended, as {@link settleIssuance} records it. */
+export type IssuanceResult =
+  | {
+      outcome: 'issued';
+      expiresAt: string;
+      connectionId: string;
+      sessionId: string;
+      access: 'read' | 'write';
+      credential: RepositoryCredential;
+    }
+  | { outcome: 'failed'; errorCode: GitCredentialErrorCode };
+
+/**
+ * Completes the record of a credential request once the git host answered.
+ *
+ * @remarks
+ * A push credential is settled under the session's token lock
+ * ({@link SandboxTokenRevocations.withSessionLock}), the lock its rotations
+ * hold from the provider's call to their bookkeeping: a newer request that
+ * is rotating this token right now finishes first, and this one then sees
+ * its row settled. When the lock is not free within
+ * {@link GIT_CREDENTIAL_SETTLE_TIMEOUT_MS}, the request is recorded as failed
+ * and its token revoked at once (`busy`).
+ *
+ * Then, for an issued credential, in one transaction:
+ * - the serving connection's row and the session's row are share-locked.
+ *   A removal of the connection, or the session's end (both update their
+ *   row), either committed before, and the token is not handed out, or
+ *   waits for this transaction and then finds the token recorded among the
+ *   outstanding ones. The environment's App has no row and is never removed;
+ * - the issuance's own row is locked: a newer request of the session that
+ *   rotated this token settled it, and the token is not handed out;
+ * - its provider token is recorded and its revocation scheduled
+ *   ({@link SandboxTokenRevocations.recordIssued}), handed out or not: the
+ *   provider issued it. One that is not handed out is revoked at once.
+ *
+ * @param db - Database.
+ * @param revocations - The life of revocable sandbox tokens.
+ * @param issuanceId - The request's row of `git_credential_issuances`.
+ * @param result - How the request ended; an issued credential also names
+ *   the connection that issued it, its session, the access it carries and
+ *   the credential.
+ * @returns `handed` (or a failure recorded); for an issued credential that
+ *   is not handed out: `removed` (its connection was removed meanwhile),
+ *   `ended` (its session ended meanwhile), `superseded` (a newer request of
+ *   the session rotated it), `busy` (the session's lock was not free in time).
+ */
+export async function settleIssuance(
+  db: Db,
+  revocations: SandboxTokenRevocations,
+  issuanceId: string,
+  result: IssuanceResult,
+): Promise<IssuanceSettlement> {
+  if (result.outcome !== 'issued' || result.access !== 'write') {
+    return db.transaction().execute((tx) => settleIn(tx, revocations, issuanceId, result));
   }
+  try {
+    return await revocations.withSessionLock(
+      { sessionId: result.sessionId, deadline: Date.now() + GIT_CREDENTIAL_SETTLE_TIMEOUT_MS },
+      (tx) => settleIn(tx, revocations, issuanceId, result),
+    );
+  } catch (error) {
+    if (!(error instanceof GitHostError) || error.kind !== 'timeout') throw error;
+    await db.transaction().execute(async (tx) => {
+      await settleIn(tx, revocations, issuanceId, {
+        outcome: 'failed',
+        errorCode: 'host_unavailable',
+      });
+      await revocations.revokeIssuedNow(tx, issuanceId);
+    });
+    return 'busy';
+  }
+}
+
+/**
+ * Records how a request ended, in the caller's transaction (see
+ * {@link settleIssuance}).
+ *
+ * @param tx - Open transaction.
+ * @param revocations - The life of revocable sandbox tokens.
+ * @param issuanceId - The request's row.
+ * @param result - How it ended.
+ * @returns What was decided.
+ */
+async function settleIn(
+  tx: Tx,
+  revocations: SandboxTokenRevocations,
+  issuanceId: string,
+  result: IssuanceResult,
+): Promise<IssuanceSettlement> {
+  let handed: IssuanceSettlement = 'handed';
+  if (result.outcome === 'issued') {
+    const live =
+      result.connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID ||
+      (await tx
+        .selectFrom('source_control_connections')
+        .select('id')
+        .where('id', '=', result.connectionId)
+        .where('removed_at', 'is', null)
+        .forShare()
+        .executeTakeFirst()) !== undefined;
+    const session = await tx
+      .selectFrom('sessions')
+      .select('status')
+      .where('id', '=', result.sessionId)
+      .forShare()
+      .executeTakeFirst();
+    // The row itself, locked: a rotation by a newer request of the session
+    // settles it, and then this token no longer works.
+    const own = await tx
+      .selectFrom('git_credential_issuances')
+      .select('revocation_settled_at')
+      .where('id', '=', issuanceId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!live) handed = 'removed';
+    else if (session === undefined || isTerminalSessionStatus(session.status)) handed = 'ended';
+    else if (own?.revocation_settled_at != null) handed = 'superseded';
+  }
+  await tx
+    .updateTable('git_credential_issuances')
+    .set({
+      outcome: result.outcome,
+      error_code: result.outcome === 'failed' ? result.errorCode : null,
+      token_expires_at: result.outcome === 'issued' ? result.expiresAt : null,
+      completed_at: sql<Date>`now()`,
+      ...(result.outcome === 'issued'
+        ? { connection_id: result.connectionId, access: result.access }
+        : {}),
+    })
+    .where('id', '=', issuanceId)
+    .execute();
+  if (result.outcome === 'issued') {
+    await revocations.recordIssued(tx, { issuanceId, credential: result.credential });
+    if (handed !== 'handed') await revocations.revokeIssuedNow(tx, issuanceId);
+  }
+  return handed;
 }
 
 /**

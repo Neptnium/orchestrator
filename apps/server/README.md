@@ -35,6 +35,7 @@ through the socket proxy.
 | `src/git-host/`          | `GitHostProvider` interface, its errors, selection by configuration                                              |
 | `src/source-control/`    | Source control connections: store, sealed secrets, flow states, registry, kits, generic routes, cleanup          |
 | `src/github/`            | GitHub App: JWT, single-repository tokens, REST client, webhook check, kit, one-click App flow                   |
+| `src/gitlab/`            | GitLab: OAuth application and refresh, REST client, provider, sandbox tokens and their revocation                |
 | `src/git-credentials/`   | Git credentials for sandboxes: the runner route, rules, limit, record                                            |
 | `src/agent-credentials/` | `AgentCredentialProvider` interface, server-environment implementation, sealing to the sandbox key, runner route |
 | `test/`                  | Integration harness: test Postgres, stub provider, scripted runner,                                              |

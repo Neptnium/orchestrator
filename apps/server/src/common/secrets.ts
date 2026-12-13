@@ -3,6 +3,7 @@ import { REDACTED, SECRET_ENV_NAMES, SecretRedactor, type SessionEventType } fro
 import type { AppConfig } from '../config/config.js';
 import { privateKeySecretParts } from '../github/github-app-key.js';
 import { GITHUB_INSTALLATION_TOKEN_FORMAT } from '../github/github-installation-tokens.js';
+import { GITLAB_SECRET_FORMATS } from '../gitlab/gitlab-token-formats.js';
 import { RUNNER_TOKEN_PREFIX } from './crypto.js';
 
 /**
@@ -325,6 +326,7 @@ export const secrets = new ServerSecrets();
 export function registerConfigSecrets(config: AppConfig): void {
   // A token issued before a restart can still be valid with the host disabled.
   secrets.addFormat(GITHUB_INSTALLATION_TOKEN_FORMAT);
+  for (const format of GITLAB_SECRET_FORMATS) secrets.addFormat(format);
   secrets.addFormat(RUNNER_TOKEN_FORMAT);
   secrets.add(config.agentCredentials.claudeCodeOauthToken);
   secrets.add(config.admin?.password);

@@ -50,6 +50,8 @@ export interface JobPayloads {
    * settled (`SourceControlService`): every one, or one.
    */
   'source_control.cleanup': { stage: 'scan' } | { connectionId: string };
+  /** Revoke a sandbox token the provider can revoke by id (`git_credential_issuances` row). */
+  'sandbox_token.revoke': { issuanceId: string };
 }
 
 /** Name of a job queue. */
@@ -61,8 +63,15 @@ export type JobName = keyof JobPayloads;
  */
 export const SANDBOX_STOP_EXPIRE_IN_SECONDS = 300;
 
-/** Queue settings: retries cover server crashes in the middle of a job. */
-const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> = {
+/**
+ * Queue settings: retries cover server crashes in the middle of a job. A
+ * queue's own `retryDelay` and `retryDelayMax` (seconds) replace the default
+ * backoff (2 s doubling, no cap).
+ */
+const QUEUES: Record<
+  JobName,
+  { retryLimit: number; expireInSeconds: number; retryDelay?: number; retryDelayMax?: number }
+> = {
   'notifications.push': { retryLimit: 4, expireInSeconds: 30 },
   'notifications.retain': { retryLimit: 3, expireInSeconds: 120 },
   'automation.run': { retryLimit: 5, expireInSeconds: 30 },
@@ -77,6 +86,14 @@ const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> =
   'attachments.retain': { retryLimit: 3, expireInSeconds: 120 },
   'source_control.check': { retryLimit: 2, expireInSeconds: 600 },
   'source_control.cleanup': { retryLimit: 5, expireInSeconds: 300 },
+  // Until the provider settles it, at most until the token's own expiry
+  // (about 26 hours): 30 s doubling to 15 minutes.
+  'sandbox_token.revoke': {
+    retryLimit: 200,
+    expireInSeconds: 120,
+    retryDelay: 30,
+    retryDelayMax: 900,
+  },
 };
 
 /**
@@ -111,7 +128,7 @@ export class JobsService {
     });
     await boss.start();
     for (const [name, options] of Object.entries(QUEUES)) {
-      await boss.createQueue(name, { ...options, retryBackoff: true, retryDelay: 2 });
+      await boss.createQueue(name, { retryBackoff: true, retryDelay: 2, ...options });
     }
     await boss.schedule('notifications.retain', '17 * * * *', {});
     await boss.schedule('attachments.retain', '*/5 * * * *', {});
