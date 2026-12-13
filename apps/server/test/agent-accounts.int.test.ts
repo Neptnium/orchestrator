@@ -903,6 +903,59 @@ describe('organization account access', () => {
       expect.arrayContaining([expect.objectContaining({ id: personal.id })]),
     );
   });
+
+  it.each(['shared', 'organization'] as const)(
+    'restores the member’s newest ready personal default after removal of their %s account',
+    async (source) => {
+      await call(test.other, 'POST', '/api/agent-accounts', {
+        agent: 'codex',
+        secret: OPENAI_KEY,
+      });
+      const personal = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+        agent: 'codex',
+        secret: OPENAI_KEY,
+      });
+      await test.db
+        .insertInto('agent_accounts')
+        .values({
+          id: randomUUID(),
+          user_id: memberId,
+          agent: 'codex',
+          kind: 'cli_login',
+          label: 'Incomplete sign-in',
+          sealed: null,
+          key_id: null,
+          hint: null,
+        })
+        .execute();
+      const organizationOwned = source === 'organization';
+      const account = await call<AgentAccount>(
+        test.api,
+        'POST',
+        organizationOwned ? base() : '/api/agent-accounts',
+        { agent: 'codex', secret: OPENAI_KEY },
+      );
+      const ownerQuery = organizationOwned ? '?owner=organization' : '';
+      await call(test.api, 'PUT', `${base()}/${account.id}/sharing${ownerQuery}`, {
+        everyone: false,
+        memberIds: [memberId],
+      });
+      await call(test.other, 'PUT', `${base()}/default`, { agent: 'codex', accountId: account.id });
+      await call(test.api, 'DELETE', `${base()}/${account.id}${ownerQuery}`);
+
+      expect((await options()).accounts.filter(({ isDefault }) => isDefault)).toMatchObject([
+        { id: personal.id, source: 'personal' },
+      ]);
+      const session = await createSession(test.other, { driver: 'codex' });
+      expect(session.accountId).toBe(personal.id);
+      const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+      await expect(
+        provider.apiKeyFor({ sessionId: session.id, driver: 'codex' }),
+      ).resolves.toMatchObject({
+        accountId: personal.id,
+      });
+    },
+  );
 });
 
 describe('the encryption key', () => {

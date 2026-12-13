@@ -5002,6 +5002,8 @@ The personal routes keep `GET` and `POST /api/agent-accounts`,
 sign-in routes below. Add accepts `{ agent, secret, label?, makeDefault? }`.
 Default accepts `{ agent, accountId }`; null clears the preference. The first
 ready personal account becomes the default if the user has no preference.
+When an account is removed, each member who chose it as their default gets
+their newest ready personal account for that agent, if they have one.
 
 Organization routes are relative to `/api/organizations/:id/agent-accounts`.
 

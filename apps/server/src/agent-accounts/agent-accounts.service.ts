@@ -91,6 +91,8 @@ const INVALID_SECRET: Readonly<Record<AgentAccountAgent, string>> = {
   aider: 'Paste an Anthropic or OpenAI API key',
 };
 
+const ACCOUNT_REMOVAL_LOCK = 'agent_accounts.removal';
+
 /**
  * Builds the additional authenticated data of an account's secret.
  *
@@ -320,8 +322,8 @@ export class AgentAccountsService {
    * A pasted secret's row is deleted at once. A `cli_login` account is
    * marked as being removed: its running sign-in is cancelled, and the
    * sign-ins' background work deletes its volume (once no container uses it)
-   * and then the row. When the default goes, the newest other usable account
-   * of the agent becomes the default.
+   * and then the row. Members who chose this default get their newest ready
+   * personal account of the same agent, when one exists.
    *
    * @param userId - The logged-in user.
    * @param accountId - The account.
@@ -337,10 +339,11 @@ export class AgentAccountsService {
   ): Promise<void> {
     const ownerScope = scope ?? (await accountScope(this.db, userId));
     await this.db.transaction().execute(async (tx) => {
+      // Other removals may target accounts we need as replacements.
+      await sql`select pg_advisory_xact_lock(hashtext(${ACCOUNT_REMOVAL_LOCK}))`.execute(tx);
       await lockAccountPolicy(tx, ownerScope.organizationId, true);
       await this.lockUser(tx, userId);
       const row = await this.managed(tx, ownerScope, accountId, organizationOwned);
-      const preferred = await this.preference(tx, userId, row.agent);
       if (row.kind === 'cli_login') {
         await tx
           .updateTable('agent_logins')
@@ -354,11 +357,14 @@ export class AgentAccountsService {
           .where('account_id', '=', row.id)
           .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
           .execute();
-        await tx
-          .updateTable('agent_accounts')
-          .set({ removing: true, updated_at: sql<Date>`now()` })
-          .where('id', '=', row.id)
-          .execute();
+      }
+      await tx
+        .updateTable('agent_accounts')
+        .set({ removing: true, updated_at: sql<Date>`now()` })
+        .where('id', '=', row.id)
+        .execute();
+      await this.replaceRemovedDefaults(tx, row);
+      if (row.kind === 'cli_login') {
         await tx.deleteFrom('agent_account_defaults').where('account_id', '=', row.id).execute();
       } else {
         await tx.deleteFrom('agent_accounts').where('id', '=', row.id).execute();
@@ -368,11 +374,6 @@ export class AgentAccountsService {
         .set({ revoked: true })
         .where('account_id', '=', row.id)
         .execute();
-      if (!organizationOwned && preferred === accountId) {
-        const candidates = await usableAgentAccounts(tx, ownerScope);
-        const next = candidates.findLast((entry) => entry.agent === row.agent && this.ready(entry));
-        if (next !== undefined) await this.writeDefault(tx, userId, row.agent, next.id);
-      }
       if (scope !== undefined) await this.audit(tx, ownerScope, 'agent_account.remove', row.id);
     });
     this.logger.info('agent account removed', { userId, accountId });
@@ -886,6 +887,36 @@ export class AgentAccountsService {
    */
   ready(row: AgentAccountRow): boolean {
     return accountStatus(row, this.config.environmentKeys) === 'ready';
+  }
+
+  private async replaceRemovedDefaults(
+    tx: Tx,
+    removed: Pick<AgentAccountRow, 'id' | 'agent'>,
+  ): Promise<void> {
+    const candidates = await tx
+      .selectFrom('agent_account_defaults as preference')
+      .innerJoin('agent_accounts as account', 'account.user_id', 'preference.user_id')
+      .selectAll('account')
+      .select('preference.user_id as member_id')
+      .where('preference.account_id', '=', removed.id)
+      .where('preference.agent', '=', removed.agent)
+      .where('account.agent', '=', removed.agent)
+      .where('account.removing', '=', false)
+      .orderBy('account.created_at')
+      .orderBy('account.id')
+      .execute();
+    const defaults = new Map(
+      candidates.filter((row) => this.ready(row)).map((row) => [row.member_id, row.id]),
+    );
+    for (const [memberId, accountId] of defaults) {
+      await tx
+        .updateTable('agent_account_defaults')
+        .set({ account_id: accountId })
+        .where('user_id', '=', memberId)
+        .where('agent', '=', removed.agent)
+        .where('account_id', '=', removed.id)
+        .execute();
+    }
   }
 
   private async preference(
