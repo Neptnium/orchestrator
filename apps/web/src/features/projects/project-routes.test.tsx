@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click, focused } from '../../../test/dom';
 import { CREATED_SESSION_ID, project } from '../../../test/fixtures/v2';
+import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { json } from '../../../test/fixtures/v2/responses';
+import { projectRecord } from '../../../test/fixtures/v2/shared/project';
 import { shellRoutes } from '../../app/registry';
 import { shellRoute } from '../../app/shell-route';
 import { PROJECT_BOARD_PATH, PROJECT_ORCHESTRATOR_PATH } from './paths';
@@ -118,7 +120,10 @@ describe('project pages of other features', () => {
     });
   });
 
-  it('starts a new task from an issue found in the composer', async () => {
+  it.each([
+    { accountKind: 'legacy account', member: false },
+    { accountKind: 'organization member', member: true },
+  ])('starts a new task from an issue for a $accountKind', async ({ member }) => {
     const trackerId = '407693af-3ed4-48b3-a0b5-5382ecc18fec';
     const issue = {
       id: '42',
@@ -129,6 +134,12 @@ describe('project pages of other features', () => {
     };
     const { router, requests } = await renderApp({
       route: `/projects/${project.id}/board`,
+      mock: member
+        ? {
+            organizationAccount: organizationAccount('member'),
+            sampleProject: { ...projectRecord(), organizationId: team.id },
+          }
+        : undefined,
       respond(request) {
         if (request.pathname === `/api/projects/${project.id}/issue-tracker`) {
           return json(200, {
@@ -162,6 +173,9 @@ describe('project pages of other features', () => {
       title: issue.title,
       issue: { trackerId, issueId: issue.id },
     });
+    expect(requests.some(({ path }) => path === `/api/projects/${project.id}/issue-tracker`)).toBe(
+      !member,
+    );
   });
 
   it('shows the orchestrator button once the orchestrator route exists', async () => {

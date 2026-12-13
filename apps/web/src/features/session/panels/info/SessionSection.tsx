@@ -1,6 +1,7 @@
 import { isTerminalSessionStatus, type SessionDetail } from '@app/protocol';
 import { useState, type ReactNode } from 'react';
 import { formatDateTime, formatRelativeTime } from '../../../../lib/format';
+import { useSessionAccess } from '../../../../lib/session-access';
 import {
   SANDBOX_STATUS_LABELS,
   SANDBOX_STATUS_TONES,
@@ -228,6 +229,7 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
  * @returns The section.
  */
 export function SessionSection({ session }: { session: SessionDetail }) {
+  const canManage = useSessionAccess()('session.manage') === null;
   const build = session.sandbox?.buildLog;
   return (
     <PanelSection title="Session">
@@ -245,7 +247,7 @@ export function SessionSection({ session }: { session: SessionDetail }) {
           )}
         </details>
       )}
-      <SessionLifecycle session={session} />
+      {canManage && <SessionLifecycle session={session} />}
     </PanelSection>
   );
 }

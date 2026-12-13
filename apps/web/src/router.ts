@@ -1,3 +1,4 @@
+import { INVITATION_PAGE_PATH } from '@app/protocol';
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import { createRouter, type RouterHistory } from '@tanstack/react-router';
 import { publicRoutes, shellRoutes } from './app/registry';
@@ -69,7 +70,7 @@ export function createAppQueryClient(getRouter: () => AppRouter, retry = true): 
     if (!isUnauthorized(error)) return;
     const router = getRouter();
     const { pathname, href } = router.state.location;
-    if (pathname === '/login') return;
+    if (pathname === '/login' || pathname === INVITATION_PAGE_PATH) return;
     client.clear();
     void router.navigate({ to: '/login', search: { redirect: href }, replace: true });
   };

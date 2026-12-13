@@ -14,6 +14,7 @@ export const filesPanelTab: SidePanelTab = {
   icon: 'folder',
   Component: FilesTab,
   Toolbar: FilesToolbar,
+  permission: 'session.workspace.read',
   useBadge: useFilesBadge,
   fill: true,
 };

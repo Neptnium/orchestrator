@@ -1,4 +1,4 @@
-import type { Project } from '@app/protocol';
+import type { AuthorizationAction, Project } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from 'react';
 import { ApiRequestError, errorMessage } from '../../lib/http';
@@ -14,7 +14,7 @@ import { useDismiss } from '../../ui/use-dismiss';
 import { useFocusReturn } from '../../ui/use-focus-return';
 import { ChatSettings } from '../notifications/ChatSettings';
 import { TabScroll } from './layout';
-import { projectQuery } from '../projects/queries';
+import { projectQuery, useProjectAccess } from '../projects/queries';
 import { SettingsIcon } from './SettingsIcon';
 import { SETTINGS_TAB_LABELS, SETTINGS_TABS, type SettingsTab } from './settings-url';
 import { AgentsTab } from './tabs/AgentsTab';
@@ -35,6 +35,13 @@ const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
   notifications: <Icon name="bell" />,
   'issue-tracker': <Icon name="list" />,
   webhooks: <Icon name="globe" />,
+};
+
+/** Tabs whose underlying data has a separate read permission. */
+const INTEGRATION_PERMISSIONS: Partial<Record<SettingsTab, AuthorizationAction>> = {
+  notifications: 'project.integration.read',
+  'issue-tracker': 'project.integration.read',
+  webhooks: 'project.webhooks.read',
 };
 
 /** Props of {@link SettingsModal}. */
@@ -90,6 +97,13 @@ export function SettingsModal({
   const descriptionId = useId();
   const projectState = useQuery(projectQuery(projectId));
   const project = projectState.data;
+  const access = useProjectAccess(projectId);
+  const integrationReason = (entry: SettingsTab) => {
+    const action = INTEGRATION_PERMISSIONS[entry];
+    return action === undefined ? null : access(action);
+  };
+  const editReason =
+    (tab === null ? null : integrationReason(tab)) ?? access('project.settings.edit');
 
   // Declared first: it records where focus was before the modal takes it.
   useFocusReturn(true, surfaceRef);
@@ -180,7 +194,7 @@ export function SettingsModal({
               ) : (
                 <div className="px-2.5 pt-0.5 pb-2 text-meta text-ink-3">Project settings</div>
               )}
-              {SETTINGS_TABS.map((entry) => {
+              {SETTINGS_TABS.filter((entry) => integrationReason(entry) === null).map((entry) => {
                 const selected = entry === tab;
                 return (
                   <a
@@ -244,8 +258,14 @@ export function SettingsModal({
                     void projectState.refetch();
                   }}
                 />
-              ) : (
+              ) : editReason === null ? (
                 <TabContent tab={tab} project={project} />
+              ) : (
+                <div className="px-7 pb-5 mobile:px-4">
+                  <p className="m-0 font-medium">{project.name}</p>
+                  <p className="m-0 text-ink-2 [overflow-wrap:anywhere]">{project.repoUrl}</p>
+                  <p className="mt-2 text-secondary text-ink-3">{editReason}</p>
+                </div>
               )}
             </div>
           )}

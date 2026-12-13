@@ -11,6 +11,8 @@ import { IconButton } from '../../ui/IconButton';
 import { ConfirmDialog } from './ConfirmDialog';
 import { sessionsQuery } from './queries';
 import { SessionActivityIcon } from './SessionActivityIcon';
+import { useCurrentOrganization } from '../organizations/access';
+import { useProjectAccess } from '../projects/queries';
 import { useDeleteSession } from './use-session-actions';
 
 /** Refresh step of the row ages, in milliseconds. */
@@ -75,7 +77,8 @@ function DeleteRowAction({ session }: { session: SessionSummary }) {
  * @returns The row.
  */
 function SessionRow({ session, now }: { session: SessionSummary; now: number }) {
-  const ended = isTerminalSessionStatus(session.status);
+  const canDelete = useProjectAccess(session.projectId)('session.manage') === null;
+  const ended = canDelete && isTerminalSessionStatus(session.status);
   const title = sessionDisplayTitle(session);
   const lastActivity = session.lastActivityAt ?? session.updatedAt;
   return (
@@ -118,7 +121,8 @@ function SessionRow({ session, now }: { session: SessionSummary; now: number }) 
  * @returns The list, or a loading, error or empty line.
  */
 export function SessionList() {
-  const { data, error, isPending } = useQuery(sessionsQuery());
+  const org = useCurrentOrganization();
+  const { data, error, isPending } = useQuery(sessionsQuery(org === null ? null : org?.id));
   const now = useNow(AGE_RESOLUTION_MS);
   if (isPending) {
     return <p className="m-0 px-2.5 py-1.5 text-secondary text-ink-3">Loading sessions…</p>;

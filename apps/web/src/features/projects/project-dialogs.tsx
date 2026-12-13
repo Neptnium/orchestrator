@@ -1,4 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { useOrganizationAccess } from '../organizations/access';
+import { useProjectAccess } from './queries';
 import { CreateProjectModal } from './CreateProjectModal';
 import { ProjectTaskDialog } from './ProjectTaskDialog';
 
@@ -82,12 +84,18 @@ export function useProjectDialog(): ProjectDialog {
  */
 export function ProjectDialogs() {
   const dialog = useProjectDialog();
+  const canCreate = useOrganizationAccess(undefined)('project.create') === null;
+  const canStart =
+    useProjectAccess(dialog?.kind === 'task' ? dialog.projectId : null)('session.create') === null;
   // Leaving the shell (logging out) forgets the open dialog.
   useEffect(() => closeProjectDialog, []);
   return (
     <>
-      <CreateProjectModal open={dialog?.kind === 'create-project'} onClose={closeProjectDialog} />
-      {dialog?.kind === 'task' && (
+      <CreateProjectModal
+        open={dialog?.kind === 'create-project' && canCreate}
+        onClose={closeProjectDialog}
+      />
+      {dialog?.kind === 'task' && canStart && (
         <ProjectTaskDialog open projectId={dialog.projectId} onClose={closeProjectDialog} />
       )}
     </>

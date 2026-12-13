@@ -7,10 +7,10 @@ import { queryOptions } from '@tanstack/react-query';
 import { apiJson, apiVoid } from '../../lib/http';
 
 /**
- * Builds the shared project tracker settings query.
+ * Builds the protected project tracker settings query.
  *
  * @param projectId - Project id.
- * @returns Settings query options for the composer and settings.
+ * @returns Settings query options for callers that may read the integration.
  */
 export function issueTrackerQuery(projectId: string) {
   return queryOptions({
@@ -31,11 +31,11 @@ export function issueTrackerQuery(projectId: string) {
  * Builds the composer query for the live issues of a project.
  *
  * @param projectId - Project id.
- * @param trackerId - Active tracker link, used to isolate cached results.
+ * @param trackerId - Active tracker link if known, used to isolate cached results.
  * @param term - Search term, or empty for recent issues.
  * @returns Search query options, polling while the picker is in use.
  */
-export function trackerIssuesQuery(projectId: string, trackerId: string, term: string) {
+export function trackerIssuesQuery(projectId: string, trackerId: string | undefined, term: string) {
   return queryOptions({
     queryKey: ['tracker-issues', projectId, trackerId, term],
     queryFn: ({ signal }) =>

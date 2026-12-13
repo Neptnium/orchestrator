@@ -1,4 +1,9 @@
-import type { PromptSource, PromptSourceKind, SessionEvent } from '@app/protocol';
+import type {
+  AuthorizationAction,
+  PromptSource,
+  PromptSourceKind,
+  SessionEvent,
+} from '@app/protocol';
 import type { LinkOptions } from '@tanstack/react-router';
 import { createContext, useContext, type ComponentType } from 'react';
 import type { IconName } from '../ui/Icon';
@@ -96,6 +101,8 @@ export interface SidePanelTab {
   label: string;
   /** 16px icon of the top-bar switch. */
   icon: IconName;
+  /** Authorization action required before this tab or its badge may load. */
+  permission?: AuthorizationAction;
   /** The view, inside a scrolling 400px column (a full-width sheet on phones). */
   Component: ComponentType<SidePanelTabProps>;
   /**

@@ -43,9 +43,14 @@ const repoRoot = path.resolve(appDir, '../..');
 const configFile = path.join(appDir, 'vite.config.ts');
 
 const { MOCKUP_DIR, SHOTS, VIEWPORTS } = (await importAppModule('scripts/shots.ts')).module;
-const { FIXTURE_NOW, eventStreams, mockApiResponse, projectStreams, sessionStreams } = (
-  await importAppModule('test/fixtures/v2/index.ts')
-).module;
+const {
+  FIXTURE_NOW,
+  eventStreams,
+  mockApiResponse,
+  projectStreams,
+  sessionStreams,
+  updateMockScenario,
+} = (await importAppModule('test/fixtures/v2/index.ts')).module;
 
 /** Font files used to answer the mockups' Google Fonts requests offline. */
 const LOCAL_FONTS = {
@@ -316,7 +321,7 @@ async function shootApp(browser, baseUrl, options) {
     for (const viewportName of viewports) {
       const context = await newContext(browser, viewportName, options.scale);
       const authenticated = shot.authenticated ?? shot.mock?.authenticated ?? true;
-      const scenario = { ...shot.mock, authenticated };
+      let scenario = { ...shot.mock, authenticated };
       await context.addInitScript(installMockEventSource, {
         sessions,
         projects: projectStreams(scenario),
@@ -337,15 +342,15 @@ async function shootApp(browser, baseUrl, options) {
       await context.route(`${baseUrl}/api/**`, (route) => {
         const request = route.request();
         const url = new URL(request.url());
-        const answer = mockApiResponse(
-          {
-            method: request.method(),
-            pathname: url.pathname,
-            searchParams: url.searchParams,
-            body: request.postData() === null ? undefined : request.postDataJSON(),
-          },
-          scenario,
-        );
+        const apiRequest = {
+          method: request.method(),
+          pathname: url.pathname,
+          origin: url.origin,
+          searchParams: url.searchParams,
+          body: request.postData() === null ? undefined : request.postDataJSON(),
+        };
+        const answer = mockApiResponse(apiRequest, scenario);
+        scenario = updateMockScenario(apiRequest, answer, scenario);
         return route.fulfill({
           status: answer.status,
           contentType: answer.contentType,

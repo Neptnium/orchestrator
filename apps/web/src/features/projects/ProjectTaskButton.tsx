@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { TopBarActionProps } from '../../shell/extensions';
 import { Button } from '../../ui/Button';
 import { openProjectTask } from './project-dialogs';
-import { projectQuery } from './queries';
+import { projectQuery, useProjectAccess } from './queries';
 
 /** Props of {@link ProjectTaskButton}. */
 export interface ProjectTaskButtonProps {
@@ -21,6 +21,7 @@ export interface ProjectTaskButtonProps {
  */
 export function ProjectTaskButton({ projectId }: ProjectTaskButtonProps) {
   const { data: project } = useQuery(projectQuery(projectId));
+  const reason = useProjectAccess(projectId)('session.create');
   const archived = project !== undefined && project.archivedAt !== null;
   return (
     <Button
@@ -28,8 +29,8 @@ export function ProjectTaskButton({ projectId }: ProjectTaskButtonProps) {
       icon="plus"
       aria-label="New task"
       aria-haspopup="dialog"
-      disabled={project === undefined || archived}
-      title={archived ? 'Restore the project to start tasks' : undefined}
+      disabled={project === undefined || archived || reason !== null}
+      title={reason ?? (archived ? 'Restore the project to start tasks' : undefined)}
       onClick={() => {
         openProjectTask(projectId);
       }}

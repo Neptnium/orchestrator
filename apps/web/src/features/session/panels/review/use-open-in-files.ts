@@ -1,3 +1,4 @@
+import { useSessionAccess } from '../../../../lib/session-access';
 import { useCallback } from 'react';
 import { useShellExtensions } from '../../../../shell/extensions';
 import { useShellLayout } from '../../../../shell/layout';
@@ -19,7 +20,8 @@ export function useOpenInFiles(sessionId: string): ((path: string) => void) | nu
   const { sidePanelTabs } = useShellExtensions();
   const { setPanelTab } = useShellLayout();
   const [, files] = useFilesView(sessionId);
-  const exists = sidePanelTabs.some((tab) => tab.id === FILES_TAB_ID);
+  const canRead = useSessionAccess()('session.workspace.read') === null;
+  const exists = canRead && sidePanelTabs.some((tab) => tab.id === FILES_TAB_ID);
   const open = useCallback(
     (path: string) => {
       files.openFile(path);

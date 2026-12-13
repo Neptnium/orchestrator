@@ -1,3 +1,4 @@
+import { useSessionAccess } from '../../../../lib/session-access';
 import { SESSION_AUTOMATION_INFO, type SessionDetail } from '@app/protocol';
 import { useId } from 'react';
 import { Icon } from '../../../../ui/Icon';
@@ -117,7 +118,7 @@ export function AutomationControls({
   session: SessionDetail;
   lookup: PullRequestLookup | undefined;
 }) {
-  const reason = automationDisabledReason(session, lookup);
+  const reason = useSessionAccess()('session.manage') ?? automationDisabledReason(session, lookup);
   const reasonId = useId();
   return (
     <PanelSection title="Session controls" gap="rows">

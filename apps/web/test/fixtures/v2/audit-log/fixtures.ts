@@ -55,6 +55,7 @@ function matches(
         ? event.actor.sandboxId
         : null;
   return (
+    (query.organizationId === undefined || event.organizationId === query.organizationId) &&
     (query.from === undefined || time >= Date.parse(query.from)) &&
     (query.to === undefined || time < Date.parse(query.to)) &&
     (query.actorKind === undefined || event.actor.kind === query.actorKind) &&

@@ -1,6 +1,7 @@
-import type { Project, ProjectScope } from '@app/protocol';
-import { queryOptions, replaceEqualDeep } from '@tanstack/react-query';
+import type { AuthorizationAction, Project, ProjectScope } from '@app/protocol';
+import { queryOptions, replaceEqualDeep, useQuery } from '@tanstack/react-query';
 import { fetchDrivers, fetchProject, fetchProjects, fetchScopeSessions } from './api';
+import { useCurrentOrganization, useOrganizationAccess } from '../organizations/access';
 import { sessionScope } from './project-stream';
 
 /**
@@ -24,6 +25,8 @@ export const PROJECTS_REFRESH_MS = 30_000;
 export const projectKeys = {
   all: ['projects'] as const,
   list: ['projects', 'list'] as const,
+  listFor: (id: string | null | undefined) =>
+    id === undefined ? (['projects', 'list'] as const) : (['projects', 'list', id] as const),
   project: (projectId: string) => ['projects', 'detail', projectId] as const,
   sessions: (scope: ProjectScope) => ['projects', 'sessions', scope] as const,
   archived: ['projects', 'archived'] as const,
@@ -78,12 +81,14 @@ export function keepNewerProjects(held: unknown, next: unknown): unknown {
  * Query of the user's projects (archived ones included, by name), refreshed
  * every 30 s and on focus.
  *
+ * @param organizationId - The selected organization, null when no membership exists.
  * @returns Query options for `GET /api/projects`.
  */
-export function projectsQuery() {
+export function projectsQuery(organizationId?: string | null) {
   return queryOptions({
-    queryKey: projectKeys.list,
-    queryFn: fetchProjects,
+    queryKey: projectKeys.listFor(organizationId),
+    queryFn: () =>
+      organizationId === null ? Promise.resolve([] as Project[]) : fetchProjects(organizationId),
     refetchInterval: PROJECTS_REFRESH_MS,
     structuralSharing: keepNewerProjects,
   });
@@ -125,14 +130,24 @@ export function scopeSessionsQuery(scope: ProjectScope) {
  * entry and page. Archiving, unarchiving and the streams' archived counts
  * invalidate it.
  *
+ * @param organizationId - The selected organization, null when only personal sessions are available.
  * @returns Query options for `GET /api/sessions?archived=true`.
  */
-export function archivedSessionsQuery() {
+export function archivedSessionsQuery(organizationId?: string | null) {
   return queryOptions({
-    queryKey: projectKeys.archived,
+    queryKey:
+      organizationId === undefined
+        ? projectKeys.archived
+        : [...projectKeys.archived, organizationId],
     // A server without the projects API ignores `archived`: keep archived ones only.
     queryFn: async () =>
-      (await fetchScopeSessions(null, true)).filter((session) => session.archivedAt !== null),
+      (
+        await fetchScopeSessions(
+          organizationId === null ? 'none' : null,
+          true,
+          organizationId ?? undefined,
+        )
+      ).filter((session) => session.archivedAt !== null),
     refetchInterval: ARCHIVED_SESSIONS_REFRESH_MS,
   });
 }
@@ -144,4 +159,43 @@ export function archivedSessionsQuery() {
  */
 export function projectDriversQuery() {
   return queryOptions({ queryKey: projectKeys.drivers, queryFn: fetchDrivers, staleTime: 60_000 });
+}
+
+/**
+ * Reads the current tab's project list.
+ *
+ * @returns The project query result.
+ */
+export function useProjects() {
+  const org = useCurrentOrganization();
+  return useQuery(projectsQuery(org === null ? null : org?.id));
+}
+
+/**
+ * Reads the current tab's archived project and personal sessions.
+ *
+ * @returns The archived sessions query result.
+ */
+export function useArchivedSessions() {
+  const org = useCurrentOrganization();
+  return useQuery(archivedSessionsQuery(org === null ? null : org?.id));
+}
+
+/**
+ * Gets project access by resource id, withholding actions until an organization-aware project loads.
+ *
+ * @param projectId - The resource project or null for a personal session.
+ * @returns A permission check returning a refusal reason or null.
+ */
+export function useProjectAccess(projectId: string | null | undefined) {
+  const org = useCurrentOrganization();
+  const project = useQuery({
+    ...projectQuery(projectId ?? ''),
+    enabled: org !== undefined && projectId != null,
+  });
+  const reason = useOrganizationAccess(projectId === null ? null : project.data?.organizationId);
+  return (action: AuthorizationAction): string | null =>
+    org !== undefined && projectId !== null && project.data?.organizationId === undefined
+      ? 'Project access is unavailable.'
+      : reason(action);
 }

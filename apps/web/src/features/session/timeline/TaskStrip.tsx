@@ -1,3 +1,4 @@
+import { useSessionAccess } from '../../../lib/session-access';
 import {
   isTerminalSessionStatus,
   type RunningTaskView,
@@ -127,6 +128,7 @@ function TaskRow({
  * @returns The strip, or nothing.
  */
 export function TaskStrip({ sessionId, status, tasks }: TaskStripProps) {
+  const mayStop = useSessionAccess()('session.prompt') === null;
   if (tasks.length === 0) return null;
   const shown = tasks.slice(-MAX_STRIP_TASKS);
   const more = tasks.length - shown.length;
@@ -147,7 +149,9 @@ export function TaskStrip({ sessionId, status, tasks }: TaskStripProps) {
             key={task.seq}
             sessionId={sessionId}
             task={task}
-            canStop={task.canStop && !isTerminalSessionStatus(status) && status !== 'stopping'}
+            canStop={
+              mayStop && task.canStop && !isTerminalSessionStatus(status) && status !== 'stopping'
+            }
           />
         ))}
       </ul>

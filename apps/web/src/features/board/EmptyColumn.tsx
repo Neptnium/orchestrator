@@ -1,3 +1,4 @@
+import { useOrganizationAccess } from '../organizations/access';
 import type { Project } from '@app/protocol';
 import { Button } from '../../ui/Button';
 import { openProjectTask } from '../projects/project-dialogs';
@@ -22,7 +23,8 @@ export interface EmptyColumnProps {
  * @returns The box.
  */
 export function EmptyColumn({ text, newTask, project }: EmptyColumnProps) {
-  const canStart = newTask && project !== null && project.archivedAt === null;
+  const reason = useOrganizationAccess(project?.organizationId)('session.create');
+  const canStart = reason === null && newTask && project !== null && project.archivedAt === null;
   return (
     <div className="flex h-[114px] flex-col items-center justify-center gap-2.5 rounded-card border border-dashed border-line-strong px-4 text-center">
       <p className="m-0 text-secondary text-ink-3">{text}</p>

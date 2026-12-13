@@ -36,11 +36,16 @@ function sessionPath(sessionId: string, suffix = ''): string {
 /**
  * `GET /api/sessions`: the user's sessions.
  *
+ * @param organizationId - The selected organization, null for personal sessions only.
  * @returns Session summaries.
  * @throws ApiRequestError when the request fails.
  */
-export function fetchSessions(): Promise<SessionSummary[]> {
-  return apiJson('GET', '/api/sessions', SessionListSchema);
+export function fetchSessions(organizationId?: string | null): Promise<SessionSummary[]> {
+  const params = new URLSearchParams();
+  if (organizationId === null) params.set('projectId', 'none');
+  else if (organizationId !== undefined) params.set('organizationId', organizationId);
+  const query = params.toString();
+  return apiJson('GET', `/api/sessions${query ? `?${query}` : ''}`, SessionListSchema);
 }
 
 /**

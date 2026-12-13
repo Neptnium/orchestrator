@@ -2,6 +2,7 @@ import {
   AUDIT_ACTOR_KINDS,
   AUDIT_OUTCOMES,
   AUDIT_TARGET_KINDS,
+  isAllowed,
   type AuditEvent,
   type AuditEventFilter,
 } from '@app/protocol';
@@ -19,6 +20,7 @@ import { TextField } from '../../ui/TextField';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
 import { meQuery } from '../auth/queries';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
+import { organizationActor, useOrganizationAccess } from '../organizations/access';
 import { Notice } from '../source-control/parts';
 import {
   AUDIT_ADMIN_REQUIRED_TEXT,
@@ -81,7 +83,7 @@ export function AuditLogPage({ search, onSearch }: AuditLogPageProps) {
     <InstanceSettingsLayout
       title="Audit log"
       maxWidth={1120}
-      description="Security-relevant actions on this server: sign-ins, settings, secrets (by name), source control connections, projects, permission answers, automations and refused runner tokens. Events are kept until ORCH_AUDIT_RETENTION_DAYS, when the server sets it."
+      description="Security-relevant activity, including sign-ins, settings changes, permission answers and automation activity. Retention follows the server’s audit policy."
     >
       <AuditLogContent search={search} onSearch={onSearch} />
     </InstanceSettingsLayout>
@@ -97,18 +99,26 @@ export function AuditLogPage({ search, onSearch }: AuditLogPageProps) {
  */
 function AuditLogContent({ search, onSearch }: AuditLogPageProps) {
   const me = useQuery(meQuery());
-  const notAdmin = me.data?.admin === false;
-  const filter = useMemo(() => auditFilterOf(search), [search]);
+  const access = useOrganizationAccess(undefined);
+  const global = isAllowed(organizationActor(me.data, null), 'audit_log.read');
+  const current = me.data?.currentOrganization;
+  const legacy = me.data !== undefined && me.data.admin === undefined && current === undefined;
+  const allowed = global || legacy || (current != null && access('audit_log.read') === null);
+  const organizationId = global ? undefined : current?.id;
+  const filter = useMemo(
+    () => ({ ...auditFilterOf(search), organizationId }),
+    [search, organizationId],
+  );
   const events = useInfiniteQuery({
     queryKey: auditLogKeys.events(filter),
     queryFn: ({ pageParam, signal }) => fetchAuditEvents(filter, pageParam, signal),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
-    enabled: !notAdmin,
+    enabled: allowed,
     staleTime: 0,
   });
 
-  if (notAdmin || isAuditAdminRequired(events.error)) {
+  if (!allowed || isAuditAdminRequired(events.error)) {
     return <Notice tone="info">{AUDIT_ADMIN_REQUIRED_TEXT}</Notice>;
   }
   if (isMissingAuditRoute(events.error)) return <Notice tone="info">{AUDIT_MISSING_TEXT}</Notice>;
@@ -166,6 +176,9 @@ function AuditLogContent({ search, onSearch }: AuditLogPageProps) {
 
   return (
     <>
+      {organizationId !== undefined && (
+        <p className="m-0 text-secondary text-ink-3">Showing events for {current?.name}.</p>
+      )}
       <Filters search={search} onSearch={onSearch} />
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-secondary text-ink-3">Export what the filters select:</span>

@@ -10,7 +10,7 @@ import { TopBar } from '../../shell/TopBar';
 import { AgentBadge } from '../../ui/AgentBadge';
 import { Button } from '../../ui/Button';
 import { Spinner } from '../../ui/Spinner';
-import { projectQuery, SCOPE_SESSIONS_REFRESH_MS } from '../projects/queries';
+import { projectQuery, SCOPE_SESSIONS_REFRESH_MS, useProjectAccess } from '../projects/queries';
 import { sessionKeys, sessionQuery } from '../session/queries';
 import { ConfirmDialog } from '../session/ConfirmDialog';
 import { SessionPage } from '../session/SessionPage';
@@ -115,6 +115,9 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
     refetchInterval: SCOPE_SESSIONS_REFRESH_MS,
   });
   const project = useQuery(projectQuery(projectId));
+  const access = useProjectAccess(projectId);
+  const startReason = access('session.create');
+  const canManage = access('session.manage') === null;
   const [started, setStarted] = useState(false);
   const [draftHeld, setDraftHeld] = useState(false);
   const [clearTarget, setClearTarget] = useState<string | null>(null);
@@ -139,8 +142,8 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
   const { mutate: reserve, isIdle } = open;
   const needsOpen = session === null;
   useEffect(() => {
-    if (needsOpen && isIdle) reserve();
-  }, [needsOpen, isIdle, reserve]);
+    if (needsOpen && isIdle && startReason === null) reserve();
+  }, [needsOpen, isIdle, reserve, startReason]);
 
   const clear = useMutation({
     mutationFn: (id: string) => clearOrchestrator(projectId, id),
@@ -190,28 +193,31 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
           sessionId={session.id}
           headerActions={
             <>
-              {(status === 'stopped' || status === 'crashed' || status === 'failed') && (
+              {startReason === null &&
+                (status === 'stopped' || status === 'crashed' || status === 'failed') && (
+                  <Button
+                    disabled={restart.isPending || clear.isPending}
+                    title="Start a fresh sandbox and remove the previous workspace"
+                    onClick={() => {
+                      restart.mutate(session.id);
+                    }}
+                  >
+                    {restart.isPending ? 'Restarting…' : 'Restart'}
+                  </Button>
+                )}
+              <OrchestratorArchive projectId={projectId} />
+              {canManage && (
                 <Button
-                  disabled={restart.isPending || clear.isPending}
-                  title="Start a fresh sandbox and remove the previous workspace"
+                  disabled={restart.isPending}
+                  aria-haspopup="dialog"
                   onClick={() => {
-                    restart.mutate(session.id);
+                    clear.reset();
+                    setClearTarget(session.id);
                   }}
                 >
-                  {restart.isPending ? 'Restarting…' : 'Restart'}
+                  Clear
                 </Button>
               )}
-              <OrchestratorArchive projectId={projectId} />
-              <Button
-                disabled={restart.isPending}
-                aria-haspopup="dialog"
-                onClick={() => {
-                  clear.reset();
-                  setClearTarget(session.id);
-                }}
-              >
-                Clear
-              </Button>
             </>
           }
           notice={
@@ -221,7 +227,7 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
           }
         />
         <ConfirmDialog
-          open={clearTarget !== null}
+          open={canManage && clearTarget !== null}
           title="Clear this conversation?"
           description="The conversation will be archived, its sandbox workspace will be removed, and a fresh chat will open. Running workers will continue."
           confirmLabel="Clear conversation"
@@ -229,7 +235,7 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
           pending={clear.isPending}
           error={clear.error}
           onConfirm={() => {
-            if (clearTarget !== null) clear.mutate(clearTarget);
+            if (canManage && clearTarget !== null) clear.mutate(clearTarget);
           }}
           onClose={() => {
             setClearTarget(null);
@@ -240,7 +246,13 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
   }
 
   let content: ReactNode;
-  if (home.data !== undefined && agent !== undefined && !needsOpen) {
+  if (home.data !== undefined && agent !== undefined && startReason !== null) {
+    content = (
+      <PanelMessage title={`No active ${ORCHESTRATOR_LABEL.toLowerCase()}`}>
+        <p>{startReason}</p>
+      </PanelMessage>
+    );
+  } else if (home.data !== undefined && agent !== undefined && !needsOpen) {
     // Kept through refreshes, failed or not: the draft lives in it.
     content = (
       <OrchestratorHome
@@ -254,7 +266,7 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
         onDraftChange={setDraftHeld}
       />
     );
-  } else if (open.isError && needsOpen) {
+  } else if (open.isError && needsOpen && startReason === null) {
     content = (
       <PanelMessage title="The orchestrator could not be opened">
         <p role="alert" className="m-0 text-ink-3">
@@ -270,7 +282,11 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
         </Button>
       </PanelMessage>
     );
-  } else if (home.isPending || needsOpen || (home.data !== undefined && project.isPending)) {
+  } else if (
+    home.isPending ||
+    (needsOpen && startReason === null) ||
+    (home.data !== undefined && project.isPending)
+  ) {
     content = (
       <div role="status" className="m-auto inline-flex items-center gap-2 text-ui text-ink-3">
         <Spinner tone="idle" size={14} />

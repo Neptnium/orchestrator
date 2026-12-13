@@ -1,3 +1,5 @@
+import { isAllowed } from '@app/protocol';
+import { organizationActor } from '../organizations/access';
 import {
   MAX_SOURCE_CONTROL_CONNECTIONS,
   type SourceControlConnection,
@@ -94,9 +96,16 @@ export function SourceControlPage({ query, onDismissQuery }: SourceControlPagePr
  */
 function SourceControlContent({ query, onDismissQuery }: SourceControlPageProps) {
   const me = useQuery(meQuery());
-  const notAdmin = me.data?.admin === false;
-  const options = useQuery({ ...sourceControlOptionsQuery(), enabled: !notAdmin });
-  const connections = useQuery({ ...sourceControlConnectionsQuery(), enabled: !notAdmin });
+  const knownRole = me.data?.admin !== undefined || me.data?.currentOrganization !== undefined;
+  const notAdmin = knownRole && !isAllowed(organizationActor(me.data, null), 'source_control.read');
+  const options = useQuery({
+    ...sourceControlOptionsQuery(),
+    enabled: me.data !== undefined && !notAdmin,
+  });
+  const connections = useQuery({
+    ...sourceControlConnectionsQuery(),
+    enabled: me.data !== undefined && !notAdmin,
+  });
 
   let body: ReactNode;
   if (notAdmin || isAdminRequired(connections.error) || isAdminRequired(options.error)) {

@@ -17,7 +17,7 @@ export interface InstanceSettingsLayoutProps {
 }
 
 /**
- * The frame of an instance settings page (admins only), in the settings
+ * The shared frame of personal, organization and instance settings, in the settings
  * modal's visual language (SPEC.md "Modal (project settings)"): "Settings"
  * in the top bar, the settings navigation ({@link SettingsNav}: 230px on the
  * left, a row of tabs across the top on phones), the section on the right
@@ -48,7 +48,9 @@ export function InstanceSettingsLayout({
           >
             <div className="flex flex-col gap-1.5">
               <h2 className="m-0 text-[20px]/7 font-semibold">{title}</h2>
-              <p className="m-0 text-ink-2">{description}</p>
+              {description != null && (
+                <p className="m-0 text-ink-2 [overflow-wrap:anywhere]">{description}</p>
+              )}
             </div>
             {children}
           </div>

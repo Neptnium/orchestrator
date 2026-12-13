@@ -21,7 +21,11 @@ export default {
     {
       method: 'GET',
       path: '/api/projects',
-      respond: (_request, { sampleProject }) => json(200, [sampleProject ?? projectRecord()]),
+      respond: ({ searchParams }, { sampleProject }) => {
+        const id = searchParams.get('organizationId');
+        const project = sampleProject ?? projectRecord();
+        return json(200, id === null || id === project.organizationId ? [project] : []);
+      },
     },
     {
       method: 'POST',

@@ -1,11 +1,10 @@
 import { NO_PROJECT } from '@app/protocol';
-import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { NAV_ITEM_ACTIVE_CLASSES, NAV_ITEM_CLASSES } from '../../shell/NavItem';
 import { SidebarGroup } from '../../shell/SidebarGroup';
 import { Icon } from '../../ui/Icon';
-import { archivedSessionsQuery } from './queries';
+import { useArchivedSessions } from './queries';
 import { ScopeSessionList } from './ScopeSessionList';
 import { useProjectsApi, useScopeSessions, useSidebarSelection } from './use-sidebar';
 
@@ -16,7 +15,7 @@ import { useProjectsApi, useScopeSessions, useSidebarSelection } from './use-sid
  * @returns The link.
  */
 export function ArchivedSessionsLink() {
-  const { data } = useQuery(archivedSessionsQuery());
+  const { data } = useArchivedSessions();
   const count = data?.length ?? 0;
   return (
     <Link

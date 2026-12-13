@@ -1,3 +1,5 @@
+import { isAllowed } from '@app/protocol';
+import { organizationActor } from '../organizations/access';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useMatchRoute } from '@tanstack/react-router';
 import { Tooltip } from '../../ui/Tooltip';
@@ -16,7 +18,7 @@ export function InstanceSettingsLink() {
   const matchRoute = useMatchRoute();
   const selected = matchRoute({ to: '/settings/model-routing' }) !== false;
   const { data: me } = useQuery(meQuery());
-  if (me?.admin !== true) return null;
+  if (!isAllowed(organizationActor(me, null), 'source_control.read')) return null;
   return (
     <Tooltip content="Instance settings">
       {(tooltip) => (

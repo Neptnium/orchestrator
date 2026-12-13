@@ -22,7 +22,7 @@ export default {
       method: 'POST',
       path: '/api/auth/login',
       public: true,
-      respond: () => json(200, account),
+      respond: (_request, options) => json(200, options.organizationAccount ?? account),
       update: ({ status }) => (status === 200 ? { authenticated: true } : {}),
     },
     {
@@ -32,7 +32,11 @@ export default {
       respond: noContent,
       update: () => ({ authenticated: false }),
     },
-    { method: 'GET', path: '/api/auth/me', respond: () => json(200, account) },
+    {
+      method: 'GET',
+      path: '/api/auth/me',
+      respond: (_request, options) => json(200, options.organizationAccount ?? account),
+    },
     {
       method: 'GET',
       path: '/api/setup',

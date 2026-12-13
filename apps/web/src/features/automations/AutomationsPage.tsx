@@ -1,3 +1,4 @@
+import { useOrganizationAccess } from '../organizations/access';
 import { MAX_AUTOMATIONS_PER_PROJECT, type Automation, type Project } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
@@ -87,8 +88,12 @@ function AutomationRow({
   automation,
   open,
   client,
+  canEdit,
+  canRun,
 }: {
   automation: Automation;
+  canEdit: boolean;
+  canRun: boolean;
   open: (dialog: Dialog) => void;
   client: QueryClient;
 }) {
@@ -116,17 +121,21 @@ function AutomationRow({
     <li className="border-b border-line py-3 mobile:rounded-card mobile:border mobile:bg-surface mobile:p-3.5">
       <div className="grid min-w-0 grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 max-[1000px]:grid-cols-2">
         <div className="grid min-w-0 gap-0.5 mobile:col-span-2">
-          <button
-            type="button"
-            className="clip w-fit max-w-full rounded-control text-left text-ui font-semibold hover:underline mobile:min-h-10"
-            aria-label={`Edit ${name}`}
-            title={name}
-            onClick={() => {
-              open({ kind: 'edit', automation });
-            }}
-          >
-            {name}
-          </button>
+          {canEdit ? (
+            <button
+              type="button"
+              className="clip w-fit max-w-full rounded-control text-left text-ui font-semibold hover:underline mobile:min-h-10"
+              aria-label={`Edit ${name}`}
+              title={name}
+              onClick={() => {
+                open({ kind: 'edit', automation });
+              }}
+            >
+              {name}
+            </button>
+          ) : (
+            <span className="clip font-semibold">{name}</span>
+          )}
           <span className="clip text-secondary text-ink-2" title={description}>
             {description}
           </span>
@@ -181,26 +190,30 @@ function AutomationRow({
           )}
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-1 min-[1001px]:justify-end mobile:col-span-2 mobile:justify-between">
-          <Toggle
-            label={`Enable ${name}`}
-            checked={enabled}
-            onCheckedChange={(checked) => {
-              action.mutate({ enabled: checked });
-            }}
-            disabled={action.isPending}
-            className="relative mobile:before:absolute mobile:before:inset-x-0 mobile:before:-inset-y-2"
-          />
-          <Button
-            className="mobile:min-h-10"
-            icon="play"
-            disabled={action.isPending}
-            onClick={() => {
-              action.mutate('run');
-            }}
-            aria-label={`Run now: ${name}`}
-          >
-            Run now
-          </Button>
+          {canEdit && (
+            <Toggle
+              label={`Enable ${name}`}
+              checked={enabled}
+              onCheckedChange={(checked) => {
+                action.mutate({ enabled: checked });
+              }}
+              disabled={action.isPending}
+              className="relative mobile:before:absolute mobile:before:inset-x-0 mobile:before:-inset-y-2"
+            />
+          )}
+          {canRun && (
+            <Button
+              className="mobile:min-h-10"
+              icon="play"
+              disabled={action.isPending}
+              onClick={() => {
+                action.mutate('run');
+              }}
+              aria-label={`Run now: ${name}`}
+            >
+              Run now
+            </Button>
+          )}
           <IconButton
             className="mobile:size-10"
             icon="list"
@@ -210,15 +223,17 @@ function AutomationRow({
               open({ kind: 'history', automation });
             }}
           />
-          <IconButton
-            className="mobile:size-10"
-            icon="trash"
-            label={`Delete ${name}`}
-            title="Delete"
-            onClick={() => {
-              open({ kind: 'delete', automation });
-            }}
-          />
+          {canEdit && (
+            <IconButton
+              className="mobile:size-10"
+              icon="trash"
+              label={`Delete ${name}`}
+              title="Delete"
+              onClick={() => {
+                open({ kind: 'delete', automation });
+              }}
+            />
+          )}
         </div>
       </div>
       {action.isError && (
@@ -236,6 +251,10 @@ function AutomationRow({
 }
 
 function ProjectAutomations({ project }: { project: Project }) {
+  const access = useOrganizationAccess(project.organizationId);
+  const reason = access('project.automations.manage');
+  const canEdit = reason === null;
+  const canRun = access('session.create') === null;
   const [dialog, open] = useState<Dialog | null>(null);
   const close = () => {
     open(null);
@@ -275,7 +294,8 @@ function ProjectAutomations({ project }: { project: Project }) {
             <Button
               icon="plus"
               variant="primary"
-              disabled={atLimit}
+              disabled={atLimit || !canEdit}
+              title={reason ?? undefined}
               className="mobile:min-h-10"
               onClick={() => {
                 open({ kind: 'new' });
@@ -304,11 +324,18 @@ function ProjectAutomations({ project }: { project: Project }) {
       {rows.length > 0 && (
         <ul aria-label="Schedules" className="mobile:mt-3 mobile:grid mobile:gap-2">
           {rows.map((row) => (
-            <AutomationRow key={row.id} automation={row} open={open} client={client} />
+            <AutomationRow
+              key={row.id}
+              automation={row}
+              open={open}
+              client={client}
+              canEdit={canEdit}
+              canRun={canRun}
+            />
           ))}
         </ul>
       )}
-      {(dialog?.kind === 'new' || dialog?.kind === 'edit') && (
+      {canEdit && (dialog?.kind === 'new' || dialog?.kind === 'edit') && (
         <AutomationEditor
           project={project}
           automation={dialog.kind === 'edit' ? dialog.automation : undefined}
@@ -317,7 +344,7 @@ function ProjectAutomations({ project }: { project: Project }) {
         />
       )}
       {dialog?.kind === 'history' && <RunHistory automation={dialog.automation} onClose={close} />}
-      {dialog?.kind === 'delete' && (
+      {canEdit && dialog?.kind === 'delete' && (
         <DeleteDialog
           automation={dialog.automation}
           onClose={close}

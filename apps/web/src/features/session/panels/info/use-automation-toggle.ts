@@ -58,7 +58,7 @@ export function useAutomationToggle(session: SessionDetail, key: AutomationKey):
         current !== undefined && older(current) ? current : detail,
       );
       const { sandbox: _sandbox, ...summary } = detail;
-      queryClient.setQueryData<SessionSummary[]>(sessionKeys.sessions, (list) =>
+      queryClient.setQueriesData<SessionSummary[]>({ queryKey: sessionKeys.sessions }, (list) =>
         list?.map((entry) => (entry.id === detail.id && !older(entry) ? summary : entry)),
       );
       if (saved !== value) {

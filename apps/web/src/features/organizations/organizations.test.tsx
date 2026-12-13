@@ -1,0 +1,519 @@
+// @vitest-environment jsdom
+import {
+  CURRENT_ORGANIZATION_PATH,
+  INVITATION_ACCEPT_PATH,
+  INVITATION_PREVIEW_PATH,
+  INVITATION_REGISTER_PATH,
+  MODEL_ROUTING_SETTINGS_PATH,
+  ORGANIZATIONS_API_PATH,
+  SSO_OPTIONS_PATH,
+  SSO_PROVIDERS_PATH,
+  organizationInvitationsPath,
+  organizationLeavePath,
+  organizationMembersPath,
+  organizationPath,
+} from '@app/protocol';
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
+import { button, cleanup, click, focused, press } from '../../../test/dom';
+import { workerBySlug } from '../../../test/fixtures/v2';
+import { account } from '../../../test/fixtures/v2/auth/account';
+import {
+  organizationAccount,
+  sampleInvitation,
+  sampleInvitationPreview,
+  sampleInvitationToken,
+  sampleMembers,
+  secondTeam,
+  team,
+} from '../../../test/fixtures/v2/organizations/data';
+import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
+import { projectRecord } from '../../../test/fixtures/v2/shared/project';
+
+const general = '/settings/organization';
+const members = `${general}/members`;
+const invitations = `${general}/invitations`;
+const invite = `/invite#${sampleInvitationToken}`;
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function select(label: string, value: string) {
+  const id = [...document.querySelectorAll('label')].find(
+    (item) => item.textContent === label,
+  )?.htmlFor;
+  const control = id === undefined ? null : document.getElementById(id);
+  if (!(control instanceof HTMLSelectElement)) throw new Error(`Missing select: ${label}`);
+  act(() => {
+    control.value = value;
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  return control;
+}
+
+function input(label: string) {
+  const control = field<HTMLInputElement>(label);
+  if (control === null) throw new Error(`Missing input: ${label}`);
+  return control;
+}
+
+function confirmation(label: string) {
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+    (element) => element.textContent === label,
+  );
+  if (confirm === undefined) throw new Error(`Missing confirmation: ${label}`);
+  return confirm;
+}
+
+describe('organization switcher and settings', () => {
+  it('switches memberships and scopes the project list to the tab', async () => {
+    const filters: (string | null)[] = [];
+    const app = await renderApp({
+      route: general,
+      mock: { organizationAccount: organizationAccount() },
+      respond: ({ pathname, searchParams, method }) => {
+        if (pathname === '/api/projects' && method === 'GET')
+          filters.push(searchParams.get('organizationId'));
+        return undefined;
+      },
+    });
+    await waitFor(() => hasText(secondTeam.name));
+    select('Current organization', secondTeam.id);
+    await waitFor(
+      () => filters.includes(secondTeam.id) && app.router.state.location.pathname === '/',
+    );
+    expect(filters).toContain(team.id);
+    expect(app.requests).toContainEqual({
+      method: 'PUT',
+      path: CURRENT_ORGANIZATION_PATH,
+      body: { organizationId: secondTeam.id },
+    });
+  });
+
+  it('lets an instance administrator create and select an organization', async () => {
+    const app = await renderApp({
+      route: general,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+    });
+    click(button('Create organization'));
+    expect(focused()).toBe(input('Name'));
+    typeInto(input('Name'), 'Production');
+    click(button('Create'));
+    await waitFor(() => hasText('Production') && app.router.state.location.pathname === '/');
+    expect(app.requests).toContainEqual({
+      method: 'POST',
+      path: ORGANIZATIONS_API_PATH,
+      body: { name: 'Production' },
+    });
+  });
+
+  it('renames an organization and confirms deletion with focus on Cancel', async () => {
+    const app = await renderApp({
+      route: general,
+      mock: { organizationAccount: organizationAccount() },
+    });
+    expect(named('button', 'Create organization')).toBeNull();
+    typeInto(input('Organization name'), 'Release Engineering');
+    click(button('Save name'));
+    await waitFor(() => hasText('Organization name saved.'));
+    click(button('Delete organization'));
+    expect(focused()).toBe(button('Cancel'));
+    press(button('Cancel'), 'Escape');
+    expect(app.requests.some(({ method }) => method === 'DELETE')).toBe(false);
+    click(button('Delete organization'));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain('Delete Release Engineering?');
+    click(confirmation('Delete organization'));
+    await waitFor(() => app.router.state.location.pathname === '/');
+    expect(app.requests).toContainEqual({
+      method: 'DELETE',
+      path: organizationPath(team.id),
+      body: {},
+    });
+  });
+
+  it('explains why an organization with projects cannot be deleted', async () => {
+    await renderApp({
+      route: general,
+      mock: { organizationAccount: organizationAccount(), organizationsWithProjects: [team.id] },
+    });
+    click(button('Delete organization'));
+    click(confirmation('Delete organization'));
+    await waitFor(() => hasText('Delete all projects in this organization before deleting it.'));
+  });
+
+  it('gives viewers read-only organization settings on mobile', async () => {
+    await renderApp({
+      route: general,
+      mobile: true,
+      mock: { organizationAccount: organizationAccount('viewer') },
+    });
+    expect(input('Organization name').readOnly).toBe(true);
+    expect(named('button', 'Delete organization')).toBeNull();
+    expect(named('a', 'Invitations')).toBeNull();
+    expect(named('a', 'Members')).not.toBeNull();
+  });
+});
+
+describe('members', () => {
+  it('lists roles and disables removing, leaving or demoting the last owner', async () => {
+    await renderApp({ route: members, mock: { organizationAccount: organizationAccount() } });
+    await waitFor(() => hasText('Last owner'));
+    expect(button('Leave organization').disabled).toBe(true);
+    const role = document.querySelector<HTMLSelectElement>('select[aria-describedby]');
+    expect(role?.disabled).toBe(true);
+    expect(
+      document.getElementById(role?.getAttribute('aria-describedby') ?? '')?.textContent,
+    ).toContain('Assign another owner first');
+  });
+
+  it('changes and removes a member with confirmation', async () => {
+    const app = await renderApp({
+      route: members,
+      mock: { organizationAccount: organizationAccount() },
+    });
+    await waitFor(() => hasText('alex@example.com'));
+    const alex = sampleMembers(organizationAccount())[1];
+    if (alex === undefined) throw new Error('Missing member');
+    select('Role for alex@example.com', 'admin');
+    click(button('Change role'));
+    await waitFor(() => hasText('Role saved for alex@example.com.'));
+    click(button('Remove alex@example.com'));
+    click(button('Remove member'));
+    await waitFor(() => hasText('alex@example.com removed.'));
+    const path = organizationMembersPath(team.id, alex.userId);
+    expect(app.requests).toContainEqual({ method: 'PATCH', path, body: { role: 'admin' } });
+    expect(app.requests).toContainEqual({ method: 'DELETE', path, body: {} });
+  });
+
+  it('lets a viewer leave and selects the remaining organization', async () => {
+    const me = organizationAccount('viewer');
+    const app = await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: sampleMembers(me).map((person) =>
+          person.userId === account.id ? person : { ...person, role: 'owner' },
+        ),
+      },
+    });
+    await waitFor(() => named('button', 'Leave organization') !== null);
+    expect(named('button', 'Remove alex@example.com')).toBeNull();
+    click(button('Leave organization'));
+    click(confirmation('Leave organization'));
+    await waitFor(() => app.router.state.location.pathname === '/');
+    expect(app.requests).toContainEqual({
+      method: 'POST',
+      path: organizationLeavePath(team.id),
+      body: {},
+    });
+  });
+
+  it('explains a concurrent last-owner rejection', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: sampleMembers(me).map((person) => ({ ...person, role: 'owner' })),
+      },
+      respond: ({ method, pathname }) =>
+        method === 'POST' && pathname === organizationLeavePath(team.id)
+          ? organizationFailure('last_owner')
+          : undefined,
+    });
+    await waitFor(() => named('button', 'Leave organization') !== null);
+    click(button('Leave organization'));
+    click(confirmation('Leave organization'));
+    await waitFor(() => hasText('Assign another owner first'));
+  });
+});
+
+describe('invitations', () => {
+  it('creates, copies once and revokes an invitation without returning its URL in the list', async () => {
+    const writeText = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }));
+    const app = await renderApp({
+      route: invitations,
+      mock: { organizationAccount: organizationAccount() },
+    });
+    await waitFor(() => hasText(sampleInvitation.email));
+    typeInto(input('Email'), 'sam@example.com');
+    typeInto(input('Expires in (hours)'), '24');
+    select('Role', 'viewer');
+    click(button('Create invitation'));
+    await waitFor(() => field('Invitation link') !== null);
+    const link = input('Invitation link').value;
+    click(button('Copy link'));
+    await waitFor(() => hasText('Invitation link copied.'));
+    expect(writeText).toHaveBeenCalledWith(link);
+    expect(new URL(link).hash.length).toBe(44);
+    click(button('Done'));
+    expect(field('Invitation link')).toBeNull();
+    await waitFor(() => hasText('revoked'));
+    click(button('Revoke invitation for sam@example.com'));
+    click(button('Revoke invitation'));
+    await waitFor(() => hasText('Invitation revoked.'));
+    expect(app.requests).toContainEqual({
+      path: organizationInvitationsPath(team.id),
+      method: 'POST',
+      body: { email: 'sam@example.com', role: 'viewer', expiresInHours: 24 },
+    });
+    expect(document.body.textContent).not.toContain(link);
+  });
+
+  it('prevents an admin from issuing, revoking or replacing owner invitations', async () => {
+    await renderApp({
+      route: invitations,
+      mock: {
+        organizationAccount: organizationAccount('admin'),
+        organizationInvitations: [{ ...sampleInvitation, role: 'owner' }],
+      },
+    });
+    await waitFor(() => hasText(sampleInvitation.email));
+    typeInto(input('Email'), sampleInvitation.email);
+    expect(button('Create invitation').disabled).toBe(true);
+    expect(named('button', `Revoke invitation for ${sampleInvitation.email}`)).toBeNull();
+    expect(document.querySelector('option[value="owner"]')).toBeNull();
+    expect(hasText('Only an owner or instance administrator')).toBe(true);
+  });
+
+  it('denies a direct invitation list visit by a viewer without fetching the list', async () => {
+    const app = await renderApp({
+      route: invitations,
+      mock: { organizationAccount: organizationAccount('viewer') },
+    });
+    expect(hasText('Admin access or higher is required.')).toBe(true);
+    expect(app.requests.some(({ path }) => path === organizationInvitationsPath(team.id))).toBe(
+      false,
+    );
+  });
+});
+
+describe('invitation acceptance', () => {
+  it('logs in an existing account and accepts using the fragment token in JSON', async () => {
+    const app = await renderApp({ route: invite, authenticated: false });
+    await waitFor(() => field('Password') !== null);
+    typeInto(input('Password'), 'fixture password');
+    click(button('Log in'));
+    await waitFor(() => named('button', 'Accept invitation') !== null);
+    click(button('Accept invitation'));
+    await waitFor(() => app.router.state.location.pathname === '/');
+    expect(app.requests).toContainEqual({
+      method: 'POST',
+      path: INVITATION_PREVIEW_PATH,
+      body: { token: sampleInvitationToken },
+    });
+    expect(app.requests).toContainEqual({
+      method: 'POST',
+      path: INVITATION_ACCEPT_PATH,
+      body: { token: sampleInvitationToken },
+    });
+    expect(app.requests.every(({ path }) => !path.includes(sampleInvitationToken))).toBe(true);
+  });
+
+  it('registers a new account with the invited email and role', async () => {
+    const app = await renderApp({
+      route: invite,
+      authenticated: false,
+      mock: {
+        invitationPreview: {
+          ...sampleInvitationPreview,
+          email: 'new@example.com',
+          accountExists: false,
+        },
+      },
+    });
+    await waitFor(() => field('Create password') !== null);
+    typeInto(input('Create password'), 'fixture password');
+    click(button('Create account and join'));
+    await waitFor(() => app.router.state.location.pathname === '/');
+    expect(app.requests).toContainEqual({
+      method: 'POST',
+      path: INVITATION_REGISTER_PATH,
+      body: { token: sampleInvitationToken, password: 'fixture password' },
+    });
+  });
+
+  it.each([
+    ['invitation_not_found', 'invitation link is invalid'],
+    ['invitation_expired', 'invitation has expired'],
+    ['invitation_revoked', 'invitation was revoked'],
+    ['invitation_used', 'invitation has already been used'],
+  ] as const)('shows %s on a validly formed link', async (invitationError, message) => {
+    await renderApp({ route: invite, authenticated: false, mock: { invitationError } });
+    await waitFor(() => hasText(message));
+    expect(named('button', 'Accept invitation')).toBeNull();
+  });
+
+  it('rejects a malformed fragment before calling preview', async () => {
+    const app = await renderApp({ route: '/invite#invalid', authenticated: false });
+    expect(hasText('invitation link is invalid')).toBe(true);
+    expect(app.requests.some(({ path }) => path === INVITATION_PREVIEW_PATH)).toBe(false);
+  });
+
+  it('shows email mismatch and lets the user sign out without losing the invitation', async () => {
+    const app = await renderApp({
+      route: invite,
+      mock: {
+        organizationAccount: { ...organizationAccount(), email: 'uninvited@example.com' },
+      },
+    });
+    await waitFor(() => hasText('for a different email'));
+    expect(named('button', 'Accept invitation')).toBeNull();
+    click(button('Sign out'));
+    await waitFor(() => field('Password') !== null);
+    expect(app.router.state.location.hash).toBe(sampleInvitationToken);
+    expect(app.requests.some(({ path }) => path === INVITATION_ACCEPT_PATH)).toBe(false);
+  });
+
+  it.each([
+    ['invitation_revoked', 'invitation was revoked'],
+    ['invitation_expired', 'invitation has expired'],
+    ['invitation_used', 'invitation has already been used'],
+    ['already_member', 'already a member'],
+  ] as const)('handles %s after a successful preview', async (code, message) => {
+    await renderApp({
+      route: invite,
+      respond: ({ pathname }) =>
+        pathname === INVITATION_ACCEPT_PATH ? organizationFailure(code) : undefined,
+    });
+    await waitFor(() => named('button', 'Accept invitation') !== null);
+    click(button('Accept invitation'));
+    await waitFor(() => hasText(message));
+    expect(named('button', 'Accept invitation')).toBeNull();
+  });
+
+  it('offers login when registration races with account creation', async () => {
+    await renderApp({
+      route: invite,
+      authenticated: false,
+      mock: { invitationPreview: { ...sampleInvitationPreview, accountExists: false } },
+      respond: ({ pathname }) =>
+        pathname === INVITATION_REGISTER_PATH ? organizationFailure('account_exists') : undefined,
+    });
+    await waitFor(() => field('Create password') !== null);
+    typeInto(input('Create password'), 'fixture password');
+    click(button('Create account and join'));
+    await waitFor(() => hasText('This email already has an account'));
+    expect(field('Password')).not.toBeNull();
+    expect(field('Create password')).toBeNull();
+  });
+});
+
+describe('read-only project sessions', () => {
+  it('uses the resource organization even when the sidebar is on another organization', async () => {
+    const app = await renderApp({
+      route: `/sessions/${workerBySlug('elf-run').summary.id}`,
+      mock: {
+        organizationAccount: organizationAccount(),
+        sampleProject: { ...projectRecord(), organizationId: secondTeam.id },
+      },
+    });
+    await waitFor(
+      () =>
+        hasText('Read-only session. Member access or higher is required.') &&
+        app.requests.some(({ path }) => path === ORGANIZATIONS_API_PATH),
+    );
+    expect(document.querySelector('textarea')).toBeNull();
+    expect(named('button', 'Files')).toBeNull();
+    expect(named('button', 'Browser')).toBeNull();
+    expect(app.requests.some(({ path }) => path.includes('/workspace/'))).toBe(false);
+  });
+});
+
+describe('read-only orchestrator', () => {
+  const project = { ...projectRecord(), organizationId: team.id };
+  const route = `/projects/${project.id}/orchestrator`;
+  const organizationAccountFixture = organizationAccount('viewer');
+
+  it('does not reserve a conversation when a viewer opens an empty project orchestrator', async () => {
+    const app = await renderApp({
+      route,
+      mock: { organizationAccount: organizationAccountFixture, sampleProject: project },
+    });
+    await waitFor(() => hasText('No active orchestrator'));
+    expect(document.querySelector('textarea')).toBeNull();
+    expect(
+      app.requests.some(({ method, path }) => method === 'POST' && path.includes('/orchestrator')),
+    ).toBe(false);
+  });
+
+  it('keeps history available without exposing controls that change the conversation', async () => {
+    await renderApp({
+      route,
+      mock: {
+        organizationAccount: organizationAccountFixture,
+        sampleProject: project,
+        orchestrator: 'active',
+      },
+    });
+    await waitFor(() => hasText('Read-only session. Member access or higher is required.'));
+    expect(named('button', 'History')).not.toBeNull();
+    expect(named('button', 'Clear')).toBeNull();
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+});
+
+describe('settings permissions', () => {
+  it('shows personal and organization settings to an organization admin', async () => {
+    await renderApp({
+      route: general,
+      mock: { organizationAccount: organizationAccount('admin') },
+    });
+    const links = 'nav[aria-label="Settings sections"] a';
+    for (const label of [
+      'Agent accounts',
+      'Tokens',
+      'Notifications',
+      'Members',
+      'Invitations',
+      'Audit log',
+    ]) {
+      expect(named(links, label)).not.toBeNull();
+    }
+    for (const label of ['Source control', 'Single sign-on', 'Model routing']) {
+      expect(named(links, label)).toBeNull();
+    }
+  });
+
+  it.each([
+    ['/settings/sso', [SSO_OPTIONS_PATH, SSO_PROVIDERS_PATH]],
+    ['/settings/model-routing', [MODEL_ROUTING_SETTINGS_PATH]],
+  ] as const)('protects the direct %s route from organization admins', async (route, paths) => {
+    const app = await renderApp({
+      route,
+      mock: { organizationAccount: organizationAccount('admin') },
+    });
+    expect(app.requests.some(({ path }) => paths.some((restricted) => restricted === path))).toBe(
+      false,
+    );
+    expect(hasText('Only an admin')).toBe(true);
+  });
+
+  it.each([
+    ['notifications', 'Notifications', 'notifications/chat'],
+    ['issue-tracker', 'Issue tracker', 'issue-tracker'],
+    ['webhooks', 'Webhooks', 'webhooks'],
+  ] as const)(
+    'protects the project %s tab from members opening it directly',
+    async (tab, label, endpoint) => {
+      const project = { ...projectRecord(), organizationId: team.id };
+      const app = await renderApp({
+        route: `/?settings=${project.id}&settingsTab=${tab}`,
+        mock: { organizationAccount: organizationAccount('member'), sampleProject: project },
+      });
+      await waitFor(() => hasText('Admin access or higher is required.'));
+      expect(named('[role="dialog"] nav a', label)).toBeNull();
+      expect(
+        app.requests.some(({ path }) => path === `/api/projects/${project.id}/${endpoint}`),
+      ).toBe(false);
+    },
+  );
+});
