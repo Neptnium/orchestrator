@@ -3,6 +3,7 @@
 // failure; the process exits non-zero.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const BASE = mustEnv('E2E_BASE_URL');
@@ -341,6 +342,22 @@ async function projectsFlow(client) {
   await waitFor(() => stream.of('snapshot').length === 1, 'project snapshot');
   assert(stream.of('snapshot')[0].sessions.length === 0, 'empty project snapshot');
 
+  const servePreview =
+    "require('node:http').createServer((_req,res)=>res.end('e2e preview')).listen(5173,'127.0.0.1')";
+  const startPreview = `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(servePreview)}],{detached:true,stdio:'ignore'}).unref()`;
+  await client.json('PATCH', `/api/projects/${project.id}`, {
+    settings: {
+      scripts: {
+        setup: [
+          {
+            name: 'Start preview fixture',
+            command: `node -e '${startPreview.replaceAll("'", "'\\''")}'`,
+          },
+        ],
+      },
+    },
+  });
+
   const worker = await client.json('POST', '/api/sessions', {
     name: 'E2E worker',
     projectId: project.id,
@@ -366,6 +383,7 @@ async function projectsFlow(client) {
     'idle activity on the project stream',
   );
   log('projects: the worker is idle on the board and the project stream');
+  await devPreview(client, worker.id);
 
   const pinned = await client.json('PATCH', `/api/sessions/${worker.id}`, { pinned: true });
   assert(pinned.pinnedAt, 'pinned');
@@ -408,6 +426,64 @@ async function projectsFlow(client) {
   );
   stream.close();
   log('projects: stopped and deleted the worker, archived the project');
+}
+
+/** Fetches the project script's dev server through its isolated preview origin. */
+async function devPreview(client, sessionId) {
+  const path = `/api/sessions/${sessionId}/preview`;
+  await waitFor(
+    async () => (await client.json('GET', `${path}/ports`)).ports.includes(5173),
+    'dev-server port',
+  );
+  const { url } = await client.json('POST', `${path}/grants`, { port: 5173 });
+  const preview = new URL(url);
+  assert(
+    preview.hostname.endsWith('.localhost') && preview.origin !== BASE,
+    'isolated preview origin',
+  );
+  // The host-side Node client connects to loopback directly. Unlike fetch,
+  // node:http preserves the virtual host the browser would use.
+  const fetchPreview = (route, cookie) =>
+    new Promise((resolve, reject) => {
+      const request = httpRequest(
+        {
+          hostname: '127.0.0.1',
+          port: Number(preview.port),
+          path: route,
+          headers: { host: preview.host, ...(cookie ? { cookie } : {}) },
+        },
+        (response) => {
+          const chunks = [];
+          response.on('data', (data) => chunks.push(data));
+          response.on('error', reject);
+          response.on('end', () =>
+            resolve({
+              status: response.statusCode,
+              headers: response.headers,
+              body: Buffer.concat(chunks).toString(),
+            }),
+          );
+        },
+      );
+      request.on('error', reject);
+      request.end();
+    });
+  const anonymous = await fetchPreview('/');
+  assert(anonymous.status === 401, `preview refuses anonymous traffic (HTTP ${anonymous.status})`);
+  const exchange = await fetchPreview(preview.pathname + preview.search);
+  assert(exchange.status === 303 && exchange.headers.location === '/', 'preview grant exchange');
+  const cookie = exchange.headers['set-cookie']?.[0]?.split(';')[0];
+  assert(cookie, 'preview cookie issued');
+  const response = await fetchPreview('/', cookie);
+  assert(
+    response.status === 200 && response.body === 'e2e preview',
+    `preview serves sandbox response (HTTP ${response.status})`,
+  );
+  assert(
+    (await fetchPreview(preview.pathname + preview.search)).status === 401,
+    'preview grant consumed',
+  );
+  log('preview: served a sandbox dev server through a one-use grant on its separate origin');
 }
 
 /**

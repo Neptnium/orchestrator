@@ -56,6 +56,8 @@ import { commandAnswer } from './orchestrator/commands.js';
 import { OrchestratorRequests, toolError, validateRequest } from './orchestrator/requests.js';
 import { RUNNER_VERSION } from './version.js';
 import { secrets } from './secrets.js';
+import { PreviewForwarder } from './preview/forwarder.js';
+import { PortWatcher } from './preview/port-watcher.js';
 import { workspaceRpc } from './workspace/rpc.js';
 
 const EVENT_BUFFER_POLL_MS = 25;
@@ -187,6 +189,8 @@ export class Runner {
   private readonly orchestratorRequests = new OrchestratorRequests();
   /** The sessions' browsers (see `browser/`). */
   private readonly browsers: BrowserManager;
+  private readonly preview: PreviewForwarder;
+  private readonly previewPorts: PortWatcher;
   /** Opens the agent credential the server seals to this sandbox; null without one. */
   private readonly agentCredentialKey: KeyObject | null;
 
@@ -198,6 +202,7 @@ export class Runner {
     if (this.driverFactory === createDriver)
       capabilities.push('redaction.stream', 'prompt.attachments');
     if (this.browsers.available) capabilities.push('browser');
+    if (process.platform === 'linux') capabilities.push('preview');
     return capabilities;
   }
 
@@ -240,6 +245,22 @@ export class Runner {
       },
       ...options.browser,
     });
+    this.previewPorts = new PortWatcher(
+      () => this.browsers.previewExclusions(),
+      (ports) => {
+        this.preview.updatePorts(ports);
+        return this.send({ type: 'preview.ports', ports });
+      },
+    );
+    this.preview = new PreviewForwarder(
+      (port) => this.previewPorts.allows(port),
+      (sessionId) => {
+        const runtime = this.sessions.get(sessionId);
+        const state = runtime?.store.state;
+        return state?.attached === true && !state.detached && !runtime?.storageFailed;
+      },
+      (message) => this.welcomed && this.send(message),
+    );
   }
 
   /** Root of the session buffers. */
@@ -301,6 +322,8 @@ export class Runner {
           this.welcomed = false;
           this.orchestratorRequests.disconnect();
           this.browsers.connectionClosed();
+          this.previewPorts.stop();
+          this.preview.close();
           this.cursors.clear();
           this.pendingFlushes.clear();
         },
@@ -677,6 +700,13 @@ export class Runner {
           this.log.error('Could not answer a browser request', { error: errorMessage(error) });
         });
         return;
+      case 'preview.open':
+      case 'preview.ack':
+      case 'preview.data':
+      case 'preview.end':
+      case 'preview.abort':
+        if (this.welcomed) this.preview.receive(message);
+        return;
       case 'session.closed':
         void this.closeSession(message.sessionId, message.reason);
         return;
@@ -814,6 +844,7 @@ export class Runner {
       }
     }
     this.welcomed = true;
+    if (message.preview === true) this.previewPorts.start();
     this.log.info('Welcomed by the server', { sessions: this.sessions.size });
     if (message.commandReceipts) this.reconcileReceipts(epoch);
     for (const sessionId of this.sessions.keys()) this.queueFlush(sessionId);
@@ -1116,6 +1147,7 @@ export class Runner {
     if (reload !== undefined) clearTimeout(reload);
     this.reloads.delete(sessionId);
     this.browsers.forget(sessionId);
+    this.preview.closeSession(sessionId);
     this.log.info('Session closed by the server', { sessionId, reason });
     const teardown = runtime
       .halt()

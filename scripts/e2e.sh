@@ -36,6 +36,7 @@ done < <(compgen -e ORCH_; compgen -e COMPOSE_)
 export ORCH_APP_SLUG="$PROJECT"
 export ORCH_SANDBOX_IMAGE_PREFIX="$PROJECT"
 export ORCH_HTTP_PORT="$PORT"
+export ORCH_PREVIEW_PORT="${E2E_PREVIEW_PORT:-18083}"
 export ORCH_ADMIN_EMAIL=admin@example.com
 export ORCH_ADMIN_PASSWORD=e2e-password-123
 export ORCH_POSTGRES_PASSWORD=e2e-postgres

@@ -1,4 +1,14 @@
 import { z } from 'zod';
+import {
+  PreviewAbortMessageSchema,
+  PreviewAckMessageSchema,
+  PreviewDataMessageSchema,
+  PreviewEndMessageSchema,
+  PreviewHeadersMessageSchema,
+  PreviewOpenMessageSchema,
+  PreviewPortsMessageSchema,
+  PreviewReadyMessageSchema,
+} from './preview.js';
 import { OrchestratorRestartContextSchema } from './orchestrator-lifecycle.js';
 import { AgentEffortSchema, ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AttachmentListSchema } from './attachments.js';
@@ -156,6 +166,7 @@ export const RUNNER_CAPABILITIES = [
   'orchestrator.tools',
   'orchestrator.prompts',
   'browser',
+  'preview',
   'redaction.stream',
   'scripts',
   'environment',
@@ -414,6 +425,13 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
   WorkspaceResponseMessageSchema,
   OrchestratorRequestMessageSchema,
   BrowserResponseMessageSchema,
+  PreviewPortsMessageSchema,
+  PreviewReadyMessageSchema,
+  PreviewHeadersMessageSchema,
+  PreviewAbortMessageSchema,
+  PreviewAckMessageSchema,
+  PreviewDataMessageSchema,
+  PreviewEndMessageSchema,
 ]);
 
 /** A message sent by a runner to the server. */
@@ -433,6 +451,8 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
     commandReceipts: z.literal(true).optional(),
     /** The server requires an admission check before project turns start. */
     turnAdmission: z.literal(true).optional(),
+    /** The server accepts preview snapshots and can open tunnels. */
+    preview: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal('ack'),
@@ -456,6 +476,11 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
   WorkspaceRequestMessageSchema,
   OrchestratorResponseMessageSchema,
   BrowserRequestMessageSchema,
+  PreviewOpenMessageSchema,
+  PreviewAbortMessageSchema,
+  PreviewAckMessageSchema,
+  PreviewDataMessageSchema,
+  PreviewEndMessageSchema,
 ]);
 
 /** A message sent by the server to a runner. */

@@ -130,6 +130,19 @@ const ConfigSchema = z.object({
   ORCH_DATABASE_URL: z.string().min(1),
   ORCH_LISTEN_HOST: z.string().default('0.0.0.0'),
   ORCH_LISTEN_PORT: z.coerce.number().int().min(0).max(65535).default(3000),
+  ORCH_PREVIEW_PORT: optional(z.coerce.number().int().min(0).max(65535)),
+  ORCH_PREVIEW_PUBLIC_PORT: optional(z.coerce.number().int().min(1).max(65535)),
+  ORCH_PREVIEW_HOST: optional(
+    z
+      .string()
+      .trim()
+      .toLowerCase()
+      .regex(
+        /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/,
+        'Expected the DNS suffix of the preview wildcard',
+      )
+      .max(200),
+  ),
   ORCH_LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   // Checked by readMetricsConfig and readTracingConfig, whose errors never quote a token.
   ORCH_METRICS_HOST: optional(z.string().trim()),
@@ -438,6 +451,8 @@ export interface AppConfig {
   listenHost: string;
   /** Port the HTTP server binds to (0 picks a free port, used by tests). */
   listenPort: number;
+  /** Dedicated HTTP listener and public origin configuration for dev-server previews. */
+  preview: { listenPort: number; publicPort: number | null; host: string | null };
   /** Minimum log level. */
   logLevel: 'debug' | 'info' | 'warn' | 'error';
   /** Prometheus metrics: where they are served and with which token; null when off. */
@@ -762,6 +777,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     databaseUrl: c.ORCH_DATABASE_URL,
     listenHost: c.ORCH_LISTEN_HOST,
     listenPort: c.ORCH_LISTEN_PORT,
+    preview: {
+      listenPort: c.ORCH_PREVIEW_PORT ?? (c.ORCH_LISTEN_PORT === 0 ? 0 : 3001),
+      publicPort: c.ORCH_PREVIEW_PUBLIC_PORT ?? null,
+      host: c.ORCH_PREVIEW_HOST ?? null,
+    },
     logLevel: c.ORCH_LOG_LEVEL,
     metrics,
     tracing,

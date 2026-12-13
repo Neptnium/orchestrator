@@ -148,6 +148,26 @@ export interface AuthSessionsTable {
   expires_at: Timestamp;
 }
 
+/** Table `preview_signing_key`: one private grant signing key shared by the replicas. */
+export interface PreviewSigningKeyTable {
+  singleton: boolean;
+  secret: string;
+}
+
+/** Table `preview_grants`: one-time URL grants and their redeemed browser credentials. */
+export interface PreviewGrantsTable {
+  id: string;
+  login_hash: string;
+  session_id: string;
+  sandbox_id: string;
+  generation: number;
+  port: number;
+  origin: string;
+  app_origin: string;
+  expires_at: Timestamp;
+  cookie_hash: string | null;
+}
+
 /** Table `login_attempts`: shared fixed-window login quotas. */
 export interface LoginAttemptsTable {
   bucket: string;
@@ -216,6 +236,8 @@ export interface ServerInstancesTable {
   id: string;
   /** Base URL the other servers reach it at; null until it listens. */
   url: string | null;
+  /** Base URL of this instance's preview listener. */
+  preview_url: Generated<string | null>;
   started_at: GeneratedTimestamp;
   /** Refreshed every few seconds; a server whose heartbeat is old is gone. */
   heartbeat_at: GeneratedTimestamp;
@@ -286,6 +308,9 @@ export interface SandboxesTable {
   /** Id of that WebSocket connection: a connection with another id was replaced. */
   runner_connection_id: string | null;
   runner_capabilities: Generated<string[]>;
+  /** Last usable port snapshot, scoped to the connection that reported it. */
+  preview_ports: Generated<number[]>;
+  preview_ports_connection_id: Generated<string | null>;
   /** Whether a failed sandbox still needs its container removed. */
   cleanup_pending: Generated<boolean>;
   /** A replaced or cleared orchestrator workspace to release once terminal. */
@@ -1063,6 +1088,8 @@ export interface Database extends NotificationTables {
   projects: ProjectsTable;
   project_members: ProjectMembersTable;
   auth_sessions: AuthSessionsTable;
+  preview_signing_key: PreviewSigningKeyTable;
+  preview_grants: PreviewGrantsTable;
   login_attempts: LoginAttemptsTable;
   personal_access_tokens: PersonalAccessTokensTable;
   project_webhooks: ProjectWebhooksTable;

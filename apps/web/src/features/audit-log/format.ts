@@ -117,6 +117,9 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'data.deletion.schedule': 'Deletion scheduled',
   'data.deletion.cancel': 'Deletion cancelled',
   'data.deletion.complete': 'Deletion completed',
+  'preview.grant_issue': 'Preview grant issued',
+  'preview.grant_redeem': 'Preview opened',
+  'preview.request': 'Preview request sent',
 };
 
 /** The actions by group, as the action filter lists them. */
@@ -139,6 +142,7 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
     ],
   },
   { label: 'Policies', actions: ['organization.policy_update', 'instance.policy_defaults_update'] },
+  { label: 'Preview', actions: ['preview.grant_issue', 'preview.grant_redeem', 'preview.request'] },
   {
     label: 'Projects',
     actions: [

@@ -13,7 +13,7 @@ import { runAgentCommand, type AgentBrowserRequest } from './agent-tool.js';
 import { BROWSER_TOOL_HELP } from './cli.js';
 import { BROWSER_VIEWPORT, findBrowserExecutable, type BrowserConfig } from './config.js';
 import type { FrameSink } from './frames.js';
-import { launchBrowser, type BrowserLauncher } from './launcher.js';
+import { launchBrowser, type BrowserLauncher, type BrowserProcess } from './launcher.js';
 import {
   DEFAULT_BROWSER_TIMINGS,
   SessionBrowser,
@@ -78,6 +78,28 @@ export class BrowserManager {
   private readonly ports = new Map<string, BrowserSessionPort>();
   private readonly browsers = new Map<string, SessionBrowser>();
   private closed = false;
+  private launching = 0;
+  private readonly processes = new Set<BrowserProcess>();
+
+  /** Lists runner-managed DevTools ports.
+   * @returns The excluded ports, or null while Chromium is starting.
+   */
+  previewExclusions(): ReadonlySet<number> | null {
+    if (this.launching > 0) return null;
+    return new Set([...this.processes].map(({ endpoint }) => Number(new URL(endpoint).port)));
+  }
+
+  private readonly launch: BrowserLauncher = async (options) => {
+    this.launching++;
+    try {
+      const process = await (this.options.launcher ?? launchBrowser)(options);
+      this.processes.add(process);
+      void process.exited.then(() => this.processes.delete(process));
+      return process;
+    } finally {
+      this.launching--;
+    }
+  };
 
   /**
    * Creates the manager; nothing starts until {@link BrowserManager.start}.
@@ -239,7 +261,7 @@ export class BrowserManager {
         executable: this.executable,
         config: this.options.config,
         viewport: BROWSER_VIEWPORT,
-        launcher: this.options.launcher ?? launchBrowser,
+        launcher: this.launch,
         profileRoot: this.profileRoot,
         timings: this.timings,
         sink: this.options.sink,

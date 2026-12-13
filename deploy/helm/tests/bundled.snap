@@ -96,6 +96,9 @@ spec:
     - name: runner-tls
       port: 3443
       targetPort: runner-tls
+    - name: preview
+      port: 3001
+      targetPort: preview
 
 ---
 # Source: orch/templates/server.yaml
@@ -149,6 +152,8 @@ spec:
               containerPort: 3000
             - name: runner-tls
               containerPort: 3443
+            - name: preview
+              containerPort: 3001
           envFrom:
             - secretRef:
                 name: "test-app-settings"
@@ -162,6 +167,10 @@ spec:
               value: '0.0.0.0'
             - name: ORCH_LISTEN_PORT
               value: '3000'
+            - name: ORCH_PREVIEW_PORT
+              value: "3001"
+            - name: ORCH_PREVIEW_HOST
+              value: "preview.example.net"
             - name: ORCH_WEB_DIST
               value: /app/web
             - name: ORCH_BLOB_DIR
@@ -341,3 +350,27 @@ spec:
                 name: orch-chart
                 port:
                   name: http
+
+---
+# Source: orch/templates/preview-ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: orch-chart-preview
+  namespace: chart-app
+spec:
+  ingressClassName: "nginx"
+  tls:
+    - hosts: ["*.preview.example.net"]
+      secretName: "preview-tls"
+  rules:
+    - host: "*.preview.example.net"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: orch-chart
+                port:
+                  name: preview

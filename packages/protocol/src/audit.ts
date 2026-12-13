@@ -151,6 +151,9 @@ export const AUDIT_ACTIONS = [
   'data.deletion.schedule',
   'data.deletion.cancel',
   'data.deletion.complete',
+  'preview.grant_issue',
+  'preview.grant_redeem',
+  'preview.request',
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */

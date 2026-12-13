@@ -41,6 +41,11 @@ import { createBlobStore } from './blob/create-blob-store.js';
 import { RunnerAttachmentsController } from './blob/runner-attachments.controller.js';
 import { BrowserRelay } from './browser/browser-relay.service.js';
 import { BrowserController } from './browser/browser.controller.js';
+import { PreviewController } from './preview/preview.controller.js';
+import { PreviewGrants } from './preview/preview-grants.service.js';
+import { PreviewListener } from './preview/preview-listener.service.js';
+import { PreviewOrigin } from './preview/preview-origin.js';
+import { PreviewRelay } from './preview/preview-relay.service.js';
 import { EVENT_BUS } from './bus/event-bus.js';
 import { createEventBus } from './bus/create-event-bus.js';
 import { JsonLogger, LOGGER } from './common/logger.js';
@@ -233,6 +238,7 @@ export class AppModule {
         ProjectsController,
         OrchestratorController,
         BrowserController,
+        PreviewController,
         DriversController,
         SandboxesController,
         RunnerGitController,
@@ -400,6 +406,10 @@ export class AppModule {
         RunnerForwarding,
         RunnerGateway,
         BrowserRelay,
+        PreviewGrants,
+        PreviewListener,
+        PreviewOrigin,
+        PreviewRelay,
         ProjectSettingsService,
         OrganizationPoliciesService,
         ProjectSandboxImages,

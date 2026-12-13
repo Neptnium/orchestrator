@@ -28,3 +28,9 @@ ingress:
   annotations:
     nginx.ingress.kubernetes.io/proxy-buffering: 'off'
   tlsSecret: test-tls
+preview:
+  host: preview.example.net
+  ingress:
+    enabled: true
+    className: nginx
+    tlsSecret: preview-tls

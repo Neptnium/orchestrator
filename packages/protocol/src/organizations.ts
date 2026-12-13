@@ -1,3 +1,4 @@
+import { PREVIEW_GRANT_PATH } from './preview.js';
 import { z } from 'zod';
 import { hasDefinedField, IdSchema, TimestampSchema } from './common.js';
 import { APP_DISPLAY_NAME, APP_SLUG } from './naming.js';
@@ -1605,7 +1606,7 @@ export const SELF_RESOLVERS: readonly OrganizationResolver[] = [
 ];
 
 /** HTTP methods of {@link ROUTE_ACCESS}. */
-export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'ALL';
 
 /** The access rule of one route. */
 export interface RouteAccess {
@@ -1865,6 +1866,11 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/sessions/:id/workspace/git', 'session', 'session.workspace.read'),
   route('POST', '/api/sessions/:id/browser/commands', 'session', 'session.browser.control'),
   route('GET', '/api/sessions/:id/browser/stream', 'session', 'session.browser.view'),
+  route('GET', '/api/sessions/:id/preview/ports', 'session', 'session.read'),
+  route('POST', '/api/sessions/:id/preview/grants', 'session', 'session.read'),
+  // The separate preview listener resolves the session from its verified host.
+  { ...route('GET', PREVIEW_GRANT_PATH, 'session', 'session.read'), callback: true },
+  route('ALL', '/*previewPath', 'session', 'session.read'),
   route('GET', '/api/sandboxes/:id', 'sandbox', 'session.read'),
   route('GET', '/api/artifacts', 'artifact_filter', 'session.read'),
   route('GET', '/api/artifacts/:id', 'artifact', 'session.read'),

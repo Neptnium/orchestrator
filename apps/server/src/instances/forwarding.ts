@@ -269,3 +269,59 @@ function headerLines(raw: readonly string[], skip: ReadonlySet<string> = new Set
   }
   return lines;
 }
+
+/** Relays an authorized preview request to the registered runner-owning server.
+ * @param target - The instance's dedicated preview URL.
+ * @param request - Incoming raw request, including the preview cookie.
+ * @param response - Browser's response.
+ * @param serverId - Prevents another hop.
+ * @param unreachable - Called when the runner's server did not respond.
+ */
+export function proxyPreviewRequest(
+  target: string,
+  request: IncomingMessage,
+  response: import('node:http').ServerResponse,
+  serverId: string,
+  unreachable: () => void,
+): void {
+  const headers: Record<string, string | string[]> = {};
+  const nominated = new Set(
+    request.headers.connection
+      ?.toLowerCase()
+      .split(',')
+      .map((name) => name.trim()),
+  );
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (
+      value !== undefined &&
+      !nominated.has(name) &&
+      !NOT_FORWARDED.has(name) &&
+      (!HOP_BY_HOP.has(name) || name === 'content-length')
+    )
+      headers[name] = value;
+  }
+  if (
+    request.headers['transfer-encoding'] !== undefined ||
+    (request.headers['content-length'] !== undefined && headers['content-length'] === undefined)
+  ) {
+    headers['transfer-encoding'] = 'chunked';
+  }
+  headers[FORWARDED_BY_HEADER] = serverId;
+  const url = upstreamUrl(target, request.url ?? '/');
+  const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  const outgoing = send(url, { method: request.method, headers, agent: false, timeout: 65_000 });
+  outgoing.on('timeout', () => outgoing.destroy(new Error('Preview peer timed out')));
+  outgoing.on('error', () => {
+    if (response.headersSent) response.destroy();
+    else if (!response.destroyed) unreachable();
+  });
+  response.on('close', () => outgoing.destroy());
+  request.on('error', () => outgoing.destroy());
+  outgoing.on('response', (incoming) => {
+    response.writeHead(incoming.statusCode ?? 502, incoming.headers);
+    incoming.on('error', () => response.destroy());
+    incoming.pipe(response);
+  });
+  outgoing.flushHeaders();
+  request.pipe(outgoing);
+}

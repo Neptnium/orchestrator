@@ -40,14 +40,19 @@ export class RunnerForwarding {
    *
    * @param headers - Headers of the request received.
    * @param sandboxId - The session's sandbox, or null.
+   * @param preview - Resolve the preview listener.
    * @returns The other server's base URL, or null to answer here: the runner
    *   is connected here or nowhere, or the request was already forwarded.
    */
-  async target(headers: IncomingHttpHeaders, sandboxId: string | null): Promise<string | null> {
+  async target(
+    headers: IncomingHttpHeaders,
+    sandboxId: string | null,
+    preview = false,
+  ): Promise<string | null> {
     if (sandboxId === null || wasForwarded(headers) || this.gateway.linkOf(sandboxId) !== null) {
       return null;
     }
-    return this.servers.runnerServer(sandboxId);
+    return this.servers.runnerServer(sandboxId, preview);
   }
 
   /**

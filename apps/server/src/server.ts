@@ -15,6 +15,8 @@ import type { Server } from 'node:http';
 import { AgentAccountsService } from './agent-accounts/agent-accounts.service.js';
 import { AgentLoginsService } from './agent-accounts/agent-logins.service.js';
 import { AppModule } from './app.module.js';
+import { PreviewListener } from './preview/preview-listener.service.js';
+import { PreviewOrigin } from './preview/preview-origin.js';
 import { AutomationRunsService } from './automations/automation-runs.service.js';
 import {
   AutomationSchedules,
@@ -83,6 +85,8 @@ export interface RunningServer {
   metricsUrl: string | null;
   /** Local URL of the internal HTTPS listener, or null when disabled. */
   runnerTlsUrl: string | null;
+  /** Port of the dedicated preview listener. */
+  previewPort: number;
   /** Stops accepting work, closes connections and the database pool. */
   close(): Promise<void>;
 }
@@ -150,9 +154,13 @@ export async function startServer(
     }
     next();
   });
+  const previewOrigins = app.get(PreviewOrigin);
   app.use((_request: Request, response: Response, next: NextFunction) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+    response.setHeader(
+      'Content-Security-Policy',
+      `${CONTENT_SECURITY_POLICY}; frame-src 'self' ${previewOrigins.frameSource}`,
+    );
     response.setHeader('X-Frame-Options', 'DENY');
     response.setHeader('Referrer-Policy', 'same-origin');
     next();
@@ -241,6 +249,8 @@ export async function startServer(
   // Before the main listener: an address that cannot be bound fails the start.
   const metricsEndpoint = app.get(MetricsEndpoint);
   const metricsUrl = await metricsEndpoint.start();
+  const preview = app.get(PreviewListener);
+  const previewPort = await preview.start();
   const server = app.getHttpServer() as Server;
   server.requestTimeout = ARTIFACT_UPLOAD_TIMEOUT_MS;
   await app.listen(config.listenPort, config.listenHost);
@@ -253,7 +263,7 @@ export async function startServer(
   const webhookDispatcher = app.get(WebhookDispatcher);
   webhookDispatcher.start();
   const address = server.address() as AddressInfo;
-  await servers.listening(address.port);
+  await servers.listening(address.port, previewPort);
   const host = config.listenHost === '0.0.0.0' ? '127.0.0.1' : config.listenHost;
   const url = `http://${host}:${address.port.toString()}`;
   logger.info('server listening', { url });
@@ -273,11 +283,13 @@ export async function startServer(
     url,
     metricsUrl,
     runnerTlsUrl,
+    previewPort,
     close: () => {
       closing ??= (async () => {
         await metricsEndpoint.stop();
         gateway.close();
         await runnerTls.close(tlsServer);
+        await preview.stop();
         sandboxes.stop();
         grantBackfillAbort.abort();
         await agentLogins.stop();

@@ -179,8 +179,8 @@ export class RunnerGateway {
   private pingTimer: NodeJS.Timeout | null = null;
   private commandTimer: NodeJS.Timeout | null = null;
   private readonly unsubscribe: (() => void)[] = [];
-  /** The module that handles the live browser's messages, frames and viewer stream. */
-  private listener: RunnerLinkListener | null = null;
+  /** Modules handling connection-scoped browser and preview traffic. */
+  private readonly listeners = new Set<RunnerLinkListener>();
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -256,7 +256,7 @@ export class RunnerGateway {
    * @param listener - The module.
    */
   listen(listener: RunnerLinkListener): void {
-    this.listener = listener;
+    this.listeners.add(listener);
   }
 
   /**
@@ -340,7 +340,10 @@ export class RunnerGateway {
     if (path !== RUNNER_WS_PATH) {
       // Another WebSocket of the server (the browser viewer stream): it added
       // its own error listener before answering that it takes the socket.
-      if (!secure && this.listener?.upgrade?.(request, socket, head) === true)
+      if (
+        !secure &&
+        [...this.listeners].some((listener) => listener.upgrade?.(request, socket, head) === true)
+      )
         socket.off('error', onError);
       else socket.destroy();
       return;
@@ -372,9 +375,10 @@ export class RunnerGateway {
       previous.workspace.close();
       previous.socket.close(4000, 'replaced by a newer connection');
     }
+    const connectionId = randomUUID();
     const connection: Connection = {
       sandboxId,
-      id: randomUUID(),
+      id: connectionId,
       grant,
       socket,
       ready: false,
@@ -395,6 +399,7 @@ export class RunnerGateway {
       lastChunkCodeUnit: 0,
       link: {
         sandboxId,
+        connectionId,
         has: (capability) => connection.capabilities.has(capability),
         send: (message) => {
           if (!this.isCurrent(connection) || socket.readyState !== socket.OPEN) return false;
@@ -428,7 +433,9 @@ export class RunnerGateway {
         const expected =
           connection.ready &&
           this.isCurrent(connection) &&
-          this.listener?.binary?.(connection.link, frame) === true;
+          [...this.listeners].some(
+            (listener) => listener.binary?.(connection.link, frame) === true,
+          );
         if (!expected) {
           this.closeWithError(connection, 'protocol_error', 'Binary frames are not supported');
         }
@@ -439,7 +446,6 @@ export class RunnerGateway {
     });
     socket.on('close', () => {
       connection.workspace.close();
-      this.listener?.closed?.(connection.link);
       clearTimeout(helloTimer);
       this.retire(connection);
       if (this.connections.get(sandboxId) === connection) {
@@ -580,7 +586,10 @@ export class RunnerGateway {
    * @param connection - The replaced, failed or closed connection.
    */
   private retire(connection: Connection): void {
-    connection.superseded = true;
+    if (!connection.superseded) {
+      connection.superseded = true;
+      for (const listener of this.listeners) listener.closed?.(connection.link);
+    }
     this.resetChunks(connection);
     for (const held of connection.inbox) {
       held.raw = null;
@@ -681,8 +690,36 @@ export class RunnerGateway {
           this.send(connection, response);
         });
         return;
+      case 'preview.ports':
+        if (!connection.capabilities.has('preview')) return;
+        await this.trackWrite(
+          connection.sandboxId,
+          this.db
+            .updateTable('sandboxes')
+            .set({
+              preview_ports: [...new Set(message.ports)].sort((a, b) => a - b),
+              preview_ports_connection_id: connection.id,
+            })
+            .where('id', '=', connection.sandboxId)
+            .where('runner_connection_id', '=', connection.id)
+            .where('runner_connected', '=', true)
+            .where('status', '=', 'running')
+            .execute(),
+        );
+        // A refresh on the current connection may also close live tunnels to ports that disappeared.
+        for (const listener of this.listeners) listener.message?.(connection.link, message);
+        return;
+      case 'preview.ready':
+      case 'preview.headers':
+      case 'preview.data':
+      case 'preview.ack':
+      case 'preview.end':
+      case 'preview.abort':
+        if (!connection.capabilities.has('preview')) return;
+        for (const listener of this.listeners) listener.message?.(connection.link, message);
+        return;
       case 'browser.response':
-        this.listener?.message?.(connection.link, message);
+        for (const listener of this.listeners) listener.message?.(connection.link, message);
         return;
       case 'command.ack': {
         const refusal = await this.trackWrite(
@@ -894,10 +931,11 @@ export class RunnerGateway {
       acked: live.map((session) => ({ sessionId: session.id, lastSeq: session.last_seq })),
       closed,
       ...(live.some((session) => session.project_id !== null) ? { turnAdmission: true } : {}),
+      ...(connection.capabilities.has('preview') ? { preview: true } : {}),
       ...(connection.capabilities.has('command.receipts') ? { commandReceipts: true } : {}),
     });
     connection.ready = true;
-    this.listener?.ready?.(connection.link);
+    for (const listener of this.listeners) listener.ready?.(connection.link);
     await this.deliverCommands(connection);
   }
 
