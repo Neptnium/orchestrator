@@ -1,0 +1,281 @@
+import type { V1NetworkPolicy, V1PersistentVolumeClaim, V1Pod } from '@kubernetes/client-node';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { startFakeKubernetes } from '../../test/fake-kubernetes.js';
+import { KubernetesSandboxProvider } from './kubernetes-sandbox-provider.js';
+import type { SandboxSpec } from './sandbox-provider.js';
+
+const namespace = 'sandboxes';
+const token = 'synthetic-token';
+const sandboxId = 'c0ffee00-0000-4000-8000-000000000001';
+const spec: SandboxSpec = {
+  sandboxId,
+  image: 'runner:test',
+  env: { ORCH_RUNNER_TOKEN: token, EXAMPLE: 'literal $(ORCH_RUNNER_TOKEN)' },
+  resources: { cpus: 1.25, memoryBytes: 512 * 1024 ** 2, pidsLimit: 256 },
+  command: ['--test', '$unexpanded'],
+};
+
+describe('KubernetesSandboxProvider over HTTP', () => {
+  let api: Awaited<ReturnType<typeof startFakeKubernetes>>;
+  let provider: KubernetesSandboxProvider;
+  let closeApi: (() => Promise<void>) | undefined;
+
+  beforeEach(async () => {
+    api = await startFakeKubernetes();
+    closeApi = api.close;
+    provider = new KubernetesSandboxProvider({
+      namespace,
+      kubeconfigPath: api.kubeconfigPath,
+      instanceId: 'test',
+      serverNamespace: 'control',
+      serverPort: 3030,
+      volumeMiB: 4096,
+      storageClass: 'test-storage',
+      egressCidrs: ['192.0.2.0/24'],
+    });
+  });
+  afterEach(async () => {
+    await closeApi?.();
+    closeApi = undefined;
+  });
+
+  it('rejects a CLI sign-in credential mount before creating any resources', async () => {
+    await expect(provider.create({ ...spec, agentHome: { accountId: sandboxId } })).rejects.toThrow(
+      'CLI sign-in credential volumes require Docker',
+    );
+    await expect(provider.removeAgentHome(sandboxId)).resolves.toBeUndefined();
+    expect(api.calls).toEqual([]);
+  });
+
+  it('creates one gated Pod with limits, a PVC and a scoped policy, then starts once', async () => {
+    const { providerRef, volumeRef } = await provider.create(spec);
+    const resources = api.store(namespace);
+    const pod = resources.pods.get(providerRef) as V1Pod;
+    const pvc = resources.persistentvolumeclaims.get(volumeRef) as V1PersistentVolumeClaim;
+    const policy = resources.networkpolicies.get(providerRef) as V1NetworkPolicy;
+
+    expect(api.calls.filter((call) => call.method === 'POST').map(({ kind }) => kind)).toEqual([
+      'persistentvolumeclaims',
+      'networkpolicies',
+      'pods',
+    ]);
+    const labels = {
+      'orch.managed': 'true',
+      'orch.instance': 'test',
+      'orch.sandbox.id': sandboxId,
+      'orch.role': 'sandbox',
+    };
+    expect(pod.metadata?.labels).toEqual(labels);
+    expect(pvc.metadata?.labels).toEqual(labels);
+    expect(policy.metadata?.labels).toEqual(labels);
+    expect(pvc.spec).toEqual({
+      accessModes: ['ReadWriteOnce'],
+      storageClassName: 'test-storage',
+      resources: { requests: { storage: '4096Mi' } },
+    });
+    expect(policy.spec).toEqual({
+      podSelector: { matchLabels: labels },
+      policyTypes: ['Ingress', 'Egress'],
+      ingress: [],
+      egress: [
+        {
+          to: [
+            {
+              namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'control' } },
+              podSelector: { matchLabels: { 'orch.role': 'server', 'orch.instance': 'test' } },
+            },
+          ],
+          ports: [{ protocol: 'TCP', port: 3030 }],
+        },
+        {
+          to: [
+            {
+              namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } },
+              podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } },
+            },
+          ],
+          ports: [
+            { protocol: 'UDP', port: 53 },
+            { protocol: 'TCP', port: 53 },
+          ],
+        },
+        { to: [{ ipBlock: { cidr: '192.0.2.0/24' } }], ports: [{ protocol: 'TCP' }] },
+      ],
+    });
+    const caps = { cpu: '1250m', memory: '536870912' };
+    expect(pod.spec).toMatchObject({
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
+      restartPolicy: 'Never',
+      schedulingGates: [{ name: 'orch.start' }],
+      securityContext: { fsGroup: 1001 },
+      volumes: [{ name: 'sandbox-data', persistentVolumeClaim: { claimName: volumeRef } }],
+      containers: [
+        {
+          name: 'runner',
+          image: spec.image,
+          env: [
+            { name: 'ORCH_RUNNER_TOKEN', value: token },
+            { name: 'EXAMPLE', value: 'literal $$(ORCH_RUNNER_TOKEN)' },
+          ],
+          args: ['--test', '$$unexpanded'],
+          workingDir: '/data',
+          volumeMounts: [{ name: 'sandbox-data', mountPath: '/data' }],
+          resources: { requests: caps, limits: caps },
+        },
+      ],
+    });
+    expect(pod.spec?.containers[0]?.command).toBeUndefined();
+    expect((await provider.inspect(sandboxId)).status).toBe('created');
+    await expect(provider.create(spec)).resolves.toEqual({ sandboxId, providerRef, volumeRef });
+    await expect(
+      provider.create({ ...spec, env: { ORCH_RUNNER_TOKEN: 'new-attempt' } }),
+    ).rejects.toThrow('pod has another runner token');
+    await provider.start(sandboxId);
+    await provider.start(sandboxId);
+    expect(pod.spec?.schedulingGates).toEqual([]);
+    expect(api.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it('reports the live Pod IPs only for the provisioned token, then reports an OOM exit', async () => {
+    const { providerRef } = await provider.create(spec);
+    await provider.start(sandboxId);
+    const pod = api.store(namespace).pods.get(providerRef) as V1Pod;
+    const startedAt = new Date('2026-01-01T10:00:00Z');
+    const finishedAt = new Date('2026-01-01T10:01:00Z');
+    const status = {
+      name: 'runner',
+      ready: true,
+      image: spec.image,
+      imageID: 'test',
+      restartCount: 0,
+    };
+    pod.status = {
+      phase: 'Running',
+      podIP: '192.0.2.2',
+      podIPs: [{ ip: '192.0.2.2' }, { ip: '2001:db8::2' }],
+      containerStatuses: [{ ...status, state: { running: { startedAt } } }],
+    };
+    await expect(provider.runnerAddresses(sandboxId, 'wrong-token')).resolves.toEqual([]);
+    await expect(provider.runnerAddresses(sandboxId, token)).resolves.toEqual([
+      '192.0.2.2',
+      '2001:db8::2',
+    ]);
+    expect(await provider.inspect(sandboxId)).toMatchObject({
+      status: 'running',
+      startedAt: startedAt.toISOString(),
+    });
+
+    pod.status.phase = 'Failed';
+    pod.status.containerStatuses = [
+      {
+        ...status,
+        state: { terminated: { exitCode: 137, reason: 'OOMKilled', startedAt, finishedAt } },
+      },
+    ];
+    expect(await provider.inspect(sandboxId)).toEqual({
+      status: 'exited',
+      exitCode: 137,
+      oomKilled: true,
+      error: 'OOMKilled',
+      startedAt: startedAt.toISOString(),
+      finishedAt: finishedAt.toISOString(),
+    });
+    await expect(provider.runnerAddresses(sandboxId, token)).resolves.toEqual([]);
+  });
+
+  it('retains the claim through stop and replacement, and deletes it on request', async () => {
+    const { providerRef, volumeRef } = await provider.create(spec);
+    const resources = api.store(namespace);
+    const claim = resources.persistentvolumeclaims.get(volumeRef);
+    await provider.stop(sandboxId, 5);
+    await provider.stop(sandboxId, 5);
+    expect(resources.pods.size).toBe(0);
+    expect(resources.persistentvolumeclaims.get(volumeRef)).toBe(claim);
+    await provider.remove(sandboxId, { removeVolume: false });
+    expect(resources.networkpolicies.size).toBe(0);
+    await provider.create({ ...spec, env: { ORCH_RUNNER_TOKEN: 'replacement' } });
+    expect(resources.pods.has(providerRef)).toBe(true);
+    expect(resources.persistentvolumeclaims.get(volumeRef)).toBe(claim);
+    await provider.remove(sandboxId, { removeVolume: true });
+    await provider.remove(sandboxId, { removeVolume: true });
+    expect(
+      resources.pods.size + resources.persistentvolumeclaims.size + resources.networkpolicies.size,
+    ).toBe(0);
+    expect((await provider.inspect(sandboxId)).status).toBe('missing');
+  });
+
+  it('keeps the policy until the terminating Pod is gone', async () => {
+    const { providerRef } = await provider.create(spec);
+    const resources = api.store(namespace);
+    api.delayPodDeletion();
+    const removing = provider.remove(sandboxId, { removeVolume: true });
+    await expect
+      .poll(() => resources.pods.get(providerRef)?.metadata?.deletionTimestamp)
+      .toBeDefined();
+    expect(resources.networkpolicies.has(providerRef)).toBe(true);
+    expect(resources.persistentvolumeclaims.size).toBe(1);
+    resources.pods.delete(providerRef);
+    await removing;
+    expect(resources.networkpolicies.size + resources.persistentvolumeclaims.size).toBe(0);
+  });
+
+  it('retrieves pages and refuses changes to a foreign resource with the expected name', async () => {
+    const foreignId = 'c0ffee00-0000-4000-8000-000000000002';
+    const { providerRef } = await provider.create({ ...spec, sandboxId: foreignId });
+    const foreign = api.store(namespace).pods.get(providerRef);
+    if (foreign?.metadata?.labels === undefined) throw new Error('test pod missing labels');
+    foreign.metadata.labels['orch.instance'] = 'another-installation';
+    const { providerRef: ownedRef } = await provider.create(spec);
+
+    expect(await provider.list()).toMatchObject([{ sandboxId, providerRef: ownedRef }]);
+    expect(
+      api.calls.filter(({ method, name }) => method === 'GET' && name === undefined),
+    ).toHaveLength(2);
+    await expect(provider.start(foreignId)).rejects.toThrow('foreign labels');
+    await expect(provider.remove(foreignId, { removeVolume: true })).rejects.toThrow(
+      'foreign labels',
+    );
+    expect(api.store(namespace).pods.get(providerRef)).toBe(foreign);
+    expect(api.calls.some(({ method }) => method === 'DELETE' || method === 'PATCH')).toBe(false);
+  });
+
+  it('retries partial creation without leaking the API rejection body', async () => {
+    api.intercept(({ method, kind }, response) => {
+      if (method !== 'POST' || kind !== 'pods') return false;
+      response.writeHead(422, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ message: token }));
+      return true;
+    });
+    await expect(provider.create(spec)).rejects.toThrow('HTTP 422');
+    const rejected = await provider.create(spec).catch((error: unknown) => error);
+    expect(String(rejected)).not.toContain(token);
+    const resources = api.store(namespace);
+    const priorClaim = [...resources.persistentvolumeclaims.values()][0];
+    api.intercept(undefined);
+    const { volumeRef } = await provider.create(spec);
+    expect(resources.persistentvolumeclaims.get(volumeRef)).toBe(priorClaim);
+    expect(resources.pods.size).toBe(1);
+  });
+
+  it('cancels an active API request and avoids subsequent mutations', async () => {
+    const controller = new AbortController();
+    let connectionClosed = false;
+    api.intercept(({ method, kind }, response) => {
+      if (method !== 'POST' || kind !== 'persistentvolumeclaims') return false;
+      response.once('close', () => {
+        connectionClosed = true;
+      });
+      return true;
+    });
+    const creating = provider.create(spec, controller.signal).catch((error: unknown) => error);
+    await expect.poll(() => api.calls.some(({ method }) => method === 'POST')).toBe(true);
+    controller.abort();
+    expect(String(await creating)).toContain('request cancelled or timed out');
+    await expect.poll(() => connectionClosed).toBe(true);
+    expect(api.calls.map(({ method, kind }) => [method, kind])).toEqual([
+      ['GET', 'pods'],
+      ['POST', 'persistentvolumeclaims'],
+    ]);
+  });
+});

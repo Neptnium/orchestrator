@@ -3,6 +3,7 @@ import { loadConfig } from './config/config.js';
 import { tracingLogFields } from './observability/observability-config.js';
 import type { TracingHandle } from './observability/tracing-sdk.js';
 import { DockerSandboxProvider } from './sandbox/docker-sandbox-provider.js';
+import { KubernetesSandboxProvider } from './sandbox/kubernetes-sandbox-provider.js';
 import { startServer } from './server.js';
 
 /*
@@ -27,12 +28,15 @@ if (config.tracing !== null) {
   tracing = startTracing(config.tracing);
   logger.info('exporting traces', tracingLogFields(config.tracing));
 }
-const provider = new DockerSandboxProvider({
-  dockerHost: config.sandbox.dockerHost,
-  network: config.sandbox.network,
-  instanceId: config.instanceId,
-  logger: logger.child('docker'),
-});
+const provider =
+  config.sandbox.provider === 'kubernetes'
+    ? new KubernetesSandboxProvider(config.sandbox.kubernetes)
+    : new DockerSandboxProvider({
+        dockerHost: config.sandbox.dockerHost,
+        network: config.sandbox.network,
+        instanceId: config.instanceId,
+        logger: logger.child('docker'),
+      });
 
 const server = await startServer(config, provider, logger);
 
