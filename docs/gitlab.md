@@ -15,9 +15,9 @@ otherwise.
 and authorizing an application, the tokens and their refresh, the check,
 the GitLab `GitHostProvider` (merge requests, checks from the head
 pipeline, reviews, sandbox tokens) and the revocation of sandbox tokens
-(`apps/server/src/gitlab/`). Sandbox credentials, the merge request sync and
-opening reach a GitLab connection once those routes choose their connection
-through the source control registry (G1). The web app's settings page is
+(`apps/server/src/gitlab/`). The git credential route, the merge request
+sync and opening choose their connection through the source control
+registry, so they serve GitLab repositories. The web app's settings page is
 G3. The facts about GitLab below come from its documentation (December
 2026); what that documentation leaves open is listed in "Not covered yet".
 
