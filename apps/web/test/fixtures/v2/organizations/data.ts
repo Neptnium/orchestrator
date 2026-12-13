@@ -34,7 +34,8 @@ export const sampleInvitationToken = 'a'.repeat(43);
 
 /** Current account with one of the roles used in component and browser tests. */
 export function organizationAccount(role: OrganizationRole = 'owner', admin = false): Me {
-  return { ...account, admin, currentOrganization: { ...team, role } };
+  const { id, name, slug } = team;
+  return { ...account, admin, currentOrganization: { id, name, slug, role } };
 }
 
 /** The sample organization roster, with the caller in the configured role. */
