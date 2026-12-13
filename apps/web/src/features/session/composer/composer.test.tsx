@@ -403,6 +403,40 @@ describe('composer attachments', () => {
     expect(deletes()[0]?.path).toBe(`/api/attachments/${refFor(2, 'trace-2.gpx').id}`);
   });
 
+  it('gives the files back to the draft when the send fails (review: delete race)', async () => {
+    const { upload, uploads } = manualUploader();
+    let fail = (): void => undefined;
+    const held = new Promise<void>((_resolve, reject) => {
+      fail = () => {
+        reject(new TypeError('Failed to fetch'));
+      };
+    });
+    const requests = renderComposer(upload, 'ready', (path) =>
+      path.endsWith('/prompts') ? held : undefined,
+    );
+    typeInto(messageBox(), 'Voici la trace.');
+    pickFiles([file('trace-1.gpx')]);
+    await act(async () => {
+      uploads[0]!.resolve(refFor(1, 'trace-1.gpx'));
+      await Promise.resolve();
+    });
+    click(named<HTMLButtonElement>('button', 'Send')!);
+    await waitFor(() => requests.find((request) => request.path.endsWith('/prompts')));
+    expect(named<HTMLButtonElement>('button', 'Remove trace-1.gpx')!.disabled).toBe(true);
+
+    fail();
+    await waitFor(() => !named<HTMLButtonElement>('button', 'Remove trace-1.gpx')!.disabled);
+    expect(messageBox().value).toBe('Voici la trace.');
+    click(named<HTMLButtonElement>('button', 'Remove trace-1.gpx')!);
+    await waitFor(() =>
+      requests.some(
+        ({ method, path }) =>
+          method === 'DELETE' && path === `/api/attachments/${refFor(1, 'trace-1.gpx').id}`,
+      ),
+    );
+    expect(hasText('trace-1.gpx')).toBe(false);
+  });
+
   it('keeps the settings for when the agent has started (the runner announces them)', async () => {
     const { upload } = manualUploader();
     renderComposer(upload, 'provisioning');
