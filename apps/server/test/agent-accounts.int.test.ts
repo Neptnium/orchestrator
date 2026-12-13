@@ -580,6 +580,7 @@ describe('pasted keys and tokens', () => {
       .execute();
     expect(await test.api.json('PUT', path, { accountId: second.id })).toMatchObject({
       accountId: second.id,
+      accountSelectionSeq: session.lastSeq,
     });
     await expect(
       provider.apiKeyFor({ sessionId: session.id, driver: 'codex' }),

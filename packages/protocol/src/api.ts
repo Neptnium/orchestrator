@@ -260,6 +260,8 @@ export const SessionSummarySchema = z.object({
   ownerId: IdSchema.optional(),
   accountId: IdSchema.nullable().optional(),
   accountOrganizationId: IdSchema.nullable().optional(),
+  /** Event boundary of the last in-place credential change. */
+  accountSelectionSeq: z.int().nonnegative().optional(),
   name: z.string(),
   status: SessionStatusSchema,
   driver: AgentDriverIdSchema,

@@ -169,10 +169,16 @@ export function SessionComposer({
   });
 
   const driver = session?.driver;
+  const selectionSeq = session?.accountSelectionSeq ?? 0;
   const report = useMemo(
     () =>
-      driver === undefined || session?.accountId != null ? null : latestModelReport(events, driver),
-    [events, driver, session?.accountId],
+      driver === undefined
+        ? null
+        : latestModelReport(
+            events.filter((event) => event.seq > selectionSeq),
+            driver,
+          ),
+    [events, driver, selectionSeq],
   );
   const terminal = isTerminalSessionStatus(status);
   const queue = useMemo(

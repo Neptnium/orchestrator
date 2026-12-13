@@ -5033,7 +5033,7 @@ the current default. A session must finish its queued turns before switching.
 A CLI sign-in uses a volume selected when provisioning the sandbox, so a change
 of login requires a new sandbox. `GET /api/drivers` accepts optional
 `organizationId` and `accountId` to return the selected account's model
-catalog. Catalogs learned with an account are keyed by its ID.
+catalog. The project-scoped `GET /api/projects/:id/drivers?accountId=…` also applies project policies. Catalogs learned with an account are keyed by its ID. The session summary includes `accountSelectionSeq` so clients can ignore model reports from before the last switch.
 
 **Credentials and usage.** Pasted keys and tokens are encrypted using
 `ORCH_ENVIRONMENT_KEY` with the account ID as authenticated data. API keys

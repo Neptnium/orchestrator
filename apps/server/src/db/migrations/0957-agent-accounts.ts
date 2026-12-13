@@ -49,7 +49,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     alter table sessions
       add column agent_account_organization_id uuid references organizations(id) on delete set null,
       add column agent_account_id uuid,
-      add column agent_account_selected_by uuid;
+      add column agent_account_selected_by uuid,
+      add column agent_account_selection_seq integer not null default 0;
     update sessions s set agent_account_organization_id =
       coalesce((select p.organization_id from projects p where p.id = s.project_id), u.current_organization_id)
       from users u where s.owner_id = u.id;

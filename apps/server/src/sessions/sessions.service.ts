@@ -552,6 +552,7 @@ export class SessionsService {
         sandbox_id: sandboxId,
         agent_account_id: account?.id ?? null,
         agent_account_selected_by: current.owner_id,
+        agent_account_selection_seq: current.last_seq,
         agent_account_organization_id: scope.organizationId,
         driver: agent.driver,
         model: agent.model,
@@ -1110,6 +1111,7 @@ export class SessionsService {
         .set({
           agent_account_id: account.id,
           agent_account_selected_by: actor.id,
+          agent_account_selection_seq: session.last_seq,
           updated_at: sql<Date>`now()`,
         })
         .where('id', '=', sessionId)

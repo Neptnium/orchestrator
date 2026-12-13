@@ -55,6 +55,7 @@ export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
     ownerId: row.owner_id,
     name: row.name,
     accountOrganizationId: row.agent_account_organization_id,
+    accountSelectionSeq: row.agent_account_selection_seq,
     accountId: row.agent_account_selected_by === row.owner_id ? row.agent_account_id : null,
     status: row.status,
     driver: row.driver as AgentDriverId,

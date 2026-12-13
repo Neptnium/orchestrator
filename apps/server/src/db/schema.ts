@@ -360,6 +360,7 @@ export interface SessionsTable {
   codex_gateway_only: Generated<boolean | null>;
   agent_account_id: Generated<string | null>;
   agent_account_selected_by: Generated<string | null>;
+  agent_account_selection_seq: Generated<number>;
   agent_account_organization_id: Generated<string | null>;
   repo_url: string | null;
   model: Generated<string | null>;
