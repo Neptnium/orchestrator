@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { CheckRun, CombinedStatus } from '../git-host/git-host-provider.js';
 import {
   checksOccurrence,
+  ciOccurrence,
+  reviewStatesChanged,
   type PullRequestEventsAfter,
   type PullRequestEventsBefore,
   pullRequestEvents,
@@ -18,6 +20,8 @@ const nothing: PullRequestEventsBefore = {
   head_sha: null,
   checks_state: null,
   checks: [],
+  checks_pending: null,
+  ci_occurrence: null,
   reviews: [],
 };
 
@@ -52,10 +56,11 @@ function review(
   } as PullRequestReview;
 }
 
-/** The stored row after a reading: what the next reading compares with. */
+/** The stored row after a reading, as the sync writes it: what the next reading compares with. */
 function stored(
   after: PullRequestEventsAfter,
   checks: PullRequestCheck[],
+  previous?: PullRequestEventsBefore,
 ): PullRequestEventsBefore {
   return {
     number: after.number,
@@ -63,6 +68,8 @@ function stored(
     head_sha: after.head_sha,
     checks_state: after.checks_state,
     checks,
+    checks_pending: after.checksPending,
+    ci_occurrence: ciOccurrence(after) ?? previous?.ci_occurrence ?? null,
     reviews: after.reviews,
   };
 }
@@ -111,6 +118,36 @@ describe('pullRequestEvents', () => {
     // A push: the new head commit fails too.
     const pushed = { ...failed, head_sha: NEXT };
     expect(kinds(stored(failed, [check('failing')]), pushed)).toEqual([`ci.failed:${NEXT}:first`]);
+  });
+
+  it('shows a rerun that failed again between two readings, and not its resync', () => {
+    const failed = { ...open, checks_state: 'failing' as const, checksPending: false };
+    const rerun = { ...failed, checksKey: 'second' };
+    expect(kinds(stored(failed, [check('failing')]), rerun)).toEqual([`ci.failed:${HEAD}:second`]);
+    expect(kinds(stored(rerun, [check('failing')]), rerun)).toEqual([]);
+  });
+
+  it('knows a check ran from the full reading, not from the stored checks', () => {
+    // The stored checks are cut at 200: the one still running was not kept.
+    const before = {
+      ...stored({ ...open, checks_state: 'failing' }, [check('failing')]),
+      checks_pending: true,
+    };
+    const failed = { ...open, checks_state: 'failing' as const, checksPending: false };
+    expect(kinds(before, failed)).toEqual([`ci.failed:${HEAD}:first`]);
+  });
+
+  it('shows no CI event for a row stored before occurrences, on the same result', () => {
+    const failed = { ...open, checks_state: 'failing' as const, checksPending: false };
+    const legacy = {
+      ...stored(failed, [check('failing')]),
+      checks_pending: null,
+      ci_occurrence: null,
+    };
+    expect(kinds(legacy, failed)).toEqual([]);
+    expect(kinds(legacy, { ...failed, checks_state: 'passing' })).toEqual([
+      `ci.passed:${HEAD}:first`,
+    ]);
   });
 
   it('shows nothing about checks it did not read', () => {
@@ -206,6 +243,26 @@ describe('pullRequestEvents', () => {
       }),
     ).not.toBe(key);
     expect(checksOccurrence(null, null)).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it('tells when a review appeared or changed state', () => {
+    const before = stored({ ...open, reviews: [review('1', 'approved')] }, []);
+    expect(reviewStatesChanged(before, { ...open, reviews: [review('1', 'approved')] })).toBe(
+      false,
+    );
+    expect(
+      reviewStatesChanged(before, { ...open, reviews: [review('1', 'changes_requested')] }),
+    ).toBe(true);
+    expect(
+      reviewStatesChanged(before, {
+        ...open,
+        reviews: [review('1', 'approved'), review('2', 'commented')],
+      }),
+    ).toBe(true);
+    expect(reviewStatesChanged(before, { ...open, number: 8, reviews: [] })).toBe(false);
+    expect(
+      reviewStatesChanged(before, { ...open, number: 8, reviews: [review('1', 'approved')] }),
+    ).toBe(true);
   });
 
   it('compares another pull request with nothing', () => {

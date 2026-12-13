@@ -20,6 +20,7 @@ import type {
   AutomationRunReason,
   AutomationRunStatus,
   AutomationRunTrigger,
+  PullRequestReviewState,
   SessionAgentChoice,
   ProjectSettingsInput,
   ProjectSandboxImage,
@@ -639,6 +640,20 @@ export interface AutomationEventDeliveriesTable {
   created_at: GeneratedTimestamp;
 }
 
+/**
+ * The last state of each review of a pull request, per project, and how many
+ * times it requested changes (its episodes, which name the events).
+ */
+export interface AutomationReviewStatesTable {
+  project_id: string;
+  /** The pull request, as event ids name it: `<provider>:<owner>/<name>#<number>`. */
+  scope: string;
+  review_id: string;
+  state: PullRequestReviewState;
+  episode: number;
+  updated_at: GeneratedTimestamp;
+}
+
 /** The chain of each session an automation run created (loop prevention). */
 export interface AutomationSessionsTable {
   session_id: string;
@@ -670,6 +685,7 @@ export interface Database extends NotificationTables {
   automation_events: AutomationEventsTable;
   automation_event_deliveries: AutomationEventDeliveriesTable;
   automation_sessions: AutomationSessionsTable;
+  automation_review_states: AutomationReviewStatesTable;
   artifacts: ArtifactsTable;
   users: UsersTable;
   projects: ProjectsTable;

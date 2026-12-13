@@ -599,7 +599,9 @@ in id order, each under its row lock: a receipt in
 admitted under the rate limit (`recent_event_starts`, the
 admitted starts of the last hour). Event runs may overlap, so the unique
 index `automation_runs_active` leaves them out. `automation_sessions`
-keeps the chain of every session a run created; an event carries the chain
+keeps the chain of every session a run created; `automation_review_states`
+numbers each review's requests for changes per project and pull request, so a
+session that replaces a deleted one reads the same request; an event carries the chain
 of its session or run, and is never offered to an automation in it. The
 hourly `automations.retain` job deletes events and receipts after 30 days
 (`AUTOMATION_EVENT_RETENTION_DAYS`). Recording never fails its caller: an

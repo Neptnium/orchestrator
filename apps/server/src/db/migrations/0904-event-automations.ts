@@ -23,6 +23,14 @@ import { type Kysely, sql } from 'kysely';
  * - `automation_sessions`: the chain of each session an automation run
  *   created, kept as long as the session; existing sessions get theirs from
  *   the run history.
+ * - `pull_requests.checks_pending` and `ci_occurrence`: whether a check ran
+ *   at the last reading (from every check, not the 200 stored) and the last
+ *   completed CI result, so a rerun that finished between two readings is
+ *   an event and a resync is not.
+ * - `automation_review_states`: each review's last state per project and
+ *   pull request, and how many times it requested changes: a request is
+ *   named by that episode, so a session replacing a deleted one does not
+ *   see it as new (GitLab gives no submission time for it).
  *
  * @param db - Database to migrate.
  */
@@ -70,6 +78,21 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     create index automation_event_deliveries_created
       on automation_event_deliveries (created_at);
 
+    alter table pull_requests
+      add column checks_pending boolean,
+      add column ci_occurrence text;
+
+    create table automation_review_states (
+      project_id uuid not null references projects(id) on delete cascade,
+      scope text not null,
+      review_id text not null,
+      state text not null,
+      episode integer not null,
+      updated_at timestamptz not null default now(),
+      primary key (project_id, scope, review_id)
+    );
+    create index automation_review_states_updated on automation_review_states (updated_at);
+
     create table automation_sessions (
       session_id uuid primary key references sessions(id) on delete cascade,
       automation_id uuid not null,
@@ -92,7 +115,9 @@ export async function up(db: Kysely<unknown>): Promise<void> {
  */
 export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`
-    drop table automation_sessions, automation_event_deliveries, automation_events;
+    drop table automation_review_states, automation_sessions, automation_event_deliveries,
+      automation_events;
+    alter table pull_requests drop column ci_occurrence, drop column checks_pending;
     delete from automations where event_trigger is not null;
     delete from automation_runs where trigger = 'event';
     drop index automation_runs_active;

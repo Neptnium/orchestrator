@@ -8,6 +8,7 @@ import {
   type AutomationFailureReason,
   cutToLength,
   isKnownSourceControlProvider,
+  type PullRequestReview,
   MAX_AUTOMATION_EVENT_CHECKS,
   MAX_AUTOMATION_EVENT_ID_LENGTH,
   MAX_GIT_REF_LENGTH,
@@ -21,9 +22,11 @@ import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import {
+  type PullRequestEventSpec,
   type PullRequestEventsAfter,
   type PullRequestEventsBefore,
   pullRequestEvents,
+  reviewStatesChanged,
 } from '../pull-requests/pull-request-events.js';
 import { AUTOMATION_CLOCK, type AutomationClock } from './automation-schedules.service.js';
 
@@ -34,6 +37,12 @@ import { AUTOMATION_CLOCK, type AutomationClock } from './automation-schedules.s
  * minutes (a retried job) or not at all.
  */
 export const AUTOMATION_EVENT_RETENTION_DAYS = 30;
+
+/**
+ * Days a review's state is kept once it stopped changing. Long enough for
+ * any pull request still open to keep its requests for changes numbered.
+ */
+export const AUTOMATION_REVIEW_STATE_RETENTION_DAYS = 180;
 
 /** Most events, and most receipts, one `automations.retain` run deletes. */
 export const AUTOMATION_EVENT_PRUNE_LIMIT = 10_000;
@@ -138,10 +147,14 @@ export class AutomationEventsService {
    */
   async recordPullRequest(tx: Tx, input: PullRequestEventsInput): Promise<void> {
     const specs = pullRequestEvents(input.before, input.after);
-    if (specs.length === 0) return;
+    const reviewsMoved = reviewStatesChanged(input.before, input.after);
+    if (specs.length === 0 && !reviewsMoved) return;
     const session = await this.sessionOf(tx, input.sessionId);
     if (session?.project_id == null) return;
     const scope = `${input.provider}:${input.repository.owner}/${input.repository.name}#${String(input.after.number)}`;
+    const episodes = reviewsMoved
+      ? await this.trackReviews(tx, session.project_id, scope, input.after.reviews, specs)
+      : new Map<string, number>();
     const chain = await this.sessionChain(tx, session.id);
     const pullRequest: AutomationEvent['pullRequest'] = {
       number: input.after.number,
@@ -154,8 +167,16 @@ export class AutomationEventsService {
       baseBranch: branchOrNull(input.pull.baseRef),
     };
     for (const spec of specs) {
+      let key = spec.key;
+      if (spec.kind === 'pull_request.changes_requested') {
+        // Named at the project's level: the same request read by another
+        // session of the project (one that replaced a deleted one) is the same.
+        const episode = spec.review === null ? undefined : episodes.get(spec.review.id);
+        if (episode === undefined) continue;
+        key = `${spec.review?.id ?? ''}#${String(episode)}`;
+      }
       await this.record(tx, session.project_id, chain, {
-        id: automationEventId(spec.kind, scope, spec.key),
+        id: automationEventId(spec.kind, scope, key),
         kind: spec.kind,
         occurredAt: this.now().toISOString(),
         provider: providerOrNull(input.provider),
@@ -172,6 +193,82 @@ export class AutomationEventsService {
         failedRun: null,
       });
     }
+  }
+
+  /**
+   * Keeps the state of each review of a pull request at the project's level,
+   * and numbers the requests for changes of each review (its episodes).
+   *
+   * @remarks
+   * Only for a project that listens to `pull_request.changes_requested`. A
+   * candidate (a request the session's own readings show as new) is a new
+   * episode unless the project already saw this review request changes and
+   * not change since: a session replacing a deleted one, or a second session
+   * on the pull request, reads the same request with no submission time of
+   * its own on GitLab. A review first seen requesting changes outside a
+   * candidate (tracking just started) is recorded without an event.
+   *
+   * @param tx - The reading's transaction.
+   * @param projectId - The session's project.
+   * @param scope - The pull request, as event ids name it.
+   * @param reviews - Its reviews in this reading.
+   * @param specs - The events the reading shows.
+   * @returns The episode of each candidate that is a new request for changes.
+   */
+  private async trackReviews(
+    tx: Tx,
+    projectId: string,
+    scope: string,
+    reviews: readonly PullRequestReview[],
+    specs: readonly PullRequestEventSpec[],
+  ): Promise<Map<string, number>> {
+    const episodes = new Map<string, number>();
+    if ((await this.listenersOf(tx, projectId, 'pull_request.changes_requested')).length === 0) {
+      return episodes;
+    }
+    const candidates = new Set(
+      specs.flatMap((spec) =>
+        spec.kind === 'pull_request.changes_requested' && spec.review !== null
+          ? [spec.review.id]
+          : [],
+      ),
+    );
+    const stored = new Map(
+      (
+        await tx
+          .selectFrom('automation_review_states')
+          .select(['review_id', 'state', 'episode'])
+          .where('project_id', '=', projectId)
+          .where('scope', '=', scope)
+          .execute()
+      ).map((row) => [row.review_id, row]),
+    );
+    for (const review of reviews) {
+      const before = stored.get(review.id);
+      const requests = review.state === 'changes_requested';
+      const newRequest = requests && before?.state !== 'changes_requested';
+      const episode = (before?.episode ?? 0) + (newRequest ? 1 : 0);
+      if (newRequest && candidates.has(review.id)) episodes.set(review.id, episode);
+      if (before?.state === review.state) continue;
+      await tx
+        .insertInto('automation_review_states')
+        .values({
+          project_id: projectId,
+          scope,
+          review_id: review.id,
+          state: review.state,
+          episode,
+        })
+        .onConflict((conflict) =>
+          conflict.columns(['project_id', 'scope', 'review_id']).doUpdateSet({
+            state: review.state,
+            episode,
+            updated_at: sql<Date>`now()`,
+          }),
+        )
+        .execute();
+    }
+    return episodes;
   }
 
   /**
@@ -262,9 +359,20 @@ export class AutomationEventsService {
    */
   async prune(): Promise<number> {
     let deleted = 0;
-    for (const [table, columns] of [
-      ['automation_events', 'project_id, id'],
-      ['automation_event_deliveries', 'automation_id, event_id'],
+    for (const [table, columns, time, days] of [
+      ['automation_events', 'project_id, id', 'created_at', AUTOMATION_EVENT_RETENTION_DAYS],
+      [
+        'automation_event_deliveries',
+        'automation_id, event_id',
+        'created_at',
+        AUTOMATION_EVENT_RETENTION_DAYS,
+      ],
+      [
+        'automation_review_states',
+        'project_id, scope, review_id',
+        'updated_at',
+        AUTOMATION_REVIEW_STATE_RETENTION_DAYS,
+      ],
     ] as const) {
       let count = 0;
       while (count < AUTOMATION_EVENT_PRUNE_LIMIT) {
@@ -272,7 +380,7 @@ export class AutomationEventsService {
         const { rows } = await sql<{ one: number }>`
           delete from ${sql.table(table)} where (${sql.raw(columns)}) in (
             select ${sql.raw(columns)} from ${sql.table(table)}
-            where created_at < now() - make_interval(days => ${AUTOMATION_EVENT_RETENTION_DAYS})
+            where ${sql.ref(time)} < now() - make_interval(days => ${days})
             limit ${batch}
             for update skip locked
           )
@@ -309,18 +417,7 @@ export class AutomationEventsService {
       });
       return;
     }
-    // An archived project's automations rest, as its schedules do.
-    const listeners = await tx
-      .selectFrom('automations')
-      .innerJoin('projects', 'projects.id', 'automations.project_id')
-      .select('automations.id')
-      .where('automations.project_id', '=', projectId)
-      .where('projects.archived_at', 'is', null)
-      .where('automations.enabled', '=', true)
-      .where('automations.event_trigger', 'is not', null)
-      .where(sql<boolean>`automations.event_trigger -> 'events' ? ${event.kind}`)
-      .orderBy('automations.id')
-      .execute();
+    const listeners = await this.listenersOf(tx, projectId, event.kind);
     if (listeners.length === 0) return;
     const inserted = await tx
       .insertInto('automation_events')
@@ -329,7 +426,7 @@ export class AutomationEventsService {
         project_id: projectId,
         kind: event.kind,
         chain: JSON.stringify(chain),
-        listeners: JSON.stringify(listeners.map(({ id }) => id)),
+        listeners: JSON.stringify(listeners),
         detail: JSON.stringify(parsed.data),
       })
       .onConflict((conflict) => conflict.columns(['project_id', 'id']).doNothing())
@@ -341,6 +438,33 @@ export class AutomationEventsService {
       { projectId, eventId: event.id },
       { db: tx, singletonKey: `${projectId}:${event.id}` },
     );
+  }
+
+  /**
+   * The enabled automations of a project, not archived, that listen to an event kind.
+   * @param tx - The caller's transaction.
+   * @param projectId - The project.
+   * @param kind - The event kind.
+   * @returns Their ids, in order.
+   */
+  private async listenersOf(
+    tx: Tx,
+    projectId: string,
+    kind: AutomationEventKind,
+  ): Promise<string[]> {
+    // An archived project's automations rest, as its schedules do.
+    const rows = await tx
+      .selectFrom('automations')
+      .innerJoin('projects', 'projects.id', 'automations.project_id')
+      .select('automations.id')
+      .where('automations.project_id', '=', projectId)
+      .where('projects.archived_at', 'is', null)
+      .where('automations.enabled', '=', true)
+      .where('automations.event_trigger', 'is not', null)
+      .where(sql<boolean>`automations.event_trigger -> 'events' ? ${kind}`)
+      .orderBy('automations.id')
+      .execute();
+    return rows.map(({ id }) => id);
   }
 
   private sessionOf(tx: Tx, sessionId: string): Promise<EventSession | undefined> {

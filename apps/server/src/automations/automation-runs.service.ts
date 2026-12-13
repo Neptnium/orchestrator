@@ -442,15 +442,13 @@ export class AutomationRunsService {
   }
 
   /**
-   * Follows a running run's session and records its failure, if it failed.
+   * Follows a running run's session (`followAutomationRun` records a failure).
    * @param tx - Transaction holding the run lock.
    * @param run - The running run.
    * @returns The run's state after following its session.
    */
-  private async follow(tx: Tx, run: RunRow): Promise<AutomationRunOutcome['status']> {
-    const status = await followAutomationRun(tx, run, this.now);
-    if (status === 'failed') await this.events.recordRunFailed(tx, run.id);
-    return status;
+  private follow(tx: Tx, run: RunRow): Promise<AutomationRunOutcome['status']> {
+    return followAutomationRun(tx, run, this.now, this.events);
   }
 
   private async previousRunIsActive(tx: Tx, run: RunRow): Promise<boolean> {

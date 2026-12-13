@@ -519,6 +519,8 @@ export class PullRequestsService {
           : linkColumns(link.pull.number, origin, copy, now)),
         host: link.host,
         linked_at: same ? (before.linked_at ?? now) : now,
+        // Another pull request: its CI is compared with nothing stored.
+        ...(same ? {} : { checks_pending: null, ci_occurrence: null }),
         repo_owner: link.repository.owner,
         repo_name: link.repository.name,
         repository_checked_at: now,
@@ -551,6 +553,8 @@ export class PullRequestsService {
             head_sha: before?.state == null ? null : before.head_sha,
             checks_state: null,
             checks: [],
+            checks_pending: null,
+            ci_occurrence: null,
             reviews: [],
           },
           after: {

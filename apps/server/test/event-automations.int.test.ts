@@ -21,7 +21,10 @@ import {
 import { sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AutomationEventsService } from '../src/automations/automation-events.service.js';
-import { EMPTY_PROMPT_MESSAGE } from '../src/automations/automation-runs.service.js';
+import {
+  AutomationRunsService,
+  EMPTY_PROMPT_MESSAGE,
+} from '../src/automations/automation-runs.service.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { EventLogService } from '../src/events/event-log.service.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
@@ -424,6 +427,10 @@ describe('event triggers', () => {
     fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
     await syncNow(session.id);
     await syncNow(session.id);
+    // And again, finished before the next reading: failing then, failing now.
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+    await syncNow(session.id);
+    await syncNow(session.id);
     fake.addReview(pull, { user: 'reviewer', state: 'CHANGES_REQUESTED', body: 'Please fix' });
     await syncNow(session.id);
     merge(pull);
@@ -437,6 +444,7 @@ describe('event triggers', () => {
       'pull_request.review_requested',
       'ci.failed',
       'ci.passed',
+      'ci.failed',
       'ci.failed',
       'pull_request.changes_requested',
       'pull_request.merged',
@@ -452,7 +460,7 @@ describe('event triggers', () => {
     }
     const failed = runs[2];
     expect(failed?.event).toMatchObject({ failingChecks: ['build'] });
-    expect(runs[5]?.event?.review).toMatchObject({ author: 'reviewer' });
+    expect(runs[6]?.event?.review).toMatchObject({ author: 'reviewer' });
     expect(new Set(runs.map((run) => run.event?.id)).size).toBe(runs.length);
 
     const started = await waitFor(async () => {
@@ -750,5 +758,48 @@ describe('event triggers', () => {
     await quiesce();
     expect(await eventRunsOf(creator.id)).toEqual([]);
     expect((await eventRunsOf(watcher.id)).map((r) => r.event?.session?.id)).toEqual([created.id]);
+  });
+
+  // Last: it stops the run tracker, so a deletion is the first to read the run.
+  it('record the failure of a run whose session is deleted before the tracker reads it', async () => {
+    const project = await newProject();
+    const source = AutomationSchema.parse(
+      await api.json(
+        'POST',
+        `/api/projects/${project.id}/automations`,
+        {
+          name: 'Deleted session',
+          prompt: 'Work.',
+          schedule: { cron: '0 6 * * *', timeZone: 'UTC' },
+          agent: { driver: 'fake' },
+          enabled: false,
+        },
+        [201],
+      ),
+    );
+    const listener = await createAutomation(project.id, { events: ['automation.run_failed'] });
+    const run = await manual(source.id);
+    const running = await waitFor(async () => {
+      const found = (await runsOf(source.id)).find((r) => r.id === run.id);
+      return found?.status === 'running' ? found : undefined;
+    }, 'the run to start');
+    await server.app.get(AutomationRunsService).stop();
+    const sessionId = running.sessionId ?? '';
+    await db.transaction().execute(async (tx) => {
+      await server.app.get(EventLogService).appendServerEvent(tx, sessionId, {
+        type: 'session.failed',
+        payload: { reason: 'provision_failed', message: 'No image' },
+      });
+    });
+    expect((await api.request('DELETE', `/api/sessions/${sessionId}`)).status).toBe(204);
+    await quiesce();
+    expect((await runsOf(source.id)).find((r) => r.id === run.id)).toMatchObject({
+      status: 'failed',
+      reason: 'session_failed',
+    });
+    const started = await eventRunsOf(listener.id);
+    expect(started.map((r) => r.event?.failedRun)).toEqual([
+      expect.objectContaining({ runId: run.id, reason: 'session_failed' }),
+    ]);
   });
 });

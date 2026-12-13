@@ -59,7 +59,7 @@ import {
   toPullRequestCopy,
   UnusablePullRequestError,
 } from './pull-request-mapping.js';
-import { checksOccurrence } from './pull-request-events.js';
+import { checksOccurrence, ciOccurrence } from './pull-request-events.js';
 import { errorBackoffMs, syncPeriodMs, unservedRetryMs } from './pull-request-schedule.js';
 import type { PullRequestPart, PullRequestRow, PullRequestsTable } from './pull-request-tables.js';
 import {
@@ -1025,24 +1025,31 @@ export class PullRequestSyncService {
     // Event automations, decided against the locked row like the changes. A
     // superseded reading records them too: the copy it stored is what the
     // next reading compares with, and each event names the head it saw.
+    const after = {
+      number,
+      state: copy.state,
+      head_sha: copy.head_sha,
+      checks_state: copy.checks_state,
+      checksPending: pr.checks.pending,
+      checksKey: checksOccurrence(snapshot.checkRuns, snapshot.status),
+      updatedAt: copy.host_updated_at.toISOString(),
+      reviews: copy.reviews,
+    };
     await this.automationEvents.recordPullRequest(tx, {
       sessionId: session.id,
       provider: read.host,
       repository: read.repository,
       before: row,
-      after: {
-        number,
-        state: copy.state,
-        head_sha: copy.head_sha,
-        checks_state: copy.checks_state,
-        checksPending: pr.checks.pending,
-        checksKey: checksOccurrence(snapshot.checkRuns, snapshot.status),
-        updatedAt: copy.host_updated_at.toISOString(),
-        reviews: copy.reviews,
-      },
+      after,
       pull: { url: copy.url, title: copy.title, headRef: copy.head_ref, baseRef: copy.base_ref },
       failingChecks: pr.checks.failing.map((check) => check.name),
     });
+    // What the next reading compares with: a completed result is kept until
+    // another one; another pull request starts from none.
+    const ci = ciOccurrence(after);
+    patch.checks_pending = pr.checks.pending;
+    if (ci !== null) patch.ci_occurrence = ci;
+    else if (row.number !== number) patch.ci_occurrence = null;
 
     // "Since the checks last passed", "since it last merged cleanly".
     if (copy.checks_state === 'passing') memory.ciFixAttempts = 0;

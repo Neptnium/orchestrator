@@ -26,8 +26,15 @@ export interface PullRequestEventsBefore {
   head_sha: string | null;
   /** Combined state of its checks, or null. */
   checks_state: ChecksState | null;
-  /** Its checks, as stored. */
+  /** Its checks, as stored (at most `MAX_PULL_REQUEST_CHECKS`). */
   checks: readonly PullRequestCheck[];
+  /**
+   * Whether some check of the head commit had not finished at the last
+   * reading, from every check read; null before the first such reading.
+   */
+  checks_pending: boolean | null;
+  /** The last completed CI occurrence ({@link ciOccurrence}); null before the first. */
+  ci_occurrence: string | null;
   /** Its reviews, as stored. */
   reviews: readonly PullRequestReview[];
 }
@@ -59,9 +66,11 @@ export interface PullRequestEventSpec {
   /**
    * What names this occurrence within the pull request, the same at every
    * reading of it: the head commit and the checks that ran of CI events, the
-   * head commit and the host's update time of a review request, the review
-   * and its submission time of a change request; empty for events a pull
-   * request has once (opened, merged).
+   * head commit and the host's update time of a review request; empty for
+   * events a pull request has once (opened, merged). A change request's
+   * key here (the review and its submission time) only tells it from the
+   * session's earlier readings: the server names it by the review and its
+   * episode, kept at the project's level (`automation_review_states`).
    */
   key: string;
   /** The review that requested changes, for `pull_request.changes_requested`. */
@@ -93,13 +102,53 @@ export function checksOccurrence(
 }
 
 /**
+ * Tells whether a reading changed the state of a review, or linked another
+ * pull request: the server then updates what it keeps about its reviews.
+ *
+ * @param before - The stored row.
+ * @param after - The reading.
+ * @returns True when a review appeared or changed state, or the pull request is another.
+ */
+export function reviewStatesChanged(
+  before: PullRequestEventsBefore,
+  after: PullRequestEventsAfter,
+): boolean {
+  if (before.number !== after.number) return after.reviews.length > 0;
+  const states = new Map(before.reviews.map((review) => [review.id, review.state]));
+  return after.reviews.some((review) => states.get(review.id) !== review.state);
+}
+
+/**
+ * Names the CI result of a reading once every check of its head commit has
+ * finished: the result, the head commit and the checks that ran.
+ *
+ * @param after - The reading.
+ * @returns `ci.failed:<head>:<checks>` or `ci.passed:…`; null while a check
+ *   runs, when checks were not read, or when there is no result (no check).
+ */
+export function ciOccurrence(after: PullRequestEventsAfter): string | null {
+  if (after.checksPending !== false || after.head_sha === null) return null;
+  const kind =
+    after.checks_state === 'failing'
+      ? 'ci.failed'
+      : after.checks_state === 'passing'
+        ? 'ci.passed'
+        : null;
+  return kind === null ? null : `${kind}:${after.head_sha}:${after.checksKey ?? ''}`;
+}
+
+/**
  * Tells which automation events a reading of a session's pull request shows.
  *
  * @remarks
  * A reading of another pull request than the stored one (a new link) is
  * compared with nothing. `ci.failed` and `ci.passed` need every check of
- * the head commit finished, and are shown again only for another head
- * commit or after the checks changed state on it (a rerun that passed).
+ * the head commit finished, and are shown for each completed occurrence
+ * ({@link ciOccurrence}) other than the stored one: a resync reads the same
+ * one, a rerun that finished between two readings is another. A row without
+ * a stored occurrence (stored before occurrences were) shows one only when
+ * the result changed since its last reading, which was complete by its
+ * stored pending flag, else by its stored checks.
  * `pull_request.changes_requested` is shown once per review that requests
  * changes, and again when the same reviewer requests changes again (GitLab
  * keeps one review per reviewer: a new request has a new first-seen time).
@@ -120,13 +169,22 @@ export function pullRequestEvents(
     events.push({ kind, key, review: null });
   };
 
-  if (after.checksPending === false && after.head_sha !== null) {
-    const wasComplete = !before.checks.some((check) => check.state === 'pending');
-    const settled = (state: ChecksState) =>
-      sameHead && before.checks_state === state && wasComplete;
-    const checks = `${head}:${after.checksKey ?? ''}`;
-    if (after.checks_state === 'failing' && !settled('failing')) event('ci.failed', checks);
-    if (after.checks_state === 'passing' && !settled('passing')) event('ci.passed', checks);
+  const ci = ciOccurrence(after);
+  if (ci !== null) {
+    const kind = after.checks_state === 'failing' ? 'ci.failed' : 'ci.passed';
+    let shown: boolean;
+    if (linked) {
+      shown = true;
+    } else if (before.ci_occurrence !== null) {
+      shown = ci !== before.ci_occurrence;
+    } else {
+      const wasComplete =
+        before.checks_pending === null
+          ? !before.checks.some((check) => check.state === 'pending')
+          : !before.checks_pending;
+      shown = !(sameHead && before.checks_state === after.checks_state && wasComplete);
+    }
+    if (shown) event(kind, `${head}:${after.checksKey ?? ''}`);
   }
   const open = after.state === 'open' || after.state === 'draft';
   if (linked && open) event('pull_request.opened', '');

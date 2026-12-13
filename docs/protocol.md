@@ -6290,17 +6290,17 @@ of a schedule. Its trigger (`AutomationEventTrigger`):
 }
 ```
 
-| `events` item                    | Recorded when                                                                                                                                                                        | Event id                                                        |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| `ci.failed`                      | a reading of a session's pull (or merge) request finds every check of its head commit finished, and some failed, while the stored copy did not (another head, or the checks changed) | `ci.failed:<provider>:<repo>#<n>:<head>:<checks>`               |
-| `ci.passed`                      | the same, every check passed                                                                                                                                                         | `ci.passed:<provider>:<repo>#<n>:<head>:<checks>`               |
-| `pull_request.opened`            | a pull request is linked to the session (opened by the agent or the user, or found on its branch) while open or draft                                                                | `pull_request.opened:<provider>:<repo>#<n>`                     |
-| `pull_request.review_requested`  | it is ready for review: linked open (not a draft), or a draft marked ready                                                                                                           | `…review_requested:<provider>:<repo>#<n>:<head>:<updated>`      |
-| `pull_request.changes_requested` | a review that requests changes appears (on the git host, or a built-in review)                                                                                                       | `…changes_requested:<provider>:<repo>#<n>:<review>@<submitted>` |
-| `pull_request.merged`            | it is merged (also when it is linked already merged)                                                                                                                                 | `pull_request.merged:<provider>:<repo>#<n>`                     |
-| `session.finished`               | a worker session of the project reaches `stopped`                                                                                                                                    | `session.finished:<session>`                                    |
-| `session.failed`                 | a worker session of the project reaches `failed` or `crashed`                                                                                                                        | `session.failed:<session>`                                      |
-| `automation.run_failed`          | a run of an automation of the project becomes `failed` (`session_not_created`, `session_failed`, `turn_failed`)                                                                      | `automation.run_failed:<run>`                                   |
+| `events` item                    | Recorded when                                                                                                                                                                                                         | Event id                                                      |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `ci.failed`                      | a reading of a session's pull (or merge) request finds every check of its head commit finished, and some failed, and this result is not the last one stored (`pull_requests.ci_occurrence`: another head, or a rerun) | `ci.failed:<provider>:<repo>#<n>:<head>:<checks>`             |
+| `ci.passed`                      | the same, every check passed                                                                                                                                                                                          | `ci.passed:<provider>:<repo>#<n>:<head>:<checks>`             |
+| `pull_request.opened`            | a pull request is linked to the session (opened by the agent or the user, or found on its branch) while open or draft                                                                                                 | `pull_request.opened:<provider>:<repo>#<n>`                   |
+| `pull_request.review_requested`  | it is ready for review: linked open (not a draft), or a draft marked ready                                                                                                                                            | `…review_requested:<provider>:<repo>#<n>:<head>:<updated>`    |
+| `pull_request.changes_requested` | a review that requests changes appears (on the git host, or a built-in review)                                                                                                                                        | `…changes_requested:<provider>:<repo>#<n>:<review>#<episode>` |
+| `pull_request.merged`            | it is merged (also when it is linked already merged)                                                                                                                                                                  | `pull_request.merged:<provider>:<repo>#<n>`                   |
+| `session.finished`               | a worker session of the project reaches `stopped`                                                                                                                                                                     | `session.finished:<session>`                                  |
+| `session.failed`                 | a worker session of the project reaches `failed` or `crashed`                                                                                                                                                         | `session.failed:<session>`                                    |
+| `automation.run_failed`          | a run of an automation of the project becomes `failed` (`session_not_created`, `session_failed`, `turn_failed`), whoever reads it first (the tracker, an admission, or the deletion of its session)                   | `automation.run_failed:<run>`                                 |
 
 `<repo>` is `owner/name` as the provider names it; an id longer than 400
 characters has its scope replaced by its SHA-256. The last part names the
@@ -6308,10 +6308,14 @@ occurrence, the same at every reading of it, so a resync or a redelivery
 finds the same id and a new occurrence gets a new one: `<checks>` is a
 digest of the check runs' ids and the commit statuses' report times
 (`checksOccurrence`: a rerun on the same head commit that fails again is
-another event), `<updated>` the host's last change time, `<submitted>` the
-review's submission time (on GitLab, one review per reviewer, the time its
-state was first seen: a reviewer who requests changes again after an
-approval is another event). "Review requested" is the
+another event, even when it finished between two readings; whether a check
+still ran is read from every check, not from the 200 a copy keeps),
+`<updated>` the host's last change time, `<episode>` how many times the
+review requested changes, counted per project and pull request
+(`automation_review_states`): a reviewer who requests changes again after
+an approval is another event (GitLab keeps one review per reviewer, with no
+submission time), and a session that replaces a deleted one, or a second
+session on the pull request, finds the same episode. "Review requested" is the
 pull request becoming ready for review: the server does not read the
 reviewers a pull request asks for.
 

@@ -94,6 +94,14 @@ export interface PullRequestsTable {
   state: PullRequestState | null;
   checks_state: ChecksState | null;
   review_state: ReviewState | null;
+  /**
+   * Whether some check of the head commit had not finished at the last
+   * reading, from every check read (the stored `checks` keep at most 200);
+   * null before the first such reading.
+   */
+  checks_pending: boolean | null;
+  /** The last completed CI occurrence (`ciOccurrence`), for event automations; null before the first. */
+  ci_occurrence: string | null;
   /** A superseded read updated the copy before reviews could act on the change. */
   review_change_pending: Generated<boolean>;
   mergeability: Mergeability | null;

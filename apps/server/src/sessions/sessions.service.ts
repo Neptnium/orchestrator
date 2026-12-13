@@ -41,6 +41,7 @@ import {
 } from '@app/protocol';
 import { sql, type UpdateObject } from 'kysely';
 import type { z } from 'zod';
+import { AutomationEventsService } from '../automations/automation-events.service.js';
 import { followAutomationRun } from '../automations/automation-outcome.js';
 import {
   AUTOMATION_CLOCK,
@@ -173,6 +174,7 @@ function attachBranches(
 export class SessionsService {
   constructor(
     @Inject(AUTOMATION_CLOCK) private readonly automationClock: AutomationClock,
+    @Inject(AutomationEventsService) private readonly automationEvents: AutomationEventsService,
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
@@ -1003,7 +1005,10 @@ export class SessionsService {
         .forUpdate()
         .executeTakeFirst();
       // Preserve the prompt outcome before session deletion cascades to its events.
-      if (activeRun !== undefined) await followAutomationRun(tx, activeRun, this.automationClock);
+      // A failure is recorded for event automations before the session goes.
+      if (activeRun !== undefined) {
+        await followAutomationRun(tx, activeRun, this.automationClock, this.automationEvents);
+      }
       await tx.deleteFrom('sessions').where('id', '=', sessionId).execute();
       await this.blobCleanup.enqueue(tx, `sessions/${sessionId}`);
       if (sandboxId !== null && lastUser) {
