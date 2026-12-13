@@ -48,6 +48,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'session.recovery',
     'artifacts',
     'orchestrator.tools',
+    ...(process.platform === 'linux' ? ['preview'] : []),
   ]);
   const sessionId = randomUUID();
   await h.attach(sessionId);
