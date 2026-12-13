@@ -21,12 +21,17 @@ export interface HealthStatus {
  *   server that would recover on its own.
  * - `GET /api/health/ready`: the server can serve: Postgres answers within
  *   {@link READINESS_TIMEOUT_MS} and every migration this build knows is
- *   applied. The compose healthcheck uses it.
+ *   applied. The compose healthcheck uses it. Probes share one database
+ *   check at a time, and Postgres itself cancels a check that waits past the
+ *   deadline (on a lock, say), so probes never pile up on the pool that the
+ *   application's requests use.
  * - `GET /api/health`: the readiness check, kept for existing clients.
  */
 @Controller('api/health')
 export class HealthController {
   private readonly migrations = Object.keys(MIGRATIONS);
+  /** The database check in progress, which every probe arriving meanwhile waits for. */
+  private checking: Promise<string[]> | null = null;
 
   constructor(@Inject(DATABASE) private readonly db: Db) {}
 
@@ -71,7 +76,10 @@ export class HealthController {
     });
     let pending: string[] | 'timeout';
     try {
-      pending = await Promise.race([this.pendingMigrations(), timeout]);
+      this.checking ??= this.pendingMigrations().finally(() => {
+        this.checking = null;
+      });
+      pending = await Promise.race([this.checking, timeout]);
     } catch {
       throw new ServiceUnavailableException('Database unavailable');
     } finally {
@@ -88,13 +96,17 @@ export class HealthController {
    * @returns Their names; empty when the schema is up to date.
    * @throws Error when the database cannot be queried.
    */
-  private async pendingMigrations(): Promise<string[]> {
-    const { rows } = await sql<{ name: string | null }>`
-      select to_regclass('kysely_migration')::text as name
-    `.execute(this.db);
-    if (rows[0]?.name === null || rows[0]?.name === undefined) return this.migrations;
-    const applied = await sql<{ name: string }>`select name from kysely_migration`.execute(this.db);
-    const names = new Set(applied.rows.map(({ name }) => name));
-    return this.migrations.filter((name) => !names.has(name));
+  private pendingMigrations(): Promise<string[]> {
+    return this.db.transaction().execute(async (tx) => {
+      // Lock waits included: a check stuck behind a maintenance lock ends here.
+      await sql`set local statement_timeout = ${sql.lit(READINESS_TIMEOUT_MS)}`.execute(tx);
+      const { rows } = await sql<{ name: string | null }>`
+        select to_regclass('kysely_migration')::text as name
+      `.execute(tx);
+      if (rows[0]?.name === null || rows[0]?.name === undefined) return this.migrations;
+      const applied = await sql<{ name: string }>`select name from kysely_migration`.execute(tx);
+      const names = new Set(applied.rows.map(({ name }) => name));
+      return this.migrations.filter((name) => !names.has(name));
+    });
   }
 }

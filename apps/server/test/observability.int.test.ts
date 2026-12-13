@@ -216,4 +216,35 @@ describe('health probes', () => {
       await client.end();
     }
   });
+
+  it('keeps probes from piling up behind a lock on the migrations table', async () => {
+    const locker = new pg.Client({ connectionString: database.url });
+    const observer = new pg.Client({ connectionString: database.url });
+    await locker.connect();
+    await observer.connect();
+    const lockWaits = async (): Promise<number> => {
+      const { rows } = await observer.query<{ n: number }>(
+        `select count(*)::int as n from pg_stat_activity
+         where datname = current_database() and wait_event_type = 'Lock'`,
+      );
+      return rows[0]?.n ?? 0;
+    };
+    try {
+      await locker.query('begin');
+      await locker.query('lock table kysely_migration in access exclusive mode');
+      const probes = await Promise.all(
+        Array.from({ length: 4 }, () => fetch(`${server.url}/api/health/ready`)),
+      );
+      expect(probes.map((probe) => probe.status)).toEqual([503, 503, 503, 503]);
+      expect(await lockWaits()).toBeLessThanOrEqual(1);
+      expect((await fetch(`${server.url}/api/health/live`)).status).toBe(200);
+      // Postgres cancels the waiting check at the deadline: nothing stays queued.
+      await waitFor(async () => ((await lockWaits()) === 0 ? true : undefined), 'no lock wait');
+      await locker.query('rollback');
+      expect((await fetch(`${server.url}/api/health/ready`)).status).toBe(200);
+    } finally {
+      await locker.end();
+      await observer.end();
+    }
+  });
 });

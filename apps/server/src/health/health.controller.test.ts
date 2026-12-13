@@ -44,4 +44,31 @@ describe('HealthController', () => {
       await db.destroy();
     }
   });
+
+  it('shares one database check between probes, however many arrive while it waits', async () => {
+    const sockets = new Set<Socket>();
+    const silent = createServer((socket) => {
+      sockets.add(socket);
+      socket.on('error', () => undefined);
+    });
+    await new Promise<void>((resolve) => {
+      silent.listen(0, '127.0.0.1', resolve);
+    });
+    const { port } = silent.address() as { port: number };
+    // A pool as large as the server's: every probe could take a connection.
+    const db = createDatabase(`postgres://orch:unused@127.0.0.1:${port.toString()}/none`, 10);
+    const health = new HealthController(db);
+    try {
+      const probes = Array.from({ length: 5 }, () => health.ready());
+      for (const probe of probes) await expect(probe).rejects.toThrow('Database unavailable');
+      // Probes after the deadline, while the first check still waits.
+      await expect(health.ready()).rejects.toThrow('Database unavailable');
+      await expect(health.check()).rejects.toThrow('Database unavailable');
+      expect(sockets.size).toBe(1);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => silent.close(resolve));
+      await db.destroy();
+    }
+  }, 15_000);
 });
