@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click, focused } from '../../../test/dom';
-import { CREATED_SESSION_ID, project } from '../../../test/fixtures/v2';
+import { CREATED_SESSION_ID, project, workers } from '../../../test/fixtures/v2';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { json } from '../../../test/fixtures/v2/responses';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
@@ -117,6 +117,59 @@ describe('project pages of other features', () => {
       projectId: project.id,
       role: 'worker',
       title: 'Web easy : la hotte du père Noël',
+    });
+  });
+
+  it('submits the selected sandbox session from the project task form', async () => {
+    const source = workers[0]!.summary;
+    const ownerId = '729704ac-aa6c-416e-8ee8-e4f725604ebc';
+    const { router, requests } = await renderApp({
+      route: `/projects/${project.id}/board`,
+      respond(request) {
+        if (request.pathname === '/api/auth/me') {
+          return json(200, {
+            id: ownerId,
+            email: 'owner@example.test',
+            createdAt: source.createdAt,
+          });
+        }
+        if (request.pathname === '/api/sessions' && request.method === 'GET') {
+          return json(200, [
+            {
+              ...source,
+              ownerId,
+              projectId: project.id,
+              status: 'ready',
+              title: 'Primary session',
+            },
+            {
+              ...source,
+              id: CREATED_SESSION_ID,
+              ownerId: '4a043afd-da8f-4efb-9785-3ac3ea267245',
+              projectId: project.id,
+              status: 'ready',
+              title: 'Another owner',
+            },
+          ]);
+        }
+      },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    const sandbox = await waitFor(() =>
+      document.querySelector<HTMLSelectElement>('[role="dialog"] select'),
+    );
+    expect(sandbox.value).toBe('');
+    expect([...sandbox.options].map((option) => option.textContent)).toEqual([
+      'New sandbox',
+      'Run in the sandbox of Primary session',
+    ]);
+    sandbox.value = source.id;
+    sandbox.dispatchEvent(new Event('change', { bubbles: true }));
+    typeInto(field('Task')!, 'Share the checkout');
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    expect(requests.find((request) => request.method === 'POST')?.body).toMatchObject({
+      shareSandboxWithSessionId: source.id,
     });
   });
 

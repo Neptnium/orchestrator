@@ -20,7 +20,7 @@ export interface RuntimeHarness {
   root: string;
   /** Sends a command; returns how the runtime answered it. */
   command(
-    command: Exclude<RunnerCommand, { kind: 'session.attach' }>,
+    command: Exclude<RunnerCommand, { kind: 'session.attach' | 'sandbox.sleep' }>,
   ): Promise<{ acked: boolean; rejected: string | null }>;
   prompt(text?: string): Promise<void>;
   cleanup(): Promise<void>;

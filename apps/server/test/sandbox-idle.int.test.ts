@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
   RUNNER_WS_PATH,
+  SANDBOX_WAKE_SESSION_ENV,
+  SHARED_SANDBOX_CAPABILITY,
   SANDBOX_WAKE_ATTEMPT_ENV,
   type CreateSessionRequest,
   type EventBody,
@@ -45,6 +47,7 @@ beforeAll(async () => {
   database = await createTestDatabase();
   for (let replica = 0; replica < 2; replica++) {
     const config = testConfig(database.url, {
+      ORCH_MAX_SESSIONS_PER_SANDBOX: '2',
       ORCH_SANDBOX_IDLE_STOP_MINUTES: '1',
       ORCH_MONITOR_INTERVAL_MS: '60000',
     });
@@ -93,7 +96,7 @@ async function attached(name: string, choice: Partial<CreateSessionRequest> = {}
   const oldToken = provider.tokenOf(sandboxId);
   const runner = new FakeRunner(servers[0]!.url, sandboxId, oldToken);
   runners.push(runner);
-  await runner.connect([], ['sandbox.sleep', 'command.receipts']);
+  await runner.connect([], ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY]);
   await runner.nextCommand('session.attach');
   await runner.emit(session.id, 2, [
     {
@@ -536,4 +539,167 @@ it('allows recovery to attach a retained workspace during wake when the runner b
   ]);
   await tickBoth();
   expect((await sandbox(sandboxId)).status).toBe('running');
+});
+
+async function createProject(name: string): Promise<string> {
+  const { id } = await api.json<{ id: string }>('POST', '/api/projects', {
+    name,
+    repoUrl: 'https://example.com/team/shared.git',
+    defaultBranch: 'main',
+  });
+  return id;
+}
+
+const ready = {
+  type: 'session.ready',
+  payload: { workdir: '/data/workspace/test', driver: 'fake', runnerVersion: 'test' },
+} satisfies EventBody;
+
+it('serializes competing joins across servers, then stops one session without stopping the others', async () => {
+  const projectId = await createProject('shared running');
+  const first = await attached('shared primary', { projectId });
+  const remote = new ApiClient(servers[1]!.url);
+  await remote.login();
+  const projectElsewhere = await createProject('another project');
+  const body = { name: 'shared worker', projectId, shareSandboxWithSessionId: first.id };
+  expect(
+    (await api.request('POST', '/api/sessions', { ...body, projectId: projectElsewhere })).status,
+  ).toBe(404);
+
+  const replies = await Promise.all([
+    api.request('POST', '/api/sessions', body),
+    remote.request('POST', '/api/sessions', body),
+  ]);
+  expect(replies.map(({ status }) => status).sort()).toEqual([201, 429]);
+  const second = (await replies.find(({ status }) => status === 201)!.json()) as SessionDetail;
+  expect(second.sandboxId).toBe(first.sandboxId);
+  expect(second.sandboxSharing?.sessions.map(({ id }) => id)).toEqual([first.id, second.id]);
+  expect(await first.runner.nextCommand('session.attach')).toMatchObject({
+    sessionId: second.id,
+    sharedWorkspace: true,
+  });
+  await first.runner.emit(second.id, 2, [ready]);
+
+  const handoff = await api.request('POST', `/api/sessions/${first.id}/handoff/continuation`);
+  expect(handoff.status).toBe(409);
+  await remote.json('POST', `/api/sessions/${first.id}/stop`);
+  expect((await api.request('POST', '/api/sessions', body)).status).toBe(409);
+  expect(await first.runner.nextCommand('session.detach')).toMatchObject({ sessionId: first.id });
+  await first.runner.emit(first.id, 3, [
+    {
+      type: 'session.detached',
+      payload: { reason: 'stop_requested' },
+    },
+  ]);
+  await waitFor(
+    () => first.runner.isClosed(first.id) || undefined,
+    'only the stopped runtime closed',
+  );
+  expect((await sandbox(first.sandboxId)).status).toBe('running');
+  await remote.json('POST', `/api/sessions/${second.id}/prompts`, { text: 'still connected' });
+  expect(await first.runner.nextCommand('session.prompt')).toMatchObject({ sessionId: second.id });
+
+  expect((await api.request('DELETE', `/api/sessions/${first.id}`)).status).toBe(204);
+  const next = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'shared primary',
+    projectId,
+    shareSandboxWithSessionId: second.id,
+  });
+  expect(next.sandboxId).toBe(first.sandboxId);
+  expect(next.branch).toBe('orch/shared-primary-2/root');
+});
+
+it('joins a sleeping sandbox, then requires all members to quiesce and only the addressed member to resume', async () => {
+  const projectId = await createProject('shared sleeping');
+  const first = await asleep('sleeping primary', { projectId });
+  const second = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'wake to join',
+    projectId,
+    shareSandboxWithSessionId: first.id,
+  });
+  expect(second.sandboxId).toBe(first.sandboxId);
+  await tickBoth();
+  const sandboxId = first.sandboxId;
+  await waitFor(
+    async () => (await sandbox(sandboxId)).status === 'starting' || undefined,
+    'shared attach wakes compute',
+  );
+  const spec = provider.specs.get(sandboxId)!;
+  expect(spec.env[SANDBOX_WAKE_SESSION_ENV]).toBe(second.id);
+  expect(spec.existingVolumeRef).toBe(first.sleeping.volume_ref);
+  const runner = new FakeRunner(servers[1]!.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  const capabilities = ['sandbox.sleep', SHARED_SANDBOX_CAPABILITY];
+  await runner.connect([{ sessionId: first.id, lastSeq: 3 }], capabilities);
+  expect(await runner.nextCommand('session.attach')).toMatchObject({ sessionId: second.id });
+  await runner.emit(second.id, 2, [
+    ready,
+    {
+      type: 'session.resume_result',
+      payload: { attemptId: spec.env[SANDBOX_WAKE_ATTEMPT_ENV]!, error: null },
+    },
+  ]);
+  await tickBoth();
+  expect((await sandbox(sandboxId)).status).toBe('running');
+
+  await runner.emit(second.id, 4, [{ type: 'turn.started', payload: { turnId: 'active' } }]);
+  await age(first.id, sandboxId);
+  await age(second.id, sandboxId);
+  await tickBoth();
+  expect((await sandbox(sandboxId)).status).toBe('running');
+  await runner.emit(second.id, 5, [
+    {
+      type: 'turn.completed',
+      payload: { turnId: 'active', stopReason: 'end_turn', usage: null },
+    },
+  ]);
+  await age(second.id, sandboxId);
+  await tickBoth();
+  const sleep = await runner.nextCommand('sandbox.sleep');
+  expect(sleep.sessionIds?.toSorted()).toEqual([first.id, second.id].toSorted());
+  const sleeping = { type: 'session.sleeping', payload: { commandId: sleep.commandId } } as const;
+  await runner.emit(second.id, 6, [sleeping]);
+  await tickBoth();
+  expect((await sandbox(sandboxId)).status).toBe('idle_stopping');
+  await runner.emit(first.id, 4, [sleeping]);
+  await tickBoth();
+  await waitFor(
+    async () => (await sandbox(sandboxId)).status === 'sleeping' || undefined,
+    'all sessions slept',
+  );
+
+  await api.json('POST', `/api/sessions/${second.id}/prompts`, { text: 'wake this worker' });
+  await tickBoth();
+  await waitFor(
+    async () => (await sandbox(sandboxId)).status === 'starting' || undefined,
+    'shared prompt wakes compute',
+  );
+  const waking = provider.specs.get(sandboxId)!;
+  expect(waking.env[SANDBOX_WAKE_SESSION_ENV]).toBe(second.id);
+  const resumed = new FakeRunner(servers[0]!.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(resumed);
+  await resumed.connect(
+    [
+      { sessionId: first.id, lastSeq: 4 },
+      { sessionId: second.id, lastSeq: 6 },
+    ],
+    capabilities,
+  );
+  await resumed.emit(second.id, 7, [
+    {
+      type: 'session.resume_result',
+      payload: { attemptId: waking.env[SANDBOX_WAKE_ATTEMPT_ENV]!, error: null },
+    },
+  ]);
+  await tickBoth();
+  expect(await resumed.nextCommand('session.prompt')).toMatchObject({ sessionId: second.id });
+
+  // One provider failure ends both live conversations independently.
+  await provider.stop(sandboxId);
+  await tickBoth();
+  for (const id of [first.id, second.id]) {
+    expect(await api.json<SessionDetail>('GET', `/api/sessions/${id}`)).toMatchObject({
+      status: 'crashed',
+    });
+  }
 });

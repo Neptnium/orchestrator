@@ -106,6 +106,11 @@ export function changeApplied(
   if (settings?.mcpServers !== undefined) {
     checks.push(sameValue(answer.settings.mcpServers, expected.settings.mcpServers));
   }
+  if (settings?.shareOrchestratorSandbox !== undefined) {
+    checks.push(
+      answer.settings.shareOrchestratorSandbox === expected.settings.shareOrchestratorSandbox,
+    );
+  }
   if (settings?.sandboxIdleStopMinutes !== undefined) {
     checks.push(
       answer.settings.sandboxIdleStopMinutes === expected.settings.sandboxIdleStopMinutes,

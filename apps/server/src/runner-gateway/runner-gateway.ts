@@ -18,6 +18,7 @@ import {
   RUNNER_WS_PATH,
   RUNNER_AUTH_HTTP_STATUS,
   RUNNER_CAPABILITIES,
+  SHARED_SANDBOX_CAPABILITY,
   SESSION_RECOVERY_CAPABILITY,
   type RunnerAuthError,
   type RunnerAuthErrorCode,
@@ -225,6 +226,17 @@ export class RunnerGateway {
       this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
         const connection = this.connections.get(sandboxId);
         if (connection !== undefined) this.queueDelivery(connection);
+      }),
+      this.bus.subscribe('session.ended', ({ sandboxId, sessionId }) => {
+        const connection = this.connections.get(sandboxId);
+        if (connection?.ready) {
+          void this.closeTerminalSession(connection, sessionId).catch((error: unknown) => {
+            this.logger.warn('could not signal terminal session to runner', {
+              sessionId,
+              error: String(error),
+            });
+          });
+        }
       }),
       this.bus.subscribe('sandbox.ended', ({ sandboxId }) => {
         const connection = this.connections.get(sandboxId);
@@ -911,6 +923,13 @@ export class RunnerGateway {
     const capabilities = RUNNER_CAPABILITIES.filter((capability) =>
       hello.capabilities?.includes(capability),
     );
+    const sandbox = await this.sandboxes.find(connection.sandboxId);
+    if (sandbox?.has_shared_sessions && !capabilities.includes(SHARED_SANDBOX_CAPABILITY)) {
+      const reason = 'The sandbox image does not support shared sessions';
+      if (this.isCurrent(connection)) this.closeWithError(connection, 'unauthorized', reason);
+      await this.sandboxes.failRunnerStart(connection.grant, reason);
+      return;
+    }
     // Recorded first, with the sandbox's tokens locked: the writes of a
     // connection this one replaced on another server have committed (or are
     // refused from now on), so the watermarks read next include them.
@@ -977,6 +996,22 @@ export class RunnerGateway {
     await this.deliverCommands(connection);
   }
 
+  private async closeTerminalSession(connection: Connection, sessionId: string): Promise<void> {
+    const session = await this.db
+      .selectFrom('sessions')
+      .select('status')
+      .where('id', '=', sessionId)
+      .where('sandbox_id', '=', connection.sandboxId)
+      .executeTakeFirst();
+    if (
+      session !== undefined &&
+      isTerminalSessionStatus(session.status) &&
+      this.isCurrent(connection)
+    ) {
+      this.send(connection, { type: 'session.closed', sessionId, reason: session.status });
+    }
+  }
+
   private async confirmReceipts(connection: Connection, ids: string[]): Promise<void> {
     if (!connection.capabilities.has('command.receipts') || !this.isCurrent(connection)) return;
     const settled = await this.commands.settled(connection.sandboxId, ids);
@@ -1034,7 +1069,10 @@ export class RunnerGateway {
       }
       switch (command.kind) {
         case 'sandbox.sleep':
-          if (!supports('sandbox.sleep')) {
+          if (
+            !supports('sandbox.sleep') ||
+            (command.sessionIds !== undefined && !supports(SHARED_SANDBOX_CAPABILITY))
+          ) {
             await this.commands.settle(
               connection.sandboxId,
               command.commandId,
@@ -1158,12 +1196,14 @@ export class RunnerGateway {
             delete command.recoveryBranch;
           }
           const refusal =
-            command.recovery && !supports(SESSION_RECOVERY_CAPABILITY)
-              ? 'The runner does not support session recovery. Rebuild the sandbox image.'
-              : command.requireBranch === true &&
-                  (!supports('session.transfer') || !supports('git.branches'))
-                ? 'The runner image does not support session continuation.'
-                : await this.projectSettings.attachRefusal(command, supports);
+            command.sharedWorkspace && !supports(SHARED_SANDBOX_CAPABILITY)
+              ? 'The runner image does not support shared sandboxes.'
+              : command.recovery && !supports(SESSION_RECOVERY_CAPABILITY)
+                ? 'The runner does not support session recovery. Rebuild the sandbox image.'
+                : command.requireBranch === true &&
+                    (!supports('session.transfer') || !supports('git.branches'))
+                  ? 'The runner image does not support session continuation.'
+                  : await this.projectSettings.attachRefusal(command, supports);
           if (!this.isCurrent(connection)) return;
           if (refusal !== null) {
             this.logger.warn('runner cannot attach the session', {
@@ -1173,7 +1213,7 @@ export class RunnerGateway {
             });
             await this.trackWrite(
               connection.sandboxId,
-              this.sandboxes.failUnsupported(connection.grant, refusal, () =>
+              this.sandboxes.failUnsupported(connection.grant, command.sessionId, refusal, () =>
                 this.isCurrent(connection),
               ),
             );
@@ -1253,13 +1293,30 @@ export class RunnerGateway {
           if (refusal === null) {
             const sandbox = await tx
               .selectFrom('sandboxes')
-              .select(['status', 'idle_command_id', 'wake_attempt_id'])
+              .select([
+                'status',
+                'idle_command_id',
+                'wake_attempt_id',
+                'wake_session_id',
+                'has_shared_sessions',
+              ])
               .where('id', '=', connection.sandboxId)
               .executeTakeFirstOrThrow();
-            // A runner that lost its buffer needs the recovery attach to report readiness.
-            const recoveryAttach = command.kind === 'session.attach' && command.recovery === true;
+            // The addressed attach or a recovery attach can report readiness during wake.
+            const wakeAttach =
+              command.kind === 'session.attach' &&
+              (command.recovery === true ||
+                (sandbox.has_shared_sessions && sandbox.wake_session_id === command.sessionId));
+            const member = await tx
+              .selectFrom('sessions')
+              .select('status')
+              .where('id', '=', command.sessionId)
+              .where('sandbox_id', '=', connection.sandboxId)
+              .executeTakeFirst();
             if (
-              (sandbox.wake_attempt_id === null || recoveryAttach) &&
+              member !== undefined &&
+              !isTerminalSessionStatus(member.status) &&
+              (sandbox.wake_attempt_id === null || wakeAttach) &&
               (sandbox.status !== 'idle_stopping' || sandbox.idle_command_id === command.commandId)
             ) {
               this.sendCommand(connection, command);
@@ -1293,9 +1350,9 @@ export class RunnerGateway {
       ),
     );
     if (this.isCurrent(connection)) {
-      if (ended) {
+      if (ended === 'sandbox') {
         this.closeWithError(connection, 'protocol_error', 'The worker’s initial prompt failed');
-      } else {
+      } else if (ended === null) {
         const refusal = await this.commands.settleFromRunner(
           connection.grant,
           commandId,
@@ -1305,7 +1362,7 @@ export class RunnerGateway {
         if (refusal !== null) this.refuse(connection, refusal);
       }
     }
-    return ended;
+    return ended !== null;
   }
 
   private enqueue(connection: Connection, task: () => Promise<void>): void {

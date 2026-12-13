@@ -270,7 +270,13 @@ export class CommandsService {
           eb('sandboxes.wake_attempt_id', 'is', null),
           eb.and([
             eb('runner_commands.kind', '=', 'session.attach'),
-            sql<boolean>`runner_commands.command->'recovery' = 'true'::jsonb`,
+            eb.or([
+              sql<boolean>`runner_commands.command->'recovery' = 'true'::jsonb`,
+              eb.and([
+                eb('sandboxes.has_shared_sessions', '=', true),
+                eb('sandboxes.wake_session_id', '=', eb.ref('runner_commands.session_id')),
+              ]),
+            ]),
           ]),
         ]),
       )
@@ -371,11 +377,19 @@ export class CommandsService {
   settled(sandboxId: string, commandIds: string[]): Promise<{ id: string; session_id: string }[]> {
     return this.db
       .selectFrom('runner_commands')
-      .select(['id', 'session_id'])
+      .select(['id', 'session_id', 'command'])
       .where('sandbox_id', '=', sandboxId)
       .where('id', 'in', commandIds)
       .where('status', '!=', 'pending')
-      .execute();
+      .execute()
+      .then((rows) =>
+        rows.flatMap(({ id, session_id, command }) => {
+          const body = command as RunnerCommand;
+          const sessions =
+            body.kind === 'sandbox.sleep' ? (body.sessionIds ?? [session_id]) : [session_id];
+          return sessions.map((sessionId) => ({ id, session_id: sessionId }));
+        }),
+      );
   }
 
   /**

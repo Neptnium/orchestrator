@@ -42,8 +42,8 @@ export function HomePage() {
             <div className="m-auto flex max-w-chat flex-col items-center gap-3 px-8 py-10 text-center">
               <h1 className="m-0 text-display">What should an agent work on?</h1>
               <p className="m-0 max-w-[480px] text-chat text-ink-3">
-                Each task runs an agent in its own sandbox. Follow it live, answer its questions,
-                and stop it when you are done.
+                Each task runs an agent in a sandbox. Follow it live, answer its questions, and stop
+                it when you are done.
               </p>
               <div className="pt-3">
                 <NewTaskButton variant="primary" />

@@ -49,6 +49,7 @@ import {
   RecoveryWorkspacesSchema,
   SESSION_RECOVERY_CAPABILITY,
 } from './recovery.js';
+import { SHARED_SANDBOX_CAPABILITY } from './shared-sandboxes.js';
 import { SessionTransferredPayloadSchema } from './session-handoff.js';
 import { SessionRoleSchema } from './session-meta.js';
 import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
@@ -150,6 +151,7 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  */
 export const RUNNER_CAPABILITIES = [
   SANDBOX_SLEEP_CAPABILITY,
+  SHARED_SANDBOX_CAPABILITY,
   'session.configure',
   'session.cancel_prompt',
   'prompt.attachments',
@@ -215,6 +217,8 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     name: z.string(),
     driver: AgentDriverIdSchema,
     repoUrl: z.string().nullable(),
+    /** Prepare a linked worktree in the existing sandbox repository. */
+    sharedWorkspace: z.literal(true).optional(),
     /** First seq the runner must use for this session (the server wrote the ones before). */
     nextSeq: SeqSchema,
     /** Earlier chat text for the first turn in a replacement orchestrator sandbox. */

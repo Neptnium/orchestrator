@@ -1096,7 +1096,14 @@ describe('events, commands and bodies of the project settings, automations and a
 
   it('parse the bodies unchanged, but for the defaults of later fields', () => {
     const project = ProjectSchema.parse(bodies.project);
-    const { sandboxImage, sandboxIdleStopMinutes, mcpServers, ...settings } = project.settings;
+    const {
+      sandboxImage,
+      sandboxIdleStopMinutes,
+      shareOrchestratorSandbox,
+      mcpServers,
+      ...settings
+    } = project.settings;
+    expect(shareOrchestratorSandbox).toBe(false);
     expect(sandboxIdleStopMinutes).toBeNull();
     expect(sandboxImage).toBeNull();
     expect(mcpServers).toEqual([]);

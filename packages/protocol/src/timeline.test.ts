@@ -382,6 +382,7 @@ describe('capabilities', () => {
   it('announce each new feature by name', () => {
     expect(RUNNER_CAPABILITIES).toEqual([
       'sandbox.sleep',
+      'sandbox.shared',
       'session.configure',
       'session.cancel_prompt',
       'prompt.attachments',

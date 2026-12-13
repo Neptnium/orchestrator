@@ -368,6 +368,39 @@ describe('session page', () => {
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
   });
 
+  it('shows the sandbox peers and keeps their lifecycle separate in the Stop dialog', async () => {
+    const fixture = workerBySlug('elf-run');
+    const peer = workerBySlug('santa-badge').summary;
+    const original = sessionDetail(fixture);
+    const detail: SessionDetail = {
+      ...original,
+      sandboxSharing: {
+        limit: 4,
+        sessions: [
+          { id: original.id, status: 'ready', title: 'This task' },
+          { id: peer.id, status: 'running', title: 'Other task in this sandbox' },
+        ],
+      },
+    };
+    await renderApp({
+      route: routeOf('elf-run'),
+      streams: { [detail.id]: { status: detail, events: sessionEvents(fixture) } },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === `/api/sessions/${detail.id}`
+          ? json(200, detail)
+          : undefined,
+    });
+    click(named<HTMLButtonElement>('button', 'Info')!);
+    const panel = await waitFor(() => document.querySelector('aside'));
+    const link = await waitFor(() =>
+      named<HTMLAnchorElement>('aside a', 'Other task in this sandbox'),
+    );
+    expect(link.getAttribute('href')).toBe(`/sessions/${peer.id}`);
+    expect(hasText('2 / 4 active sessions', panel)).toBe(true);
+    click(panelButton(panel, 'Stop'));
+    await waitFor(() => hasText('Other sessions can keep using the sandbox.'));
+  });
+
   it('shows a requested stop on Stop, the composer and the task strip before the status does', async () => {
     const fixture = workerBySlug('santa-badge');
     const detail = sessionDetail(fixture);

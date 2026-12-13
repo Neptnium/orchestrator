@@ -444,6 +444,95 @@ async function projectsFlow(client) {
   log('projects: stopped and deleted the worker, archived the project');
 }
 
+/** Exercises a shared Git repository and two independent fake agent conversations. */
+async function sharedSandboxFlow(client) {
+  const project = await client.json('POST', '/api/projects', {
+    name: 'e2e shared sandbox',
+    repoUrl: REPO,
+    defaultBranch: 'master',
+  });
+  const primaryBranch = `${project.branchPrefix}/shared-primary/root`;
+  await client.json('PATCH', `/api/projects/${project.id}`, {
+    settings: {
+      scripts: {
+        setup: [
+          {
+            name: 'Verify the shared Git repository',
+            command: [
+              `if [ "$(git branch --show-current)" = '${primaryBranch}' ]; then`,
+              '  printf "%s\n" committed-by-primary > shared-commit.txt',
+              '  git add shared-commit.txt && git commit -m "Create shared commit"',
+              'else',
+              '  test ! -e shared-commit.txt &&',
+              `  test "$(git show '${primaryBranch}:shared-commit.txt')" = committed-by-primary`,
+              'fi',
+            ].join('\n'),
+          },
+        ],
+      },
+    },
+  });
+  const primary = await client.json('POST', '/api/sessions', {
+    name: 'shared primary',
+    projectId: project.id,
+  });
+  const streams = [new Stream(client, primary.id)];
+  try {
+    const first = await waitFor(
+      () => streams[0].find((event) => event.type === 'session.ready'),
+      'shared primary ready with its commit',
+      180_000,
+    );
+    const secondary = await client.json('POST', '/api/sessions', {
+      name: 'shared secondary',
+      projectId: project.id,
+      shareSandboxWithSessionId: primary.id,
+    });
+    assert(secondary.sandboxId === primary.sandboxId, 'sessions share one sandbox');
+    const secondStream = new Stream(client, secondary.id);
+    streams.push(secondStream);
+    const second = await waitFor(
+      () => secondStream.find((event) => event.type === 'session.ready'),
+      'shared secondary reads the first branch',
+      90_000,
+    );
+    assert(
+      first.payload.workdir !== second.payload.workdir,
+      'sessions have separate Git worktrees',
+    );
+    await Promise.all([
+      runTurn(client, streams[0], primary.id, 'First shared session', 'allow'),
+      runTurn(client, secondStream, secondary.id, 'Second shared session', 'allow'),
+    ]);
+    await client.json('POST', `/api/sessions/${primary.id}/stop`);
+    await waitFor(
+      async () => (await client.session(primary.id)).status === 'stopped',
+      'first shared session stopped',
+      90_000,
+    );
+    assert(
+      (await client.session(secondary.id)).sandbox?.status === 'running',
+      'shared sandbox stays running',
+    );
+    await client.json('POST', `/api/sessions/${secondary.id}/stop`);
+    await waitFor(
+      async () => (await client.session(secondary.id)).status === 'stopped',
+      'last shared session stopped',
+      90_000,
+    );
+    for (const id of [primary.id, secondary.id]) {
+      assert(
+        (await client.request('DELETE', `/api/sessions/${id}`)).status === 204,
+        'delete shared session',
+      );
+    }
+    await client.json('PATCH', `/api/projects/${project.id}`, { archived: true });
+    log('shared sandbox: both agents answered and the second checkout read the first branch');
+  } finally {
+    for (const stream of streams) stream.close();
+  }
+}
+
 /** Fetches the project script's dev server through its isolated preview origin. */
 async function devPreview(client, sessionId) {
   const path = `/api/sessions/${sessionId}/preview`;
@@ -1722,6 +1811,7 @@ async function main() {
 
   await idleSandboxFlow(client);
   await projectsFlow(client);
+  await sharedSandboxFlow(client);
   await orchestratorFlow(client);
   await agentCredentialFlow(client);
   await restrictedEgressFlow(client);

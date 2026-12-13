@@ -1,4 +1,4 @@
-import { SANDBOX_WAKE_ATTEMPT_ENV } from '@app/protocol';
+import { SANDBOX_WAKE_ATTEMPT_ENV, SANDBOX_WAKE_SESSION_ENV } from '@app/protocol';
 import { AGENT_CREDENTIAL_KEY_ENV, AGENT_HOME_ENV, IdSchema } from '@app/protocol';
 import { loadBrowserConfig, type BrowserConfig } from './browser/config.js';
 import { readRunnerCa } from './connection/runner-tls.js';
@@ -41,6 +41,8 @@ export interface RunnerConfig extends AgentDeadlines {
   runnerToken: string;
   /** Id of the current wake attempt, set on a replacement runner. */
   wakeAttemptId?: string;
+  /** Session addressed by a shared wake. */
+  wakeSessionId?: string;
   /**
    * The sandbox's agent credential key (`ORCH_AGENT_CREDENTIAL_KEY`): an
    * X25519 private key, PKCS#8 DER in base64, that opens the agent
@@ -125,6 +127,10 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
   const runnerToken = env.ORCH_RUNNER_TOKEN ?? '';
   if (runnerToken === '') problems.push('ORCH_RUNNER_TOKEN is required');
 
+  const wakeSessionId = env[SANDBOX_WAKE_SESSION_ENV];
+  if (wakeSessionId !== undefined && !IdSchema.safeParse(wakeSessionId).success) {
+    problems.push(`${SANDBOX_WAKE_SESSION_ENV} must be a UUID`);
+  }
   const wakeAttemptId = env[SANDBOX_WAKE_ATTEMPT_ENV];
   if (wakeAttemptId !== undefined && !IdSchema.safeParse(wakeAttemptId).success) {
     problems.push(`${SANDBOX_WAKE_ATTEMPT_ENV} must be a UUID`);
@@ -212,6 +218,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     sandboxId,
     runnerToken,
     ...(wakeAttemptId === undefined ? {} : { wakeAttemptId }),
+    ...(wakeSessionId === undefined ? {} : { wakeSessionId }),
     ...(agentCredentialKey === '' ? {} : { agentCredentialKey }),
     dataDir,
     ...(agentHome === '' ? {} : { agentHome }),

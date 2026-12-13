@@ -18,6 +18,8 @@ export interface BusSignals {
   'session.review_completed': { sessionId: string };
   /** The session row or its sandbox row changed (status, activity, runner connection). */
   'session.changed': { sessionId: string };
+  /** Recheck a terminal session before asking its runner to close that runtime. */
+  'session.ended': { sandboxId: string; sessionId: string };
   /**
    * Something in a project scope changed: the project itself, or a session
    * of it was created, removed, or had its metadata (title, pin, archive)
@@ -64,6 +66,7 @@ export const BUS_SIGNAL_SCHEMAS: { readonly [T in BusTopic]: z.ZodType<BusSignal
   'session.reviews': z.object({ sessionId: id }),
   'session.review_completed': z.object({ sessionId: id }),
   'session.changed': z.object({ sessionId: id }),
+  'session.ended': z.object({ sandboxId: id, sessionId: id }),
   'project.changed': z.object({ projectId: id.nullable() }),
   'project.access_changed': z.object({ projectId: id.nullable() }),
   'pull_request.changed': z.object({ sessionId: id }),

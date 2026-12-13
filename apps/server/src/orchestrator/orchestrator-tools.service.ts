@@ -483,10 +483,20 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     try {
       const choice = createWorkerChoice(request, caller.approval_mode);
       await this.sessions.create({ id: caller.owner_id }, body.data, choice, {
+        shareParentSandbox: true,
         before: async (tx) => {
           await this.lockRequest(tx, caller.id, requestId);
           const stored = await this.replay(tx, caller.id, requestId, request);
           if (stored !== null) throw new Replayed(stored);
+          // Creation may join this sandbox. Keep lifecycle locks before session locks.
+          if (caller.sandbox_id !== null) {
+            await tx
+              .selectFrom('sandboxes')
+              .select('id')
+              .where('id', '=', caller.sandbox_id)
+              .forNoKeyUpdate()
+              .executeTakeFirst();
+          }
           const current = await this.findSession(tx, caller.id, true);
           if (current === undefined) throw new ToolRefusal('session_closed');
           if (await this.commands.findDetach(tx, current.id))

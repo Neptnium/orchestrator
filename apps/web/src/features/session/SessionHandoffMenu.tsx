@@ -316,6 +316,7 @@ export function SessionHandoffMenu({
     setMode(null);
   };
   const ready = status === 'ready';
+  if (session.sandboxSharing !== undefined) return null;
   return (
     <>
       <Menu

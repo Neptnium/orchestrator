@@ -840,6 +840,22 @@ describe('orchestrator tools', () => {
     expect(all.workers[0]?.archived).toBe(true);
   });
 
+  it('only shares the orchestrator sandbox after the project opts in', async () => {
+    const { project, lead } = await startOrchestrator({}, [...CAPABILITIES, 'sandbox.shared']);
+    const dedicated = await spawn(lead);
+    expect((await detailOf(dedicated.sessionId)).sandboxId).not.toBe(lead.runner.sandboxId);
+    await api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: { shareOrchestratorSandbox: true },
+    });
+    const shared = await spawn(lead);
+    expect((await detailOf(shared.sessionId)).sandboxId).toBe(lead.runner.sandboxId);
+    expect(await lead.runner.nextCommand('session.attach')).toMatchObject({
+      sessionId: shared.sessionId,
+      sharedWorkspace: true,
+    });
+    expect(await lead.nextPrompt()).toMatchObject({ sessionId: shared.sessionId });
+  });
+
   it('creates a worker as "+ Task" does, with the orchestrator as its parent', async () => {
     const { project, lead } = await startOrchestrator({ approvalMode: 'auto' });
     const stream = await openStream(project.id);

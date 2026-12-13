@@ -320,7 +320,7 @@ export async function activeBudgetUsage(db: DbOrTx, organizationId: string) {
  * @param subject - Persisted organization, project and owner of the sandbox.
  * @param layers - Applicable instance and organization policies.
  * @param maxActive - Installation-wide cap.
- * @param operation - Wake consumes only a sandbox slot; transfer changes only member usage.
+ * @param operation - Join consumes only a session slot, wake only a sandbox slot, and transfer only member usage.
  * @param active - Whether a transferred sandbox already occupies a slot.
  * @throws HttpException when an applicable quota is full.
  */
@@ -329,12 +329,13 @@ export async function checkQuotas(
   { organizationId, projectId, userId }: BudgetSubject,
   layers: PolicyLayers,
   maxActive: number,
-  operation: 'create' | 'wake' | 'transfer',
+  operation: 'create' | 'join' | 'wake' | 'transfer',
   active = true,
 ): Promise<void> {
   if (organizationId !== null) await lockBudget(tx, organizationId);
   const transfers = operation === 'transfer';
-  if (!transfers) {
+  const allocatesSandbox = operation !== 'join' && active;
+  if (!transfers && allocatesSandbox) {
     if ((await countActiveSandboxes(tx)) >= maxActive) {
       throw apiError(
         429,
@@ -376,7 +377,7 @@ export async function checkQuotas(
           settings.concurrentSessions,
         );
       }
-      if (active) {
+      if (allocatesSandbox) {
         checkQuota(
           scope,
           'sandbox',
@@ -387,7 +388,7 @@ export async function checkQuotas(
     }
   }
 
-  if (!active) return;
+  if (!allocatesSandbox) return;
   const [instance, organization] = layers.map(({ policy }) => policy.sandboxConcurrency);
   const userLimit = lowerSandboxCap(instance?.perUser, organization?.perUser);
   const projectLimit =

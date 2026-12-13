@@ -7,6 +7,7 @@ import {
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
   SESSION_RECOVERY_CAPABILITY,
+  SHARED_SANDBOX_CAPABILITY,
   type RunnerCapability,
   type BrowserRequestMessage,
   type RunnerCommand,
@@ -91,6 +92,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'session.transfer',
   'scripts',
   'sandbox.sleep',
+  SHARED_SANDBOX_CAPABILITY,
   'environment',
   'project.mcp',
   'command.receipts',
@@ -305,7 +307,13 @@ export class Runner {
       capabilities: this.capabilities,
       sessions: stores.length,
     });
-    await Promise.all([...this.sessions.values()].map((runtime) => runtime.start()));
+    await Promise.all(
+      [...this.sessions.values()].map((runtime) =>
+        runtime.start(
+          config.wakeSessionId !== undefined && config.wakeSessionId !== runtime.sessionId,
+        ),
+      ),
+    );
     this.connection = new ServerConnection({
       url: `${config.serverUrl}${RUNNER_WS_PATH}`,
       token: config.runnerToken,
@@ -528,7 +536,11 @@ export class Runner {
           ? {}
           : { agentHome: this.options.config.agentHome }),
       },
-      wakeAttemptId: this.options.config.wakeAttemptId,
+      wakeAttemptId:
+        this.options.config.wakeSessionId === undefined ||
+        this.options.config.wakeSessionId === store.sessionId
+          ? this.options.config.wakeAttemptId
+          : undefined,
       agentDeadlines: this.options.config,
       log: this.log.child({ sessionId: store.sessionId }),
       onEvent: (sessionId) => {
@@ -1101,6 +1113,7 @@ export class Runner {
           name: command.name,
           driver: command.driver,
           repoUrl: command.repoUrl,
+          ...(command.sharedWorkspace ? { sharedWorkspace: true as const } : {}),
           workdir,
           ...(command.recovery ? { recoveredWorkspace: true as const } : {}),
           model: command.model,
@@ -1131,6 +1144,23 @@ export class Runner {
       ack();
       this.log.info('Session attached', { sessionId, driver: command.driver });
       await created.start();
+      return;
+    }
+
+    if (command.kind === 'sandbox.sleep') {
+      const remaining: SessionRuntime[] = [];
+      for (const id of new Set(command.sessionIds ?? [sessionId])) {
+        const member = this.sessions.get(id);
+        if (member?.store.hasCommand(commandId)) continue;
+        if (member === undefined || !member.canSleep()) {
+          reject('A session still has active work or is unavailable');
+          return;
+        }
+        remaining.push(member);
+      }
+      // Every runtime enters quiescing synchronously before any one can yield to a new turn.
+      await Promise.all(remaining.map((member) => member.sleep(commandId)));
+      ack();
       return;
     }
 

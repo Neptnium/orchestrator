@@ -7735,3 +7735,44 @@ session and is marked read when the request is settled.
 
 See [Sandbox resource requests](sandbox-resources.md) for policy precedence
 and provider behavior.
+
+## Shared sandboxes
+
+Migration `0060-shared-sandboxes` stores shared membership history and wake targets.
+
+`POST /api/sessions` accepts an optional `shareSandboxWithSessionId`.
+The source must name an active session of the caller in the same project.
+The server verifies the organization, current sandbox membership, runner
+capability and image before joining. A sandbox that is stopping or has
+ended cannot accept a join. An idle-stopping sandbox can complete its
+sleep and wake for the new session. A sleeping sandbox wakes on its
+existing volume. The session quota still applies. The installation limit
+`ORCH_MAX_SESSIONS_PER_SANDBOX` defaults to 4, accepts 1 through 32 and
+returns 429 with `sandbox_session_limit_reached` when full.
+
+The existing project settings PATCH accepts `shareOrchestratorSandbox`.
+Its default is false. When enabled, workers started by the project
+orchestrator join its sandbox and use the same admission checks. Session
+details carry `sandboxSharing` after the sandbox first hosts a second
+session. It contains the installation limit and a list of member IDs,
+titles and statuses. Handoff of a session from that sandbox returns 409
+even after the other sessions have ended.
+
+A runner announces `sandbox.shared` in `hello`. The server sends
+`session.attach` with `sharedWorkspace: true` only to a capable runner.
+The runner creates a linked checkout under
+`/data/workspace/.sessions/<sessionId>`. Each session has a separate
+driver process, browser profile and buffer under `/data/runner/sessions`.
+The runner token and connection still belong to the sandbox. The server
+checks session membership before accepting writes, and every event is
+sequenced and acknowledged per session.
+
+For a group idle stop, `sandbox.sleep` has an additional `sessionIds`
+array with every live member. The runner checks them together and sends
+`session.sleeping {commandId}` in each session log. Compute removal waits
+for all confirmations. A shared wake sets `ORCH_SANDBOX_WAKE_SESSION` in
+addition to the attempt ID. The addressed session resumes or attaches
+first and emits its own `session.resume_result`. Other ready members
+restore their drivers when addressed. Stopping a session signals
+`session.closed` for that runtime while the runner remains available to
+other members.

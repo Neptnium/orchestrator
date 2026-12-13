@@ -84,7 +84,12 @@ import {
 import { admitTurn } from './turn-admission.js';
 import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
 import { rememberWorkspace } from '../store/workspace-recovery.js';
-import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
+import {
+  cloneRepository,
+  prepareLinkedWorkspace,
+  repoDirName,
+  workspaceRoot,
+} from './workspace.js';
 
 /** Message of the `agent.error` written for a turn interrupted by a runner restart. */
 export const RESTARTED_DURING_TURN = 'runner restarted during the turn';
@@ -235,6 +240,7 @@ export class SessionRuntime {
   private halted = false;
   private quiescing = false;
   private reportedWake = false;
+  private deferredStart = false;
   private liveRequests = 0;
   /** Set when an event or the state could not be persisted: the runtime then stops for good. */
   private storageError: string | null = null;
@@ -355,9 +361,10 @@ export class SessionRuntime {
    * prompts, pending detach); then prepares the workspace and starts the driver (new
    * session) or restarts the driver (attached session), in the background.
    *
+   * @param deferAgent - Wait for session-specific work before starting the driver.
    * @returns Resolves once recovery events are written; attach continues in the background.
    */
-  async start(): Promise<void> {
+  async start(deferAgent = false): Promise<void> {
     const { state, recovered } = this.store;
     this.lastUsage = recovered.lastUsage;
     if (recovered.browserOpen && !state.detached) {
@@ -437,6 +444,19 @@ export class SessionRuntime {
       return;
     }
 
+    this.deferredStart = true;
+    if (!deferAgent || !state.attached || this.queue.length > 0) this.activate();
+  }
+
+  private cancelDeferredStart(): void {
+    if (!this.deferredStart) return;
+    this.deferredStart = false;
+    this.markReady();
+  }
+
+  private activate(): void {
+    if (!this.deferredStart) return;
+    this.deferredStart = false;
     const preparing = this.prepareSession();
     void preparing
       .catch((error: unknown) => {
@@ -473,30 +493,42 @@ export class SessionRuntime {
    */
   beginLiveRequest(): (() => void) | null {
     if (this.quiescing || this.halted) return null;
+    this.activate();
     this.liveRequests++;
     return () => {
       this.liveRequests--;
     };
   }
 
-  private async sleep(commandId: string): Promise<boolean> {
-    await this.ready;
-    if (
-      this.quiescing ||
-      this.halted ||
-      this.store.state.detached !== null ||
-      this.agent === null ||
-      this.queue.length > 0 ||
-      this.loop !== null ||
-      this.turn !== null ||
-      this.cue !== null ||
-      this.tasks.size > 0 ||
-      this.liveRequests > 0 ||
-      this.pendingPullRequests.size > 0 ||
-      this.deps.browser?.isViewed() === true
-    )
-      return false;
+  /**
+   * Checks whether this runtime can enter a sandbox sleep barrier.
+   * @returns Whether it can quiesce immediately.
+   */
+  canSleep(): boolean {
+    return (
+      !this.quiescing &&
+      !this.halted &&
+      this.store.state.attached &&
+      this.store.state.detached === null &&
+      (this.agent !== null || this.deferredStart) &&
+      this.queue.length === 0 &&
+      this.loop === null &&
+      this.turn === null &&
+      this.cue === null &&
+      this.tasks.size === 0 &&
+      this.liveRequests === 0 &&
+      this.pendingPullRequests.size === 0 &&
+      this.deps.browser?.isViewed() !== true
+    );
+  }
+
+  /**
+   * Quiesces a runtime after the runner has checked the whole sleep barrier.
+   * @param commandId - Shared sleep command id, recorded with the final event.
+   */
+  async sleep(commandId: string): Promise<void> {
     this.quiescing = true;
+    this.cancelDeferredStart();
     this.filesAbort.abort();
     await this.pushCheck;
     await this.deps.browser?.sessionClosing();
@@ -508,7 +540,6 @@ export class SessionRuntime {
     }
     this.halted = true;
     await this.recordCommand(commandId);
-    return true;
   }
 
   /**
@@ -521,16 +552,14 @@ export class SessionRuntime {
    * @throws Error when the state cannot be persisted (the command is then not acked and will be resent).
    */
   async handleCommand(
-    command: Exclude<RunnerCommand, { kind: 'session.attach' }>,
+    command: Exclude<RunnerCommand, { kind: 'session.attach' | 'sandbox.sleep' }>,
     reply: CommandReply,
   ): Promise<void> {
     const { state } = this.store;
     if (this.halted) return;
+    if (command.kind === 'session.detach') this.cancelDeferredStart();
+    else this.activate();
     switch (command.kind) {
-      case 'sandbox.sleep':
-        if (await this.sleep(command.commandId)) reply.ack();
-        else reply.reject('The session still has active work');
-        return;
       case 'session.transfer': {
         await this.ready;
         if (this.stopped()) {
@@ -764,7 +793,23 @@ export class SessionRuntime {
   private scriptWorkspace(): ScriptWorkspace | null {
     const { workdir, branch } = this.store.state.session;
     if (workdir === null || this.projectEnvironment === null) return null;
-    return { workdir, branch, environment: this.projectEnvironment.variables };
+    return {
+      workdir,
+      branch,
+      environment: { ...this.projectEnvironment.variables, ...this.toolEnvironment() },
+    };
+  }
+
+  private toolEnvironment(): Record<string, string> {
+    return this.deps.git === undefined
+      ? GIT_NO_PROMPT_ENV
+      : agentToolEnvironment(
+          this.deps.git.tools,
+          this.sessionId,
+          undefined,
+          this.deps.git.orchestratorTools === true &&
+            this.store.state.session.role === 'orchestrator',
+        );
   }
 
   /** Fetches the project environment before preparing or restarting the agent. */
@@ -1031,6 +1076,7 @@ export class SessionRuntime {
    * @returns Resolves once the driver is closed.
    */
   async halt(): Promise<void> {
+    this.cancelDeferredStart();
     this.halted = true;
     this.filesAbort.abort();
     this.queue.length = 0;
@@ -1060,7 +1106,22 @@ export class SessionRuntime {
     const signal = this.attachAbort.signal;
     let workdir = state.session.workdir;
     if (workdir === null) {
-      workdir = await this.prepareWorkspace();
+      try {
+        workdir = await this.prepareWorkspace();
+      } catch (error) {
+        if (signal.aborted) return;
+        this.agentFailure = truncate(secrets.redact(errorMessage(error)));
+        await this.emit({
+          type: 'agent.error',
+          payload: {
+            turnId: null,
+            code: 'workspace_unavailable',
+            message: this.agentFailure,
+            fatal: true,
+          },
+        });
+        return;
+      }
       if (signal.aborted) return;
       // Setup may mutate the checkout. A restarted attach must reuse it.
       state.session.workdir = workdir;
@@ -1125,6 +1186,17 @@ export class SessionRuntime {
       });
     } else {
       await this.emit({ type: 'workspace.cloning', payload: { repoUrl } });
+      if (state.session.sharedWorkspace) {
+        const { workdir: linked, commit } = await prepareLinkedWorkspace(
+          this.deps.dataDir,
+          this.sessionId,
+          repoUrl,
+          signal,
+        );
+        await this.emit({ type: 'workspace.ready', payload: { path: linked, repoUrl, commit } });
+        await this.prepareGit(linked, { checkoutBranch: true });
+        return linked;
+      }
       const target = join(root, repoDirName(repoUrl));
       const { git } = this.deps;
       const cloneConfig =
@@ -1606,15 +1678,7 @@ export class SessionRuntime {
         resourceInstructions: this.deps.resourceInstructions,
         env: {
           ...this.projectEnvironment?.variables,
-          ...(this.deps.git === undefined
-            ? GIT_NO_PROMPT_ENV
-            : agentToolEnvironment(
-                this.deps.git.tools,
-                this.sessionId,
-                undefined,
-                this.deps.git.orchestratorTools === true &&
-                  this.store.state.session.role === 'orchestrator',
-              )),
+          ...this.toolEnvironment(),
         },
         settings: this.settings,
         approvalMode: this.approvalMode ?? DEFAULT_APPROVAL_MODE,

@@ -21,13 +21,14 @@ import {
 import { useNavigate } from '@tanstack/react-router';
 import { useId, useState, type RefObject, type SubmitEvent } from 'react';
 import { errorMessage } from '../../lib/http';
+import { meQuery } from '../auth/queries';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/TextField';
 import { IssuePicker } from '../issue-trackers/IssuePicker';
 import { createProjectSession } from './api';
 import { upsertActiveSession } from './project-stream';
 import { ProjectAvatar } from './ProjectAvatar';
-import { projectKeys } from './queries';
+import { projectKeys, scopeSessionsQuery } from './queries';
 import { driversQuery } from '../session/queries';
 import { agentChoices } from '../session/composer/catalog';
 import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
@@ -66,7 +67,7 @@ export function useCreateProjectTask(
       return { detail: await createProjectSession(request), since };
     },
     onSuccess: async ({ detail, since }) => {
-      const { sandbox: _sandbox, ...summary } = detail;
+      const { sandbox: _sandbox, sandboxSharing: _sandboxSharing, ...summary } = detail;
       // A snapshot newer than the request that lacks it: the stream sends it.
       hub.applySession(summary, since);
       // The sidebar polls this list on the session page it opens next.
@@ -104,6 +105,16 @@ export interface NewTaskFormProps {
  */
 export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFormProps) {
   const [title, setTitle] = useState('');
+  const [shareWith, setShareWith] = useState('');
+  const me = useQuery(meQuery()).data;
+  const sessions = useQuery(scopeSessionsQuery(project.id)).data ?? [];
+  const sources = sessions.filter(
+    (session) =>
+      session.ownerId === me?.id &&
+      session.sandboxId !== null &&
+      session.archivedAt === null &&
+      ['ready', 'running', 'waiting_permission'].includes(session.status),
+  );
   const [issue, setIssue] = useState<{
     selection: SessionIssueSelection;
     summary: TrackerIssueSummary;
@@ -130,6 +141,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
       role: 'worker',
       ...choice,
       issue: issue?.selection,
+      shareSandboxWithSessionId: shareWith === '' ? undefined : shareWith,
     });
     if (!parsed.success || title.trim() === '') {
       setTitleError(`Describe the task (up to ${MAX_SESSION_TITLE_LENGTH} characters).`);
@@ -145,6 +157,9 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
       ...choice,
       ...(accountId === undefined ? {} : { accountId }),
       ...(issue === null ? {} : { issue: issue.selection }),
+      ...(parsed.data.shareSandboxWithSessionId === undefined
+        ? {}
+        : { shareSandboxWithSessionId: parsed.data.shareSandboxWithSessionId }),
     });
   };
 
@@ -222,6 +237,29 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
         value={accountId}
         onChange={setAccountId}
       />
+      {(sources.length > 0 || shareWith !== '') && (
+        <label className="flex flex-col gap-1.5 text-secondary font-medium text-ink-2">
+          Sandbox
+          <select
+            value={shareWith}
+            onChange={(event) => {
+              setShareWith(event.target.value);
+            }}
+            disabled={mutation.isPending}
+            className="h-10 rounded-[9px] border border-line-raised bg-surface px-2.5 text-ui text-ink"
+          >
+            <option value="">New sandbox</option>
+            {sources.map((session) => (
+              <option key={session.id} value={session.id}>
+                Run in the sandbox of {session.title ?? session.name}
+              </option>
+            ))}
+            {shareWith !== '' && !sources.some(({ id }) => id === shareWith) && (
+              <option value={shareWith}>Selected session is unavailable</option>
+            )}
+          </select>
+        </label>
+      )}
       {mutation.isError && (
         <p role="alert" className="m-0 text-secondary text-red">
           {errorMessage(mutation.error)}
