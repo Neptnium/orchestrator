@@ -62,6 +62,18 @@ describe('branch patterns', () => {
     expect(branchPatternMatches('[ab]', 'a')).toBe(false);
   });
 
+  it('match in bounded time when a pattern almost matches a long branch', () => {
+    // A backtracking regex explores every way to split the run of "a" here.
+    const started = performance.now();
+    expect(branchPatternMatches(`${'*a'.repeat(8)}b`, 'a'.repeat(48))).toBe(false);
+    // The longest pattern and branch the protocol carries.
+    const longest = `${'*a'.repeat(127)}b`;
+    expect(isValidBranchPattern(longest)).toBe(true);
+    expect(branchPatternMatches(longest, 'a'.repeat(255))).toBe(false);
+    expect(branchPatternMatches(`${'**a'.repeat(84)}b`, `${'a/'.repeat(126)}ab`)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+
   it('refuse spaces, control characters and three stars in a row', () => {
     expect(isValidBranchPattern('orch/**')).toBe(true);
     expect(isValidBranchPattern('')).toBe(false);

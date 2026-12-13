@@ -133,26 +133,42 @@ export function isValidBranchPattern(pattern: string): boolean {
  * itself. `main` matches only `main`; `release/*` matches `release/1.2` but
  * not `release/1.2/fix`; `orch/**` matches every branch under `orch/`.
  *
+ * Bounded work, whatever the pattern: one pass over the branch per pattern
+ * item (dynamic programming, no backtracking), so at most the pattern's
+ * length times the branch's in steps. Characters are code points.
+ *
  * @param pattern - A pattern {@link isValidBranchPattern} accepts.
  * @param branch - The branch name.
  * @returns True when the whole name matches.
  */
 export function branchPatternMatches(pattern: string, branch: string): boolean {
-  let source = '';
-  for (let index = 0; index < pattern.length; index++) {
-    const char = pattern.charAt(index);
-    if (char === '*') {
-      if (pattern.charAt(index + 1) === '*') {
-        source += '.*';
-        index++;
-      } else {
-        source += '[^/]*';
+  const chars = Array.from(branch);
+  // matched[j]: the pattern items read so far match the first j characters.
+  let matched = chars.map(() => false);
+  matched.push(false);
+  matched[0] = true;
+  const items = Array.from(pattern);
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    const next = matched.map(() => false);
+    if (item === '*') {
+      // `**` crosses `/`; `*` stays within a segment. Both may match nothing.
+      const crossesSlash = items[index + 1] === '*';
+      if (crossesSlash) index++;
+      next[0] = matched[0] ?? false;
+      for (let j = 1; j <= chars.length; j++) {
+        next[j] =
+          (matched[j] ?? false) ||
+          ((next[j - 1] ?? false) && (crossesSlash || chars[j - 1] !== '/'));
       }
     } else {
-      source += char.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+      for (let j = 1; j <= chars.length; j++) {
+        next[j] = (matched[j - 1] ?? false) && chars[j - 1] === item;
+      }
     }
+    matched = next;
   }
-  return new RegExp(`^${source}$`, 'su').test(branch);
+  return matched[chars.length] ?? false;
 }
 
 /** Schema of a branch pattern in requests ({@link isValidBranchPattern}). */
