@@ -1,4 +1,4 @@
-// Migration 0904-event-automations on automations and runs made before it:
+// Migration 0032-event-automations on automations and runs made before it:
 // every session a run created gets its chain (the automation that created
 // it), schedules keep working, and `down` removes event automations and
 // restores the one-active-run index.
@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { type Kysely, sql } from 'kysely';
 import { afterAll, expect, it } from 'vitest';
 import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
-import * as migration from '../src/db/migrations/0904-event-automations.js';
+import * as migration from '../src/db/migrations/0032-event-automations.js';
 import { createTestDatabase } from './harness.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>> | undefined;
