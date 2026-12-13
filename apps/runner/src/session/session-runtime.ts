@@ -929,6 +929,7 @@ export class SessionRuntime {
     if (
       (await this.prepareAgentCredential()) &&
       (await this.runSetup()) &&
+      (await this.refreshGatewayCredential()) &&
       (await this.startAgent(workdir))
     ) {
       await this.emit({
@@ -1015,6 +1016,7 @@ export class SessionRuntime {
     if (
       (await this.prepareAgentCredential()) &&
       (await this.runSetup()) &&
+      (await this.refreshGatewayCredential()) &&
       (await this.startAgent(workdir))
     )
       await this.enableModelReports();
@@ -1476,6 +1478,23 @@ export class SessionRuntime {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Asks again, after Setup, for a model gateway credential.
+   *
+   * @remarks
+   * The credential is fetched before Setup so its values are redacted from
+   * Setup's output; a gateway token can then go idle while Setup runs (its
+   * idle timeout can be a minute), so the driver gets a fresh one. The
+   * server's new token revokes the first. Any other credential is kept.
+   *
+   * @returns True when the agent may start; false after reporting a fatal
+   *   `agent.error`, or when the session is shutting down.
+   */
+  private async refreshGatewayCredential(): Promise<boolean> {
+    if ((this.agentCredential?.modelGateway ?? null) === null) return true;
+    return this.prepareAgentCredential();
   }
 
   /**

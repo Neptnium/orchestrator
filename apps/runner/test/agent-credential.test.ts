@@ -277,6 +277,37 @@ describe('agent credential', { timeout: 2 * LOADED_MACHINE_MS }, () => {
     expect(JSON.stringify(h.storage.list(sessionId))).not.toContain(token);
   });
 
+  it('asks again after Setup for a gateway token, which may have gone idle meanwhile', async () => {
+    let issued = 0;
+    const tokens: string[] = [];
+    h.storage.agentCredentialHandler = (session, { requestId }) => {
+      issued += 1;
+      // A dummy gateway token per request, as the server issues them.
+      const token = `mgw_${String(issued).padStart(43, 'A')}`;
+      tokens.push(token);
+      return h.sealedCredential(
+        session,
+        requestId,
+        [{ name: 'ANTHROPIC_AUTH_TOKEN', value: token }],
+        {
+          api: 'anthropic',
+        },
+      );
+    };
+    const starts: Array<{ credential: unknown; env: unknown; modelGateway?: unknown }> = [];
+    await h.startRunner({ driverFactory: recordingFactory(starts) });
+    h.server.sendCommand({
+      ...attachCommand(sessionId, { driver: 'claude-code' }),
+      scripts: { setup: [dumpStep('setup')], cleanup: [] },
+    });
+    await h.nth(sessionId, 'session.ready', 1, LOADED_MACHINE_MS);
+    // Once before Setup (its output is redacted), once after it, for the driver.
+    expect(h.storage.agentCredentialRequests).toHaveLength(2);
+    expect(starts.map(({ credential }) => credential)).toEqual([
+      { ANTHROPIC_AUTH_TOKEN: tokens[1] },
+    ]);
+  });
+
   it('starts an agent whose driver needs no credential', async () => {
     const starts: Array<{ credential: unknown; env: unknown }> = [];
     await h.startRunner({ driverFactory: recordingFactory(starts) });

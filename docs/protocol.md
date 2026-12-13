@@ -3472,8 +3472,11 @@ What this protects against, and what it does not:
 **When the runner asks.** Before Setup, at attach and again whenever it
 restarts the agent (runner restart recovery), so every value is registered
 with its redactor before any output of the sandbox's own processes is
-captured. It holds the opened variables in memory until the driver starts,
-then drops them (also when Setup fails). Each attempt waits 10 s;
+captured. A model gateway credential is asked for once more after Setup,
+for the driver (a token can go idle during a long Setup; the new one
+revokes the first); any other credential is asked for once. It holds the
+opened variables in memory until the driver starts, then drops them (also
+when Setup fails). Each attempt waits 10 s;
 `internal`, a status without a code, an answer that does not open or parse,
 or no answer is asked again, at most 3 times (1 s, then 2 s apart), within
 the agent's startup deadline. Any other code stops at once. Without a
