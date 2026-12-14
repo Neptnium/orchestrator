@@ -86,6 +86,13 @@ export const LoginRequestSchema = z.object({
 /** Body of `POST /api/auth/login`. */
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 
+const profileDisplayName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine((value) => !value.includes('\0'), 'Display name cannot contain a null character');
+
 /**
  * Schema of the authenticated user returned by `GET /api/auth/me` and login.
  *
@@ -100,16 +107,22 @@ export type LoginRequest = z.infer<typeof LoginRequestSchema>;
  *
  * `currentOrganization`: the deployment organization with the caller's role.
  * Older servers can omit the field or return null.
+ * `displayName` and `avatarUrl` are omitted when unset.
  */
 export const MeSchema = z.object({
   id: IdSchema,
   email: z.string(),
+  displayName: profileDisplayName.optional(),
+  avatarUrl: z.string().startsWith('/api/auth/me/avatar?v=').optional(),
   admin: z.boolean().optional(),
   currentOrganization: CurrentOrganizationSchema.nullable().optional(),
 });
 
 /** The authenticated user. */
 export type Me = z.infer<typeof MeSchema>;
+
+/** Schema of `PATCH /api/auth/me`. Use null to clear the display name. */
+export const ProfileUpdateSchema = z.strictObject({ displayName: profileDisplayName.nullable() });
 
 /**
  * Schema of `POST /api/sessions`.

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_ORGANIZATION_NAME, DEFAULT_ORGANIZATION_SLUG, type Me } from '@app/protocol';
 import { sql } from 'kysely';
+import { profileAvatarUrl } from '../auth/profile-avatar.js';
 import type { DbOrTx, Tx } from '../db/database.js';
 
 /**
@@ -65,6 +66,8 @@ export async function readMe(
     .select([
       'users.id',
       'users.email',
+      'users.display_name',
+      'users.avatar_version',
       'users.instance_admin as admin',
       'organization.id as organizationId',
       'organization.name',
@@ -80,10 +83,12 @@ export async function readMe(
           .where('auth_sessions.expires_at', '>', sql<Date>`now()`);
   const row = await query.executeTakeFirst();
   if (row === undefined) return null;
-  const { id, email, admin, organizationId, name, slug, role } = row;
+  const { id, email, display_name, avatar_version, admin, organizationId, name, slug, role } = row;
   return {
     id,
     email,
+    ...(display_name === null ? {} : { displayName: display_name }),
+    ...(avatar_version === null ? {} : { avatarUrl: profileAvatarUrl(avatar_version) }),
     admin,
     currentOrganization: { id: organizationId, name, slug, role },
   };

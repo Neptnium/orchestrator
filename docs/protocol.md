@@ -1398,6 +1398,10 @@ and access").
 | `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                                             |
 | `POST /api/auth/logout`                          |                                     | 204                                                                               |
 | `GET /api/auth/me`                               |                                     | `Me`                                                                              |
+| `PATCH /api/auth/me`                             | `ProfileUpdate`                     | `Me` with the updated display name                                                |
+| `GET /api/auth/me/avatar?v=…`                    |                                     | Current avatar bytes for the caller; 404 for a missing or stale version           |
+| `PUT /api/auth/me/avatar`                        | Raw image bytes                     | `Me` with the new avatar URL; 413 for over 1 MiB, 415 for an unsupported format   |
+| `DELETE /api/auth/me/avatar`                     |                                     | `Me` with the avatar removed                                                      |
 | `GET /api/setup`                                 |                                     | `{ needed }`: true while no account exists                                        |
 | `POST /api/setup`                                | `{ token, email, password }`        | `Me`, sets the cookie; 403 wrong or expired token; 409 once an account exists     |
 | `GET /api/auth/sso`                              |                                     | `SsoLoginOptions`: the identity providers of the login page                       |
@@ -1437,6 +1441,14 @@ and access").
 | `DELETE /api/attachments/:id`                    |                                     | 204; 404 `not_found`, 409 `in_use` once a prompt named it (see "Attachments")     |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                                  |
 | `POST /api/webhooks/github`                      | a signed GitHub webhook delivery    | 202; for the `ORCH_GITHUB_*` App, see [github.md](github.md), "Webhook"           |
+
+`Me` omits `displayName` and `avatarUrl` when unset. `ProfileUpdate` accepts
+`{ displayName }` with 1–64 characters after trimming, or null to clear it.
+Avatar uploads accept PNG, JPEG, and WebP based on the bytes. The returned
+URL contains a new version after every upload and serves the image only to
+the owning account with a valid session cookie. Responses use the detected
+image content type and private cache revalidation. A valid OIDC `name`
+claim prefills the display name for accounts created during OIDC sign-in.
 
 Login returns `429 Too Many Requests` with `Retry-After: 60` after five
 admitted attempts per case-insensitive email in a fixed 60-second window.
@@ -2371,6 +2383,10 @@ webhooks are not in it: their own credential decides. The existing routes:
 | Method and path                                            | Resolver              | Action                             |
 | ---------------------------------------------------------- | --------------------- | ---------------------------------- |
 | `GET /api/auth/me`                                         | `personal`            | (own data)                         |
+| `PATCH /api/auth/me`                                       | `personal`            | (own data)                         |
+| `GET /api/auth/me/avatar`                                  | `personal`            | (own data)                         |
+| `PUT /api/auth/me/avatar`                                  | `personal`            | (own data)                         |
+| `DELETE /api/auth/me/avatar`                               | `personal`            | (own data)                         |
 | `GET /api/drivers`                                         | `personal`            | (own data)                         |
 | `GET /api/usage`                                           | `personal`            | (own data)                         |
 | `GET /api/agent-accounts`                                  | `personal`            | (own data)                         |

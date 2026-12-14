@@ -79,6 +79,8 @@ export type NullableTimestamp = ColumnType<Date | null, Date | string | null, Da
 export interface UsersTable {
   id: string;
   email: string;
+  display_name: Generated<string | null>;
+  avatar_version: Generated<string | null>;
   /** scrypt hash (`password.ts`); null for an account created by a single sign-on, which has no password. */
   password_hash: string | null;
   created_at: GeneratedTimestamp;
