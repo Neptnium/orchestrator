@@ -1758,6 +1758,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/projects', 'organization_filter', 'project.read'),
   route('POST', '/api/projects', 'organization_body', 'project.create'),
   route('GET', '/api/projects/:id', 'project', 'project.read'),
+  route('GET', '/api/projects/:id/pull-requests/lookup', 'project', 'project.read'),
   route('PATCH', '/api/projects/:id', 'project', 'project.settings.edit'),
   route('GET', '/api/projects/:id/drivers', 'project', 'project.read'),
   route('GET', '/api/projects/:id/access', 'project', 'project.read'),

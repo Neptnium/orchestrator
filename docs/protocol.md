@@ -5480,6 +5480,22 @@ the pull request itself (`url`) has one schema wherever it appears,
 one to another is always valid. At most 250
 commits (oldest first), 200 checks and 100 reviews are listed.
 
+`GET /api/projects/:id/pull-requests/lookup?url=…` accepts up to ten
+GitHub pull request or GitLab merge request links in repeated `url`
+parameters. It requires `project.read` and returns an array in the same
+order. Each `PullRequestPreview` contains the title, state, head and base
+branches, author, optional check and review states, and update time.
+A missing, unavailable, or non-project PR returns `null` in its slot.
+
+The server checks each link against the readable project's repository
+before any provider call. It first uses a pull request tracked in that
+project. For an untracked PR, it reads through the project's currently
+granted connection. Concurrent copies of the same lookup share the
+provider read and its result is cached for 30 seconds. When the provider
+reports a rate limit, uncached reads of that host return null until its
+retry time. The chat preserves the original link for
+navigation, including any query or fragment.
+
 How the server fills it from the provider of the connection that serves the
 repository (`GitHostProvider`, see
 [github.md](github.md); GitLab's answers first go through the mapping of

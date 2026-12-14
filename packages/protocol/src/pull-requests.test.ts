@@ -27,7 +27,10 @@ import {
   PULL_REQUEST_ERROR_HTTP_STATUS,
   PULL_REQUEST_LINK_ORIGINS,
   PULL_REQUEST_REQUEST_TIMEOUT_MS,
+  parsePullRequestLink,
   PullRequestApiErrorSchema,
+  PullRequestLookupSchema,
+  PullRequestLookupUrlsSchema,
   PullRequestCheckSchema,
   PullRequestCommitSchema,
   type PullRequestDetail,
@@ -661,5 +664,44 @@ describe('opening a pull request', () => {
     ).toBe(false);
     expect(PULL_REQUEST_LINK_ORIGINS).toEqual(['agent', 'user', 'detected']);
     expect(PULL_REQUEST_REQUEST_TIMEOUT_MS).toBe(60_000);
+  });
+});
+
+describe('chat pull request lookups', () => {
+  it('recognizes GitHub and nested GitLab PR URLs without lookup-only fragments', () => {
+    expect(
+      parsePullRequestLink('https://github.com/acme/widgets/pull/87/?a=1#issuecomment-1'),
+    ).toEqual({
+      provider: 'github',
+      origin: 'https://github.com',
+      repository: { owner: 'acme', name: 'widgets' },
+      number: 87,
+      url: 'https://github.com/acme/widgets/pull/87',
+    });
+    expect(
+      parsePullRequestLink('https://git.example/group/sub/project/-/merge_requests/12'),
+    ).toMatchObject({
+      provider: 'gitlab',
+      repository: { owner: 'group/sub', name: 'project' },
+      number: 12,
+    });
+  });
+
+  it.each([
+    'https://github.com/acme/widgets/issues/87',
+    'https://github.com/acme/widgets/pull/0',
+    'https://github.com/acme/widgets/pull/9007199254740992',
+    'https://github.com/acme/widgets/pull/87/files',
+    'https://user@github.com/acme/widgets/pull/87',
+    'javascript://github.com/acme/widgets/pull/87',
+  ])('does not interpret %s as a PR', (url) => {
+    expect(parsePullRequestLink(url)).toBeNull();
+  });
+
+  it('bounds the query and allows null results', () => {
+    const url = 'https://github.com/acme/widgets/pull/87';
+    expect(PullRequestLookupUrlsSchema.parse(url)).toEqual([url]);
+    expect(PullRequestLookupUrlsSchema.safeParse(Array(11).fill(url)).success).toBe(false);
+    expect(PullRequestLookupSchema.parse([null])).toEqual([null]);
   });
 });

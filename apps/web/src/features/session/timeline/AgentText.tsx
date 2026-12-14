@@ -1,3 +1,4 @@
+import { parsePullRequestLink } from '@app/protocol';
 import { Fragment, useContext, useMemo, type ReactNode } from 'react';
 import { Chip } from '../../../ui/Chip';
 import { cx } from '../../../ui/cx';
@@ -9,6 +10,7 @@ import type { OpenWorkspaceFile } from '../panels/files/use-open-in-files';
 import { parseChatMarkdown, safeMarkdownHref, type MarkdownNode } from './chat-markdown';
 import { ChatFileLinks } from './file-links';
 import { parseFileReference } from './file-reference';
+import { PullRequestLink } from './PullRequestLink';
 
 type OpenFile = OpenWorkspaceFile | null;
 
@@ -153,8 +155,15 @@ function renderNode(
         />
       );
     }
-    case 'link_open':
-      return <MarkdownLink href={token.attrGet('href') ?? ''}>{body()}</MarkdownLink>;
+    case 'link_open': {
+      const href = token.attrGet('href') ?? '';
+      const pull = parsePullRequestLink(href);
+      return pull === null ? (
+        <MarkdownLink href={href}>{body()}</MarkdownLink>
+      ) : (
+        <PullRequestLink href={href} link={pull} />
+      );
+    }
     case 'image': {
       const alt = children.map(({ token: part }) => part.content).join('');
       return <MarkdownLink href={token.attrGet('src') ?? ''}>{alt || 'Image'}</MarkdownLink>;
