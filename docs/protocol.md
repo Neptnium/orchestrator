@@ -1493,9 +1493,10 @@ Bodies extended with the projects, board and composer contracts:
 - `POST /api/sessions/:id/prompts` (`PromptRequest`) also takes
   `attachmentIds` (default `[]`, at most 10, no duplicates).
 - `GET /api/drivers` (`DriverInfo`) also returns `models` and
-  `modelsSource` (see "Driver catalog"): the last nonempty list a runner
-  reported for the authenticated user and driver (`reported`), else the
-  static list (`static`).
+  `modelsSource` (see "Driver catalog"): a catalog for the selected or
+  default account, or the user's last driver report when no account is
+  selected (`reported`). Otherwise it returns the static list (`static`).
+  Account catalogs include `modelsFetchedAt` when the fetch time is known.
 - `SessionSummary` and `SessionDetail` also return the session metadata
   (see "Session metadata"); `pullRequest` is the pull request the server
   follows for the session, null while it has none (always null on a server
@@ -2858,10 +2859,12 @@ and Default stay within that provider. Aider sessions accept only
 `DriverInfo.models` lists `AgentModel`s: `id` (passed to the driver),
 `label`, `isDefault` (the model a `null` choice uses) and
 `supportedEfforts`. Efforts are `low`, `medium`, `high`, `xhigh`; "Default"
-is `null` everywhere. The server stores each nonempty `agent.models` list
-for the reporting session's owner and driver. It returns that user's last
-reported list (`modelsSource: "reported"`) or the static fallback
-(`"static"`, possibly empty).
+is `null` everywhere. A successful CLI sign-in can fill the account catalog
+before any session starts. When a running session reports a different
+nonempty `agent.models` list, the server updates its account catalog and
+fetch time. Reports from sessions without an account are stored for the
+session's owner and driver. The picker uses the catalog for its effective
+account, or the static fallback when there is no report.
 
 ### Approval modes
 
@@ -5282,15 +5285,17 @@ stay on the account's credential volume.
    code on OpenAI's page and approves; the runner keeps asking, to learn of
    a cancellation.
 
-5. After a successful login, the runner looks up the sign-in email on the
+5. After a successful login, the runner looks up the sign-in email and model catalog on the
    same account volume. Claude Code reports it via `claude auth status`;
    Codex reports it via the app-server's `account/read` with token refresh
-   disabled. The runner validates and sends only the email from these
-   responses, when present. It discards the rest of the output and any
-   lookup errors. Either way, the runner reports how the CLI ended and exits:
+   disabled. Codex lists models with `model/list`. Claude Code's ACP adapter
+   returns its model options when the runner opens an empty ACP session
+   without sending a prompt. The runner sends only a validated email and
+   model entries when available. It discards the rest of the output and any
+   lookup errors.
 
    ```
-   POST /api/runner/agent-logins/:id/result     { "outcome": "succeeded", "email"?: "user@example.com" } | { "outcome": "failed", "failure": "…" }   → 204
+   POST /api/runner/agent-logins/:id/result     { "outcome": "succeeded", "email"?: "user@example.com", "models"?: AgentModel[] } | { "outcome": "failed", "failure": "…" }   → 204
    ```
 
    Exit 0 is success: the account is signed in (`signed_in`,
@@ -5298,6 +5303,9 @@ stay on the account's credential volume.
    connected CLI account. A successful sign-in with no email, including one
    from an older runner, clears any prior identity on that account. The
    email is omitted from session account choices and from API key accounts.
+   The server replaces the account catalog and records its fetch time. A
+   successful reconnect without models clears the old catalog so it cannot
+   describe a previous login.
    A personal account becomes the user's default when there is no preference
    for its agent.
    Failures (`AGENT_LOGIN_FAILURE_CODES`): `cli_unavailable`,

@@ -601,9 +601,9 @@ export const SSE_EVENT_NAMES = {
  * Schema of an entry of `GET /api/drivers`.
  *
  * @remarks
- * `models` is what the model picker lists: the last list a runner reported
- * for this driver (`agent.models`, `modelsSource: reported`), or the
- * server's static fallback before any report (`static`, possibly empty).
+ * `models` is what the model picker lists: the selected account's catalog
+ * or the last driver report (`modelsSource: reported`), or the server's
+ * static fallback (`static`, possibly empty).
  * Effort levels are per model (`supportedEfforts`).
  */
 export const DriverInfoSchema = z.object({
@@ -614,6 +614,8 @@ export const DriverInfoSchema = z.object({
   reason: z.string().nullable(),
   models: z.array(AgentModelSchema).max(MAX_AGENT_MODELS).default([]),
   modelsSource: ModelListSourceSchema.default('static'),
+  /** When the selected account's catalog was fetched, if known. */
+  modelsFetchedAt: TimestampSchema.optional(),
   /** True when policy requires a named model; models contain only allowed choices. */
   explicitModelRequired: z.boolean().optional(),
 });

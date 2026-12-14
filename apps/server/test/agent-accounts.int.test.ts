@@ -44,6 +44,7 @@ import {
   type SandboxSpec,
 } from '../src/sandbox/sandbox-provider.js';
 import {
+  FakeRunner,
   RUNNER_EPOCH_HEADERS,
   StubSandboxProvider,
   waitFor,
@@ -1188,6 +1189,83 @@ describe('CLI sign-in', () => {
     });
   const read = (id: string): Promise<AgentLogin> =>
     call<AgentLogin>(test.api, 'GET', `/api/agent-accounts/logins/${id}`);
+
+  it('serves a connected account catalog before any session and refreshes it on reconnect and changed reports', async () => {
+    const initial = [
+      { id: 'login-model', label: 'Login model', isDefault: true, supportedEfforts: [] },
+    ];
+    const reconnected = [{ ...initial[0]!, id: 'reconnected-model', label: 'Reconnected model' }];
+    const reported = [{ ...initial[0]!, id: 'reported-model', label: 'Reported model' }];
+    const login = await start('codex');
+    const accountId = login.accountId ?? '';
+    const catalog = async (explicitAccount = false): Promise<DriverInfo | undefined> =>
+      (
+        await test.api.json<DriverInfo[]>(
+          'GET',
+          `/api/drivers${explicitAccount ? `?accountId=${accountId}` : ''}`,
+        )
+      ).find(({ id }) => id === 'codex');
+    const finish = async (id: string, models: DriverInfo['models']): Promise<void> => {
+      expect((await runnerCall(test, id, 'result', { outcome: 'succeeded', models })).status).toBe(
+        204,
+      );
+    };
+
+    await finish(login.id, initial);
+    expect(await test.api.json('GET', '/api/sessions')).toEqual([]);
+    const stored = await test.db
+      .selectFrom('agent_account_model_catalogs')
+      .select(['models', 'fetched_at'])
+      .where('account_id', '=', accountId)
+      .executeTakeFirstOrThrow();
+    expect(stored.models).toEqual(initial);
+    expect(stored.fetched_at).toBeInstanceOf(Date);
+    expect(await catalog()).toMatchObject({
+      models: initial,
+      modelsSource: 'reported',
+      modelsFetchedAt: stored.fetched_at?.toISOString(),
+    });
+    expect(await catalog(true)).toEqual(await catalog());
+
+    const reconnect = await start('codex', accountId);
+    await finish(reconnect.id, reconnected);
+    const connected = await catalog(true);
+    expect(connected).toMatchObject({ models: reconnected, modelsSource: 'reported' });
+    expect(connected?.modelsFetchedAt).not.toBe(stored.fetched_at?.toISOString());
+
+    const session = await createSession(test.api, { driver: 'codex', accountId });
+    const sandboxId = session.sandboxId ?? '';
+    await waitForSandboxStart(test.api, session.id);
+    const runner = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
+    try {
+      await runner.connect([], ['agent.models']);
+      const attach = await runner.nextCommand('session.attach');
+      const report = {
+        type: 'agent.models' as const,
+        payload: { driver: 'codex' as const, models: reported, currentModelId: 'reported-model' },
+      };
+      await runner.emit(session.id, attach.nextSeq, [
+        {
+          type: 'session.ready',
+          payload: { workdir: '/w', runnerVersion: 'test', driver: 'codex' },
+        },
+        report,
+      ]);
+      const changed = await catalog(true);
+      expect(changed).toMatchObject({ models: reported, modelsSource: 'reported' });
+      expect(changed?.modelsFetchedAt).not.toBe(connected?.modelsFetchedAt);
+      await runner.emit(session.id, attach.nextSeq + 2, [report]);
+      expect(await catalog(true)).toEqual(changed);
+    } finally {
+      await runner.close();
+    }
+
+    const legacy = await start('codex', accountId);
+    expect((await runnerCall(test, legacy.id, 'result', { outcome: 'succeeded' })).status).toBe(
+      204,
+    );
+    expect(await catalog(true)).toMatchObject({ models: [], modelsSource: 'static' });
+  });
 
   it('refuses an outdated provider image before creating either kind of sandbox', async () => {
     const message =

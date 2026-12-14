@@ -312,10 +312,17 @@ export async function readDriverCatalog(
     const selected =
       options.find((account) => account.agent === driver.id && account.id === accountId) ??
       options.find((account) => account.agent === driver.id && account.is_default);
-    const models =
-      selected === undefined
-        ? catalogs.get(driver.id)
-        : accountReports.find((report) => report.account_id === selected.id)?.models;
-    return models === undefined ? driver : { ...driver, models, modelsSource: 'reported' };
+    const report = accountReports.find((entry) => entry.account_id === selected?.id);
+    const models = selected === undefined ? catalogs.get(driver.id) : report?.models;
+    return models === undefined
+      ? driver
+      : {
+          ...driver,
+          models,
+          modelsSource: 'reported',
+          ...(report?.fetched_at == null
+            ? {}
+            : { modelsFetchedAt: report.fetched_at.toISOString() }),
+        };
   });
 }

@@ -39,7 +39,7 @@ const NO_ERRORS: FieldErrors = { name: null, repoUrl: null };
 
 /** What the picker says while a driver's model list is unknown. */
 const UNKNOWN_MODELS_HINT =
-  'It appears once a session of this agent has started. The new session uses the default model.';
+  'Models can load when an account connects or a session starts. Until then the default model is used.';
 
 /** The dialog's create request, owned by the dialog so it knows when it may close. */
 type CreateMutation = UseMutationResult<SessionDetail, Error, CreateSessionRequest>;

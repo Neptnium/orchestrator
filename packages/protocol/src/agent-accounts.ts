@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AgentModelSchema, MAX_AGENT_MODELS } from './agent.js';
 import {
   AgentKeyProviderSchema,
   AgentLoginAgentSchema,
@@ -681,7 +682,11 @@ export type RunnerAgentLoginCodeResponse = z.infer<typeof RunnerAgentLoginCodeRe
 
 /** Schema of how a sign-in's CLI ended. */
 export const RunnerAgentLoginResultSchema = z.discriminatedUnion('outcome', [
-  z.strictObject({ outcome: z.literal('succeeded'), email: AgentAccountEmailSchema.optional() }),
+  z.strictObject({
+    outcome: z.literal('succeeded'),
+    email: AgentAccountEmailSchema.optional(),
+    models: z.array(AgentModelSchema).min(1).max(MAX_AGENT_MODELS).optional(),
+  }),
   z.strictObject({ outcome: z.literal('failed'), failure: AgentLoginFailureCodeSchema }),
 ]);
 
