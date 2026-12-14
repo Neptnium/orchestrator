@@ -400,6 +400,7 @@ export interface AgentHostTurnsTable {
   checkpoint: string | null;
   host_id: string | null;
   catalog_ready: Generated<boolean>;
+  queued_at: Date;
   expires_at: Date;
   step: ColumnType<HostedStep | null, string | null, string | null>;
   answer: ColumnType<HostedToolAnswer | null, string | null, string | null>;

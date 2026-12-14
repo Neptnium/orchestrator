@@ -338,6 +338,48 @@ it.each(drivers)('fences the %s host lease when its sandbox disappears', async (
   await closeHost();
 });
 
+it('keeps a queued turn alive while the only host slot is busy', async () => {
+  const closeHost = startHost();
+  try {
+    const active = await attached('Active hosted turn');
+    const queued = await attached('Queued hosted turn');
+    await prompt(active.id, 'wait for approval');
+    const firstPermission = await event(active.id, 'permission.requested', active.ready.seq);
+    await prompt(queued.id, 'wait for the busy host');
+    const queuedTurn = () =>
+      db
+        .selectFrom('agent_host_turns')
+        .select(['expires_at', 'host_id'])
+        .where('session_id', '=', queued.id)
+        .executeTakeFirst();
+    expect((await waitFor(queuedTurn, 'queued hosted turn')).host_id).toBeNull();
+    const deadline = await db
+      .updateTable('agent_host_turns')
+      .set({ expires_at: sql<Date>`clock_timestamp() + interval '2 seconds'` })
+      .where('session_id', '=', queued.id)
+      .returning('expires_at')
+      .executeTakeFirstOrThrow();
+    await waitFor(
+      async () => {
+        const current = await queuedTurn();
+        return current && current.expires_at > deadline.expires_at ? current : undefined;
+      },
+      'queued turn heartbeat',
+      4000,
+    );
+    await waitFor(() => Date.now() >= deadline.expires_at.getTime() || undefined, 'old deadline');
+    expect((await queuedTurn())?.host_id).toBeNull();
+    await approve(active.id, firstPermission.payload.requestId);
+    const nextPermission = await event(queued.id, 'permission.requested', queued.ready.seq);
+    await approve(queued.id, nextPermission.payload.requestId);
+    expect((await event(queued.id, 'turn.completed', nextPermission.seq)).payload.stopReason).toBe(
+      'end_turn',
+    );
+  } finally {
+    await closeHost();
+  }
+});
+
 it('refuses unsupported real drivers in agent host mode', async () => {
   const response = await api.request('POST', '/api/sessions', { name: 'Unsafe', driver: 'codex' });
   expect(response.status).toBe(409);

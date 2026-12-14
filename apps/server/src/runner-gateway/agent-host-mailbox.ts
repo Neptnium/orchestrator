@@ -8,7 +8,8 @@ import type { AgentCredentialsService } from '../agent-credentials/agent-credent
 import type { Db } from '../db/database.js';
 import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 
-const claimDeadline = sql<Date>`clock_timestamp() + interval '10 seconds'`;
+const queueDeadline = sql<Date>`clock_timestamp() + interval '10 seconds'`;
+const queueRenewal = sql<Date>`clock_timestamp() + interval '5 seconds'`;
 const leaseDeadline = sql<Date>`clock_timestamp() + interval '5 seconds'`;
 const now = sql<Date>`clock_timestamp()`;
 
@@ -82,7 +83,8 @@ export class AgentHostMailbox {
           checkpoint: request.checkpoint,
           host_id: null,
           catalog_ready: false,
-          expires_at: claimDeadline,
+          queued_at: now,
+          expires_at: queueDeadline,
           step: null,
           answer: null,
         };
@@ -94,6 +96,7 @@ export class AgentHostMailbox {
         return reply(null);
       }
       const current = await mailbox
+        .select(sql<boolean>`expires_at <= ${queueRenewal}`.as('renew_queue'))
         .where('turn_id', '=', turnId)
         .where('runner_connection_id', '=', connectionId)
         .where('generation', '=', grant.generation)
@@ -102,6 +105,14 @@ export class AgentHostMailbox {
       if (current === undefined) return reply({ kind: 'failed' });
       if (request.action === 'close') {
         await tx.deleteFrom('agent_host_turns').where('session_id', '=', sessionId).execute();
+      }
+      if (request.action === 'poll' && current.host_id === null && current.renew_queue) {
+        // A live runner keeps its request queued without renewing a host's lease.
+        await tx
+          .updateTable('agent_host_turns')
+          .set({ expires_at: queueDeadline })
+          .where('session_id', '=', sessionId)
+          .execute();
       }
       if (
         request.action === 'answer' &&
@@ -163,7 +174,7 @@ export class AgentHostMailbox {
               'in',
               request.claude && claudePeer ? ['fake', 'claude-code'] : ['fake'],
             )
-            .orderBy('turn.expires_at')
+            .orderBy('turn.queued_at')
             .limit(1)
             .skipLocked()
             .executeTakeFirst();

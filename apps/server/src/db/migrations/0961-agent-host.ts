@@ -25,6 +25,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       checkpoint text,
       host_id uuid,
       catalog_ready boolean not null default false,
+      queued_at timestamptz not null,
       expires_at timestamptz not null,
       step jsonb,
       answer jsonb
@@ -32,7 +33,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
     create index agent_host_connection on agent_host_turns (host_id) where host_id is not null;
     create index agent_host_expiry on agent_host_turns (expires_at);
-    create index agent_host_unclaimed on agent_host_turns (expires_at)
+    create index agent_host_unclaimed on agent_host_turns (queued_at)
       where host_id is null;
   `.execute(db);
 }
