@@ -108,6 +108,18 @@ The lease is checked at the model gateway on requests and while they run.
 The Anthropic API key stays at the server. Subscription credentials are
 unavailable in hosted mode.
 
+### Rollback
+
+Set `ORCH_AGENT_EXECUTION_MODE=in_sandbox` and clear any project overrides
+that select agent hosting to use in-sandbox execution for new sessions.
+Existing sessions keep their recorded execution mode.
+
+Disabling experimental Claude on either the server or the host prevents new
+Claude claims. Stopping the host service prevents all new claims. A hosted
+turn without an eligible host fails after a fixed 35-minute wait from its
+original enqueue time. The runner stops polling that turn, and the session
+returns to ready and can idle-stop. A claimed turn uses its host lease.
+
 ### Manual verification for the owner
 
 1. On a Landlock-capable Linux host with runner TLS and an Anthropic model

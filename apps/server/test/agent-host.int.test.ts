@@ -431,6 +431,14 @@ it('keeps a queued turn alive while the only host slot is busy', async () => {
     const queued = await attached('Queued hosted turn');
     await prompt(active.id, 'wait for approval');
     const firstPermission = await event(active.id, 'permission.requested', active.ready.seq);
+    // This turn already has a host. Its original enqueue time no longer limits it.
+    await db
+      .updateTable('agent_host_turns')
+      .set({ queued_at: sql<Date>`clock_timestamp() - interval '36 minutes'` })
+      .where('session_id', '=', active.id)
+      .where('host_id', 'is not', null)
+      .returning('turn_id')
+      .executeTakeFirstOrThrow();
     await prompt(queued.id, 'wait for the busy host');
     const queuedTurn = () =>
       db
@@ -456,6 +464,9 @@ it('keeps a queued turn alive while the only host slot is busy', async () => {
     await waitFor(() => Date.now() >= deadline.expires_at.getTime() || undefined, 'old deadline');
     expect((await queuedTurn())?.host_id).toBeNull();
     await approve(active.id, firstPermission.payload.requestId);
+    expect((await event(active.id, 'turn.completed', firstPermission.seq)).payload.stopReason).toBe(
+      'end_turn',
+    );
     const nextPermission = await event(queued.id, 'permission.requested', queued.ready.seq);
     await approve(queued.id, nextPermission.payload.requestId);
     expect((await event(queued.id, 'turn.completed', nextPermission.seq)).payload.stopReason).toBe(
