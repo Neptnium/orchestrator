@@ -21,6 +21,8 @@ Run the stack: see README.md, "Quick start".
 
 ## Where things live
 
+- Decision log: [DECISIONS.md](DECISIONS.md) indexes the files in
+  `docs/decisions/`.
 - `packages/protocol/src`: event, command and runner message schemas. Change
   the protocol here first, then `docs/protocol.md`.
 - `apps/server/src`: see `apps/server/README.md` for the module map. The
@@ -68,8 +70,20 @@ Run the stack: see README.md, "Quick start".
   removed by the test. Never touch unlabeled Docker resources.
 - Conventional Commits, English only.
 
+## Reviewing pull requests
+
+- Request changes only for blocking findings: bugs, security issues, data loss,
+  broken contracts or protocol, missing or incorrect tests for changed behaviour,
+  or violations of this file. Put style, naming, wording, and optional improvements
+  in one summary comment marked “non-blocking”.
+- On re-review, check only the commits since the last head you reviewed and whether
+  the earlier findings were addressed. Leave settled points closed and skip new
+  non-blocking findings.
+
 ## Common pitfalls
 
+- Never read `docs/decisions/*`, `docs/protocol.md`, `ARCHITECTURE.md` or
+  `pnpm-lock.yaml` in full. Find relevant text with `rg -n` and read line ranges.
 - NestJS dependency injection: always use explicit `@Inject(Token)` on
   constructor parameters. Vitest does not emit decorator metadata.
 - ESM everywhere: relative imports need the `.js` extension in Node packages.

@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,17 @@ const rootPages = new Set([
   'CLAUDE.md',
 ]);
 const base = `${(process.env.ORCH_DOCS_BASE ?? '').replace(/\/+$/, '')}/`;
+const decisionsPath = 'docs/decisions';
+const decisionPages = readdirSync(join(workspace, decisionsPath))
+  .filter((name) => name.endsWith('.md'))
+  .sort()
+  .map((name) => {
+    const [title] = readFileSync(join(workspace, decisionsPath, name), 'utf8').split('\n', 1);
+    return {
+      text: title.replace(/^# Decisions: /, ''),
+      link: `/${decisionsPath}/${name.replace(/\.md$/, '.html')}`,
+    };
+  });
 
 export default defineConfig({
   title: APP_DISPLAY_NAME,
@@ -197,7 +208,11 @@ export default defineConfig({
           },
         ],
       },
-      { text: 'Decisions', items: [{ text: 'Decision log', link: '/DECISIONS.html' }] },
+      {
+        text: 'Decisions',
+        collapsed: true,
+        items: [{ text: 'Decision log', link: '/DECISIONS.html' }, ...decisionPages],
+      },
     ],
   },
 });

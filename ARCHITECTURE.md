@@ -1042,7 +1042,7 @@ Details, the metric list and a dashboard: docs/observability.md.
   (`usage_model_requests`). It aborts the vendor request when the agent's
   connection closes, and stops a request in flight when its token stops
   holding (bus signals and a 15 s check). Subscription logins never go
-  through it (Anthropic's terms, DECISIONS.md "Q2"). What a compromised
+  through it (Anthropic's terms, [DECISIONS.md "Q2"](docs/decisions/2026-12-12-unattended-run-06.md)). What a compromised
   sandbox can still do: spend its owner's key through the gateway while its
   session is live (no budget yet), from its own address only. See
   docs/protocol.md, "Model gateway".
