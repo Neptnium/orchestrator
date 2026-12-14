@@ -65,9 +65,7 @@ export function clearOrchestrator(projectId: string, sessionId: string): Promise
  * @remarks
  * Sends only the fields of `choice`: the server resolves an absent one
  * from the project's orchestrator agent when it creates the session
- * (`chosenAgentFields`, `resolveSessionAgent`). `EnsureOrchestratorRequestSchema`
- * would fill absent fields with its defaults, which would then count as
- * choices.
+ * (`chosenAgentFields`, `resolveSessionAgent`).
  *
  * @param projectId - Project id.
  * @param choice - Agent fields chosen for the first start.

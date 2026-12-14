@@ -3,6 +3,8 @@ import {
   modelProvider,
   AGENT_DRIVER_LABELS,
   APPROVAL_MODE_INFO,
+  catalogRoleAgent,
+  NO_AVAILABLE_ROLE_AGENT,
   PromptRequestSchema,
   type ApprovalMode,
   type OrchestratorHome as OrchestratorHomeData,
@@ -11,9 +13,10 @@ import {
   type SessionAgentChoice,
   type SessionSummary,
 } from '@app/protocol';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../lib/http';
+import { Button } from '../../ui/Button';
 import { Icon, type IconName } from '../../ui/Icon';
 import { ApprovalMenu } from '../session/composer/ApprovalMenu';
 import { AttachmentChips } from '../session/composer/AttachmentChips';
@@ -210,15 +213,22 @@ export function OrchestratorHome({
 }: OrchestratorHomeProps) {
   const queryClient = useQueryClient();
   const [accountId, setAccountId] = useState<string>();
-  const drivers = useQuery(driversQuery(projectId, accountId));
+  const drivers = useQuery({
+    ...driversQuery(projectId, accountId),
+    placeholderData: keepPreviousData,
+  });
   const drafts = useAttachmentDrafts();
   const [text, setText] = useState('');
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
   const [chosenMode, setApprovalMode] = useState<ApprovalMode | null>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  const selection = chosen ?? { driver: agent.driver, model: agent.model, effort: agent.effort };
+  const roleAgent =
+    agent.driver === 'fake' && drivers.data === undefined
+      ? undefined
+      : catalogRoleAgent(agent, drivers.data ?? []);
+  const selection = chosen ?? roleAgent;
   const approvalMode =
-    selection.driver === 'aider' ? 'auto_approve' : (chosenMode ?? agent.approvalMode);
+    selection?.driver === 'aider' ? 'auto_approve' : (chosenMode ?? agent.approvalMode);
 
   // Waiting for a runner stops when the home goes away (created here: StrictMode remounts).
   const leaving = useRef<AbortController | null>(null);
@@ -232,14 +242,13 @@ export function OrchestratorHome({
   const [waitingForRunner, setWaitingForRunner] = useState(false);
 
   const start = useMutation({
-    mutationFn: async (prompt: FirstPrompt) => {
+    mutationFn: async ({ prompt, asked }: { prompt: FirstPrompt; asked: AgentSettings }) => {
       let started: Awaited<ReturnType<typeof ensureOrchestrator>>;
-      const asked: AgentSettings = { ...selection, approvalMode };
       // Only what the user changed: the server resolves the rest from the project's settings now.
       const choice: SessionAgentChoice = {
         ...chosen,
         ...(accountId === undefined ? {} : { accountId }),
-        ...(chosenMode === null && selection.driver !== 'aider' ? {} : { approvalMode }),
+        ...(chosenMode === null && asked.driver !== 'aider' ? {} : { approvalMode }),
       };
       try {
         started = await ensureOrchestrator(projectId, choice, home.session?.id);
@@ -279,7 +288,7 @@ export function OrchestratorHome({
       setChosen(selected);
       setApprovalMode(mode);
     },
-    onSuccess: async (started, prompt) => {
+    onSuccess: async (started, { prompt }) => {
       // A read of the home still on its way predates the session: it must not overwrite it.
       await queryClient.cancelQueries({ queryKey: orchestratorKeys.home(projectId) });
       drafts.release(prompt.draftKeys);
@@ -301,7 +310,7 @@ export function OrchestratorHome({
 
   const parsed = PromptRequestSchema.safeParse({ text });
   const filesReady = draftsReady(drafts.drafts);
-  const canSubmit = parsed.success && filesReady && !sending;
+  const canSubmit = parsed.success && filesReady && !sending && selection !== undefined;
   const errors = [
     ...drafts.notices,
     ...drafts.drafts.flatMap((draft) =>
@@ -365,12 +374,15 @@ export function OrchestratorHome({
           submitHint={filesReady ? undefined : 'Wait for the files to finish uploading'}
           busy={sending}
           onSubmit={() => {
-            if (!parsed.success) return;
+            if (!parsed.success || selection === undefined) return;
             const sent = drafts.drafts.filter((draft) => draft.ref !== null);
             start.mutate({
-              text: parsed.data.text,
-              attachmentIds: sent.flatMap((draft) => (draft.ref === null ? [] : [draft.ref.id])),
-              draftKeys: sent.map((draft) => draft.key),
+              asked: { ...selection, approvalMode },
+              prompt: {
+                text: parsed.data.text,
+                attachmentIds: sent.flatMap((draft) => (draft.ref === null ? [] : [draft.ref.id])),
+                draftKeys: sent.map((draft) => draft.key),
+              },
             });
           }}
           onStop={() => undefined}
@@ -386,44 +398,61 @@ export function OrchestratorHome({
             </fieldset>
           }
           modelControl={
-            <>
-              <ModelPicker
-                agents={agentChoices({
-                  catalog: { drivers: drivers.data, failed: drivers.isError },
-                  include: selection.driver,
-                })}
-                value={selection}
-                onChange={(next) => {
-                  if (
-                    next.driver !== selection.driver ||
-                    modelProvider(next.model) !== modelProvider(selection.model)
-                  )
-                    setAccountId(undefined);
-                  setChosen(next);
-                }}
-                disabled={sending}
-                unknownHint={UNKNOWN_MODELS_HINT}
-                onRetry={() => {
-                  void drivers.refetch();
-                }}
-              />
-              <AccountPicker
-                driver={selection.driver}
-                model={selection.model}
-                organizationId={home.session?.accountOrganizationId}
-                value={accountId ?? home.session?.accountId ?? undefined}
-                onChange={setAccountId}
-                disabled={sending}
-              />
-            </>
+            selection === undefined ? (
+              <span className="flex items-center gap-2 text-secondary text-ink-3">
+                <span role="status">
+                  {drivers.isFetching
+                    ? 'Loading agents…'
+                    : drivers.isError
+                      ? 'Could not load agents.'
+                      : NO_AVAILABLE_ROLE_AGENT}
+                </span>
+                {drivers.isError && !drivers.isFetching && (
+                  <Button onClick={() => void drivers.refetch()}>Retry</Button>
+                )}
+              </span>
+            ) : (
+              <>
+                <ModelPicker
+                  agents={agentChoices({
+                    catalog: { drivers: drivers.data, failed: drivers.isError },
+                    include: selection.driver,
+                  })}
+                  value={selection}
+                  onChange={(next) => {
+                    if (
+                      next.driver !== selection.driver ||
+                      modelProvider(next.model) !== modelProvider(selection.model)
+                    )
+                      setAccountId(undefined);
+                    setChosen(next);
+                  }}
+                  disabled={sending}
+                  unknownHint={UNKNOWN_MODELS_HINT}
+                  onRetry={() => {
+                    void drivers.refetch();
+                  }}
+                />
+                <AccountPicker
+                  driver={selection.driver}
+                  model={selection.model}
+                  organizationId={home.session?.accountOrganizationId}
+                  value={accountId ?? home.session?.accountId ?? undefined}
+                  onChange={setAccountId}
+                  disabled={sending}
+                />
+              </>
+            )
           }
           approvalControl={
-            <ApprovalMenu
-              driver={selection.driver}
-              value={approvalMode}
-              onChange={setApprovalMode}
-              disabled={sending}
-            />
+            selection !== undefined && (
+              <ApprovalMenu
+                driver={selection.driver}
+                value={approvalMode}
+                onChange={setApprovalMode}
+                disabled={sending}
+              />
+            )
           }
           errors={errors}
           onDismissErrors={() => {

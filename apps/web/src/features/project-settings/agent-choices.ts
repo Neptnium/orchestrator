@@ -60,12 +60,12 @@ export function listedModel(
  * catalog does not list it.
  *
  * @param drivers - The catalog, or undefined while it loads.
- * @param current - The role's driver.
+ * @param current - The role's selected driver, if any.
  * @returns The entries.
  */
 export function driverChoices(
   drivers: readonly DriverInfo[] | undefined,
-  current: RoleAgent['driver'],
+  current: RoleAgent['driver'] | undefined,
 ): Choice[] {
   const choices: Choice[] = (drivers ?? []).map((driver) => ({
     value: driver.id,
@@ -73,7 +73,7 @@ export function driverChoices(
     description: driver.available ? undefined : (driver.reason ?? 'Not available on this server'),
     disabled: !driver.available && driver.id !== current,
   }));
-  if (!choices.some((choice) => choice.value === current)) {
+  if (current !== undefined && !choices.some((choice) => choice.value === current)) {
     choices.push({
       value: current,
       label: AGENT_DRIVER_LABELS[current],

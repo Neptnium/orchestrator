@@ -2,8 +2,10 @@ import {
   AGENT_DRIVER_LABELS,
   AGENT_EFFORT_LABELS,
   APPROVAL_MODE_INFO,
+  catalogRoleAgent,
   checkAgentSettings,
   ROLE_AGENT_LABELS,
+  NO_AVAILABLE_ROLE_AGENT,
   type AgentEffort,
   type AgentSettingProblem,
   type ApprovalMode,
@@ -145,13 +147,21 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
   const [announcement, setAnnouncement] = useState('');
   const headingId = useId();
   const problemIds = { driver: useId(), model: useId(), effort: useId() };
-  const agent = project.settings.agents[role];
+  const saved = project.settings.agents[role];
+  const selected =
+    saved.driver === 'fake' && drivers === undefined
+      ? undefined
+      : catalogRoleAgent(saved, drivers ?? []);
+  const agent = selected ?? saved;
   const roleLabel = ROLE_AGENT_LABELS[role];
   const short = role === 'orchestrator' ? 'Orchestrator' : roleLabel;
   const driver = drivers?.find((entry) => entry.id === agent.driver);
   // The server's refusal wins until the next choice; otherwise the catalog's own check.
   const problems =
-    refused?.problems ?? (drivers === undefined ? [] : checkAgentSettings(agent, drivers, role));
+    refused?.problems ??
+    (drivers === undefined || selected === undefined
+      ? []
+      : checkAgentSettings(agent, drivers, role));
   const problemOn = (field: AgentField): AgentSettingProblem | undefined =>
     problems.find((problem) => problem.field === field);
 
@@ -196,7 +206,9 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
       <SettingRow
         label="Agent"
         message={
-          agentProblemsShown.length > 0 || otherError !== null ? (
+          selected === undefined && drivers !== undefined ? (
+            <FieldMessage>{NO_AVAILABLE_ROLE_AGENT}</FieldMessage>
+          ) : agentProblemsShown.length > 0 || otherError !== null ? (
             <div className="flex flex-col gap-1">
               {agentProblemsShown.map(({ field, problem }) => (
                 <FieldMessage key={field} id={problemIds[field]}>
@@ -215,11 +227,13 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
         <span className="flex max-w-full flex-wrap justify-end gap-2">
           <Picker
             name={`${short} agent`}
-            text={AGENT_DRIVER_LABELS[agent.driver]}
-            leading={<AgentBadge agent={agent.driver} decorative />}
-            choices={driverChoices(drivers, agent.driver)}
-            value={agent.driver}
-            disabled={pending}
+            text={selected === undefined ? 'Choose an agent' : AGENT_DRIVER_LABELS[selected.driver]}
+            leading={
+              selected === undefined ? undefined : <AgentBadge agent={selected.driver} decorative />
+            }
+            choices={driverChoices(drivers, selected?.driver)}
+            value={selected?.driver ?? DEFAULT_CHOICE}
+            disabled={pending || drivers === undefined}
             problemId={problemOn('driver') === undefined ? undefined : problemIds.driver}
             onChoose={(value) => {
               save(chooseDriver(agent, value as RoleAgent['driver']));
@@ -230,7 +244,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
             text={modelText}
             choices={modelChoices(driver, agent.model)}
             value={agent.model ?? DEFAULT_CHOICE}
-            disabled={pending}
+            disabled={pending || selected === undefined}
             problemId={problemOn('model') === undefined ? undefined : problemIds.model}
             onChoose={(value) => {
               save(chooseModel(agent, value === DEFAULT_CHOICE ? null : value));
@@ -241,7 +255,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
             text={effortText}
             choices={effortChoices(driver, agent.model, agent.effort)}
             value={agent.effort ?? DEFAULT_CHOICE}
-            disabled={pending}
+            disabled={pending || selected === undefined}
             problemId={problemOn('effort') === undefined ? undefined : problemIds.effort}
             onChoose={(value) => {
               save(chooseEffort(agent, value === DEFAULT_CHOICE ? null : (value as AgentEffort)));
@@ -259,7 +273,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
               : APPROVAL_CHOICES
           }
           value={agent.approvalMode}
-          disabled={pending}
+          disabled={pending || selected === undefined}
           onChoose={(value) => {
             save(chooseApproval(agent, value as ApprovalMode));
           }}
