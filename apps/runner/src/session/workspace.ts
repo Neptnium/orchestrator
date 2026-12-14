@@ -1,7 +1,7 @@
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { runGit } from '../git/git-command.js';
-import { commitOf, DEFAULT_GIT_IDENTITY } from '../git/repository.js';
+import { GitCommandError, runGit } from '../git/git-command.js';
+import { commitOf, DEFAULT_GIT_IDENTITY, usesCredentialHelper } from '../git/repository.js';
 
 /** Maximum duration of a `git clone`. */
 export const CLONE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -66,12 +66,26 @@ export async function cloneRepository(
   if (!(await isNonEmptyDir(target))) {
     const partial = partialCloneDir(target);
     await rm(partial, { recursive: true, force: true });
-    await runGit(['clone', '--quiet', '--depth', '1', '--', repoUrl, partial], {
-      cwd: dirname(target),
-      signal,
-      timeoutMs: CLONE_TIMEOUT_MS,
-      config,
-    });
+    try {
+      await runGit(['clone', '--quiet', '--depth', '1', '--', repoUrl, partial], {
+        cwd: dirname(target),
+        signal,
+        timeoutMs: CLONE_TIMEOUT_MS,
+        config,
+      });
+    } catch (error) {
+      if (
+        error instanceof GitCommandError &&
+        usesCredentialHelper(repoUrl) &&
+        /terminal prompts disabled|authentication failed/i.test(error.message)
+      ) {
+        throw new GitCommandError(
+          `Git could not authenticate to ${repoUrl}. Check the source control connection and organization repository grant. For GitHub, verify that the App is installed on this repository.`,
+          error.code,
+        );
+      }
+      throw error;
+    }
     // Replaces an empty target directory, if any.
     await rename(partial, target);
   }
