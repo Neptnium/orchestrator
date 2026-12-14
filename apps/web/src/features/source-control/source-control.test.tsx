@@ -15,7 +15,7 @@ import {
   sourceControlSettingsUrl,
   type SourceControlConnection,
 } from '@app/protocol';
-import { focusManager } from '@tanstack/react-query';
+import { defaultScheduler, focusManager, notifyManager } from '@tanstack/react-query';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -71,6 +71,8 @@ const PAGE = SOURCE_CONTROL_SETTINGS_PAGE_PATH;
 
 /** A secret typed in the tests; it must not be kept anywhere after it is sent. */
 const SECRET = 'gloas-0123456789abcdef';
+const GITLAB_AUTHORIZATION_FAILURE =
+  'gitlab.com is registered, but its authorization could not start: Limit reached: 10 flows started and not finished Use “Authorize on GitLab” in its row to try again.';
 
 /** The samples without the gitlab.com application, so gitlab.com can be connected. */
 const withoutGitLabCom = sourceControlConnections.filter(
@@ -538,8 +540,8 @@ describe('the connections', () => {
     click(button('Remove'));
     await waitFor(() => sent(app, 'DELETE', sourceControlConnectionPath(GITLAB_PENDING_ID)).length);
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    await waitFor(() => hasText('4 connections'));
     expect(() => card('gitlab.com')).toThrow();
-    expect(hasText('4 connections')).toBe(true);
     expect(
       Array.from(document.querySelectorAll('[role="status"]')).some(
         (status) => status.textContent === 'gitlab.com removed.',
@@ -565,6 +567,7 @@ describe('the connections', () => {
     await waitFor(() => document.querySelector('[role="dialog"]'));
     click(button('Remove'));
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    await waitFor(() => hasText('4 connections'));
     expect(() => card('cctf-ci')).toThrow();
 
     // The check succeeded on the server before the removal; its answer arrives last.
@@ -586,6 +589,7 @@ describe('the connections', () => {
     await waitFor(() => document.querySelector('[role="dialog"]'));
     click(button('Remove'));
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    await waitFor(() => hasText('3 connections'));
     expect(() => card('cctf-ci')).toThrow();
 
     late.release();
@@ -875,7 +879,7 @@ describe('connecting GitLab', () => {
     expect(input('Secret').value).toBe('');
     expect(button('Opening GitLab…').disabled).toBe(true);
     // The new connection is listed; the secret is nowhere on the page, in storage or the URL.
-    expect(card('gitlab.com').textContent).toContain('Action required');
+    await waitFor(() => card('gitlab.com').textContent.includes('Action required'));
     expect(document.body.innerHTML).not.toContain(SECRET);
     expect(storageText(localStorage)).not.toContain(SECRET);
     expect(storageText(sessionStorage)).not.toContain(SECRET);
@@ -958,11 +962,12 @@ describe('connecting GitLab', () => {
     typeInto(input('Secret'), SECRET);
     click(button('Register and authorize'));
     await waitFor(() => sent(app, 'POST', gitLabAuthorizePath(NEW_SOURCE_CONTROL_ID)).length === 1);
-    const rowAuthorize = await waitFor(() =>
-      named<HTMLButtonElement>('button', 'Authorize gitlab.com on GitLab'),
-    );
-    expect(rowAuthorize.disabled).toBe(true);
-    expect(rowAuthorize.textContent).toBe('Opening GitLab…');
+    const rowAuthorize = await waitFor(() => {
+      const authorize = button('Authorize gitlab.com on GitLab');
+      expect(authorize.disabled).toBe(true);
+      expect(authorize.textContent).toBe('Opening GitLab…');
+      return authorize;
+    });
     expect(button('Check gitlab.com now').disabled).toBe(true);
     expect(button('Remove gitlab.com').disabled).toBe(true);
     click(rowAuthorize);
@@ -1024,17 +1029,66 @@ describe('connecting GitLab', () => {
     typeInto(input('Secret'), SECRET);
     click(button('Register and authorize'));
     await waitFor(() => document.querySelector('form[aria-label="Connect GitLab"]') === null);
-    expect(
-      hasText(
-        'gitlab.com is registered, but its authorization could not start: Limit reached: 10 flows started and not finished Use “Authorize on GitLab” in its row to try again.',
-      ),
-    ).toBe(true);
-    // The form gave up: the row can authorize again.
-    expect(button('Authorize gitlab.com on GitLab').disabled).toBe(false);
-    expect(button('Check gitlab.com now').disabled).toBe(false);
-    expect(button('Remove gitlab.com').disabled).toBe(false);
+    await waitFor(() => {
+      expect(hasText(GITLAB_AUTHORIZATION_FAILURE)).toBe(true);
+      expect(button('Authorize gitlab.com on GitLab').disabled).toBe(false);
+      expect(button('Check gitlab.com now').disabled).toBe(false);
+      expect(button('Remove gitlab.com').disabled).toBe(false);
+      return true;
+    });
     expect(assign).not.toHaveBeenCalled();
     expect(focused()).toBe(button('Connect GitLab'));
+  });
+
+  it('keeps the form open until the retry row can appear with the authorization failure', async () => {
+    let releaseAuthorize = (): void => undefined;
+    const authorizeHeld = new Promise<void>((resolve) => {
+      releaseAuthorize = resolve;
+    });
+    const authorizePath = gitLabAuthorizePath(NEW_SOURCE_CONTROL_ID);
+    const app = await openPage({
+      mock: { sourceControlConnections: withoutGitLabCom },
+      respond: async ({ pathname }) => {
+        if (pathname !== authorizePath) return undefined;
+        await authorizeHeld;
+        return sourceControlError('limit_reached', '10 flows started and not finished');
+      },
+    });
+
+    let releaseList = (): void => undefined;
+    const listHeld = new Promise<void>((resolve) => {
+      releaseList = resolve;
+    });
+    // The cache can have the new row before the page receives its notification.
+    notifyManager.setScheduler((notify) => {
+      void listHeld.then(notify);
+    });
+    try {
+      click(button('Connect GitLab'));
+      typeInto(input('Application ID'), 'b4c1d2e3');
+      typeInto(input('Secret'), SECRET);
+      click(button('Register and authorize'));
+      await waitFor(() => sent(app, 'POST', authorizePath).length === 1);
+      await act(() => {
+        releaseAuthorize();
+        return authorizeHeld;
+      });
+
+      expect(named('button', 'Authorize gitlab.com on GitLab')).toBeNull();
+      expect(hasText(GITLAB_AUTHORIZATION_FAILURE)).toBe(false);
+      expect(document.querySelector('form[aria-label="Connect GitLab"]')).not.toBeNull();
+    } finally {
+      releaseAuthorize();
+      notifyManager.setScheduler(defaultScheduler);
+      await act(() => {
+        releaseList();
+        return listHeld;
+      });
+    }
+
+    await waitFor(() => hasText(GITLAB_AUTHORIZATION_FAILURE));
+    expect(button('Authorize gitlab.com on GitLab').disabled).toBe(false);
+    expect(document.querySelector('form[aria-label="Connect GitLab"]')).toBeNull();
   });
 });
 
