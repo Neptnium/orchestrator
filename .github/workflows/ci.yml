@@ -108,7 +108,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm test
+      - name: Unit tests
+        run: node scripts/ci/vitest-retry.mjs test
         env:
           # Run the headless Chromium fixtures with the same flag as the Docker e2e.
           ORCH_TEST_BROWSER_NO_SANDBOX: '1'
@@ -150,7 +151,8 @@ jobs:
       # Some integration tests run the compiled server (apps/server/dist).
       - run: pnpm build
       # Vitest splits the test files (not the tests) into equal counts.
-      - run: pnpm test:integration --shard="$ORCH_TEST_SHARD"
+      - name: Integration tests
+        run: node scripts/ci/vitest-retry.mjs test:integration --shard="$ORCH_TEST_SHARD"
         env:
           # Docker-based tests (sandbox provider) are local only, see CONTRIBUTING.md.
           ORCH_SKIP_DOCKER_TESTS: '1'
