@@ -216,6 +216,12 @@ export class AgentHost {
         if (step.kind === 'ready') {
           if (!claude || !(await this.exchange({ action: 'ready', ...ids }, processSignal)).active)
             return;
+          if (step.instructionsFromFile === true) {
+            this.log.warn(
+              'Hosted Claude ACP does not support prompt append. Using CLAUDE.md.',
+              ids,
+            );
+          }
           continue;
         }
         const startedAt = performance.now();

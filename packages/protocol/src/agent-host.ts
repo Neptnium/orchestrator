@@ -56,7 +56,11 @@ export const HostedStepSchema = z.discriminatedUnion('kind', [
 /** Output of the isolated process. Readiness is consumed by the host supervisor. */
 export const HostedProcessStepSchema = z.union([
   HostedStepSchema,
-  z.object({ kind: z.literal('ready') }),
+  z.object({
+    kind: z.literal('ready'),
+    /** The verified turn uses the private CLAUDE.md because ACP append was unavailable. */
+    instructionsFromFile: z.literal(true).optional(),
+  }),
 ]);
 
 /** A readiness signal, workspace tool call, or terminal result from an isolated process. */

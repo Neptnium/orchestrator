@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk/unstable';
@@ -48,7 +49,6 @@ const toolReportError = 'Hosted Claude could not verify that only sandbox MCP to
 
 const options = {
   tools: [],
-  settingSources: [],
   skills: [],
   plugins: [],
   agents: {},
@@ -107,7 +107,7 @@ export async function runHostedClaudeProcess(adapter = CLAUDE_ADAPTER): Promise<
         SSL_CERT_FILE: process.env.SSL_CERT_FILE,
         ANTHROPIC_AUTH_TOKEN: turn.credential,
         ANTHROPIC_BASE_URL: turn.gatewayUrl,
-        CLAUDE_CONFIG_DIR: home,
+        CLAUDE_CONFIG_DIR: join(home, '.claude'),
         CLAUDE_CODE_EXECUTABLE: HOST_CONFINEMENT,
         ORCH_AGENT_HOST_NATIVE: '1',
         ENABLE_TOOL_SEARCH: 'false',
@@ -149,8 +149,8 @@ export async function runHostedClaudeProcess(adapter = CLAUDE_ADAPTER): Promise<
           home,
           { ...turn, instructionText: instructions },
           forward,
-          () => {
-            send({ kind: 'ready' });
+          (instructionsFromFile) => {
+            send({ kind: 'ready', instructionsFromFile: instructionsFromFile ? true : undefined });
           },
           stopped.signal,
         ),
@@ -179,7 +179,7 @@ export async function runHostedClaudeProcess(adapter = CLAUDE_ADAPTER): Promise<
  * @param home - The turn's empty private directory.
  * @param turn - The prompt, chosen model, and bounded previous context.
  * @param forward - The current turn's relay to the sandbox.
- * @param ready - Authorizes the model gateway once the CLI reports the expected tool catalog.
+ * @param ready - Authorizes the model gateway after tool verification and reports whether the turn loaded its instructions from disk.
  * @param signal - Aborted when the adapter disconnects.
  * @returns The final assistant text and conversation checkpoint.
  */
@@ -191,7 +191,7 @@ export async function runClaudeAcpTurn(
     tool: HostedTool,
     signal: AbortSignal,
   ) => Promise<z.infer<typeof HostedToolAnswerSchema>>,
-  ready: () => void,
+  ready: (instructionsFromFile: boolean) => void,
   signal: AbortSignal,
 ): Promise<Extract<HostedStep, { kind: 'done' }>> {
   signal.throwIfAborted();
@@ -199,6 +199,7 @@ export async function runClaudeAcpTurn(
   let sessionId: string | undefined;
   let live = false;
   let verified = false;
+  let instructionsFromFile = false;
   let text = '';
   let acceptReport = () => {};
   let rejectReport = () => {};
@@ -232,7 +233,7 @@ export async function runClaudeAcpTurn(
         return;
       }
       verified = true;
-      ready();
+      ready(instructionsFromFile);
       acceptReport();
     })
     .onNotification(acp.methods.client.session.update, ({ params }) => {
@@ -271,27 +272,30 @@ export async function runClaudeAcpTurn(
     if (initialized.agentCapabilities?.mcpCapabilities?.acp !== true) {
       throw new Error('Claude ACP did not advertise MCP-over-ACP');
     }
-    if (
-      turn.instructionText !== undefined &&
+    const appendText =
       initialized.agentCapabilities.sessionCapabilities?.systemPrompt == null
-    ) {
-      throw new Error('Claude ACP did not advertise system prompt append');
-    }
+        ? undefined
+        : turn.instructionText;
+    instructionsFromFile = turn.instructionText !== undefined && appendText === undefined;
     const session = await connection.agent
       .request(acp.methods.agent.session.new, {
         cwd: home,
         mcpServers: [registration.declaration],
-        ...(turn.instructionText === undefined
+        ...(appendText === undefined
           ? {}
           : {
               systemPrompt: {
                 mode: 'append' as const,
-                content: [{ type: 'text' as const, text: turn.instructionText }],
+                content: [{ type: 'text' as const, text: appendText }],
               },
             }),
         _meta: {
           claudeCode: {
-            options: { ...options, ...(turn.model === null ? {} : { model: turn.model }) },
+            options: {
+              ...options,
+              settingSources: instructionsFromFile ? ['user'] : [],
+              ...(turn.model === null ? {} : { model: turn.model }),
+            },
             emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
           },
         },
