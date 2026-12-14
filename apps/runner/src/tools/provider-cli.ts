@@ -14,6 +14,30 @@ const CLI_PROVIDERS = { gh: 'github', glab: 'gitlab' } as const;
 export type ProviderCli = 'gh' | 'glab';
 const CLI_ENV =
   /^(?:GH_|GLAB_|GITLAB_|GITHUB_(?:ENTERPRISE_)?TOKEN$|OAUTH_TOKEN$|CI_JOB_TOKEN$|GIT_TRACE|GIT_CURL_VERBOSE$)/;
+const MANAGEMENT_COMMANDS = new Set([
+  'auth',
+  'config',
+  'token',
+  'alias',
+  'extension',
+  'extensions',
+]);
+const LEADING_VALUE_OPTIONS = new Set(['--repo', '-R', '--host', '--hostname']);
+
+/**
+ * Identifies commands that manage provider CLI credentials, settings or extensions.
+ * @param args - CLI arguments, excluding the binary name.
+ * @returns True when the command itself is reserved by the runner.
+ */
+export function isProviderCliManagementCommand(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? '';
+    if (arg === '--') return MANAGEMENT_COMMANDS.has(args[index + 1] ?? '');
+    if (LEADING_VALUE_OPTIONS.has(arg)) index += 1;
+    else if (!arg.startsWith('-')) return MANAGEMENT_COMMANDS.has(arg);
+  }
+  return false;
+}
 
 function staysOnHost(args: readonly string[], host: string): boolean {
   for (const [index, arg] of args.entries()) {
@@ -54,7 +78,7 @@ export async function runProviderCli(cli: ProviderCli, args: string[]): Promise<
         process.stdout,
         process.stderr,
       );
-    if (args.some((arg) => ['auth', 'config', 'token', 'alias', 'extension'].includes(arg))) {
+    if (isProviderCliManagementCommand(args)) {
       process.stderr.write(
         `${cli}: the runner supplies temporary credentials. Use the CLI inside a session checkout.\n`,
       );
@@ -188,8 +212,12 @@ export function executeProviderCli(
       )
       .pipe(sink, { end: false });
   }
-  return new Promise((resolve, reject) => {
-    child.once('error', reject);
+  return new Promise((resolve) => {
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      const detail = error.code === 'ENOENT' ? 'binary not found' : (error.code ?? 'spawn failed');
+      stderr.write(`Could not start ${binary}: ${detail}.\n`);
+      resolve(1);
+    });
     child.once('close', (code) => {
       resolve(code ?? 1);
     });

@@ -1,7 +1,50 @@
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { SecretRedactor } from '@app/protocol';
 import { expect, it } from 'vitest';
-import { executeProviderCli, providerCliEnvironment } from '../src/tools/provider-cli.js';
+import {
+  executeProviderCli,
+  isProviderCliManagementCommand,
+  providerCliEnvironment,
+} from '../src/tools/provider-cli.js';
+
+it('allows management words used as arguments to ordinary provider commands', () => {
+  expect(isProviderCliManagementCommand(['issue', 'list', '--label', 'config'])).toBe(false);
+  expect(isProviderCliManagementCommand(['--repo', 'acme/back', 'issue', 'view', 'token'])).toBe(
+    false,
+  );
+  expect(isProviderCliManagementCommand(['help', 'auth'])).toBe(false);
+});
+
+it('blocks management commands even after leading flags and their values', () => {
+  for (const command of ['auth', 'config', 'token', 'alias', 'extension', 'extensions']) {
+    expect(isProviderCliManagementCommand([command, 'list'])).toBe(true);
+    expect(isProviderCliManagementCommand(['-R', 'acme/back', '--', command, 'list'])).toBe(true);
+  }
+});
+
+it('reports a missing binary as a launch failure', async () => {
+  const binary = join(tmpdir(), randomUUID(), 'glab');
+  const chunks: string[] = [];
+  const output = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      chunks.push(chunk.toString());
+      done();
+    },
+  });
+  const code = await executeProviderCli(
+    binary,
+    ['--version'],
+    {},
+    new SecretRedactor(),
+    output,
+    output,
+  );
+  expect(code).toBe(1);
+  expect(chunks.join('')).toContain(`Could not start ${binary}: binary not found.`);
+});
 
 it.each([
   ['gh', 'github.com', 'GH_TOKEN'],
