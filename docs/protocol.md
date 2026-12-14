@@ -5097,9 +5097,11 @@ Their listed accounts include the key's provider.
 
 An account response carries `id`, agent, kind (`api_key`, `oauth_token` or
 `cli_login`), label, status and timestamps. `isDefault` is relative to the
-caller. Management lists include a masked hint for pasted secrets. The picker
-suppresses the hint and gives each result a `source` of `personal`, `shared`
-or `organization`.
+caller. Management responses include an optional sign-in email for CLI
+accounts and retain the masked hint field for pasted secrets. The settings
+list shows the email for CLI accounts and a label and type for pasted secrets.
+The session picker omits identities and hints and gives each result a
+`source` of `personal`, `shared` or `organization`.
 
 The personal routes keep `GET` and `POST /api/agent-accounts`,
 `PUT /api/agent-accounts/default`, `DELETE /api/agent-accounts/:id`, and the
@@ -5242,15 +5244,24 @@ stay on the account's credential volume.
    code on OpenAI's page and approves; the runner keeps asking, to learn of
    a cancellation.
 
-5. The runner reports how the CLI ended, then exits:
+5. After a successful login, the runner looks up the sign-in email on the
+   same account volume. Claude Code reports it via `claude auth status`;
+   Codex reports it via the app-server's `account/read` with token refresh
+   disabled. The runner validates and sends only the email from these
+   responses, when present. It discards the rest of the output and any
+   lookup errors. Either way, the runner reports how the CLI ended and exits:
 
    ```
-   POST /api/runner/agent-logins/:id/result     { "outcome": "succeeded" } | { "outcome": "failed", "failure": "…" }   → 204
+   POST /api/runner/agent-logins/:id/result     { "outcome": "succeeded", "email"?: "user@example.com" } | { "outcome": "failed", "failure": "…" }   → 204
    ```
 
    Exit 0 is success: the account is signed in (`signed_in`,
-   `lastSignInAt`). A personal account becomes the user's default when there
-   is no preference for its agent.
+   `lastSignInAt`). The accounts list includes the optional email for a
+   connected CLI account. A successful sign-in with no email, including one
+   from an older runner, clears any prior identity on that account. The
+   email is omitted from session account choices and from API key accounts.
+   A personal account becomes the user's default when there is no preference
+   for its agent.
    Failures (`AGENT_LOGIN_FAILURE_CODES`): `cli_unavailable`,
    `no_login_url`, `code_rejected` (the CLI failed, or did not end within
    60 s, after it got the code), `cli_failed`, `sandbox_failed`, `code_lost` (the

@@ -204,14 +204,14 @@ export class AgentAccountsService {
   }
 
   /**
-   * Lists accounts a member can choose, without credential hints.
+   * Lists accounts a member can choose, without credential hints or sign-in emails.
    * @param scope - Member and organization.
    * @returns Account choices and the member's defaults.
    */
   async options(scope: AgentAccountScope): Promise<AgentAccountOptions> {
     return {
       accounts: (await usableAgentAccounts(this.db, scope)).map((row) => ({
-        ...this.view(row, row.is_default),
+        ...this.view(row, row.is_default, false),
         hint: null,
         source:
           row.user_id === null
@@ -1018,13 +1018,16 @@ export class AgentAccountsService {
     return { agent, defaultAccountId: row?.id ?? null, source: this.sourceOf(agent, row) };
   }
 
-  private view(row: AgentAccountRow, isDefault: boolean): AgentAccount {
+  private view(row: AgentAccountRow, isDefault: boolean, includeEmail = true): AgentAccount {
     return {
       id: row.id,
       agent: row.agent,
       kind: row.kind,
       ...(row.provider === null ? {} : { provider: row.provider }),
       label: row.label,
+      ...(includeEmail && row.kind === 'cli_login' && row.signed_in && row.email !== null
+        ? { email: row.email }
+        : {}),
       hint: row.hint,
       status: accountStatus(row, this.config.environmentKeys),
       isDefault,

@@ -854,11 +854,19 @@ describe('organization account access', () => {
         })
       ).ok,
     ).toBe(true);
-    expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded' })).ok).toBe(true);
+    const email = 'codex@example.com';
+    expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded', email })).ok).toBe(
+      true,
+    );
 
     const accountId = login.accountId ?? '';
     const sharing = `${base()}/${accountId}/sharing?owner=organization`;
     await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [memberId] });
+    const managed = await test.api.json<AgentAccountsList>('GET', base());
+    expect(managed.accounts.find(({ id }) => id === accountId)?.email).toBe(email);
+    const shared = (await options()).accounts.find(({ id }) => id === accountId);
+    expect(shared).toBeDefined();
+    expect(shared).not.toHaveProperty('email');
     const session = await createSession(test.other, { driver: 'codex', accountId });
     expect(await credentialOf(test, session, test.other)).toEqual([]);
     const spec = test.provider.specs.get(session.sandboxId ?? '');
@@ -1366,10 +1374,23 @@ describe('CLI sign-in', () => {
       .executeTakeFirstOrThrow();
     expect(row).toEqual({ code_sealed: null, code_sent: true });
 
-    expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded' })).status).toBe(204);
+    const email = 'alex@example.com';
+    const result = { outcome: 'succeeded', email };
+    expect((await runnerCall(test, login.id, 'result', { ...result, token: CODE })).status).toBe(
+      400,
+    );
+    expect((await runnerCall(test, login.id, 'result', result)).status).toBe(204);
     expect(await read(login.id)).toMatchObject({ status: 'succeeded', failure: null });
     listed = await list(test);
-    expect(listed.accounts[0]).toMatchObject({ status: 'ready', isDefault: true });
+    expect(listed.accounts[0]).toMatchObject({ status: 'ready', isDefault: true, email });
+    expect(
+      await test.db
+        .selectFrom('agent_accounts')
+        .select(['email', 'sealed', 'key_id'])
+        .where('id', '=', login.accountId ?? '')
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ email, sealed: null, key_id: null });
+    expect(await databaseHolds(test, CODE)).toBe(false);
     expect(listed.accounts[0]?.lastSignInAt).not.toBeNull();
     expect(listed.agents[0]).toMatchObject({
       source: 'account',
@@ -1391,7 +1412,10 @@ describe('CLI sign-in', () => {
     await runnerCall(test, login.id, 'prompt', { url: CLAUDE_URL, userCode: null });
     await call(test.api, 'POST', `/api/agent-accounts/logins/${login.id}/code`, { code: CODE });
     await runnerCall(test, login.id, 'code');
-    await runnerCall(test, login.id, 'result', { outcome: 'succeeded' });
+    expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded' })).status).toBe(204);
+    expect((await list(test)).accounts.find(({ id }) => id === login.accountId)).not.toHaveProperty(
+      'email',
+    );
 
     const session = await createSession(test.api, { driver: 'claude-code' });
     await waitForSandboxStart(test.api, session.id);

@@ -10,7 +10,7 @@ import {
   type AgentAccountsList,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { AGENT_LABELS } from '../../ui/agents';
 import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
@@ -50,7 +50,7 @@ import { SignInPanel } from './SignInPanel';
  * the settings modal's visual language (SPEC.md "Modal (project
  * settings)"): the sections' navigation on the left, the section on the
  * right with its 20px title. One block per agent: where its sessions take
- * their credential from, the accounts (masked), and the two ways to add one:
+ * their credential from, the accounts and their sign-in identities, and the two ways to add one:
  * sign in with the agent's own CLI, or paste a key or token.
  *
  * @returns The page.
@@ -362,7 +362,7 @@ interface AccountRowProps {
 }
 
 /**
- * One account: its label, what it is, its masked hint, its status, whether
+ * One account: its label, sign-in identity, type, status, whether
  * sessions use it, and its actions.
  *
  * @param props - The account and its actions.
@@ -378,23 +378,12 @@ function AccountRow({
   onSignIn,
 }: AccountRowProps) {
   const look = STATUS_LOOK[account.status];
-  const details: ReactNode[] = [
+  const detail =
     account.provider === 'anthropic'
       ? 'Anthropic API key'
       : account.provider === 'openai'
         ? 'OpenAI API key'
-        : KIND_LABELS[account.agent][account.kind],
-  ];
-  if (account.hint !== null) {
-    details.push(
-      <code
-        key="hint"
-        className="mono rounded-chip bg-code-bg px-1.5 py-px text-mono text-code-ink"
-      >
-        {account.hint}
-      </code>,
-    );
-  }
+        : KIND_LABELS[account.agent][account.kind];
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line px-4 py-3">
       <AgentBadge agent={account.agent} size={22} />
@@ -403,12 +392,13 @@ function AccountRow({
           <h4 className="m-0 truncate text-ui font-medium">{account.label}</h4>
           {account.isDefault ? <Pill>Default</Pill> : null}
         </div>
+        {account.kind === 'cli_login' && account.email !== undefined && (
+          <p className="m-0 truncate text-secondary text-ink-3" title={account.email}>
+            {account.email}
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-2 text-secondary text-ink-3">
-          {details.map((detail, index) => (
-            <span key={index} className="inline-flex items-center">
-              {detail}
-            </span>
-          ))}
+          <span>{detail}</span>
           <span className={cx('inline-flex items-center gap-1.5', TONE_TEXT_CLASS[look.tone])}>
             <StatusDot tone={look.tone} />
             {look.label}

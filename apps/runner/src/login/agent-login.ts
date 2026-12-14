@@ -28,6 +28,7 @@ import {
 } from '@app/protocol';
 import { readRunnerCa } from '../connection/runner-tls.js';
 import { agentEnvironment } from '../drivers/agent-process.js';
+import { readLoginEmail } from './login-email.js';
 import type { Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 
@@ -38,8 +39,8 @@ import { secrets } from '../secrets.js';
  * volume as the CLI's home, finds the sign-in address (and Codex's one-time
  * code) in what the CLI prints, reports only that to the server, writes the
  * code the user pasted to the CLI's input, and reports how the CLI ended.
- * It never reads the files the CLI writes, never sends or logs anything else
- * the CLI prints, and keeps the code in memory only.
+ * After success it can also relay the email from the CLI's account status.
+ * It keeps the code in memory only and never reads the credential files.
  */
 
 /** Configuration of the sign-in mode, read from the container's environment. */
@@ -61,6 +62,8 @@ export interface AgentLoginConfig {
    * tests only, to run a fake CLI. Run with plain pipes.
    */
   command?: readonly string[];
+  /** Replaces the account status command in tests. */
+  identityCommand?: readonly string[];
 }
 
 /** Deadlines of a sign-in, in milliseconds; the protocol's by default. */
@@ -507,7 +510,9 @@ export async function runAgentLogin(
     log.info('Sign-in address shown', { loginId: config.loginId });
 
     const succeed = async (): Promise<RunnerAgentLoginResult> => {
-      const result: RunnerAgentLoginResult = { outcome: 'succeeded' };
+      const email = await readLoginEmail(config, recipe.homeVariable, env, deadline);
+      const result: RunnerAgentLoginResult =
+        email === undefined ? { outcome: 'succeeded' } : { outcome: 'succeeded', email };
       await server.result(result);
       log.info('Sign-in succeeded', { loginId: config.loginId });
       return result;

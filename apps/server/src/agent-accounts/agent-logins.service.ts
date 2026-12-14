@@ -537,6 +537,7 @@ export class AgentLoginsService {
           .updateTable('agent_accounts')
           .set({
             signed_in: true,
+            email: result.email ?? null,
             last_sign_in_at: sql<Date>`now()`,
             updated_at: sql<Date>`now()`,
           })

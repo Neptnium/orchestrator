@@ -184,14 +184,15 @@ describe('the entry point', () => {
 });
 
 describe('the accounts', () => {
-  it('lists each agent with its masked accounts and where its sessions take their credential', async () => {
+  it('lists API key accounts by label and type without a key fragment', async () => {
     await openPage();
     const claude = section('Claude Code');
     expect(hasText('Sessions use Anthropic API key.', claude)).toBe(true);
     const rows = claude.querySelectorAll('ul[aria-label="Claude Code accounts"] > li');
     expect(rows).toHaveLength(1);
     expect(rows[0]?.querySelector('svg[role="img"][aria-label="Claude Code"]')).not.toBeNull();
-    expect(hasText('sk-ant-api03-…x7Qa', claude)).toBe(true);
+    expect(rows[0]?.textContent).toContain('Anthropic API key');
+    expect(rows[0]?.textContent).not.toContain('x7Qa');
     expect(hasText('Default', claude)).toBe(true);
     expect(hasText('Ready', claude)).toBe(true);
     const codex = section('Codex');
@@ -204,6 +205,36 @@ describe('the accounts', () => {
       expect(hasText('this app never reads', block)).toBe(true);
     }
     expect(hasText('sk-ant-oat', claude)).toBe(true);
+  });
+
+  it('shows the signed-in email beneath the account name and omits the line when absent', async () => {
+    const account = {
+      ...claudeKeyAccount,
+      kind: 'cli_login' as const,
+      isDefault: false,
+      label: 'Subscription',
+      hint: null,
+    };
+    const email = 'a-long-identity-for-a-subscription-account@example.com';
+    await openPage({
+      mock: {
+        agentAccounts: {
+          ...agentAccountsSample,
+          accounts: [
+            { ...account, email },
+            { ...account, id: 'c0ffee00-0000-4000-8000-000000000033', agent: 'codex' },
+          ],
+        },
+      },
+    });
+    const claudeRow = section('Claude Code').querySelector('li');
+    const identity = claudeRow?.querySelector(`p[title="${email}"]`);
+    expect(identity?.textContent).toBe(email);
+    expect(identity?.classList.contains('truncate')).toBe(true);
+    expect(claudeRow?.querySelector('h4')?.textContent).toBe('Subscription');
+    const codexRow = section('Codex').querySelector('li');
+    expect(codexRow).not.toBeNull();
+    expect(codexRow?.querySelector('p')).toBeNull();
   });
 
   it('warns before saving a subscription grant to selected members', async () => {
@@ -335,7 +366,7 @@ describe('pasting a key or token', () => {
       { agent: 'claude-code', secret: CLAUDE_TOKEN, label: 'My subscription' },
     ]);
     expect(input.value).toBe('');
-    // Listed masked; the token itself is nowhere in the page or the storages.
+    // The token is nowhere in the page or the storages.
     await waitFor(
       () =>
         section('Claude Code').querySelectorAll('ul[aria-label="Claude Code accounts"] > li')
