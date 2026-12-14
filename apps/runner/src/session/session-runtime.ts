@@ -815,23 +815,26 @@ export class SessionRuntime {
         );
   }
 
+  private loadProjectEnvironment(signal: AbortSignal): Promise<ProjectEnvironment | null> {
+    const endpoint = this.deps.environmentEndpoint;
+    return endpoint === undefined
+      ? Promise.resolve({ variables: {}, mcpServers: [] })
+      : fetchProjectEnvironment(
+          endpoint,
+          this.sessionId,
+          signal,
+          this.store.state.session.scripts === undefined,
+        );
+  }
+
   /** Fetches the project environment before preparing or restarting the agent. */
   private async prepareSession(): Promise<void> {
     const { state } = this.store;
     const signal = this.attachAbort.signal;
     if (this.stopped()) return;
-    const endpoint = this.deps.environmentEndpoint;
     let failure = 'Could not fetch the project environment';
     try {
-      this.projectEnvironment =
-        endpoint === undefined
-          ? { variables: {}, mcpServers: [] }
-          : await fetchProjectEnvironment(
-              endpoint,
-              this.sessionId,
-              signal,
-              state.session.scripts === undefined,
-            );
+      this.projectEnvironment = await this.loadProjectEnvironment(signal);
     } catch (error) {
       if (!(
         error instanceof EnvironmentDeliveryError ||
@@ -2603,9 +2606,23 @@ export class SessionRuntime {
     await this.deps.browser?.sessionClosing();
     await this.cancelDetachedPrompts();
     await this.cue?.finished;
-    const workspace = this.scriptWorkspace();
-    if (workspace !== null && reason !== AGENT_ACCOUNT_REVOKED)
-      await this.scripts.cleanup(workspace, this.haltAbort.signal);
+    if (reason !== AGENT_ACCOUNT_REVOKED) {
+      const { workdir, scripts } = this.store.state.session;
+      const signal = this.haltAbort.signal;
+      // A member deferred on wake still has a checkout and Cleanup steps.
+      if (this.projectEnvironment === null && workdir !== null && scripts?.cleanup.length) {
+        this.projectEnvironment = await this.loadProjectEnvironment(signal).catch(
+          (error: unknown) => {
+            this.deps.log.warn('Could not load the project environment for Cleanup', {
+              error: secrets.redact(errorMessage(error)),
+            });
+            return null;
+          },
+        );
+      }
+      const workspace = this.scriptWorkspace();
+      if (workspace !== null) await this.scripts.cleanup(workspace, signal);
+    }
     this.projectEnvironment = null;
     this.agentCredential = null;
     await this.emit({ type: 'session.detached', payload: { reason } });
