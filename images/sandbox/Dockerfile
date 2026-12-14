@@ -39,6 +39,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 RUN pnpm --filter @app/runner bundle \
  && test -s apps/runner/dist/runner.mjs \
  && test -s apps/runner/dist/tools.mjs \
+ && test -d apps/runner/dist/tool-chunks \
  && test -s apps/runner/dist/orch-browser.cjs \
  && test -s apps/runner/dist/orch-resources.cjs
 
@@ -103,6 +104,14 @@ RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/
       sudo=1.9.13p3-1+deb12u4 \
  && rm -rf /var/lib/apt/lists/*
 
+# The GitHub CLI is in bookworm; the pinned GitLab CLI also runs on bookworm's libc.
+RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/apt/sources.list.d/debian.sources \
+    --mount=type=bind,source=images/sandbox/debian-cli.sources,target=/etc/apt/sources.list.d/cli.sources \
+    apt-get -o APT::Update::Error-Mode=any update \
+ && apt-get install -y --no-install-recommends --target-release=bookworm gh=2.23.0+dfsg1-1 glab=1.53.0-1+b3 \
+ && /usr/bin/gh --version && /usr/bin/glab --version \
+ && rm -rf /var/lib/apt/lists/*
+
 # Headless Chromium for the live browser (docs/protocol.md, "Live browser"):
 # Debian's headless-only build and one font family, from the same snapshot.
 # Its own layer, before anything that changes with the runner's source.
@@ -143,6 +152,7 @@ COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/runne
 # (the runner puts `orch-pr` on the agent's PATH). They talk to the runner
 # over a Unix socket; no credential is ever written to the image or the volume.
 COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/tools.mjs /opt/runner/tools.mjs
+COPY --from=builder --chown=root:root /build/apps/runner/dist/tool-chunks/ /opt/runner/tool-chunks/
 # Keep the worker command on the default shell PATH, including in login shells.
 RUN printf '#!/bin/sh\nexec node /opt/runner/tools.mjs orch-worker "$@"\n' > /usr/local/bin/orch-worker \
  && chmod 0755 /usr/local/bin/orch-worker

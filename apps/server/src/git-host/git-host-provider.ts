@@ -65,6 +65,8 @@ export interface RepositoryCredentialRequest extends GitHostCallOptions {
   repository: RepositoryRef;
   /** Permissions of the credential; at least one. */
   permissions: RepositoryPermissions;
+  /** Allow read-only GitLab API access on a confined project token for the CLI. */
+  gitLabReadApi?: true;
   /**
    * Issues a new credential instead of a cached one. Use it after the host
    * rejected the previous one (revoked, or expired early).

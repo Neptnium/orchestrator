@@ -3,9 +3,10 @@
 // inlined, @app/protocol included (from its TypeScript source, so the protocol
 // package does not need to be built first).
 //
-// Also bundles the runner's tools into dist/tools.mjs (`/opt/runner/tools.mjs`):
-// git's credential helper and the pull request command, which agents and git
-// run as separate processes. Node built-ins only, so it starts fast.
+// Also builds dist/tools.mjs (`/opt/runner/tools.mjs`) and its tool-chunks.
+// Git's credential helper and the everyday agent tools use Node built-ins.
+// The provider CLI chunk uses protocol validation and redaction from source
+// and is loaded only by gh and glab.
 // Also bundles the `orch-browser` command (src/browser/cli-main.ts) into
 // dist/orch-browser.cjs, which the image installs on the PATH.
 //
@@ -23,11 +24,16 @@ const report = (file) => console.log(`${file}  ${Math.round(statSync(file).size 
 try {
   await build({
     entryPoints: ['src/tools/main.ts'],
-    outfile: `${outdir}/tools.mjs`,
+    outdir,
+    entryNames: 'tools',
+    chunkNames: 'tool-chunks/[name]-[hash]',
+    outExtension: { '.js': '.mjs' },
     bundle: true,
+    splitting: true,
     platform: 'node',
     target: 'node24',
     format: 'esm',
+    conditions: ['@app/source'],
     sourcemap: false,
     legalComments: 'none',
     logLevel: 'warning',

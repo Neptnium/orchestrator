@@ -5,7 +5,12 @@ import { promisify } from 'node:util';
 import { MAX_CHANGED_FILES } from '@app/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
 import { secrets } from '../src/secrets.js';
-import { diffTurnFiles, snapshotTurnFiles } from '../src/session/turn-files.js';
+import {
+  diffTurnFiles,
+  diffWorkspaceFiles,
+  snapshotTurnFiles,
+  snapshotWorkspaceFiles,
+} from '../src/session/turn-files.js';
 import { readBufferedEvents, waitFor } from './helpers.js';
 import { runtimeHarness, type RuntimeHarness } from './runtime-harness.js';
 
@@ -81,6 +86,24 @@ it('records only the turn’s changes, including in-turn commits, with path reda
   });
   expect(files?.seq).toBe((completed?.seq ?? 0) - 1);
   expect(Date.parse(completed!.ts)).toBeGreaterThanOrEqual(Date.parse(started!.ts));
+});
+
+it('prefixes file changes from each checkout with its workspace folder', async () => {
+  harness = await runtimeHarness(() => Promise.resolve({ stopReason: 'end_turn', usage: null }));
+  const workdir = join(harness.root, 'workspace');
+  const folders = ['front', 'back'];
+  for (const folder of folders) {
+    const cwd = join(workdir, folder);
+    await mkdir(cwd);
+    await git(cwd, 'init');
+    await writeFile(join(cwd, 'file.txt'), 'original\n');
+  }
+  const before = await snapshotWorkspaceFiles(workdir, folders, signal, GIT_DEADLINE_MS);
+  for (const folder of folders)
+    await writeFile(join(workdir, folder, 'file.txt'), 'original\nchanged\n');
+  const diff = await diffWorkspaceFiles(workdir, 'turn-id', before, signal, GIT_DEADLINE_MS);
+  expect(diff?.totalFiles).toBe(2);
+  expect(diff?.files.map(({ path }) => path)).toEqual(['front/file.txt', 'back/file.txt']);
 });
 
 it('bounds listed paths while preserving totals and leaves the real index untouched', async () => {

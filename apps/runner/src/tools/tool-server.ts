@@ -33,6 +33,8 @@ export const ToolRequestSchema = z.discriminatedUnion('tool', [
     sessionId: IdSchema,
     action: z.enum(GIT_CREDENTIAL_ACTIONS),
     input: z.string().max(MAX_CREDENTIAL_INPUT_BYTES),
+    repositoryId: IdSchema.optional(),
+    cli: z.enum(['github', 'gitlab']).optional(),
   }),
   z.object({
     v: z.literal(TOOL_PROTOCOL_VERSION),

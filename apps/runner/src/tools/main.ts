@@ -15,7 +15,8 @@
  * - `artifact [--] <path>`: saves a workspace file as a session artifact
  *   (`orch-artifact` on the agent's `PATH`).
  *
- * Only Node built-ins: the bundle stays small and starts fast.
+ * Git's helper starts with Node built-ins. The GitHub and GitLab wrappers
+ * load their protocol code when requested.
  *
  * @packageDocumentation
  */
@@ -58,7 +59,11 @@ branch first (git push). Exit codes: 0 opened or linked, 1 refused,
 async function gitCredential(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
-    options: { socket: { type: 'string' }, session: { type: 'string' } },
+    options: {
+      socket: { type: 'string' },
+      session: { type: 'string' },
+      repository: { type: 'string' },
+    },
     allowPositionals: true,
     strict: false,
   });
@@ -72,7 +77,14 @@ async function gitCredential(args: string[]): Promise<number> {
   try {
     const answer = await ask(
       socketPath,
-      { v: TOOL_PROTOCOL_VERSION, tool: 'git-credential', sessionId, action, input },
+      {
+        v: TOOL_PROTOCOL_VERSION,
+        tool: 'git-credential',
+        sessionId,
+        action,
+        input,
+        ...(typeof values.repository === 'string' ? { repositoryId: values.repository } : {}),
+      },
       { firstMs: CREDENTIAL_WAIT_MS },
     );
     process.stdout.write(answer.stdout);
@@ -176,6 +188,10 @@ async function pullRequest(args: string[]): Promise<number> {
 const [tool = '', ...rest] = process.argv.slice(2);
 let exitCode: number;
 switch (tool) {
+  case 'gh':
+  case 'glab':
+    exitCode = await (await import('./provider-cli.js')).runProviderCli(tool, rest);
+    break;
   case 'git-credential':
     exitCode = await gitCredential(rest);
     break;

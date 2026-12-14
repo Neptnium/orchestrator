@@ -454,6 +454,7 @@ export class SessionsService {
             sessionAccount,
             sandboxImage,
             policies,
+            repositories,
           )
         : await this.allocateSandbox(
             tx,
@@ -962,10 +963,11 @@ export class SessionsService {
     },
     image: PreparedSession['sandboxImage'],
     policies: Awaited<ReturnType<OrganizationPoliciesService['layers']>>,
+    repositories: NonNullable<SessionRow['repository_snapshot']>,
   ): Promise<string> {
     const source = await tx
       .selectFrom('sessions')
-      .select(['status', 'archived_at', 'agent_execution_mode', 'repo_url'])
+      .select(['status', 'archived_at', 'agent_execution_mode', 'repo_url', 'repository_snapshot'])
       .where('id', '=', sourceId)
       .where('sandbox_id', '=', sandbox.id)
       .where('owner_id', '=', sandbox.owner_id)
@@ -974,6 +976,13 @@ export class SessionsService {
       .executeTakeFirst();
     if (source !== undefined && source.repo_url !== project.repo_url) {
       throw new ConflictException('This sandbox uses a different primary repository');
+    }
+    if (
+      source !== undefined &&
+      (repositories.length > 1 || (source.repository_snapshot?.length ?? 0) > 1) &&
+      !isDeepStrictEqual(source.repository_snapshot, repositories)
+    ) {
+      throw new ConflictException('This sandbox uses a different repository snapshot');
     }
     if (
       source === undefined ||
@@ -1132,10 +1141,10 @@ export class SessionsService {
       shared?: boolean;
     },
   ): Promise<void> {
-    const { agent_instructions: agentInstructions } = restart
+    const { agent_instructions: agentInstructions, repository_snapshot: repositories } = restart
       ? await tx
           .selectFrom('sessions')
-          .select('agent_instructions')
+          .select(['agent_instructions', 'repository_snapshot'])
           .where('id', '=', sessionId)
           .executeTakeFirstOrThrow()
       : await tx
@@ -1150,7 +1159,7 @@ export class SessionsService {
             ),
           }))
           .where('id', '=', sessionId)
-          .returning('agent_instructions')
+          .returning(['agent_instructions', 'repository_snapshot'])
           .executeTakeFirstOrThrow();
     const event = await this.eventLog.appendServerEvent(
       tx,
@@ -1180,6 +1189,7 @@ export class SessionsService {
       driver: agent.driver,
       ...(executionMode === 'agent_host' ? { agentExecutionMode: executionMode } : {}),
       repoUrl,
+      ...(repositories === null || repositories.length === 0 ? {} : { repositories }),
       nextSeq: event.seq + (continuedFrom === undefined ? 1 : 2),
       ...(continuedFrom === undefined ? {} : { requireBranch: true }),
       role,

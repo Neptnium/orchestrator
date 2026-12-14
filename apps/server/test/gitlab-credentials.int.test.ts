@@ -118,11 +118,18 @@ async function worker(
 async function credential(
   from: { session: SessionDetail; runnerToken: string },
   operation: 'fetch' | 'push',
+  repository: { repoUrl?: string; repositoryId?: string; cli?: 'gitlab' } = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await fetch(`${test.server.url}${runnerGitCredentialPath(from.session.id)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${from.runnerToken}` },
-    body: JSON.stringify({ requestId: randomUUID(), operation, repoUrl, fresh: false }),
+    body: JSON.stringify({
+      requestId: randomUUID(),
+      operation,
+      repoUrl,
+      fresh: false,
+      ...repository,
+    }),
   });
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
@@ -323,6 +330,66 @@ describe('GitLab credentials through the credential route', () => {
     const issued = project.deployTokens.at(-1) ?? fake.revokedDeployTokens.at(-1);
     expect(issued).toBeDefined();
     await expectRevoked(from.session.id, issued?.token, 'project_access_lost');
+  });
+
+  it('rotates tokens only within one checkout and keeps glab read-only', async () => {
+    await setUp();
+    const secondary = fake.addProject({
+      path: 'acme/secondary',
+      members: [[root, ACCESS.maintainer]],
+    });
+    const target = await createProject(test.api);
+    const repositoryId = randomUUID();
+    const secondaryUrl = `https://${fake.host}/acme/secondary.git`;
+    await test.db
+      .insertInto('project_repositories')
+      .values({
+        id: repositoryId,
+        project_id: target.id,
+        connection_id: connected.connection.id,
+        repo_url: secondaryUrl,
+        full_name: 'acme/secondary',
+        default_branch: 'main',
+        default_branch_auto: true,
+        folder_name: 'secondary',
+        is_primary: false,
+      })
+      .execute();
+    const from = await worker(test.api, target);
+    const first = await credential(from, 'push');
+    const second = await credential(from, 'push', { repoUrl: secondaryUrl, repositoryId });
+    const third = await credential(from, 'push');
+    expect([first.status, second.status, third.status]).toEqual([200, 200, 200]);
+    expect(fake.tokenWorks(String(first.body.token))).toBe(false);
+    expect(fake.tokenWorks(String(second.body.token))).toBe(true);
+    expect(fake.tokenWorks(String(third.body.token))).toBe(true);
+    const cli = await credential(from, 'fetch', {
+      repoUrl: secondaryUrl,
+      repositoryId,
+      cli: 'gitlab',
+    });
+    expect(cli.status).toBe(200);
+    const token = secondary.accessTokens.find((entry) => entry.token === cli.body.token);
+    expect(token).toMatchObject({
+      scopes: ['read_api', 'read_repository'],
+      accessLevel: ACCESS.reporter,
+    });
+    expect(fake.findUser(token?.userId ?? 0)?.external).toBe(true);
+    expect(fake.tokenWorks(String(second.body.token))).toBe(true);
+    expect(
+      (await issuances(from.session.id)).map(({ provider_project_id }) => provider_project_id),
+    ).toEqual([String(project.id), String(secondary.id), String(project.id), String(secondary.id)]);
+    fake.projectAccessTokensAcceptOAuth = false;
+    const refused = await credential(from, 'fetch', {
+      repoUrl: secondaryUrl,
+      repositoryId,
+      cli: 'gitlab',
+    });
+    expect(refused.status).toBe(403);
+    expect(refused.body).not.toHaveProperty('token');
+    const transport = await credential(from, 'fetch', { repoUrl: secondaryUrl, repositoryId });
+    expect(transport.status).toBe(200);
+    expect(String(transport.body.username)).toMatch(/^gitlab\+deploy-token-\d+$/);
   });
 
   it('pushes through a confined project access token, rotates it, and revokes it at session end', async () => {

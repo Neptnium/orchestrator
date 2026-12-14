@@ -11,6 +11,7 @@ import {
   parseSessionEvent,
   PermissionAnswerRequestSchema,
   RepoUrlSchema,
+  RunnerRepositorySnapshotSchema,
   SESSION_EVENT_TYPES,
   type SessionEventType,
   type SessionStatus,
@@ -20,6 +21,58 @@ const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';
 const ID2 = '3b4f6a1d-0000-4000-8000-000000000001';
 const TS = '2026-12-10T22:00:00.000Z';
 const SHA = '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d';
+
+it('validates the frozen repository list carried by session attach', () => {
+  const primary = {
+    id: ID,
+    connectionId: ID,
+    repoUrl: 'https://github.com/acme/front',
+    fullName: 'acme/front',
+    defaultBranch: 'main',
+    defaultBranchAuto: true,
+    folderName: 'front',
+    primary: true,
+  };
+  const secondary = {
+    ...primary,
+    id: ID2,
+    repoUrl: 'https://gitlab.com/acme/back',
+    fullName: 'acme/back',
+    folderName: 'back',
+    primary: false,
+  };
+  const repositories = [primary, secondary];
+  const command = parseServerMessage(
+    JSON.stringify({
+      type: 'command',
+      command: {
+        kind: 'session.attach',
+        commandId: ID2,
+        sessionId: ID,
+        name: 'Two checkouts',
+        driver: 'fake',
+        repoUrl: primary.repoUrl,
+        nextSeq: 2,
+        repositories,
+      },
+    }),
+  );
+  expect(command).toMatchObject({ command: { repositories } });
+  expect(
+    RunnerRepositorySnapshotSchema.safeParse([primary, { ...secondary, id: ID }]).success,
+  ).toBe(false);
+  expect(
+    RunnerRepositorySnapshotSchema.safeParse([primary, { ...secondary, folderName: 'FRONT' }])
+      .success,
+  ).toBe(false);
+  expect(
+    RunnerRepositorySnapshotSchema.safeParse([primary, { ...secondary, folderName: '../back' }])
+      .success,
+  ).toBe(false);
+  expect(
+    RunnerRepositorySnapshotSchema.safeParse([primary, { ...secondary, primary: true }]).success,
+  ).toBe(false);
+});
 const SHA2 = `065ae1e${'0'.repeat(33)}`;
 
 /** One valid example payload per event type; also used by docs/protocol.md review. */

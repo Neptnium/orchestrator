@@ -143,6 +143,78 @@ export async function diffTurnFiles(
   }
 }
 
+/**
+ * Takes a Git snapshot of each prepared checkout under one deadline.
+ * @param workdir - Agent workspace root.
+ * @param folders - Checkout folders. An empty list means the workspace is one checkout.
+ * @param shutdown - Cancels the snapshots.
+ * @param deadlineMs - Maximum time for the set of snapshots.
+ * @returns Starting trees keyed by their workspace-relative folder.
+ */
+export async function snapshotWorkspaceFiles(
+  workdir: string,
+  folders: readonly string[],
+  shutdown: AbortSignal,
+  deadlineMs = DEADLINE_MS,
+): Promise<Map<string, string>> {
+  const signal = AbortSignal.any([shutdown, AbortSignal.timeout(deadlineMs)]);
+  const trees = new Map<string, string>();
+  for (const folder of folders.length === 0 ? [''] : folders) {
+    if (signal.aborted) break;
+    const tree = await snapshotTurnFiles(join(workdir, folder), signal, deadlineMs);
+    if (tree !== null) trees.set(folder, tree);
+  }
+  return trees;
+}
+
+/**
+ * Collects turn changes across checkouts, reporting paths relative to the agent's workspace.
+ * @param workdir - Agent workspace root.
+ * @param turnId - Turn that made the changes.
+ * @param before - Starting trees from {@link snapshotWorkspaceFiles}.
+ * @param shutdown - Cancels the operation.
+ * @param deadlineMs - Maximum time for the final snapshots and diffs.
+ * @returns Combined totals and the bounded file list, or null when no changes were found.
+ */
+export async function diffWorkspaceFiles(
+  workdir: string,
+  turnId: string,
+  before: ReadonlyMap<string, string>,
+  shutdown: AbortSignal,
+  deadlineMs = DEADLINE_MS,
+): Promise<EventPayload<'files.changed'> | null> {
+  const signal = AbortSignal.any([shutdown, AbortSignal.timeout(deadlineMs)]);
+  const result: EventPayload<'files.changed'> = {
+    turnId,
+    files: [],
+    totalFiles: 0,
+    linesAdded: 0,
+    linesRemoved: 0,
+  };
+  for (const [folder, tree] of before) {
+    if (signal.aborted) break;
+    const dir = join(workdir, folder);
+    const after = await snapshotTurnFiles(dir, signal, deadlineMs);
+    if (after === null) continue;
+    const diff = await diffTurnFiles(dir, turnId, tree, after, signal, deadlineMs);
+    if (diff === null) continue;
+    result.totalFiles += diff.totalFiles;
+    result.linesAdded += diff.linesAdded;
+    result.linesRemoved += diff.linesRemoved;
+    for (const file of diff.files) {
+      if (result.files.length >= MAX_CHANGED_FILES) break;
+      const path = folder === '' ? file.path : `${folder}/${file.path}`;
+      const previousPath =
+        folder === '' || file.previousPath === null
+          ? file.previousPath
+          : `${folder}/${file.previousPath}`;
+      const scoped = ChangedFileSchema.safeParse({ ...file, path, previousPath });
+      if (scoped.success) result.files.push(scoped.data);
+    }
+  }
+  return result.totalFiles === 0 ? null : result;
+}
+
 function decodePath(path: string): string | null {
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(

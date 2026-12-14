@@ -4,15 +4,16 @@
 // git host (test/git-host.ts) accepts only the token it issued. Every git
 // command here is a real git process; nothing goes to a real network.
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../src/log.js';
+import * as gitRepository from '../src/git/repository.js';
 import { secrets } from '../src/secrets.js';
 import type { ToolResponse } from '../src/tools/tool-protocol.js';
 import type { Runner } from '../src/runner.js';
-import { attachCommand, Harness } from './helpers.js';
+import { attachCommand, Harness, permissionCommand, promptCommand } from './helpers.js';
 import { GitHost } from './git-host.js';
 import { agentGit, filesContaining, issuingHandler, repoOf, useGitHostEnv } from './git-support.js';
 
@@ -88,6 +89,192 @@ function credentialGet(sessionId: string, input: string): Promise<ToolResponse> 
 }
 
 describe('git credentials', () => {
+  it('keeps the driver available after a secondary setup failure and retries its branch', async () => {
+    const repositories = await Promise.all(
+      ['front', 'back'].map(async (folderName, index) => {
+        const fullName = `acme/${randomUUID()}`;
+        await host.createRepo(fullName);
+        return {
+          id: randomUUID(),
+          connectionId: randomUUID(),
+          fullName,
+          folderName,
+          repoUrl: host.url(fullName),
+          primary: index === 0,
+          defaultBranch: 'main',
+          defaultBranchAuto: true,
+        };
+      }),
+    );
+    const sessionId = randomUUID();
+    const runner = await h.startRunner();
+    const configure = gitRepository.configureRepository;
+    let fail = true;
+    const spy = vi
+      .spyOn(gitRepository, 'configureRepository')
+      .mockImplementation(async (dir, options) => {
+        if (fail && dir === join(h.dataDir, 'workspace', 'back'))
+          throw new Error('test checkout setup failed');
+        await configure(dir, options);
+      });
+    try {
+      h.server.sendCommand({
+        ...attachCommand(sessionId, { repoUrl: repositories[0]!.repoUrl, branch: BRANCH }),
+        repositories,
+      });
+      const error = await h.nth(sessionId, 'agent.error');
+      expect(error.payload).toMatchObject({ fatal: false, code: 'git_setup_failed' });
+      const ready = await h.nth(sessionId, 'session.ready');
+      const back = join(ready.payload.workdir, 'back');
+      expect((await agentGit(back, 'branch', '--show-current')).stdout.trim()).toBe('main');
+      await h.stopRunner(runner);
+      fail = false;
+      const restarted = await h.startRunner();
+      h.server.sendCommand(promptCommand(sessionId));
+      const request = await h.nth(sessionId, 'permission.requested');
+      h.server.sendCommand(permissionCommand(sessionId, request.payload.requestId, 'deny'));
+      expect((await h.nth(sessionId, 'turn.completed')).payload.stopReason).toBe('end_turn');
+      expect((await agentGit(back, 'branch', '--show-current')).stdout.trim()).toBe(BRANCH);
+
+      await h.stopRunner(restarted);
+      await rename(back, `${back}-renamed`);
+      await h.startRunner();
+      h.server.sendCommand(promptCommand(sessionId));
+      const next = await h.nth(sessionId, 'permission.requested', 2);
+      h.server.sendCommand(permissionCommand(sessionId, next.payload.requestId, 'deny'));
+      expect((await h.nth(sessionId, 'turn.completed', 2)).payload.stopReason).toBe('end_turn');
+      expect((await h.nth(sessionId, 'agent.error', 2)).payload).toMatchObject({
+        fatal: false,
+        code: 'git_setup_failed',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('continues a secondary from the source branch when present and its default otherwise', async () => {
+    const sourceBranch = 'ws/source/root';
+    const repositories = await Promise.all(
+      ['front', 'back', 'docs'].map(async (folderName, index) => {
+        const fullName = `acme/${randomUUID()}`;
+        await host.createRepo(fullName, {
+          branches: index < 2 ? ['release', sourceBranch] : ['release'],
+        });
+        return {
+          id: randomUUID(),
+          connectionId: randomUUID(),
+          fullName,
+          folderName,
+          repoUrl: host.url(fullName),
+          primary: index === 0,
+          defaultBranch: 'release',
+          defaultBranchAuto: false,
+        };
+      }),
+    );
+    const sessionId = randomUUID();
+    await h.startRunner();
+    h.server.sendCommand({
+      ...attachCommand(sessionId, {
+        repoUrl: repositories[0]!.repoUrl,
+        branch: BRANCH,
+        baseBranch: sourceBranch,
+      }),
+      repositories,
+      requireBranch: true,
+    });
+    const ready = await h.nth(sessionId, 'session.ready');
+    const workdir = ready.payload.workdir;
+    expect(await readFile(join(workdir, 'front', 'branch.txt'), 'utf8')).toBe(`${sourceBranch}\n`);
+    expect(await readFile(join(workdir, 'back', 'branch.txt'), 'utf8')).toBe(`${sourceBranch}\n`);
+    expect(await readFile(join(workdir, 'docs', 'branch.txt'), 'utf8')).toBe('release\n');
+    for (const { folderName } of repositories) {
+      expect(
+        (await agentGit(join(workdir, folderName), 'branch', '--show-current')).stdout.trim(),
+      ).toBe(BRANCH);
+    }
+  });
+
+  it('separates credentials and branches for two repositories and recovers both checkouts', async () => {
+    const repositories = await Promise.all(
+      ['front', 'back'].map(async (folderName, index) => {
+        const fullName = `acme/${randomUUID()}`;
+        await host.createRepo(fullName, { branches: ['release'] });
+        return {
+          id: randomUUID(),
+          connectionId: randomUUID(),
+          folderName,
+          fullName,
+          repoUrl: host.url(fullName),
+          primary: index === 0,
+          defaultBranch: 'release',
+          defaultBranchAuto: false,
+        };
+      }),
+    );
+    const [front, back] = repositories;
+    const sessionId = randomUUID();
+    const runner = await h.startRunner();
+    h.server.sendCommand({
+      ...attachCommand(sessionId, { repoUrl: front!.repoUrl, branch: BRANCH }),
+      repositories,
+    });
+    const {
+      payload: { workdir },
+    } = await h.nth(sessionId, 'session.ready');
+    expect(workdir).toBe(join(h.dataDir, 'workspace'));
+    expect(h.storage.credentialRequests.map(({ body }) => body.repositoryId)).toEqual(
+      repositories.map(({ id }) => id),
+    );
+    for (const repository of repositories) {
+      const dir = join(workdir, repository.folderName);
+      expect(await readFile(join(dir, 'branch.txt'), 'utf8')).toBe('release\n');
+      expect((await agentGit(dir, 'branch', '--show-current')).stdout.trim()).toBe(BRANCH);
+      await commit(dir);
+      expect((await agentGit(dir, 'push', '--quiet')).code).toBe(0);
+      expect(await host.hasBranch(repository.fullName, BRANCH)).toBe(true);
+    }
+    await writeFile(join(workdir, 'back', 'local-edit.txt'), 'Keep on restart');
+    await h.stopRunner(runner);
+    await h.startRunner();
+    for (const repository of repositories) {
+      expect((await agentGit(join(workdir, repository.folderName), 'fetch', '--quiet')).code).toBe(
+        0,
+      );
+    }
+    expect(await readFile(join(workdir, 'back', 'local-edit.txt'), 'utf8')).toBe('Keep on restart');
+    expect(h.storage.credentialRequests.map(({ body }) => body.repositoryId)).toEqual(
+      [...repositories, ...repositories].map(({ id }) => id),
+    );
+    expect(
+      (
+        await askRunner({
+          v: 1,
+          tool: 'git-credential',
+          sessionId,
+          action: 'get',
+          repositoryId: back!.id,
+          input: `protocol=https\nhost=${new URL(front!.repoUrl).host}\npath=${front!.fullName}.git\n`,
+        })
+      ).stdout,
+    ).toBe('');
+
+    const shared = randomUUID();
+    h.server.sendCommand({
+      ...attachCommand(shared, { repoUrl: front!.repoUrl, branch: 'ws/shared/root' }),
+      repositories,
+      sharedWorkspace: true,
+    });
+    const ready = await h.nth(shared, 'session.ready');
+    for (const { folderName } of repositories) {
+      const linked = join(ready.payload.workdir, folderName);
+      expect(await readFile(join(linked, 'branch.txt'), 'utf8')).toBe('release\n');
+      expect((await agentGit(linked, 'branch', '--show-current')).stdout.trim()).toBe(
+        'ws/shared/root',
+      );
+    }
+  });
+
   it('uses the helper across a same-host redirect to the repository URL with .git', async () => {
     host.redirectWithoutDotGit = true;
     const { workdir, repo, sessionId } = await attachWorker({ withoutDotGit: true });

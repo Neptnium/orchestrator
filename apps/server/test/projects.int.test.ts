@@ -97,12 +97,12 @@ function createSession(body: Partial<CreateSessionRequest> = {}): Promise<Sessio
 }
 
 /** Connects a scripted runner to a session's sandbox and consumes its attach command. */
-async function attach(session: SessionDetail) {
+async function attach(session: SessionDetail, capabilities?: string[]) {
   const sandboxId = session.sandboxId ?? '';
   await waitForSandboxStart(api, session.id);
   const runner = new FakeRunner(api.baseUrl, sandboxId, provider.tokenOf(sandboxId));
   cleanups.push(() => runner.close());
-  await runner.connect();
+  await runner.connect([], capabilities);
   const command = await runner.nextCommand('session.attach');
   return { runner, command };
 }
@@ -464,8 +464,8 @@ describe('sessions in projects', () => {
       .executeTakeFirstOrThrow();
     expect(saved).toEqual({ repo_url: backend, repository_snapshot: repositories });
     const detail = await api.json<SessionDetail>('GET', `/api/sessions/${dormant.id}`);
-    const { command } = await attach(detail);
-    expect(command.repoUrl).toBe(backend);
+    const { command } = await attach(detail, ['git.repositories']);
+    expect(command).toMatchObject({ repoUrl: backend, repositories });
   });
 
   it('clones the project repository, names worker branches uniquely, stores the settings', async () => {

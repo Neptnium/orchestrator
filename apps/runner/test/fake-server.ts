@@ -31,6 +31,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 
 // Body of a git credential request, as the runner sent it.
 export interface CredentialRequestBody {
+  repositoryId?: string;
+  cli?: 'github' | 'gitlab';
   requestId: string;
   operation: 'fetch' | 'push';
   repoUrl: string;

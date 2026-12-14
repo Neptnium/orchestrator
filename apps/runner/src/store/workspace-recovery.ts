@@ -1,5 +1,5 @@
 import { IdSchema } from '@app/protocol';
-import { mkdir, open, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { workspaceRoot } from '../session/workspace.js';
 
@@ -35,18 +35,29 @@ export async function rememberWorkspace(
  * Reads a surviving workdir, checking that it is still under the workspace root.
  * @param dataDir - Sandbox's mounted storage root.
  * @param sessionId - Session to resume.
+ * @param folders - Checkout folders a multi-repository workspace must still have.
  * @returns The usable directory, or null when it disappeared.
  */
-export async function recoverWorkspace(dataDir: string, sessionId: string): Promise<string | null> {
+export async function recoverWorkspace(
+  dataDir: string,
+  sessionId: string,
+  folders: readonly string[] = [],
+): Promise<string | null> {
+  const marker = join(markerDirectory(dataDir), sessionId);
   try {
-    const workdir = await readFile(join(markerDirectory(dataDir), sessionId), 'utf8');
+    const workdir = await readFile(marker, 'utf8');
     const path = relative(workspaceRoot(dataDir), workdir);
     if (!isAbsolute(workdir) || isAbsolute(path) || path === '..' || path.startsWith(`..${sep}`)) {
       return null;
     }
-    return (await stat(workdir)).isDirectory() ? workdir : null;
+    if (!(await stat(workdir)).isDirectory()) return null;
+    for (const folder of folders) await stat(join(workdir, folder, '.git'));
+    return workdir;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (folders.length > 0) await rm(marker, { force: true });
+      return null;
+    }
     throw error;
   }
 }

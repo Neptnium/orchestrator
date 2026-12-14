@@ -109,6 +109,10 @@ export interface GitCredentialBrokerOptions {
   sessionId: string;
   /** The session's repository, or null (then git never gets a credential). */
   repoUrl: string | null;
+  /** Repository id from the session snapshot, when the checkout has one. */
+  repositoryId?: string;
+  /** CLI receiving read-only API credentials, if any. */
+  cli?: 'github' | 'gitlab';
   /**
    * Operation every request asks: git's helper protocol does not say
    * whether git fetches or pushes, so a session with a branch asks `push`
@@ -318,7 +322,14 @@ export class GitCredentialBroker {
           'content-type': 'application/json',
           accept: 'application/json',
         },
-        body: JSON.stringify({ requestId, operation, repoUrl, fresh }),
+        body: JSON.stringify({
+          requestId,
+          operation,
+          repoUrl,
+          fresh,
+          repositoryId: this.options.repositoryId,
+          cli: this.options.cli,
+        }),
         // The bearer token never follows a redirect.
         redirect: 'error',
         cache: 'no-store',

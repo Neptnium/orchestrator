@@ -91,11 +91,19 @@ export function credentialHelperConfig(repoUrl: string, helperCommand: string): 
  */
 export async function configureRepository(
   dir: string,
-  options: { repoUrl: string; helperCommand: string | null; signal?: AbortSignal },
+  options: {
+    repoUrl: string;
+    helperCommand: string | null;
+    repositoryId?: string;
+    signal?: AbortSignal;
+  },
 ): Promise<void> {
   const run = (args: string[], okCodes?: number[]): ReturnType<typeof runGit> =>
     runGit(args, { cwd: dir, signal: options.signal, ...(okCodes ? { okCodes } : {}) });
-  if (options.helperCommand !== null && usesCredentialHelper(options.repoUrl)) {
+  if (
+    (options.helperCommand !== null || options.repositoryId !== undefined) &&
+    usesCredentialHelper(options.repoUrl)
+  ) {
     const extension = await run(
       ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'],
       [0, 1],
@@ -103,17 +111,22 @@ export async function configureRepository(
     if (extension.stdout.trim() !== 'true') {
       await run(['config', '--local', 'extensions.worktreeConfig', 'true']);
     }
-    const helpers = ['', options.helperCommand];
-    for (const scope of credentialScopes(options.repoUrl)) {
-      const helperKey = `${scope}.helper`;
-      // Exit 1: no value. Rewrite only when the helper changes.
-      const current = await run(['config', '--worktree', '--get-all', helperKey], [0, 1]);
-      if (current.stdout !== helpers.map((value) => `${value}\n`).join('')) {
-        // Exit 5: nothing to unset.
-        await run(['config', '--worktree', '--unset-all', helperKey], [0, 5]);
-        for (const value of helpers) await run(['config', '--worktree', '--add', helperKey, value]);
+    if (options.repositoryId !== undefined)
+      await run(['config', '--worktree', 'orch.repositoryId', options.repositoryId]);
+    if (options.helperCommand !== null) {
+      const helpers = ['', options.helperCommand];
+      for (const scope of credentialScopes(options.repoUrl)) {
+        const helperKey = `${scope}.helper`;
+        // Exit 1: no value. Rewrite only when the helper changes.
+        const current = await run(['config', '--worktree', '--get-all', helperKey], [0, 1]);
+        if (current.stdout !== helpers.map((value) => `${value}\n`).join('')) {
+          // Exit 5: nothing to unset.
+          await run(['config', '--worktree', '--unset-all', helperKey], [0, 5]);
+          for (const value of helpers)
+            await run(['config', '--worktree', '--add', helperKey, value]);
+        }
+        await run(['config', '--worktree', `${scope}.useHttpPath`, 'true']);
       }
-      await run(['config', '--worktree', `${scope}.useHttpPath`, 'true']);
     }
   }
   for (const [key, value] of [
@@ -185,7 +198,8 @@ export function branchFetchRefspec(branch: string): string {
  * @param options - Branch, base branch (null: the cloned one), the remote
  *   head recorded by an earlier attempt (`remoteBaseline`), a callback that
  *   records the remote head before the local branch is created
- *   (`onRemoteHead`), and abort signal.
+ *   (`onRemoteHead`), and abort signal. A continuation can supply a default
+ *   `fallbackBaseBranch` if the origin has no matching source branch.
  * @returns The branch and where it starts.
  * @throws Error when a name is not a safe branch name, or what
  *   `onRemoteHead` throws; GitCommandError when git fails.
@@ -195,15 +209,21 @@ export async function checkoutSessionBranch(
   options: {
     branch: string;
     baseBranch: string | null;
+    fallbackBaseBranch?: string | null;
     remoteBaseline?: string | null;
     requireNewBranch?: boolean;
     onRemoteHead?: (head: string) => Promise<void>;
     signal?: AbortSignal;
   },
 ): Promise<CheckedOutBranch> {
-  const { branch, baseBranch, signal } = options;
+  const { branch, fallbackBaseBranch, signal } = options;
+  let { baseBranch } = options;
   const remoteBaseline = options.remoteBaseline ?? null;
-  if (!isSafeGitRefName(branch) || (baseBranch !== null && !isSafeGitRefName(baseBranch))) {
+  if (
+    !isSafeGitRefName(branch) ||
+    (baseBranch !== null && !isSafeGitRefName(baseBranch)) ||
+    (fallbackBaseBranch != null && !isSafeGitRefName(fallbackBaseBranch))
+  ) {
     throw new Error('Refusing an unsafe branch name');
   }
   const run = (
@@ -288,6 +308,21 @@ export async function checkoutSessionBranch(
             network: true,
           })
         ).code === 2;
+      if (
+        !emptyRemote &&
+        baseBranch !== null &&
+        fallbackBaseBranch !== undefined &&
+        baseBranch !== fallbackBaseBranch
+      ) {
+        const source = await run(
+          ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${baseBranch}`],
+          {
+            okCodes: [0, 2],
+            network: true,
+          },
+        );
+        if (source.code === 2) baseBranch = fallbackBaseBranch;
+      }
       let start: string | null;
       if (baseBranch !== null && !emptyRemote) {
         const baseRef = `refs/remotes/origin/${baseBranch}`;

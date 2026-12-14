@@ -111,6 +111,7 @@ export function cloneFailureMessage(
  * @param target - Destination directory.
  * @param signal - Aborts the clone (session closed, runner stopping).
  * @param config - Git configuration for the clone command.
+ * @param branch - Explicit branch to clone when the snapshot has a fixed default.
  * @returns The commit of `HEAD`, or null for a repository without commits.
  * @throws GitCommandError when git fails or times out.
  */
@@ -119,16 +120,29 @@ export async function cloneRepository(
   target: string,
   signal: AbortSignal,
   config: readonly (readonly [string, string])[] = [],
+  branch?: string,
 ): Promise<string | null> {
   if (!(await isNonEmptyDir(target))) {
     const partial = partialCloneDir(target);
     await rm(partial, { recursive: true, force: true });
-    await runGit(['clone', '--quiet', '--depth', '1', '--', repoUrl, partial], {
-      cwd: dirname(target),
-      signal,
-      timeoutMs: CLONE_TIMEOUT_MS,
-      config,
-    });
+    await runGit(
+      [
+        'clone',
+        '--quiet',
+        '--depth',
+        '1',
+        ...(branch === undefined ? [] : [`--branch=${branch}`]),
+        '--',
+        repoUrl,
+        partial,
+      ],
+      {
+        cwd: dirname(target),
+        signal,
+        timeoutMs: CLONE_TIMEOUT_MS,
+        config,
+      },
+    );
     // Replaces an empty target directory, if any.
     await rename(partial, target);
   }
@@ -138,22 +152,21 @@ export async function cloneRepository(
 /**
  * Prepares a session's linked checkout without changing the existing checkout.
  *
- * @param dataDir - Sandbox's mounted storage root.
- * @param sessionId - Session that owns the new checkout.
- * @param repoUrl - The shared repository's URL.
+ * @param source - Existing checkout used as the worktree's source.
+ * @param workdir - Session-owned linked checkout.
+ * @param sessionId - Identifies the linked checkout's unborn branch in an empty repository.
  * @param signal - Aborts workspace preparation.
+ * @param branch - Configured default branch of this checkout, when fixed.
  * @returns The linked checkout and its starting commit.
  */
 export async function prepareLinkedWorkspace(
-  dataDir: string,
+  source: string,
+  workdir: string,
   sessionId: string,
-  repoUrl: string,
   signal: AbortSignal,
-): Promise<{ workdir: string; commit: string | null }> {
-  const root = workspaceRoot(dataDir);
-  const primary = join(root, repoDirName(repoUrl));
-  const workdir = join(root, '.sessions', sessionId);
-  const options = { cwd: primary, signal, timeoutMs: CLONE_TIMEOUT_MS };
+  branch?: string,
+): Promise<string | null> {
+  const options = { cwd: source, signal, timeoutMs: CLONE_TIMEOUT_MS };
   await mkdir(dirname(workdir), { recursive: true });
   const linked = await stat(join(workdir, '.git')).then(
     (entry) => entry.isFile(),
@@ -164,8 +177,8 @@ export async function prepareLinkedWorkspace(
   );
   // The clone's default ref is independent of which branch its worktree uses.
   const commit =
-    (await commitOf(primary, 'refs/remotes/origin/HEAD', signal)) ??
-    (await commitOf(primary, 'HEAD', signal));
+    (await commitOf(source, `refs/remotes/origin/${branch ?? 'HEAD'}`, signal)) ??
+    (await commitOf(source, 'HEAD', signal));
   if (!linked) {
     // Git 2.39 needs a commit to register a worktree. For an empty clone,
     // use an unreferenced empty commit, then give the worktree an unborn HEAD.
@@ -191,7 +204,7 @@ export async function prepareLinkedWorkspace(
     // This is only called before the session records its workdir and runs Setup.
     await runGit(['reset', '--quiet', '--hard', commit], inWorktree);
   }
-  return { workdir, commit };
+  return commit;
 }
 
 /**

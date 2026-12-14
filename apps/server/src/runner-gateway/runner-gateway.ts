@@ -1240,16 +1240,18 @@ export class RunnerGateway {
             delete command.recoveryBranch;
           }
           const refusal =
-            command.sharedWorkspace && !supports(SHARED_SANDBOX_CAPABILITY)
-              ? 'The runner image does not support shared sandboxes.'
-              : command.agentExecutionMode === 'agent_host' && !supports(AGENT_HOST_CAPABILITY)
-                ? 'The runner does not support agent_host mode. Rebuild the sandbox image.'
-                : command.recovery && !supports(SESSION_RECOVERY_CAPABILITY)
-                  ? 'The runner does not support session recovery. Rebuild the sandbox image.'
-                  : command.requireBranch === true &&
-                      (!supports('session.transfer') || !supports('git.branches'))
-                    ? 'The runner image does not support session continuation.'
-                    : await this.projectSettings.attachRefusal(command, supports);
+            (command.repositories?.length ?? 0) > 1 && !supports('git.repositories')
+              ? 'The runner image does not support multiple repositories. Rebuild the sandbox image.'
+              : command.sharedWorkspace && !supports(SHARED_SANDBOX_CAPABILITY)
+                ? 'The runner image does not support shared sandboxes.'
+                : command.agentExecutionMode === 'agent_host' && !supports(AGENT_HOST_CAPABILITY)
+                  ? 'The runner does not support agent_host mode. Rebuild the sandbox image.'
+                  : command.recovery && !supports(SESSION_RECOVERY_CAPABILITY)
+                    ? 'The runner does not support session recovery. Rebuild the sandbox image.'
+                    : command.requireBranch === true &&
+                        (!supports('session.transfer') || !supports('git.branches'))
+                      ? 'The runner image does not support session continuation.'
+                      : await this.projectSettings.attachRefusal(command, supports);
           if (!this.isCurrent(connection)) return;
           if (refusal !== null) {
             this.logger.warn('runner cannot attach the session', {

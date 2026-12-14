@@ -104,6 +104,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'network.denied',
   SESSION_RECOVERY_CAPABILITY,
   AGENT_HOST_CAPABILITY,
+  'git.repositories',
 ];
 
 /**
@@ -400,6 +401,8 @@ export class Runner {
     try {
       await installPullRequestCommand(tools);
       await installToolCommand(tools, SUBMIT_REVIEW_TOOL_NAME, 'submit-review');
+      await installToolCommand(tools, 'gh', 'gh');
+      await installToolCommand(tools, 'glab', 'glab');
       this.toolServer = await ToolServer.listen(
         tools.socketPath,
         (request, progress, signal) => this.handleTool(request, progress, signal),
@@ -442,7 +445,12 @@ export class Runner {
       runtime !== undefined && this.isCurrent(request.sessionId, runtime) && !runtime.storageFailed;
     if (request.tool === 'git-credential') {
       if (!usable) return { exitCode: 0, stdout: '', stderr: '' };
-      return runtime.gitCredential(request.action, request.input);
+      return runtime.gitCredential(
+        request.action,
+        request.input,
+        request.repositoryId,
+        request.cli,
+      );
     }
     if (request.tool === 'orchestrator') {
       const { requestId, sessionId } = request;
@@ -1130,7 +1138,13 @@ export class Runner {
         return;
       }
       const workdir = command.recovery
-        ? await recoverWorkspace(this.options.config.dataDir, sessionId)
+        ? await recoverWorkspace(
+            this.options.config.dataDir,
+            sessionId,
+            (command.repositories?.length ?? 0) > 1
+              ? command.repositories?.map(({ folderName }) => folderName)
+              : undefined,
+          )
         : null;
       if (command.recovery && workdir === null) {
         // Reconcile again without claiming this workspace survived.
@@ -1146,6 +1160,7 @@ export class Runner {
           driver: command.driver,
           agentExecutionMode: command.agentExecutionMode,
           repoUrl: command.repoUrl,
+          ...(command.repositories === undefined ? {} : { repositories: command.repositories }),
           ...(command.sharedWorkspace ? { sharedWorkspace: true as const } : {}),
           workdir,
           ...(command.recovery ? { recoveredWorkspace: true as const } : {}),

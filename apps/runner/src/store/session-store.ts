@@ -23,6 +23,7 @@ import {
   type RecoveryBranchState,
   type SessionEvent,
   SessionRoleSchema,
+  RunnerRepositorySnapshotSchema,
   RunnerScriptsSchema,
 } from '@app/protocol';
 import { z } from 'zod';
@@ -72,6 +73,7 @@ export const SessionStateSchema = z.object({
     driver: AgentDriverIdSchema,
     agentExecutionMode: AgentExecutionModeSchema.optional(),
     repoUrl: z.string().nullable(),
+    repositories: RunnerRepositorySnapshotSchema.optional(),
     /** Agent working directory, once the workspace is prepared. */
     workdir: z.string().nullable(),
     sharedWorkspace: z.literal(true).optional(),
