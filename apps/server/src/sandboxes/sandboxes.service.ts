@@ -519,7 +519,7 @@ export class SandboxesService {
   ) {
     const { layers, settings, session } = await this.policies.forSandbox(db, sandbox.id, lock);
     const violations = [
-      ...projectPolicyViolations(layers, settings, this.config),
+      ...projectPolicyViolations(layers, settings, this.config, session?.agent_execution_mode),
       ...imagePolicyViolations(layers, sandbox.image_source),
       ...(session === undefined
         ? []

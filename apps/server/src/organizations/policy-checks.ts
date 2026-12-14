@@ -166,7 +166,7 @@ export function mcpPolicyViolations(
  * @param layers - Applicable policies.
  * @param settings - Project settings with legacy defaults filled in.
  * @param config - Deployment capabilities and defaults.
- * @param executionMode - An existing session's mode, when restarting it.
+ * @param executionMode - The mode recorded on a session that already exists.
  * @returns The violations that would block a session.
  */
 export function projectPolicyViolations(

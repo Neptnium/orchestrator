@@ -158,7 +158,7 @@ export class OrganizationPoliciesService {
   }
 
   /**
-   * Loads the project constraints for the sandbox's session, including its frozen agent choice.
+   * Loads the project constraints and the sandbox session's recorded agent settings.
    * @param db - Connection or transaction.
    * @param sandboxId - Sandbox awaiting provisioning.
    * @param lock - Whether policy changes should wait for this transaction.
@@ -174,6 +174,7 @@ export class OrganizationPoliciesService {
         'sessions.driver',
         'sessions.model',
         'sessions.approval_mode',
+        'sessions.agent_execution_mode',
       ])
       .where('sessions.sandbox_id', '=', sandboxId)
       .orderBy('sessions.created_at')
