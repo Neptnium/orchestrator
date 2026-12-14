@@ -190,13 +190,10 @@ export function useSettingsSections() {
       ],
     });
   }
-  return {
-    personal:
-      actionReason(instance, 'instance.model_routing.read') === null
-        ? [...personal, modelRouting]
-        : personal,
-    organization,
-  };
+  if (actionReason(instance, 'instance.model_routing.read') === null) {
+    organization.push(modelRouting);
+  }
+  return { personal, organization };
 }
 
 /**

@@ -135,11 +135,11 @@ describe('opening the audit log', () => {
       'Tokens',
       'Notifications',
       'Data',
-      'Model routing',
       'Source control',
       'Audit log',
       'Single sign-on',
       'Policy defaults',
+      'Model routing',
     ]);
   });
 });

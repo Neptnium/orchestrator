@@ -22,6 +22,8 @@ it('replaces the project sidebar with settings navigation and keeps a settings B
   expect(document.querySelector('nav[aria-label="Main"]')).toBeNull();
   expect(named(`${NAV} a`, 'Account')?.getAttribute('aria-current')).toBe('page');
   expect(named(`${ORG} a`, 'Source control')).not.toBeNull();
+  expect(named(`${ORG} a`, 'Model routing')).not.toBeNull();
+  expect(named(`${NAV} [aria-label="Personal"] a`, 'Model routing')).toBeNull();
 
   click(named(`${NAV} a`, 'Tokens')!);
   await waitFor(() => named('main h2', 'Tokens'));
@@ -37,6 +39,7 @@ it('shows only personal sections to an organization member without admin access'
   });
   expect(document.querySelector(ORG)).toBeNull();
   expect(named(`${NAV} a`, 'Notifications')).not.toBeNull();
+  expect(named(`${NAV} a`, 'Model routing')).toBeNull();
 
   typeInto(named<HTMLInputElement>(`${NAV} input`, 'Search settings')!, 'source control');
   expect(document.querySelector(ORG)).toBeNull();
