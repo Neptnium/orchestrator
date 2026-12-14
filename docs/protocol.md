@@ -3751,6 +3751,10 @@ The GitHub App Manifest flow
    }
    ```
 
+   For a local or private server URL, the manifest omits `hook_attributes`
+   and sets `default_events` to `[]`. The manifest schema allows the webhook
+   configuration, including its URL, to be omitted.
+
    The server keeps the manifest with the state. The browser then
    **navigates** to the server's own form page,
    `GET /api/source-control/github/manifest/form?state=<state>`. That page

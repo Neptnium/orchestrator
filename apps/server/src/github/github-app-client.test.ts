@@ -43,6 +43,23 @@ describe('GitHubAppClient.convertManifest', () => {
     expect(registered).toEqual(expect.arrayContaining([app.privateKey, app.clientSecret]));
   });
 
+  it('treats an empty webhook secret as absent', async () => {
+    fake.failNext({
+      path: /^\/app-manifests\//,
+      status: 201,
+      body: {
+        id: 1,
+        slug: 'local-app',
+        name: 'Local App',
+        html_url: 'https://github.example/apps/local-app',
+        pem: fake.privateKeyPem,
+        webhook_secret: '',
+      },
+    });
+    const app = await client().convertManifest('synthetic-code');
+    expect(app.webhookSecret).toBeNull();
+  });
+
   it('never names the code in a failure: an unconsumed code is still a credential', async () => {
     const code = fake.createManifestCode({ name: 'An App', url: 'https://orch.example' });
     for (const fault of [{ reset: true }, { status: 502 }, { status: 422 }]) {

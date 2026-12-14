@@ -629,9 +629,15 @@ describe('a server without a git host', () => {
 describe('a GitHub App without a webhook secret', () => {
   it('follows pull requests by polling and refuses deliveries', async () => {
     const fake = await FakeGitHub.start({ webOrigin: WEB });
+    fake.addInstallation({ account: 'acme' });
+    const widgets = fake.addRepository({ owner: 'acme', name: 'widgets' });
     const database = await createTestDatabase();
-    const config = testConfig(database.url, githubEnv(fake, null));
-    const server = await startTestServer(config, new StubSandboxProvider());
+    const config = testConfig(database.url, {
+      ...githubEnv(fake, null),
+      ORCH_GITHUB_POLL_INTERVAL_SECONDS: '2',
+    });
+    const sandboxes = new StubSandboxProvider();
+    const server = await startTestServer(config, sandboxes);
     try {
       expect(config.gitHost).toMatchObject({ provider: 'github', github: { webhookSecret: null } });
       const body = '{}';
@@ -644,6 +650,64 @@ describe('a GitHub App without a webhook secret', () => {
         body,
       });
       expect(response.status).toBe(501);
+
+      const api = new ApiClient(server.url);
+      await api.login();
+      await grantTestRepository(api);
+      const project = await api.json<Project>('POST', '/api/projects', {
+        name: 'widgets',
+        repoUrl: `${WEB}/acme/widgets`,
+      });
+      const worker = await startWorker(server, api, sandboxes, project.id, 'poll');
+      try {
+        fake.addBranch(widgets, worker.branch);
+        const pull = fake.addPullRequest(widgets, { head: worker.branch });
+        const run = fake.addCheckRun(widgets, pull.head.sha, { name: 'build', status: 'queued' });
+        const db = server.app.get<Db>(DATABASE);
+        const stored = () =>
+          db
+            .selectFrom('pull_requests')
+            .select(['number', 'host_state', 'title', 'checks_state', 'synced_at', 'next_sync_at'])
+            .where('session_id', '=', worker.id)
+            .executeTakeFirst();
+
+        const linked = await waitFor(
+          async () => {
+            const row = await stored();
+            return row?.number === pull.number ? row : undefined;
+          },
+          'the linked pull request from polling',
+          30_000,
+        );
+        expect(linked).toMatchObject({ host_state: 'open', checks_state: 'pending' });
+        expect((linked.next_sync_at?.getTime() ?? 0) - (linked.synced_at?.getTime() ?? 0)).toBe(
+          2_000,
+        );
+
+        pull.title = 'Updated by a poll';
+        run.status = 'completed';
+        run.conclusion = 'success';
+        await waitFor(
+          async () => {
+            const row = await stored();
+            return row?.title === pull.title && row.checks_state === 'passing' ? row : undefined;
+          },
+          'the updated pull request and CI state from polling',
+          15_000,
+        );
+
+        pull.state = 'closed';
+        await waitFor(
+          async () => {
+            const row = await stored();
+            return row?.host_state === 'closed' && row.next_sync_at === null ? row : undefined;
+          },
+          'the closed pull request to leave the schedule',
+          20_000,
+        );
+      } finally {
+        await worker.runner.close();
+      }
     } finally {
       await server.close();
       await database.drop();

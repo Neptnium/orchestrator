@@ -686,15 +686,27 @@ describe('the GitHub App manifest flow', () => {
   });
 
   it('leaves the webhook inactive for a server on plain http', () => {
-    const local = buildGitHubAppManifest({
-      name: 'local',
-      publicOrigin: 'http://localhost:3000',
+    const publicHttp = buildGitHubAppManifest({
+      name: 'Public App',
+      publicOrigin: 'http://app.example.com',
       connectionId: ID,
     });
-    expect(local.hook_attributes).toEqual({
-      url: `http://localhost:3000/api/webhooks/github/${ID}`,
+    expect(publicHttp.hook_attributes).toEqual({
+      url: `http://app.example.com/api/webhooks/github/${ID}`,
       active: false,
     });
+  });
+
+  it('accepts a manifest without a webhook', () => {
+    const local = buildGitHubAppManifest({
+      name: 'Local App',
+      publicOrigin: 'http://localhost:3000',
+      connectionId: ID,
+      includeWebhook: false,
+    });
+    expect(local).not.toHaveProperty('hook_attributes');
+    expect(local.default_events).toEqual([]);
+    expect(GitHubAppManifestSchema.parse(local)).toEqual(local);
   });
 
   it('keeps App names within GitHub limit', () => {
