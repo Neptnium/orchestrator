@@ -1,6 +1,13 @@
 import { PRODUCT_VERSION } from '@app/protocol';
-import { CompiledQuery, Kysely, type LogConfig, PostgresDialect, type Transaction } from 'kysely';
-import { Migrator } from 'kysely/migration';
+import {
+  CompiledQuery,
+  Kysely,
+  type LogConfig,
+  PostgresDialect,
+  sql,
+  type Transaction,
+} from 'kysely';
+import { DEFAULT_MIGRATION_TABLE, Migrator } from 'kysely/migration';
 import pg from 'pg';
 import { migrationProvider } from './migration-provider.js';
 import type { Database } from './schema.js';
@@ -31,6 +38,12 @@ export interface PoolStats {
 
 /** The pool behind each handle {@link createDatabase} made. */
 const pools = new WeakMap<Db, pg.Pool>();
+
+/**
+ * Applied migrations moved to the end of the sequence after merging out of order.
+ * Keep each entry until upgrades from databases that recorded its old name are unsupported.
+ */
+const migrationRenames = [{ from: '0902-agent-instructions', to: '0904-agent-instructions' }];
 
 /** Receives errors of idle pooled connections. */
 export interface PoolErrorLogger {
@@ -100,6 +113,35 @@ export function poolStats(db: Db): PoolStats | null {
   };
 }
 
+async function renameAppliedMigrations(db: Db): Promise<void> {
+  await db
+    .transaction()
+    .setIsolationLevel('read committed')
+    .execute(async (tx) => {
+      const { rows } = await sql<{ exists: boolean }>`
+        select to_regclass(${DEFAULT_MIGRATION_TABLE}) is not null as exists
+      `.execute(tx);
+      if (!rows[0]?.exists) return;
+
+      const table = sql.table(DEFAULT_MIGRATION_TABLE);
+      for (const { from, to } of migrationRenames) {
+        // Kysely sorts by execution time first. A concurrent UPDATE rechecks
+        // the old name after the first transaction commits and skips the row.
+        await sql`
+          update ${table}
+          set name = ${to}, timestamp = (
+            select to_char(
+              (max(timestamp::timestamptz) at time zone 'UTC') + interval '1 millisecond',
+              'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
+            )
+            from ${table}
+          )
+          where name = ${from}
+        `.execute(tx);
+      }
+    });
+}
+
 /**
  * Applies every pending migration.
  *
@@ -112,6 +154,7 @@ export function poolStats(db: Db): PoolStats | null {
  * @throws Error when a migration fails (the failing migration is rolled back).
  */
 export async function migrateToLatest(db: Db): Promise<string[]> {
+  await renameAppliedMigrations(db);
   const migrator = new Migrator({
     db,
     provider: migrationProvider,
