@@ -7682,3 +7682,46 @@ existing live request is retried once the runner becomes available.
   command outbox or expose a retryable wake failure.
 
 See [Idle sandboxes](sandbox-idle.md) for the idle policy and operational behavior.
+
+## Sandbox resource requests
+
+Migration `0059-resource-requests` stores requests and the granted sandbox limits.
+
+The agent calls `orch-resources` in the sandbox. The command uses the local
+runner tool socket. Only the runner sends the sandbox bearer credential to
+the server.
+
+- `GET /api/runner/sessions/:sessionId/resources` returns the sandbox's
+  last granted `limits` (CPU cores and memory bytes) and `request: null`.
+  Adding `?requestId=<uuid>` returns that session's request, including its
+  state, reason, expiry and timeline anchor. Routes require the current
+  sandbox generation's runner token with the `events` scope.
+- `POST /api/runner/sessions/:sessionId/resources` accepts
+  `{ id, cpus, memoryBytes, reason? }` and returns the same status shape.
+  The client supplies a UUID and reuses it when retrying the submission.
+  One request can wait for approval or application per sandbox. While that
+  request is in flight, a submission from the same session and sandbox
+  generation with the same CPU and memory returns the original receipt.
+  Poll the request ID in the receipt. With no request in flight, a request
+  matching the current grant and policy bounds receives an immediate
+  `approved` receipt without a provider call or new owner notification.
+- `POST /api/sessions/:id/resource-requests/:requestId` accepts
+  `{ decision: "approve" | "deny" }` from the current session owner and
+  returns the updated request. A repeated answer returns the saved state.
+- Session details and their SSE `status` snapshots include optional
+  `sandbox.computeLimits` and `resourceRequests` (the latest 50). Each card
+  carries `afterSeq`, the last persisted session event when the request was
+  recorded. Resource cards use the status snapshot, so the runner keeps
+  ownership of its event sequence.
+
+Requests start in `pending` when they need the owner's decision and
+`applying` when auto-approved. The operator maximum and the organization
+policy cap both apply to every grant. The terminal states are `approved`,
+`denied`, `expired` and `failed`. A request still applying 15 minutes after
+submission becomes `failed`. For Kubernetes, `approved` means the API
+accepted the change. The request message identifies when application by the
+node is asynchronous. A `resource_requested` notification links to the
+session and is marked read when the request is settled.
+
+See [Sandbox resource requests](sandbox-resources.md) for policy precedence
+and provider behavior.

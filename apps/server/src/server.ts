@@ -1,4 +1,5 @@
 import { AllowedHosts } from './common/allowed-hosts.js';
+import { ResourceRequestsService } from './sandboxes/resource-requests.service.js';
 import type { ExternalSecretsProviders } from './environment/secrets-provider.js';
 import { WebhookDispatcher } from './webhooks/webhook-dispatcher.js';
 import { WebhooksService } from './webhooks/webhooks.service.js';
@@ -258,6 +259,7 @@ export async function startServer(
   await automationRuns.start();
   const sandboxes = app.get(SandboxesService);
   await sandboxes.start();
+  await app.get(ResourceRequestsService).start();
   const reviews = app.get(ReviewReconciler);
   await reviews.start();
   await app.get(PullRequestsService).start();

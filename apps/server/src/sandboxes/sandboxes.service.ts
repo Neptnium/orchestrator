@@ -7,6 +7,7 @@ import { OrganizationPoliciesService } from '../organizations/organization-polic
 import {
   agentPolicyViolations,
   imagePolicyViolations,
+  organizationSandboxResourceCaps,
   projectPolicyViolations,
   sandboxProfileFor,
   sandboxResourcesFor,
@@ -62,6 +63,7 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
+import { sandboxResizeFloor } from '../sandbox/sandbox-resources.js';
 import { idleCandidates, sleepConfirmed } from './idle-queries.js';
 import { egressProxyEnvironment } from '../egress/egress-environment.js';
 import { EventLogService } from '../events/event-log.service.js';
@@ -284,7 +286,15 @@ export class SandboxesService {
     const expected = resume ? 'waking' : 'provisioning';
     const snapshot = await this.db
       .selectFrom('sandboxes')
-      .select(['id', 'status', 'image', 'image_source'])
+      .select([
+        'id',
+        'status',
+        'image',
+        'image_source',
+        'resource_cpus',
+        'resource_memory_bytes',
+        'resources_resized',
+      ])
       .where('id', '=', sandboxId)
       .executeTakeFirst();
     if (snapshot?.status !== expected) return;
@@ -347,12 +357,14 @@ export class SandboxesService {
           : { [SHARED_AGENT_HOME_FILE_ENV]: agentHome.sharedFile }),
       };
       let handle: SandboxHandle;
+      let provision: Awaited<ReturnType<SandboxesService['provisionSettings']>>;
       try {
         // The row lock covers the removed container, its replacement and the
         // token. No stop or other provisioning attempt can interleave them.
         await this.jobs.assertActive(tx, job, signal);
         if ('error' in prepared) throw prepared.error;
-        const { resources, profile } = await this.provisionSettings(tx, sandbox, true);
+        provision = await this.provisionSettings(tx, sandbox, true);
+        const { resources, profile } = provision;
         if (
           sandbox.image_source?.kind === 'dockerfile' &&
           (resources.cpus < prepared.resources.cpus ||
@@ -426,6 +438,8 @@ export class SandboxesService {
           status_reason: null,
           started_at: sql<Date>`clock_timestamp()`,
           provider_ref: handle.providerRef,
+          resource_cpus: provision.resources.cpus,
+          resource_memory_bytes: provision.resources.memoryBytes,
           volume_ref: handle.volumeRef,
           generation: nextGeneration(),
           agent_credential_key: credentialKey.publicKey,
@@ -480,7 +494,10 @@ export class SandboxesService {
 
   private async provisionSettings(
     db: Db | Tx,
-    sandbox: Pick<SandboxRow, 'id' | 'image_source'>,
+    sandbox: Pick<
+      SandboxRow,
+      'id' | 'image_source' | 'resources_resized' | 'resource_cpus' | 'resource_memory_bytes'
+    >,
     lock: boolean,
   ) {
     const { layers, settings, session } = await this.policies.forSandbox(db, sandbox.id, lock);
@@ -506,9 +523,35 @@ export class SandboxesService {
         );
       }
     }
+    const defaults = sandboxResourcesFor(layers, limits, this.config);
+    const profile = sandboxProfileFor(layers, this.config.sandbox.profile);
+    if (
+      !sandbox.resources_resized ||
+      sandbox.resource_cpus === null ||
+      sandbox.resource_memory_bytes === null
+    ) {
+      return { resources: defaults, profile };
+    }
+    const maximum = this.config.sandbox.resourceMax;
+    const organizationCaps = organizationSandboxResourceCaps(layers);
+    const minimum = sandboxResizeFloor(defaults);
+    const cpuCap = Math.min(maximum.cpus, organizationCaps?.cpus ?? Infinity);
+    const memoryCap = Math.min(maximum.memoryBytes, organizationCaps?.memoryBytes ?? Infinity);
+    if (cpuCap < minimum.cpus || memoryCap < minimum.memoryBytes) {
+      throw new SandboxImageError(
+        'The instance maximum or organization policy cap is below the minimum CPU or memory needed to wake this sandbox. Raise the cap and retry.',
+      );
+    }
     return {
-      resources: sandboxResourcesFor(layers, limits, this.config),
-      profile: sandboxProfileFor(layers, this.config.sandbox.profile),
+      resources: {
+        ...defaults,
+        cpus: Math.min(Math.max(sandbox.resource_cpus, minimum.cpus), cpuCap),
+        memoryBytes: Math.min(
+          Math.max(Number(sandbox.resource_memory_bytes), minimum.memoryBytes),
+          memoryCap,
+        ),
+      },
+      profile,
     };
   }
 

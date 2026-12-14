@@ -1,5 +1,10 @@
 import { AllowedHosts } from './common/allowed-hosts.js';
 import { StreamLimits } from './streams/stream-limits.service.js';
+import {
+  ResourceRequestsController,
+  RunnerResourceRequestsController,
+} from './sandboxes/resource-requests.controller.js';
+import { ResourceRequestsService } from './sandboxes/resource-requests.service.js';
 import { WebhooksController } from './webhooks/webhooks.controller.js';
 import { WebhooksService } from './webhooks/webhooks.service.js';
 import { WebhookDispatcher } from './webhooks/webhook-dispatcher.js';
@@ -246,6 +251,8 @@ export class AppModule {
         PreviewController,
         DriversController,
         SandboxesController,
+        ResourceRequestsController,
+        RunnerResourceRequestsController,
         RunnerGitController,
         HealthController,
         MetricsController,
@@ -373,6 +380,7 @@ export class AppModule {
         AutomationEventsService,
         AutomationRunsService,
         SandboxesService,
+        ResourceRequestsService,
         RunnerTls,
         GitCredentialsService,
         AgentAccountsService,

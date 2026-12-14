@@ -294,6 +294,41 @@ export function sandboxResourcesFor(
 }
 
 /**
+ * Reads the organization policy's hard caps for sandbox allocations.
+ * @param layers - Applicable policies in enforcement order.
+ * @returns The organization caps, when the organization set them.
+ */
+export function organizationSandboxResourceCaps(
+  layers: PolicyLayers,
+): SandboxResourceLimits | undefined {
+  return layers.find(({ scope }) => scope === 'organization')?.policy.sandboxResources;
+}
+
+/**
+ * Resolves the automatic approval ceiling from the instance and project policies.
+ * The environment's starting limits supply defaults for fields the instance
+ * policy leaves unset. Organization hard caps are checked independently.
+ * @param layers - Applicable policies, including the instance defaults.
+ * @param settings - Optional project ceilings.
+ * @param config - Installation defaults.
+ * @returns The lowest automatic ceiling per resource.
+ */
+export function resourceApprovalCeiling(
+  layers: PolicyLayers,
+  settings: SandboxResourceLimits | undefined,
+  config: AppConfig,
+): Pick<SandboxResources, 'cpus' | 'memoryBytes'> {
+  const instance = layers.find(({ scope }) => scope === 'instance')?.policy.sandboxResources;
+  return {
+    cpus: Math.min(instance?.cpus ?? config.sandbox.cpus, settings?.cpus ?? Infinity),
+    memoryBytes: Math.min(
+      instance?.memoryBytes ?? config.sandbox.memoryBytes,
+      settings?.memoryBytes ?? Infinity,
+    ),
+  };
+}
+
+/**
  * Refuses an action with a structured reason identifying the scope and policy.
  * @param violations - Policy constraints that apply.
  * @throws HttpException 403 when a policy forbids the action.

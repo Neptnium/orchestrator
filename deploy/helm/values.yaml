@@ -46,6 +46,8 @@ sandbox:
   egressCidrs: []
   cpus: 2
   memoryMiB: 2048
+  # Optional hard maximum for live requests, e.g. {cpus: 4, memoryBytes: 4294967296}.
+  resourceMax: null
   maxActive: 5
 
 ingress:

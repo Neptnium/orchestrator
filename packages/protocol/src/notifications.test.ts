@@ -71,6 +71,7 @@ describe('notifications', () => {
       'ci_failed',
       'pr_opened',
       'budget_threshold',
+      'resource_requested',
       'session_transferred',
     ]);
     expect(NOTIFICATION_TYPE_TONES).toEqual({
@@ -79,6 +80,7 @@ describe('notifications', () => {
       ci_failed: 'fixing',
       pr_opened: 'progress',
       budget_threshold: 'attention',
+      resource_requested: 'attention',
       session_transferred: 'progress',
     });
   });

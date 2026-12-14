@@ -124,7 +124,11 @@ export class ChatDeliveryService {
         ),
       )
       .executeTakeFirst();
-    if (row === undefined || (row.type === 'needs_input' && row.read_at !== null)) return;
+    if (
+      row === undefined ||
+      ((row.type === 'needs_input' || row.type === 'resource_requested') && row.read_at !== null)
+    )
+      return;
     const target = (await this.destinations.effective(this.db, row.user_id, row.project_id)).find(
       (candidate) => candidate.id === data.destinationId,
     );

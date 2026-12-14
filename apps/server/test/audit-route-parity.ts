@@ -1,3 +1,4 @@
+import { ResourceRequestsService } from '../src/sandboxes/resource-requests.service.js';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { ModulesContainer } from '@nestjs/core';
@@ -138,7 +139,37 @@ function delegate(
   };
 }
 
+const resourceAudit = {
+  call: 'this.writeAudit(',
+  target: ResourceRequestsService.prototype,
+  method: 'writeAudit',
+};
+
 const delegated = new Map<string, AuditDelegate>([
+  [
+    'POST /api/runner/sessions/:sessionId/resources',
+    {
+      call: 'this.resources.submit(',
+      target: ResourceRequestsService.prototype,
+      method: 'submit',
+      next: resourceAudit,
+    },
+  ],
+  [
+    'POST /api/sessions/:id/resource-requests/:requestId',
+    {
+      call: 'this.resources.decide(',
+      target: ResourceRequestsService.prototype,
+      method: 'decide',
+      next: {
+        call: 'this.settle(',
+        target: ResourceRequestsService.prototype,
+        method: 'settle',
+        next: resourceAudit,
+      },
+    },
+  ],
+
   [
     'GET /api/source-control/github/callback',
     { call: 'this.flow.callback(', target: GitHubAppFlowService.prototype, method: 'callback' },

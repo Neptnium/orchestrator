@@ -1,3 +1,4 @@
+import { grantedComputeLimits } from '../sandboxes/resource-requests.service.js';
 import {
   type AgentDriverId,
   type SandboxSummary,
@@ -33,6 +34,7 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
     runnerConnected: row.runner_connected && now - lastSeen < RUNNER_STALE_MS,
     statusReason: row.status_reason,
     buildLog: row.image_build_log,
+    computeLimits: grantedComputeLimits(row),
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };

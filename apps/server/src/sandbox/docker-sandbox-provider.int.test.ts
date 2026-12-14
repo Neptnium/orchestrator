@@ -556,6 +556,25 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
       expect((await proxied.inspect(s.sandboxId)).status).toBe('missing');
     });
 
+    it('resizes a running sandbox through the socket proxy without replacing it', async () => {
+      const s = spec();
+      const handle = await proxied.create(s);
+      await proxied.start(s.sandboxId);
+      const container = docker.getContainer(handle.providerRef);
+      const before = await container.inspect();
+      await expect(
+        proxied.resize(s.sandboxId, { cpus: 0.75, memoryBytes: 128 * MiB }),
+      ).resolves.toBe('applied');
+      const after = await container.inspect();
+      expect(after.Id).toBe(before.Id);
+      expect(after.State.Running).toBe(true);
+      expect(after.HostConfig).toMatchObject({
+        NanoCpus: 750_000_000,
+        Memory: 128 * MiB,
+        MemorySwap: 128 * MiB,
+      });
+    });
+
     it('refuses exec, attach and every other endpoint outside the allowlist', async () => {
       const s = spec();
       const handle = await proxied.create(s);
@@ -583,7 +602,7 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
         ['GET', `/containers/${handle.providerRef}/archive?path=/data`],
         ['PUT', `/containers/${handle.providerRef}/archive?path=/data`],
         ['POST', `/containers/${handle.providerRef}/kill`],
-        ['POST', `/containers/${handle.providerRef}/update`],
+        ['POST', `/containers/${proxyName}/update`],
         ['POST', `/containers/${handle.providerRef}/../${handle.providerRef}/exec`],
         ['GET', `/containers/${proxyName}/json`],
         ['DELETE', `/containers/${proxyName}`],

@@ -160,6 +160,8 @@ export interface SessionRuntimeDeps {
   agentCredentialKey?: KeyObject | null;
   /** The session's browser, when the sandbox has one (see `browser/`). */
   browser?: SessionBrowserHooks;
+  /** Instructions for the runnable sandbox resource command. */
+  resourceInstructions?: string;
   /** Wake attempt whose driver readiness must be reported to the server. */
   wakeAttemptId?: string;
 }
@@ -1601,6 +1603,7 @@ export class SessionRuntime {
               },
             }),
         browserInstructions: this.deps.browser?.toolInstructions,
+        resourceInstructions: this.deps.resourceInstructions,
         env: {
           ...this.projectEnvironment?.variables,
           ...(this.deps.git === undefined

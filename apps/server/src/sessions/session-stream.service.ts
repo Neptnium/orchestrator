@@ -111,10 +111,11 @@ export class SessionStreamService {
     const state = {
       closed: false,
       eventsPending: true,
-      statusPending: true,
+      statusPending: 'signal' as 'signal' | 'poll' | null,
       pullRequestPending: true,
       reviewsPending: true,
     };
+    let lastStatus: string | null = null;
     let lastPullRequest: string | null = null;
     let started = false;
     let pumping = false;
@@ -163,10 +164,13 @@ export class SessionStreamService {
       return false;
     };
 
-    const sendStatus = async (): Promise<void> => {
+    const sendStatus = async (onlyChanges: boolean): Promise<void> => {
       const detail = await this.sessions.detailById(sessionId);
-      if (detail !== null && (await checkAuth()))
-        await write(`event: ${SSE_EVENT_NAMES.status}\ndata: ${JSON.stringify(detail)}\n\n`);
+      if (detail === null) return;
+      const data = JSON.stringify(detail);
+      if ((onlyChanges && data === lastStatus) || !(await checkAuth())) return;
+      await write(`event: ${SSE_EVENT_NAMES.status}\ndata: ${data}\n\n`);
+      lastStatus = data;
     };
 
     const sendReviews = async (): Promise<void> => {
@@ -203,9 +207,10 @@ export class SessionStreamService {
             state.pullRequestPending ||
             state.eventsPending)
         ) {
-          if (state.statusPending) {
-            state.statusPending = false;
-            await sendStatus();
+          const statusPending = state.statusPending;
+          if (statusPending !== null) {
+            state.statusPending = null;
+            await sendStatus(statusPending === 'poll');
           }
           if (state.reviewsPending && !isClosed()) {
             state.reviewsPending = false;
@@ -246,13 +251,13 @@ export class SessionStreamService {
       if (
         message.sessionId !== sessionId ||
         state.closed ||
-        state.statusPending ||
+        state.statusPending === 'signal' ||
         statusTimer !== null
       )
         return;
       statusTimer = setTimeout(() => {
         statusTimer = null;
-        state.statusPending = true;
+        state.statusPending = 'signal';
         void pump();
       }, STATUS_DEBOUNCE_MS);
     });
@@ -281,6 +286,7 @@ export class SessionStreamService {
     });
     const heartbeat = setInterval(() => void pump(true), HEARTBEAT_MS);
     const safety = setInterval(() => {
+      state.statusPending ??= 'poll';
       state.reviewsPending = true;
       // Also recovers a lost pull request signal: connections come and go at runtime.
       state.pullRequestPending = true;

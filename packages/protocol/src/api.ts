@@ -1,3 +1,4 @@
+import { ResourceRequestSchema, SandboxComputeLimitsSchema } from './resource-requests.js';
 import { z } from 'zod';
 import { SessionIssueSelectionSchema } from './issue-trackers.js';
 import { SandboxBuildLogSchema } from './sandbox-image.js';
@@ -247,6 +248,8 @@ export const SandboxSummarySchema = z.object({
   statusReason: z.string().nullable(),
   buildLog: SandboxBuildLogSchema.nullish().transform((value) => value ?? null),
   createdAt: TimestampSchema,
+  /** Last granted CPU and memory, absent on earlier servers. */
+  computeLimits: SandboxComputeLimitsSchema.nullable().optional(),
   updatedAt: TimestampSchema,
 });
 
@@ -306,6 +309,7 @@ export type SessionSummary = z.infer<typeof SessionSummarySchema>;
 export const SessionDetailSchema = SessionSummarySchema.extend({
   accountSwitchable: z.boolean().optional(),
   sandbox: SandboxSummarySchema.nullable(),
+  resourceRequests: z.array(ResourceRequestSchema).optional(),
 });
 
 /** A session with its sandbox. */

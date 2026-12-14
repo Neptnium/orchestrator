@@ -2,6 +2,7 @@ import {
   SANDBOX_TOKEN_REVOCATIONS,
   type SandboxTokenRevocations,
 } from '../source-control/sandbox-token-revocations.js';
+import { listResourceRequests } from '../sandboxes/resource-requests.service.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import {
   agentPolicyViolations,
@@ -1828,7 +1829,11 @@ export class SessionsService {
   private async detailOf(session: SessionSummaryRow): Promise<SessionDetail> {
     const sandbox =
       session.sandbox_id === null ? undefined : await this.sandboxes.find(session.sandbox_id);
-    const detail = toSessionDetail(session, sandbox);
+    const resourceRequests = await listResourceRequests(this.db, session.id);
+    const detail = {
+      ...toSessionDetail(session, sandbox),
+      ...(resourceRequests.length === 0 ? {} : { resourceRequests }),
+    };
     if (sandbox === undefined || !sandbox.runner_capabilities.includes('model_gateway'))
       return detail;
     const token = await this.db

@@ -542,6 +542,9 @@ is only in the proxy's log.
 
 ## Endpoints the provider calls
 
+Agents can request different CPU and memory limits on a running sandbox.
+See [Sandbox resource requests](sandbox-resources.md) for ceilings and approvals.
+
 All addressed by name, unversioned paths (dockerode's default):
 
 | Method   | Path                                  | Used by                                                        |
@@ -556,6 +559,7 @@ All addressed by name, unversioned paths (dockerode's default):
 | `GET`    | `/containers/orch-sbx-<id>/json`      | state, ownership and runner authentication                     |
 | `POST`   | `/containers/orch-sbx-<id>/start`     | `start`                                                        |
 | `POST`   | `/containers/orch-sbx-<id>/stop`      | `stop`                                                         |
+| `POST`   | `/containers/orch-sbx-<id>/update`    | `resize` (CPU and memory)                                      |
 | `DELETE` | `/containers/orch-sbx-<id>`           | `remove`                                                       |
 | `GET`    | `/containers/json?all=true&filters=…` | `list`, `sandboxAt` (restricted egress)                        |
 | `GET`    | `/_ping`                              | `ping()` (health check)                                        |
@@ -632,7 +636,7 @@ socket-proxy:
     - '-allowGET=(/v1\.[0-9]+)?/containers/json'
     - '-allowGET=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/json'
     - '-allowPOST=(/v1\.[0-9]+)?/containers/create'
-    - '-allowPOST=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/(start|stop)'
+    - '-allowPOST=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/(start|stop|update)'
     - '-allowDELETE=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}'
     - '-allowGET=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
     - '-allowPOST=(/v1\.[0-9]+)?/volumes/create'
@@ -668,7 +672,7 @@ The server then uses `dockerHost: tcp://socket-proxy:2375`.
 | `-allowGET=…/containers/json`                                     | `list`. Returns every container of the host (names, labels, images): accepted, the proxy cannot filter responses.                                                                                                                                                                                                                              |
 | `-allowGET=…/containers/orch-sbx-[0-9a-fA-F-]{36}/json`           | Inspect, sandbox containers only.                                                                                                                                                                                                                                                                                                              |
 | `-allowPOST=…/containers/create`                                  | `create`. The name is a query parameter, which the proxy does not see: creation cannot be restricted to `orch-sbx-*` names.                                                                                                                                                                                                                    |
-| `-allowPOST=…/containers/orch-sbx-[0-9a-fA-F-]{36}/(start\|stop)` | `start` and `stop`, sandbox containers only.                                                                                                                                                                                                                                                                                                   |
+| `-allowPOST=…/containers/orch-sbx-<sbx-id>/(start\|stop\|update)` | `start`, `stop` and live resource updates, sandbox containers only.                                                                                                                                                                                                                                                                            |
 | `-allowDELETE=…/containers/orch-sbx-[0-9a-fA-F-]{36}`             | `remove` (`?force=true` is a query parameter).                                                                                                                                                                                                                                                                                                 |
 | `-allowGET=…/volumes/orch-sbx-[0-9a-fA-F-]{36}-data`              | Ownership check before deleting a volume and after creating it.                                                                                                                                                                                                                                                                                |
 | `-allowPOST=…/volumes/create`                                     | `create`. As for containers, the name is in the body and cannot be restricted.                                                                                                                                                                                                                                                                 |
@@ -685,7 +689,7 @@ sub-resource and never contains `..`.
 **Denied**, among others (all asserted by the integration test, 403 or 405):
 container exec (`POST /containers/{id}/exec`, `/exec/{id}/start`,
 `/exec/{id}/resize`, `/exec/{id}/json`), attach (`/containers/{id}/attach`,
-`/attach/ws`), logs, archive (file copy in and out), kill, update, anything on
+`/attach/ws`), logs, archive (file copy in and out), kill, anything on
 a non-sandbox container or volume, image export and deletion, network list,
 creation, removal and connection, events,
 prune endpoints, swarm secrets and sessions.

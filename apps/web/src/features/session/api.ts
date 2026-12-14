@@ -1,5 +1,8 @@
 import {
   CommandAcceptedSchema,
+  ResourceRequestSchema,
+  type ResourceRequest,
+  type ResourceDecision,
   ContinuationSchema,
   HandoffReceiverSchema,
   type ContinueSessionRequest,
@@ -200,4 +203,24 @@ export function selectSessionAccount(sessionId: string, accountId: string): Prom
   return apiJson('PUT', sessionPath(sessionId, '/agent-account'), SessionDetailSchema, {
     accountId,
   });
+}
+
+/**
+ * Records the session owner's resource request decision.
+ * @param sessionId - Session that requested the change.
+ * @param requestId - Request to decide.
+ * @param decision - Approval or denial.
+ * @returns The request after the decision.
+ */
+export function answerResourceRequest(
+  sessionId: string,
+  requestId: string,
+  decision: ResourceDecision['decision'],
+): Promise<ResourceRequest> {
+  return apiJson(
+    'POST',
+    sessionPath(sessionId, `/resource-requests/${encodeURIComponent(requestId)}`),
+    ResourceRequestSchema,
+    { decision },
+  );
 }

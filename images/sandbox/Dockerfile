@@ -39,7 +39,8 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 RUN pnpm --filter @app/runner bundle \
  && test -s apps/runner/dist/runner.mjs \
  && test -s apps/runner/dist/tools.mjs \
- && test -s apps/runner/dist/orch-browser.cjs
+ && test -s apps/runner/dist/orch-browser.cjs \
+ && test -s apps/runner/dist/orch-resources.cjs
 
 # ---------------------------------------------------------------------------
 # runtime: Node, git, sudo and the bundle. No build tools, no agent CLIs.
@@ -112,6 +113,7 @@ COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/runne
 COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/tools.mjs /opt/runner/tools.mjs
 # How an agent drives the sandbox's browser: `orch-browser --help`.
 COPY --from=builder --chown=root:root --chmod=0755 /build/apps/runner/dist/orch-browser.cjs /usr/local/bin/orch-browser
+COPY --from=builder --chown=root:root --chmod=0755 /build/apps/runner/dist/orch-resources.cjs /usr/local/bin/orch-resources
 
 # /data is where the provider mounts the sandbox volume. A fresh named volume
 # copies this directory's content and ownership on first mount, so `agent`

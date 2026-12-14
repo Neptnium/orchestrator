@@ -28,6 +28,7 @@ export const NOTIFICATION_TYPES = [
   'ci_failed',
   'pr_opened',
   'budget_threshold',
+  'resource_requested',
   'session_transferred',
 ] as const;
 
@@ -47,6 +48,7 @@ export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTon
   ci_failed: 'fixing',
   pr_opened: 'progress',
   budget_threshold: 'attention',
+  resource_requested: 'attention',
   session_transferred: 'progress',
 };
 
@@ -170,6 +172,7 @@ export type NotificationSubject =
       /** Its base branch. */
       baseRef: string;
     }
+  | { type: 'resource_requested'; cpus: number; memoryBytes: number }
   | {
       /** A monthly usage budget reached its warning threshold. */
       type: 'budget_threshold';
@@ -220,6 +223,11 @@ export function notificationText(subject: NotificationSubject): {
       return text(
         `CI failed on PR #${String(subject.pullRequestNumber)}`,
         subject.fixing ? 'A check failed. The agent is fixing it.' : 'A check failed.',
+      );
+    case 'resource_requested':
+      return text(
+        'Sandbox resource approval requested',
+        `The session requested ${String(subject.cpus)} CPU cores and ${String(subject.memoryBytes)} bytes of memory.`,
       );
     case 'budget_threshold':
       return text(

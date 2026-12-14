@@ -1,3 +1,4 @@
+import { formatBytes } from '../../composer/attachments';
 import { isTerminalSessionStatus, type SessionDetail } from '@app/protocol';
 import { useState, type ReactNode } from 'react';
 import { formatDateTime, formatRelativeTime } from '../../../../lib/format';
@@ -78,6 +79,14 @@ function SessionFacts({ session }: { session: SessionDetail }) {
           </>
         )}
       </Fact>
+      {sandbox?.computeLimits != null && (
+        <Fact term="Resources">
+          <span>
+            {sandbox.computeLimits.cpus} CPU · {formatBytes(sandbox.computeLimits.memoryBytes)}{' '}
+            memory
+          </span>
+        </Fact>
+      )}
       <Fact term="Repository">
         {session.repoUrl === null ? (
           <span className="text-ink-3">None</span>

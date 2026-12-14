@@ -23,6 +23,12 @@ export interface JobPayloads {
   'notifications.retain': Record<string, never>;
   /** Create and start the container of a sandbox. */
   'sandbox.provision': { sandboxId: string; resume?: boolean };
+  /** Applies a granted resize or settles an unattended request. */
+  'sandbox.resources': {
+    requestId: string;
+    sandboxId: string;
+    stage: 'apply' | 'expire' | 'recover';
+  };
   'sandbox.sleep': { sandboxId: string; sessionId: string; commandId: string };
   /** Record a scheduled firing. */
   'automation.run': { automationId: string };
@@ -123,6 +129,7 @@ const QUEUES: Record<
   'automation.event': { retryLimit: 5, expireInSeconds: 60 },
   'automations.retain': { retryLimit: 3, expireInSeconds: 120 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
+  'sandbox.resources': { retryLimit: 4, expireInSeconds: 45 },
   'sandbox.sleep': { retryLimit: 3, expireInSeconds: 60 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
   'session.continue': { retryLimit: 5, expireInSeconds: 60 },

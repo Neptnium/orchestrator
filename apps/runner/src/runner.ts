@@ -1,3 +1,5 @@
+import { RESOURCE_TOOL_HELP } from './resources/cli.js';
+import { runResourceTool } from './resources/resource-tool.js';
 import {
   isCompatibleProtocol,
   MAX_COMMAND_RECEIPTS_PER_FRAME,
@@ -473,6 +475,15 @@ export class Runner {
       return runtime.saveArtifact(this.artifactUploads, request.path, signal);
     }
     if (request.tool === 'submit-review') return runtime.submitReview(request.document);
+    if (request.tool === 'resources') {
+      const { serverUrl, runnerToken } = this.options.config;
+      return runResourceTool(
+        { serverUrl: serverHttpUrl(serverUrl), token: runnerToken },
+        request.sessionId,
+        request.input,
+        signal,
+      );
+    }
     if (request.tool === 'browser') return this.browsers.handleTool(request.sessionId, request);
     return runtime.requestPullRequest(request, () => {
       progress('recorded');
@@ -535,6 +546,7 @@ export class Runner {
       checkTurnAdmission: () => this.turnAdmission,
       agentCredentialKey: this.agentCredentialKey,
       browser: this.browsers.hooksFor(store.sessionId, this.toolServer !== null),
+      resourceInstructions: this.toolServer === null ? undefined : RESOURCE_TOOL_HELP,
     });
     this.browsers.bind(store.sessionId, runtime.browserPort());
     return runtime;

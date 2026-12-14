@@ -137,6 +137,10 @@ spec:
               value: {{ .Values.sandbox.cpus | toString | quote }}
             - name: ORCH_SANDBOX_MEMORY_MB
               value: {{ .Values.sandbox.memoryMiB | toString | quote }}
+            {{- with .Values.sandbox.resourceMax }}
+            - name: ORCH_SANDBOX_RESOURCE_MAX
+              value: {{ . | toJson | quote }}
+            {{- end }}
             - name: ORCH_MAX_SANDBOXES
               value: {{ .Values.sandbox.maxActive | toString | quote }}
             {{- else }}

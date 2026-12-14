@@ -450,7 +450,9 @@ class ClaudeCodeSession implements AgentSession {
       },
       clientInfo: { name: 'orch-runner', version: RUNNER_VERSION },
     });
-    const browserInstructions = this.ctx.browserInstructions;
+    const instructions = [this.ctx.browserInstructions, this.ctx.resourceInstructions]
+      .filter(Boolean)
+      .join('\n\n');
     const supportsInstructions = initialized.agentCapabilities?.sessionCapabilities?.systemPrompt;
     const servers = resolveMcpServers(
       this.ctx.mcp,
@@ -476,12 +478,12 @@ class ClaudeCodeSession implements AgentSession {
     const request: acp.NewSessionRequest = {
       cwd: this.ctx.workdir,
       mcpServers,
-      ...(browserInstructions === undefined || supportsInstructions == null
+      ...(instructions === '' || supportsInstructions == null
         ? {}
         : {
             systemPrompt: {
               mode: 'append' as const,
-              content: [{ type: 'text' as const, text: browserInstructions }],
+              content: [{ type: 'text' as const, text: instructions }],
             },
           }),
     };

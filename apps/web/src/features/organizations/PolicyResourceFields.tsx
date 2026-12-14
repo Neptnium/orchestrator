@@ -2,8 +2,8 @@ import type { SandboxResourceLimits } from '@app/protocol';
 import { TextField } from '../../ui/TextField';
 
 const RESOURCE_FIELDS = [
-  { key: 'cpus', label: 'CPUs', step: 0.001 },
-  { key: 'memoryBytes', label: 'Memory (bytes)', step: 1 },
+  { key: 'cpus', label: 'CPU ceiling (cores)', step: 0.001 },
+  { key: 'memoryBytes', label: 'Memory ceiling (bytes)', step: 1 },
   { key: 'diskBytes', label: 'Disk (bytes)', step: 1 },
   { key: 'pidsLimit', label: 'Processes (PIDs)', step: 1 },
 ] as const;
@@ -30,6 +30,10 @@ export function readResourceFields(data: FormData): SandboxResourceLimits {
 export function PolicyResourceFields({ limits }: { limits?: SandboxResourceLimits }) {
   return (
     <div className="grid grid-cols-2 gap-3">
+      <p className="col-span-2 m-0 text-secondary text-ink-3">
+        Organization CPU and memory caps apply to every live request. Project ceilings determine
+        when owner approval is required.
+      </p>
       {RESOURCE_FIELDS.map(({ key, label, step }) => (
         <TextField
           key={key}
