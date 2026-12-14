@@ -15,9 +15,7 @@ const requestId = '01900000-0000-7000-8000-000000002e72';
 beforeEach(() => {
   vi.stubEnv(RUNNER_SOCKET_ENV, '/test/tools.sock');
   vi.stubEnv(SESSION_ID_ENV, 'orchestrator');
-  vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-  vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-  vi.mocked(ask).mockResolvedValue({ exitCode: 0, stdout: '{}\n', stderr: '' });
+  vi.mocked(ask).mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
 });
 
 afterEach(() => {
@@ -97,23 +95,19 @@ describe('orch-worker', () => {
       argv,
     })),
   )('rejects invalid arguments $argv locally', async ({ argv }) => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     expect(await runOrchestratorCommand(argv)).toBe(2);
-    expect(process.stderr.write).toHaveBeenCalledWith(
-      expect.stringContaining('Usage: orch-worker'),
-    );
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('Usage: orch-worker'));
     expect(ask).not.toHaveBeenCalled();
   });
 
   it('shows top-level and subcommand help without a socket', async () => {
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     vi.stubEnv(RUNNER_SOCKET_ENV, undefined);
     expect(await runOrchestratorCommand(['--help'])).toBe(0);
     expect(await runOrchestratorCommand(['output', '-h'])).toBe(0);
-    expect(process.stdout.write).toHaveBeenCalledWith(
-      expect.stringContaining('list|create|send|stop|output'),
-    );
-    expect(process.stdout.write).toHaveBeenCalledWith(
-      expect.stringContaining('orch-worker output --worker'),
-    );
+    expect(stdout).toHaveBeenCalledWith(expect.stringContaining('list|create|send|stop|output'));
+    expect(stdout).toHaveBeenCalledWith(expect.stringContaining('orch-worker output --worker'));
     expect(ask).not.toHaveBeenCalled();
   });
 });
