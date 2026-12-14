@@ -165,15 +165,31 @@ describe('FakeAgentDriver', () => {
       { op: 'create_worker', worker },
       { op: 'message_worker', worker, commandId: randomUUID() },
     ];
-    for (const response of responses) {
-      const answer = JSON.stringify({ requestId: randomUUID(), status: 'ok', response });
-      const delay = response.op === 'create_worker' ? 'sleep 1\n' : '';
-      await writeFile(
-        join(bin, response.op),
-        `#!/bin/sh\n${delay}cat <<'JSON'\n${answer}\nJSON\n`,
-        { mode: 0o755 },
-      );
-    }
+    const [list, create, send] = responses.map((response) =>
+      JSON.stringify({ requestId: randomUUID(), status: 'ok', response }),
+    );
+    await writeFile(
+      join(bin, 'orch-worker'),
+      `#!/bin/sh
+case "$1" in
+  list) cat <<'JSON'
+${list}
+JSON
+    ;;
+  create) sleep 1
+    cat <<'JSON'
+${create}
+JSON
+    ;;
+  send) cat <<'JSON'
+${send}
+JSON
+    ;;
+  *) exit 2 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
     const session = await new FakeAgentDriver(0, undefined, 200).startSession({
       sessionId: 's',
       workdir,

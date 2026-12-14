@@ -34,7 +34,7 @@ import {
 } from './tool-protocol.js';
 import { submitReview } from './submit-review.js';
 import { ask, readStdin } from './tool-client.js';
-import { orchestratorCommands, runOrchestratorCommand } from '../orchestrator/commands.js';
+import { runOrchestratorCommand, WORKER_COMMAND_NAME } from '../orchestrator/commands.js';
 
 /** How long the credential helper waits for the runner (its own wait is 30 s). */
 const CREDENTIAL_WAIT_MS = 40_000;
@@ -188,16 +188,13 @@ switch (tool) {
   case 'artifact':
     exitCode = await saveArtifact(rest);
     break;
-  default: {
-    const op = orchestratorCommands.find((name) => name === tool);
-    if (op === undefined) {
-      process.stderr.write(
-        `Usage: tools.mjs git-credential|pr|submit-review|artifact|${orchestratorCommands.join('|')} …\n`,
-      );
-      exitCode = TOOL_EXIT_USAGE;
-    } else {
-      exitCode = await runOrchestratorCommand(op, rest);
-    }
-  }
+  case WORKER_COMMAND_NAME:
+    exitCode = await runOrchestratorCommand(rest);
+    break;
+  default:
+    process.stderr.write(
+      `Usage: tools.mjs git-credential|pr|submit-review|artifact|${WORKER_COMMAND_NAME} …\n`,
+    );
+    exitCode = TOOL_EXIT_USAGE;
 }
 process.exitCode = exitCode;

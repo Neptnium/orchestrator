@@ -107,8 +107,6 @@ export const PUSH_DETECTION_TIMEOUT_MS = 30_000;
 export interface SessionGitDeps {
   /** Where the runner's tools are. */
   tools: ToolPaths;
-  /** Whether the orchestrator command wrappers and socket are ready. */
-  orchestratorTools?: boolean;
   /** Base URL of the server's HTTP API, `http(s)://host[:port][/prefix]`. */
   serverUrl: string;
   /** The sandbox's runner token, for the git credential route. */
@@ -169,6 +167,8 @@ export interface SessionRuntimeDeps {
   browser?: SessionBrowserHooks;
   /** Instructions for the runnable sandbox resource command. */
   resourceInstructions?: string;
+  /** Instructions for the runnable worker command, in a project orchestrator session. */
+  workerInstructions?: string;
   /** Wake attempt whose driver readiness must be reported to the server. */
   wakeAttemptId?: string;
 }
@@ -809,8 +809,6 @@ export class SessionRuntime {
           this.deps.git.tools,
           this.sessionId,
           placement === 'after' ? this.projectEnvironment?.variables.PATH : undefined,
-          this.deps.git.orchestratorTools === true &&
-            this.store.state.session.role === 'orchestrator',
           placement,
         );
   }
@@ -1692,6 +1690,7 @@ export class SessionRuntime {
             }),
         browserInstructions: this.deps.browser?.toolInstructions,
         resourceInstructions: this.deps.resourceInstructions,
+        workerInstructions: this.deps.workerInstructions,
         env: {
           ...this.projectEnvironment?.variables,
           ...this.toolEnvironment(),

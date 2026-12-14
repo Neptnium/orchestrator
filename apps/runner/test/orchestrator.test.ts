@@ -53,11 +53,13 @@ async function attach(
   await harness.nth(id, 'session.ready');
 }
 
-async function command(op: string, args: string[] = [], id = sessionId) {
+async function command(subcommand: string, args: string[] = [], id = sessionId) {
   const paths = toolPaths(harness.dataDir, { toolsPath: inject('toolsPath') });
-  const env = agentToolEnvironment(paths, id, process.env.PATH, true);
+  const env = agentToolEnvironment(paths, id);
   try {
-    const { stdout } = await exec(op, args, { env: { ...process.env, ...env } });
+    const { stdout } = await exec('orch-worker', [subcommand, ...args], {
+      env: { ...process.env, ...env },
+    });
     return { exitCode: 0, output: stdout };
   } catch (error) {
     const failure = error as { code?: number; stderr?: string };
@@ -154,38 +156,37 @@ it('runs the scripted flow over the command wrappers, applying approvals and rec
   }
 });
 
-it('gives usage for every wrapper and checks role and protocol limits before sending', async () => {
+it('gives usage for every subcommand and checks role and protocol limits before sending', async () => {
   await harness.startRunner();
   expect(harness.storage.hellos[0]?.capabilities).not.toContain('redaction.stream');
   await attach();
-  const stop = await command('stop_worker', ['--worker', worker.sessionId]);
+  const stop = await command('stop', ['--worker', worker.sessionId]);
   expect(result(stop.output)).toMatchObject({ error: { code: 'forbidden' } });
-  for (const op of [
-    'list_workers',
-    'create_worker',
-    'message_worker',
-    'stop_worker',
-    'read_worker_output',
-  ]) {
-    const help = await command(op, ['--help']);
+  for (const subcommand of ['list', 'create', 'send', 'stop', 'output']) {
+    const help = await command(subcommand, ['--help']);
     expect(help.exitCode).toBe(0);
-    expect(help.output).toContain(`Usage: ${op}`);
+    expect(help.output).toContain(`Usage: orch-worker ${subcommand}`);
   }
   const workerId = randomUUID();
   await attach(workerId, 'auto_approve', 'worker');
-  expect(result((await command('list_workers', [], workerId)).output)).toMatchObject({
-    error: { code: 'forbidden' },
+  const refused = await command('list', [], workerId);
+  expect(refused.exitCode).toBe(1);
+  expect(result(refused.output)).toMatchObject({
+    error: {
+      code: 'forbidden',
+      message: "Only the project's orchestrator session can manage workers.",
+    },
   });
   for (const call of [
-    command('create_worker', [
+    command('create', [
       '--title',
       'Task',
       '--prompt',
       'x'.repeat(MAX_ORCHESTRATOR_MESSAGE_LENGTH + 1),
     ]),
-    command('message_worker', ['--worker', 'invalid', '--text', 'Write a test']),
-    command('read_worker_output', ['--worker', worker.sessionId, '--max-chars', '50001']),
-    command('list_workers', ['--request-id', 'invalid']),
+    command('send', ['--worker', 'invalid', '--text', 'Write a test']),
+    command('output', ['--worker', worker.sessionId, '--max-chars', '50001']),
+    command('list', ['--request-id', 'invalid']),
   ]) {
     const answer = await call;
     expect(answer.exitCode).toBe(2);
@@ -215,16 +216,14 @@ it('prints output omission, server refusals and operation mismatches as structur
           : { status: 'ok', response: { op: 'stop_worker', worker } };
     send({ type: 'orchestrator.response', requestId, sessionId, result });
   };
-  expect(
-    result((await command('read_worker_output', ['--worker', worker.sessionId])).output),
-  ).toMatchObject({
+  expect(result((await command('output', ['--worker', worker.sessionId])).output)).toMatchObject({
     response: { textOmitted: true, truncated: true },
   });
   expect(harness.storage.orchestratorRequests[0]?.request).toMatchObject({ maxChars: 12000 });
-  expect(
-    result((await command('stop_worker', ['--worker', worker.sessionId])).output),
-  ).toMatchObject({ error: { code: 'not_found', message: 'Worker not found' } });
-  expect(result((await command('list_workers', ['--include-archived'])).output)).toMatchObject({
+  expect(result((await command('stop', ['--worker', worker.sessionId])).output)).toMatchObject({
+    error: { code: 'not_found', message: 'Worker not found' },
+  });
+  expect(result((await command('list', ['--include-archived'])).output)).toMatchObject({
     error: { code: 'internal' },
   });
   expect(harness.storage.orchestratorRequests[2]?.request).toMatchObject({ includeArchived: true });
@@ -257,7 +256,7 @@ it('retries the same call after a restart and records one worker and one timelin
       result: previous,
     });
   };
-  const interrupted = command('create_worker', args);
+  const interrupted = command('create', args);
   await waitFor(() => stored.size === 1, 'server to persist the creation');
   await runner.stop();
   expect(JSON.parse((await interrupted).output)).toMatchObject({
@@ -265,12 +264,12 @@ it('retries the same call after a restart and records one worker and one timelin
     error: { code: 'server_unavailable' },
   });
   const second = await harness.startRunner();
-  const answer = await command('create_worker', args);
+  const answer = await command('create', args);
   expect(result(answer.output)).toEqual(stored.get(`${sessionId}/${requestId}`));
   await harness.nth(sessionId, 'worker.spawned');
   await second.stop();
   await harness.startRunner();
-  expect(await command('create_worker', args)).toEqual(answer);
+  expect(await command('create', args)).toEqual(answer);
   expect(harness.storage.orchestratorRequests.map((call) => call.requestId)).toEqual([
     requestId,
     requestId,

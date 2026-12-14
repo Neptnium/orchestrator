@@ -549,7 +549,7 @@ a `severity` (`blocking`, `suggestion`, `nit`). An approval has no
 ```
 
 `worker.spawned` (runner of an orchestrator session): the server created the
-worker the agent asked for with its `create_worker` tool (see "Orchestrator
+worker the agent asked for with `orch-worker create` (see "Orchestrator
 agent"). `requestId` is the id of that `orchestrator.request`; `turnId` and
 `toolCallId` are `null` outside a turn or when the runner cannot tell the
 tool call. `title` is the worker's title then (1 to 200 characters);
@@ -6045,8 +6045,9 @@ See [Project orchestrator](orchestrator.md) for the UI.
 
 ### Tools
 
-The tools run in the sandbox, next to the agent (for example an MCP server
-the runner starts). Each call is one `orchestrator.request` on the runner
+The agent runs `orch-worker` in the sandbox, with subcommands `list`,
+`create`, `send`, `stop`, and `output` in the operation order below.
+Each call is one `orchestrator.request` on the runner
 WebSocket, answered by one `orchestrator.response` with the same
 `requestId`. They are not events and not stored commands.
 

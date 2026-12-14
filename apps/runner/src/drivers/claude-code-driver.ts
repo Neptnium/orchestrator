@@ -450,7 +450,11 @@ class ClaudeCodeSession implements AgentSession {
       },
       clientInfo: { name: 'orch-runner', version: RUNNER_VERSION },
     });
-    const instructions = [this.ctx.browserInstructions, this.ctx.resourceInstructions]
+    const instructions = [
+      this.ctx.browserInstructions,
+      this.ctx.resourceInstructions,
+      this.ctx.workerInstructions,
+    ]
       .filter(Boolean)
       .join('\n\n');
     const supportsInstructions = initialized.agentCapabilities?.sessionCapabilities?.systemPrompt;

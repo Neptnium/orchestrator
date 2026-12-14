@@ -899,23 +899,30 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
   });
 
   it.each([true, false])(
-    'appends browser instructions only when ACP supports them (%s)',
+    'appends available tool instructions only when ACP supports them (%s)',
     async (systemPrompt) => {
       const agent = scriptedAgent({ systemPrompt });
       const driver = new ClaudeCodeDriver({
         connect: () => ({ target: agent.app, process: null }),
       });
       const browserInstructions = 'Run orch-browser --help for the live browser.';
+      const workerInstructions = 'Run orch-worker --help to manage workers.';
       const session = await driver.startSession({
         sessionId: 's',
         workdir: '/w',
         log: createLogger('silent'),
         browserInstructions,
+        workerInstructions,
       });
       try {
         expect(agent.seen.systemPrompt).toEqual(
           systemPrompt
-            ? { mode: 'append', content: [{ type: 'text', text: browserInstructions }] }
+            ? {
+                mode: 'append',
+                content: [
+                  { type: 'text', text: `${browserInstructions}\n\n${workerInstructions}` },
+                ],
+              }
             : undefined,
         );
       } finally {

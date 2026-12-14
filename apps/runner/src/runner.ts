@@ -46,7 +46,6 @@ import {
 } from './store/session-store.js';
 import { recoveryWorkspaces, recoverWorkspace } from './store/workspace-recovery.js';
 import {
-  installOrchestratorCommands,
   installPullRequestCommand,
   installToolCommand,
   toolPaths,
@@ -59,7 +58,7 @@ import {
   type ToolResponse,
 } from './tools/tool-protocol.js';
 import { ToolServer, type ParsedToolRequest } from './tools/tool-server.js';
-import { commandAnswer } from './orchestrator/commands.js';
+import { commandAnswer, WORKER_COMMAND_NAME, workerInstructions } from './orchestrator/commands.js';
 import { OrchestratorRequests, toolError, validateRequest } from './orchestrator/requests.js';
 import { RUNNER_VERSION } from './version.js';
 import { secrets } from './secrets.js';
@@ -417,10 +416,10 @@ export class Runner {
         this.log.error('Could not install the artifact command', { error: errorMessage(error) });
       }
       try {
-        await installOrchestratorCommands(tools);
+        await installToolCommand(tools, WORKER_COMMAND_NAME, WORKER_COMMAND_NAME);
         this.orchestratorToolsReady = true;
       } catch (error) {
-        this.log.error('Could not install orchestrator commands', { error: errorMessage(error) });
+        this.log.error('Could not install the worker command', { error: errorMessage(error) });
       }
     }
   }
@@ -450,7 +449,7 @@ export class Runner {
       if (!usable || runtime.store.state.session.role !== 'orchestrator') {
         return commandAnswer(
           requestId,
-          toolError('forbidden', 'Only orchestrator sessions can use these commands.'),
+          toolError('forbidden', "Only the project's orchestrator session can manage workers."),
         );
       }
       if (!this.orchestratorToolsReady || !this.welcomed) {
@@ -512,7 +511,6 @@ export class Runner {
     const { config, git } = this.options;
     return {
       tools: this.tools,
-      orchestratorTools: this.orchestratorToolsReady,
       serverUrl: serverHttpUrl(config.serverUrl),
       runnerToken: config.runnerToken,
       ...(git?.pullRequestTimeoutMs === undefined
@@ -587,6 +585,10 @@ export class Runner {
       agentCredentialKey: this.agentCredentialKey,
       browser: this.browsers.hooksFor(store.sessionId, this.toolServer !== null),
       resourceInstructions: this.toolServer === null ? undefined : RESOURCE_TOOL_HELP,
+      workerInstructions:
+        this.orchestratorToolsReady && store.state.session.role === 'orchestrator'
+          ? workerInstructions
+          : undefined,
     });
     this.browsers.bind(store.sessionId, runtime.browserPort());
     return runtime;

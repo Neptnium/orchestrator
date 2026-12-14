@@ -524,7 +524,7 @@ class CodexSession implements AgentSession {
         ...CODEX_THREAD_SETTINGS,
         ...(servers.length === 0 ? {} : { config: { mcp_servers: mcpServers } }),
         developerInstructions:
-          [this.ctx.browserInstructions, this.ctx.resourceInstructions]
+          [this.ctx.browserInstructions, this.ctx.resourceInstructions, this.ctx.workerInstructions]
             .filter(Boolean)
             .join('\n\n') || undefined,
       },
