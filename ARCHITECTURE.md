@@ -1083,18 +1083,18 @@ Details, the metric list and a dashboard: docs/observability.md.
   to fetch, write to push for a worker with a branch), never one on pull
   requests, which the server opens itself. Each answer is a token of its
   own, never shared between sandboxes and never answered twice; the server
-  holds its value only in the redaction registry (in memory, see below). A
+  registers it for redaction and seals GitHub sandbox tokens for revocation. A
   session gets at most 10 in 10 minutes, and each request is recorded before
   the git host is asked (`git_credential_issuances`: who, when, which
   repository and operation, never the token). Its agent's pull request
   requests are bounded the same way (10 sent to the git host in 10
   minutes, each reserved before the host is asked), so a
-  sandbox cannot make the server call the git host in a loop. What a
-  compromised sandbox
-  still has: read or write access to its own repository's content for up to
-  an hour after its last request, on any branch the git host lets the App
-  push to (a token is bound to a repository, not to a branch: protect the
-  default branch on the host). Tokens are not revoked when a session ends.
+  sandbox cannot make the server call the git host in a loop. Until revocation
+  or expiry, a token can grant access to any branch the git host allows it to
+  read or write. Protect the default branch on the host. Session end queues
+  revocation of outstanding GitHub App installation tokens and GitLab deploy
+  and project access tokens. See [GitHub](docs/github.md) and
+  [GitLab](docs/gitlab.md) for revocation and expiry details.
 - **GitHub webhooks**: `POST /api/webhooks/github` checks the HMAC of a
   request body up to 5 MB and schedules a fresh host read. Check output and
   review comments included in prompts go through secret redaction.
