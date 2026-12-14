@@ -58,6 +58,7 @@ export class GitHost {
   // While true, pack transfers (upload-pack POSTs) are accepted and never
   // answered: a clone stops after creating its repository.
   stallPacks = false;
+  redirectWithoutDotGit = false;
   private readonly stalled = new Set<ServerResponse>();
   private server!: Server;
   port = 0;
@@ -262,6 +263,15 @@ export class GitHost {
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', `https://${GIT_HOST}`);
+    if (
+      this.redirectWithoutDotGit &&
+      url.pathname.endsWith('/info/refs') &&
+      !url.pathname.endsWith('.git/info/refs')
+    ) {
+      const location = `${url.pathname.replace(/\/info\/refs$/, '.git/info/refs')}${url.search}`;
+      res.writeHead(301, { location }).end();
+      return;
+    }
     const match = /^\/(.+?)\.git(\/.*)$/.exec(decodeURIComponent(url.pathname));
     if (!match) {
       res.writeHead(404).end();

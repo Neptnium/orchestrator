@@ -266,6 +266,12 @@ whoever asked for a pull request.
 
 ## Credentials for sandboxes
 
+A private repository checkout needs an App installed on that repository and
+an organization repository grant covering the App and repository. Connecting
+an App does not create that grant. See [Repository grants](protocol.md#repository-grants)
+for the instance admin's grant routes. Project sessions can use HTTPS clone
+URLs with or without `.git`.
+
 A runner asks `POST /api/runner/sessions/:id/git-credential` when git needs
 a credential (the wire contract is in [protocol.md](protocol.md), "Git
 credentials"). Code: `apps/server/src/git-credentials/`. Every rule is

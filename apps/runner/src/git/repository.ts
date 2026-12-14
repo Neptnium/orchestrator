@@ -41,13 +41,24 @@ export function usesCredentialHelper(repoUrl: string): boolean {
   return RepoUrlSchema.safeParse(repoUrl).success && repositoryKey(repoUrl) !== null;
 }
 
+function credentialScopes(repoUrl: string): string[] {
+  const url = URL.parse(repoUrl);
+  if (url === null || repositoryKey(repoUrl) === null) return [`credential.${repoUrl}`];
+  const path = url.pathname
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '');
+  const short = `${url.origin}${path}`;
+  return [...new Set([repoUrl, short, `${short}.git`])].map((address) => `credential.${address}`);
+}
+
 /**
  * Git configuration that makes git ask the runner for the credentials of
  * one repository, and of that repository only.
  *
  * @remarks
- * Scoped to the repository's URL (`credential.<url>.*`), so git does not
- * even ask the helper about another remote. The empty `helper` first resets
+ * Scoped to the repository's URL with and without `.git`, so a redirect
+ * between those spellings can still use the helper. The empty `helper` resets
  * the helpers of the system and global configuration for that URL, so no
  * other helper (a store or a keychain) sees the credential when git calls
  * `store`. `useHttpPath` makes git send the repository's path, without
@@ -58,12 +69,11 @@ export function usesCredentialHelper(repoUrl: string): boolean {
  * @returns Key and value pairs, in the order git must read them.
  */
 export function credentialHelperConfig(repoUrl: string, helperCommand: string): [string, string][] {
-  const scope = `credential.${repoUrl}`;
-  return [
+  return credentialScopes(repoUrl).flatMap((scope): [string, string][] => [
     [`${scope}.helper`, ''],
     [`${scope}.helper`, helperCommand],
     [`${scope}.useHttpPath`, 'true'],
-  ];
+  ]);
 }
 
 /**
@@ -86,11 +96,6 @@ export async function configureRepository(
   const run = (args: string[], okCodes?: number[]): ReturnType<typeof runGit> =>
     runGit(args, { cwd: dir, signal: options.signal, ...(okCodes ? { okCodes } : {}) });
   if (options.helperCommand !== null && usesCredentialHelper(options.repoUrl)) {
-    const entries = credentialHelperConfig(options.repoUrl, options.helperCommand);
-    const helperKey = entries[0]?.[0] ?? '';
-    const helpers = entries.filter(([key]) => key === helperKey).map(([, value]) => value);
-    // Exit 1: no value. Rewritten only when different: git run meanwhile
-    // (an agent still running) never sees the helper missing.
     const extension = await run(
       ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'],
       [0, 1],
@@ -98,14 +103,17 @@ export async function configureRepository(
     if (extension.stdout.trim() !== 'true') {
       await run(['config', '--local', 'extensions.worktreeConfig', 'true']);
     }
-    const current = await run(['config', '--worktree', '--get-all', helperKey], [0, 1]);
-    if (current.stdout !== helpers.map((value) => `${value}\n`).join('')) {
-      // Exit 5: nothing to unset.
-      await run(['config', '--worktree', '--unset-all', helperKey], [0, 5]);
-      for (const value of helpers) await run(['config', '--worktree', '--add', helperKey, value]);
-    }
-    for (const [key, value] of entries) {
-      if (key !== helperKey) await run(['config', '--worktree', key, value]);
+    const helpers = ['', options.helperCommand];
+    for (const scope of credentialScopes(options.repoUrl)) {
+      const helperKey = `${scope}.helper`;
+      // Exit 1: no value. Rewrite only when the helper changes.
+      const current = await run(['config', '--worktree', '--get-all', helperKey], [0, 1]);
+      if (current.stdout !== helpers.map((value) => `${value}\n`).join('')) {
+        // Exit 5: nothing to unset.
+        await run(['config', '--worktree', '--unset-all', helperKey], [0, 5]);
+        for (const value of helpers) await run(['config', '--worktree', '--add', helperKey, value]);
+      }
+      await run(['config', '--worktree', `${scope}.useHttpPath`, 'true']);
     }
   }
   for (const [key, value] of [
