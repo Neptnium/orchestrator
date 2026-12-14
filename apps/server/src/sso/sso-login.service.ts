@@ -1,6 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
-import { type Me, SSO_FLOW_TTL_MS, ssoCallbackPath, type SsoLoginErrorCode } from '@app/protocol';
+import {
+  type Me,
+  ProfileUpdateSchema,
+  SSO_FLOW_TTL_MS,
+  ssoCallbackPath,
+  type SsoLoginErrorCode,
+} from '@app/protocol';
 import { sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
 import { hashToken } from '../common/crypto.js';
@@ -333,9 +339,11 @@ export class SsoLoginService {
     }
     const email = identity.email;
     const authoritative = isAuthoritativeEmail(provider.email_authority, email, claims);
+    const profile = ProfileUpdateSchema.safeParse({ displayName: claims.name });
+    const displayName = profile.data?.displayName ?? undefined;
     const signedIn = await this.db
       .transaction()
-      .execute((tx) => this.signIn(tx, provider, subject, email, authoritative));
+      .execute((tx) => this.signIn(tx, provider, subject, email, authoritative, displayName));
     await pruneLoginSessions(this.db);
     const user = await readMe(this.db, { userId: signedIn.user.id });
     if (user === null) throw new Error('Sign-in account disappeared');
@@ -472,6 +480,7 @@ export class SsoLoginService {
    * @param subject - The ID token's `sub`.
    * @param email - The verified email, lower-cased.
    * @param authoritative - Whether the provider is authoritative for it.
+   * @param displayName - Valid name claim to use when creating an account.
    * @returns The account, how it was found, and its session.
    * @throws SsoLoginRefusal `email_not_authoritative`, `identity_conflict` or
    *   `domain_not_allowed`.
@@ -482,6 +491,7 @@ export class SsoLoginService {
     subject: string,
     email: string,
     authoritative: boolean,
+    displayName: string | undefined,
   ): Promise<{
     user: { id: string; email: string };
     how: 'linked' | 'link_created' | 'created';
@@ -505,6 +515,7 @@ export class SsoLoginService {
       providerId: provider.id,
       subject,
       email,
+      displayName,
       authoritative,
       allowedDomains: current.allowed_domains,
       ttl: this.config.sessionTtlHours,

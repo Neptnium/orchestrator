@@ -21,6 +21,7 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'auth.logout': 'Logout',
   'auth.password_reset': 'Password reset',
   'auth.setup': 'First-run setup',
+  'auth.profile_update': 'Profile updated',
   'project.create': 'Project created',
   'project.access_update': 'Project access updated',
   'project.rename': 'Project renamed',

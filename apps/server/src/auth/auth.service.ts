@@ -1,16 +1,26 @@
 import { randomUUID } from 'node:crypto';
-import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  NotFoundException,
+  UnsupportedMediaTypeException,
+} from '@nestjs/common';
 import { emailDomain, type Me } from '@app/protocol';
 import { sql } from 'kysely';
+import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig, PLACEHOLDER_ADMIN_PASSWORD } from '../config/config.js';
 import { apiError } from '../common/api-error.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
+import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { createFirstAccount, lockUsers, readMe } from '../organizations/organization-store.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { type PasswordResetResult, resetUserPassword } from './password-reset.js';
+import { avatarMediaType, profileAvatarUrl } from './profile-avatar.js';
 
 /** Name of the HTTP-only cookie that carries the login session token. */
 export const SESSION_COOKIE = 'orch_sid';
@@ -23,6 +33,10 @@ export const MAX_ACTIVE_LOGIN_CHECKS = 4;
 
 /** Accounts checked for the placeholder password at start when no admin is configured. */
 const PLACEHOLDER_CHECK_LIMIT = 10;
+
+function avatarPrefix(userId: string, version: string): string {
+  return `users/${userId}/avatars/${version}`;
+}
 
 /**
  * A login (or first-run setup) request exceeded its quota or the server has
@@ -137,6 +151,8 @@ export class AuthService {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(BLOB_STORE) private readonly blobs: BlobStore,
+    @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
   ) {
     this.logger = logger.child('auth');
   }
@@ -341,6 +357,76 @@ export class AuthService {
    */
   async userForToken(token: string): Promise<Me | null> {
     return readMe(this.db, { tokenHash: hashToken(token) });
+  }
+
+  /**
+   * Sets or clears the authenticated user's display name.
+   * @param userId - Authenticated account id.
+   * @param name - Validated display name, or null to clear it.
+   * @returns The updated account.
+   */
+  async updateProfileName(userId: string, name: string | null): Promise<Me> {
+    return this.updateProfile(this.db, userId, { display_name: name });
+  }
+
+  /**
+   * Stores an image and publishes its new version atomically with the cleanup intent.
+   * @param userId - Authenticated account id.
+   * @param data - Size-limited upload bytes.
+   * @returns The updated account.
+   * @throws UnsupportedMediaTypeException for bytes outside the supported image formats.
+   */
+  async uploadAvatar(userId: string, data: Buffer): Promise<Me> {
+    if (avatarMediaType(data) === null) {
+      throw new UnsupportedMediaTypeException('Expected a PNG, JPEG, or WebP image');
+    }
+    const version = randomUUID();
+    const prefix = avatarPrefix(userId, version);
+    return this.blobCleanup.stagePrefix(prefix, () =>
+      this.db.transaction().execute(async (tx) => {
+        await this.blobCleanup.keepOnCommit(tx, prefix);
+        await this.blobs.put(`${prefix}/image`, data);
+        return this.updateProfile(tx, userId, { avatar_version: version });
+      }),
+    );
+  }
+
+  /**
+   * Clears the account's avatar and queues its bytes for deletion.
+   * @param userId - Authenticated account id.
+   * @returns The updated account.
+   */
+  async removeAvatar(userId: string): Promise<Me> {
+    return this.updateProfile(this.db, userId, { avatar_version: null });
+  }
+
+  /**
+   * Loads the authenticated account's current avatar.
+   * @param user - Authenticated account and current avatar URL.
+   * @param version - Requested avatar version.
+   * @returns Verified media type and image bytes.
+   * @throws NotFoundException when the avatar is stale or missing.
+   */
+  async readAvatar(user: Me, version: unknown): Promise<{ data: Buffer; type: string }> {
+    if (typeof version !== 'string' || user.avatarUrl !== profileAvatarUrl(version)) {
+      throw new NotFoundException('Avatar not found');
+    }
+    const data = await this.blobs.get(`${avatarPrefix(user.id, version)}/image`);
+    if (data === null) throw new NotFoundException('Avatar not found');
+    const type = avatarMediaType(data);
+    if (type === null) throw new NotFoundException('Avatar not found');
+    return { data, type };
+  }
+
+  private async updateProfile(
+    db: DbOrTx,
+    userId: string,
+    fields: { display_name?: string | null; avatar_version?: string | null },
+  ): Promise<Me> {
+    await db.updateTable('users').set(fields).where('id', '=', userId).execute();
+    const user = await readMe(db, { userId });
+    if (user === null) throw new NotFoundException('Account not found');
+    return user;
   }
 
   /**

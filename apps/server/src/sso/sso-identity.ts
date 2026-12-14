@@ -21,6 +21,7 @@ export interface VerifiedSsoIdentity {
   providerId: string;
   subject: string;
   email: string;
+  displayName?: string;
   authoritative: boolean;
   allowedDomains: string[];
   ttl: number;
@@ -119,7 +120,7 @@ export async function signInIdentity(tx: Tx, identity: VerifiedSsoIdentity) {
     user = { id: randomUUID(), email };
     await tx
       .insertInto('users')
-      .values({ ...user, password_hash: null })
+      .values({ ...user, password_hash: null, display_name: identity.displayName ?? null })
       .execute();
     await identity.provision(tx, user);
     how = 'created';

@@ -1,28 +1,44 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  Header,
   HttpCode,
+  HttpException,
   Inject,
+  Patch,
   Post,
+  Put,
+  Query,
   Req,
   Res,
+  StreamableFile,
   UnauthorizedException,
 } from '@nestjs/common';
-import { LoginRequestSchema, type Me } from '@app/protocol';
-import type { Request, Response } from 'express';
-import { ANONYMOUS_ACTOR, userActor } from '../audit/audit-record.js';
+import { LoginRequestSchema, type Me, ProfileUpdateSchema } from '@app/protocol';
+import express, { type Request, type Response } from 'express';
+import { ANONYMOUS_ACTOR, type AuditEntry, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { parseInput } from '../common/validation.js';
-import { type AuthedRequest, BodylessMutation, CurrentUser, Public } from './auth.guard.js';
+import {
+  type AuthedRequest,
+  BodylessMutation,
+  CurrentUser,
+  Public,
+  RawMutation,
+} from './auth.guard.js';
 import {
   AuthService,
   type LoginResult,
   LoginThrottledException,
   SESSION_COOKIE,
 } from './auth.service.js';
+import { MAX_AVATAR_BYTES } from './profile-avatar.js';
+
+const readAvatarBody = express.raw({ type: () => true, limit: MAX_AVATAR_BYTES, inflate: false });
 
 /**
  * Sets the HTTP-only session cookie of a new login session.
@@ -165,5 +181,95 @@ export class AuthController {
   @Get('me')
   me(@CurrentUser() user: Me): Me {
     return user;
+  }
+
+  /**
+   * Updates the caller's display name.
+   * @param user - Authenticated user.
+   * @param body - Display name update.
+   * @param request - HTTP request supplying the audit origin.
+   * @returns The updated account.
+   */
+  @Patch('me')
+  async updateProfile(
+    @CurrentUser() user: Me,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<Me> {
+    const { displayName } = parseInput(ProfileUpdateSchema, body);
+    const updated = await this.auth.updateProfileName(user.id, displayName);
+    await this.audit.record(this.profileAudit(user, request, 'displayName'));
+    return updated;
+  }
+
+  /**
+   * Stores a bounded raw image upload for the caller.
+   * @param user - Authenticated user.
+   * @param request - Incoming image bytes.
+   * @param response - Response passed through to the raw body parser.
+   * @returns The updated account with the new avatar URL.
+   */
+  @RawMutation()
+  @Put('me/avatar')
+  async uploadAvatar(
+    @CurrentUser() user: Me,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<Me> {
+    await new Promise<void>((resolve, reject) => {
+      readAvatarBody(request, response, (error?: { status?: number }) => {
+        if (error === undefined) resolve();
+        else {
+          const message =
+            error.status === 413
+              ? 'Avatar must be at most 1 MiB'
+              : 'Could not read the avatar bytes';
+          reject(new HttpException(message, error.status ?? 400));
+        }
+      });
+    });
+    const data = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0);
+    const updated = await this.auth.uploadAvatar(user.id, data);
+    await this.audit.record(this.profileAudit(user, request, 'avatar'));
+    return updated;
+  }
+
+  /**
+   * Removes the caller's avatar.
+   * @param user - Authenticated user.
+   * @param request - HTTP request supplying the audit origin.
+   * @returns The updated account.
+   */
+  @BodylessMutation()
+  @Delete('me/avatar')
+  async removeAvatar(@CurrentUser() user: Me, @Req() request: Request): Promise<Me> {
+    const updated = await this.auth.removeAvatar(user.id);
+    await this.audit.record(this.profileAudit(user, request, 'avatar'));
+    return updated;
+  }
+
+  /**
+   * Serves the current avatar after authenticating the caller.
+   * @param user - Authenticated user.
+   * @param version - Version from the URL returned in Me.
+   * @returns Image bytes with their detected content type.
+   */
+  @Get('me/avatar')
+  @Header('Cache-Control', 'private, no-cache')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async avatar(@CurrentUser() user: Me, @Query('v') version: unknown): Promise<StreamableFile> {
+    const { data, type } = await this.auth.readAvatar(user, version);
+    return new StreamableFile(data, { type });
+  }
+
+  private profileAudit(user: Me, request: Request, field: 'displayName' | 'avatar'): AuditEntry {
+    return {
+      action: 'auth.profile_update',
+      actor: userActor(user),
+      target: { kind: 'user', id: user.id },
+      outcome: 'success',
+      origin: this.audit.origin(request),
+      metadata: { field },
+    };
   }
 }

@@ -1651,6 +1651,10 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/runner/sessions/:sessionId/turn-admission', 'runner_token', null, 'new'),
   // The account.
   route('GET', '/api/auth/me', 'personal', null),
+  route('PATCH', '/api/auth/me', 'personal', null, 'new'),
+  route('GET', '/api/auth/me/avatar', 'personal', null, 'new'),
+  route('PUT', '/api/auth/me/avatar', 'personal', null, 'new'),
+  route('DELETE', '/api/auth/me/avatar', 'personal', null, 'new'),
   route('GET', '/api/auth/tokens', 'personal', null),
   route('POST', '/api/auth/tokens', 'personal', null),
   route('DELETE', '/api/auth/tokens/:id', 'personal', null),
