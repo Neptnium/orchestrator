@@ -260,11 +260,11 @@ interface ConnectionsProps {
   highlighted: string | undefined;
 }
 
-/** A message of the list about something that happened on the page. */
-interface PageNotice {
-  /** Look. */
-  tone: NoticeTone;
-  /** Text. */
+/** The retry instructions for a registered GitLab connection. */
+interface AuthorizationFailure {
+  /** The row that offers the retry action. */
+  connectionId: string;
+  /** The failure and how to retry. */
   text: string;
 }
 
@@ -291,11 +291,24 @@ function Connections({
   const openers = useRef(new Map<ConnectForm, HTMLButtonElement>());
   const focusAfter = useRef<{ to: 'heading' } | { to: 'opener'; form: ConnectForm } | null>(null);
   const [form, setForm] = useState<ConnectForm | null>(null);
-  const [notice, setNotice] = useState<PageNotice | null>(null);
+  const [authorizationFailure, setAuthorizationFailure] = useState<AuthorizationFailure | null>(
+    null,
+  );
   const [removing, setRemoving] = useState<SourceControlConnection | null>(null);
   // The connection the GitLab connect form is authorizing, if any.
   const [handoff, setHandoff] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
+  const retryAvailable =
+    authorizationFailure !== null &&
+    connections.some((connection) => connection.id === authorizationFailure.connectionId);
+  // The form's failed request can render before the registration reaches the list.
+  if (form === 'gitlab' && retryAvailable) setForm(null);
+
+  useEffect(() => {
+    if (form === null && authorizationFailure !== null) {
+      (openers.current.get('gitlab') ?? headingRef.current)?.focus();
+    }
+  }, [form, authorizationFailure]);
 
   useEffect(() => {
     const target = focusAfter.current;
@@ -388,7 +401,7 @@ function Connections({
               icon="plus"
               disabled={form !== null || noKey || full}
               onClick={() => {
-                setNotice(null);
+                setAuthorizationFailure(null);
                 setForm(which);
               }}
               className="mobile:h-10"
@@ -439,11 +452,10 @@ function Connections({
               onRegistered={add}
               onAuthorizing={setHandoff}
               onAuthorizeFailed={(connection, message) => {
-                setNotice({
-                  tone: 'error',
+                setAuthorizationFailure({
+                  connectionId: connection.id,
                   text: `${connection.displayName} is registered, but its authorization could not start: ${message} Use “Authorize on GitLab” in its row to try again.`,
                 });
-                close('gitlab');
               }}
               onCancel={() => {
                 close('gitlab');
@@ -453,7 +465,7 @@ function Connections({
         </div>
       )}
 
-      {notice !== null && <Notice tone={notice.tone}>{notice.text}</Notice>}
+      {retryAvailable && <Notice tone="error">{authorizationFailure.text}</Notice>}
 
       {connections.length === 0 ? (
         form === null && (

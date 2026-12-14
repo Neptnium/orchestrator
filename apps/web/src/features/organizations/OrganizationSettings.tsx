@@ -102,7 +102,11 @@ function General({ organization, actor }: OrganizationSettingsProps) {
   const { id } = organization;
   const client = useQueryClient();
   const [draft, setDraft] = useState<string | null>(null);
-  const name = draft ?? organization.name;
+  const [saved, setSaved] = useState<{ previousName: string; name: string } | null>(null);
+  // The mutation can render before its cache update reaches the parent.
+  if (saved !== null && organization.name !== saved.previousName) setSaved(null);
+  const savedName = saved?.name ?? organization.name;
+  const name = draft ?? savedName;
   const editReason = actionReason(actor, 'organization.update');
   const rename = useMutation({
     mutationFn: (updatedName: string) => organizationsApi.update(id, { name: updatedName }),
@@ -118,6 +122,7 @@ function General({ organization, actor }: OrganizationSettingsProps) {
             }
           : me,
       );
+      setSaved({ previousName: organization.name, name: updated.name });
       setDraft(null);
     },
   });
@@ -127,7 +132,7 @@ function General({ organization, actor }: OrganizationSettingsProps) {
       className="flex flex-col gap-2.5 border-b border-line pb-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (editReason === null && name.trim() && name.trim() !== organization.name)
+        if (editReason === null && name.trim() && name.trim() !== savedName)
           rename.mutate(name.trim());
       }}
     >
@@ -148,7 +153,7 @@ function General({ organization, actor }: OrganizationSettingsProps) {
             type="submit"
             variant="primary"
             touchTarget
-            disabled={rename.isPending || !name.trim() || name.trim() === organization.name}
+            disabled={rename.isPending || !name.trim() || name.trim() === savedName}
           >
             {rename.isPending ? 'Saving…' : 'Save name'}
           </Button>

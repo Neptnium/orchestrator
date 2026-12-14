@@ -18,6 +18,7 @@ import {
   scimSettingsPath,
   organizationSecretsPath,
 } from '@app/protocol';
+import { defaultScheduler, notifyManager } from '@tanstack/react-query';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
@@ -35,6 +36,7 @@ import {
 import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
 import { json, noContent } from '../../../test/fixtures/v2/responses';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
+import { authKeys } from '../auth/queries';
 
 const general = '/settings/organization';
 const members = `${general}/members`;
@@ -120,20 +122,73 @@ describe('organization settings', () => {
       route: general,
       mock: { organizationAccount: organizationAccount('owner', true) },
     });
+    const name = await waitFor(() => input('Organization name'));
     expect(named('a', 'Organization')).not.toBeNull();
     expect(field('Current organization')).toBeNull();
     expect(named('button', 'Create organization')).toBeNull();
     expect(named('button', 'Delete organization')).toBeNull();
-    typeInto(input('Organization name'), 'Release Engineering');
+    typeInto(name, 'Release Engineering');
     click(button('Save name'));
-    await waitFor(() => hasText('Organization name saved.'));
-    expect(input('Organization name').value).toBe('Release Engineering');
+    await waitFor(() => {
+      expect(hasText('Organization name saved.')).toBe(true);
+      expect(input('Organization name').value).toBe('Release Engineering');
+      return true;
+    });
     expect(app.requests).toContainEqual({
       method: 'PATCH',
       path: organizationPath(team.id),
       body: { name: 'Release Engineering' },
     });
     expect(app.requests.some(({ path }) => path === ORGANIZATIONS_API_PATH)).toBe(false);
+  });
+
+  it('shows the saved name with the confirmation before the account query notifies the form', async () => {
+    const app = await renderApp({
+      route: general,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+    });
+    const name = await waitFor(() => input('Organization name'));
+    const cache = app.router.options.context.queryClient.getQueryCache();
+    const accountQuery = cache.find({ queryKey: authKeys.me });
+    let holdNextBatch = false;
+    const unsubscribe = cache.subscribe((event) => {
+      if (
+        event.query === accountQuery &&
+        event.type === 'updated' &&
+        event.action.type === 'success'
+      ) {
+        holdNextBatch = event.action.manual === true;
+      }
+    });
+    let releaseQuery = (): void => undefined;
+    const queryHeld = new Promise<void>((resolve) => {
+      releaseQuery = resolve;
+    });
+    notifyManager.setScheduler((notify) => {
+      if (holdNextBatch) {
+        holdNextBatch = false;
+        void queryHeld.then(notify);
+      } else {
+        defaultScheduler(notify);
+      }
+    });
+
+    try {
+      typeInto(name, ' Release Engineering ');
+      click(button('Save name'));
+      await waitFor(() => hasText('Organization name saved.'));
+      expect(input('Organization name').value).toBe('Release Engineering');
+      expect(button('Save name').disabled).toBe(true);
+    } finally {
+      unsubscribe();
+      notifyManager.setScheduler(defaultScheduler);
+      await act(() => {
+        releaseQuery();
+        return queryHeld;
+      });
+    }
+
+    expect(input('Organization name').value).toBe('Release Engineering');
   });
 
   it('retains the account erasure confirmation, grace period and cancellation', async () => {
@@ -281,7 +336,8 @@ describe('organization settings', () => {
       mobile: true,
       mock: { organizationAccount: organizationAccount('viewer') },
     });
-    expect(input('Organization name').readOnly).toBe(true);
+    const name = await waitFor(() => input('Organization name'));
+    expect(name.readOnly).toBe(true);
     expect(named('button', 'Delete organization')).toBeNull();
     expect(named('a', 'Invitations')).toBeNull();
     expect(named('a', 'Provisioning')).toBeNull();
