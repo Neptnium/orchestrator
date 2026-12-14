@@ -415,6 +415,7 @@ describe('capabilities', () => {
       'model_gateway',
       'network.denied',
       'session.recovery',
+      'agent_host',
     ]);
   });
 

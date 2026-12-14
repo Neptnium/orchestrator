@@ -25,7 +25,10 @@ import {
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
-import { ModelGatewayTokensService } from '../model-gateway/model-gateway-tokens.service.js';
+import {
+  ModelGatewayTokensService,
+  type ModelGatewayTokenSubject,
+} from '../model-gateway/model-gateway-tokens.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import type { SandboxRow } from '../db/schema.js';
 import {
@@ -294,6 +297,57 @@ export class AgentCredentialsService {
     );
     this.logger.info('agent credential served', served);
     return sealed;
+  }
+
+  /**
+   * Issues a per-turn gateway credential to a TLS-authenticated Claude host.
+   * Raw vendor credentials and subscription logins stay out of this path.
+   *
+   * @param subject - Server-verified lease, TLS peer, and session.
+   * @returns A gateway token when the Anthropic route is available.
+   */
+  async forHostedClaude(
+    subject: ModelGatewayTokenSubject & {
+      api: 'anthropic';
+      hostLease: NonNullable<ModelGatewayTokenSubject['hostLease']>;
+    },
+  ): Promise<string | null> {
+    const session = await this.db
+      .selectFrom('sessions')
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select('projects.organization_id')
+      .where('sessions.id', '=', subject.sessionId)
+      .where('sessions.sandbox_id', '=', subject.sandboxId)
+      .where('sessions.agent_execution_mode', '=', 'agent_host')
+      .where('sessions.driver', '=', 'claude-code')
+      .where((eb) =>
+        projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
+      )
+      .executeTakeFirst();
+    if (session === undefined) return null;
+    const selection = (await readModelRouting(this.db, session.organization_id)).select(
+      'anthropic',
+    );
+    if (!residencyAllows(selection)) return null;
+    const available = usesAgentApiKey(this.config, 'anthropic', selection.upstream)
+      ? (
+          await this.provider.apiKeyFor({
+            sessionId: subject.sessionId,
+            driver: 'claude-code',
+            api: 'anthropic',
+          })
+        )?.vendor === 'anthropic'
+      : selection.upstream !== null && hasModelCredentials(this.config, selection.upstream);
+    if (!available) return null;
+    const token = await this.gatewayTokens.issue(subject);
+    if (token !== null) {
+      this.logger.info('Hosted agent gateway credential issued', {
+        sessionId: subject.sessionId,
+        turnId: subject.hostLease.turnId,
+        driver: 'claude-code',
+      });
+    }
+    return token;
   }
 
   /**

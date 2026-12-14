@@ -218,7 +218,7 @@ export class ServerConnection {
         log.warn('Ignoring an invalid frame from the server', { error: errorMessage(error) });
         return;
       }
-      if (message.type === 'welcome') this.attempts = 0;
+      if (message.type === 'welcome' || message.type === 'agent_host.host_reply') this.attempts = 0;
       this.options.handlers.onMessage(message);
     });
     socket.on('error', (error) => {

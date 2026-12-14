@@ -1,6 +1,7 @@
 import { RESOURCE_TOOL_HELP } from './resources/cli.js';
 import { runResourceTool } from './resources/resource-tool.js';
 import {
+  AGENT_HOST_CAPABILITY,
   isCompatibleProtocol,
   MAX_COMMAND_RECEIPTS_PER_FRAME,
   planEventFrames,
@@ -19,6 +20,9 @@ import {
 import type { KeyObject } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { HostedSandboxChannel } from './agent-host/sandbox-channel.js';
+import { HostedSandboxDriver } from './agent-host/sandbox-driver.js';
+import { FatalDriverError } from './drivers/agent-driver.js';
 import { ArtifactUploads } from './artifacts/uploads.js';
 import { AttachmentDownloads, removeStaleAttachments } from './attachments/downloads.js';
 import { BrowserManager, type BrowserOverrides } from './browser/browser-manager.js';
@@ -100,6 +104,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'model_gateway',
   'network.denied',
   SESSION_RECOVERY_CAPABILITY,
+  AGENT_HOST_CAPABILITY,
 ];
 
 /**
@@ -155,6 +160,7 @@ export interface RunnerOptions {
 export class Runner {
   private readonly log: Logger;
   private readonly driverFactory: DriverFactory;
+  private readonly hosted = new HostedSandboxChannel((frame) => this.send(frame));
   private readonly timings: ConnectionTimings;
   private readonly sessions = new Map<string, SessionRuntime>();
   /** Worktree registration, repository config and shallow fetches mutate shared Git state. */
@@ -335,6 +341,7 @@ export class Runner {
           this.epoch += 1;
           this.welcomed = false;
           this.orchestratorRequests.disconnect();
+          this.hosted.disconnect();
           this.browsers.connectionClosed();
           this.previewPorts.stop();
           this.preview.close();
@@ -538,7 +545,18 @@ export class Runner {
         );
         return result;
       },
-      driverFactory: this.driverFactory,
+      driverFactory:
+        store.state.session.agentExecutionMode !== 'agent_host'
+          ? this.driverFactory
+          : (id) => {
+              if (id !== 'fake' && id !== 'claude-code') {
+                throw new FatalDriverError(
+                  `Agent ${id} is unsupported in agent_host mode`,
+                  'driver_unavailable',
+                );
+              }
+              return new HostedSandboxDriver(id, this.options.config.dataDir, this.hosted);
+            },
       driverOptions: {
         fakeSpeed: this.options.config.fakeSpeed,
         dataDir: this.options.config.dataDir,
@@ -725,6 +743,11 @@ export class Runner {
         return;
       case 'command.settled':
         this.enqueueSettlement(message.sessionId, message.commandIds, this.epoch);
+        return;
+      case 'agent_host.sandbox_reply':
+        this.hosted.receive(message);
+        return;
+      case 'agent_host.host_reply':
         return;
       case 'workspace.request':
         void this.inspectWorkspace(message, this.epoch);
@@ -1122,6 +1145,7 @@ export class Runner {
         session: {
           name: command.name,
           driver: command.driver,
+          agentExecutionMode: command.agentExecutionMode,
           repoUrl: command.repoUrl,
           ...(command.sharedWorkspace ? { sharedWorkspace: true as const } : {}),
           workdir,

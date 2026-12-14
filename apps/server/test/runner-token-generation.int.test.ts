@@ -262,19 +262,21 @@ async function commandStatus(commandId: string): Promise<string> {
 }
 
 describe('runner token scopes', () => {
-  it('issues each sandbox one token with every scope, for its first generation', async () => {
+  it('issues an in-sandbox runner only its own scopes, for its first generation', async () => {
     const { sandboxId, token } = await started('issued');
-    expect(await grantOf(sandboxId)).toEqual([{ generation: 1, scopes: [...RUNNER_TOKEN_SCOPES] }]);
+    const scopes = RUNNER_TOKEN_SCOPES.filter((scope) => scope !== 'agent_host');
+    expect(await grantOf(sandboxId)).toEqual([{ generation: 1, scopes }]);
     expect((await sandboxes.find(sandboxId))?.generation).toBe(1);
     // The helper every runner route calls, `agent_credential` included.
-    for (const scope of RUNNER_TOKEN_SCOPES) {
+    for (const scope of scopes) {
       const auth = await authorize(token, scope);
       expect(auth.ok && auth.grant).toEqual({
         sandboxId,
         generation: 1,
-        scopes: [...RUNNER_TOKEN_SCOPES],
+        scopes,
       });
     }
+    expect(await authorize(token, 'agent_host')).toEqual({ ok: false, code: 'insufficient_scope' });
   });
 
   it('refuses a token without the scope each route and the WebSocket need', async () => {

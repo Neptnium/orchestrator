@@ -1,4 +1,5 @@
 import {
+  AgentExecutionModeSchema,
   BranchPrefixSchema,
   ProjectSettingsPatchSchema,
   GitBranchNameSchema,
@@ -566,6 +567,40 @@ function ShareOrchestratorSandboxRow({ project }: RowProps) {
   );
 }
 
+function AgentExecutionRow({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  return (
+    <SettingRow label="Agent execution">
+      <div className="flex flex-col items-end gap-1">
+        <select
+          aria-label="Agent execution"
+          className="rounded border border-line bg-surface px-2 py-1 text-ui text-ink"
+          value={project.settings.agentExecutionMode ?? ''}
+          disabled={patch.isPending}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            patch.mutate({
+              settings: {
+                agentExecutionMode: value === '' ? null : AgentExecutionModeSchema.parse(value),
+              },
+            });
+          }}
+        >
+          <option value="">Instance default</option>
+          <option value="in_sandbox">In sandbox</option>
+          <option value="agent_host">Agent host (experimental)</option>
+        </select>
+        {project.settings.agentExecutionMode === 'agent_host' && (
+          <span className="text-secondary text-ink-2">
+            Experimental, not verified against the real agent.
+          </span>
+        )}
+        {patch.isError && <FieldMessage>{errorMessage(patch.error)}</FieldMessage>}
+      </div>
+    </SettingRow>
+  );
+}
+
 /**
  * The General tab.
  *
@@ -585,6 +620,7 @@ export function GeneralTab({ project }: RowProps) {
         <DefaultBranchRow project={project} />
         <PrefixRow project={project} />
       </section>
+      <AgentExecutionRow project={project} />
       <IdleStopRow project={project} />
       <ShareOrchestratorSandboxRow project={project} />
       <SandboxImageSection key={project.id} project={project} />

@@ -89,6 +89,17 @@ spec:
               value: {{ $origin | quote }}
             - name: ORCH_COOKIE_SECURE
               value: {{ hasPrefix "https://" $origin | toString | quote }}
+            {{- if .Values.agentHost.enabled }}
+            - name: ORCH_AGENT_EXECUTION_MODE
+              value: {{ .Values.agentHost.defaultMode | quote }}
+            - name: ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE
+              value: {{ .Values.agentHost.experimentalClaude | toString | quote }}
+            - name: ORCH_AGENT_HOST_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "agentHost.existingSecret must contain the host token" .Values.agentHost.existingSecret | quote }}
+                  key: token
+            {{- end }}
             - name: ORCH_INSTANCE_ID
               value: {{ include "orch.instanceId" . | quote }}
             {{- if .Values.sandbox.enabled }}

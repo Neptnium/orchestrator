@@ -14,11 +14,12 @@ import { z } from 'zod';
  *   (`runnerArtifactUploadPath`).
  * - `agent_credential`: reading the agent's credential.
  * - `git`: getting git credentials (`runnerGitCredentialPath`).
+ * - `agent_host`: exchanging tool requests for a hosted session.
  *
- * A sandbox's runner gets every scope today. A token without the scope a
+ * A token without the scope a
  * use needs is refused with `insufficient_scope`.
  */
-export const RUNNER_TOKEN_SCOPES = ['events', 'agent_credential', 'git'] as const;
+export const RUNNER_TOKEN_SCOPES = ['events', 'agent_credential', 'git', 'agent_host'] as const;
 
 /** Schema of a runner token scope. */
 export const RunnerTokenScopeSchema = z.enum(RUNNER_TOKEN_SCOPES);

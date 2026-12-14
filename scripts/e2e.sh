@@ -53,6 +53,7 @@ export ORCH_SECRETS_FILE=/dev/null
 export ORCH_SANDBOX_AGENTS_IMAGE="$PROJECT-sandbox:local"
 E2E_SECRETS_DIR=''
 UI_DIAGNOSTICS=''
+E2E_AGENT_HOST="${E2E_AGENT_HOST:-0}"
 
 compose() {
   docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_FILE" "$@"
@@ -93,7 +94,7 @@ teardown() {
   exit "$status"
 }
 
-dependencies="$(compose_all --profile agents --profile backup --profile restore config --format json | node "$ROOT/scripts/e2e/check-compose.mjs" "$PROJECT")"
+dependencies="$(compose_all --profile agents --profile backup --profile restore --profile agent-host config --format json | node "$ROOT/scripts/e2e/check-compose.mjs" "$PROJECT")"
 while IFS= read -r image; do
   if [[ -n "$image" ]] && ! docker image inspect "$image" >/dev/null 2>&1; then
     echo "e2e: required local dependency image is missing ($image)" >&2
@@ -114,10 +115,17 @@ printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$E2E_AGENT_CREDENTIAL" > "$E2E_SECRETS_DI
 node -e 'console.log("ORCH_ENVIRONMENT_KEY=" + require("node:crypto").randomBytes(32).toString("base64"))' \
   >> "$E2E_SECRETS_DIR/agent.env"
 export ORCH_SECRETS_FILE="$E2E_SECRETS_DIR/agent.env"
+if [[ "$E2E_AGENT_HOST" == 1 ]]; then
+  export ORCH_AGENT_HOST_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
+  export ORCH_AGENT_HOST_CA_FILE="$E2E_SECRETS_DIR/host-ca.pem"
+  : > "$ORCH_AGENT_HOST_CA_FILE"
+fi
 
 echo "e2e: building and starting the stack (project $PROJECT, port $PORT)"
 if "$RECOVERY_ONLY"; then
   compose build server sandbox-image
+elif [[ "$E2E_AGENT_HOST" == 1 ]]; then
+  compose_all --profile agent-host build server sandbox-image egress-proxy agent-host
 else
   compose_all build server sandbox-image egress-proxy
 fi
@@ -132,7 +140,7 @@ if ! "$RECOVERY_ONLY"; then
   E2E_BASE_URL="http://127.0.0.1:$PORT" \
   E2E_PROJECT="$PROJECT" \
   E2E_COMPOSE_FILE="$COMPOSE_FILE" \
-  E2E_RESTRICTED_FILE="$RESTRICTED_FILE" \
+  E2E_RESTRICTED_FILE="$RESTRICTED_FILE" E2E_AGENT_HOST="$E2E_AGENT_HOST" \
     node "$ROOT/scripts/e2e/scenario.mjs"
 fi
 

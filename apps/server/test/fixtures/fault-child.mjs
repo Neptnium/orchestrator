@@ -8,6 +8,7 @@ import pg from 'pg';
 import { CompiledQuery } from 'kysely';
 import { RunnerGateway } from '../../dist/runner-gateway/runner-gateway.js';
 import { JsonLogger } from '../../dist/common/logger.js';
+import { loadConfig } from '../../dist/config/config.js';
 import { createDatabase } from '../../dist/db/database.js';
 import { Metrics } from '../../dist/observability/metrics.js';
 
@@ -23,7 +24,10 @@ if (process.argv[2] === 'upgrade') {
     null,
     null,
     null, // JobsService is unused before a runner connects.
-    { runnerChunks: { maxEventBytes: 4096, maxTotalBytes: 8192 } },
+    loadConfig({
+      ORCH_DATABASE_URL: process.env.FAULT_TEST_DATABASE_URL,
+      ORCH_RUNNER_TLS_MODE: 'off',
+    }),
     logger,
     null,
     null,
@@ -32,6 +36,7 @@ if (process.argv[2] === 'upgrade') {
     // ServerInstances: only told about rejoins.
     { onRejoin: () => undefined },
     { allows: () => true },
+    null, // AgentCredentialsService is unused for malformed upgrades.
   );
   gateway.attach(server);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

@@ -49,6 +49,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'model_gateway',
     'network.denied',
     'session.recovery',
+    'agent_host',
     'artifacts',
     'orchestrator.tools',
     ...(process.platform === 'linux' ? ['preview'] : []),

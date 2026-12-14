@@ -296,6 +296,9 @@ services:
       ORCH_INTERNAL_URL: http://server-a:3000
       # How runners in sandboxes reach this server (alias on the sandbox
       # network, which the second server of the multi profile shares).
+      ORCH_AGENT_EXECUTION_MODE: ${ORCH_AGENT_EXECUTION_MODE:-in_sandbox}
+      ORCH_AGENT_HOST_TOKEN: ${ORCH_AGENT_HOST_TOKEN:-}
+      ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: ${ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE:-false}
       ORCH_RUNNER_TLS_MODE: ${ORCH_RUNNER_TLS_MODE:-required}
       ORCH_RUNNER_TLS_PORT: ${ORCH_RUNNER_TLS_PORT:-3443}
       ORCH_RUNNER_SERVER_URL: ${ORCH_RUNNER_SERVER_URL:-}
@@ -311,11 +314,43 @@ services:
     volumes:
       - blobs:/var/lib/orch/blobs
     networks:
+      agent-host-control:
+        aliases: [server]
       backend:
         aliases: [server-a]
       docker-api: {}
       sandboxes:
         aliases: [server]
+
+  # Optional scheduler-facing runner role, on its own control network.
+  agent-host:
+    profiles: [agent-host]
+    build:
+      context: ../..
+      dockerfile: images/sandbox/Dockerfile
+      target: ${ORCH_AGENT_HOST_TARGET:-agent-host}
+      labels: *orch-labels
+    image: ${ORCH_APP_SLUG:-orchestrator}-agent-host:local
+    labels: *orch-labels
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      ORCH_AGENT_HOST_URL: ${ORCH_AGENT_HOST_URL:-wss://server:3443}
+      ORCH_AGENT_HOST_TOKEN: ${ORCH_AGENT_HOST_TOKEN:-}
+      ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: ${ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE:-false}
+      ORCH_AGENT_HOST_CA_FILE: /run/configs/agent-host-ca.pem
+    configs:
+      - source: agent-host-ca
+        target: /run/configs/agent-host-ca.pem
+    networks: [agent-host-control]
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    pids_limit: 64
 
   # --- Profile multi: several servers, for testing (docs/docker.md, "Several
   # servers"). Not a production setup: one host, one MinIO drive, no TLS.
@@ -434,6 +469,8 @@ services:
     networks: [backend]
 
 configs:
+  agent-host-ca:
+    file: ${ORCH_AGENT_HOST_CA_FILE:-/dev/null}
   haproxy:
     content: |
       global
@@ -464,6 +501,9 @@ configs:
         server server-b server-b:3000
 
 networks:
+  agent-host-control:
+    internal: true
+    labels: *orch-labels
   backend:
     labels: *orch-labels
   # Server ↔ socket proxy only; no internet, nothing else attached.

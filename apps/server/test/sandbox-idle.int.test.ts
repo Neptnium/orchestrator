@@ -34,6 +34,7 @@ import {
   waitFor,
   waitForSandboxStart,
 } from './harness.js';
+import { createProject as createSettingsProject } from './settings-harness.js';
 
 const provider = new StubSandboxProvider();
 const runners: FakeRunner[] = [];
@@ -45,9 +46,11 @@ let api: ApiClient;
 
 beforeAll(async () => {
   database = await createTestDatabase();
+  const agentHostToken = randomUUID();
   for (let replica = 0; replica < 2; replica++) {
     const config = testConfig(database.url, {
       ORCH_MAX_SESSIONS_PER_SANDBOX: '2',
+      ORCH_AGENT_HOST_TOKEN: agentHostToken,
       ORCH_SANDBOX_IDLE_STOP_MINUTES: '1',
       ORCH_MONITOR_INTERVAL_MS: '60000',
     });
@@ -96,7 +99,10 @@ async function attached(name: string, choice: Partial<CreateSessionRequest> = {}
   const oldToken = provider.tokenOf(sandboxId);
   const runner = new FakeRunner(servers[0]!.url, sandboxId, oldToken);
   runners.push(runner);
-  await runner.connect([], ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY]);
+  await runner.connect(
+    [],
+    ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY, 'agent_host'],
+  );
   await runner.nextCommand('session.attach');
   await runner.emit(session.id, 2, [
     {
@@ -196,6 +202,40 @@ it('wakes on the retained workspace without remounting a revoked organization lo
     'no longer available',
   );
 });
+
+it.each([
+  { recorded: 'in_sandbox', updated: 'agent_host', expected: 'starting' },
+  { recorded: 'agent_host', updated: 'in_sandbox', expected: 'wake_failed' },
+])(
+  'checks the recorded $recorded mode on wake after the project switches to $updated',
+  async ({ recorded, updated, expected }) => {
+    const project = await createSettingsProject(api);
+    const projectPath = `/api/projects/${project.id}`;
+    const policyPath = `/api/organizations/${project.organizationId}/policies`;
+    await api.json('PATCH', projectPath, { settings: { agentExecutionMode: recorded } });
+    const { id, sandboxId } = await asleep('execution mode policy on wake', {
+      projectId: project.id,
+    });
+    await api.json('PATCH', projectPath, { settings: { agentExecutionMode: updated } });
+    await api.json('PUT', policyPath, { allowedAgentExecutionModes: ['in_sandbox'] });
+    try {
+      expect((await api.request('GET', `/api/sessions/${id}/workspace/tree`)).status).toBe(503);
+      await tickBoth();
+      const outcome = await waitFor(async () => {
+        const row = await sandbox(sandboxId);
+        return row.status === 'starting' || row.status === 'wake_failed' ? row : undefined;
+      }, 'wake policy result');
+      expect(outcome.status).toBe(expected);
+      if (expected === 'wake_failed') {
+        expect(outcome.status_reason).toBe(
+          'Agent execution mode agent_host is outside the organization policy allowlist.',
+        );
+      }
+    } finally {
+      await api.json('PUT', policyPath, {});
+    }
+  },
+);
 
 it('uses an indexed sandbox and timestamp range to check recent command activity', async () => {
   await db.transaction().execute(async (tx) => {

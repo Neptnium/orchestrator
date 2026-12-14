@@ -1,6 +1,7 @@
 import {
   AGENT_DRIVER_IDS,
   AGENT_DRIVER_LABELS,
+  AgentExecutionModeSchema,
   APPROVAL_MODES,
   APPROVAL_MODE_INFO,
   isAllowed,
@@ -103,6 +104,9 @@ function PolicyForm({
         }
         const parsed = OrganizationPolicySchema.safeParse({
           allowedAgents: data.has('restrictAgents') ? data.getAll('agent') : undefined,
+          allowedAgentExecutionModes: data.has('restrictAgentExecution')
+            ? data.getAll('agentExecutionMode')
+            : undefined,
           allowedModels: data.has('restrictModels')
             ? Object.fromEntries(AGENT_DRIVER_IDS.map((driver) => [driver, readList(data, driver)]))
             : undefined,
@@ -148,6 +152,25 @@ function PolicyForm({
                 defaultChecked={settings.allowedAgents?.includes(driver)}
               />
               {AGENT_DRIVER_LABELS[driver]}
+            </label>
+          ))}
+        </RestrictList>
+        <RestrictList
+          name="restrictAgentExecution"
+          label="Limit agent execution modes"
+          enabled={settings.allowedAgentExecutionModes !== undefined}
+        >
+          {AgentExecutionModeSchema.options.map((mode) => (
+            <label key={mode} className="flex items-center gap-2 text-ui">
+              <input
+                type="checkbox"
+                name="agentExecutionMode"
+                value={mode}
+                defaultChecked={settings.allowedAgentExecutionModes?.includes(mode)}
+              />
+              {mode === 'in_sandbox'
+                ? 'In sandbox'
+                : 'Agent host (experimental, not verified against the real agent)'}
             </label>
           ))}
         </RestrictList>
