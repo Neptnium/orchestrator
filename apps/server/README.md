@@ -25,6 +25,7 @@ through the socket proxy.
 | `src/environment/`       | Project environment variables: sealed values, browser and runner routes                                                                                                                     |
 | `src/cues/`              | Cues API, running a cue in a session, stopping a command cue                                                                                                                                |
 | `src/events/`            | Append-only event log, ingest, status and activity projection                                                                                                                               |
+| `src/streams/`           | Shared admission leases and idle authorization for user streams                                                                                                                             |
 | `src/usage/`             | Usage projection, authenticated account usage API, tokens of each model gateway request                                                                                                     |
 | `src/sandboxes/`         | Sandbox lifecycle: provisioning and stop jobs, crash monitor, runner tokens (scopes, generations)                                                                                           |
 | `src/runner-gateway/`    | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget                                                                                                                       |
@@ -720,6 +721,10 @@ Integration tests start a labeled Postgres container (or use
 provider suite.
 
 ## HTTP request policy
+
+The listeners validate Host before routing HTTP requests or WebSocket
+upgrades. See the [installation settings](../../docs/install.md#http-hosts-and-origins)
+for accepted names, IP literals and `ORCH_ALLOWED_HOSTS`.
 
 Mutations, including login and logout, reject cross-site fetch metadata and
 require any supplied `Origin` to match the server's expected origin. For

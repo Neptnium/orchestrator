@@ -1005,7 +1005,7 @@ describe('orchestrator tools', () => {
         error: {
           code: 'limit_reached',
           message:
-            'The organization concurrent sandbox quota is full. Stop a session to free capacity.',
+            'The organization concurrent sandbox quota is full (limit 1). Stop a session to free capacity.',
         },
       });
       expect(await sessionIds(project.id, 'worker')).toEqual([]);

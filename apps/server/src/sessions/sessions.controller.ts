@@ -1,3 +1,4 @@
+import { StreamLimits } from '../streams/stream-limits.service.js';
 import {
   Body,
   Controller,
@@ -58,6 +59,7 @@ export class SessionsController {
   constructor(
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(SessionStreamService) private readonly stream: SessionStreamService,
+    @Inject(StreamLimits) private readonly limits: StreamLimits,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(IssueTrackersService) private readonly trackers: IssueTrackersService,
   ) {}
@@ -232,6 +234,7 @@ export class SessionsController {
     await this.sessions.get(user, sessionId);
     const lastEventId = request.headers['last-event-id'];
     const from = parseInput(AfterSchema, typeof lastEventId === 'string' ? lastEventId : after);
+    await this.limits.admitSse(request, response, user.id);
     await this.stream.serve(request, response, sessionId, from, user);
   }
 

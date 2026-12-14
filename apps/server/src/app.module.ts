@@ -1,3 +1,5 @@
+import { AllowedHosts } from './common/allowed-hosts.js';
+import { StreamLimits } from './streams/stream-limits.service.js';
 import { WebhooksController } from './webhooks/webhooks.controller.js';
 import { WebhooksService } from './webhooks/webhooks.service.js';
 import { WebhookDispatcher } from './webhooks/webhook-dispatcher.js';
@@ -361,6 +363,7 @@ export class AppModule {
         ChatDestinationsService,
         ChatTransport,
         NotificationStream,
+        StreamLimits,
         PushService,
         PushTransport,
         ArtifactsService,
@@ -408,6 +411,7 @@ export class AppModule {
         SessionActivityService,
         PullRequestSyncService,
         ServerInstances,
+        AllowedHosts,
         RunnerForwarding,
         RunnerGateway,
         BrowserRelay,

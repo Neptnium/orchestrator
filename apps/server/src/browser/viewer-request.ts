@@ -1,4 +1,3 @@
-import type { IncomingHttpHeaders } from 'node:http';
 import { IdSchema } from '@app/protocol';
 
 /**
@@ -24,39 +23,6 @@ export function viewerStreamSession(url: string | undefined): string | null {
 export function isViewerStreamPath(url: string | undefined): boolean {
   const path = URL.parse(url ?? '/', 'http://localhost')?.pathname ?? '';
   return /^\/api\/sessions\/[^/]+\/browser\/stream\/?$/.test(path);
-}
-
-/**
- * Tells whether a WebSocket upgrade comes from the server's own origin.
- *
- * @remarks
- * A WebSocket handshake is not subject to the same-origin policy: any page
- * can open one to any server, and the browser then sends the page's `Origin`.
- * So the server checks it itself, with the rule mutating requests follow
- * (`AuthGuard`): cross-site fetch metadata is refused, and a supplied
- * `Origin` must be the configured public origin, or else the origin of the
- * direct request (the connection's scheme and its `Host`). A request without
- * `Origin` is not a browser's (browsers always send it on a WebSocket
- * handshake): it passes this check and still needs the login cookie.
- * Forwarded host and scheme headers are ignored.
- *
- * @param headers - Headers of the upgrade request.
- * @param encrypted - Whether the connection is TLS.
- * @param publicOrigin - `ORCH_PUBLIC_ORIGIN`, or null.
- * @returns True when the upgrade may proceed to authentication.
- */
-export function isOwnOrigin(
-  headers: IncomingHttpHeaders,
-  encrypted: boolean,
-  publicOrigin: string | null,
-): boolean {
-  if (headers['sec-fetch-site'] === 'cross-site') return false;
-  const { origin } = headers;
-  if (origin === undefined) return true;
-  if (publicOrigin !== null) return origin === publicOrigin;
-  const { host } = headers;
-  if (host === undefined || /[/\\?#@,\s]/.test(host)) return false;
-  return origin === URL.parse(`${encrypted ? 'https' : 'http'}://${host}`)?.origin;
 }
 
 /**

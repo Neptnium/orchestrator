@@ -128,6 +128,25 @@ describe('config', () => {
     expect(() => loadConfig({ ...base, ORCH_PUBLIC_ORIGIN: origin })).toThrow(/ORCH_PUBLIC_ORIGIN/);
   });
 
+  it('normalizes exact HTTP host allowlist entries', () => {
+    expect(
+      loadConfig({
+        ...base,
+        ORCH_ALLOWED_HOSTS: 'APP.example.test., 192.0.2.10, [2001:0db8::a]',
+      }).allowedHosts,
+    ).toEqual(['app.example.test', '192.0.2.10', '[2001:db8::a]']);
+    expect(loadConfig({ ...base, ORCH_ALLOWED_HOSTS: '' }).allowedHosts).toEqual([]);
+  });
+
+  it.each(['*.example.test', 'https://example.test', 'example.test:3000', '127.1'])(
+    'rejects a non-host allowlist entry %s',
+    (entry) => {
+      expect(() => loadConfig({ ...base, ORCH_ALLOWED_HOSTS: entry })).toThrow(
+        /ORCH_ALLOWED_HOSTS/,
+      );
+    },
+  );
+
   it('accepts a mixed list of proxy addresses and ranges', () => {
     const { trustedProxies } = loadConfig({
       ...base,

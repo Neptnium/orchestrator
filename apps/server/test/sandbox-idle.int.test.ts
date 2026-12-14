@@ -121,6 +121,39 @@ async function asleep(name: string, choice?: Partial<CreateSessionRequest>) {
   return { ...session, sleeping };
 }
 
+it('frees a sleeping slot and only wakes after fresh capacity becomes available', async () => {
+  const path = '/api/settings/policy-defaults';
+  await api.json('PUT', path, { sandboxConcurrency: { perUser: 1 } });
+  try {
+    const { id, sandboxId } = await asleep('sleep while capped');
+    const active = await api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'occupy freed slot',
+    });
+    const filesPath = `/api/sessions/${id}/workspace/tree`;
+    await api.request('GET', filesPath);
+    await tickBoth();
+    const denied = await sandbox(sandboxId);
+    expect(denied.status).toBe('wake_failed');
+    expect(denied.status_reason).toMatch(/member concurrent sandbox quota.*limit 1/);
+
+    expect((await api.request('POST', `/api/sessions/${active.id}/stop`)).ok).toBe(true);
+    await waitFor(
+      async () => (await sandbox(active.sandboxId!)).status === 'stopped' || undefined,
+      'capacity freed',
+    );
+    await api.request('GET', filesPath);
+    await tickBoth();
+    expect((await sandbox(sandboxId)).status).toMatch(/^(waking|starting)$/);
+    expect((await api.request('POST', `/api/sessions/${id}/stop`)).ok).toBe(true);
+    await waitFor(
+      async () => (await sandbox(sandboxId)).status === 'stopped' || undefined,
+      'woken sandbox stopped',
+    );
+  } finally {
+    await api.json('PUT', path, {});
+  }
+});
+
 it('wakes on the retained workspace without remounting a revoked organization login', async () => {
   const me = await api.json<Me>('GET', '/api/auth/me');
   const organizationId = me.currentOrganization?.id ?? '';

@@ -2045,19 +2045,26 @@ organization can tighten it. Both scopes' allowlists must admit a value, the
 lower ceiling applies, and a requirement at either scope is enforced. An
 omitted field adds no requirement. An empty allowlist denies all entries.
 
-| Policy field               | Enforcement                                                                                                                                                 |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allowedAgents`            | Driver IDs permitted for project roles and session starts.                                                                                                  |
-| `allowedModels`            | Model IDs keyed by driver. An omitted driver entry allows zero models. A named model is required because the driver can change its default.                 |
-| `maxApprovalMode`          | The highest permitted mode, in the order `approve_for_me`, `auto`, `auto_approve`.                                                                          |
-| `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                        |
-| `allowedExtraHosts`        | Limits only the project-added egress rules. Each hostname pattern and port must be covered by the policy. Installation and git-host allowances still apply. |
-| `sandboxResources`         | Ceilings for `cpus`, `memoryBytes`, `diskBytes` and `pidsLimit`. Omitted project resource fields inherit the lower policy and deployment limits.            |
-| `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                            |
-| `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                             |
-| `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                   |
-| `requirePullRequestReview` | Requires verified host-side approval protection on the base of worker pull requests.                                                                        |
-| `allowedMcpServers`        | Full project MCP declarations permitted for the organization, including name, transport, executable and arguments or endpoint, and variable references.     |
+| Policy field               | Enforcement                                                                                                                                                             |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allowedAgents`            | Driver IDs permitted for project roles and session starts.                                                                                                              |
+| `allowedModels`            | Model IDs keyed by driver. An omitted driver entry allows zero models. A named model is required because the driver can change its default.                             |
+| `maxApprovalMode`          | The highest permitted mode, in the order `approve_for_me`, `auto`, `auto_approve`.                                                                                      |
+| `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                                    |
+| `allowedExtraHosts`        | Limits only the project-added egress rules. Each hostname pattern and port must be covered by the policy. Installation and git-host allowances still apply.             |
+| `sandboxResources`         | Ceilings for `cpus`, `memoryBytes`, `diskBytes` and `pidsLimit`. Omitted project resource fields inherit the lower policy and deployment limits.                        |
+| `sandboxConcurrency`       | Optional active sandbox caps by user and project (`perUser`, `perProject`). The lower cap applies for each field. Omitted organization fields inherit any instance cap. |
+| `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                                        |
+| `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                                         |
+| `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                               |
+| `requirePullRequestReview` | Requires verified host-side approval protection on the base of worker pull requests.                                                                                    |
+| `allowedMcpServers`        | Full project MCP declarations permitted for the organization, including name, transport, executable and arguments or endpoint, and variable references.                 |
+
+Explicit budget quotas and policy defaults both apply. An allocation above a
+sandbox quota returns HTTP 429 with `quota_exhausted`, the scope, resource,
+and limit. A wake refusal appears as `wake_failed` in the session sandbox
+status, with the quota in its reason. The retained workspace can be retried
+when capacity becomes available.
 
 `PATCH /api/projects/:id` accepts `settings.sandboxResources` as a replacement
 for the project's resource overrides, or `null` to clear them. The General tab

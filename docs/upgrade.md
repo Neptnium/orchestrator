@@ -107,6 +107,15 @@ client calls that create, delete, switch, or leave organizations. Account
 erasure, retention and exports remain available. Removing all organization
 data requires removing the deployment.
 
+## HTTP Host checks
+
+Installations reached through a custom DNS name or public IP may need to
+add that address to `ORCH_ALLOWED_HOSTS` before upgrading. Include each
+client-facing name or literal that is outside the configured public origin
+as a comma-separated entry. Direct loopback, private LAN and link-local IP
+access continue to work with the defaults.
+See [HTTP hosts and origins](install.md#http-hosts-and-origins).
+
 ## Sessions on older sandbox images
 
 Changing a configured image selects it for new sandboxes. Existing Docker

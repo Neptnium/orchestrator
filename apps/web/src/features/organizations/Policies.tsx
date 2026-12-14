@@ -30,6 +30,11 @@ function readList(data: FormData, key: string): string[] {
     .filter(Boolean);
 }
 
+const sandboxQuotaFields = [
+  { name: 'perUser', label: 'Active sandboxes per user' },
+  { name: 'perProject', label: 'Active sandboxes per project' },
+] as const;
+
 function RestrictList({
   name,
   label,
@@ -80,6 +85,12 @@ function PolicyForm({
         event.preventDefault();
         const data = new FormData(event.currentTarget);
         const resources = readResourceFields(data);
+        const sandboxConcurrency = Object.fromEntries(
+          sandboxQuotaFields.flatMap(({ name }) => {
+            const value = data.get(name);
+            return typeof value === 'string' && value !== '' ? [[name, Number(value)]] : [];
+          }),
+        );
         let allowedMcpServers: unknown;
         if (data.has('restrictMcp')) {
           const value = data.get('mcpServers');
@@ -100,6 +111,8 @@ function PolicyForm({
           requireHardenedSandbox: data.has('requireHardenedSandbox') || undefined,
           allowedExtraHosts: data.has('restrictHosts') ? readList(data, 'hosts') : undefined,
           sandboxResources: Object.keys(resources).length === 0 ? undefined : resources,
+          sandboxConcurrency:
+            Object.keys(sandboxConcurrency).length === 0 ? undefined : sandboxConcurrency,
           allowedImageRegistries: data.has('restrictRegistries')
             ? readList(data, 'registries')
             : undefined,
@@ -198,6 +211,20 @@ function PolicyForm({
           />
         </RestrictList>
         <PolicyResourceFields limits={settings.sandboxResources} />
+        <div className="grid gap-3 sm:grid-cols-2">
+          {sandboxQuotaFields.map(({ name, label }) => (
+            <TextField
+              key={name}
+              name={name}
+              label={label}
+              type="number"
+              min={0}
+              max={1_000_000}
+              defaultValue={settings.sandboxConcurrency?.[name] ?? ''}
+              placeholder="Inherited"
+            />
+          ))}
+        </div>
         <RestrictList
           name="restrictRegistries"
           label="Limit custom image registries"

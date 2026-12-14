@@ -1,3 +1,6 @@
+import { isOwnOrigin } from '../common/request-origin.js';
+import { StreamLimits } from '../streams/stream-limits.service.js';
+import { idleAuthorization } from '../streams/idle-authorization.js';
 import { OrganizationAccess, routeAction } from '../organizations/organization-access.js';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
@@ -32,12 +35,7 @@ import type { RunnerLink } from '../runner-gateway/runner-link.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { BrowserRequests } from './browser-requests.js';
 import { FrameRateLimiter } from './frame-rate-limiter.js';
-import {
-  cookieValue,
-  isOwnOrigin,
-  isViewerStreamPath,
-  viewerStreamSession,
-} from './viewer-request.js';
+import { cookieValue, isViewerStreamPath, viewerStreamSession } from './viewer-request.js';
 
 /** The server pings every viewer this often; one that did not answer the previous ping is dropped. */
 const VIEWER_PING_MS = 15_000;
@@ -162,6 +160,7 @@ export class BrowserRelay implements OnModuleDestroy {
     @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(Metrics) private readonly metrics: Metrics,
+    @Inject(StreamLimits) private readonly limits: StreamLimits,
   ) {
     this.logger = logger.child('browser');
     gateway.listen({
@@ -683,25 +682,29 @@ export class BrowserRelay implements OnModuleDestroy {
           }
           continue;
         }
-        this.checkViewer(watch, viewer);
+        this.checkViewer(watch, viewer, true);
       }
     }
   }
 
-  private checkViewer(watch: Watch, viewer: Viewer): void {
+  private checkViewer(watch: Watch, viewer: Viewer, idle = false): void {
     viewer.checkStartedAt = performance.now();
     viewer.checkAgain = false;
-    void this.auth
-      .userForToken(viewer.token)
-      .then(async (user) => {
-        if (user === null) return false;
-        await this.organizations.checkSession(
-          user,
-          watch.sessionId,
-          routeAction('/api/sessions/:id/browser/stream'),
-        );
-        return true;
-      })
+    const authorize = async (): Promise<boolean> => {
+      const user = await this.auth.userForToken(viewer.token);
+      if (user === null) return false;
+      await this.organizations.checkSession(
+        user,
+        watch.sessionId,
+        routeAction('/api/sessions/:id/browser/stream'),
+      );
+      return true;
+    };
+    void (
+      idle
+        ? idleAuthorization(this.auth, viewer.token, `viewer:${watch.sessionId}`, authorize)
+        : authorize()
+    )
       .catch(() => false)
       .then((valid) => {
         if (!valid) viewer.socket.close(1008, 'login session ended');
@@ -802,17 +805,24 @@ export class BrowserRelay implements OnModuleDestroy {
       ? null
       : await this.forwarding.target(request.headers, session.sandboxId);
     if (socket.destroyed) return;
-    const here = (): void => {
+    const here = async (): Promise<void> => {
+      if ((await this.limits.admit(user.id, null, socket)) !== null) {
+        reject(429, 'Too Many Requests');
+        return;
+      }
+      if (socket.destroyed) return;
       this.wss.handleUpgrade(request, socket, head, (ws) => {
         socket.off('error', onError);
         this.attach(ws, session, token, user.id);
       });
     };
     if (target === null) {
-      here();
+      await here();
       return;
     }
-    const close = proxyUpgrade(target, request, socket, head, this.forwarding.serverId, here);
+    const close = proxyUpgrade(target, request, socket, head, this.forwarding.serverId, () => {
+      void here().catch(() => socket.destroy());
+    });
     this.forwarded.add(close);
     socket.once('close', () => {
       this.forwarded.delete(close);

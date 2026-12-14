@@ -1,3 +1,4 @@
+import { isOwnOrigin } from '../common/request-origin.js';
 import { randomUUID } from 'node:crypto';
 import {
   BROWSER_RPC_TIMEOUT_MS,
@@ -9,12 +10,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { secrets } from '../common/secrets.js';
 import { BrowserRequests } from './browser-requests.js';
-import {
-  cookieValue,
-  isOwnOrigin,
-  isViewerStreamPath,
-  viewerStreamSession,
-} from './viewer-request.js';
+import { cookieValue, isViewerStreamPath, viewerStreamSession } from './viewer-request.js';
 
 const sessionId = randomUUID();
 

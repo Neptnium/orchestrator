@@ -1,3 +1,4 @@
+import { StreamLimits } from '../streams/stream-limits.service.js';
 import {
   Body,
   Controller,
@@ -29,6 +30,7 @@ export class NotificationsController {
   constructor(
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(NotificationStream) private readonly stream: NotificationStream,
+    @Inject(StreamLimits) private readonly limits: StreamLimits,
   ) {}
 
   /**
@@ -77,11 +79,12 @@ export class NotificationsController {
    * @returns Once the first snapshot is written.
    */
   @Get('stream')
-  serve(
+  async serve(
     @CurrentUser() user: Me,
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
+    await this.limits.admitSse(request, response, user.id);
     return this.stream.serve(request, response, user.id);
   }
 }

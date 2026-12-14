@@ -147,17 +147,26 @@ spec:
             httpGet:
               path: /api/health/live
               port: http
+              httpHeaders:
+                - name: Host
+                  value: localhost
             periodSeconds: 5
             failureThreshold: 60
           livenessProbe:
             httpGet:
               path: /api/health/live
               port: http
+              httpHeaders:
+                - name: Host
+                  value: localhost
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /api/health/ready
               port: http
+              httpHeaders:
+                - name: Host
+                  value: localhost
             periodSeconds: 5
             timeoutSeconds: 3
           resources:

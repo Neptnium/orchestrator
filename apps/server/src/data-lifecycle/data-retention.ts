@@ -98,8 +98,16 @@ export class DataRetentionWorker {
     await this.pruneIndependent();
   }
 
-  /** Drains a bounded batch of retryable sandbox and credential volume removals. */
+  /** Removes expired stream leases and retries sandbox and credential volume removals. */
   async cleanup(): Promise<void> {
+    await sql`
+      delete from stream_leases where id in (
+        select id from stream_leases
+        where expires_at <= statement_timestamp()
+        order by expires_at limit ${BATCH} for update skip locked
+      )
+    `.execute(this.db);
+
     for (let i = 0; i < BATCH; i++) {
       const found = await this.db.transaction().execute(async (tx) => {
         const row = await tx

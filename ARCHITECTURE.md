@@ -743,6 +743,32 @@ Details, the metric list and a dashboard: docs/observability.md.
   The login address comes from the socket by default. A reverse proxy can
   overwrite `X-Real-IP` with the client address. The server accepts that
   header only from a socket peer matching `ORCH_TRUSTED_PROXIES`.
+- **Host and Origin**: HTTP requests and WebSocket upgrades validate their
+  single Host field before routing. The app, runner and metrics listeners
+  allow the configured public and internal names, exact entries in
+  `ORCH_ALLOWED_HOSTS`, and literal loopback, private and link-local
+  addresses. The dedicated preview listener validates its own per-session
+  hostnames. The checks use Host directly. A refused Host returns 421
+  with configuration guidance and emits a rate-limited warning. Mutations
+  and viewer and runner upgrades reject cross-origin browser requests. The model gateway admits
+  machine clients without an Origin. The SAML assertion consumer instead
+  verifies its signed assertion and browser-bound request.
+- **User streams**: session events, project board, notifications, browser
+  viewers and authenticated preview WebSockets share an installation-wide
+  concurrent limit per account, with a second limit for personal API tokens.
+  Ordinary preview HTTP requests use the bounded relay queue.
+  Postgres leases serialize admission across replicas. Disconnects release
+  their reservations. Each replica renews eligible leases in one batch at
+  most every 30 seconds. The lifecycle cleanup job sweeps expired rows.
+  At capacity, new streams receive HTTP 429 so established streams can
+  finish normally.
+  SSE streams read on EventBus signals with a 30-second fallback and share
+  idle authorization reads by credential and scope.
+- **Sandbox capacity**: the existing Postgres allocation lock orders new
+  sandboxes, wakes and owner transfers across replicas. The allocation
+  transaction checks the global limit and any configured organization,
+  project and user caps. The project attribution is stored on the sandbox. Starting, waking and
+  stopping occupy a slot. Sleeping and failed wake attempts release it.
 - **First admin**: set `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` together
   (automated installs, the e2e) and the admin is seeded on the first start
   (compose fills in one left out with its former default, so older `.env`

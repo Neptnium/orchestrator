@@ -3,6 +3,7 @@ import { ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AgentDriverIdSchema, IdSchema } from './common.js';
 import { EgressRuleTextSchema } from './egress.js';
 import { ProjectMcpServersSchema } from './project-mcp.js';
+import { SandboxConcurrencySchema } from './sandbox-concurrency.js';
 import { SandboxRegistrySchema } from './sandbox-image.js';
 
 /** Sandbox resource caps. Absent fields inherit their enclosing limits. */
@@ -25,6 +26,7 @@ export const OrganizationPolicySchema = z.strictObject({
   requireHardenedSandbox: z.boolean().optional(),
   allowedExtraHosts: z.array(EgressRuleTextSchema).max(100).optional(),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
+  sandboxConcurrency: SandboxConcurrencySchema.optional(),
   allowedImageRegistries: z.array(SandboxRegistrySchema).max(100).optional(),
   allowDockerfileBuilds: z.boolean().optional(),
   requirePullRequestReview: z.boolean().optional(),

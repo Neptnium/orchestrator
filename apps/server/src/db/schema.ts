@@ -229,6 +229,15 @@ export interface EgressDenialNoticesTable {
   expires_at: Timestamp;
 }
 
+/** Table `stream_leases`: active user streams with expiring reservations. */
+export interface StreamLeasesTable {
+  id: string;
+  server_id: string;
+  user_id: string;
+  token_id: string | null;
+  expires_at: Timestamp;
+}
+
 /**
  * Table `server_instances`: the running servers of the installation, one row
  * per process start.
@@ -271,6 +280,8 @@ export interface SandboxesTable {
   id: string;
   /** Tenant whose quota the sandbox occupies, even if its session is replaced. */
   organization_id: ColumnType<string | null, string | null | undefined, never>;
+  /** Project charged for this sandbox independently of its current session. */
+  project_id: ColumnType<string | null, string | null | undefined, never>;
   owner_id: string;
   status: SandboxStatus;
   provider: string;
@@ -1192,6 +1203,7 @@ export interface Database extends NotificationTables {
   blob_objects: BlobObjectsTable;
   blob_reservations: BlobReservationsTable;
   server_instances: ServerInstancesTable;
+  stream_leases: StreamLeasesTable;
   usage_reports: UsageReportsTable;
   usage_model_requests: UsageModelRequestsTable;
   model_gateway_tokens: ModelGatewayTokensTable;

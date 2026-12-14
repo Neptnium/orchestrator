@@ -1,3 +1,4 @@
+import { idleAuthorization } from '../streams/idle-authorization.js';
 import type { AuthedRequest } from '../auth/auth.guard.js';
 import { OrganizationAccess, routeAction } from '../organizations/organization-access.js';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
@@ -14,7 +15,7 @@ import { type Actor, SessionsService } from './sessions.service.js';
 /** Interval of keep-alive comments, so proxies do not close idle streams. */
 const HEARTBEAT_MS = 15_000;
 /** Interval of a safety re-read, in case a bus signal was lost. */
-const SAFETY_POLL_MS = 10_000;
+const SAFETY_POLL_MS = 30_000;
 /** Idle auth check interval and maximum time allowed for that check. */
 const AUTH_POLL_MS = 1_000;
 /** Status snapshots are coalesced over this window (deltas arrive in bursts). */
@@ -37,8 +38,8 @@ const DRAIN_TIMEOUT_MS = 30_000;
  * One byte-bounded page is replayed at a time. When the response buffer
  * fills, all writes and further replay reads wait for drain, with a deadline
  * for slow readers.
- * Postgres also revalidates the login session before data writes and once
- * per second while idle. The stream closes if that check fails or stalls.
+ * Postgres also revalidates before data writes and shares idle revalidation across
+ * streams with the same credential and session. The stream closes if that check fails or stalls.
  */
 @Injectable()
 export class SessionStreamService {
@@ -142,10 +143,19 @@ export class SessionStreamService {
       });
     };
 
-    const checkAuth = async (): Promise<boolean> => {
+    const credential = request.bearerTokenId ?? token ?? '';
+    const checkAuth = async (idle = false): Promise<boolean> => {
       if (state.closed) return false;
       try {
-        if (await authorized()) return !state.closed;
+        const ok = idle
+          ? await idleAuthorization(
+              this.auth,
+              credential,
+              `session:${actor.id}:${sessionId}:${request.bearerTokenId !== undefined}`,
+              authorized,
+            )
+          : await authorized();
+        if (ok) return !state.closed;
       } catch (error) {
         this.logger.warn('stream authentication check failed', { sessionId, error: String(error) });
       }
@@ -283,7 +293,7 @@ export class SessionStreamService {
         return;
       }
       authPending = true;
-      void checkAuth().finally(() => {
+      void checkAuth(true).finally(() => {
         authPending = false;
       });
     }, AUTH_POLL_MS);

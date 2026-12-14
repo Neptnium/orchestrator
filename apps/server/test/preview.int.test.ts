@@ -17,6 +17,7 @@ import { hashToken } from '../src/common/crypto.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { PreviewRelay } from '../src/preview/preview-relay.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
+import { StreamLimits } from '../src/streams/stream-limits.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ApiClient,
@@ -50,6 +51,7 @@ beforeAll(async () => {
       ORCH_PUBLIC_ORIGIN: APP,
       ORCH_PREVIEW_HOST: 'preview.example.net',
       ORCH_MONITOR_INTERVAL_MS: '60000',
+      ORCH_MAX_USER_STREAMS: '1',
     });
   a = await startTestServer(config(), provider);
   cleanup.push(() => a.close());
@@ -416,6 +418,28 @@ it('streams previews while the runner control queue is waiting for Postgres', as
   }
 });
 
+it('serves a burst of plain preview requests without creating stream leases', async () => {
+  const address = await issue();
+  const cookie = await redeem(address);
+  const admit = [a, b].map(({ app }) => vi.spyOn(app.get(StreamLimits), 'admit'));
+  const load = (index: number) =>
+    previewRequest(index % 2 === 0 ? a : b, address, `/modules/${index}.js`, { cookie });
+
+  try {
+    for (let index = 0; index < 150; index++) {
+      expect(await load(index)).toMatchObject({ status: 200, body: 'sandbox preview' });
+    }
+    const burst = await Promise.all(Array.from({ length: 30 }, (_, index) => load(150 + index)));
+    for (const response of burst) {
+      expect(response).toMatchObject({ status: 200, body: 'sandbox preview' });
+    }
+    for (const admission of admit) expect(admission).not.toHaveBeenCalled();
+    expect(await databaseConnection.selectFrom('stream_leases').select('id').execute()).toEqual([]);
+  } finally {
+    for (const admission of admit) admission.mockRestore();
+  }
+});
+
 it('limits streams and body sizes on the owning server and carries upgrades across replicas', async () => {
   const address = await issue();
   const cookie = await redeem(address);
@@ -545,6 +569,9 @@ it('limits streams and body sizes on the owning server and carries upgrades acro
       ws.once('error', reject);
     });
     expect(first).toEqual(Buffer.from('hi'));
+    expect(
+      await databaseConnection.selectFrom('stream_leases').select('id').execute(),
+    ).toHaveLength(1);
   } finally {
     ws.terminate();
   }

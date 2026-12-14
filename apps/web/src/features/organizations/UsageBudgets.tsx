@@ -269,20 +269,18 @@ function LimitsForm({
       }}
     >
       <p className="m-0 text-ink-2">
-        Leave a limit blank for unlimited usage. Monthly budgets reset at midnight UTC on the first
-        day.
+        Blank fields use the applicable policy or leave usage unlimited. Monthly budgets reset at
+        midnight UTC on the first day.
       </p>
-      {target.scope !== 'project' && (
-        <p className="m-0 text-ink-2">
-          {count.format(target.activeSessions)} active{' '}
-          {target.activeSessions === 1 ? 'session' : 'sessions'} ·{' '}
-          {count.format(target.activeSandboxes)} active{' '}
-          {target.activeSandboxes === 1 ? 'sandbox' : 'sandboxes'}
-        </p>
-      )}
+      <p className="m-0 text-ink-2">
+        {count.format(target.activeSessions)} active{' '}
+        {target.activeSessions === 1 ? 'session' : 'sessions'} ·{' '}
+        {count.format(target.activeSandboxes)} active{' '}
+        {target.activeSandboxes === 1 ? 'sandbox' : 'sandboxes'}
+      </p>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {fields
-          .filter(({ name }) => target.scope !== 'project' || !name.startsWith('concurrent'))
+          .filter(({ name }) => target.scope !== 'project' || name !== 'concurrentSessions')
           .map(({ name, label, ...input }) => (
             <TextField
               key={name}

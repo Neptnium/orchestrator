@@ -93,7 +93,7 @@ export interface ProjectStreamTimings {
 export const PROJECT_STREAM_TIMINGS: ProjectStreamTimings = {
   coalesceMs: PROJECT_STREAM_COALESCE_MS,
   heartbeatMs: 15_000,
-  safetyPollMs: 10_000,
+  safetyPollMs: 30_000,
   authPollMs: 1_000,
   drainTimeoutMs: 30_000,
 };
@@ -169,6 +169,7 @@ export class ProjectStream {
       timings?: ProjectStreamTimings;
       onError?: (error: unknown) => void;
       onClose?: () => void;
+      idleAuthorized?: () => Promise<boolean>;
     } = {},
   ) {}
 
@@ -467,11 +468,13 @@ export class ProjectStream {
     this.due.delete(sessionId);
   }
 
-  private async checkAuth(): Promise<boolean> {
+  private async checkAuth(idle = false): Promise<boolean> {
     if (this.closed) return false;
     let ok = false;
     try {
-      ok = await this.source.authorized();
+      ok = await (idle && this.options.idleAuthorized !== undefined
+        ? this.options.idleAuthorized()
+        : this.source.authorized());
     } catch (error) {
       this.options.onError?.(error);
     }
@@ -486,7 +489,7 @@ export class ProjectStream {
       return;
     }
     this.authPending = true;
-    void this.checkAuth().finally(() => {
+    void this.checkAuth(true).finally(() => {
       this.authPending = false;
     });
   }

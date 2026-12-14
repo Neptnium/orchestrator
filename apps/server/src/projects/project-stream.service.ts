@@ -1,3 +1,4 @@
+import { idleAuthorization } from '../streams/idle-authorization.js';
 import type { AuthedRequest } from '../auth/auth.guard.js';
 import { OrganizationAccess, routeAction } from '../organizations/organization-access.js';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
@@ -103,6 +104,13 @@ export class ProjectStreamService {
         },
       },
       {
+        idleAuthorized: () =>
+          idleAuthorization(
+            this.auth,
+            request.bearerTokenId ?? token ?? '',
+            `board:${actor.id}:${scope}:${request.bearerTokenId !== undefined}`,
+            authorized,
+          ),
         onError: (error) => {
           this.logger.warn('project stream read failed', { scope, error: String(error) });
         },

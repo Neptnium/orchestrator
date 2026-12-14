@@ -1,5 +1,59 @@
 # Install
 
+## HTTP hosts and origins
+
+The app, runner HTTPS, and metrics listeners accept the hostnames in
+`ORCH_PUBLIC_ORIGIN`, `ORCH_INTERNAL_URL`, and `ORCH_RUNNER_SERVER_URL`, along
+with `localhost`, the server's own hostname and the bundled Compose service
+name `server`. Kubernetes probes from the bundled chart send `Host: localhost`.
+
+Set `ORCH_ALLOWED_HOSTS` to a comma-separated list of additional bare DNS
+names or IP literals, for example `dev.example.test,192.0.2.10,[2001:db8::10]`.
+Hostnames are matched exactly after normalizing case, a trailing DNS dot,
+and IPv6 spelling. Host matching ignores the request port and forwarded Host
+headers. Literal loopback, RFC 1918 private IPv4, IPv4 link-local
+(`169.254.0.0/16`), IPv6 unique-local (`fc00::/7`) and IPv6 link-local
+(`fe80::/10`) addresses are permitted by default. This preserves direct LAN
+access because a DNS-rebinding request still carries its DNS hostname in
+Host even when it connects to a private address. [OWASP DNS rebinding guidance](https://wstg.owasp.org/latest/15-Client-side/19-DNS_Rebinding/)
+
+Public IP literals and additional DNS names require an explicit origin or
+allowlist entry. A rejected request or upgrade receives HTTP 421 with
+configuration guidance. Each replica logs at most one refused Host
+warning every ten seconds.
+
+The preview listener accepts only canonical session and port hostnames
+under the configured preview suffix. Its hosts belong on the preview
+listener. Configure reverse proxies to preserve the incoming Host. Browser
+mutations and upgrades still check the full `Origin` where supplied, using
+`ORCH_PUBLIC_ORIGIN` or the direct connection's scheme, host, and port.
+
+## Stream capacity
+
+`ORCH_MAX_USER_STREAMS` (default 100) caps concurrent session, project board,
+and notification event streams, live browser viewers, and preview WebSockets
+per user across server instances. Ordinary HTTP preview requests use the
+preview relay's own bounded queue. `ORCH_MAX_TOKEN_STREAMS` (default 32)
+additionally caps streams opened by a single personal API token. New streams
+receive HTTP 429 at either limit. Both values are positive integers. The user
+default leaves room for session, board, notification and viewer connections
+across many tabs. A single token can follow dozens of concurrent sessions.
+
+## Sandbox capacity
+
+`ORCH_MAX_SANDBOXES` caps active session sandboxes across the installation
+(default 5). Instance and organization policies expose `sandboxConcurrency`
+with optional `perUser` and `perProject` caps. For each field, the lower cap
+applies if both policies set it. Organization settings inherit unset fields
+from the instance policy. A cap left unset at both levels adds no restriction.
+For multi-user installations, a recommended per-user
+cap is about 80% of the global cap (4 with the stock cap of 5). A per-project
+cap of 8 is a starting point for installations with a higher global cap.
+Usage settings can also set stricter sandbox quotas for the organization,
+a project, or a member. The per-user policy cap includes the user's
+project-less sandboxes. Sleeping sandboxes are exempt until they wake. A
+wake refused at capacity can be retried after a slot frees up.
+
 ## Docker Compose
 
 Install Docker Engine or Docker Desktop with Compose 2.24 or newer, and have
