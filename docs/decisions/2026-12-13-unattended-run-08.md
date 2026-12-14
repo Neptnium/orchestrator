@@ -237,3 +237,15 @@ the owner's running instance: untouched.
   revocations once the access token expires.
 - Deleting the pair under the lock gives the same guarantee: no refresh can
   follow the final revocation.
+
+### 2026-12-14 19:26 CET — Repair out-of-order agent-instructions migration
+
+- PR #166 merged `0903-user-profile` before PR #167 merged
+  `0902-agent-instructions`. Databases upgraded between those merges failed
+  Kysely's migration order check when they next started.
+- Move the agent-instructions migration to `0904-agent-instructions`. Startup
+  renames any previously applied `0902` history row and advances its timestamp
+  past the latest recorded migration. Databases without `0902` apply `0904`
+  at startup. Both histories converge with strict ordering enabled.
+- Assign migration numbers at merge time. Never merge a higher migration
+  number before a lower one.

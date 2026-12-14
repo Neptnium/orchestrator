@@ -167,7 +167,7 @@ it('backfills the activity and repairs old stop and permission projections', asy
   const remaining = Object.keys(migrations)
     .filter((key) => key > name)
     .sort();
-  const repositoryMigration = '0904-project-repositories';
+  const repositoryMigration = '0905-project-repositories';
   const earlierMigrations = Object.fromEntries(
     Object.entries(migrations).filter(([key]) => key < repositoryMigration),
   );
