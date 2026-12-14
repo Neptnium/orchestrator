@@ -50,7 +50,14 @@ export interface SandboxTokenRevocations {
    *   whatever `issue` throws.
    */
   issueExclusive<T extends { credential: RepositoryCredential }>(
-    input: { sessionId: string; connectionId: string; issuanceId: string; deadline?: number },
+    input: {
+      sessionId: string;
+      connectionId: string;
+      issuanceId: string;
+      deadline?: number;
+      providerProjectId?: string;
+      operation?: 'fetch' | 'push';
+    },
     issue: (rotate: ProviderTokenRef | null) => Promise<T>,
   ): Promise<T>;
 

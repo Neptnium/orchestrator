@@ -103,6 +103,14 @@ RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/
       sudo=1.9.13p3-1+deb12u4 \
  && rm -rf /var/lib/apt/lists/*
 
+# The GitHub CLI is in bookworm; the pinned GitLab CLI also runs on bookworm's libc.
+RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/apt/sources.list.d/debian.sources \
+    --mount=type=bind,source=images/sandbox/debian-cli.sources,target=/etc/apt/sources.list.d/cli.sources \
+    apt-get -o APT::Update::Error-Mode=any update \
+ && apt-get install -y --no-install-recommends --target-release=bookworm gh=2.23.0+dfsg1-1 glab=1.53.0-1+b3 \
+ && /usr/bin/gh --version && /usr/bin/glab --version \
+ && rm -rf /var/lib/apt/lists/*
+
 # Headless Chromium for the live browser (docs/protocol.md, "Live browser"):
 # Debian's headless-only build and one font family, from the same snapshot.
 # Its own layer, before anything that changes with the runner's source.

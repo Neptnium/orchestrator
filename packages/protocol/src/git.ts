@@ -278,7 +278,7 @@ export function runnerGitCredentialPath(sessionId: string): string {
  * {@link mustEvictGitCredential}): the server then issues a new credential
  * and never one it has cached, which could be the rejected one. A runner
  * sets it on the first request after such an eviction only. The server
- * issues at most one fresh credential per session and operation in
+ * issues at most one fresh credential per session, repository, connection and operation in
  * {@link GIT_CREDENTIAL_FRESH_INTERVAL_MS}, and answers `rate_limited` (with
  * `retryAt`) to a sooner one, so a sandbox cannot make it ask the git host
  * for tokens in a loop.
@@ -289,6 +289,10 @@ export const GitCredentialRequestSchema = z.object({
   operation: GitCredentialOperationSchema,
   /** Repository git asks about. */
   repoUrl: RepoUrlSchema,
+  /** Repository selected from the frozen session snapshot. Absent for the legacy primary. */
+  repositoryId: IdSchema.optional(),
+  /** Asks for read-only provider API access through the specified CLI. */
+  cli: z.enum(['github', 'gitlab']).optional(),
   /** True when git rejected the credential the runner held; default false. */
   fresh: z.boolean().default(false),
 });
@@ -298,7 +302,7 @@ export type GitCredentialRequest = z.infer<typeof GitCredentialRequestSchema>;
 
 /**
  * Shortest interval between two fresh credentials (`fresh: true`) the server
- * issues for one session and operation, in milliseconds.
+ * issues for one session, repository, connection and operation, in milliseconds.
  */
 export const GIT_CREDENTIAL_FRESH_INTERVAL_MS = 60_000;
 

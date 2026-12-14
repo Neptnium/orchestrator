@@ -64,12 +64,18 @@ export function shellQuote(value: string): string {
  *
  * @param paths - Tool paths.
  * @param sessionId - Session id (a UUID).
+ * @param repositoryId - Checkout id from the session snapshot, if present.
  * @returns The helper command.
  */
-export function credentialHelperCommand(paths: ToolPaths, sessionId: string): string {
+export function credentialHelperCommand(
+  paths: ToolPaths,
+  sessionId: string,
+  repositoryId?: string,
+): string {
   return (
     `!${shellQuote(paths.nodePath)} ${shellQuote(paths.toolsPath)} git-credential` +
-    ` --socket ${shellQuote(paths.socketPath)} --session ${shellQuote(sessionId)}`
+    ` --socket ${shellQuote(paths.socketPath)} --session ${shellQuote(sessionId)}` +
+    (repositoryId === undefined ? '' : ` --repository ${shellQuote(repositoryId)}`)
   );
 }
 

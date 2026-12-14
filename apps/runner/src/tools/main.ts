@@ -33,6 +33,7 @@ import {
   TOOL_PROTOCOL_VERSION,
 } from './tool-protocol.js';
 import { submitReview } from './submit-review.js';
+import { runProviderCli } from './provider-cli.js';
 import { ask, readStdin } from './tool-client.js';
 import { runOrchestratorCommand, WORKER_COMMAND_NAME } from '../orchestrator/commands.js';
 
@@ -58,7 +59,11 @@ branch first (git push). Exit codes: 0 opened or linked, 1 refused,
 async function gitCredential(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
-    options: { socket: { type: 'string' }, session: { type: 'string' } },
+    options: {
+      socket: { type: 'string' },
+      session: { type: 'string' },
+      repository: { type: 'string' },
+    },
     allowPositionals: true,
     strict: false,
   });
@@ -72,7 +77,14 @@ async function gitCredential(args: string[]): Promise<number> {
   try {
     const answer = await ask(
       socketPath,
-      { v: TOOL_PROTOCOL_VERSION, tool: 'git-credential', sessionId, action, input },
+      {
+        v: TOOL_PROTOCOL_VERSION,
+        tool: 'git-credential',
+        sessionId,
+        action,
+        input,
+        ...(typeof values.repository === 'string' ? { repositoryId: values.repository } : {}),
+      },
       { firstMs: CREDENTIAL_WAIT_MS },
     );
     process.stdout.write(answer.stdout);
@@ -176,6 +188,10 @@ async function pullRequest(args: string[]): Promise<number> {
 const [tool = '', ...rest] = process.argv.slice(2);
 let exitCode: number;
 switch (tool) {
+  case 'gh':
+  case 'glab':
+    exitCode = await runProviderCli(tool, rest);
+    break;
   case 'git-credential':
     exitCode = await gitCredential(rest);
     break;

@@ -91,11 +91,19 @@ export function credentialHelperConfig(repoUrl: string, helperCommand: string): 
  */
 export async function configureRepository(
   dir: string,
-  options: { repoUrl: string; helperCommand: string | null; signal?: AbortSignal },
+  options: {
+    repoUrl: string;
+    helperCommand: string | null;
+    repositoryId?: string;
+    signal?: AbortSignal;
+  },
 ): Promise<void> {
   const run = (args: string[], okCodes?: number[]): ReturnType<typeof runGit> =>
     runGit(args, { cwd: dir, signal: options.signal, ...(okCodes ? { okCodes } : {}) });
-  if (options.helperCommand !== null && usesCredentialHelper(options.repoUrl)) {
+  if (
+    (options.helperCommand !== null || options.repositoryId !== undefined) &&
+    usesCredentialHelper(options.repoUrl)
+  ) {
     const extension = await run(
       ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'],
       [0, 1],
@@ -103,17 +111,22 @@ export async function configureRepository(
     if (extension.stdout.trim() !== 'true') {
       await run(['config', '--local', 'extensions.worktreeConfig', 'true']);
     }
-    const helpers = ['', options.helperCommand];
-    for (const scope of credentialScopes(options.repoUrl)) {
-      const helperKey = `${scope}.helper`;
-      // Exit 1: no value. Rewrite only when the helper changes.
-      const current = await run(['config', '--worktree', '--get-all', helperKey], [0, 1]);
-      if (current.stdout !== helpers.map((value) => `${value}\n`).join('')) {
-        // Exit 5: nothing to unset.
-        await run(['config', '--worktree', '--unset-all', helperKey], [0, 5]);
-        for (const value of helpers) await run(['config', '--worktree', '--add', helperKey, value]);
+    if (options.repositoryId !== undefined)
+      await run(['config', '--worktree', 'orch.repositoryId', options.repositoryId]);
+    if (options.helperCommand !== null) {
+      const helpers = ['', options.helperCommand];
+      for (const scope of credentialScopes(options.repoUrl)) {
+        const helperKey = `${scope}.helper`;
+        // Exit 1: no value. Rewrite only when the helper changes.
+        const current = await run(['config', '--worktree', '--get-all', helperKey], [0, 1]);
+        if (current.stdout !== helpers.map((value) => `${value}\n`).join('')) {
+          // Exit 5: nothing to unset.
+          await run(['config', '--worktree', '--unset-all', helperKey], [0, 5]);
+          for (const value of helpers)
+            await run(['config', '--worktree', '--add', helperKey, value]);
+        }
+        await run(['config', '--worktree', `${scope}.useHttpPath`, 'true']);
       }
-      await run(['config', '--worktree', `${scope}.useHttpPath`, 'true']);
     }
   }
   for (const [key, value] of [

@@ -39,7 +39,7 @@ import {
   OrchestratorRequestMessageSchema,
   OrchestratorResponseMessageSchema,
 } from './orchestrator.js';
-import { GitBranchNameSchema } from './projects.js';
+import { GitBranchNameSchema, ProjectRepositorySchema } from './projects.js';
 import {
   MAX_PULL_REQUEST_ERROR_MESSAGE_LENGTH,
   MAX_PULL_REQUEST_TITLE_LENGTH,
@@ -159,6 +159,7 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  * ones are ignored, not refused.
  */
 export const RUNNER_CAPABILITIES = [
+  'git.repositories',
   SANDBOX_SLEEP_CAPABILITY,
   SHARED_SANDBOX_CAPABILITY,
   'session.configure',
@@ -212,13 +213,20 @@ const commandBase = {
   sessionId: IdSchema,
 };
 
-/**
- * Schema of a command sent by the server to a runner.
- *
- * @remarks
- * Commands are persisted in `runner_commands` and resent on every connection
- * until acked, so a runner must treat them idempotently by `commandId`.
- */
+/** Validates the checkout list persisted by both the server and the runner. */
+export const RunnerRepositorySnapshotSchema = z
+  .array(ProjectRepositorySchema)
+  .min(1)
+  .refine(
+    (repositories) =>
+      repositories.filter(({ primary }) => primary).length === 1 &&
+      new Set(repositories.map(({ id }) => id)).size === repositories.length &&
+      new Set(repositories.map(({ folderName }) => folderName.toLowerCase())).size ===
+        repositories.length,
+    'Repository snapshots require one primary and unique repository ids and folders',
+  );
+
+/** Durable commands sent by the server to a runner, resent until acked by `commandId`. */
 export const RunnerCommandSchema = z.discriminatedUnion('kind', [
   SandboxSleepCommandSchema,
   z.object({
@@ -228,6 +236,8 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     driver: AgentDriverIdSchema,
     agentExecutionMode: AgentExecutionModeSchema.optional(),
     repoUrl: z.string().nullable(),
+    /** Frozen project repositories. Absent for sessions with only a legacy URL. */
+    repositories: RunnerRepositorySnapshotSchema.optional(),
     /** Prepare a linked worktree in the existing sandbox repository. */
     sharedWorkspace: z.literal(true).optional(),
     /** First seq the runner must use for this session (the server wrote the ones before). */

@@ -234,7 +234,14 @@ export class SandboxTokenRevocationService implements SandboxTokenRevocations {
    *   slot and the session's lock; whatever `issue` throws.
    */
   async issueExclusive<T extends { credential: RepositoryCredential }>(
-    input: { sessionId: string; connectionId: string; issuanceId: string; deadline?: number },
+    input: {
+      sessionId: string;
+      connectionId: string;
+      issuanceId: string;
+      deadline?: number;
+      providerProjectId?: string;
+      operation?: 'fetch' | 'push';
+    },
     issue: (rotate: ProviderTokenRef | null) => Promise<T>,
   ): Promise<T> {
     type Outcome = { kind: 'issued'; value: T } | { kind: 'failed'; error: unknown };
@@ -530,13 +537,22 @@ export class SandboxTokenRevocationService implements SandboxTokenRevocations {
    */
   private async rotatable(
     db: DbOrTx,
-    input: { sessionId: string; connectionId: string },
+    input: {
+      sessionId: string;
+      connectionId: string;
+      providerProjectId?: string;
+      operation?: 'fetch' | 'push';
+    },
   ): Promise<{ issuanceId: string; token: ProviderTokenRef } | null> {
-    const row = await db
+    let lookup = db
       .selectFrom('git_credential_issuances')
       .select(['id', 'provider_token_id', 'provider_project_id'])
       .where('session_id', '=', input.sessionId)
-      .where('connection_id', '=', input.connectionId)
+      .where('connection_id', '=', input.connectionId);
+    if (input.providerProjectId !== undefined)
+      lookup = lookup.where('provider_project_id', '=', input.providerProjectId);
+    if (input.operation !== undefined) lookup = lookup.where('operation', '=', input.operation);
+    const row = await lookup
       .where('provider_token_kind', '=', 'project_access_token')
       .where('revocation_reason', 'is', null)
       .where('revocation_settled_at', 'is', null)

@@ -374,6 +374,106 @@ describe('git credentials on a server with a GitHub App', () => {
     await fake.close();
   });
 
+  it('binds secondary Git and CLI credentials to the snapshot id and connection', async () => {
+    const connectionId = randomUUID();
+    await query(
+      database.url,
+      `insert into source_control_connections
+         (id, provider, vcs, base_url, display_name, status, details, capabilities, limitations, reach)
+       values ($1, 'github', 'git', 'https://github.example', 'Pinned checkout', 'connected', $2,
+         '["repository_fetch", "repository_push"]', '[]', '[{"account": "acme", "repositories": ["gadgets"]}]')`,
+      [connectionId, JSON.stringify({ appId: fake.appId })],
+    );
+    const environment = server.app.get<GitHostProvider>(GIT_HOST_PROVIDER);
+    const build = vi
+      .spyOn(server.app.get(GitHubSourceControlKit), 'build')
+      .mockResolvedValue(environment);
+    try {
+      await grantTestRepository(api, connectionId, 'acme/gadgets');
+      const selected = await api.json<Project>('POST', '/api/projects', {
+        name: 'Two credential scopes',
+        repositories: [
+          {
+            repoUrl: WIDGETS_URL,
+            primary: true,
+            connectionId: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+          },
+          { repoUrl: GADGETS_URL, primary: false, connectionId },
+        ],
+      });
+      const plain = await api.json<ProjectRepository>(
+        'POST',
+        `/api/projects/${selected.id}/repositories`,
+        {
+          repoUrl: GADGETS_URL,
+          defaultBranch: 'main',
+          folderName: 'plain',
+        },
+      );
+      const repositories = await api.json<ProjectRepository[]>(
+        'GET',
+        `/api/projects/${selected.id}/repositories`,
+      );
+      const from = await attached({ name: 'Both repositories', projectId: selected.id });
+      const runner = new FakeRunner(server.url, from.sandboxId, from.runnerToken);
+      await runner.connect([], ['git.repositories', 'git.branches']);
+      try {
+        expect((await runner.nextCommand('session.attach')).repositories).toEqual(repositories);
+        const [primary, secondary] = repositories;
+        const first = await credential(from, { repositoryId: primary!.id });
+        const second = await credential(from, {
+          repoUrl: GADGETS_URL,
+          repositoryId: secondary!.id,
+        });
+        expect(first.status).toBe(200);
+        expect(second.status).toBe(200);
+        expect(fake.tokens.find(({ token }) => token === first.body.token)?.repositoryIds).toEqual([
+          widgets.id,
+        ]);
+        expect(fake.tokens.find(({ token }) => token === second.body.token)?.repositoryIds).toEqual(
+          [gadgets.id],
+        );
+        expect((await issuances(from.session.id)).map((row) => row.connection_id)).toEqual([
+          ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+          connectionId,
+        ]);
+        expect(
+          (await credential(from, { repoUrl: GADGETS_URL, repositoryId: primary!.id })).body,
+        ).toMatchObject({ code: 'repository_mismatch' });
+        expect((await credential(from, { repoUrl: GADGETS_URL })).body).toMatchObject({
+          code: 'repository_mismatch',
+        });
+        expect(
+          (await credential(from, { repoUrl: GADGETS_URL, repositoryId: plain.id })).body,
+        ).toMatchObject({
+          code: 'not_configured',
+          reason: 'connection_missing',
+        });
+        const cli = await credential(from, {
+          repoUrl: GADGETS_URL,
+          repositoryId: secondary!.id,
+          operation: 'fetch',
+          cli: 'github',
+        });
+        expect(cli.status).toBe(200);
+        expect(fake.tokens.find(({ token }) => token === cli.body.token)).toMatchObject({
+          repositoryIds: [gadgets.id],
+          permissions: { contents: 'read', pull_requests: 'read' },
+        });
+        expect(
+          (await api.request('DELETE', `/api/source-control/connections/${connectionId}`)).status,
+        ).toBe(204);
+        expect(
+          (await credential(from, { repoUrl: GADGETS_URL, repositoryId: secondary!.id })).body,
+        ).toMatchObject({ code: 'not_configured' });
+      } finally {
+        await runner.close();
+      }
+    } finally {
+      build.mockRestore();
+    }
+  });
+
   it('issues a worker a write credential for its repository, and for nothing else', async () => {
     const from = await worker('push the fix');
     const branch = `${project.branchPrefix}/push-the-fix/root`;

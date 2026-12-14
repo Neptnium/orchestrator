@@ -197,7 +197,13 @@ export class EgressService {
     const sessions = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
-      .select(['sessions.id', 'sessions.repo_url', 'projects.settings', 'projects.organization_id'])
+      .select([
+        'sessions.id',
+        'sessions.repo_url',
+        'sessions.repository_snapshot',
+        'projects.settings',
+        'projects.organization_id',
+      ])
       .where('sessions.sandbox_id', '=', sandboxId)
       .where('sessions.status', 'not in', TERMINAL_SESSION_STATUSES)
       .execute();
@@ -205,6 +211,10 @@ export class EgressService {
     for (const session of sessions) {
       const repository = session.repo_url === null ? null : urlHostRule(session.repo_url);
       if (repository !== null) rules.push(repository);
+      for (const checkout of session.repository_snapshot ?? []) {
+        const rule = urlHostRule(checkout.repoUrl);
+        if (rule !== null) rules.push(rule);
+      }
       if (session.settings !== null) {
         const layers = await this.policies.layers(this.db, session.organization_id);
         for (const text of allowedProjectHosts(

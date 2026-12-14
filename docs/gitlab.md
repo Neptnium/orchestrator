@@ -147,7 +147,16 @@ behaviour").
 What GitLab offers, and what the server uses, is in
 [protocol.md](protocol.md), "Repository credentials on GitLab". The rule:
 a sandbox only gets a credential that GitLab itself confines to the
-session's project, for reads too.
+session's checkout, for reads too.
+
+Run `glab` from the checkout you want to inspect. The wrapper can authenticate
+read-only API commands when the connection can already issue a confined
+project access token for that repository. It requests a Reporter token with
+`read_api` and `read_repository` and supplies it to that invocation only.
+Where GitLab refuses project access tokens or the connection supports only
+deploy tokens, `glab` is installed and managed API authentication is
+unavailable. The connection keeps its existing OAuth scopes and role, and
+Git over HTTPS uses the existing credentials in either case.
 
 - **`fetch`:** a **deploy token** of the project, `read_repository`, one per
   answer. It works on every tier, gitlab.com Free included. A deploy token

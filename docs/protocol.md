@@ -1182,6 +1182,15 @@ agent's session-local home before starting it (`.claude/CLAUDE.md` and
 `.codex/AGENTS.md`). Each session keeps its snapshot across restarts.
 An absent field means the runner uses the built-in instructions alone.
 
+`session.attach.repositories` carries the frozen checkout list from the
+session row. The same list is resent for recovery. A runner advertising
+`git.repositories` prepares the primary first, then the remaining checkouts
+under their saved folder names. In a shared sandbox, each session has a
+directory of linked worktrees and the saved repository layout must match
+the source session. A single-repository session uses its historical working
+directory. A runner without this capability can still attach a single
+repository and is refused for multiple repositories.
+
 When a `session.cancel` exceeds the runner's cancellation grace period,
 the runner reports fatal `agent.error` (`driver_cancel_timeout`), closes
 the driver and then emits `turn.completed` with `error`. The session's
@@ -1807,8 +1816,10 @@ Sessions belong to a project, or to none (project-less chats).
 - `Project.repoUrl` is deprecated and continues to return the current
   primary's URL. The project branch fields refer to the primary as well.
   New sessions snapshot the full checkout list and the primary URL at
-  creation. Historical sessions keep their saved URL. The current runner
-  uses the primary URL to create a checkout.
+  creation. Historical sessions keep their saved URL. Snapshots with several
+  repositories use one checkout per workspace folder, primary first. Git
+  branches, credentials and provider CLI calls operate on the selected
+  checkout. The single-repository workspace layout stays the same.
 - `defaultBranchAuto` (default `false` from older servers) is "auto" on the
   General tab: the project follows the repository's default branch on the
   remote. The server reads the remote's `HEAD` again before it creates a
@@ -4587,6 +4598,10 @@ Content-Type: application/json
   content) or `push` (write access).
 - `repoUrl`: the repository git asks about, as its credential helper
   received it (`https`, a domain name, no credentials).
+- `repositoryId`: selects an entry of the session's repository snapshot.
+  Omitting it targets the primary and keeps older runners compatible.
+- `cli`: optional `github` or `gitlab` when asking for read-only access to
+  that provider's API. CLI credentials are separate from transport tokens.
 - `fresh` (default false): git rejected the credential the runner held for
   this repository and operation, so the server must issue a new one, not
   one it has cached.
@@ -4606,11 +4621,13 @@ to 4):
 2. **The session's own sandbox.** The session must be attached to the
    sandbox of the token; anything else answers `not_found`, whatever the
    reason. A session that ended answers `session_closed`.
-3. **The session's own repository.** The server issues the credential for
-   the repository captured at session creation in `sessions.repo_url`.
-   `repoUrl` is only compared with it (`sameRepository`: same host, same
-   path without `.git`, case ignored); another repository or host answers
-   `repository_mismatch`. A project-less session gets `not_configured`.
+3. **The session's own repositories.** The server selects a checkout from
+   `sessions.repository_snapshot`, using `sessions.repo_url` for legacy
+   sessions. It verifies `repoUrl` against that checkout (`sameRepository`:
+   same host and path without `.git`, case ignored), and an unknown id or
+   different URL returns `repository_mismatch`. An explicit connection in
+   the snapshot is used exclusively and must still have a current grant
+   for that repository. A project-less session gets `not_configured`.
    The same rule applies to workers, reviewers and orchestrators. Review
    checkouts fetch their pinned commit over the session's remote. Git sends a
    credential to the host it asked about, so this also keeps a credential
@@ -4619,8 +4636,9 @@ to 4):
 4. **The least access.** `fetch` gets read access to the content. `push`
    gets write access, and only a worker session that has a branch may ask
    it (`forbidden` otherwise): an orchestrator or a reviewer never writes to
-   the repository. No credential ever carries a permission on pull requests,
-   workflows or settings: the server opens pull requests itself.
+   the repository. The transport credential carries contents access only.
+   CLI credentials carry read-only repository API permissions. The server
+   opens pull requests itself.
 5. **Short-lived.** The server only answers a credential that stays valid
    for more than a minute and advertises at most one hour, and a runner
    stops handing one to git at that margin (`isGitCredentialUsable`), then
@@ -4630,8 +4648,8 @@ to 4):
    it when git erases it (`mustEvictGitCredential`) and asks with
    `fresh: true`, and the server then asks its git host client for a new
    credential (`issueRepositoryCredential` with `fresh: true`), never one it
-   has cached. The server issues at most one fresh credential per session
-   and operation per minute (`GIT_CREDENTIAL_FRESH_INTERVAL_MS`) and answers
+   has cached. The server issues at most one fresh credential per session,
+   repository, connection and operation per minute (`GIT_CREDENTIAL_FRESH_INTERVAL_MS`) and answers
    `rate_limited` with `retryAt` to a sooner one, so a sandbox cannot make
    it ask the git host for tokens in a loop.
 7. **Nowhere else.** `GitCredentialResponseSchema` is the only schema of the
@@ -4654,15 +4672,17 @@ to 4):
   git gave no path (it never assumes the session's repository).
 - It never writes the credential to a remote URL, git's configuration, a
   credential store or cache, a file of the volume (`events.jsonl`,
-  `state.json`), an environment variable of the agent's processes, a
-  command line, an event or a log line.
+  `state.json`), the agent's baseline environment, a command line, an event
+  or a log line. The provider CLI wrappers get credentials through the same
+  socket, pass the token only in that invocation's environment and redact
+  the CLI's output before forwarding it.
 - It registers the token with its `SecretRedactor` before handing it to
   git, so the token is replaced by `[redacted]` in every event, log line
   and frame it sends afterwards. The server registers it when the git host
   issues it. Both redact, so a token an agent prints never enters the
   history.
 - It keeps a credential in memory together with the `repoUrl` and the
-  `operation` of the request it answered, per session, and reuses it only
+  `operation` of the request it answered, per session, checkout and purpose, and reuses it only
   under `canReuseGitCredential`: git must ask about the same repository
   (`sameRepository`), for the same operation, and the credential must stay
   valid long enough (`isGitCredentialUsable`). Git asks its helper about

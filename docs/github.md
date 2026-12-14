@@ -280,16 +280,17 @@ enforced by the server; a runner is not trusted to apply any of them.
 1. **Who.** Only a runner token opens the route (a login cookie does not).
    The session must be attached to the sandbox of that token. Another
    sandbox's session, an unknown one and a malformed id get the same answer.
-2. **Which repository.** The server reads it from the session's project
-   row. The runner's URL is used for comparison, and another host or path
+2. **Which repository.** The server reads it from the session's repository
+   snapshot, or its saved primary URL for an older session. The runner's URL
+   is used for comparison, and another host or path
    is refused and audited. Reviewers and orchestrators follow the same
    rule. A project-less session can clone a public repository without
    managed credentials. A connection must serve the project's URL.
-3. **Which access.** One permission, on the repository's content: read to
-   fetch; write to push, for a worker session that has a branch. Never a
-   permission on pull requests, workflows or settings. The answer of the git
-   host client is checked once more before it leaves: anything but that one
-   permission is not handed out. When GitHub refuses the write token (an
+
+3. **Which access.** Git transport credentials have one permission, on the
+   repository's content: read to fetch and write to push, for a worker
+   session that has a branch. The server checks the returned permissions
+   before handing the token to the runner. When GitHub refuses the write token (an
    installation without write access to contents), the same request is
    answered with a read token, and the refusal is remembered for the
    repository for an hour (`isPushRefusalActive`). A worker, which asks for
@@ -300,10 +301,10 @@ enforced by the server; a runner is not trusted to apply any of them.
    server never answers a request with a token it issued before. A token
    one sandbox leaked or lost says nothing about the others, and revoking it
    on GitHub cuts nobody else off.
-5. **How often.** At most 10 requests per session reach GitHub in any 10
-   minutes (`GIT_CREDENTIAL_RATE_LIMIT`), both operations together, whatever
-   their outcome; and one `fresh` credential per session and operation per
-   minute. A refused request costs GitHub nothing and answers `rate_limited`
+5. **How often.** Each session can request at most 10 credentials per
+   repository and connection in any 10 minutes (`GIT_CREDENTIAL_RATE_LIMIT`),
+   and one `fresh` credential for each operation per minute. A refused request
+   costs GitHub nothing and answers `rate_limited`
    with the time to ask again. A runner keeps a credential for its hour, so
    it asks a few times an hour; the limit leaves room for a burst.
 6. **Recorded.** A row of `git_credential_issuances` is written before
@@ -340,6 +341,13 @@ credentials keep their original one-hour expiry.
 **What GitHub does not limit.** A token is bound to a repository, not to a
 branch: a worker's write token can push to any branch its repository lets
 the App push to. Protect the default branch on GitHub.
+
+Run `gh` from the checkout you want to inspect. The sandbox wrapper asks the
+runner for a read-only installation token scoped to that checkout, then sets
+the GitHub CLI token and host for that invocation. Operations that write via
+the API, including pull request creation, use the application's existing
+commands and permissions. Multi-repository sessions use the primary for the
+application's pull request workflow.
 
 ## Pull requests of sessions
 

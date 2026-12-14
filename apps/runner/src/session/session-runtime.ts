@@ -23,6 +23,7 @@ import {
   type OrchestratorToolOp,
   type OrchestratorToolResult,
   type RunnerCommand,
+  type ProjectRepository,
 } from '@app/protocol';
 import type { ArtifactUploads } from '../artifacts/uploads.js';
 import { AttachmentUnavailableError, type AttachmentDownloads } from '../attachments/downloads.js';
@@ -83,7 +84,7 @@ import {
 } from './event-bounds.js';
 import { admitTurn } from './turn-admission.js';
 import { agentInstructionsMarkdown, writeAgentInstructions } from './agent-instructions.js';
-import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
+import { diffWorkspaceFiles, snapshotWorkspaceFiles } from './turn-files.js';
 import { rememberWorkspace } from '../store/workspace-recovery.js';
 import {
   cloneFailureMessage,
@@ -271,7 +272,7 @@ export class SessionRuntime {
   private readonly ready: Promise<void>;
   private markReady!: () => void;
   /** Answers git's credential helper; null without {@link SessionGitDeps}. */
-  private readonly credentials: GitCredentialBroker | null;
+  private readonly credentials = new Map<string, GitCredentialBroker>();
   /** Review turns: the checkout before one, `submit_review` during one. */
   private readonly reviews: ReviewTurns;
   /** Whether this driver process has received the prior conversation excerpt. */
@@ -317,21 +318,40 @@ export class SessionRuntime {
       payloadBudget,
       log: deps.log,
     });
-    this.credentials =
-      deps.git === undefined
-        ? null
-        : new GitCredentialBroker({
-            sessionId: deps.store.sessionId,
-            repoUrl: session.repoUrl,
-            operation: () => (session.branch === undefined ? 'fetch' : 'push'),
-            serverUrl: deps.git.serverUrl,
-            runnerToken: deps.git.runnerToken,
-            registerSecret: (value) => {
-              secrets.add(value);
-            },
-            log: deps.log,
-            ...(deps.git.fetch === undefined ? {} : { fetch: deps.git.fetch }),
-          });
+  }
+
+  private broker(repositoryId?: string, cli?: 'github' | 'gitlab'): GitCredentialBroker | null {
+    const { git, log } = this.deps;
+    const { session } = this.store.state;
+    const repository =
+      repositoryId === undefined
+        ? session.repositories?.find(({ primary }) => primary)
+        : session.repositories?.find(({ id }) => id === repositoryId);
+    if (git === undefined || (repositoryId !== undefined && repository === undefined)) return null;
+    const key = `${repository?.id ?? 'legacy'}:${cli ?? 'git'}`;
+    const cached = this.credentials.get(key);
+    if (cached !== undefined) return cached;
+    const broker = new GitCredentialBroker({
+      sessionId: this.sessionId,
+      repoUrl: repository?.repoUrl ?? session.repoUrl,
+      operation: () => (cli !== undefined || session.branch === undefined ? 'fetch' : 'push'),
+      serverUrl: git.serverUrl,
+      runnerToken: git.runnerToken,
+      registerSecret: (value) => {
+        secrets.add(value);
+      },
+      log,
+      ...(repository === undefined ? {} : { repositoryId: repository.id }),
+      ...(cli === undefined ? {} : { cli }),
+      ...(git.fetch === undefined ? {} : { fetch: git.fetch }),
+    });
+    this.credentials.set(key, broker);
+    return broker;
+  }
+
+  private clearCredentials(): void {
+    for (const broker of this.credentials.values()) broker.clear();
+    this.credentials.clear();
   }
 
   /** The session's buffer. */
@@ -575,7 +595,7 @@ export class SessionRuntime {
         await this.loop;
         const { kind: _kind, sessionId: _sessionId, conversationContext, ...payload } = command;
         await this.closeAgent();
-        this.credentials?.clear();
+        this.clearCredentials();
         if (conversationContext !== undefined)
           state.session.conversationContext = conversationContext;
         else delete state.session.conversationContext;
@@ -1090,7 +1110,7 @@ export class SessionRuntime {
     this.haltAbort.abort();
     this.turn?.controller.abort();
     this.settlePullRequests({ kind: 'stopped' });
-    this.credentials?.clear();
+    this.clearCredentials();
     await this.ready;
     await this.loop;
     await this.closeAgent();
@@ -1137,7 +1157,7 @@ export class SessionRuntime {
     } else {
       const existing = workdir;
       await this.prepareInSandbox(() =>
-        this.prepareGit(existing, { checkoutBranch: !state.session.recoveredWorkspace }),
+        this.prepareWorkspaceGit(existing, !state.session.recoveredWorkspace),
       );
     }
     if (state.session.requireBranch === true && this.store.recovered.branchCreated === null) {
@@ -1187,40 +1207,53 @@ export class SessionRuntime {
     const signal = this.attachAbort.signal;
     const root = workspaceRoot(this.deps.dataDir);
     await mkdir(root, { recursive: true });
-    let workdir = root;
-    const repoUrl = state.session.repoUrl;
+    const { repoUrl, repositories, sharedWorkspace } = state.session;
     if (repoUrl === null) {
       await this.emit({
         type: 'workspace.ready',
         payload: { path: root, repoUrl: null, commit: null },
       });
-    } else {
-      await this.emit({ type: 'workspace.cloning', payload: { repoUrl } });
-      if (state.session.sharedWorkspace) {
-        const { workdir: linked, commit } = await prepareLinkedWorkspace(
-          this.deps.dataDir,
-          this.sessionId,
-          repoUrl,
-          signal,
-        );
-        await this.emit({ type: 'workspace.ready', payload: { path: linked, repoUrl, commit } });
-        await this.prepareGit(linked, { checkoutBranch: true });
-        return linked;
-      }
-      const target = join(root, repoDirName(repoUrl));
-      const { git } = this.deps;
-      const cloneConfig =
-        git !== undefined && usesCredentialHelper(repoUrl)
-          ? credentialHelperConfig(repoUrl, credentialHelperCommand(git.tools, this.sessionId))
-          : [];
+      return root;
+    }
+    const multiple = (repositories?.length ?? 0) > 1;
+    const checkouts =
+      multiple && repositories !== undefined
+        ? [...repositories].sort((a, b) => Number(b.primary) - Number(a.primary))
+        : [repositories?.find(({ primary }) => primary)];
+    const parent = sharedWorkspace ? join(root, '.sessions', this.sessionId) : root;
+    const workdir = multiple || sharedWorkspace ? parent : join(root, repoDirName(repoUrl));
+    let primaryCommit: string | null = null;
+    for (const checkout of checkouts) {
+      const url = checkout?.repoUrl ?? repoUrl;
+      const folder = multiple && checkout !== undefined ? checkout.folderName : repoDirName(url);
+      const target = multiple ? join(parent, folder) : workdir;
+      const helper = this.helperCommand(checkout?.id);
+      const defaultBranch =
+        checkout?.defaultBranchAuto === false ? checkout.defaultBranch : undefined;
+      await this.emit({ type: 'workspace.cloning', payload: { repoUrl: url } });
       try {
-        const commit = await cloneRepository(repoUrl, target, signal, cloneConfig);
-        workdir = target;
-        await this.emit({ type: 'workspace.ready', payload: { path: target, repoUrl, commit } });
+        const commit = sharedWorkspace
+          ? await prepareLinkedWorkspace(
+              join(root, folder),
+              target,
+              this.sessionId,
+              signal,
+              defaultBranch,
+            )
+          : await cloneRepository(
+              url,
+              target,
+              signal,
+              helper !== null && usesCredentialHelper(url)
+                ? credentialHelperConfig(url, helper)
+                : [],
+              defaultBranch,
+            );
+        if (checkout === undefined || checkout.primary) primaryCommit = commit;
       } catch (error) {
         if (signal.aborted) return null;
         this.agentFailure = truncate(
-          cloneFailureMessage(repoUrl, error, this.credentials?.denialReason),
+          cloneFailureMessage(url, error, this.broker(checkout?.id)?.denialReason),
         );
         this.deps.log.warn('Clone failed', { error: this.agentFailure });
         await this.emit({
@@ -1235,8 +1268,49 @@ export class SessionRuntime {
         return null;
       }
     }
-    if (workdir !== root) await this.prepareGit(workdir, { checkoutBranch: true });
+    await this.emit({
+      type: 'workspace.ready',
+      payload: { path: workdir, repoUrl, commit: primaryCommit },
+    });
+    await this.prepareWorkspaceGit(workdir, true);
     return workdir;
+  }
+
+  private helperCommand(repositoryId?: string): string | null {
+    const { git } = this.deps;
+    return git === undefined
+      ? null
+      : credentialHelperCommand(git.tools, this.sessionId, repositoryId);
+  }
+
+  private async prepareWorkspaceGit(workdir: string, checkoutBranch: boolean): Promise<void> {
+    const { session } = this.store.state;
+    const primary = session.repositories?.find((repository) => repository.primary);
+    if (session.repositories === undefined || session.repositories.length < 2) {
+      await this.prepareGit(workdir, { checkoutBranch }, primary);
+      return;
+    }
+    for (const repository of session.repositories) {
+      const directory = join(workdir, repository.folderName);
+      if (repository.primary) {
+        await this.prepareGit(directory, { checkoutBranch }, repository);
+        continue;
+      }
+      const signal = this.attachAbort.signal;
+      await configureRepository(directory, {
+        repoUrl: repository.repoUrl,
+        repositoryId: repository.id,
+        helperCommand: this.helperCommand(repository.id),
+        signal,
+      });
+      if (session.workdir === null && session.branch !== undefined) {
+        await checkoutSessionBranch(directory, {
+          branch: session.branch,
+          baseBranch: repository.defaultBranchAuto ? null : repository.defaultBranch,
+          signal,
+        });
+      }
+    }
   }
 
   /**
@@ -1253,7 +1327,7 @@ export class SessionRuntime {
     const { session } = this.store.state;
     const workdir = (session.workdir ??= workspaceRoot(this.deps.dataDir));
     await this.prepareInSandbox(() =>
-      this.prepareGit(workdir, { checkoutBranch: !session.recoveredWorkspace }),
+      this.prepareWorkspaceGit(workdir, !session.recoveredWorkspace),
     );
     void this.checkPush();
     if (
@@ -1288,8 +1362,13 @@ export class SessionRuntime {
    *
    * @param workdir - The agent's working directory.
    * @param options - Whether to check out the session's branch.
+   * @param primary - Snapshot entry of the primary checkout, when available.
    */
-  private async prepareGit(workdir: string, options: { checkoutBranch: boolean }): Promise<void> {
+  private async prepareGit(
+    workdir: string,
+    options: { checkoutBranch: boolean },
+    primary?: ProjectRepository,
+  ): Promise<void> {
     const { session } = this.store.state;
     const { recovered } = this.store;
     const signal = this.attachAbort.signal;
@@ -1298,10 +1377,8 @@ export class SessionRuntime {
     try {
       await configureRepository(workdir, {
         repoUrl: session.repoUrl,
-        helperCommand:
-          this.deps.git === undefined
-            ? null
-            : credentialHelperCommand(this.deps.git.tools, this.sessionId),
+        helperCommand: this.helperCommand(primary?.id),
+        ...(primary === undefined ? {} : { repositoryId: primary.id }),
         signal,
       });
     } catch (error) {
@@ -1490,12 +1567,19 @@ export class SessionRuntime {
    *
    * @param action - `get`, `store` or `erase`.
    * @param input - What git wrote to the helper.
+   * @param repositoryId - Checkout id from the session snapshot, when present.
+   * @param cli - Provider CLI requesting read-only API access.
    * @returns What the helper prints; nothing once the session stopped.
    */
-  async gitCredential(action: GitCredentialAction, input: string): Promise<ToolResponse> {
+  async gitCredential(
+    action: GitCredentialAction,
+    input: string,
+    repositoryId?: string,
+    cli?: 'github' | 'gitlab',
+  ): Promise<ToolResponse> {
     const none: ToolResponse = { exitCode: 0, stdout: '', stderr: '' };
-    if (this.credentials === null || this.stopped()) return none;
-    const stdout = await this.credentials.answer(action, input);
+    if (this.stopped() || (cli !== undefined && action !== 'get')) return none;
+    const stdout = (await this.broker(repositoryId, cli)?.answer(action, input)) ?? '';
     // The session may have stopped while the server answered.
     return this.stopped() ? none : { ...none, stdout };
   }
@@ -2057,7 +2141,7 @@ export class SessionRuntime {
     const shutdown = this.attachAbort.signal;
     const turnSignal = AbortSignal.any([signal, shutdown]);
     const workdir = state.session.workdir ?? workspaceRoot(this.deps.dataDir);
-    let before: string | null = null;
+    let before: ReadonlyMap<string, string> | null = null;
     const filesDeadlineMs = this.deps.turnFilesDeadlineMs;
     // A review turn starts with the checkout of the commit to review.
     const reviewProblem = await this.reviews.begin(turnId, prompt.source, turnSignal);
@@ -2099,7 +2183,13 @@ export class SessionRuntime {
             turnSignal,
           );
         }
-        before = await snapshotTurnFiles(workdir, turnSignal, filesDeadlineMs);
+        const repositories = state.session.repositories ?? [];
+        before = await snapshotWorkspaceFiles(
+          workdir,
+          repositories.length > 1 ? repositories.map(({ folderName }) => folderName) : [],
+          turnSignal,
+          filesDeadlineMs,
+        );
         const result = await this.runDriverTurn(agent, active, prompt, settings, attachments);
         stopReason = signal.aborted ? 'cancelled' : result.stopReason;
         usage = result.usage;
@@ -2135,18 +2225,14 @@ export class SessionRuntime {
     if (active.fatal === true) stopReason = 'error';
     active.redaction.finish(stopReason === 'end_turn');
     if (before !== null && !this.halted) {
-      const after = await snapshotTurnFiles(workdir, this.filesAbort.signal, filesDeadlineMs);
-      if (after !== null) {
-        const files = await diffTurnFiles(
-          workdir,
-          turnId,
-          before,
-          after,
-          this.filesAbort.signal,
-          filesDeadlineMs,
-        );
-        if (files !== null) await this.emitFilesChanged(files);
-      }
+      const files = await diffWorkspaceFiles(
+        workdir,
+        turnId,
+        before,
+        this.filesAbort.signal,
+        filesDeadlineMs,
+      );
+      if (files !== null) await this.emitFilesChanged(files);
     }
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
     // "Agent is browsing" turns off before the turn ends, and names it.
@@ -2608,7 +2694,7 @@ export class SessionRuntime {
     this.cue?.abort.abort();
     this.turn?.controller.abort();
     this.settlePullRequests({ kind: 'stopped' });
-    this.credentials?.clear();
+    this.clearCredentials();
     await this.ready;
     await this.loop;
     await this.closeAgent();
@@ -2750,7 +2836,7 @@ export class SessionRuntime {
     this.haltAbort.abort();
     this.turn?.controller.abort();
     this.settlePullRequests({ kind: 'stopped' });
-    this.credentials?.clear();
+    this.clearCredentials();
     void this.closeAgent();
     void this.deps.browser?.sessionClosing();
     this.deps.onStorageFailed?.(this.sessionId);

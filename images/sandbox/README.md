@@ -95,10 +95,12 @@ volumes whenever the image runs without the provider's mount.
 
 Nothing secret is in the image or its build arguments. The runner token (and,
 from M8, agent credentials) reach the container only as environment variables
-set by the server at creation. Git credentials never reach the environment or
-the volume: git asks the runner through its credential helper, and the runner
-keeps the short-lived token in its process memory (see the runner's README,
-"Git").
+set by the server at creation. Git transport credentials go through the
+runner's credential helper, which keeps the short-lived token in process
+memory. The pinned `gh` and `glab` clients use scoped read credentials in a
+single invocation's environment. Their output is redacted before it reaches
+the agent. See [GitHub](../../docs/github.md#credentials-for-sandboxes) and
+[GitLab](../../docs/gitlab.md#credentials-for-sandboxes).
 
 ## Known limitations
 

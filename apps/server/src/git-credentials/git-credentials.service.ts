@@ -17,7 +17,9 @@ import {
   grantableRepositoryAccess,
   hasSourceControlCapability,
   isTerminalSessionStatus,
+  type ProjectRepository,
   pushCredentialFailureScope,
+  sameRepository,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -50,7 +52,7 @@ import {
 import { SourceControlSecrets } from '../source-control/source-control-secrets.js';
 
 /**
- * Most credentials the server asks of the git host for one session within
+ * Most credentials the server asks of one connection for a session's repository within
  * {@link GIT_CREDENTIAL_RATE_WINDOW_MS}, both operations together.
  *
  * @remarks
@@ -176,10 +178,33 @@ interface PreparedIssuance {
   organizationId: string;
   /** Repository of the session row, as the first serving connection names it. */
   repository: { owner: string; name: string };
+  /** The selected checkout's default branch, if snapshotted. */
+  defaultBranch: string | null;
   /** Access to the repository's content `decideGitCredential` allowed. */
   access: 'read' | 'write';
   /** The connections that may serve the repository, best first (never empty). */
   servings: SourceControlServing[];
+}
+
+function requestedRepository(
+  session: { repo_url: string | null; repository_snapshot: ProjectRepository[] | null },
+  repositoryId: string | undefined,
+): { url: string | null; connectionId: string | null; defaultBranch: string | null } | null {
+  const repositories = session.repository_snapshot ?? [];
+  const selected =
+    repositoryId === undefined
+      ? repositories.find(({ primary }) => primary)
+      : repositories.find(({ id }) => id === repositoryId);
+  if (selected === undefined) {
+    return repositoryId === undefined
+      ? { url: session.repo_url, connectionId: null, defaultBranch: null }
+      : null;
+  }
+  return {
+    url: selected.repoUrl,
+    connectionId: selected.connectionId,
+    defaultBranch: selected.defaultBranch,
+  };
 }
 
 /** A credential and the access it carries, from one connection. */
@@ -315,7 +340,7 @@ export class GitCredentialsService {
     }
     let answer: GitCredentialResponse;
     try {
-      answer = this.checked(request.requestId, served.credential, served.access);
+      answer = this.checked(request.requestId, served.credential, served.access, request.cli);
     } catch (error) {
       const refusal = error instanceof GitCredentialRefusal ? error : refusalOfGitHostError(error);
       await this.db.transaction().execute(async (tx) => {
@@ -413,6 +438,7 @@ export class GitCredentialsService {
           prepared.organizationId,
           prepared.issuanceId,
           prepared.access,
+          prepared.defaultBranch,
           request,
           fields,
         );
@@ -448,6 +474,7 @@ export class GitCredentialsService {
    * @param organizationId - The organization granting access.
    * @param issuanceId - The request's row of `git_credential_issuances`.
    * @param asked - The access `decideGitCredential` allowed.
+   * @param defaultBranch - Default branch of the selected repository snapshot.
    * @param request - The runner's request.
    * @param fields - Log fields of the request.
    * @returns The credential and its access.
@@ -460,6 +487,7 @@ export class GitCredentialsService {
     organizationId: string,
     issuanceId: string,
     asked: 'read' | 'write',
+    defaultBranch: string | null,
     request: GitCredentialRequest,
     fields: Record<string, unknown>,
   ): Promise<IssuedCredential> {
@@ -473,10 +501,17 @@ export class GitCredentialsService {
     }
     const repository = { owner: serving.repository.owner, name: serving.repository.name };
     const pushRefused =
-      asked === 'write' && (await isPushRefused(this.db, provider.connectionId, repository));
+      (asked === 'write' || request.cli === 'gitlab') &&
+      (await isPushRefused(this.db, provider.connectionId, repository));
     const access = grantableRepositoryAccess(asked, provider, { pushRefused });
     const credentials = provider.credentials;
     if (access === null || credentials === null) throw new GitCredentialRefusal('not_configured');
+    if (request.cli === 'gitlab' && (pushRefused || !provider.has('repository_push')))
+      throw new GitCredentialRefusal(
+        'not_configured',
+        null,
+        'This GitLab connection cannot issue confined project API credentials',
+      );
     const { found, assertCovered } = await this.registry.resolveGranted(serving, organizationId);
     const canonical = { owner: found.owner, name: found.name, id: found.id };
     const ask = (
@@ -487,38 +522,56 @@ export class GitCredentialsService {
       credentials.issueRepositoryCredential({
         repository: canonical,
         authorizeRepository: assertCovered,
-        permissions: { contents: level },
+        permissions: {
+          contents: level,
+          ...(request.cli === 'github' ? { pullRequests: 'read' } : {}),
+        },
+        ...(request.cli === 'gitlab' ? { gitLabReadApi: true } : {}),
         fresh: request.fresh,
         exclusive: true,
         signal,
         ...(rotate === null ? {} : { rotate }),
       });
     try {
-      if (access === 'read') return { credential: await ask('read'), access };
+      if (access === 'read' && request.cli !== 'gitlab')
+        return { credential: await ask('read'), access };
       // One deadline for the waits (a slot, as a bounded number of issuances
       // hold a database connection at once, and the session's lock) and for
       // the provider's answer.
       const deadline = Date.now() + GIT_CREDENTIAL_ISSUE_TIMEOUT_MS;
       const signal = () => AbortSignal.timeout(Math.max(1, deadline - Date.now()));
-      const project = await this.db
-        .selectFrom('sessions')
-        .innerJoin('projects', 'projects.id', 'sessions.project_id')
-        .select('projects.default_branch')
-        .where('sessions.id', '=', sessionId)
-        .executeTakeFirstOrThrow();
-      const layers = await this.policies.layers(this.db, organizationId);
-      const refusal = await workerReviewRefusal(
-        layers,
-        provider,
-        canonical,
-        project.default_branch,
-        signal(),
-      );
-      if (refusal !== null) throw new GitCredentialRefusal('forbidden', null, refusal);
+      if (access === 'write') {
+        const baseBranch =
+          defaultBranch ??
+          (
+            await this.db
+              .selectFrom('sessions')
+              .innerJoin('projects', 'projects.id', 'sessions.project_id')
+              .select('projects.default_branch')
+              .where('sessions.id', '=', sessionId)
+              .executeTakeFirstOrThrow()
+          ).default_branch;
+        const layers = await this.policies.layers(this.db, organizationId);
+        const refusal = await workerReviewRefusal(
+          layers,
+          provider,
+          canonical,
+          baseBranch,
+          signal(),
+        );
+        if (refusal !== null) throw new GitCredentialRefusal('forbidden', null, refusal);
+      }
       return await this.revocations.issueExclusive(
-        { sessionId, connectionId: provider.connectionId, issuanceId, deadline },
+        {
+          sessionId,
+          connectionId: provider.connectionId,
+          issuanceId,
+          deadline,
+          providerProjectId: found.id,
+          operation: request.operation,
+        },
         async (rotate) => ({
-          credential: await ask('write', rotate, signal()),
+          credential: await ask(access, rotate, signal()),
           access,
         }),
       );
@@ -571,17 +624,33 @@ export class GitCredentialsService {
     const known = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
-      .select(['sessions.repo_url', 'projects.organization_id', 'sessions.project_id'])
+      .select([
+        'sessions.repo_url',
+        'sessions.repository_snapshot',
+        'projects.organization_id',
+        'sessions.project_id',
+      ])
       .where('sessions.id', '=', sessionId)
       .where('sessions.sandbox_id', '=', sandboxId)
       .where((eb) =>
         projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
       )
       .executeTakeFirst();
+    const checkout = known === undefined ? null : requestedRepository(known, request.repositoryId);
     const servings =
-      known?.repo_url == null
+      known === undefined ||
+      checkout?.url == null ||
+      (request.repositoryId !== undefined &&
+        checkout.connectionId === null &&
+        (known.repository_snapshot?.length ?? 0) > 1) ||
+      !sameRepository(checkout.url, request.repoUrl)
         ? []
-        : await this.registry.forRepository(known.repo_url, known.organization_id);
+        : (
+            await this.registry.forRepository(checkout.url, known.organization_id, request.cli)
+          ).filter(
+            ({ provider }) =>
+              checkout.connectionId === null || provider.connectionId === checkout.connectionId,
+          );
     return this.db.transaction().execute(async (tx) => {
       if (known?.organization_id != null) {
         // The visibility and organization-member writers lock this row before
@@ -607,6 +676,7 @@ export class GitCredentialsService {
           'sessions.role',
           'sessions.branch',
           'sessions.repo_url',
+          'sessions.repository_snapshot',
           'projects.organization_id',
         ])
         .where('sessions.id', '=', sessionId)
@@ -619,28 +689,42 @@ export class GitCredentialsService {
       // One answer for "no such session" and "another sandbox's session".
       if (session === undefined) throw new GitCredentialRefusal('not_found');
       if (session.project_id === null) throw new GitCredentialRefusal('not_configured');
+      const current = requestedRepository(session, request.repositoryId);
       const decision = decideGitCredential(
         {
           status: session.status,
           role: session.role,
-          repoUrl: session.repo_url,
+          repoUrl: current?.url ?? null,
           branch: session.branch,
         },
         request,
       );
       if (!decision.allowed) throw new GitCredentialRefusal(decision.code);
+      if (request.cli !== undefined && request.operation !== 'fetch')
+        throw new GitCredentialRefusal('forbidden');
       // Serve the repository snapshotted by the session through a connection on that host.
       if (
         session.project_id !== known?.project_id ||
-        session.repo_url !== known.repo_url ||
+        current?.url !== checkout?.url ||
+        current?.connectionId !== checkout?.connectionId ||
         session.organization_id !== known.organization_id ||
         session.organization_id === null ||
-        session.repo_url === null
+        current?.url == null
       )
         throw new GitCredentialRefusal('not_configured');
       const head = servings[0];
       if (head === undefined) {
-        const records = rankRecords(session.repo_url, await this.registry.connections(tx));
+        if (
+          request.repositoryId !== undefined &&
+          current.connectionId === null &&
+          (session.repository_snapshot?.length ?? 0) > 1
+        )
+          throw new GitCredentialRefusal('not_configured', null, undefined, 'connection_missing');
+        const records = rankRecords(current.url, await this.registry.connections(tx)).filter(
+          ({ record }) =>
+            (current.connectionId === null || current.connectionId === record.id) &&
+            (request.cli === undefined || request.cli === record.provider),
+        );
         let reason: GitCredentialError['reason'] = 'grant_missing';
         if (records.length === 0) reason = 'connection_missing';
         else if (
@@ -655,6 +739,7 @@ export class GitCredentialsService {
         throw new GitCredentialRefusal('not_configured', null, undefined, reason);
       }
       const repository = { owner: head.repository.owner, name: head.repository.name };
+      const repositoryName = `${repository.owner}/${repository.name}`;
 
       // One request of a session at a time: the counts below and the row
       // inserted after them cannot interleave with another request's.
@@ -667,6 +752,8 @@ export class GitCredentialsService {
           .select('created_at')
           .where('session_id', '=', session.id)
           .where('operation', '=', request.operation)
+          .where('repository', '=', repositoryName)
+          .where('connection_id', '=', head.provider.connectionId)
           .where('fresh', '=', true)
           // A failed one may be asked again: the session limit bounds those.
           .where('outcome', '!=', 'failed')
@@ -688,6 +775,8 @@ export class GitCredentialsService {
           eb.fn.min('created_at').as('oldest'),
         ])
         .where('session_id', '=', session.id)
+        .where('repository', '=', repositoryName)
+        .where('connection_id', '=', head.provider.connectionId)
         .where('created_at', '>', ago(GIT_CREDENTIAL_RATE_WINDOW_MS))
         .executeTakeFirstOrThrow();
       if (Number(recent.count) >= GIT_CREDENTIAL_RATE_LIMIT) {
@@ -712,7 +801,7 @@ export class GitCredentialsService {
           organization_id: session.organization_id,
           git_host: head.provider.provider,
           connection_id: head.provider.connectionId,
-          repository: `${repository.owner}/${repository.name}`,
+          repository: repositoryName,
           operation: request.operation,
           access: decision.access,
           fresh: request.fresh,
@@ -726,6 +815,7 @@ export class GitCredentialsService {
         sessionId: session.id,
         organizationId: session.organization_id,
         repository,
+        defaultBranch: current.defaultBranch,
         access: decision.access,
         servings,
       };
@@ -738,6 +828,7 @@ export class GitCredentialsService {
    * @param requestId - The request's correlation id.
    * @param credential - The credential of the git host client.
    * @param access - Access that was asked.
+   * @param cli - CLI given read-only API access, if any.
    * @returns The answer of the route.
    * @throws GitCredentialRefusal `internal` when the credential carries
    *   anything but the access asked on the repository's content, and
@@ -749,11 +840,17 @@ export class GitCredentialsService {
     requestId: string,
     credential: RepositoryCredential,
     access: 'read' | 'write',
+    cli: GitCredentialRequest['cli'],
   ): GitCredentialResponse {
     const granted = Object.entries(credential.permissions).filter(
       ([, level]) => level !== undefined,
     );
-    if (granted.length !== 1 || credential.permissions.contents !== access) {
+    const githubCli = cli === 'github';
+    if (
+      granted.length !== (githubCli ? 2 : 1) ||
+      credential.permissions.contents !== access ||
+      (githubCli && credential.permissions.pullRequests !== 'read')
+    ) {
       throw new GitCredentialRefusal('internal');
     }
     const expiry = credential.expiresAt.getTime();
@@ -846,7 +943,10 @@ export async function settleIssuance(
   issuanceId: string,
   result: IssuanceResult,
 ): Promise<IssuanceSettlement> {
-  if (result.outcome !== 'issued' || result.access !== 'write') {
+  if (
+    result.outcome !== 'issued' ||
+    (result.access !== 'write' && result.credential.providerToken?.kind !== 'project_access_token')
+  ) {
     return db.transaction().execute((tx) => settleIn(tx, revocations, issuanceId, result));
   }
   try {

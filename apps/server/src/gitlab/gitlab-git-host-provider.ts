@@ -257,7 +257,7 @@ export class GitLabGitHostProvider implements GitHostProvider {
         'A GitLab sandbox credential carries repository contents only',
       );
     }
-    if (contents === 'write' && this.pushConfinement === null) {
+    if ((contents === 'write' || request.gitLabReadApi === true) && this.pushConfinement === null) {
       throw new GitHostError(
         'forbidden',
         'GitLab cannot confine a push credential to one project for this connection',
@@ -280,7 +280,7 @@ export class GitLabGitHostProvider implements GitHostProvider {
     request.authorizeRepository?.(repository);
     const now = this.now();
     const expiresAt = new Date(now + GITLAB_SANDBOX_TOKEN_LIFETIME_MS);
-    if (contents === 'read') {
+    if (contents === 'read' && request.gitLabReadApi !== true) {
       const created = parseGitLab(
         DeployTokenSchema,
         await this.write('POST', `/projects/${projectId}/deploy_tokens`, signal, {
@@ -314,7 +314,12 @@ export class GitLabGitHostProvider implements GitHostProvider {
       issued = await this.rotateProjectToken(projectId, request.rotate, expiry.date, signal);
       rotated = issued !== null;
     }
-    issued ??= await this.createProjectToken(projectId, expiry.date, signal);
+    issued ??= await this.createProjectToken(
+      projectId,
+      expiry.date,
+      signal,
+      request.gitLabReadApi === true,
+    );
     this.registerSecret(issued.token, expiry.expiresAt);
     if (this.pushConfinement === 'external_bot') {
       await this.confineBot(projectId, issued, rotated, expiry.expiresAt, signal);
@@ -324,7 +329,7 @@ export class GitLabGitHostProvider implements GitHostProvider {
       token: issued.token,
       expiresAt,
       repository,
-      permissions: { contents: 'write' },
+      permissions: { contents },
       providerToken: {
         kind: 'project_access_token',
         projectId,
@@ -772,7 +777,7 @@ export class GitLabGitHostProvider implements GitHostProvider {
   }
 
   /**
-   * Creates a push token (`write_repository`, Developer).
+   * Creates a Git token or a read-only API token whose bot is confined to the project.
    *
    * @remarks
    * GitLab's documentation describes this endpoint with personal access
@@ -783,20 +788,22 @@ export class GitLabGitHostProvider implements GitHostProvider {
    * @param projectId - The project's numeric id.
    * @param date - GitLab expiry date.
    * @param signal - Abort signal.
+   * @param readApi - Use Reporter access with `read_api` and `read_repository`.
    * @returns The token, its id and its bot user's id.
    */
   private async createProjectToken(
     projectId: string,
     date: string,
     signal: AbortSignal | undefined,
+    readApi = false,
   ): Promise<z.output<typeof ProjectAccessTokenSchema>> {
     try {
       return parseGitLab(
         ProjectAccessTokenSchema,
         await this.write('POST', `/projects/${projectId}/access_tokens`, signal, {
           name: tokenName(),
-          scopes: ['write_repository'],
-          access_level: DEVELOPER_ACCESS_LEVEL,
+          scopes: readApi ? ['read_api', 'read_repository'] : ['write_repository'],
+          access_level: readApi ? 20 : DEVELOPER_ACCESS_LEVEL,
           expires_at: date,
         }),
         'project access token',

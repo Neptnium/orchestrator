@@ -114,6 +114,10 @@ export type ToolRequest =
       action: string;
       /** What git wrote to the helper's standard input. */
       input: string;
+      /** Checkout id from the session's immutable repository list. */
+      repositoryId?: string;
+      /** Read-only API credential for the provider's CLI. */
+      cli?: 'github' | 'gitlab';
     }
   | {
       /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */
