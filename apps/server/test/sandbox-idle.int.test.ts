@@ -34,7 +34,7 @@ import {
   waitFor,
   waitForSandboxStart,
 } from './harness.js';
-import { createProject } from './settings-harness.js';
+import { createProject as createSettingsProject } from './settings-harness.js';
 
 const provider = new StubSandboxProvider();
 const runners: FakeRunner[] = [];
@@ -99,12 +99,10 @@ async function attached(name: string, choice: Partial<CreateSessionRequest> = {}
   const oldToken = provider.tokenOf(sandboxId);
   const runner = new FakeRunner(servers[0]!.url, sandboxId, oldToken);
   runners.push(runner);
-  await runner.connect([], [
-    'sandbox.sleep',
-    'command.receipts',
-    SHARED_SANDBOX_CAPABILITY,
-    'agent_host',
-  ]);
+  await runner.connect(
+    [],
+    ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY, 'agent_host'],
+  );
   await runner.nextCommand('session.attach');
   await runner.emit(session.id, 2, [
     {
@@ -211,11 +209,13 @@ it.each([
 ])(
   'checks the recorded $recorded mode on wake after the project switches to $updated',
   async ({ recorded, updated, expected }) => {
-    const project = await createProject(api);
+    const project = await createSettingsProject(api);
     const projectPath = `/api/projects/${project.id}`;
     const policyPath = `/api/organizations/${project.organizationId}/policies`;
     await api.json('PATCH', projectPath, { settings: { agentExecutionMode: recorded } });
-    const { id, sandboxId } = await asleep('execution mode policy on wake', { projectId: project.id });
+    const { id, sandboxId } = await asleep('execution mode policy on wake', {
+      projectId: project.id,
+    });
     await api.json('PATCH', projectPath, { settings: { agentExecutionMode: updated } });
     await api.json('PUT', policyPath, { allowedAgentExecutionModes: ['in_sandbox'] });
     try {

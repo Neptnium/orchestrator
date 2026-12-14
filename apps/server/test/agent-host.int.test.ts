@@ -6,7 +6,15 @@ import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { type EventsPage, type SessionDetail, type SessionEvent } from '@app/protocol';
+import {
+  AGENT_CREDENTIAL_KEY_ENV,
+  SHARED_SANDBOX_CAPABILITY,
+  runnerResourcesPath,
+  type AgentAccount,
+  type EventsPage,
+  type SessionDetail,
+  type SessionEvent,
+} from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AgentCredentialsService } from '../src/agent-credentials/agent-credentials.service.js';
@@ -19,12 +27,14 @@ import { FakeModelApi } from './fake-model-api.js';
 import {
   ApiClient,
   createTestDatabase,
+  FakeRunner,
   startTestServer,
   StubSandboxProvider,
   testConfig,
   waitFor,
   waitForSandboxStart,
 } from './harness.js';
+import { createProject } from './settings-harness.js';
 
 const provider = new StubSandboxProvider();
 const token = randomBytes(32).toString('hex');
@@ -185,8 +195,12 @@ function sandbox(sandboxId: string) {
     .executeTakeFirstOrThrow();
 }
 
-async function attached(name: string, driver: 'fake' | 'claude-code' = 'fake') {
-  const result = await api.json<SessionDetail>('POST', '/api/sessions', { name, driver });
+async function attached(name: string, driver: 'fake' | 'claude-code' = 'fake', accountId?: string) {
+  const result = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name,
+    driver,
+    accountId,
+  });
   const sandboxId = result.sandboxId!;
   await waitForSandboxStart(api, result.id);
   const dir = await mkdtemp(join(scratch, 'sandbox-'));
@@ -206,6 +220,73 @@ async function approve(id: string, requestId: string) {
 async function tick() {
   await Promise.all(servers.map((server) => server.app.get(SandboxesService).monitorTick()));
 }
+
+it('keeps hosted shared sandboxes subject to hardening, resources and capacity limits', async () => {
+  const project = await createProject(api);
+  const projectPath = `/api/projects/${project.id}`;
+  const policyPath = `/api/organizations/${project.organizationId}/policies`;
+  const instancePolicyPath = '/api/settings/policy-defaults';
+  const limits = { cpus: 0.75, memoryBytes: 1024 ** 3 };
+  await api.json('PATCH', projectPath, { settings: { sandboxResources: limits } });
+  await api.json('PUT', policyPath, { requireHardenedSandbox: true });
+  await api.json('PUT', instancePolicyPath, { sandboxConcurrency: { perUser: 1 } });
+  try {
+    const body = { name: 'Hosted shared sandbox', projectId: project.id, driver: 'fake' };
+    const source = await api.json<SessionDetail>('POST', '/api/sessions', body);
+    const sandboxId = source.sandboxId!;
+    await waitForSandboxStart(api, source.id);
+    const spec = provider.specs.get(sandboxId)!;
+    expect(spec).toMatchObject({ profile: 'hardened', resources: limits });
+    expect(spec.env[AGENT_CREDENTIAL_KEY_ENV]).toBeUndefined();
+    expect(spec.agentHome).toBeUndefined();
+
+    const runnerToken = provider.tokenOf(sandboxId);
+    const runner = new FakeRunner(servers[0]!.url, sandboxId, runnerToken);
+    cleanups.push(() => runner.close());
+    await runner.connect([], [SHARED_SANDBOX_CAPABILITY, 'agent_host']);
+    expect(await runner.nextCommand('session.attach')).toMatchObject({
+      sessionId: source.id,
+      agentExecutionMode: 'agent_host',
+    });
+    await runner.emit(source.id, 2, [
+      {
+        type: 'session.ready',
+        payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 'test' },
+      },
+    ]);
+    await event(source.id, 'session.ready');
+
+    const userCapped = await api.request('POST', '/api/sessions', body);
+    expect(userCapped.status).toBe(429);
+    expect(await userCapped.json()).toMatchObject({ code: 'quota_exhausted', scope: 'member' });
+    const join = { ...body, name: 'Hosted sibling', shareSandboxWithSessionId: source.id };
+    const sibling = await api.json<SessionDetail>('POST', '/api/sessions', join);
+    expect(sibling.sandboxId).toBe(sandboxId);
+    expect(await runner.nextCommand('session.attach')).toMatchObject({
+      sessionId: sibling.id,
+      agentExecutionMode: 'agent_host',
+      sharedWorkspace: true,
+    });
+
+    const resources = await fetch(servers[0]!.url + runnerResourcesPath(source.id), {
+      headers: { authorization: `Bearer ${runnerToken}` },
+    });
+    expect(resources.status).toBe(200);
+    expect(await resources.json()).toMatchObject({ limits });
+
+    await api.json('PUT', instancePolicyPath, { sandboxConcurrency: { perProject: 1 } });
+    const projectCapped = await api.request('POST', '/api/sessions', body);
+    expect(projectCapped.status).toBe(429);
+    expect(await projectCapped.json()).toMatchObject({ code: 'quota_exhausted', scope: 'project' });
+    await api.json('PATCH', projectPath, { settings: { agentExecutionMode: 'in_sandbox' } });
+    const mixed = await api.request('POST', '/api/sessions', join);
+    expect(mixed.status).toBe(409);
+    expect(await mixed.text()).toContain('different agent execution mode');
+  } finally {
+    await api.json('PUT', instancePolicyPath, {});
+    await api.json('PUT', policyPath, {});
+  }
+});
 
 it('routes workspace tools across two gateway replicas', async () => {
   const hostedListMs: number[] = [];
@@ -387,7 +468,16 @@ it('refuses unsupported real drivers in agent host mode', async () => {
 });
 
 it('issues a Claude model credential only for a live hosted turn lease', async () => {
-  const { id, sandboxId } = await attached('Experimental Claude credential', 'claude-code');
+  const account = await api.json<AgentAccount>('POST', '/api/agent-accounts', {
+    agent: 'claude-code',
+    secret: ['sk', 'ant', `api03-Dummy${randomBytes(24).toString('hex')}`].join('-'),
+  });
+  const { id, sandboxId } = await attached(
+    'Experimental Claude credential',
+    'claude-code',
+    account.id,
+  );
+  expect(provider.specs.get(sandboxId)?.agentHome).toBeUndefined();
   const current = await sandbox(sandboxId);
   await prompt(id, 'Use the hosted credential');
   const turn = await waitFor(
