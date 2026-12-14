@@ -28,7 +28,7 @@ const hubs = new WeakMap<QueryClient, ProjectStreamHub>();
  * the login page, which unmounts every subscriber and so closes the
  * streams); a changed archived count refreshes the archived session list;
  * the project of each snapshot and `project` frame replaces the cached
- * project list entry and detail.
+ * project list entry and detail and refreshes the repository list.
  *
  * @param queryClient - The app's query client.
  * @param options - Hub options, used only when the hub is created (tests).
@@ -57,6 +57,10 @@ export function projectStreamHub(
         queryClient.setQueriesData<Project[]>({ queryKey: projectKeys.list }, (list) =>
           list?.map((entry) => (entry.id === project.id ? project : entry)),
         );
+        const repositories = projectKeys.repositories(project.id);
+        if (queryClient.getQueryState(repositories) !== undefined) {
+          void queryClient.invalidateQueries({ queryKey: repositories });
+        }
       },
       ...options,
     });

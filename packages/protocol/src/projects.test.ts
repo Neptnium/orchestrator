@@ -4,6 +4,7 @@ import {
   CreateProjectRequestSchema,
   DEFAULT_BRANCH_PREFIX,
   defaultProjectColor,
+  defaultWorkspaceFolder,
   GitBranchNameSchema,
   MAX_SESSION_SLUG_LENGTH,
   PROJECT_COLORS,
@@ -17,6 +18,7 @@ import {
   sessionSlug,
   UpdateProjectRequestSchema,
   workerBranchName,
+  WorkspaceFolderNameSchema,
 } from './index.js';
 
 const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';
@@ -68,6 +70,35 @@ describe('project schemas', () => {
     expect(UpdateProjectRequestSchema.parse({ archived: true })).toEqual({ archived: true });
     expect(UpdateProjectRequestSchema.parse({ repoUrl: REPO, name: 'x' })).toEqual({ name: 'x' });
     expect(UpdateProjectRequestSchema.safeParse({ branchPrefix: 'Bad' }).success).toBe(false);
+  });
+
+  it('uses the single primary checkout for the compatibility fields', () => {
+    const repositories = [
+      { repoUrl: REPO, primary: false },
+      { repoUrl: 'https://git.example.com/team/api', primary: true, defaultBranch: 'trunk' },
+    ];
+    const request = { name: 'Two repositories', repositories };
+    expect(CreateProjectRequestSchema.parse(request)).toMatchObject({
+      repoUrl: repositories[1]?.repoUrl,
+      defaultBranch: 'trunk',
+      repositories,
+    });
+    expect(CreateProjectRequestSchema.safeParse({ ...request, repoUrl: REPO }).success).toBe(false);
+    expect(
+      CreateProjectRequestSchema.safeParse({
+        ...request,
+        repositories: [{ ...repositories[0], primary: false }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('derives safe workspace folders from repository names', () => {
+    expect(defaultWorkspaceFolder('group/subgroup/api-service')).toBe('api-service');
+    expect(defaultWorkspaceFolder('group/.')).toBe('repository');
+    expect(defaultWorkspaceFolder('weird repo.')).toBe('weird-repo');
+    for (const unsafe of ['..', '.git', '/absolute', 'folder/child', 'folder\\child']) {
+      expect(WorkspaceFolderNameSchema.safeParse(unsafe).success).toBe(false);
+    }
   });
 
   it('accepts a project id or "none" as scope', () => {

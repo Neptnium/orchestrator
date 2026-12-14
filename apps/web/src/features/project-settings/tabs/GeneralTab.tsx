@@ -127,8 +127,7 @@ function NameRow({ project }: RowProps) {
 }
 
 /**
- * "Repository": the URL every session clones; read-only (another
- * repository is another project).
+ * Shows the current primary URL. Changes are made in Repositories.
  *
  * @param props - The project.
  * @returns The row.

@@ -28,6 +28,7 @@ export const projectKeys = {
   listFor: (id: string | null | undefined) =>
     id === undefined ? (['projects', 'list'] as const) : (['projects', 'list', id] as const),
   project: (projectId: string) => ['projects', 'detail', projectId] as const,
+  repositories: (projectId: string) => ['projects', 'repositories', projectId] as const,
   sessions: (scope: ProjectScope) => ['projects', 'sessions', scope] as const,
   archived: ['projects', 'archived'] as const,
   drivers: ['projects', 'drivers'] as const,

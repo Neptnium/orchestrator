@@ -17,6 +17,7 @@ import {
   type GitCredentialResponse,
   type Me,
   type Project,
+  type ProjectRepository,
   runnerGitCredentialPath,
   type SessionDetail,
   WorkspaceFileSchema,
@@ -478,14 +479,43 @@ describe('git credentials on a server with a GitHub App', () => {
     });
   });
 
+  it('uses the existing session repository after the project promotes a new primary', async () => {
+    const multiRepositoryProject = await api.json<Project>('POST', '/api/projects', {
+      name: 'Promotion credential scope',
+      repositories: [
+        { repoUrl: WIDGETS_URL, primary: true, defaultBranch: 'main' },
+        { repoUrl: GADGETS_URL, primary: false, defaultBranch: 'main' },
+      ],
+    });
+    const from = await attached({ name: 'Before promotion', projectId: multiRepositoryProject.id });
+    const path = `/api/projects/${multiRepositoryProject.id}/repositories`;
+    const repositories = await api.json<ProjectRepository[]>('GET', path);
+    const secondary = repositories.find((repository) => repository.repoUrl === GADGETS_URL);
+    if (secondary === undefined) throw new Error('Expected the secondary checkout');
+    await api.json('PATCH', `${path}/${secondary.id}`, { primary: true });
+    expect(
+      await api.json<Project>('GET', `/api/projects/${multiRepositoryProject.id}`),
+    ).toMatchObject({
+      repoUrl: GADGETS_URL,
+    });
+
+    for (const operation of ['fetch', 'push']) {
+      const original = await credential(from, { operation, repoUrl: WIDGETS_URL });
+      expect(original.status).toBe(200);
+      const issued = GitCredentialResponseSchema.parse(original.body);
+      expect(fake.tokens.find((token) => token.token === issued.token)).toMatchObject({
+        repositoryIds: [widgets.id],
+      });
+      const promoted = await credential(from, { operation, repoUrl: GADGETS_URL });
+      expect(GitCredentialErrorSchema.parse(promoted.body)).toMatchObject({
+        statusCode: 403,
+        code: 'repository_mismatch',
+      });
+    }
+  });
+
   it('refuses a credential for another repository, whatever names it', async () => {
     const from = await worker('other repositories');
-    // A previous session snapshot cannot select another repository, even
-    // when the same App installation can serve that repository.
-    await query(database.url, 'update sessions set repo_url = $1 where id = $2', [
-      GADGETS_URL,
-      from.session.id,
-    ]);
     const issuedBefore = fake.tokens.length;
     const mismatches = [
       // Another repository of the same installation.

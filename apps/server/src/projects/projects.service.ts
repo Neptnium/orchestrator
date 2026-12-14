@@ -18,9 +18,16 @@ import {
 } from '../organizations/organization-access.js';
 import { projectMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import {
   applyProjectSettingsPatch,
+  type AddProjectRepository,
   type Board,
   buildBoard,
   type CreateProjectRequestSchema,
@@ -29,10 +36,13 @@ import {
   MAX_AUDIT_METADATA_LIST_LENGTH,
   type Project,
   type ProjectAccess,
+  type ProjectRepository,
+  type ProjectRepositoryOption,
   type Me,
   projectInitial,
   type UpdateProjectRequestSchema,
   type UpdateProjectAccess,
+  type UpdateProjectRepository,
 } from '@app/protocol';
 import { sql, type UpdateObject } from 'kysely';
 import type { z } from 'zod';
@@ -40,7 +50,7 @@ import { AutomationSchedules } from '../automations/automation-schedules.service
 import { type AuditEntry, insertAuditEvent, userActor } from '../audit/audit-record.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { Database, ProjectRow } from '../db/schema.js';
 import {
   ProjectSettingsService,
@@ -54,6 +64,16 @@ import { SourceControlRegistry } from '../source-control/source-control-registry
 import { lockOrganization } from '../organizations/organizations.service.js';
 import { DefaultBranchResolver } from './default-branch.js';
 import { toProject } from './mappers.js';
+import {
+  insertProjectRepository,
+  lookupRepositoryBranch,
+  prepareProjectRepository,
+  projectRepositories,
+  projectRepositoryOptions,
+  requireUniqueFolder,
+  syncPrimaryBranch,
+  toProjectRepository,
+} from './project-repositories.js';
 
 /** Order of project names: ignores case and accents, like a person reading the list. */
 const NAME_ORDER = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
@@ -116,7 +136,27 @@ export class ProjectsService {
   async create(actor: Me, request: z.output<typeof CreateProjectRequestSchema>): Promise<Project> {
     const organizationId = selectedOrganization(actor, request.organizationId);
     if (organizationId === null) throw organizationError('not_found');
-    const defaultBranch = request.defaultBranch ?? (await this.branches.resolve(request.repoUrl));
+    requireAction(await organizationActor(this.db, organizationId, actor), 'project.create');
+    const repositories: ProjectRepository[] = [];
+    for (const input of request.repositories ?? [
+      {
+        repoUrl: request.repoUrl,
+        primary: true,
+        ...(request.defaultBranch === undefined ? {} : { defaultBranch: request.defaultBranch }),
+      },
+    ]) {
+      const repository = await prepareProjectRepository(
+        this.sourceControl,
+        this.branches,
+        organizationId,
+        input,
+        input.primary,
+      );
+      requireUniqueFolder(repositories, repository.folderName);
+      repositories.push(repository);
+    }
+    const primary = repositories.find((repository) => repository.primary);
+    if (primary === undefined) throw new BadRequestException('Choose a primary repository');
     const row = await this.db.transaction().execute(async (tx) => {
       await lockOrganization(tx, organizationId);
       requireAction(await organizationActor(tx, organizationId, actor), 'project.create');
@@ -128,9 +168,9 @@ export class ProjectsService {
           owner_id: actor.id,
           visibility: request.visibility ?? 'public',
           name: request.name,
-          repo_url: request.repoUrl,
-          default_branch: defaultBranch,
-          default_branch_auto: request.defaultBranch === undefined,
+          repo_url: primary.repoUrl,
+          default_branch: primary.defaultBranch,
+          default_branch_auto: primary.defaultBranchAuto,
           branch_prefix: request.branchPrefix,
           color: request.color ?? defaultProjectColor(request.name),
           initial: request.initial ?? projectInitial(request.name),
@@ -138,6 +178,8 @@ export class ProjectsService {
         })
         .returningAll()
         .executeTakeFirstOrThrow();
+      for (const repository of repositories)
+        await insertProjectRepository(tx, project.id, repository);
       await tx
         .insertInto('project_members')
         .values({
@@ -151,6 +193,194 @@ export class ProjectsService {
     });
     this.bus.publish('project.changed', { projectId: row.id });
     return this.oneWithSourceControl(toProject(row));
+  }
+
+  /**
+   * Lists known, granted repository choices for project creation.
+   * @param user - Authenticated account.
+   * @param requestedOrganizationId - Organization filter, if supplied.
+   * @returns Connections visible to the project creator and their repository choices.
+   */
+  async repositoryOptions(
+    user: Me,
+    requestedOrganizationId?: string,
+  ): Promise<ProjectRepositoryOption[]> {
+    const organizationId = selectedOrganization(user, requestedOrganizationId);
+    if (organizationId === null) throw organizationError('not_found');
+    requireAction(await organizationActor(this.db, organizationId, user), 'project.create');
+    return projectRepositoryOptions(this.db, this.sourceControl, organizationId);
+  }
+
+  /**
+   * Lists checkout settings for a visible project.
+   * @param user - Authenticated account.
+   * @param projectId - Project in scope.
+   * @returns The project's repositories, primary first.
+   */
+  async repositories(user: Me, projectId: string): Promise<ProjectRepository[]> {
+    await this.requireOwned(user, projectId);
+    return projectRepositories(this.db, projectId);
+  }
+
+  /**
+   * Adds a secondary checkout. The project lock serializes folder assignment.
+   * @param user - Authenticated account.
+   * @param projectId - Project in scope.
+   * @param input - New repository configuration.
+   * @returns The added repository.
+   */
+  async addRepository(
+    user: Me,
+    projectId: string,
+    input: AddProjectRepository,
+  ): Promise<ProjectRepository> {
+    requireAction(await projectActor(this.db, projectId, user), 'project.settings.edit');
+    const project = await this.requireOwned(user, projectId);
+    const repository = await prepareProjectRepository(
+      this.sourceControl,
+      this.branches,
+      project.organization_id,
+      input,
+      false,
+    );
+    await this.db.transaction().execute(async (tx) => {
+      await this.lockRepositoryProject(tx, user, projectId);
+      requireUniqueFolder(await projectRepositories(tx, projectId), repository.folderName);
+      await insertProjectRepository(tx, projectId, repository);
+      await this.recordRepositoryChange(tx, projectId);
+    });
+    this.bus.publish('project.changed', { projectId });
+    return repository;
+  }
+
+  /**
+   * Updates checkout settings and, when requested, atomically switches the primary.
+   * @param user - Authenticated account.
+   * @param projectId - Project in scope.
+   * @param repositoryId - Repository within the project.
+   * @param input - Checkout changes.
+   * @returns The updated repository.
+   */
+  async updateRepository(
+    user: Me,
+    projectId: string,
+    repositoryId: string,
+    input: UpdateProjectRepository,
+  ): Promise<ProjectRepository> {
+    requireAction(await projectActor(this.db, projectId, user), 'project.settings.edit');
+    const project = await this.requireOwned(user, projectId);
+    let remoteDefault: string | null = null;
+    if (input.defaultBranch === null) {
+      const stored = await this.db
+        .selectFrom('project_repositories')
+        .selectAll()
+        .where('project_id', '=', projectId)
+        .where('id', '=', repositoryId)
+        .executeTakeFirst();
+      if (stored === undefined) throw new NotFoundException('Project repository not found');
+      remoteDefault = await lookupRepositoryBranch(
+        this.sourceControl,
+        this.branches,
+        project.organization_id,
+        stored.repo_url,
+        stored.connection_id,
+      );
+    }
+    const updated = await this.db.transaction().execute(async (tx) => {
+      await this.lockRepositoryProject(tx, user, projectId);
+      const repositories = await projectRepositories(tx, projectId);
+      const current = repositories.find((repository) => repository.id === repositoryId);
+      if (current === undefined) throw new NotFoundException('Project repository not found');
+      const folderName = input.folderName ?? current.folderName;
+      requireUniqueFolder(
+        repositories.filter(({ id }) => id !== repositoryId),
+        folderName,
+      );
+      if (input.primary === true && !current.primary) {
+        await tx
+          .updateTable('project_repositories')
+          .set({ is_primary: false })
+          .where('project_id', '=', projectId)
+          .where('is_primary', '=', true)
+          .execute();
+      }
+      const row = await tx
+        .updateTable('project_repositories')
+        .set({
+          folder_name: folderName,
+          default_branch: input.defaultBranch ?? remoteDefault ?? current.defaultBranch,
+          default_branch_auto:
+            input.defaultBranch === undefined
+              ? current.defaultBranchAuto
+              : input.defaultBranch === null,
+          is_primary: current.primary || input.primary === true,
+        })
+        .where('id', '=', repositoryId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await this.recordRepositoryChange(tx, projectId, row.is_primary ? row : undefined);
+      return toProjectRepository(row);
+    });
+    this.bus.publish('project.changed', { projectId });
+    return updated;
+  }
+
+  /**
+   * Removes a secondary checkout. At least the primary always remains.
+   * @param user - Authenticated account.
+   * @param projectId - Project in scope.
+   * @param repositoryId - Repository within the project.
+   */
+  async removeRepository(user: Me, projectId: string, repositoryId: string): Promise<void> {
+    await this.db.transaction().execute(async (tx) => {
+      await this.lockRepositoryProject(tx, user, projectId);
+      const repository = await tx
+        .selectFrom('project_repositories')
+        .select('is_primary')
+        .where('project_id', '=', projectId)
+        .where('id', '=', repositoryId)
+        .executeTakeFirst();
+      if (repository === undefined) throw new NotFoundException('Project repository not found');
+      if (repository.is_primary)
+        throw new ConflictException('Choose another primary repository before removing this one');
+      await tx.deleteFrom('project_repositories').where('id', '=', repositoryId).execute();
+      await this.recordRepositoryChange(tx, projectId);
+    });
+    this.bus.publish('project.changed', { projectId });
+  }
+
+  private async recordRepositoryChange(
+    tx: Tx,
+    projectId: string,
+    primary?: Pick<ProjectRow, 'repo_url' | 'default_branch' | 'default_branch_auto'>,
+  ): Promise<void> {
+    await tx
+      .updateTable('projects')
+      .set({
+        ...(primary === undefined
+          ? {}
+          : {
+              repo_url: primary.repo_url,
+              default_branch: primary.default_branch,
+              default_branch_auto: primary.default_branch_auto,
+            }),
+        // The stream compares serialized project payloads with millisecond precision.
+        updated_at: sql<Date>`greatest(clock_timestamp(), updated_at + interval '1 millisecond')`,
+      })
+      .where('id', '=', projectId)
+      .execute();
+  }
+
+  private async lockRepositoryProject(tx: Tx, user: Me, projectId: string): Promise<void> {
+    const locked = await tx
+      .selectFrom('projects')
+      .select('id')
+      .where('id', '=', projectId)
+      .where(projectMembership(user.id))
+      .forUpdate()
+      .executeTakeFirst();
+    if (locked === undefined) throw new NotFoundException('Project not found');
+    requireAction(await projectActor(tx, projectId, user), 'project.settings.edit');
   }
 
   /**
@@ -363,8 +593,25 @@ export class ProjectsService {
     request: z.output<typeof UpdateProjectRequestSchema>,
   ): Promise<Project> {
     const current = await this.requireOwned(actor, projectId);
+    const primary =
+      request.defaultBranchAuto === true
+        ? await this.db
+            .selectFrom('project_repositories')
+            .select(['id', 'repo_url', 'connection_id'])
+            .where('project_id', '=', projectId)
+            .where('is_primary', '=', true)
+            .executeTakeFirst()
+        : undefined;
     const head =
-      request.defaultBranchAuto === true ? await this.branches.lookup(current.repo_url) : null;
+      request.defaultBranchAuto === true
+        ? await lookupRepositoryBranch(
+            this.sourceControl,
+            this.branches,
+            current.organization_id,
+            primary?.repo_url ?? current.repo_url,
+            primary?.connection_id ?? null,
+          )
+        : null;
     const row = await this.db.transaction().execute(async (tx) => {
       if (request.archived !== undefined) await this.schedules.lock(tx);
       const locked = await tx
@@ -383,7 +630,15 @@ export class ProjectsService {
       }
       if (request.defaultBranchAuto !== undefined) {
         changes.default_branch_auto = request.defaultBranchAuto;
-        if (head !== null) changes.default_branch = head;
+        if (head !== null && locked.repo_url === (primary?.repo_url ?? current.repo_url)) {
+          const currentPrimary = await tx
+            .selectFrom('project_repositories')
+            .select('id')
+            .where('project_id', '=', projectId)
+            .where('is_primary', '=', true)
+            .executeTakeFirst();
+          if (currentPrimary?.id === primary?.id) changes.default_branch = head;
+        }
       }
       if (request.branchPrefix !== undefined) changes.branch_prefix = request.branchPrefix;
       if (request.color !== undefined) changes.color = request.color;
@@ -443,6 +698,9 @@ export class ProjectsService {
         .where('id', '=', projectId)
         .returningAll()
         .executeTakeFirstOrThrow();
+      if (request.defaultBranch !== undefined || request.defaultBranchAuto !== undefined) {
+        await syncPrimaryBranch(tx, updated);
+      }
       if (request.archived !== undefined) {
         await this.schedules.syncProject(tx, projectId, updated.archived_at !== null);
       }

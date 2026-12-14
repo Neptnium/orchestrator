@@ -31,7 +31,9 @@ import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import type { ProjectRow, SandboxRow } from '../db/schema.js';
 import { effectiveEnvironment } from '../environment/environment-store.js';
 import { DefaultBranchResolver } from '../projects/default-branch.js';
+import { lookupRepositoryBranch, syncPrimaryBranch } from '../projects/project-repositories.js';
 import { readDriverCatalog } from '../sessions/drivers.js';
+import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import {
   initialSessionAutomation,
   type SessionAgentFields,
@@ -114,6 +116,7 @@ export class ProjectSettingsService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(DefaultBranchResolver) private readonly branches: DefaultBranchResolver,
+    @Inject(SourceControlRegistry) private readonly sourceControl: SourceControlRegistry,
   ) {}
 
   /**
@@ -195,9 +198,9 @@ export class ProjectSettingsService {
    * created from it.
    *
    * @remarks
-   * One HTTPS request (`DefaultBranchResolver.lookup`), outside any
-   * transaction. When the remote cannot be read, the project keeps its
-   * branch. Publishes `project.changed` when the branch moved.
+   * Looks up the repository on its serving connection or by public HTTPS,
+   * outside any transaction. When the remote cannot be read, the project
+   * keeps its branch. Publishes `project.changed` when the branch moved.
    *
    * @param ownerId - The project's owner; another user's project is ignored.
    * @param projectId - Project id.
@@ -205,21 +208,47 @@ export class ProjectSettingsService {
   async refreshDefaultBranch(ownerId: string, projectId: string): Promise<void> {
     const project = await this.db
       .selectFrom('projects')
-      .select(['repo_url', 'default_branch', 'default_branch_auto'])
-      .where('id', '=', projectId)
+      .leftJoin('project_repositories as primary', (join) =>
+        join.onRef('primary.project_id', '=', 'projects.id').on('primary.is_primary', '=', true),
+      )
+      .select([
+        'projects.repo_url',
+        'projects.default_branch',
+        'projects.default_branch_auto',
+        'projects.organization_id',
+        'primary.connection_id',
+        'primary.id as primary_id',
+      ])
+      .where('projects.id', '=', projectId)
       .where(projectMembership(ownerId))
       .executeTakeFirst();
     if (project?.default_branch_auto !== true) return;
-    const head = await this.branches.lookup(project.repo_url);
+    const head = await lookupRepositoryBranch(
+      this.sourceControl,
+      this.branches,
+      project.organization_id,
+      project.repo_url,
+      project.connection_id,
+    );
     if (head === null || head === project.default_branch) return;
-    const updated = await this.db
-      .updateTable('projects')
-      .set({ default_branch: head, updated_at: sql<Date>`now()` })
-      .where('id', '=', projectId)
-      .where('default_branch_auto', '=', true)
-      .where('default_branch', '!=', head)
-      .executeTakeFirst();
-    if (updated.numUpdatedRows > 0n) this.bus.publish('project.changed', { projectId });
+    const updated = await this.db.transaction().execute(async (tx) => {
+      const row = await tx
+        .updateTable('projects')
+        .set({ default_branch: head, updated_at: sql<Date>`now()` })
+        .where('id', '=', projectId)
+        .where('repo_url', '=', project.repo_url)
+        .where('default_branch_auto', '=', true)
+        .where('default_branch', '!=', head)
+        .where(
+          sql<boolean>`(select id from project_repositories where project_id = projects.id and is_primary)
+          is not distinct from ${project.primary_id}::uuid`,
+        )
+        .returning(['id', 'default_branch', 'default_branch_auto'])
+        .executeTakeFirst();
+      if (row !== undefined) await syncPrimaryBranch(tx, row);
+      return row;
+    });
+    if (updated !== undefined) this.bus.publish('project.changed', { projectId });
   }
 
   /**

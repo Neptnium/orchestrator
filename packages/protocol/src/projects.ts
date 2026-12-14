@@ -5,7 +5,7 @@ import { ProjectSourceControlSchema } from './source-control.js';
 import { ProjectVisibilitySchema } from './project-access.js';
 
 /*
- * Projects: a repository and its settings. Sessions belong to a project, or
+ * Projects: repositories and their settings. Sessions belong to a project, or
  * to none (project-less chats).
  */
 
@@ -38,6 +38,87 @@ export const GitBranchNameSchema = z
         .every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock')),
     'Invalid branch name',
   );
+
+/** A workspace folder is one safe path segment. */
+export const WorkspaceFolderNameSchema = z
+  .string()
+  .trim()
+  .max(80)
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$/, 'Enter a single folder name');
+
+/**
+ * Derives a workspace folder from the last component of a repository name.
+ * @param fullName - Repository name, optionally with its namespace.
+ * @returns A folder name that passes {@link WorkspaceFolderNameSchema}.
+ */
+export function defaultWorkspaceFolder(fullName: string): string {
+  const name = fullName.split('/').at(-1) ?? '';
+  return (
+    name
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .slice(0, 80)
+      .replace(/\.+$/, '') || 'repository'
+  );
+}
+
+/** A repository attached to a project, also stored in new session snapshots. */
+export const ProjectRepositorySchema = z.object({
+  id: IdSchema,
+  /** Null for a URL without an explicitly selected source control connection. */
+  connectionId: IdSchema.nullable(),
+  repoUrl: z.string(),
+  fullName: z.string(),
+  defaultBranch: z.string(),
+  defaultBranchAuto: z.boolean(),
+  folderName: WorkspaceFolderNameSchema,
+  primary: z.boolean(),
+});
+
+/** A project's repository and workspace configuration. */
+export type ProjectRepository = z.infer<typeof ProjectRepositorySchema>;
+
+/** Repository list, with the primary first. */
+export const ProjectRepositoryListSchema = z.array(ProjectRepositorySchema);
+
+/** Adds a repository. Omit the branch to use the remote default. */
+export const AddProjectRepositorySchema = z.object({
+  repoUrl: RepoUrlSchema,
+  connectionId: IdSchema.nullable().optional(),
+  defaultBranch: GitBranchNameSchema.optional(),
+  folderName: WorkspaceFolderNameSchema.optional(),
+});
+
+/** Body of `POST /api/projects/:id/repositories`. */
+export type AddProjectRepository = z.input<typeof AddProjectRepositorySchema>;
+
+/** Changes the checkout or promotes a repository to primary. A null branch restores auto. */
+export const UpdateProjectRepositorySchema = z
+  .strictObject({
+    defaultBranch: GitBranchNameSchema.nullable().optional(),
+    folderName: WorkspaceFolderNameSchema.optional(),
+    primary: z.literal(true).optional(),
+  })
+  .refine(hasDefinedField, 'Nothing to update');
+
+/** Body of `PATCH /api/projects/:id/repositories/:repositoryId`. */
+export type UpdateProjectRepository = z.input<typeof UpdateProjectRepositorySchema>;
+
+/** Connections and known granted repository names available to a project creator. */
+export const ProjectRepositoryOptionListSchema = z.array(
+  z.object({
+    connectionId: IdSchema,
+    displayName: z.string(),
+    repositoryOrigin: z.url(),
+    repositories: z.array(z.string()),
+  }),
+);
+
+/** One connection in the project repository picker. */
+export type ProjectRepositoryOption = z.infer<typeof ProjectRepositoryOptionListSchema>[number];
+
+/** Project route for repository choices scoped to the current or requested organization. */
+export const PROJECT_REPOSITORY_OPTIONS_PATH = '/api/projects/repository-options';
 
 /**
  * Schema of the prefix of worker branches (`<prefix>/<name>/root`).
@@ -83,7 +164,7 @@ export const ProjectInitialSchema = z
 export const ProjectSchema = z.object({
   id: IdSchema,
   name: z.string(),
-  /** Repository every session of the project clones. */
+  /** Deprecated compatibility URL of the primary entry in the project repository list. */
   repoUrl: z.string(),
   /** Branch pull requests target and new worker branches start from, for example `main`. */
   defaultBranch: z.string(),
@@ -151,16 +232,48 @@ export type ProjectList = z.infer<typeof ProjectListSchema>;
  * `organizationId` names, else to the caller's current organization; the
  * caller needs the `project.create` action there (`AUTHORIZATION_MATRIX`).
  */
-export const CreateProjectRequestSchema = z.object({
-  organizationId: IdSchema.optional(),
-  visibility: ProjectVisibilitySchema.optional(),
-  name: ProjectNameSchema,
-  repoUrl: RepoUrlSchema,
-  defaultBranch: GitBranchNameSchema.optional(),
-  branchPrefix: BranchPrefixSchema.default(DEFAULT_BRANCH_PREFIX),
-  color: ProjectColorSchema.optional(),
-  initial: ProjectInitialSchema.optional(),
-});
+export const CreateProjectRequestSchema = z
+  .object({
+    organizationId: IdSchema.optional(),
+    visibility: ProjectVisibilitySchema.optional(),
+    name: ProjectNameSchema,
+    repoUrl: RepoUrlSchema.optional(),
+    defaultBranch: GitBranchNameSchema.optional(),
+    repositories: z
+      .array(AddProjectRepositorySchema.extend({ primary: z.boolean() }))
+      .min(1)
+      .optional(),
+    branchPrefix: BranchPrefixSchema.default(DEFAULT_BRANCH_PREFIX),
+    color: ProjectColorSchema.optional(),
+    initial: ProjectInitialSchema.optional(),
+  })
+  .transform((input, ctx) => {
+    if (input.repositories === undefined && input.repoUrl !== undefined) {
+      return { ...input, repoUrl: input.repoUrl };
+    }
+    const primary = input.repositories?.filter((repository) => repository.primary) ?? [];
+    const [main] = primary;
+    if (main === undefined || primary.length !== 1) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [input.repositories === undefined ? 'repoUrl' : 'repositories'],
+        message: 'Choose exactly one primary repository',
+      });
+      return z.NEVER;
+    }
+    if (
+      (input.repoUrl !== undefined && input.repoUrl !== main.repoUrl) ||
+      (input.defaultBranch !== undefined && input.defaultBranch !== main.defaultBranch)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['repositories'],
+        message: 'Use the primary repository URL and branch',
+      });
+      return z.NEVER;
+    }
+    return { ...input, repoUrl: main.repoUrl, defaultBranch: main.defaultBranch };
+  });
 
 /** Body of `POST /api/projects`. */
 export type CreateProjectRequest = z.input<typeof CreateProjectRequestSchema>;
@@ -169,8 +282,8 @@ export type CreateProjectRequest = z.input<typeof CreateProjectRequestSchema>;
  * Schema of `PATCH /api/projects/:id`: the fields to change, at least one.
  *
  * @remarks
- * The repository cannot change: its sessions, branches and pull requests
- * belong to it (create another project instead). `archived` sets or clears
+ * Repository membership and the primary are managed by the repository routes.
+ * `archived` sets or clears
  * `archivedAt`. A `defaultBranch` fixes the branch (`defaultBranchAuto`
  * becomes false); `defaultBranchAuto: true` makes the project follow the
  * remote again (the server reads its `HEAD` at once), so the two together

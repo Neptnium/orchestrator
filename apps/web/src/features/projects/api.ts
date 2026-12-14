@@ -2,22 +2,30 @@ import {
   DriverInfoSchema,
   ProjectAccessSchema,
   ProjectListSchema,
+  PROJECT_REPOSITORY_OPTIONS_PATH,
+  ProjectRepositoryListSchema,
+  ProjectRepositoryOptionListSchema,
+  ProjectRepositorySchema,
   ProjectSchema,
   SessionDetailSchema,
   SessionSummarySchema,
   type CreateProjectRequest,
+  type AddProjectRepository,
   type CreateSessionRequest,
   type DriverInfo,
   type Project,
   type ProjectAccess,
   type ProjectScope,
+  type ProjectRepository,
+  type ProjectRepositoryOption,
   type SessionDetail,
   type SessionSummary,
   type UpdateProjectRequest,
   type UpdateProjectAccess,
+  type UpdateProjectRepository,
   type UpdateSessionRequest,
 } from '@app/protocol';
-import { apiJson } from '../../lib/http';
+import { apiJson, apiVoid } from '../../lib/http';
 
 /*
  * Project routes of the REST API, and the session routes the sidebar uses
@@ -40,6 +48,77 @@ const DriverListSchema = DriverInfoSchema.array();
  */
 function projectPath(scope: ProjectScope, suffix = ''): string {
   return `/api/projects/${encodeURIComponent(scope)}${suffix}`;
+}
+
+/**
+ * Lists known repository choices for project creation and settings.
+ * @param organizationId - Organization to scope the choices to.
+ * @returns The connections and their known repositories.
+ */
+export function fetchProjectRepositoryOptions(
+  organizationId?: string,
+): Promise<ProjectRepositoryOption[]> {
+  const search = organizationId === undefined ? '' : `?${new URLSearchParams({ organizationId })}`;
+  return apiJson(
+    'GET',
+    `${PROJECT_REPOSITORY_OPTIONS_PATH}${search}`,
+    ProjectRepositoryOptionListSchema,
+  );
+}
+
+/**
+ * Lists the project's checkout settings.
+ * @param projectId - Project id.
+ * @returns Primary first, then the remaining repositories.
+ */
+export function fetchProjectRepositories(projectId: string): Promise<ProjectRepository[]> {
+  return apiJson('GET', projectPath(projectId, '/repositories'), ProjectRepositoryListSchema);
+}
+
+/**
+ * Adds a checkout to a project.
+ * @param projectId - Project id.
+ * @param input - New repository.
+ * @returns The new checkout.
+ */
+export function addProjectRepository(
+  projectId: string,
+  input: AddProjectRepository,
+): Promise<ProjectRepository> {
+  return apiJson('POST', projectPath(projectId, '/repositories'), ProjectRepositorySchema, input);
+}
+
+/**
+ * Changes a repository's workspace settings or promotes it to primary.
+ * @param projectId - Project id.
+ * @param repositoryId - Repository id.
+ * @param input - Checkout changes.
+ * @returns The updated checkout.
+ */
+export function updateProjectRepository(
+  projectId: string,
+  repositoryId: string,
+  input: UpdateProjectRepository,
+): Promise<ProjectRepository> {
+  return apiJson(
+    'PATCH',
+    projectPath(projectId, `/repositories/${encodeURIComponent(repositoryId)}`),
+    ProjectRepositorySchema,
+    input,
+  );
+}
+
+/**
+ * Removes a secondary checkout.
+ * @param projectId - Project id.
+ * @param repositoryId - Repository id.
+ * @returns When removal completes.
+ */
+export function removeProjectRepository(projectId: string, repositoryId: string): Promise<void> {
+  return apiVoid(
+    'DELETE',
+    projectPath(projectId, `/repositories/${encodeURIComponent(repositoryId)}`),
+  );
 }
 
 /**

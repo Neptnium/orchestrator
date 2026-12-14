@@ -1,4 +1,4 @@
-import type { ResourceRequestState } from '@app/protocol';
+import type { ProjectRepository, ResourceRequestState } from '@app/protocol';
 import type { DataExport, DataRetention } from '@app/protocol';
 import type { AuditEventsTable } from '../audit/audit-tables.js';
 import type {
@@ -192,7 +192,7 @@ export interface ProjectsTable {
   owner_id: string;
   visibility: Generated<ProjectVisibility>;
   name: string;
-  /** Repository every session of the project clones; never changes. */
+  /** Deprecated compatibility URL of the current primary repository. */
   repo_url: string;
   default_branch: string;
   /** Whether `default_branch` follows the repository's `HEAD` ("auto" on the General tab). */
@@ -206,6 +206,21 @@ export interface ProjectsTable {
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;
   archived_at: NullableTimestamp;
+}
+
+/** Table `project_repositories`, the repositories and checkout settings of a project. */
+export interface ProjectRepositoriesTable {
+  id: string;
+  project_id: string;
+  /** Connections may be environment-managed or removed after attachment. */
+  connection_id: string | null;
+  repo_url: string;
+  full_name: string;
+  default_branch: string;
+  default_branch_auto: boolean;
+  folder_name: string;
+  is_primary: boolean;
+  created_at: GeneratedTimestamp;
 }
 
 /** Table `project_members`, recording explicit access within the organization. */
@@ -428,6 +443,8 @@ export interface SessionsTable {
   /** Organization agent instructions captured when this session first starts. */
   agent_instructions: Generated<string>;
   repo_url: string | null;
+  /** Repository list captured at creation or a dormant orchestrator's first start. */
+  repository_snapshot: ColumnType<ProjectRepository[] | null, string | undefined, string | null>;
   model: Generated<string | null>;
   model_gateway_api: Generated<ModelGatewayApi | null>;
   effort: Generated<AgentEffort | null>;
@@ -1233,6 +1250,7 @@ export interface Database extends NotificationTables {
   repository_grants: RepositoryGrantsTable;
   repository_grant_migration: RepositoryGrantMigrationTable;
   projects: ProjectsTable;
+  project_repositories: ProjectRepositoriesTable;
   project_members: ProjectMembersTable;
   auth_sessions: AuthSessionsTable;
   preview_signing_key: PreviewSigningKeyTable;

@@ -9,7 +9,12 @@ import {
   type Project,
   type ProjectVisibility,
 } from '@app/protocol';
-import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseMutationResult,
+} from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { flushSync } from 'react-dom';
 import { useRef, useState, type RefObject, type SubmitEvent } from 'react';
@@ -19,7 +24,8 @@ import { cx } from '../../ui/cx';
 import { Modal } from '../../ui/Modal';
 import { TextField } from '../../ui/TextField';
 import { useCurrentOrganization } from '../organizations/access';
-import { createProject } from './api';
+import { createProject, fetchProjectRepositoryOptions } from './api';
+import { EMPTY_REPOSITORY_DRAFT, RepositoryFields, repositoryRequest } from './RepositoryFields';
 import { ProjectAvatar } from './ProjectAvatar';
 import { ProjectVisibilityField } from './ProjectVisibilityField';
 import { projectKeys } from './queries';
@@ -37,13 +43,12 @@ const COLOR_NAMES: Readonly<Record<(typeof PROJECT_COLORS)[number], string>> = {
 };
 
 /** Fields of the form that can show an error. */
-type Field = 'name' | 'repoUrl' | 'defaultBranch' | 'branchPrefix';
+type Field = 'name' | 'repositories' | 'branchPrefix';
 
 /** Message of each field's validation error. */
 const FIELD_ERRORS: Readonly<Record<Field, string>> = {
   name: `Enter a name (up to ${MAX_PROJECT_NAME_LENGTH} characters).`,
-  repoUrl: 'Enter a public https git URL without credentials.',
-  defaultBranch: 'Use letters, digits, ".", "_", "-" and "/" (no "..", no leading "-").',
+  repositories: 'Enter a valid repository URL or full name, branch, and workspace folder.',
   branchPrefix: 'Use lowercase letters, digits and inner "-" (up to 32 characters).',
 };
 
@@ -80,21 +85,31 @@ interface CreateProjectFormProps {
  */
 function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormProps) {
   const [name, setName] = useState('');
-  const [repoUrl, setRepoUrl] = useState('');
-  const [defaultBranch, setDefaultBranch] = useState('');
+  const [repositories, setRepositories] = useState([{ id: 0, draft: EMPTY_REPOSITORY_DRAFT }]);
+  const [primaryId, setPrimaryId] = useState(0);
+  const nextId = useRef(1);
+  const organizationId = useCurrentOrganization()?.id;
+  const { data: options = [] } = useQuery({
+    queryKey: ['project-repository-options', organizationId],
+    queryFn: () => fetchProjectRepositoryOptions(organizationId),
+    enabled: organizationId !== undefined,
+    retry: false,
+  });
   const [branchPrefix, setBranchPrefix] = useState(DEFAULT_BRANCH_PREFIX);
   const [pickedColor, setPickedColor] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<ProjectVisibility>('public');
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
+  const [repositoryErrorId, setRepositoryErrorId] = useState<number>();
   const color = pickedColor ?? defaultProjectColor(name.trim());
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const branch = defaultBranch.trim();
     const parsed = CreateProjectRequestSchema.safeParse({
       name,
-      repoUrl: repoUrl.trim(),
-      defaultBranch: branch === '' ? undefined : branch,
+      repositories: repositories.map(({ id, draft }) => ({
+        ...repositoryRequest(draft, options),
+        primary: id === primaryId,
+      })),
       branchPrefix: branchPrefix.trim(),
       color,
       ...(visibility === 'private' ? { visibility } : {}),
@@ -107,9 +122,14 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
           next[field as Field] = FIELD_ERRORS[field as Field];
         }
       }
+      const repositoryIndex = parsed.error.issues.find(({ path }) => path[0] === 'repositories')
+        ?.path[1];
       const form = event.currentTarget;
       flushSync(() => {
         setErrors(next);
+        setRepositoryErrorId(
+          typeof repositoryIndex === 'number' ? repositories[repositoryIndex]?.id : primaryId,
+        );
       });
       form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
       return;
@@ -149,52 +169,76 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
           className="min-w-0 flex-1 [&_input]:h-10"
         />
       </div>
+      <fieldset className="m-0 flex flex-col gap-3 border-0 p-0">
+        <legend className="mb-1.5 p-0 text-secondary font-medium text-ink-2">Repositories</legend>
+        {repositories.map(({ id, draft }) => (
+          <div key={id} className="flex flex-col gap-2 rounded-control border border-line p-3">
+            {repositories.length > 1 && (
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-secondary">
+                  <input
+                    type="radio"
+                    name="primary-repository"
+                    checked={id === primaryId}
+                    disabled={mutation.isPending}
+                    onChange={() => {
+                      setPrimaryId(id);
+                    }}
+                  />
+                  Primary repository
+                </label>
+                <Button
+                  variant="ghost"
+                  disabled={mutation.isPending}
+                  onClick={() => {
+                    const remaining = repositories.filter((repository) => repository.id !== id);
+                    setRepositories(remaining);
+                    if (id === primaryId && remaining[0] !== undefined)
+                      setPrimaryId(remaining[0].id);
+                  }}
+                >
+                  Remove
+                </Button>
+              </div>
+            )}
+            <RepositoryFields
+              draft={draft}
+              options={options}
+              disabled={mutation.isPending}
+              error={id === repositoryErrorId ? errors.repositories : undefined}
+              onChange={(value) => {
+                setRepositories((rows) =>
+                  rows.map((row) => (row.id === id ? { id, draft: value } : row)),
+                );
+              }}
+            />
+          </div>
+        ))}
+        <Button
+          variant="ghost"
+          disabled={mutation.isPending}
+          className="self-start"
+          onClick={() => {
+            const id = nextId.current++;
+            setRepositories((rows) => [...rows, { id, draft: EMPTY_REPOSITORY_DRAFT }]);
+          }}
+        >
+          Add repository
+        </Button>
+      </fieldset>
       <TextField
-        label="Repository"
-        required
-        type="url"
-        inputMode="url"
+        label="Branch prefix"
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}
-        placeholder="https://github.com/owner/repo.git"
-        hint="Public https URL. Every task clones it; it cannot change later."
-        value={repoUrl}
-        error={errors.repoUrl ?? null}
+        hint={`Tasks push to ${branchPrefix.trim() || '…'}/<task>/root.`}
+        value={branchPrefix}
+        error={errors.branchPrefix ?? null}
         onChange={(event) => {
-          setRepoUrl(event.target.value);
+          setBranchPrefix(event.target.value);
         }}
-        className="[&_input]:h-10"
+        className="[&_input]:h-10 [&_input]:font-code"
       />
-      <div className="grid grid-cols-2 gap-4 mobile:grid-cols-1">
-        <TextField
-          label="Default branch (optional)"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          placeholder="Read from the repository"
-          hint="Pull requests target it."
-          value={defaultBranch}
-          error={errors.defaultBranch ?? null}
-          onChange={(event) => {
-            setDefaultBranch(event.target.value);
-          }}
-          className="[&_input]:h-10 [&_input]:font-code"
-        />
-        <TextField
-          label="Branch prefix"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          hint={`Tasks push to ${branchPrefix.trim() || '…'}/<task>/root.`}
-          value={branchPrefix}
-          error={errors.branchPrefix ?? null}
-          onChange={(event) => {
-            setBranchPrefix(event.target.value);
-          }}
-          className="[&_input]:h-10 [&_input]:font-code"
-        />
-      </div>
       <ProjectVisibilityField
         value={visibility}
         onChange={setVisibility}

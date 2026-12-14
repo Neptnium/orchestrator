@@ -167,7 +167,67 @@ it('backfills the activity and repairs old stop and permission projections', asy
   const remaining = Object.keys(migrations)
     .filter((key) => key > name)
     .sort();
-  expect(await migrateToLatest(db)).toEqual(remaining);
+  const repositoryMigration = '0905-project-repositories';
+  const earlierMigrations = Object.fromEntries(
+    Object.entries(migrations).filter(([key]) => key < repositoryMigration),
+  );
+  const beforeRepositories = new Migrator({
+    db,
+    provider: { getMigrations: () => Promise.resolve(earlierMigrations) },
+  });
+  expect((await beforeRepositories.migrateToLatest()).error).toBeUndefined();
+  const projectId = randomUUID();
+  const repoUrl = 'https://example.com/acme/legacy.git';
+  const organization = await db
+    .selectFrom('organization_members')
+    .select('organization_id')
+    .where('user_id', '=', ownerId)
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto('projects')
+    .values({
+      id: projectId,
+      owner_id: ownerId,
+      organization_id: organization.organization_id,
+      name: 'Existing project',
+      repo_url: repoUrl,
+      default_branch: 'trunk',
+      default_branch_auto: true,
+      branch_prefix: 'orch',
+      color: '#ffffff',
+      initial: 'E',
+      archived_at: null,
+    })
+    .execute();
+  await db
+    .updateTable('sessions')
+    .set({ repo_url: repoUrl })
+    .where('id', '=', ids[0] ?? '')
+    .execute();
+  expect(await migrateToLatest(db)).toEqual(remaining.filter((key) => key >= repositoryMigration));
+  const backfilled = await db
+    .selectFrom('project_repositories')
+    .selectAll()
+    .where('project_id', '=', projectId)
+    .execute();
+  expect(backfilled).toMatchObject([
+    {
+      connection_id: null,
+      repo_url: repoUrl,
+      full_name: 'acme/legacy',
+      default_branch: 'trunk',
+      default_branch_auto: true,
+      folder_name: 'legacy',
+      is_primary: true,
+    },
+  ]);
+  expect(
+    await db
+      .selectFrom('sessions')
+      .select(['repo_url', 'repository_snapshot'])
+      .where('id', '=', ids[0] ?? '')
+      .executeTakeFirst(),
+  ).toEqual({ repo_url: repoUrl, repository_snapshot: null });
   const withBudgets = await db.selectFrom('sessions').select(['id', 'history_bytes']).execute();
   for (const row of withBudgets) expect(row.history_bytes).toBe(bytesById.get(row.id) ?? '0');
 

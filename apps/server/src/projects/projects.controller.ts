@@ -17,17 +17,21 @@ import {
 } from '@nestjs/common';
 import {
   type Board,
+  AddProjectRepositorySchema,
   CreateProjectRequestSchema,
   IdSchema,
   OrganizationFilterQuerySchema,
   type Me,
   type Project,
   type ProjectAccess,
+  type ProjectRepository,
+  type ProjectRepositoryOption,
   ProjectScopeSchema,
   SandboxRegistryCredentialSchema,
   SandboxRegistrySchema,
   UpdateProjectRequestSchema,
   UpdateProjectAccessSchema,
+  UpdateProjectRepositorySchema,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { auditFailureOf, userActor } from '../audit/audit-record.js';
@@ -103,6 +107,129 @@ export class ProjectsController {
         target: { kind: 'project', id: project.id },
         ...(project.organizationId === undefined ? {} : { organizationId: project.organizationId }),
       }),
+    );
+  }
+
+  /**
+   * Lists repository choices for a project creator's organization.
+   * @param user - Authenticated account.
+   * @param query - Optional organization filter.
+   * @returns Available connections and repository names.
+   */
+  @Get('repository-options')
+  repositoryOptions(
+    @CurrentUser() user: Me,
+    @Query() query: unknown,
+  ): Promise<ProjectRepositoryOption[]> {
+    return this.projects.repositoryOptions(
+      user,
+      parseInput(OrganizationFilterQuerySchema, query).organizationId,
+    );
+  }
+
+  /**
+   * Lists the repositories of a visible project.
+   * @param user - Authenticated account.
+   * @param id - Project id.
+   * @returns The checkout list, primary first.
+   */
+  @Get(':id/repositories')
+  repositories(@CurrentUser() user: Me, @Param('id') id: string): Promise<ProjectRepository[]> {
+    return this.projects.repositories(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Adds a checkout to a project.
+   * @param user - Authenticated account.
+   * @param id - Project id.
+   * @param body - Repository input.
+   * @param request - HTTP request for audit attribution.
+   * @returns The added checkout.
+   */
+  @Post(':id/repositories')
+  addRepository(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<ProjectRepository> {
+    const projectId = parseInput(IdSchema, id);
+    const input = parseInput(AddProjectRepositorySchema, body);
+    return this.audit.audited(
+      {
+        action: 'project.settings_update',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin: this.audit.origin(request),
+        metadata: { sections: ['repositories'], operation: 'add' },
+      },
+      () => this.projects.addRepository(user, projectId, input),
+      (added) => ({
+        metadata: { sections: ['repositories'], operation: 'add', repositoryId: added.id },
+      }),
+    );
+  }
+
+  /**
+   * Edits a checkout or makes it the primary.
+   * @param user - Authenticated account.
+   * @param id - Project id.
+   * @param repositoryId - Repository id within the project.
+   * @param body - Repository settings patch.
+   * @param request - HTTP request for audit attribution.
+   * @returns The updated checkout.
+   */
+  @Patch(':id/repositories/:repositoryId')
+  updateRepository(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('repositoryId') repositoryId: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<ProjectRepository> {
+    const projectId = parseInput(IdSchema, id);
+    const repository = parseInput(IdSchema, repositoryId).toLowerCase();
+    const input = parseInput(UpdateProjectRepositorySchema, body);
+    return this.audit.audited(
+      {
+        action: 'project.settings_update',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin: this.audit.origin(request),
+        metadata: { sections: ['repositories'], operation: 'update', repositoryId: repository },
+      },
+      () => this.projects.updateRepository(user, projectId, repository, input),
+    );
+  }
+
+  /**
+   * Removes a secondary checkout.
+   * @param user - Authenticated account.
+   * @param id - Project id.
+   * @param repositoryId - Repository id within the project.
+   * @param request - HTTP request for audit attribution.
+   * @returns When the checkout has been removed.
+   */
+  @Delete(':id/repositories/:repositoryId')
+  @HttpCode(204)
+  @BodylessMutation()
+  removeRepository(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('repositoryId') repositoryId: string,
+    @Req() request: Request,
+  ): Promise<void> {
+    const projectId = parseInput(IdSchema, id);
+    const repository = parseInput(IdSchema, repositoryId).toLowerCase();
+    return this.audit.audited(
+      {
+        action: 'project.settings_update',
+        actor: userActor(user),
+        target: { kind: 'project', id: projectId },
+        origin: this.audit.origin(request),
+        metadata: { sections: ['repositories'], operation: 'remove', repositoryId: repository },
+      },
+      () => this.projects.removeRepository(user, projectId, repository),
     );
   }
 

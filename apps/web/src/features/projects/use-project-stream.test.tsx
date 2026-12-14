@@ -388,6 +388,16 @@ describe('useProjectStream', () => {
     expect(client.getQueryData(projectKeys.list)).toEqual([archived]);
   });
 
+  it('invalidates the repositories query when a project frame arrives', () => {
+    const key = projectKeys.repositories(project.id);
+    renderWithClient(<Probe scope={project.id} name="a" />);
+    last().snapshot();
+    client.setQueryData(key, []);
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    last().frame('project', { ...project, updatedAt: fixtureTime(2) });
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
   it('opens nothing for a null scope', () => {
     renderWithClient(<Probe scope={null} name="a" />);
     expect(ControlledSource.opened).toHaveLength(0);

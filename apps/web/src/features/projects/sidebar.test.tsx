@@ -552,14 +552,15 @@ describe('creating', () => {
     typeInto(field('Name')!, 'cctf-3');
     typeInto(field('Repository')!, 'http://insecure.example.com/x.git');
     click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
-    await waitFor(() => hasText('Enter a public https git URL without credentials.'));
+    await waitFor(() =>
+      hasText('Enter a valid repository URL or full name, branch, and workspace folder.'),
+    );
     const repository = field('Repository')!;
     expect(focused()).toBe(repository);
     expect(repository.getAttribute('aria-invalid')).toBe('true');
     const descriptions = repository.getAttribute('aria-describedby')!.split(' ');
     expect(descriptions.map((id) => document.getElementById(id)?.textContent)).toEqual([
-      'Public https URL. Every task clones it; it cannot change later.',
-      'Enter a public https git URL without credentials.',
+      'Enter a valid repository URL or full name, branch, and workspace folder.',
     ]);
     expect(app.requests.some((request) => request.method === 'POST')).toBe(false);
 
@@ -576,10 +577,30 @@ describe('creating', () => {
       body: {
         name: 'cctf-3',
         repoUrl: 'https://git.example.com/you/cctf-3.git',
+        repositories: [{ repoUrl: 'https://git.example.com/you/cctf-3.git', primary: true }],
         branchPrefix: 'orch',
         color: '#22a6a1',
       },
     });
+  });
+
+  it('places a repository validation error on the invalid secondary checkout', async () => {
+    await renderApp({ route: '/' });
+    click(await waitFor(() => named<HTMLButtonElement>('nav button', 'Add project')));
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
+    typeInto(field('Name')!, 'Frontend and backend');
+    typeInto(field('Repository')!, 'https://git.example.com/team/front.git');
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Add repository')!);
+    const [primary, secondary] = Array.from(
+      dialog.querySelectorAll<HTMLInputElement>('input[type="url"]'),
+    );
+    if (primary === undefined || secondary === undefined)
+      throw new Error('Expected two repositories');
+    typeInto(secondary, 'http://git.example.com/team/back.git');
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
+    await waitFor(() => secondary.getAttribute('aria-invalid') === 'true');
+    expect(primary.getAttribute('aria-invalid')).not.toBe('true');
+    expect(focused()).toBe(secondary);
   });
 
   it('starts a worker in the project from "+ Task" and opens it', async () => {

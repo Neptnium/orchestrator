@@ -11,7 +11,9 @@ import {
   defaultProjectColor,
   type EventBody,
   type Me,
+  type OrchestratorHome,
   type Project,
+  type ProjectRepository,
   ProjectSchema,
   type ProjectSessionFrame,
   type ProjectSessionRemovedFrame,
@@ -163,6 +165,146 @@ async function stopAndWait(sessionId: string): Promise<void> {
 }
 
 describe('projects API', () => {
+  it('creates several repositories and changes the primary without rewriting session snapshots', async () => {
+    const backend = 'https://example.com/acme/backend.git';
+    const repositories = [
+      { repoUrl: REPO, defaultBranch: 'main', primary: true },
+      { repoUrl: backend, defaultBranch: 'trunk', folderName: 'api', primary: false },
+    ];
+    const create = { name: 'Frontend and API', repositories };
+    expect(
+      (await api.request('POST', '/api/projects', { ...create, repositories: [] })).status,
+    ).toBe(400);
+    for (const primary of [true, false]) {
+      expect(
+        (
+          await api.request('POST', '/api/projects', {
+            ...create,
+            repositories: repositories.map((repository) => ({ ...repository, primary })),
+          })
+        ).status,
+      ).toBe(400);
+    }
+    const project = await api.json<Project>('POST', '/api/projects', create);
+    expect(project.repoUrl).toBe(REPO);
+    const url = `/api/projects/${project.id}/repositories`;
+    const stored = await api.json<ProjectRepository[]>('GET', url);
+    expect(stored).toMatchObject([
+      { repoUrl: REPO, fullName: 'acme/app', folderName: 'app', primary: true, connectionId: null },
+      { repoUrl: backend, folderName: 'api', primary: false, defaultBranch: 'trunk' },
+    ]);
+    const [front, back] = stored;
+    if (front === undefined || back === undefined) throw new Error('Expected two repositories');
+    const session = await createSession({ projectId: project.id });
+    expect(session.repoUrl).toBe(REPO);
+    expect((await api.request('DELETE', `${url}/${front.id}`)).status).toBe(409);
+    expect(
+      (
+        await api.request('POST', url, {
+          repoUrl: backend,
+          folderName: 'APP',
+          defaultBranch: 'main',
+        })
+      ).status,
+    ).toBe(409);
+    expect((await api.request('PATCH', `${url}/${back.id}`, { folderName: '../api' })).status).toBe(
+      400,
+    );
+    expect((await api.request('PATCH', `${url}/${back.id}`, { folderName: 'App' })).status).toBe(
+      409,
+    );
+    expect((await api.request('PATCH', `${url}/${front.id}`, { primary: false })).status).toBe(400);
+    const stream = await openStream(project.id);
+    await api.json('PATCH', `${url}/${back.id}`, { folderName: 'backend-source' });
+    await waitFor(
+      () => stream.of<Project>('project').find((frame) => frame.updatedAt !== project.updatedAt),
+      'project frame after editing a secondary repository',
+    );
+    await api.json('PATCH', `${url}/${back.id}`, { primary: true, folderName: 'backend' });
+    expect((await api.request('DELETE', `${url}/${front.id}`)).status).toBe(204);
+    expect((await api.request('DELETE', `${url}/${back.id}`)).status).toBe(409);
+    expect(await api.json<Project>('GET', `/api/projects/${project.id}`)).toMatchObject({
+      repoUrl: backend,
+      defaultBranch: 'trunk',
+    });
+    const snapshot = await db
+      .selectFrom('sessions')
+      .select(['repo_url', 'repository_snapshot'])
+      .where('id', '=', session.id)
+      .executeTakeFirstOrThrow();
+    expect(snapshot).toEqual({ repo_url: REPO, repository_snapshot: stored });
+    const shared = await api.request('POST', '/api/sessions', {
+      name: 'Shared',
+      projectId: project.id,
+      shareSandboxWithSessionId: session.id,
+    });
+    expect(shared.status).toBe(409);
+    expect(await shared.json()).toMatchObject({
+      message: 'This sandbox uses a different primary repository',
+    });
+    const next = await createSession({ projectId: project.id });
+    const nextSnapshot = await db
+      .selectFrom('sessions')
+      .select('repository_snapshot')
+      .where('id', '=', next.id)
+      .executeTakeFirstOrThrow();
+    expect(next.repoUrl).toBe(backend);
+    expect(nextSnapshot.repository_snapshot).toEqual([
+      { ...back, folderName: 'backend', primary: true },
+    ]);
+    const audit = await db
+      .selectFrom('audit_events')
+      .select('metadata')
+      .where('target_id', '=', project.id)
+      .where('action', '=', 'project.settings_update')
+      .execute();
+    expect(audit.find(({ metadata }) => metadata.operation === 'update')?.metadata).toMatchObject({
+      sections: ['repositories'],
+      repositoryId: back.id,
+    });
+    expect(audit.find(({ metadata }) => metadata.operation === 'remove')?.metadata).toMatchObject({
+      sections: ['repositories'],
+      repositoryId: front.id,
+    });
+  });
+
+  it('requires project admin access for repository writes', async () => {
+    const project = await createProject({ defaultBranch: 'main' });
+    const account = await other.json<Me>('GET', '/api/auth/me');
+    if (project.organizationId === undefined) throw new Error('Expected project organization');
+    const membership = await db
+      .insertInto('organization_members')
+      .values({
+        organization_id: project.organizationId,
+        user_id: account.id,
+        role: 'member',
+      })
+      .onConflict((conflict) => conflict.columns(['organization_id', 'user_id']).doNothing())
+      .returning('user_id')
+      .executeTakeFirst();
+    const url = `/api/projects/${project.id}/repositories`;
+    try {
+      const [primary] = await other.json<ProjectRepository[]>('GET', url);
+      if (primary === undefined) throw new Error('Expected primary repository');
+      expect((await other.request('GET', '/api/projects/repository-options')).status).toBe(403);
+      expect(
+        (await other.request('POST', url, { repoUrl: REPO, folderName: 'another' })).status,
+      ).toBe(403);
+      expect(
+        (await other.request('PATCH', `${url}/${primary.id}`, { folderName: 'another' })).status,
+      ).toBe(403);
+      expect((await other.request('DELETE', `${url}/${primary.id}`)).status).toBe(403);
+    } finally {
+      if (membership !== undefined) {
+        await db
+          .deleteFrom('organization_members')
+          .where('organization_id', '=', project.organizationId)
+          .where('user_id', '=', account.id)
+          .execute();
+      }
+    }
+  });
+
   it('creates a project with the protocol defaults', async () => {
     const response = await api.request('POST', '/api/projects', {
       name: '  Ünïcode app ',
@@ -296,6 +438,36 @@ describe('projects API', () => {
 });
 
 describe('sessions in projects', () => {
+  it('refreshes a dormant orchestrator checkout when first started after a primary change', async () => {
+    const project = await createProject({ defaultBranch: 'main' });
+    const home = `/api/projects/${project.id}/orchestrator`;
+    const opened = await api.json<OrchestratorHome>('POST', `${home}/open`, {});
+    const dormant = opened.session;
+    if (dormant === null) throw new Error('Expected the reserved orchestrator');
+    expect(dormant).toMatchObject({ sandboxId: null, lastSeq: 0 });
+
+    const repositoriesPath = `/api/projects/${project.id}/repositories`;
+    const backend = 'https://example.com/acme/backend.git';
+    const added = await api.json<ProjectRepository>('POST', repositoriesPath, {
+      repoUrl: backend,
+      defaultBranch: 'trunk',
+    });
+    await api.json('PATCH', `${repositoriesPath}/${added.id}`, { primary: true });
+    const started = await api.json<OrchestratorHome>('POST', home, {});
+    expect(started.session?.id).toBe(dormant.id);
+
+    const repositories = await api.json<ProjectRepository[]>('GET', repositoriesPath);
+    const saved = await db
+      .selectFrom('sessions')
+      .select(['repo_url', 'repository_snapshot'])
+      .where('id', '=', dormant.id)
+      .executeTakeFirstOrThrow();
+    expect(saved).toEqual({ repo_url: backend, repository_snapshot: repositories });
+    const detail = await api.json<SessionDetail>('GET', `/api/sessions/${dormant.id}`);
+    const { command } = await attach(detail);
+    expect(command.repoUrl).toBe(backend);
+  });
+
   it('clones the project repository, names worker branches uniquely, stores the settings', async () => {
     const project = await createProject({ branchPrefix: 'orch' });
     const first = await createSession({
