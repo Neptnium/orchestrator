@@ -62,7 +62,7 @@ jobs:
   lint:
     name: Lint and docs
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Lint and render Helm chart
@@ -88,9 +88,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - run: pnpm --filter @app/docs-site test
+      - run: pnpm docs:site
         env:
-          NODE_OPTIONS: --max-old-space-size=4096
-      - run: pnpm run docs
+          ORCH_DOCS_BASE: /docs-preview
 
   unit:
     name: Typecheck, unit tests, build

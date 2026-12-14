@@ -7,6 +7,7 @@ packages:
 # optional native helpers; none of them is needed.
 allowBuilds:
   cpu-features: false
+  esbuild: false # VitePress uses the optional platform binary.
   protobufjs: false
   ssh2: false
 

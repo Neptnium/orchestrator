@@ -39,6 +39,7 @@ export default tseslint.config(
       '**/coverage/**',
       '**/node_modules/**',
       'docs/api/**',
+      'apps/docs-site/build/**',
       '**/routeTree.gen.ts',
       '.data/**',
       '.claude/**',

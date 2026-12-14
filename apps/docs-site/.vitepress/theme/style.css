@@ -1,0 +1,51 @@
+/* V2 design tokens from docs/design/v2/SPEC.md. The light surfaces are
+ * derived from its neutral palette, with darker blue for contrast on white. */
+:root {
+  --vp-font-family-base: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --vp-font-family-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --vp-c-bg: #fff;
+  --vp-c-bg-alt: #f5f6f8;
+  --vp-c-bg-elv: #fff;
+  --vp-c-bg-soft: #eceef2;
+  --vp-c-text-1: #16171a;
+  --vp-c-text-2: #414550;
+  --vp-c-text-3: #5c626d;
+  --vp-c-border: #b9bcc4;
+  --vp-c-divider: rgba(15, 16, 18, 0.1);
+  --vp-c-gutter: var(--vp-c-divider);
+  --vp-c-brand-1: #254ea1;
+  --vp-c-brand-2: #22468f;
+  --vp-c-brand-3: #1c3e83;
+  --vp-c-brand-soft: rgba(37, 78, 161, 0.1);
+  --vp-code-color: var(--vp-c-brand-1);
+  --vp-code-bg: var(--vp-c-brand-soft);
+  --vp-button-brand-text: #fff;
+  --vp-button-brand-hover-text: #fff;
+  --vp-button-brand-active-text: #fff;
+  --vp-home-hero-name-color: var(--vp-c-text-1);
+}
+
+.dark {
+  --vp-c-bg: #16171a;
+  --vp-c-bg-alt: #0f1012;
+  --vp-c-bg-elv: #26272c;
+  --vp-c-bg-soft: #1e1f23;
+  --vp-c-text-1: #ececef;
+  --vp-c-text-2: #b9bcc4;
+  --vp-c-text-3: #8d919a;
+  --vp-c-border: rgba(255, 255, 255, 0.12);
+  --vp-c-divider: rgba(255, 255, 255, 0.07);
+  --vp-c-brand-1: #a9c4ff;
+  --vp-c-brand-2: #7aa7ff;
+  --vp-c-brand-3: #6aa5ff;
+  --vp-c-brand-soft: rgba(110, 160, 255, 0.1);
+  --vp-code-color: #8fb8ff;
+  --vp-button-brand-text: #0f1012;
+  --vp-button-brand-hover-text: #0f1012;
+  --vp-button-brand-active-text: #0f1012;
+}
+
+:focus-visible {
+  outline: 2px solid var(--vp-c-brand-2);
+  outline-offset: 2px;
+}

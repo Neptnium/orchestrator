@@ -1,0 +1,16 @@
+{
+  "name": "@app/docs-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:site": "pnpm run api && vitepress build",
+    "dev": "pnpm run api && vitepress dev",
+    "test": "node --test",
+    "api": "pnpm -w run docs --out apps/docs-site/build/public/api-reference"
+  },
+  "devDependencies": {
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "parse5": "8.1.1",
+    "vitepress": "1.6.4"
+  }
+}
