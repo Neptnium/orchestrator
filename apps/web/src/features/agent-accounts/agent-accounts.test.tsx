@@ -170,10 +170,8 @@ describe('the entry point', () => {
       route: '/',
       respond: (request) => (request.pathname === '/api/auth/me' ? json(200, me) : undefined),
     });
-    const link = named<HTMLAnchorElement>('a', 'Agent accounts');
-    expect(link?.getAttribute('href')).toBe(PAGE);
-    if (link === null) throw new Error('No link');
-    click(link);
+    click(named<HTMLButtonElement>('button', 'Account actions')!);
+    click(named('[role="menuitem"]', 'Agent accounts')!);
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => document.querySelector('main h2')?.textContent === 'Agent accounts');
     expect(document.querySelector('h1')?.textContent).toBe('Settings');

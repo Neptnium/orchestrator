@@ -67,10 +67,10 @@ it.each([
   AUDIT_LOG_SETTINGS_PAGE_PATH,
   SSO_SETTINGS_PAGE_PATH,
   PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
-])('highlights the sidebar settings link on %s', async (route) => {
+])('highlights the account menu on %s', async (route) => {
   await renderApp({ route });
-  const link = await waitFor(() => named<HTMLAnchorElement>('a', 'Instance settings'));
-  expect(link.classList.contains('bg-surface-2')).toBe(true);
+  const trigger = await waitFor(() => named<HTMLButtonElement>('button', 'Account actions'));
+  expect(trigger.classList.contains('bg-surface-2!')).toBe(true);
 });
 
 it('does not request routing settings for a non-admin', async () => {

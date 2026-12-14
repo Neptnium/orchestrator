@@ -10,6 +10,7 @@ import {
   type RenderAppOptions,
 } from '../../../test/app';
 import { cleanup, click, focused, press } from '../../../test/dom';
+import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data.ts';
 import { settingsUrl } from '../../../test/fixtures/v2/project-settings/data.ts';
 import { settingsServer } from '../../../test/fixtures/v2/project-settings/server.ts';
 import { error } from '../../../test/fixtures/v2/responses.ts';
@@ -74,7 +75,8 @@ function navLink(label: string): HTMLAnchorElement {
 
 describe('project settings modal', () => {
   it('opens from the project menu, and Escape gives focus back to the menu button', async () => {
-    const app = await open({ route: `/projects/${project.id}` });
+    const app = await open({ route: '/' });
+    expect(named('button', 'Project settings')).toBeNull();
     const trigger = named<HTMLButtonElement>('button', 'cctf-2 actions');
     click(trigger!);
     const entry = await waitFor(() =>
@@ -94,17 +96,22 @@ describe('project settings modal', () => {
     expect(focused()).toBe(trigger);
   });
 
-  it('opens from the sidebar gear on a project page, and only there', async () => {
-    await open({ route: '/' });
-    expect(named('button', 'Project settings')).toBeNull();
-    cleanup();
-    await open({ route: `/projects/${project.id}` });
-    const gear = await waitFor(() => named<HTMLButtonElement>('button', 'Project settings'));
-    click(gear);
-    await waitFor(() => title() === 'General');
-    click(named<HTMLButtonElement>('button', 'Close settings')!);
-    await waitFor(() => dialog() === null);
-    expect(focused()).toBe(gear);
+  it('opens the read-only settings view from the project menu for a viewer', async () => {
+    const server = settingsServer({ ...project, organizationId: team.id });
+    await renderApp({
+      route: '/',
+      respond: server.respond,
+      mock: { organizationAccount: organizationAccount('viewer'), sampleProject: server.project() },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'cctf-2 actions')));
+    expect(named('[role="menuitem"]', 'Archive project')).toBeNull();
+    click(named('[role="menuitem"]', 'Project settings')!);
+
+    const settings = await waitFor(dialog);
+    await waitFor(() => hasText('Admin access or higher is required.', settings));
+    expect(hasText(project.name, settings)).toBe(true);
+    expect(hasText(project.repoUrl, settings)).toBe(true);
+    expect(named('button', 'Rename project')).toBeNull();
   });
 
   it('gives each tab a URL, so a link or a reload opens it', async () => {
@@ -183,13 +190,14 @@ describe('project settings modal', () => {
     expect(focused()).toBe(navLink('Agents'));
   });
 
-  it.each(['gear', 'link'])(
+  it.each(['project menu', 'link'])(
     'keeps a General draft on resize after opening from the %s',
     async (entry) => {
       const page = `/projects/${project.id}/board`;
       const app = await open({ route: entry === 'link' ? settingsUrl(undefined, page) : page });
-      if (entry === 'gear') {
-        click(await waitFor(() => named<HTMLButtonElement>('button', 'Project settings')));
+      if (entry === 'project menu') {
+        click(await waitFor(() => named<HTMLButtonElement>('button', 'cctf-2 actions')));
+        click(await waitFor(() => named('[role="menuitem"]', 'Project settings')));
       }
       await waitFor(() => title() === 'General');
       click(named<HTMLButtonElement>('button', 'Rename project')!);

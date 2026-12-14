@@ -75,7 +75,7 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
   const canEdit = access('project.settings.edit') === null;
   const actions: MenuItem<string>[] = [
     ...(access('session.create') === null ? [TASK_ACTION] : []),
-    ...(canEdit ? projectMenuItems : []).map(({ id, label, icon }) => ({
+    ...projectMenuItems.map(({ id, label, icon }) => ({
       value: id,
       label,
       leading: <Icon name={icon} />,

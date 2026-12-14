@@ -11,6 +11,8 @@ import { NavItem } from './NavItem';
 export interface SidebarProps {
   /** `rail`: the desktop column on the ground; `drawer`: inside the phone drawer. */
   variant: 'rail' | 'drawer';
+  /** Associates the desktop navigation with its resize separator. */
+  id?: string;
   /** Called by the header's sidebar button (hide the rail, close the drawer). */
   onToggle: () => void;
 }
@@ -23,16 +25,14 @@ export interface SidebarProps {
  * @param props - Variant and toggle handler.
  * @returns The `nav` landmark.
  */
-export function Sidebar({ variant, onToggle }: SidebarProps) {
+export function Sidebar({ variant, id, onToggle }: SidebarProps) {
   const { navItems, sidebarSections, sidebarFooter } = useShellExtensions();
   const toggleLabel = variant === 'rail' ? 'Hide sidebar' : 'Close navigation';
   return (
     <nav
+      id={id}
       aria-label="Main"
-      className={cx(
-        'flex min-h-0 flex-col gap-[18px] px-3 py-2.5',
-        variant === 'rail' ? 'w-sidebar flex-none' : 'h-full w-full',
-      )}
+      className="flex h-full min-h-0 w-full flex-col gap-[18px] px-3 py-2.5"
     >
       <div className="flex h-8 flex-none items-center gap-2 mobile:h-11">
         {variant === 'rail' ? (

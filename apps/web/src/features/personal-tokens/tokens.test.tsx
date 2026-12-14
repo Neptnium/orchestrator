@@ -35,7 +35,8 @@ it('opens Tokens from user settings and shows the value only until dismissed', a
       return json(200, created ? [metadata] : []);
     },
   });
-  click(named<HTMLAnchorElement>('a', 'User settings')!);
+  click(named<HTMLButtonElement>('button', 'Account actions')!);
+  click(named('[role="menuitem"]', 'Settings')!);
   await waitFor(() => router.state.location.pathname === PERSONAL_TOKENS_SETTINGS_PAGE_PATH);
   expect(
     named('nav[aria-label="Settings sections"] a', 'Tokens')?.getAttribute('aria-current'),

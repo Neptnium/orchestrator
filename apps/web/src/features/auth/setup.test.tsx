@@ -84,7 +84,7 @@ describe('first-run setup', () => {
     });
     // Logged in by the setup itself: no login request, the account is in the sidebar.
     expect(requests.some((request) => request.path === '/api/auth/login')).toBe(false);
-    await waitFor(() => hasText('you@example.com', document.querySelector('nav')!));
+    await waitFor(() => named('nav button', 'Account actions'));
   });
 
   it('shows the login page, not the setup page, once an account exists', async () => {
@@ -114,7 +114,8 @@ describe('first-run setup', () => {
     });
     offline = true;
     onlineManager.setOnline(false);
-    click(named<HTMLButtonElement>('button', 'Log out')!);
+    click(named<HTMLButtonElement>('button', 'Account actions')!);
+    click(named('[role="menuitem"]', 'Log out')!);
     await waitFor(() => router.state.location.pathname === '/login');
     await waitFor(() => named('button', 'Log in'));
   });

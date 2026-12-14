@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { click, cleanup } from '../../../test/dom';
-import { workerBySlug } from '../../../test/fixtures/v2';
+import { account, workerBySlug } from '../../../test/fixtures/v2';
+import { json } from '../../../test/fixtures/v2/responses';
 
 afterEach(() => {
   cleanup();
@@ -103,10 +104,37 @@ describe('login', () => {
 
   it('logs out from the sidebar footer and clears the cache', async () => {
     const { router, requests } = await renderApp({ route: '/' });
-    expect(hasText('you@example.com', document.querySelector('nav')!)).toBe(true);
-    click(named<HTMLButtonElement>('button', 'Log out')!);
+    const sidebar = document.querySelector('nav')!;
+    expect(hasText('you', sidebar)).toBe(true);
+    expect(hasText('you@example.com', sidebar)).toBe(false);
+    click(named<HTMLButtonElement>('button', 'Account actions')!);
+    click(named('[role="menuitem"]', 'Log out')!);
     await waitFor(() => router.state.location.pathname === '/login');
     expect(requests.some((request) => request.path === '/api/auth/logout')).toBe(true);
+  });
+});
+
+describe('account footer', () => {
+  it('uses the email local part for the name and initial with a stable avatar color', async () => {
+    const me = { ...account, email: 'ada.lovelace@example.com' };
+    const respond = ({ pathname }: { pathname: string }) =>
+      pathname === '/api/auth/me' ? json(200, me) : undefined;
+
+    await renderApp({ route: '/', respond });
+    const footer = named('nav button', 'Account actions')!.parentElement!;
+    expect(footer.querySelectorAll('button')).toHaveLength(1);
+    expect(footer.querySelector('a')).toBeNull();
+    expect(hasText('ada.lovelace', footer)).toBe(true);
+    expect(footer.outerHTML).not.toContain(me.email);
+
+    const avatar = footer.firstElementChild!;
+    expect(avatar.textContent).toBe('A');
+    expect(avatar.className).toMatch(/bg-(blue|pink|orange|green|red|violet)/);
+    cleanup();
+
+    await renderApp({ route: '/', respond });
+    const restored = named('nav button', 'Account actions')!.parentElement!.firstElementChild!;
+    expect(restored.className).toBe(avatar.className);
   });
 });
 

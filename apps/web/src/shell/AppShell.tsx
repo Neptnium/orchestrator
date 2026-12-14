@@ -3,6 +3,10 @@ import { focusWhenRendered, MAIN_CONTENT_ID, SIDEBAR_SHOW_BUTTON_ID } from './fo
 import { ShellLayoutProvider, useShellLayout } from './layout';
 import { MobileDrawer } from './MobileDrawer';
 import { Sidebar } from './Sidebar';
+import { SidebarSeparator } from './SidebarSeparator';
+
+/** Target of the desktop window splitter. */
+const SIDEBAR_ID = 'shell-sidebar';
 
 /**
  * The screen shell's frame: the sidebar column on the ambient ground (a
@@ -12,7 +16,7 @@ import { Sidebar } from './Sidebar';
  * @returns The frame.
  */
 function ShellFrame() {
-  const { isMobile, sidebarOpen, setSidebarOpen } = useShellLayout();
+  const { isMobile, sidebarOpen, setSidebarOpen, sidebarWidth } = useShellLayout();
   return (
     <div className="flex h-dvh min-h-0 overflow-hidden">
       <a
@@ -22,13 +26,17 @@ function ShellFrame() {
         Skip to content
       </a>
       {!isMobile && sidebarOpen && (
-        <Sidebar
-          variant="rail"
-          onToggle={() => {
-            setSidebarOpen(false);
-            focusWhenRendered(SIDEBAR_SHOW_BUTTON_ID);
-          }}
-        />
+        <div className="relative min-h-0 flex-none" style={{ width: sidebarWidth }}>
+          <Sidebar
+            id={SIDEBAR_ID}
+            variant="rail"
+            onToggle={() => {
+              setSidebarOpen(false);
+              focusWhenRendered(SIDEBAR_SHOW_BUTTON_ID);
+            }}
+          />
+          <SidebarSeparator sidebarId={SIDEBAR_ID} />
+        </div>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
         <Outlet />

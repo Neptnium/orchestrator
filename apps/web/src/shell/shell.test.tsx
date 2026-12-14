@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { APP_DISPLAY_NAME } from '@app/protocol';
+import { act } from 'react';
 import { linkOptions } from '@tanstack/react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, settle, typeInto, waitFor } from '../../test/app';
@@ -90,6 +91,60 @@ describe('screen shell', () => {
     click(named<HTMLButtonElement>('button', 'Show sidebar')!);
     expect(document.querySelector('nav')).not.toBeNull();
     await waitFor(() => focused()?.getAttribute('aria-label') === 'Hide sidebar');
+  });
+
+  it('resizes the sidebar with the keyboard and restores the width on reload', async () => {
+    localStorage.setItem('shell.sidePanelOpen', 'true');
+    await renderApp({ route: ELF_RUN, width: 1150 });
+    const separator = named<HTMLDivElement>('[role="separator"]', 'Resize sidebar')!;
+    const sidebar = document.querySelector<HTMLElement>('nav[aria-label="Main"]')!;
+    expect(separator.getAttribute('aria-controls')).toBe(sidebar.id);
+    expect(separator.getAttribute('aria-orientation')).toBe('vertical');
+    expect(separator.getAttribute('aria-valuenow')).toBe('248');
+    await waitFor(() => document.querySelector('aside'));
+
+    separator.focus();
+    press(separator, 'ArrowRight');
+    expect(separator.getAttribute('aria-valuenow')).toBe('264');
+    press(separator, 'End');
+    press(separator, 'ArrowRight');
+    expect(separator.getAttribute('aria-valuenow')).toBe(separator.getAttribute('aria-valuemax'));
+    expect(sidebar.parentElement?.style.width).toBe('360px');
+    await waitFor(() => document.querySelector('aside') === null);
+
+    press(separator, 'Home');
+    press(separator, 'ArrowLeft');
+    expect(separator.getAttribute('aria-valuenow')).toBe(separator.getAttribute('aria-valuemin'));
+    press(separator, 'ArrowRight');
+    expect(localStorage.getItem('shell.sidebarWidth')).toBe('224');
+
+    cleanup();
+    await renderApp({ route: ELF_RUN });
+    expect(named('[role="separator"]', 'Resize sidebar')?.getAttribute('aria-valuenow')).toBe(
+      '224',
+    );
+  });
+
+  it('captures the pointer and clamps the width during a drag', async () => {
+    await renderApp({ route: '/' });
+    const separator = named<HTMLDivElement>('[role="separator"]', 'Resize sidebar')!;
+    const capture = vi.fn();
+    separator.setPointerCapture = capture;
+    const sendPointer = (type: string, clientX: number) => {
+      act(() => {
+        separator.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId: 1 }));
+      });
+    };
+
+    sendPointer('pointerdown', 244);
+    expect(capture).toHaveBeenCalledWith(1);
+    sendPointer('pointermove', 300);
+    expect(separator.getAttribute('aria-valuenow')).toBe('304');
+    sendPointer('pointermove', 100);
+    expect(separator.getAttribute('aria-valuenow')).toBe('208');
+    sendPointer('lostpointercapture', 100);
+    sendPointer('pointermove', 250);
+    expect(localStorage.getItem('shell.sidebarWidth')).toBe('208');
   });
 
   it('renders every registered extension in its place', async () => {
@@ -231,6 +286,7 @@ describe('phone layout', () => {
     );
     expect(drawer.getAttribute('aria-modal')).toBe('true');
     expect(drawer.querySelector('nav[aria-label="Main"]')).not.toBeNull();
+    expect(document.querySelector('[role="separator"]')).toBeNull();
     expect(drawer.contains(focused())).toBe(true);
     press(focused()!, 'Escape');
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
