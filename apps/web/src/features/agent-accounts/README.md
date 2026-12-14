@@ -12,8 +12,7 @@ above the section and the two options of an agent stack.
 
 ## Opening it
 
-The sidebar footer's key link ("Agent accounts", `AgentAccountsLink`), for
-every account. A server from before agent accounts answers its own 404: the
+Choose "Agent accounts" in the sidebar's account menu. A server from before agent accounts answers its own 404: the
 page says so.
 
 ## One block per agent

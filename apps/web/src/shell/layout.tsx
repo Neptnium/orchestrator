@@ -11,6 +11,10 @@ export interface ShellLayout {
   sidebarOpen: boolean;
   /** Shows or hides the desktop sidebar. */
   setSidebarOpen: (open: boolean) => void;
+  /** Desktop sidebar width in pixels (kept across reloads). */
+  sidebarWidth: number;
+  /** Saves a desktop sidebar width within its supported range. */
+  setSidebarWidth: (width: number) => void;
   /** Phone: whether the navigation drawer is open. */
   drawerOpen: boolean;
   /** Opens or closes the phone drawer. */
@@ -43,14 +47,29 @@ const SIDE_PANEL_WIDTH = 400;
 /** Narrowest chat column (with its 28px side padding) shown next to the side panel. */
 const CHAT_MIN_WIDTH = 480;
 
-/** Window width taken by the frame with the sidebar: 248px sidebar, 10px margin, borders. */
-const FRAME_WITH_SIDEBAR = 248 + 10 + 2;
+/** Narrowest usable width for the desktop sidebar. */
+export const SIDEBAR_MIN_WIDTH = 208;
+
+/** Widest desktop sidebar, leaving space for the main content on narrow windows. */
+export const SIDEBAR_MAX_WIDTH = 360;
+
+/** Sidebar width from SPEC.md before the browser has a saved preference. */
+const SIDEBAR_DEFAULT_WIDTH = 248;
+
+/** Window space besides the desktop sidebar, including margin and borders. */
+const FRAME_WITH_SIDEBAR = 10 + 2;
+
+function isSidebarWidth(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= SIDEBAR_MIN_WIDTH &&
+    value <= SIDEBAR_MAX_WIDTH
+  );
+}
 
 /** Window width taken by the frame without the sidebar: 10px margins and borders. */
 const FRAME_WITHOUT_SIDEBAR = 10 + 10 + 2;
-
-/** Media query of a window wide enough for the chat and the side panel, with the sidebar. */
-const PANEL_FITS_WITH_SIDEBAR = `(min-width: ${FRAME_WITH_SIDEBAR + CHAT_MIN_WIDTH + SIDE_PANEL_WIDTH}px)`;
 
 /** Media query of a window wide enough for the chat and the side panel, sidebar hidden. */
 const PANEL_FITS_WITHOUT_SIDEBAR = `(min-width: ${FRAME_WITHOUT_SIDEBAR + CHAT_MIN_WIDTH + SIDE_PANEL_WIDTH}px)`;
@@ -76,7 +95,14 @@ export interface ShellLayoutProviderProps {
 export function ShellLayoutProvider({ children }: ShellLayoutProviderProps) {
   const router = useRouter();
   const isMobile = useIsMobile();
-  const fitsWithSidebar = useMediaQuery(PANEL_FITS_WITH_SIDEBAR);
+  const [sidebarWidth, setSidebarWidth] = usePersistentState(
+    'sidebarWidth',
+    SIDEBAR_DEFAULT_WIDTH,
+    isSidebarWidth,
+  );
+  const fitsWithSidebar = useMediaQuery(
+    `(min-width: ${sidebarWidth + FRAME_WITH_SIDEBAR + CHAT_MIN_WIDTH + SIDE_PANEL_WIDTH}px)`,
+  );
   const fitsWithoutSidebar = useMediaQuery(PANEL_FITS_WITHOUT_SIDEBAR);
   const [sidebarOpen, setSidebarOpen] = usePersistentState('sidebarOpen', true, isBoolean);
   const [panelOpen, setPanelOpen] = usePersistentState(
@@ -117,6 +143,8 @@ export function ShellLayoutProvider({ children }: ShellLayoutProviderProps) {
       isMobile,
       sidebarOpen,
       setSidebarOpen,
+      sidebarWidth,
+      setSidebarWidth,
       // The drawer only exists on phones: leaving the phone layout closes it.
       drawerOpen: isMobile && drawerOpen,
       setDrawerOpen,
@@ -133,6 +161,8 @@ export function ShellLayoutProvider({ children }: ShellLayoutProviderProps) {
       isMobile,
       sidebarOpen,
       setSidebarOpen,
+      sidebarWidth,
+      setSidebarWidth,
       drawerOpen,
       panelInline,
       panelOpen,

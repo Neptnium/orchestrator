@@ -14,6 +14,14 @@ import {
 import { apiJson, apiVoid, type ResponseSchema } from '../../lib/http';
 import { runLogoutCleanup } from './before-logout';
 
+const AccountSchema = MeSchema.extend({
+  displayName: MeSchema.shape.email.nullish(),
+  avatarUrl: MeSchema.shape.email.nullish(),
+});
+
+/** Authenticated account with optional profile details. */
+export type Account = ReturnType<typeof AccountSchema.parse>;
+
 /*
  * Auth routes of the REST API (see docs/protocol.md, "REST API"). Responses
  * are validated with the protocol schemas.
@@ -25,8 +33,8 @@ import { runLogoutCleanup } from './before-logout';
  * @returns The user.
  * @throws ApiRequestError with status 401 when not logged in.
  */
-export function fetchMe(): Promise<Me> {
-  return apiJson('GET', '/api/auth/me', MeSchema);
+export function fetchMe(): Promise<Account> {
+  return apiJson('GET', '/api/auth/me', AccountSchema);
 }
 
 /**
@@ -36,8 +44,8 @@ export function fetchMe(): Promise<Me> {
  * @returns The user.
  * @throws ApiRequestError with status 401 on bad credentials.
  */
-export function login(credentials: LoginRequest): Promise<Me> {
-  return apiJson('POST', '/api/auth/login', MeSchema, credentials);
+export function login(credentials: LoginRequest): Promise<Account> {
+  return apiJson('POST', '/api/auth/login', AccountSchema, credentials);
 }
 
 /**

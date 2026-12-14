@@ -2,8 +2,7 @@ import type { ReactNode } from 'react';
 
 /*
  * Icons of the instance settings that SPEC.md's icon list does not have:
- * the sliders of the sidebar footer's "Instance settings" (the gear already
- * opens the project settings there, so a second gear would be ambiguous).
+ * the sliders of the "Instance settings" entry in the sidebar's account menu.
  * Same conventions as `ui/Icon` (Lucide shapes, 24 × 24 box, 1.75 stroke,
  * current colour); the sliders are Lucide's `settings-2`.
  */

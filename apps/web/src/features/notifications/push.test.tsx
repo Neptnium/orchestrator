@@ -124,6 +124,7 @@ describe('device push opt-in', () => {
     click(button('Enable push'));
     await waitFor(() => named('button', 'Disable push'));
 
+    click(button('Account actions'));
     click(button('Log out'));
     await waitFor(() => app.router.state.location.pathname === '/login');
 
@@ -179,6 +180,7 @@ describe('device push opt-in', () => {
     click(button('Notifications, 2 unread'));
     click(await waitFor(() => named('button', 'Enable push')));
     await waitFor(() => named('button', 'Disable push'));
+    click(button('Account actions'));
     click(button('Log out'));
     await waitFor(() => app.router.state.location.pathname === '/login');
 

@@ -14,8 +14,8 @@ above the section.
 
 ## Opening it
 
-- The sidebar footer's sliders link ("Instance settings",
-  `InstanceSettingsLink`), shown only when `Me.admin` is true. A server from
+- Choose "Instance settings" in the sidebar's account menu. This entry is
+  visible only when `Me.admin` is true. A server from
   before source control (no `admin`) shows nothing; the page still answers
   at its URL ("This server does not manage source control connections yet").
 - Every browser callback of a connection flow ends on the page with

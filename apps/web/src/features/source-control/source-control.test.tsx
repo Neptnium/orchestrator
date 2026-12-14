@@ -208,13 +208,10 @@ function copyOfApp(n: number): SourceControlConnection {
 describe('the entry point', () => {
   it('shows "Instance settings" to admins, and opens the page from it', async () => {
     const app = await renderApp({ route: '/' });
-    const link = named<HTMLAnchorElement>('a', 'Instance settings');
-    expect(link?.getAttribute('href')).toBe(PAGE);
-    if (link === null) throw new Error('No link');
-    click(link);
+    click(named<HTMLButtonElement>('button', 'Account actions')!);
+    click(named('[role="menuitem"]', 'Instance settings')!);
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => document.querySelector('ul[aria-label="Connections"]'));
-    expect(named('a', 'Instance settings')?.getAttribute('aria-current')).toBe('page');
     const sections = document.querySelector('nav[aria-label="Settings sections"]');
     expect(named('nav[aria-label="Settings sections"] a', 'Source control')).not.toBeNull();
     expect(sections?.querySelector('a[aria-current="page"]')?.textContent).toBe('Source control');
@@ -233,8 +230,9 @@ describe('the entry point', () => {
       route: '/',
       respond: (request) => (request.pathname === '/api/auth/me' ? json(200, me) : undefined),
     });
-    expect(hasText('Log out')).toBe(true);
-    expect(named('a', 'Instance settings')).toBeNull();
+    click(named<HTMLButtonElement>('button', 'Account actions')!);
+    expect(named('[role="menuitem"]', 'Log out')).not.toBeNull();
+    expect(named('[role="menuitem"]', 'Instance settings')).toBeNull();
   });
   it('is in the phone drawer, which closes on the way to the page', async () => {
     const app = await renderApp({ route: '/', mobile: true });
@@ -242,9 +240,8 @@ describe('the entry point', () => {
     const drawer = await waitFor(() =>
       document.querySelector('[role="dialog"][aria-label="Navigation"]'),
     );
-    const link = named<HTMLAnchorElement>('[aria-label="Navigation"] a', 'Instance settings');
-    if (link === null) throw new Error('No link in the drawer');
-    click(link);
+    click(named<HTMLButtonElement>('[aria-label="Navigation"] button', 'Account actions')!);
+    click(named('[role="menuitem"]', 'Instance settings')!);
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => !drawer.isConnected || drawer.getAttribute('aria-hidden') === 'true');
     await waitFor(() => document.querySelector('ul[aria-label="Connections"]'));

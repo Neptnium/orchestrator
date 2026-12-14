@@ -1,20 +1,52 @@
-import { PERSONAL_TOKENS_SETTINGS_PAGE_PATH } from '@app/protocol';
+import {
+  AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
+  isAllowed,
+  PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
+  SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+} from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from '@tanstack/react-router';
-import { Button } from '../../ui/Button';
+import { useLocation, useNavigate } from '@tanstack/react-router';
+import { useState } from 'react';
+import { Icon } from '../../ui/Icon';
+import { IconButton } from '../../ui/IconButton';
+import { Menu } from '../../ui/Menu';
+import { organizationActor } from '../organizations/access';
+import { SourceControlIcon } from '../source-control/SourceControlIcon';
 import { logout } from './api';
 import { meQuery } from './queries';
 
+const AVATAR_COLORS = [
+  'bg-blue',
+  'bg-pink',
+  'bg-orange',
+  'bg-green',
+  'bg-red',
+  'bg-violet',
+] as const;
+
+function avatarColor(email: string) {
+  let hash = 0;
+  const normalized = email.toLowerCase();
+  for (let index = 0; index < normalized.length; index += 1) {
+    hash = Math.imul(hash, 31) + normalized.charCodeAt(index);
+  }
+  return AVATAR_COLORS[(hash >>> 0) % AVATAR_COLORS.length];
+}
+
 /**
- * Sidebar footer entry: the signed-in account and "Log out". Logging out
- * clears every cached query and opens the login page.
+ * The sidebar's identity and account menu. Logging out clears every cached
+ * query and opens the login page.
  *
- * @returns The entry.
+ * @returns The account footer.
  */
 export function AccountFooter() {
   const { data: me } = useQuery(meQuery());
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const selected = useLocation({
+    select: ({ pathname }) => pathname === '/settings' || pathname.startsWith('/settings/'),
+  });
+  const [failedPicture, setFailedPicture] = useState<string>();
   const mutation = useMutation({
     mutationFn: logout,
     onSettled: async () => {
@@ -22,26 +54,69 @@ export function AccountFooter() {
       await navigate({ to: '/login', replace: true });
     },
   });
+  const displayName = me?.displayName?.trim();
+  const name =
+    displayName && displayName.toLowerCase() !== me?.email.toLowerCase() ? displayName : 'Account';
+  const picture = me?.avatarUrl;
+  const items = [
+    { value: PERSONAL_TOKENS_SETTINGS_PAGE_PATH, label: 'Settings', leading: <Icon name="gear" /> },
+    {
+      value: AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
+      label: 'Agent accounts',
+      leading: <Icon name="key" />,
+    },
+  ];
+  if (isAllowed(organizationActor(me, null), 'source_control.read')) {
+    items.push({
+      value: SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+      label: 'Instance settings',
+      leading: <SourceControlIcon name="sliders" />,
+    });
+  }
+  items.push({ value: 'logout', label: 'Log out', leading: <Icon name="arrow-right" /> });
+
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-1">
-      <Link
-        to={PERSONAL_TOKENS_SETTINGS_PAGE_PATH}
-        aria-label="User settings"
-        className="clip hov min-w-0 flex-1 rounded-control px-2.5 py-2 text-secondary text-ink-3 no-underline"
-        title={me?.email}
-        activeProps={{ className: 'bg-surface-2 text-ink!' }}
-      >
-        {me?.email}
-      </Link>
-      <Button
-        onClick={() => {
-          mutation.mutate();
+    <div className="flex min-w-0 flex-1 items-center gap-2">
+      {picture && picture !== failedPicture ? (
+        <img
+          src={picture}
+          alt=""
+          className="size-7 flex-none rounded-full object-cover"
+          onError={() => {
+            setFailedPicture(picture);
+          }}
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className={`inline-flex size-7 flex-none items-center justify-center rounded-full text-secondary font-semibold text-ground ${avatarColor(me?.email ?? '')}`}
+        >
+          {Array.from(name)[0]?.toUpperCase()}
+        </span>
+      )}
+      <span className="clip min-w-0 flex-1 text-ui text-ink" title={name}>
+        {name}
+      </span>
+      <Menu
+        label="Account actions"
+        items={items}
+        placement="top-end"
+        className="min-w-[176px]"
+        onSelect={(action) => {
+          if (action === 'logout') mutation.mutate();
+          else void navigate({ to: action });
         }}
-        disabled={mutation.isPending}
-        className="mobile:h-11"
-      >
-        {mutation.isPending ? 'Logging out…' : 'Log out'}
-      </Button>
+        renderTrigger={(props) => (
+          <IconButton
+            {...props}
+            icon="more-vertical"
+            size={28}
+            label={mutation.isPending ? 'Logging out…' : 'Account actions'}
+            disabled={mutation.isPending}
+            className={`mobile:size-11! ${selected ? 'bg-surface-2! text-ink!' : ''}`}
+          />
+        )}
+      />
     </div>
   );
 }
