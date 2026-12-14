@@ -18,15 +18,15 @@ the runner keeps the last snapshot and temporarily declines new tunnel connectio
 
 ## Local use
 
-Compose publishes the preview listener on `127.0.0.1:3001` by default. Open
+Compose publishes the preview listener on `127.0.0.1:3101` by default. Open
 the app at `http://localhost:8080` or `http://127.0.0.1:8080`. Each
-preview gets a hostname of the form `p5173-<session-id>.localhost` on port 3001. Modern browsers resolve these reserved names to loopback. Keep the
+preview gets a hostname of the form `p5173-<session-id>.localhost` on port 3101. Modern browsers resolve these reserved names to loopback. Keep the
 listener reachable on the browser's own computer. For example, forward both
 the app port and the preview port for a local Kubernetes development cluster.
 
 | Setting                    | Default                                              | Purpose                                                               |
 | -------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------- |
-| `ORCH_PREVIEW_PORT`        | `3001`                                               | Dedicated listener port. Compose publishes the same port on the host. |
+| `ORCH_PREVIEW_PORT`        | `3101`                                               | Dedicated listener port. Compose publishes the same port on the host. |
 | `ORCH_PREVIEW_BIND_HOST`   | `127.0.0.1`                                          | Address on which Compose publishes the listener.                      |
 | `ORCH_PREVIEW_HOST`        | empty                                                | DNS suffix for remote previews, without `*.`.                         |
 | `ORCH_PREVIEW_PUBLIC_PORT` | `443` with wildcard DNS, otherwise the listener port | Browser-facing port when different from the default.                  |

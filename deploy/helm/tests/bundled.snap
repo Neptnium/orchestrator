@@ -100,7 +100,7 @@ spec:
       port: 3443
       targetPort: runner-tls
     - name: preview
-      port: 3001
+      port: 3101
       targetPort: preview
 
 ---
@@ -156,7 +156,7 @@ spec:
             - name: runner-tls
               containerPort: 3443
             - name: preview
-              containerPort: 3001
+              containerPort: 3101
           envFrom:
             - secretRef:
                 name: "test-app-settings"
@@ -171,7 +171,7 @@ spec:
             - name: ORCH_LISTEN_PORT
               value: '3000'
             - name: ORCH_PREVIEW_PORT
-              value: "3001"
+              value: "3101"
             - name: ORCH_PREVIEW_HOST
               value: "preview.example.net"
             - name: ORCH_WEB_DIST

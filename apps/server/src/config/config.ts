@@ -856,7 +856,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     listenHost: c.ORCH_LISTEN_HOST,
     listenPort: c.ORCH_LISTEN_PORT,
     preview: {
-      listenPort: c.ORCH_PREVIEW_PORT ?? (c.ORCH_LISTEN_PORT === 0 ? 0 : 3001),
+      listenPort: c.ORCH_PREVIEW_PORT ?? (c.ORCH_LISTEN_PORT === 0 ? 0 : 3101),
       publicPort: c.ORCH_PREVIEW_PUBLIC_PORT ?? null,
       host: c.ORCH_PREVIEW_HOST ?? null,
     },

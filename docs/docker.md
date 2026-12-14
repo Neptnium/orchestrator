@@ -150,7 +150,7 @@ service. Startup reports an error if Docker cannot enforce CPU, memory
 (including swap control), or PID limits. For hardened sandboxes Docker
 also needs kernel support for seccomp. Use host ports above 1023 for the app,
 preview and optional load balancer with rootless Docker. The defaults are
-8080, 3001 and 8081.
+8080, 3101 and 8081.
 [Docker rootless prerequisites](https://docs.docker.com/engine/security/rootless/tips/).
 
 The installer detects the selected local Linux Docker socket on a fresh

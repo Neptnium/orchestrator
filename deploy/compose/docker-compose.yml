@@ -197,7 +197,7 @@ services:
         required: false
     ports:
       - '${ORCH_HTTP_PORT:-8080}:3000'
-      - '${ORCH_PREVIEW_BIND_HOST:-127.0.0.1}:${ORCH_PREVIEW_PORT:-3001}:${ORCH_PREVIEW_PORT:-3001}'
+      - '${ORCH_PREVIEW_BIND_HOST:-127.0.0.1}:${ORCH_PREVIEW_PORT:-3101}:${ORCH_PREVIEW_PORT:-3101}'
     # Readiness: Postgres answers and the schema is migrated. Liveness
     # (/api/health/live) never touches the database. docs/observability.md.
     healthcheck:
@@ -225,7 +225,7 @@ services:
       ORCH_MAX_USER_STREAMS: ${ORCH_MAX_USER_STREAMS:-100}
       ORCH_MAX_TOKEN_STREAMS: ${ORCH_MAX_TOKEN_STREAMS:-32}
       ORCH_PREVIEW_HOST: ${ORCH_PREVIEW_HOST:-}
-      ORCH_PREVIEW_PORT: ${ORCH_PREVIEW_PORT:-3001}
+      ORCH_PREVIEW_PORT: ${ORCH_PREVIEW_PORT:-3101}
       ORCH_PREVIEW_PUBLIC_PORT: ${ORCH_PREVIEW_PUBLIC_PORT:-}
       ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
       ORCH_INSTANCE_ID: ${ORCH_INSTANCE_ID:-${ORCH_APP_SLUG:-orchestrator}}

@@ -20,7 +20,7 @@ spec:
       port: 3000
       targetPort: http
     - name: preview
-      port: 3001
+      port: 3101
       targetPort: preview
 
 ---
@@ -71,7 +71,7 @@ spec:
             - name: http
               containerPort: 3000
             - name: preview
-              containerPort: 3001
+              containerPort: 3101
           env:
             - name: ORCH_DATABASE_URL
               valueFrom:
@@ -83,7 +83,7 @@ spec:
             - name: ORCH_LISTEN_PORT
               value: '3000'
             - name: ORCH_PREVIEW_PORT
-              value: "3001"
+              value: "3101"
             - name: ORCH_PREVIEW_HOST
               value: ""
             - name: ORCH_WEB_DIST

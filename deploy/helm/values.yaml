@@ -60,7 +60,7 @@ ingress:
 
 preview:
   # Dedicated listener and ClusterIP port. Local access uses a port-forward.
-  port: 3001
+  port: 3101
   # Wildcard DNS suffix without "*.", on a separate cookie site from the app.
   host: ''
   ingress:
