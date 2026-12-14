@@ -979,6 +979,26 @@ export function sourceControlConnectionPath(connectionId: string): string {
   return `${SOURCE_CONTROL_CONNECTIONS_PATH}/${IdSchema.parse(connectionId)}`;
 }
 
+/** Names the provider can enumerate for an instance admin to grant. */
+export const SourceControlRepositoryInventorySchema = z.strictObject({
+  repositories: z.array(z.string()),
+  truncated: z.boolean(),
+});
+
+/** Inventory and an indication that the provider's listing limit was reached. */
+export type SourceControlRepositoryInventory = z.infer<
+  typeof SourceControlRepositoryInventorySchema
+>;
+
+/**
+ * Returns the admin-only path that lists repositories visible to one connection.
+ * @param connectionId - Connection id.
+ * @returns The inventory path.
+ */
+export function sourceControlRepositoriesPath(connectionId: string): string {
+  return `${sourceControlConnectionPath(connectionId)}/repositories`;
+}
+
 /**
  * Path that asks the provider about a connection now (`POST`): what it
  * reaches, its capabilities and its status. Answers the connection.

@@ -4,21 +4,31 @@ import {
   gitLabAuthorizePath,
   GitHubManifestStartSchema,
   GitLabAuthorizationStartSchema,
+  instanceRepositoryGrantPath,
+  INSTANCE_REPOSITORY_GRANTS_PATH,
+  organizationRepositoryGrantsPath,
+  RepositoryGrantListSchema,
+  RepositoryGrantSchema,
   SOURCE_CONTROL_CONNECTIONS_PATH,
   SOURCE_CONTROL_OPTIONS_PATH,
   SourceControlApiErrorSchema,
   SourceControlConnectionListSchema,
   SourceControlConnectionSchema,
   SourceControlOptionsSchema,
+  SourceControlRepositoryInventorySchema,
   sourceControlCheckPath,
   sourceControlConnectionPath,
+  sourceControlRepositoriesPath,
+  type CreateRepositoryGrantRequest,
   type GitHubManifestStart,
   type GitLabAuthorizationStart,
   type RegisterGitLabRequest,
+  type RepositoryGrant,
   type SourceControlConnection,
   type SourceControlConnectionList,
   type SourceControlErrorCode,
   type SourceControlOptions,
+  type SourceControlRepositoryInventory,
   type StartGitHubAppRequest,
 } from '@app/protocol';
 import { ApiRequestError, apiJson, apiVoid, errorMessage } from '../../lib/http';
@@ -62,6 +72,62 @@ export function fetchSourceControlConnections(
     undefined,
     signal,
   );
+}
+
+/**
+ * Reads the provider inventory for one connection.
+ * @param connectionId - Connection to list.
+ * @param signal - Cancels the request.
+ * @returns Repository names visible to the connection.
+ */
+export function fetchConnectionRepositories(
+  connectionId: string,
+  signal?: AbortSignal,
+): Promise<SourceControlRepositoryInventory> {
+  return apiJson(
+    'GET',
+    sourceControlRepositoriesPath(connectionId),
+    SourceControlRepositoryInventorySchema,
+    undefined,
+    signal,
+  );
+}
+
+/**
+ * Reads all grants of one organization, including stale grants.
+ * @param organizationId - Organization to list.
+ * @param signal - Cancels the request.
+ * @returns The organization's repository grants.
+ */
+export function fetchRepositoryGrants(
+  organizationId: string,
+  signal?: AbortSignal,
+): Promise<RepositoryGrant[]> {
+  return apiJson(
+    'GET',
+    organizationRepositoryGrantsPath(organizationId),
+    RepositoryGrantListSchema,
+    undefined,
+    signal,
+  );
+}
+
+/**
+ * Authorizes use of a repository on a connection for an organization.
+ * @param input - Organization, connection and exact repository pattern.
+ * @returns The created grant.
+ */
+export function authorizeRepository(input: CreateRepositoryGrantRequest): Promise<RepositoryGrant> {
+  return apiJson('POST', INSTANCE_REPOSITORY_GRANTS_PATH, RepositoryGrantSchema, input);
+}
+
+/**
+ * Revokes one exact grant.
+ * @param grantId - Grant to revoke.
+ * @returns Resolves when revoked.
+ */
+export function revokeRepositoryGrant(grantId: string): Promise<void> {
+  return apiVoid('DELETE', instanceRepositoryGrantPath(grantId));
 }
 
 /**

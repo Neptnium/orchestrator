@@ -4,7 +4,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { repoDirName } from '../src/session/workspace.js';
+import { GitCommandError } from '../src/git/git-command.js';
+import { cloneFailureMessage, repoDirName } from '../src/session/workspace.js';
 import { attachCommand, expectCompleteLog, Harness } from './helpers.js';
 
 const exec = promisify(execFile);
@@ -88,21 +89,31 @@ describe('workspace preparation', () => {
     await h.nth(sessionId, 'session.ready');
   });
 
-  it('reports a failed clone as a non-fatal error and continues with the empty workspace', async () => {
+  it('reports a failed clone and leaves the workspace unavailable', async () => {
     const sessionId = randomUUID();
     const url = `file://${join(h.dataDir, 'does-not-exist.git')}`;
     await h.startRunner();
     h.server.sendCommand(attachCommand(sessionId, { repoUrl: url }));
-    const ready = await h.nth(sessionId, 'session.ready');
-    expect(ready.payload.workdir).toBe(join(h.dataDir, 'workspace'));
-    const error = h.storage.ofType(sessionId, 'agent.error')[0]!;
-    expect(error.payload).toMatchObject({ code: 'clone_failed', fatal: false, turnId: null });
-    expect(h.storage.ofType(sessionId, 'workspace.ready')[0]!.payload).toEqual({
-      path: join(h.dataDir, 'workspace'),
-      repoUrl: url,
-      commit: null,
-    });
+    const error = await h.nth(sessionId, 'agent.error');
+    expect(error.payload).toMatchObject({ code: 'clone_failed', fatal: true, turnId: null });
+    expect(h.storage.ofType(sessionId, 'workspace.ready')).toEqual([]);
+    expect(h.storage.ofType(sessionId, 'session.ready')).toEqual([]);
     expectCompleteLog(h.storage, sessionId);
+  });
+});
+
+describe('cloneFailureMessage', () => {
+  it('keeps the safe Git diagnostic without copying URL credentials or remote output', () => {
+    const url = 'https://fake-user:fake-password@example.test/acme/hidden?private=fake-query';
+    const error = new GitCommandError(
+      `git clone failed (exit 128): remote: fake-upstream-secret\nfatal: Authentication failed for '${url}'`,
+      128,
+    );
+    const message = cloneFailureMessage(url, error, 'grant_missing');
+    expect(message).toContain(
+      "(git: fatal: Authentication failed for 'https://example.test/acme/hidden')",
+    );
+    expect(message).not.toContain('fake-');
   });
 });
 

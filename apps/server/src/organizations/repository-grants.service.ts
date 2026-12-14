@@ -3,13 +3,17 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   type CreateRepositoryGrantRequest,
   ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+  exactGrantPattern,
   issuancesLosingCoverage,
   MAX_REPOSITORY_GRANTS,
   repositoryFromPath,
   type Me,
   type RepositoryGrant,
+  RepositoryGrantPatternSchema,
+  type SourceControlRepository,
 } from '@app/protocol';
 import { sql, type Selectable } from 'kysely';
+import { type AuditEntry, insertAuditEvent, userActor } from '../audit/audit-record.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { RepositoryGrantsTable } from '../db/schema.js';
 import {
@@ -23,6 +27,7 @@ import {
   grantableConnection,
   grantsByOrganization,
   lockGrantScope,
+  repositoryIsGranted,
 } from './repository-grant-store.js';
 
 /** Manages organization grants and revokes sandbox tokens that lose coverage. */
@@ -66,7 +71,7 @@ export class RepositoryGrantsService {
    * @throws HttpException when the grant is refused.
    */
   async create(user: Me, input: CreateRepositoryGrantRequest): Promise<RepositoryGrant> {
-    const { organizationId, connectionId, pattern } = input;
+    const { organizationId, connectionId } = input;
     return this.db.transaction().execute(async (tx) => {
       await lockOrganization(tx, organizationId);
       await lockConnection(tx, connectionId);
@@ -75,38 +80,89 @@ export class RepositoryGrantsService {
       if (record === null) throw organizationError('not_found');
       const connection = grantableConnection(record);
       if (connection.identity === null) throw organizationError('not_found');
-      const existing = await tx
-        .selectFrom('repository_grants')
-        .selectAll()
-        .where('organization_id', '=', organizationId)
-        .where('connection_id', '=', connectionId)
-        .where('pattern', '=', pattern)
-        .executeTakeFirst();
-      if (existing?.connection_identity === connection.identity)
-        throw organizationError('grant_exists');
-      if (existing !== undefined)
-        await tx.deleteFrom('repository_grants').where('id', '=', existing.id).execute();
-      const { count } = await tx
-        .selectFrom('repository_grants')
-        .select(sql<number>`count(*)::int`.as('count'))
-        .where('organization_id', '=', organizationId)
-        .executeTakeFirstOrThrow();
-      if (count >= MAX_REPOSITORY_GRANTS && existing === undefined)
-        throw organizationError('limit_reached');
-      const row = await tx
-        .insertInto('repository_grants')
-        .values({
-          id: randomUUID(),
-          organization_id: organizationId,
-          connection_id: connectionId,
-          connection_identity: connection.identity,
-          pattern,
-          created_by: user.id,
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      return toGrant(row, user.email, false);
+      return this.insertGrant(tx, user, input, connection.identity);
     });
+  }
+
+  /**
+   * Ensures a project write by an instance admin has a grant for its verified repository.
+   * @param tx - Project transaction, with the organization locked.
+   * @param user - Instance admin making the project change.
+   * @param verified - Connection identity and canonical path from the provider lookup.
+   * @param context - Organization, project and request audit origin.
+   */
+  async ensureProjectGrant(
+    tx: Tx,
+    user: Me,
+    verified: { id: string; identity: string; repository: SourceControlRepository },
+    context: { organizationId: string; projectId: string; origin: AuditEntry['origin'] },
+  ): Promise<void> {
+    if (user.admin !== true) throw organizationError('instance_admin_required');
+    const { organizationId, projectId, origin } = context;
+    const { id: connectionId, identity, repository } = verified;
+    await lockConnection(tx, connectionId);
+    await lockGrantScope(tx, organizationId, connectionId);
+    const record = await this.registry.connection(connectionId, tx);
+    if (record === null || record.status !== 'connected') throw organizationError('not_found');
+    const connection = grantableConnection(record);
+    if (connection.identity !== identity) throw organizationError('not_found');
+    if (await repositoryIsGranted(tx, organizationId, connection, repository)) return;
+    const pattern = RepositoryGrantPatternSchema.parse(exactGrantPattern(repository));
+    const grant = await this.insertGrant(
+      tx,
+      user,
+      { organizationId, connectionId, pattern },
+      identity,
+    );
+    await insertAuditEvent(tx, {
+      action: 'repository_grant.create',
+      actor: userActor(user),
+      target: { kind: 'repository_grant', id: grant.id },
+      outcome: 'success',
+      organizationId,
+      projectId,
+      ...(origin === undefined ? {} : { origin }),
+      metadata: { connectionId, pattern },
+    });
+  }
+
+  private async insertGrant(
+    tx: Tx,
+    user: Me,
+    input: CreateRepositoryGrantRequest,
+    identity: string,
+  ): Promise<RepositoryGrant> {
+    const { organizationId, connectionId, pattern } = input;
+    const existing = await tx
+      .selectFrom('repository_grants')
+      .selectAll()
+      .where('organization_id', '=', organizationId)
+      .where('connection_id', '=', connectionId)
+      .where('pattern', '=', pattern)
+      .executeTakeFirst();
+    if (existing?.connection_identity === identity) throw organizationError('grant_exists');
+    if (existing !== undefined)
+      await tx.deleteFrom('repository_grants').where('id', '=', existing.id).execute();
+    const { count } = await tx
+      .selectFrom('repository_grants')
+      .select(sql<number>`count(*)::int`.as('count'))
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirstOrThrow();
+    if (count >= MAX_REPOSITORY_GRANTS && existing === undefined)
+      throw organizationError('limit_reached');
+    const row = await tx
+      .insertInto('repository_grants')
+      .values({
+        id: randomUUID(),
+        organization_id: organizationId,
+        connection_id: connectionId,
+        connection_identity: identity,
+        pattern,
+        created_by: user.id,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    return toGrant(row, user.email, false);
   }
 
   /**

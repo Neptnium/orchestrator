@@ -420,11 +420,13 @@ export type RunnerAuthError = z.infer<typeof RunnerAuthErrorSchema>;
  * `requestId` echoes the request's correlation id when the server could
  * read it. `retryAt` is set for `rate_limited`: the earliest time asking
  * again can succeed. The message never contains a credential.
+ * `reason` optionally explains why no connection could supply a credential.
  */
 export const GitCredentialErrorSchema = ApiErrorSchema.extend({
   code: GitCredentialErrorCodeSchema,
   requestId: IdSchema.nullable().default(null),
   retryAt: TimestampSchema.nullable().default(null),
+  reason: z.enum(['connection_missing', 'grant_missing', 'github_app_not_installed']).optional(),
 });
 
 /** Error body of the git credential route. */

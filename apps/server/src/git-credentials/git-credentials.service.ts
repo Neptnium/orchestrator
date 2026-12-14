@@ -9,6 +9,7 @@ import {
   GIT_CREDENTIAL_FRESH_INTERVAL_MS,
   GIT_CREDENTIAL_MIN_VALIDITY_MS,
   ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+  type GitCredentialError,
   type GitCredentialErrorCode,
   type GitCredentialRequest,
   type GitCredentialResponse,
@@ -41,6 +42,8 @@ import {
   type SandboxTokenRevocations,
 } from '../source-control/sandbox-token-revocations.js';
 import {
+  CanonicalRepositoryNotGranted,
+  rankRecords,
   SourceControlRegistry,
   type SourceControlServing,
 } from '../source-control/source-control-registry.js';
@@ -101,6 +104,8 @@ export class GitCredentialRefusal extends Error {
   readonly code: GitCredentialErrorCode;
   /** For `rate_limited`: the earliest time asking again can succeed. */
   readonly retryAt: Date | null;
+  /** Optional actionable reason for a credential unavailable to the session. */
+  readonly reason: GitCredentialError['reason'];
 
   /**
    * Creates the refusal.
@@ -108,12 +113,19 @@ export class GitCredentialRefusal extends Error {
    * @param code - Error code of the answer.
    * @param retryAt - Earliest time to ask again, for `rate_limited`.
    * @param message - Optional safe policy refusal detail.
+   * @param reason - Optional reason for an unavailable credential.
    */
-  constructor(code: GitCredentialErrorCode, retryAt: Date | null = null, message = MESSAGES[code]) {
+  constructor(
+    code: GitCredentialErrorCode,
+    retryAt: Date | null = null,
+    message = MESSAGES[code],
+    reason?: GitCredentialError['reason'],
+  ) {
     super(message);
     this.name = 'GitCredentialRefusal';
     this.code = code;
     this.retryAt = retryAt;
+    this.reason = reason;
   }
 }
 
@@ -128,6 +140,15 @@ export class GitCredentialRefusal extends Error {
  */
 export function refusalOfGitHostError(error: unknown): GitCredentialRefusal {
   if (!(error instanceof GitHostError)) return new GitCredentialRefusal('internal');
+  if (error instanceof CanonicalRepositoryNotGranted)
+    return new GitCredentialRefusal('not_configured', null, undefined, 'grant_missing');
+  if (error.notInstalled)
+    return new GitCredentialRefusal(
+      'repository_unavailable',
+      null,
+      undefined,
+      'github_app_not_installed',
+    );
   switch (error.kind) {
     case 'not_configured':
     case 'forbidden':
@@ -347,7 +368,13 @@ export class GitCredentialsService {
         superseded: 'host_unavailable',
         busy: 'host_unavailable',
       };
-      throw new GitCredentialRefusal(code[handed]);
+      const reason =
+        handed === 'ungranted'
+          ? 'grant_missing'
+          : handed === 'removed'
+            ? 'connection_missing'
+            : undefined;
+      throw new GitCredentialRefusal(code[handed], null, undefined, reason);
     }
     this.logger.info('git credential issued', {
       ...fields,
@@ -603,14 +630,30 @@ export class GitCredentialsService {
       );
       if (!decision.allowed) throw new GitCredentialRefusal(decision.code);
       // Serve the repository snapshotted by the session through a connection on that host.
-      const head =
-        session.project_id === known?.project_id &&
-        session.repo_url === known.repo_url &&
-        session.organization_id === known.organization_id
-          ? servings[0]
-          : undefined;
-      if (head === undefined || session.organization_id === null)
+      if (
+        session.project_id !== known?.project_id ||
+        session.repo_url !== known.repo_url ||
+        session.organization_id !== known.organization_id ||
+        session.organization_id === null ||
+        session.repo_url === null
+      )
         throw new GitCredentialRefusal('not_configured');
+      const head = servings[0];
+      if (head === undefined) {
+        const records = rankRecords(session.repo_url, await this.registry.connections(tx));
+        let reason: GitCredentialError['reason'] = 'grant_missing';
+        if (records.length === 0) reason = 'connection_missing';
+        else if (
+          records.every(
+            ({ record, coverage }) =>
+              record.provider === 'github' &&
+              (record.statusReason === 'install_required' ||
+                (record.status === 'connected' && coverage === 'none')),
+          )
+        )
+          reason = 'github_app_not_installed';
+        throw new GitCredentialRefusal('not_configured', null, undefined, reason);
+      }
       const repository = { owner: head.repository.owner, name: head.repository.name };
 
       // One request of a session at a time: the counts below and the row

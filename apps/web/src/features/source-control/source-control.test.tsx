@@ -5,6 +5,9 @@ import {
   GITHUB_APP_MANIFEST_PATH,
   GITLAB_APPLICATIONS_PATH,
   gitLabAuthorizePath,
+  INSTANCE_REPOSITORY_GRANTS_PATH,
+  instanceRepositoryGrantPath,
+  organizationRepositoryGrantsPath,
   SOURCE_CONTROL_CALLBACK_ERROR_CODES,
   SOURCE_CONTROL_CONNECTIONS_PATH,
   SOURCE_CONTROL_OPTIONS_PATH,
@@ -12,6 +15,7 @@ import {
   SourceControlConnectionSchema,
   sourceControlCheckPath,
   sourceControlConnectionPath,
+  sourceControlRepositoriesPath,
   sourceControlSettingsUrl,
   type SourceControlConnection,
 } from '@app/protocol';
@@ -33,7 +37,7 @@ import { button, cleanup, click, focused, press } from '../../../test/dom';
 import { account } from '../../../test/fixtures/v2/auth/account.ts';
 import { missingKeySteps } from '../../../test/fixtures/v2/project-settings/dom.ts';
 import type { MockRequest, MockResponse } from '../../../test/fixtures/v2/contracts.ts';
-import { json } from '../../../test/fixtures/v2/responses.ts';
+import { json, noContent } from '../../../test/fixtures/v2/responses.ts';
 import { fixtureId } from '../../../test/fixtures/v2/shared/ids.ts';
 import {
   GITHUB_APP_ID,
@@ -423,6 +427,97 @@ describe('the page states', () => {
 });
 
 describe('the connections', () => {
+  it('groups, filters, authorizes and revokes repositories for the current organization', async () => {
+    const organization = { id: fixtureId(7, 1), name: 'Acme', slug: 'acme', role: 'owner' };
+    const connection = sourceControlConnections.find(({ id }) => id === GITHUB_APP_ID)!;
+    const inventory = [
+      'acme/front',
+      'acme/back',
+      ...Array.from({ length: 8 }, (_, index) => `acme/tool-${index}`),
+    ];
+    const grant = {
+      id: fixtureId(8, 1),
+      organizationId: organization.id,
+      connectionId: connection.id,
+      connectionIdentity: 'test-identity',
+      stale: false,
+      pattern: 'acme/back',
+      createdBy: account.email,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    let active = [grant];
+    const app = await openPage({
+      mock: { sourceControlConnections: [connection] },
+      respond: (request) => {
+        if (request.pathname === '/api/auth/me')
+          return json(200, { ...account, currentOrganization: organization });
+        if (request.pathname === sourceControlRepositoriesPath(connection.id))
+          return json(200, { repositories: inventory, truncated: false });
+        if (request.pathname === organizationRepositoryGrantsPath(organization.id))
+          return json(200, active);
+        if (request.pathname === INSTANCE_REPOSITORY_GRANTS_PATH) {
+          const next = { ...grant, id: fixtureId(8, 2), pattern: 'acme/front' };
+          active = [...active, next];
+          return json(201, next);
+        }
+        if (request.pathname === instanceRepositoryGrantPath(grant.id)) {
+          active = active.filter(({ id }) => id !== grant.id);
+          return noContent();
+        }
+        return undefined;
+      },
+    });
+    const row = card(connection.displayName);
+    await waitFor(() => row.textContent.includes('Not authorized (9)'));
+    expect(row.textContent).toContain('Authorized (1)');
+    expect(
+      row.querySelector('a[href*="/settings/installations/"]')?.getAttribute('href'),
+    ).toContain('github.com');
+    expect(row.textContent).toContain('Add repositories on GitHub');
+    const search = row.querySelector<HTMLInputElement>('input[type="search"]')!;
+    typeInto(search, 'front');
+    await waitFor(() => row.textContent.includes('No matches'));
+    expect(row.textContent).not.toContain('acme/tool-0');
+    click(button('Authorize acme/front'));
+    await waitFor(() => row.textContent.includes('Authorized (2)'));
+    expect(sent(app, 'POST', INSTANCE_REPOSITORY_GRANTS_PATH)).toEqual([
+      { organizationId: organization.id, connectionId: connection.id, pattern: 'acme/front' },
+    ]);
+    typeInto(search, 'back');
+    click(button('Revoke acme/back'));
+    await waitFor(() => row.textContent.includes('Not authorized (9)'));
+    expect(sent(app, 'DELETE', instanceRepositoryGrantPath(grant.id))).toHaveLength(1);
+  });
+
+  it('shows loading, retry and an empty repository inventory', async () => {
+    const organization = { id: fixtureId(7, 1), name: 'Acme', slug: 'acme', role: 'owner' };
+    const connection = sourceControlConnections.find(({ id }) => id === GITHUB_APP_ID)!;
+    let release!: () => void;
+    const loading = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let unavailable = true;
+    await openPage({
+      mock: { sourceControlConnections: [connection] },
+      respond: async (request) => {
+        if (request.pathname === '/api/auth/me')
+          return json(200, { ...account, currentOrganization: organization });
+        if (request.pathname === organizationRepositoryGrantsPath(organization.id))
+          return json(200, []);
+        if (request.pathname !== sourceControlRepositoriesPath(connection.id)) return undefined;
+        await loading;
+        if (unavailable) return sourceControlError('host_unavailable', 'Provider unavailable');
+        return json(200, { repositories: [], truncated: false });
+      },
+    });
+    await waitFor(() => hasText('Loading repositories…'));
+    release();
+    await waitFor(() => named('button', 'Retry repository list') !== null);
+    unavailable = false;
+    click(button('Retry repository list'));
+    await waitFor(() => hasText('This connection has no repositories to authorize.'));
+  });
+
   it('shows each connection’s status with its reason, what it reaches and offers, and why not more', async () => {
     await openPage();
     expect(hasText('5 connections')).toBe(true);

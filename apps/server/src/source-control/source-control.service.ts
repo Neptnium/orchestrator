@@ -4,10 +4,12 @@ import {
   GITLAB_EXTERNAL_BOT_OAUTH_SCOPES,
   GITLAB_OAUTH_CALLBACK_PATH,
   GITLAB_OAUTH_SCOPES,
+  repositoryFromPath,
   SOURCE_CONTROL_PROVIDER_PROFILES,
   type SourceControlConnection,
   type SourceControlErrorCode,
   type SourceControlOptions,
+  type SourceControlRepositoryInventory,
   SOURCE_CONTROL_ERROR_HTTP_STATUS,
 } from '@app/protocol';
 import type { HttpException } from '@nestjs/common';
@@ -16,6 +18,7 @@ import type { JobWithMetadata } from 'pg-boss';
 import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { GitHostError } from '../git-host/git-host-provider.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import {
   type SourceControlConnectionRecord,
@@ -144,6 +147,40 @@ export class SourceControlService {
     const connection = record === null ? null : this.toDto(record);
     if (connection === null) throw sourceControlError('not_found', 'No such connection');
     return connection;
+  }
+
+  /**
+   * Reads a connection's live repository inventory for an instance admin.
+   * @param id - Connection id.
+   * @returns Canonical repository names visible to the provider.
+   */
+  async repositories(id: string): Promise<SourceControlRepositoryInventory> {
+    const record = await this.registry.connection(id);
+    if (record === null) throw sourceControlError('not_found', 'No such connection');
+    const kit = this.registry.kit(record.provider);
+    if (record.status !== 'connected' || kit?.listRepositories === undefined)
+      return { repositories: [], truncated: false };
+    try {
+      const { repositories, truncated } = await kit.listRepositories(
+        record,
+        AbortSignal.timeout(15_000),
+      );
+      const names = new Map<string, string>();
+      for (const name of repositories) {
+        if (repositoryFromPath(name) !== null) names.set(name.toLowerCase(), name);
+      }
+      return { repositories: [...names.values()].sort(), truncated };
+    } catch (error) {
+      if (error instanceof GitHostError && error.kind === 'rate_limited')
+        throw sourceControlError(
+          'rate_limited',
+          'The provider limited repository listing. Try again later.',
+        );
+      throw sourceControlError(
+        'host_unavailable',
+        'Could not list repositories from the source-control provider.',
+      );
+    }
   }
 
   /**

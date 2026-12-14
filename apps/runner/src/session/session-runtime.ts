@@ -86,6 +86,7 @@ import { agentInstructionsMarkdown, writeAgentInstructions } from './agent-instr
 import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
 import { rememberWorkspace } from '../store/workspace-recovery.js';
 import {
+  cloneFailureMessage,
   cloneRepository,
   prepareLinkedWorkspace,
   repoDirName,
@@ -1127,7 +1128,7 @@ export class SessionRuntime {
         });
         return;
       }
-      if (signal.aborted) return;
+      if (workdir === null || signal.aborted) return;
       // Setup may mutate the checkout. A restarted attach must reuse it.
       state.session.workdir = workdir;
       await this.store.save().catch((error: unknown) => {
@@ -1178,9 +1179,9 @@ export class SessionRuntime {
   /**
    * Clones the repository and prepares its session branch.
    *
-   * @returns The prepared workspace path.
+   * @returns The prepared workspace path, or null when the clone failed.
    */
-  private async prepareWorkspace(): Promise<string> {
+  private async prepareWorkspace(): Promise<string | null> {
     this.attachAbort.signal.throwIfAborted();
     const { state } = this.store;
     const signal = this.attachAbort.signal;
@@ -1217,21 +1218,21 @@ export class SessionRuntime {
         workdir = target;
         await this.emit({ type: 'workspace.ready', payload: { path: target, repoUrl, commit } });
       } catch (error) {
-        if (signal.aborted) return workdir;
-        this.deps.log.warn('Clone failed', { error: errorMessage(error) });
+        if (signal.aborted) return null;
+        this.agentFailure = truncate(
+          cloneFailureMessage(repoUrl, error, this.credentials?.denialReason),
+        );
+        this.deps.log.warn('Clone failed', { error: this.agentFailure });
         await this.emit({
           type: 'agent.error',
           payload: {
             turnId: null,
-            message: truncate(`Clone failed: ${errorMessage(error)}`),
+            message: this.agentFailure,
             code: 'clone_failed',
-            fatal: false,
+            fatal: true,
           },
         });
-        await this.emit({
-          type: 'workspace.ready',
-          payload: { path: root, repoUrl, commit: null },
-        });
+        return null;
       }
     }
     if (workdir !== root) await this.prepareGit(workdir, { checkoutBranch: true });

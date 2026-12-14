@@ -261,18 +261,54 @@ describe('git credentials', () => {
     expect(h.storage.credentialRequests).toHaveLength(2);
   });
 
-  it('goes on without a credential when the server has no credential route (an older server)', async () => {
+  it.each([
+    ['grant_missing', 'this organization has no repository grant'],
+    ['github_app_not_installed', 'the GitHub App is not installed on this repository'],
+    ['connection_missing', 'no source-control connection serves this repository'],
+  ])(
+    'explains %s without using the server’s message or reporting readiness',
+    async (reason, hint) => {
+      const unsafe = `fake-private-detail-${randomUUID()}`;
+      h.storage.credentialHandler = (_sessionId, body) => ({
+        status: 501,
+        body: {
+          statusCode: 501,
+          error: 'unavailable',
+          code: 'not_configured',
+          reason,
+          requestId: body.requestId,
+          message: unsafe,
+        },
+      });
+      const repo = `acme/${randomUUID()}`;
+      await host.createRepo(repo);
+      const sessionId = randomUUID();
+      const logs: string[] = [];
+      await h.startRunner({ log: createLogger('debug', (line) => logs.push(line)) });
+      h.server.sendCommand(attachCommand(sessionId, { repoUrl: host.url(repo), branch: BRANCH }));
+      const { payload } = await h.nth(sessionId, 'agent.error');
+      expect(payload).toMatchObject({ code: 'clone_failed', fatal: true });
+      expect(payload.message).toContain(repo);
+      expect(payload.message).toContain(hint);
+      expect(payload.message).toContain('terminal prompts disabled');
+      expect(payload.message).not.toContain(unsafe);
+      expect(logs.join('\n')).not.toContain(unsafe);
+      expect(h.storage.ofType(sessionId, 'workspace.ready')).toEqual([]);
+      expect(h.storage.ofType(sessionId, 'session.ready')).toEqual([]);
+    },
+  );
+
+  it('still clones public repositories without a credential route (an older server)', async () => {
     h.storage.credentialHandler = null;
     const repo = `acme/${randomUUID()}`;
     await host.createRepo(repo);
     const sessionId = randomUUID();
     await h.startRunner();
     h.server.sendCommand(attachCommand(sessionId, { repoUrl: host.url(repo), branch: BRANCH }));
-    await h.nth(sessionId, 'session.ready');
-    // The private clone fails with git's own error; the session still starts.
-    expect(h.storage.ofType(sessionId, 'agent.error')[0]!.payload).toMatchObject({
+    const failure = await h.nth(sessionId, 'agent.error');
+    expect(failure.payload).toMatchObject({
       code: 'clone_failed',
-      fatal: false,
+      fatal: true,
     });
     expect(h.storage.ofType(sessionId, 'branch.created')).toEqual([]);
     // A public repository still clones without a credential, as before.

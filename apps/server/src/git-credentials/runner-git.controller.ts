@@ -88,8 +88,9 @@ export class RunnerGitController {
       code: GitCredentialErrorCode,
       retryAt: Date | null = null,
       message?: string,
+      reason?: GitCredentialError['reason'],
     ): HttpException =>
-      gitCredentialError(code, requestId.success ? requestId.data : null, retryAt, message);
+      gitCredentialError(code, requestId.success ? requestId.data : null, retryAt, message, reason);
 
     const auth = await this.sandboxes.authorizeRunner(incoming, 'git').catch(() => null);
     if (auth === null) throw fail('internal');
@@ -123,7 +124,7 @@ export class RunnerGitController {
           return await this.credentials.issue(auth.grant, session.data, request.data);
         } catch (error) {
           if (error instanceof GitCredentialRefusal)
-            throw fail(error.code, error.retryAt, error.message);
+            throw fail(error.code, error.retryAt, error.message, error.reason);
           this.logger.error('git credential request failed', {
             requestId: request.data.requestId,
             sandboxId: sandbox.id,
@@ -144,6 +145,7 @@ export class RunnerGitController {
  * @param requestId - The request's correlation id, or null when unreadable.
  * @param retryAt - Earliest time to ask again, for `rate_limited`.
  * @param message - Safe detail to return for policy refusals.
+ * @param reason - Optional reason for an unavailable credential.
  * @returns The exception carrying a `GitCredentialError` body.
  */
 function gitCredentialError(
@@ -151,6 +153,7 @@ function gitCredentialError(
   requestId: string | null,
   retryAt: Date | null,
   message?: string,
+  reason?: GitCredentialError['reason'],
 ): HttpException {
   const statusCode = GIT_CREDENTIAL_ERROR_HTTP_STATUS[code];
   const body: GitCredentialError = {
@@ -160,6 +163,7 @@ function gitCredentialError(
     code,
     requestId,
     retryAt: retryAt === null ? null : retryAt.toISOString(),
+    ...(reason === undefined ? {} : { reason }),
   };
   return new HttpException(body, statusCode);
 }
