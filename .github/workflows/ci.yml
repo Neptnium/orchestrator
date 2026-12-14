@@ -88,8 +88,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
       - run: pnpm --filter @app/docs-site test
       - run: pnpm docs:site
         env:
