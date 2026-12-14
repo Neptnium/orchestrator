@@ -97,6 +97,8 @@ model request can proceed.
 The host-provided MCP server offers `shell`, `read`, `write`, `edit`,
 `search`, and `list`. Every call goes to the sandbox. Sandbox permissions
 still govern shell and file edits.
+Commands can run for up to five minutes within the turn. They return a
+bounded output tail with both stdout and stderr, plus an exit status on failure.
 
 The server issues Claude one model gateway token per live host lease. It
 binds the token to the authenticated TLS peer, session, sandbox generation,

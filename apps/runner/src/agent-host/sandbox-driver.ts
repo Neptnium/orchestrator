@@ -1,9 +1,7 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import {
   AGENT_HOST_TOOL_BYTES,
   isWorkspacePath,
@@ -21,11 +19,13 @@ import {
   type TurnContext,
 } from '../drivers/agent-driver.js';
 import { FakeAgentDriver } from '../drivers/fake-agent-driver.js';
+import { runShellProcess, scriptOutputTail } from '../scripts/script-process.js';
 import { secrets, withoutSecrets } from '../secrets.js';
+import { shellQuote } from '../tools/install.js';
 import { workspaceRpc, writeWorkspaceText } from '../workspace/rpc.js';
 import type { HostedSandboxChannel } from './sandbox-channel.js';
 
-const exec = promisify(execFile);
+const WORKSPACE_COMMAND_TIMEOUT_MS = 5 * 60_000;
 const toolKinds = {
   list: 'read',
   read: 'read',
@@ -36,12 +36,21 @@ const toolKinds = {
   exec: 'execute',
 } as const satisfies Record<HostedTool['kind'], ToolKind>;
 
+function boundedCommandOutput(text: string, prefix = ''): string {
+  const budget = AGENT_HOST_TOOL_BYTES - Buffer.byteLength(prefix);
+  let output = text;
+  for (let bytes = Buffer.byteLength(output); bytes > budget; bytes = Buffer.byteLength(output)) {
+    output = scriptOutputTail(output, Math.floor((output.length * budget) / bytes));
+  }
+  return prefix + output;
+}
+
 async function execute(
   dataDir: string,
   ctx: DriverSessionContext,
   tool: HostedTool,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<Pick<HostedToolAnswer, 'ok' | 'output'>> {
   const { workdir } = ctx;
   signal.throwIfAborted();
   switch (tool.kind) {
@@ -58,40 +67,52 @@ async function execute(
       );
       if (result.status !== 'ok') throw new Error(result.error.message);
       if (result.response.op === 'list')
-        return result.response.entries.map(({ name }) => name).join('\n');
-      if (result.response.op === 'read') return result.response.content ?? '';
+        return { ok: true, output: result.response.entries.map(({ name }) => name).join('\n') };
+      if (result.response.op === 'read') return { ok: true, output: result.response.content ?? '' };
       throw new Error('Unexpected workspace response');
     }
     case 'write':
       await writeWorkspaceText(dataDir, workdir, tool.path, tool.text, signal);
-      return 'File written';
+      return { ok: true, output: 'File written' };
     case 'edit':
       await writeWorkspaceText(dataDir, workdir, tool.path, tool.newText, signal, tool.oldText);
-      return 'File edited';
+      return { ok: true, output: 'File edited' };
     case 'search':
     case 'shell':
     case 'exec': {
-      const [file, ...args] =
+      const argv =
         tool.kind === 'search'
           ? ['git', 'grep', '--no-index', '-n', '-F', '-e', tool.text, '--', '.']
           : tool.kind === 'shell'
-            ? ['/bin/sh', '-c', tool.command]
+            ? []
             : tool.argv;
-      if (file === undefined || file.length === 0) throw new Error('Missing executable');
-      try {
-        return (
-          await exec(file, args, {
-            cwd: workdir,
-            signal,
-            timeout: 5000,
-            maxBuffer: AGENT_HOST_TOOL_BYTES,
-            env: { ...withoutSecrets(process.env), ...ctx.env },
-          })
-        ).stdout;
-      } catch (error) {
-        if (tool.kind === 'search' && (error as { code?: unknown }).code === 1) return '';
-        throw new Error('Workspace command failed', { cause: error });
-      }
+      if (tool.kind === 'exec' && !argv[0]) throw new Error('Missing executable');
+      const command =
+        tool.kind === 'shell' ? tool.command : `exec ${argv.map(shellQuote).join(' ')}`;
+      const result = await runShellProcess(
+        command,
+        workdir,
+        { ...withoutSecrets(process.env), ...ctx.env },
+        WORKSPACE_COMMAND_TIMEOUT_MS,
+        signal,
+        AGENT_HOST_TOOL_BYTES,
+      );
+      if (result.outcome === 'succeeded')
+        return { ok: true, output: boundedCommandOutput(result.output) };
+      if (tool.kind === 'search' && result.outcome === 'failed' && result.exitCode === 1)
+        return { ok: true, output: '' };
+      const status =
+        result.outcome === 'timed_out'
+          ? 'Workspace command timed out'
+          : result.exitSignal !== null
+            ? `Workspace command terminated by ${result.exitSignal}`
+            : result.exitCode !== null
+              ? `Workspace command exited with code ${result.exitCode}`
+              : 'Workspace command failed to start';
+      return {
+        ok: false,
+        output: result.output === '' ? status : boundedCommandOutput(result.output, `${status}\n`),
+      };
     }
   }
 }
@@ -129,8 +150,7 @@ async function runTool(
       });
       if (permission.decision !== 'allow') throw new Error('Workspace tool denied');
     }
-    output = await execute(dataDir, ctx, tool, signal);
-    ok = true;
+    ({ ok, output } = await execute(dataDir, ctx, tool, signal));
   } catch (error) {
     const systemError = error instanceof Error && 'code' in error;
     output = error instanceof Error && !systemError ? error.message : 'Workspace tool failed';

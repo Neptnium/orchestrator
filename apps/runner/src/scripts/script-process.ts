@@ -27,11 +27,45 @@ export async function runScriptProcess(
   timeLimitMs: number,
   signal: AbortSignal,
 ): Promise<ScriptResult> {
+  const { exitSignal: _exitSignal, ...result } = await runShellProcess(
+    command,
+    cwd,
+    env,
+    timeLimitMs,
+    signal,
+  );
+  return result;
+}
+
+/**
+ * Runs shell text with bounded, redacted output and process group cancellation.
+ *
+ * @param command - The exact command text.
+ * @param cwd - The workspace directory.
+ * @param env - The sandbox environment for the command.
+ * @param timeLimitMs - Time before sending SIGTERM to the group.
+ * @param signal - Aborted when the caller can no longer use the result.
+ * @param outputLimit - Maximum length of the captured output in UTF-16 code units.
+ * @returns The outcome, exit status, signal and redacted output tail.
+ */
+export async function runShellProcess(
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeLimitMs: number,
+  signal: AbortSignal,
+  outputLimit = MAX_SCRIPT_OUTPUT_CHARS,
+): Promise<ScriptResult & { exitSignal: NodeJS.Signals | null }> {
   const started = performance.now();
-  const output = new ScriptOutput();
-  const result = (outcome: ScriptResult['outcome'], exitCode: number | null): ScriptResult => ({
+  const output = new ScriptOutput(outputLimit);
+  const result = (
+    outcome: ScriptResult['outcome'],
+    exitCode: number | null,
+    exitSignal: NodeJS.Signals | null = null,
+  ) => ({
     outcome,
     exitCode,
+    exitSignal,
     durationMs: Math.max(0, Math.round(performance.now() - started)),
     ...output.finish(outcome === 'stopped' || outcome === 'timed_out'),
     blobKey: null,
@@ -55,6 +89,7 @@ export async function runScriptProcess(
     return await new Promise((resolve) => {
       let stopped: 'stopped' | 'timed_out' | undefined;
       let exitCode: number | null = null;
+      let exitSignal: NodeJS.Signals | null = null;
       let kill: NodeJS.Timeout | undefined;
       let closed = false;
       let groupPoll: NodeJS.Timeout | undefined;
@@ -75,7 +110,7 @@ export async function runScriptProcess(
         clearTimeout(kill);
         clearInterval(groupPoll);
         abort[Symbol.dispose]();
-        resolve(result(stopped ?? (exitCode === 0 ? 'succeeded' : 'failed'), exitCode));
+        resolve(result(stopped ?? (exitCode === 0 ? 'succeeded' : 'failed'), exitCode, exitSignal));
       }
 
       /**
@@ -110,9 +145,10 @@ export async function runScriptProcess(
       child.on('error', () => {
         spawnFailed = true;
       });
-      child.once('close', (code) => {
+      child.once('close', (code, signal) => {
         closed = true;
         exitCode = spawnFailed ? null : code;
+        exitSignal = signal;
         if (kill === undefined || !signalGroup(pid, 0)) finish();
       });
     });
@@ -159,6 +195,8 @@ class ScriptOutput {
   private tail = '';
   private truncated = false;
 
+  constructor(private readonly limit: number) {}
+
   /**
    * Adds one decoded chunk of combined stdout and stderr.
    *
@@ -185,7 +223,7 @@ class ScriptOutput {
   private keep(text: string): void {
     // PostgreSQL JSON text cannot contain a NUL character.
     const next = this.tail + text.replaceAll('\0', '\uFFFD');
-    if (next.length > MAX_SCRIPT_OUTPUT_CHARS) this.truncated = true;
-    this.tail = scriptOutputTail(next, MAX_SCRIPT_OUTPUT_CHARS);
+    if (next.length > this.limit) this.truncated = true;
+    this.tail = scriptOutputTail(next, this.limit);
   }
 }
