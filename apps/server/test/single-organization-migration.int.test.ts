@@ -243,7 +243,11 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
       db,
     );
 
-    expect(await migrateToLatest(db)).toEqual([singleOrganization, '0055-agent-accounts']);
+    expect(await migrateToLatest(db)).toEqual([
+      singleOrganization,
+      '0055-agent-accounts',
+      '0056-git-tokens',
+    ]);
     expect(await db.selectFrom('organizations').selectAll().execute()).toMatchObject([
       {
         id: kept,
