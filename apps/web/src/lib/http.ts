@@ -107,11 +107,15 @@ async function send(
     init.headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body ?? {});
   }
+  return sendRequest(path, init);
+}
+
+async function sendRequest(path: string, init: RequestInit): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(path, init);
   } catch (error) {
-    if (signal?.aborted === true) throw error;
+    if (init.signal?.aborted === true) throw error;
     throw new ApiRequestError('Cannot reach the server. Check your connection.', 0);
   }
   if (response.ok) return response;
@@ -146,6 +150,37 @@ export async function apiJson<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const response = await send(method, path, body, signal);
+  return decodeJson(response, method, path, schema);
+}
+
+/**
+ * Sends raw bytes in a PUT and validates the JSON response.
+ * @param path - Path starting with `/api`.
+ * @param schema - Validator of the response body.
+ * @param body - Bytes to upload.
+ * @returns The validated response body.
+ * @throws ApiRequestError on network, HTTP or response validation errors.
+ */
+export async function apiUploadJson<T>(
+  path: string,
+  schema: ResponseSchema<T>,
+  body: Blob,
+): Promise<T> {
+  const response = await sendRequest(path, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/octet-stream' },
+    body,
+  });
+  return decodeJson(response, 'PUT', path, schema);
+}
+
+async function decodeJson<T>(
+  response: Response,
+  method: HttpMethod,
+  path: string,
+  schema: ResponseSchema<T>,
+): Promise<T> {
   let decoded: unknown;
   try {
     decoded = await response.json();

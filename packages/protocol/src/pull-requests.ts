@@ -14,7 +14,12 @@ import {
 } from './board.js';
 import { HttpsUrlSchema, TimestampSchema } from './common.js';
 import { GitCommitSummarySchema, GitRefTextSchema, GitShaSchema } from './git.js';
-import { SOURCE_CONTROL_PROVIDER_PROFILES, SOURCE_CONTROL_PROVIDERS } from './source-control.js';
+import {
+  SOURCE_CONTROL_PROVIDER_PROFILES,
+  SOURCE_CONTROL_PROVIDERS,
+  sourceControlRepositoryOf,
+  type SourceControlRepository,
+} from './source-control.js';
 
 /*
  * Pull requests: the change requests of source control (GitHub's pull
@@ -541,6 +546,102 @@ export const PullRequestDetailSchema = z
 
 /** A session's pull request, see {@link PullRequestDetailSchema}. */
 export type PullRequestDetail = z.infer<typeof PullRequestDetailSchema>;
+
+/** Most links accepted in one chat preview request. */
+export const MAX_PULL_REQUEST_LOOKUPS = 10;
+
+/** Longest canonical link sent in a chat preview request. */
+const MAX_LOOKUP_URL_LENGTH = 512;
+
+/** Identity and canonical lookup URL of a GitHub pull request or GitLab merge request. */
+export interface PullRequestLink {
+  provider: GitHost;
+  origin: string;
+  repository: SourceControlRepository;
+  number: number;
+  url: string;
+}
+
+/**
+ * Parses the web page of a pull or merge request, including self-hosted providers.
+ * The page still has to match a readable project's repository before lookup.
+ * @param href - A link from chat.
+ * @returns The request identity, with query and fragment removed from the lookup URL, or null.
+ */
+export function parsePullRequestLink(href: string): PullRequestLink | null {
+  if (href.length > MAX_LOOKUP_URL_LENGTH) return null;
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  if (url.username !== '' || url.password !== '') return null;
+  const merge = /^(\/.+)\/-\/merge_requests\/([1-9]\d*)\/?$/.exec(url.pathname);
+  const match = merge ?? /^(\/[^/]+\/[^/]+)\/pull\/([1-9]\d*)\/?$/.exec(url.pathname);
+  const repoPath = match?.[1];
+  if (repoPath === undefined) return null;
+  const number = Number(match?.[2]);
+  if (!Number.isSafeInteger(number)) return null;
+  const provider = merge === null ? 'github' : 'gitlab';
+  const repository = sourceControlRepositoryOf(provider, url.host, url.origin + repoPath);
+  if (repository === null) return null;
+  const suffix = provider === 'github' ? 'pull' : '-/merge_requests';
+  return {
+    provider,
+    origin: url.origin,
+    repository,
+    number,
+    url: `${url.origin}${repoPath}/${suffix}/${number}`,
+  };
+}
+
+/** Query field `url` of the project-scoped pull request lookup, accepted once or repeated. */
+export const PullRequestLookupUrlsSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? [value] : value),
+  z
+    .array(
+      z
+        .string()
+        .max(MAX_LOOKUP_URL_LENGTH)
+        .refine(
+          (url) => parsePullRequestLink(url) !== null,
+          'Expected a pull or merge request link',
+        ),
+    )
+    .min(1)
+    .max(MAX_PULL_REQUEST_LOOKUPS),
+);
+
+/** Most individual checks displayed in the chat card. */
+export const MAX_PULL_REQUEST_PREVIEW_CHECKS = 8;
+
+/** Small, read-only snapshot for a chat chip; null check or review states mean unavailable. */
+export const PullRequestPreviewSchema = z.object({
+  title: z.string().max(MAX_PULL_REQUEST_TITLE_LENGTH),
+  state: PullRequestStateSchema,
+  head: GitRefTextSchema,
+  base: GitRefTextSchema,
+  author: PullRequestDetailSchema.shape.author,
+  checks: z
+    .object({
+      state: ChecksStateSchema,
+      items: z
+        .array(PullRequestCheckSchema.pick({ name: true, state: true }))
+        .max(MAX_PULL_REQUEST_PREVIEW_CHECKS),
+    })
+    .nullable(),
+  reviewState: ReviewStateSchema.nullable(),
+  updatedAt: TimestampSchema,
+});
+
+/** A pull request's metadata in a chat card. */
+export type PullRequestPreview = z.infer<typeof PullRequestPreviewSchema>;
+
+/** Results of the project lookup, in request order; a refused or missing PR has a null preview. */
+export const PullRequestLookupSchema = z
+  .array(PullRequestPreviewSchema.nullable())
+  .max(MAX_PULL_REQUEST_LOOKUPS);
 
 /**
  * Reduces the full pull request to what the sidebar and the board keep

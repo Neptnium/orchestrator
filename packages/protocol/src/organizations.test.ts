@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   accessDenial,
+  builtInAgentInstructions,
   APP_DISPLAY_NAME,
   APP_SLUG,
   assignableRoles,
@@ -35,6 +36,7 @@ import {
   invitationUrl,
   isAllowed,
   MAX_INVITATION_TTL_HOURS,
+  MAX_AGENT_INSTRUCTIONS_BYTES,
   MAX_ORGANIZATION_SLUG_LENGTH,
   mayChangeRole,
   mayRevokeInvitation,
@@ -44,6 +46,7 @@ import {
   ORGANIZATION_RESOLVERS,
   ORGANIZATION_ROLES,
   OrganizationApiErrorSchema,
+  OrganizationAgentInstructionsSchema,
   organizationInvitationsPath,
   organizationMembersPath,
   organizationPath,
@@ -56,6 +59,7 @@ import {
   ProjectSchema,
   RegisterWithInvitationRequestSchema,
   ROUTE_ACCESS,
+  RunnerCommandSchema,
   roleAtLeast,
   SELF_RESOLVERS,
   SessionListQuerySchema,
@@ -63,6 +67,38 @@ import {
   UpdateOrganizationRequestSchema,
   wouldLeaveNoOwner,
 } from './index.js';
+
+it('keeps the session attach instructions optional and applies the same byte limit as the API', () => {
+  const attach = {
+    kind: 'session.attach',
+    commandId: '01900000-0000-7000-8000-000000002e71',
+    sessionId: '01900000-0000-7000-8000-000000002e72',
+    name: 'task',
+    driver: 'fake',
+    repoUrl: null,
+    nextSeq: 2,
+  };
+  expect(RunnerCommandSchema.parse(attach)).toEqual(attach);
+  const markdown = 'é'.repeat(MAX_AGENT_INSTRUCTIONS_BYTES / 2);
+  expect(OrganizationAgentInstructionsSchema.parse({ markdown })).toEqual({ markdown });
+  expect(RunnerCommandSchema.parse({ ...attach, agentInstructions: markdown })).toMatchObject({
+    agentInstructions: markdown,
+  });
+  const oversized = markdown + 'a';
+  expect(OrganizationAgentInstructionsSchema.safeParse({ markdown: oversized }).success).toBe(
+    false,
+  );
+  expect(RunnerCommandSchema.safeParse({ ...attach, agentInstructions: oversized }).success).toBe(
+    false,
+  );
+});
+
+it('describes the role and lists worker management only for an orchestrator with the worker tool', () => {
+  expect(builtInAgentInstructions('orchestrator')).toContain('orch-worker create');
+  expect(builtInAgentInstructions('orchestrator', false)).not.toContain('orch-worker');
+  expect(builtInAgentInstructions('worker')).not.toContain('orch-worker');
+  expect(builtInAgentInstructions('reviewer')).toContain('You are a reviewer.');
+});
 
 const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';
 const OTHER_ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60';

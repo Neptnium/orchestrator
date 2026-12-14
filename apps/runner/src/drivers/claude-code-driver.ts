@@ -317,6 +317,7 @@ export class ClaudeCodeDriver implements AgentDriver {
     const environment = agentEnvironment(this.options.env ?? globalThis.process.env, {
       ...ctx.env,
       ...CLAUDE_CONTAINER_ENV,
+      ...(ctx.instructions === undefined ? {} : { HOME: ctx.instructions.home }),
       ...(configDir === undefined ? {} : { CLAUDE_CONFIG_DIR: configDir }),
       ...ctx.credential,
       ...claudeGatewayEnvironment(ctx.modelGateway),
@@ -327,7 +328,12 @@ export class ClaudeCodeDriver implements AgentDriver {
       if (value !== undefined) mcpTrust[name] = value;
     }
     const { target, process } = this.options.connect?.(ctx.workdir) ?? this.spawn(ctx, environment);
-    const session = new ClaudeCodeSession(ctx, process, mcpTrust);
+    const session = new ClaudeCodeSession(
+      ctx,
+      process,
+      mcpTrust,
+      this.options.configDir === undefined ? undefined : ctx.instructions?.markdown,
+    );
     try {
       await session.open(target);
       ctx.startupSignal?.throwIfAborted();
@@ -385,6 +391,9 @@ class ClaudeCodeSession implements AgentSession {
     private readonly ctx: DriverSessionContext,
     private readonly process: AgentProcess | null,
     private readonly mcpTrust: Readonly<Record<string, string>>,
+    // A mounted account's config directory holds its login and history. It
+    // can be shared or read-only, so supply this session's file text via ACP.
+    private readonly accountInstructions?: string,
   ) {}
 
   /**
@@ -453,7 +462,7 @@ class ClaudeCodeSession implements AgentSession {
     const instructions = [
       this.ctx.browserInstructions,
       this.ctx.resourceInstructions,
-      this.ctx.workerInstructions,
+      this.accountInstructions,
     ]
       .filter(Boolean)
       .join('\n\n');

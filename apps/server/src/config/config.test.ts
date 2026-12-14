@@ -15,6 +15,19 @@ const base = {
 };
 
 describe('config', () => {
+  it('enables the fake agent in development and allows deployments to override the default', () => {
+    expect(loadConfig({ ...base, NODE_ENV: 'development' }).fakeAgentEnabled).toBe(true);
+    expect(loadConfig({ ...base, NODE_ENV: 'production' }).fakeAgentEnabled).toBe(false);
+    expect(
+      loadConfig({ ...base, NODE_ENV: 'production', ORCH_FAKE_AGENT_ENABLED: 'true' })
+        .fakeAgentEnabled,
+    ).toBe(true);
+    expect(
+      loadConfig({ ...base, NODE_ENV: 'development', ORCH_FAKE_AGENT_ENABLED: 'false' })
+        .fakeAgentEnabled,
+    ).toBe(false);
+  });
+
   it('applies defaults and normalises the admin email', () => {
     const config = loadConfig(base);
     expect(config.listenPort).toBe(3000);

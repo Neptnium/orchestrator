@@ -1,9 +1,11 @@
-import { Body, Controller, Get, Inject, Param, Patch, Req } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Patch, Put, Req } from '@nestjs/common';
 import {
   IdSchema,
+  OrganizationAgentInstructionsSchema,
   UpdateMemberRequestSchema,
   UpdateOrganizationRequestSchema,
   type Me,
+  type OrganizationAgentInstructions,
   type OrganizationList,
   type OrganizationMember,
   type OrganizationMemberList,
@@ -45,6 +47,50 @@ export class OrganizationsController {
   @Get('organizations/:id')
   get(@CurrentUser() user: Me, @Param('id') id: string): Promise<OrganizationSummary> {
     return this.organizations.get(user, id);
+  }
+
+  /**
+   * Reads the organization Markdown for an administrative editor.
+   * @param user - Authenticated caller.
+   * @param id - Organization id.
+   * @returns The saved instructions.
+   */
+  @Get('organizations/:id/agent-instructions')
+  agentInstructions(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+  ): Promise<OrganizationAgentInstructions> {
+    return this.organizations.agentInstructions(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Saves the organization Markdown to use when sessions first start.
+   * @param user - Authenticated editor.
+   * @param id - Organization id.
+   * @param body - Replacement Markdown.
+   * @param request - HTTP request for audit attribution.
+   * @returns The saved instructions.
+   */
+  @Put('organizations/:id/agent-instructions')
+  updateAgentInstructions(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<OrganizationAgentInstructions> {
+    const organizationId = parseInput(IdSchema, id);
+    const input = parseInput(OrganizationAgentInstructionsSchema, body);
+    return this.audit.audited(
+      {
+        action: 'organization.update',
+        actor: userActor(user),
+        target: { kind: 'organization', id: organizationId },
+        origin: this.audit.origin(request),
+        organizationId,
+        metadata: { fields: ['agentInstructions'] },
+      },
+      () => this.organizations.updateAgentInstructions(user, organizationId, input),
+    );
   }
 
   /**

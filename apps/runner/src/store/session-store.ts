@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   AgentDriverIdSchema,
   AgentExecutionModeSchema,
+  AgentInstructionsMarkdownSchema,
   AgentEffortSchema,
   ApprovalModeSchema,
   AttachmentListSchema,
@@ -80,6 +81,7 @@ export const SessionStateSchema = z.object({
     effort: AgentEffortSchema.nullable().optional(),
     approvalMode: ApprovalModeSchema.optional(),
     role: SessionRoleSchema.optional(),
+    agentInstructions: AgentInstructionsMarkdownSchema.optional(),
     conversationContext: OrchestratorRestartContextSchema.optional(),
     scripts: RunnerScriptsSchema.optional(),
     /** The session's branch (`session.attach`), checked out once the workspace is ready. */

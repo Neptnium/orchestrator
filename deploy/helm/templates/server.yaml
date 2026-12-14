@@ -89,6 +89,8 @@ spec:
               value: {{ $origin | quote }}
             - name: ORCH_COOKIE_SECURE
               value: {{ hasPrefix "https://" $origin | toString | quote }}
+            - name: ORCH_FAKE_AGENT_ENABLED
+              value: {{ .Values.server.fakeAgentEnabled | toString | quote }}
             {{- if .Values.agentHost.enabled }}
             - name: ORCH_AGENT_EXECUTION_MODE
               value: {{ .Values.agentHost.defaultMode | quote }}

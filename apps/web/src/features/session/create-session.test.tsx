@@ -59,7 +59,7 @@ describe('new task dialog', () => {
     expect(dialog().textContent).toContain('New task');
     expect(focused()).toBe(field('Name'));
 
-    click(named<HTMLButtonElement>('button', 'Start task')!);
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Start task')));
     expect(hasText('Enter a name (up to 100 characters).', dialog())).toBe(true);
     expect(field('Name')?.getAttribute('aria-invalid')).toBe('true');
 
@@ -130,7 +130,7 @@ describe('new task dialog', () => {
     click(topBarTask());
     await waitFor(() => dialog());
     typeInto(field<HTMLInputElement>('Name')!, 'Carte des pistes du traîneau');
-    click(named<HTMLButtonElement>('button', 'Start task')!);
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Start task')));
     await waitFor(() => named('button', 'Starting…'));
 
     expect(named<HTMLButtonElement>('button', 'Cancel')?.disabled).toBe(true);
@@ -197,9 +197,10 @@ describe('new task dialog', () => {
     click(topBarTask());
     await waitFor(() => dialog());
     typeInto(field<HTMLInputElement>('Name')!, 'Carte des pistes du traîneau');
+    const start = await waitFor(() => named<HTMLButtonElement>('button', 'Start task'));
     offline = true;
     onlineManager.setOnline(false);
-    click(named<HTMLButtonElement>('button', 'Start task')!);
+    click(start);
     await waitFor(() => hasText('Cannot reach the server. Check your connection.', dialog()));
     expect(named<HTMLButtonElement>('button', 'Cancel')?.disabled).toBe(false);
     expect(named<HTMLButtonElement>('button', 'Start task')?.disabled).toBe(false);
@@ -224,8 +225,9 @@ describe('new task dialog', () => {
           : undefined,
     });
     click(topBarTask());
-    await waitFor(() => dialog());
-    const picker = dialog().querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    const picker = await waitFor(() =>
+      dialog().querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]'),
+    );
     click(picker);
     const claude = await waitFor(() => named<HTMLButtonElement>('button', 'Claude Code'));
     expect(claude.getAttribute('aria-disabled')).toBe('true');
@@ -241,6 +243,39 @@ describe('new task dialog', () => {
     expect(picker.textContent).toContain('Fake agent');
     // The static lists are empty: the picker says the list is not known yet.
     expect(hasText('The model list is not known yet.')).toBe(true);
+  });
+
+  it('only offers catalog agents and submits the available default when Fake is disabled', async () => {
+    const { requests } = await renderApp({
+      route: '/',
+      respond: (request) =>
+        request.pathname === '/api/drivers'
+          ? {
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify([
+                { id: 'claude-code', available: false, reason: 'no token configured' },
+                { id: 'codex', available: true, reason: null },
+              ]),
+            }
+          : undefined,
+    });
+    click(topBarTask());
+    const picker = await waitFor(() =>
+      dialog().querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]'),
+    );
+    expect(picker.textContent).toContain('Codex');
+    expect(picker.querySelector('svg[fill="currentColor"][aria-hidden="true"]')).not.toBeNull();
+    click(picker);
+    await waitFor(() => named<HTMLButtonElement>('button', 'Claude Code'));
+    expect(named('button', 'Fake agent')).toBeNull();
+    click(picker);
+    typeInto(field<HTMLInputElement>('Name')!, 'Use the available agent');
+    click(named<HTMLButtonElement>('button', 'Start task')!);
+    const request = await waitFor(() =>
+      requests.find(({ method, path }) => method === 'POST' && path === '/api/sessions'),
+    );
+    expect(request.body).toMatchObject({ driver: 'codex' });
   });
 
   it('closes on Escape and gives focus back to the button that opened it', async () => {

@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpException,
   Inject,
   NotFoundException,
@@ -20,11 +21,14 @@ import {
   PULL_REQUEST_ERROR_HTTP_STATUS,
   type PullRequestApiError,
   type PullRequestDetail,
+  PullRequestLookupUrlsSchema,
+  type PullRequestPreview,
 } from '@app/protocol';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { ProjectsService } from '../projects/projects.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { PullRequestFailure, PullRequestsService } from './pull-requests.service.js';
 import { SessionActivityService } from './session-activity.service.js';
@@ -37,16 +41,35 @@ const ActivityLimitSchema = z.coerce
   .default(MAX_ACTIVITY_ENTRIES);
 
 /**
- * Opens and reads a session's pull request and provides its activity.
- * All routes require the session's owner.
+ * Opens and reads session pull requests, resolves project chat previews, and provides activity.
  */
-@Controller('api/sessions')
+@Controller()
 export class PullRequestsController {
   constructor(
+    @Inject(ProjectsService) private readonly projects: ProjectsService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
     @Inject(SessionActivityService) private readonly activities: SessionActivityService,
   ) {}
+
+  /**
+   * Resolves PR links for the repository of a readable project.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @param urls - One or more `url` query fields.
+   * @returns One compact preview or null per requested link.
+   * @throws NotFoundException if the project is not readable by the caller.
+   */
+  @Get('api/projects/:id/pull-requests/lookup')
+  @Header('Cache-Control', 'private, no-store')
+  async lookup(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('url') urls: unknown,
+  ): Promise<(PullRequestPreview | null)[]> {
+    const project = await this.projects.requireOwned(user, parseInput(IdSchema, id));
+    return this.pullRequests.lookupPreviews(project, parseInput(PullRequestLookupUrlsSchema, urls));
+  }
 
   /**
    * Lists the rows of a session's Activity section: its current state, then
@@ -63,7 +86,7 @@ export class PullRequestsController {
    * @returns `ActivityEntry[]`.
    * @throws NotFoundException when the session is absent or owned by someone else.
    */
-  @Get(':id/activity')
+  @Get('api/sessions/:id/activity')
   async activity(
     @CurrentUser() user: Me,
     @Param('id') id: string,
@@ -87,7 +110,7 @@ export class PullRequestsController {
    *   session has no stored pull request and no source control connection
    *   serves its repository.
    */
-  @Get(':id/pull-request')
+  @Get('api/sessions/:id/pull-request')
   async get(@CurrentUser() user: Me, @Param('id') id: string): Promise<PullRequestDetail> {
     const sessionId = parseInput(IdSchema, id);
     await this.sessions.get(user, sessionId);
@@ -124,7 +147,7 @@ export class PullRequestsController {
    * @throws HttpException with a `PullRequestApiError` body and the status
    *   of its code.
    */
-  @Post(':id/pull-request')
+  @Post('api/sessions/:id/pull-request')
   async open(
     @CurrentUser() user: Me,
     @Param('id') id: string,

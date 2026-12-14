@@ -1,6 +1,7 @@
 import {
   ACCOUNT_DATA_SETTINGS_PATH,
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
+  AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
   AUDIT_LOG_SETTINGS_PAGE_PATH,
   BUDGETS_SETTINGS_PAGE_PATH,
   MODEL_ROUTING_SETTINGS_PAGE_PATH,
@@ -120,6 +121,14 @@ export function useSettingsSections() {
         'Allowed MCP servers',
       ],
     });
+    if (access('organization.agent_instructions.read') === null) {
+      organization.push({
+        path: AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
+        label: 'Agent instructions',
+        icon: 'file',
+        rows: ['Organization instructions', 'Built-in instructions'],
+      });
+    }
     if (access('provisioning.manage') === null) {
       organization.push({
         path: '/settings/organization/provisioning',

@@ -58,7 +58,7 @@ import {
   type ToolResponse,
 } from './tools/tool-protocol.js';
 import { ToolServer, type ParsedToolRequest } from './tools/tool-server.js';
-import { commandAnswer, WORKER_COMMAND_NAME, workerInstructions } from './orchestrator/commands.js';
+import { commandAnswer, WORKER_COMMAND_NAME } from './orchestrator/commands.js';
 import { OrchestratorRequests, toolError, validateRequest } from './orchestrator/requests.js';
 import { RUNNER_VERSION } from './version.js';
 import { secrets } from './secrets.js';
@@ -585,10 +585,7 @@ export class Runner {
       agentCredentialKey: this.agentCredentialKey,
       browser: this.browsers.hooksFor(store.sessionId, this.toolServer !== null),
       resourceInstructions: this.toolServer === null ? undefined : RESOURCE_TOOL_HELP,
-      workerInstructions:
-        this.orchestratorToolsReady && store.state.session.role === 'orchestrator'
-          ? workerInstructions
-          : undefined,
+      workerToolAvailable: this.orchestratorToolsReady,
     });
     this.browsers.bind(store.sessionId, runtime.browserPort());
     return runtime;
@@ -1162,6 +1159,7 @@ export class Runner {
             ? { conversationContext: command.conversationContext }
             : {}),
           ...(command.role === undefined ? {} : { role: command.role }),
+          agentInstructions: command.agentInstructions,
           ...(command.scripts === undefined ? {} : { scripts: command.scripts }),
         },
         commandId,

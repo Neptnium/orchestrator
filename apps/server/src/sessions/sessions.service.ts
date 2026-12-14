@@ -40,13 +40,19 @@ import {
   usesModelProvider,
   type EventPayload,
   type EventsPage,
+  type AgentDriverId,
   AgentDriverIdSchema,
+  agentAllowlistViolation,
   type AgentExecutionMode,
   GitBranchNameSchema,
   GitRefNameSchema,
   INITIAL_SESSION_ACTIVITY,
   isTerminalSessionStatus,
   MODEL_GATEWAY_API_OF_DRIVER,
+  NO_AVAILABLE_ROLE_AGENT,
+  projectRoleAgent,
+  resolveSessionAgent,
+  SESSION_ROLES,
   SESSION_ROLE_LABELS,
   NO_PROJECT,
   type PermissionAnswerRequestSchema,
@@ -61,6 +67,7 @@ import {
   runningTasks,
   type SessionDetail,
   type SessionListQuerySchema,
+  type SessionRole,
   sessionSlug,
   SHARED_SANDBOX_CAPABILITY,
   TERMINAL_SANDBOX_STATUSES,
@@ -75,6 +82,7 @@ import {
   type AgentAccountScope,
   accountScope,
   resolveAgentAccount,
+  usableAgentAccounts,
 } from '../agent-accounts/agent-account-access.js';
 import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
 import { insertAuditEvent } from '../audit/audit-record.js';
@@ -115,7 +123,12 @@ import { checkQuotas, lockSandboxCapacity } from '../budgets/budget-accounting.j
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService, type NewRunnerCommand } from './commands.service.js';
-import { driverAvailabilityFor, requireAvailableDriver, sandboxImageForDriver } from './drivers.js';
+import {
+  driverAvailabilityFor,
+  readDriverCatalog,
+  requireAvailableDriver,
+  sandboxImageForDriver,
+} from './drivers.js';
 import { toSessionDetail, toSessionSummary } from './mappers.js';
 import { selectSessions, type SessionSummaryRow } from './session-query.js';
 
@@ -391,15 +404,23 @@ export class SessionsService {
     }
     const repoUrl = project?.repo_url ?? request.repoUrl;
     const repositories = project === null ? [] : await projectRepositories(tx, project.id);
+    const resolved = await this.resolveProjectAgentChoice(
+      tx,
+      project,
+      actor.id,
+      request.role,
+      choice,
+    );
     const { agent, fields, scripts, automation, sandboxImage } =
-      this.projectSettings.prepareSession(project, request.role, choice);
+      this.projectSettings.prepareSession(project, request.role, resolved);
+    this.requireNewSessionDriver(agent.driver);
     const { policies, executionMode } = await this.checkStartPolicy(tx, project, agent);
     const scope =
       project === null
         ? await accountScope(tx, actor.id)
         : { userId: actor.id, organizationId: project.organization_id };
     const routingOrganizationId = project?.organization_id ?? null;
-    const account = await this.accountForChoice(tx, scope, agent.driver, choice.accountId, {
+    const account = await this.accountForChoice(tx, scope, agent.driver, resolved.accountId, {
       provider: modelProvider(agent.model),
       routingOrganizationId,
     });
@@ -616,19 +637,18 @@ export class SessionsService {
         'This conversation reached its history limit. Clear it to start again.',
       );
     }
+    const resolved = restart
+      ? {
+          ...choice,
+          driver: AgentDriverIdSchema.parse(current.driver),
+          model: current.model,
+          effort: current.effort,
+          approvalMode: current.approval_mode,
+        }
+      : await this.resolveProjectAgentChoice(tx, project, current.owner_id, 'orchestrator', choice);
     const { agent, fields, scripts, automation, sandboxImage } =
-      this.projectSettings.prepareSession(
-        project,
-        'orchestrator',
-        restart
-          ? {
-              driver: AgentDriverIdSchema.parse(current.driver),
-              model: current.model,
-              effort: current.effort,
-              approvalMode: current.approval_mode,
-            }
-          : choice,
-      );
+      this.projectSettings.prepareSession(project, 'orchestrator', resolved);
+    if (!restart) this.requireNewSessionDriver(agent.driver);
     const { policies, executionMode } = await this.checkStartPolicy(
       tx,
       project,
@@ -636,7 +656,7 @@ export class SessionsService {
       restart ? current.agent_execution_mode : undefined,
     );
     const scope = { userId: current.owner_id, organizationId: project.organization_id };
-    const account = await this.accountForChoice(tx, scope, agent.driver, choice.accountId, {
+    const account = await this.accountForChoice(tx, scope, agent.driver, resolved.accountId, {
       savedAccountId:
         current.agent_account_selected_by === current.owner_id ? current.agent_account_id : null,
       provider: modelProvider(agent.model) ?? (restart ? current.model_gateway_api : null),
@@ -698,6 +718,89 @@ export class SessionsService {
     return sandboxId;
   }
 
+  private async resolveProjectAgentChoice(
+    tx: Tx,
+    project: ProjectRow | null,
+    userId: string,
+    role: SessionRole,
+    choice: SessionAgentChoice,
+  ): Promise<SessionAgentChoice> {
+    if (this.config.fakeAgentEnabled || project === null || choice.driver !== undefined)
+      return choice;
+    const settings = projectSettingsOf(project);
+    const roleAgent = projectRoleAgent(settings, role);
+    if (roleAgent.driver !== 'fake') return choice;
+
+    const organizationId = project.organization_id;
+    const scope = { userId, organizationId };
+    const accountId = choice.accountId ?? undefined;
+    const layers = await this.policies.layers(tx, organizationId, true);
+    const mode = settings.agentExecutionMode ?? this.config.agentHost.defaultMode;
+    const catalog = await readDriverCatalog(tx, this.config, userId, scope, accountId);
+    const defaults = await driverAvailabilityFor(tx, this.config, userId, scope, accountId);
+    const selectedAccount =
+      accountId === undefined
+        ? undefined
+        : (await usableAgentAccounts(tx, scope, { id: accountId }))[0];
+    let alternatives: Awaited<ReturnType<typeof usableAgentAccounts>> | undefined;
+    const modelPolicy = layers.find(({ policy }) => policy.allowedModels !== undefined);
+    for (const driver of catalog) {
+      if (!driver.available) continue;
+      if (mode === 'agent_host' && (driver.id !== 'claude-code' || !this.config.agentHost.claude))
+        continue;
+      const allowed = (id: string) =>
+        agentAllowlistViolation(layers, driver.id, id) === undefined &&
+        (!usesModelProvider(driver.id) ||
+          driver.models.some((candidate) => modelProvider(candidate.id) === modelProvider(id)));
+      const models = driver.models.map(({ id }) => id);
+      if (driver.modelsSource === 'static')
+        models.push(...(modelPolicy?.policy.allowedModels?.[driver.id] ?? []));
+      const model =
+        choice.model === undefined && modelPolicy !== undefined
+          ? models.find(allowed)
+          : choice.model;
+      const resolved = { ...choice, driver: driver.id, ...(model === undefined ? {} : { model }) };
+      const agent = resolveSessionAgent(resolved, roleAgent);
+      if (agent.driver === 'aider' && agent.approvalMode !== 'auto_approve') continue;
+      if (agentPolicyViolations(layers, agent).length > 0) continue;
+
+      const provider = agent.model === null ? null : modelProvider(agent.model);
+      const canRun = (info: DriverInfo) =>
+        info.id === agent.driver &&
+        info.available &&
+        (provider === null ||
+          !usesModelProvider(agent.driver) ||
+          info.models.some(({ id }) => modelProvider(id) === provider));
+      if (
+        (accountId === undefined || selectedAccount?.agent === agent.driver) &&
+        defaults.some(canRun)
+      )
+        return resolved;
+      if (accountId !== undefined) continue;
+
+      alternatives ??= await usableAgentAccounts(tx, scope);
+      for (const account of alternatives) {
+        if (
+          account.agent !== agent.driver ||
+          account.is_default ||
+          accountStatus(account, this.config.environmentKeys) !== 'ready'
+        )
+          continue;
+        const withAccount = await driverAvailabilityFor(tx, this.config, userId, scope, account.id);
+        if (withAccount.some(canRun)) return { ...resolved, accountId: account.id };
+      }
+    }
+    throw new ConflictException(NO_AVAILABLE_ROLE_AGENT);
+  }
+
+  private requireNewSessionDriver(driver: AgentDriverId): void {
+    if (driver === 'fake' && !this.config.fakeAgentEnabled) {
+      throw new ConflictException(
+        'The fake agent is disabled on this server. Choose another agent.',
+      );
+    }
+  }
+
   private async checkStartPolicy(
     tx: Tx,
     project: ProjectRow | null,
@@ -707,7 +810,18 @@ export class SessionsService {
     const settings = project === null ? null : projectSettingsOf(project);
     const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
     const mode = persistedMode ?? settings?.agentExecutionMode ?? this.config.agentHost.defaultMode;
-    requirePolicy(projectPolicyViolations(layers, settings, this.config, mode));
+    const projectViolations = projectPolicyViolations(layers, settings, this.config, mode);
+    requirePolicy(
+      this.config.fakeAgentEnabled || settings === null
+        ? projectViolations
+        : projectViolations.filter(
+            ({ field }) =>
+              !SESSION_ROLES.some(
+                (role) =>
+                  settings.agents[role].driver === 'fake' && field.startsWith(`agents.${role}.`),
+              ),
+          ),
+    );
     requirePolicy(agentPolicyViolations(layers, agent));
     if (mode === 'agent_host') {
       if (agent.driver === 'claude-code' && !this.config.agentHost.claude) {
@@ -1014,6 +1128,26 @@ export class SessionsService {
       shared?: boolean;
     },
   ): Promise<void> {
+    const { agent_instructions: agentInstructions } = restart
+      ? await tx
+          .selectFrom('sessions')
+          .select('agent_instructions')
+          .where('id', '=', sessionId)
+          .executeTakeFirstOrThrow()
+      : await tx
+          .updateTable('sessions')
+          .set((eb) => ({
+            agent_instructions: eb.fn.coalesce(
+              eb
+                .selectFrom('organizations')
+                .select('agent_instructions')
+                .whereRef('organizations.id', '=', 'sessions.agent_account_organization_id'),
+              eb.val(''),
+            ),
+          }))
+          .where('id', '=', sessionId)
+          .returning('agent_instructions')
+          .executeTakeFirstOrThrow();
     const event = await this.eventLog.appendServerEvent(
       tx,
       sessionId,
@@ -1045,6 +1179,7 @@ export class SessionsService {
       nextSeq: event.seq + (continuedFrom === undefined ? 1 : 2),
       ...(continuedFrom === undefined ? {} : { requireBranch: true }),
       role,
+      ...(agentInstructions === '' ? {} : { agentInstructions }),
       ...fields,
       ...branches,
       ...(scripts === null ? {} : { scripts }),

@@ -103,14 +103,17 @@ describe('agent drivers and credentials', () => {
   });
 });
 
-describe('claude-code without a token', () => {
+describe('restricted driver choices', () => {
   let database: { url: string; drop: () => Promise<void> };
   let server: RunningServer;
   let api: ApiClient;
 
   beforeAll(async () => {
     database = await createTestDatabase();
-    server = await startTestServer(testConfig(database.url), new StubSandboxProvider());
+    server = await startTestServer(
+      testConfig(database.url, { ORCH_FAKE_AGENT_ENABLED: 'false' }),
+      new StubSandboxProvider(),
+    );
     api = new ApiClient(server.url);
     await api.login();
   });
@@ -120,7 +123,7 @@ describe('claude-code without a token', () => {
     await database.drop();
   });
 
-  it('reports the driver unavailable and refuses the session', async () => {
+  it('reports Claude Code without a token as unavailable and refuses the session', async () => {
     const drivers = await api.json<DriverInfo[]>('GET', '/api/drivers');
     expect(drivers.find((d) => d.id === 'claude-code')?.available).toBe(false);
     const response = await api.request('POST', '/api/sessions', {
@@ -128,5 +131,16 @@ describe('claude-code without a token', () => {
       driver: 'claude-code',
     });
     expect(response.status).toBe(409);
+  });
+
+  it('omits Fake from the catalog and rejects both explicit and defaulted Fake sessions', async () => {
+    const drivers = await api.json<DriverInfo[]>('GET', '/api/drivers');
+    expect(drivers.map(({ id }) => id)).not.toContain('fake');
+    expect(drivers.find(({ id }) => id === 'codex')?.available).toBe(true);
+    for (const choice of [{ driver: 'fake' }, {}]) {
+      const response = await api.request('POST', '/api/sessions', { name: 'fake', ...choice });
+      expect(response.status).toBe(409);
+      expect(await response.text()).toContain('The fake agent is disabled on this server.');
+    }
   });
 });

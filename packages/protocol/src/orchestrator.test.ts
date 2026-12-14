@@ -2317,9 +2317,8 @@ describe('the orchestrator home', () => {
     expect(OrchestratorHomeSchema.safeParse(home).success).toBe(false);
   });
 
-  it('creates the session with the defaults of any session', () => {
+  it('leaves the driver unset for the server to resolve from the project', () => {
     expect(EnsureOrchestratorRequestSchema.parse({})).toEqual({
-      driver: 'fake',
       model: null,
       effort: null,
       approvalMode: DEFAULT_APPROVAL_MODE,
@@ -2354,6 +2353,6 @@ describe('the orchestrator home', () => {
         projectId: OTHER_WORKER,
         repoUrl: 'https://github.com/other/repo.git',
       }),
-    ).toEqual({ driver: 'fake', model: null, effort: null, approvalMode: DEFAULT_APPROVAL_MODE });
+    ).toEqual({ model: null, effort: null, approvalMode: DEFAULT_APPROVAL_MODE });
   });
 });

@@ -37,6 +37,9 @@ import { SessionsService } from '../sessions/sessions.service.js';
 import type { SourceControlChangeRequestOperations } from '../source-control/source-control-provider.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import { openedPullRequestDetail } from './pull-request-detail.js';
+import { lookupPullRequestPreviews } from './pull-request-lookup.js';
+import { PullRequestPreviewCache } from './pull-request-preview-cache.js';
+import type { ProjectRow } from '../db/schema.js';
 
 import type { ActionKey } from './pull-request-automation.js';
 import {
@@ -306,6 +309,7 @@ export async function findLinkedPullRequest(
 @Injectable()
 export class PullRequestsService {
   private readonly logger: JsonLogger;
+  private readonly previewCache = new PullRequestPreviewCache();
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -322,6 +326,16 @@ export class PullRequestsService {
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
+  }
+
+  /**
+   * Looks up chat previews after the controller authorizes the project.
+   * @param project - Readable project from the database.
+   * @param urls - The requested links.
+   * @returns A preview or null per link, in request order.
+   */
+  lookupPreviews(project: ProjectRow, urls: string[]) {
+    return lookupPullRequestPreviews(this.db, this.registry, this.previewCache, project, urls);
   }
 
   /**

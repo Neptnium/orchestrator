@@ -79,6 +79,8 @@ export type NullableTimestamp = ColumnType<Date | null, Date | string | null, Da
 export interface UsersTable {
   id: string;
   email: string;
+  display_name: Generated<string | null>;
+  avatar_version: Generated<string | null>;
   /** scrypt hash (`password.ts`); null for an account created by a single sign-on, which has no password. */
   password_hash: string | null;
   created_at: GeneratedTimestamp;
@@ -97,6 +99,8 @@ export interface OrganizationsTable {
   is_default: Generated<boolean>;
   policy: Generated<unknown>;
   allow_sandbox_account_sharing: Generated<boolean>;
+  /** Organization administrators' shared Markdown for new sessions. */
+  agent_instructions: Generated<string>;
   created_at: GeneratedTimestamp;
   delete_at: Generated<Date | null>;
   retention: ColumnType<DataRetention | null, string | undefined, string>;
@@ -436,6 +440,8 @@ export interface SessionsTable {
   agent_account_selection_seq: Generated<number>;
   /** Retains the original grant scope even when that organization is deleted. */
   agent_account_organization_id: Generated<string | null>;
+  /** Organization agent instructions captured when this session first starts. */
+  agent_instructions: Generated<string>;
   repo_url: string | null;
   /** Repository list captured at creation; null for historical and project-less sessions. */
   repository_snapshot: ColumnType<ProjectRepository[] | null, string | undefined, never>;

@@ -6,6 +6,7 @@ import {
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import { AgentBadge } from '../../ui/AgentBadge';
 import { Button } from '../../ui/Button';
 import { Icon } from '../../ui/Icon';
 import { Spinner } from '../../ui/Spinner';
@@ -61,7 +62,10 @@ export function SignInPanel({ agent, running, organizationId, accountId }: SignI
   return (
     <div className="flex flex-col gap-3 rounded-card border border-line p-4">
       <div className="flex flex-col gap-1">
-        <h4 className="m-0 text-ui font-semibold">{text.title}</h4>
+        <h4 className="m-0 flex items-center gap-2 text-ui font-semibold">
+          <AgentBadge agent={agent} />
+          {text.title}
+        </h4>
         <p className="m-0 text-secondary text-ink-2">{text.description}</p>
       </div>
       {loginId === null ? null : (

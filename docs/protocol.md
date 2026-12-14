@@ -1169,6 +1169,17 @@ session the orchestrator tools; an older runner ignores the field, and the
 session is then a chat without tools. The role only says which tools to
 offer: the server authorizes every tool request from its own rows.
 
+The optional `session.attach.agentInstructions` holds the organization's
+custom Markdown captured when the session first starts. Organization
+administrators can read or replace it for future sessions with
+`GET` or `PUT /api/organizations/:id/agent-instructions` using
+`{ "markdown": "..." }`. The limit is 64 KiB of UTF-8 text. An empty
+value clears the organization text. A runner combines the snapshot with
+built-in instructions for the session role and writes the result in the
+agent's session-local home before starting it (`.claude/CLAUDE.md` and
+`.codex/AGENTS.md`). Each session keeps its snapshot across restarts.
+An absent field means the runner uses the built-in instructions alone.
+
 When a `session.cancel` exceeds the runner's cancellation grace period,
 the runner reports fatal `agent.error` (`driver_cancel_timeout`), closes
 the driver and then emits `turn.completed` with `error`. The session's
@@ -1398,6 +1409,10 @@ and access").
 | `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                                             |
 | `POST /api/auth/logout`                          |                                     | 204                                                                               |
 | `GET /api/auth/me`                               |                                     | `Me`                                                                              |
+| `PATCH /api/auth/me`                             | `ProfileUpdate`                     | `Me` with the updated display name                                                |
+| `GET /api/auth/me/avatar?v=…`                    |                                     | Current avatar bytes for the caller; 404 for a missing or stale version           |
+| `PUT /api/auth/me/avatar`                        | Raw image bytes                     | `Me` with the new avatar URL; 413 for over 1 MiB, 415 for an unsupported format   |
+| `DELETE /api/auth/me/avatar`                     |                                     | `Me` with the avatar removed                                                      |
 | `GET /api/setup`                                 |                                     | `{ needed }`: true while no account exists                                        |
 | `POST /api/setup`                                | `{ token, email, password }`        | `Me`, sets the cookie; 403 wrong or expired token; 409 once an account exists     |
 | `GET /api/auth/sso`                              |                                     | `SsoLoginOptions`: the identity providers of the login page                       |
@@ -1437,6 +1452,14 @@ and access").
 | `DELETE /api/attachments/:id`                    |                                     | 204; 404 `not_found`, 409 `in_use` once a prompt named it (see "Attachments")     |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                                  |
 | `POST /api/webhooks/github`                      | a signed GitHub webhook delivery    | 202; for the `ORCH_GITHUB_*` App, see [github.md](github.md), "Webhook"           |
+
+`Me` omits `displayName` and `avatarUrl` when unset. `ProfileUpdate` accepts
+`{ displayName }` with 1–64 characters after trimming, or null to clear it.
+Avatar uploads accept PNG, JPEG, and WebP based on the bytes. The returned
+URL contains a new version after every upload and serves the image only to
+the owning account with a valid session cookie. Responses use the detected
+image content type and private cache revalidation. A valid OIDC `name`
+claim prefills the display name for accounts created during OIDC sign-in.
 
 Login returns `429 Too Many Requests` with `Retry-After: 60` after five
 admitted attempts per case-insensitive email in a fixed 60-second window.
@@ -2404,6 +2427,10 @@ webhooks are not in it: their own credential decides. The existing routes:
 | Method and path                                            | Resolver              | Action                             |
 | ---------------------------------------------------------- | --------------------- | ---------------------------------- |
 | `GET /api/auth/me`                                         | `personal`            | (own data)                         |
+| `PATCH /api/auth/me`                                       | `personal`            | (own data)                         |
+| `GET /api/auth/me/avatar`                                  | `personal`            | (own data)                         |
+| `PUT /api/auth/me/avatar`                                  | `personal`            | (own data)                         |
+| `DELETE /api/auth/me/avatar`                               | `personal`            | (own data)                         |
 | `GET /api/drivers`                                         | `personal`            | (own data)                         |
 | `GET /api/usage`                                           | `personal`            | (own data)                         |
 | `GET /api/agent-accounts`                                  | `personal`            | (own data)                         |
@@ -4568,12 +4595,12 @@ to 4):
    sandbox of the token; anything else answers `not_found`, whatever the
    reason. A session that ended answers `session_closed`.
 3. **The session's own repository.** The server issues the credential for
-   the repository of the session's project row.
+   the repository captured at session creation in `sessions.repo_url`.
    `repoUrl` is only compared with it (`sameRepository`: same host, same
    path without `.git`, case ignored); another repository or host answers
    `repository_mismatch`. A project-less session gets `not_configured`.
    The same rule applies to workers, reviewers and orchestrators. Review
-   checkouts fetch their pinned commit over the project's remote. Git sends a
+   checkouts fetch their pinned commit over the session's remote. Git sends a
    credential to the host it asked about, so this also keeps a credential
    from ever reaching another host. A runner applies the same comparison
    before it reuses a credential it holds (`canReuseGitCredential`).
@@ -5490,6 +5517,22 @@ the pull request itself (`url`) has one schema wherever it appears,
 `SessionSummary.pullRequest` and in a notification, so a value copied from
 one to another is always valid. At most 250
 commits (oldest first), 200 checks and 100 reviews are listed.
+
+`GET /api/projects/:id/pull-requests/lookup?url=…` accepts up to ten
+GitHub pull request or GitLab merge request links in repeated `url`
+parameters. It requires `project.read` and returns an array in the same
+order. Each `PullRequestPreview` contains the title, state, head and base
+branches, author, optional check and review states, and update time.
+A missing, unavailable, or non-project PR returns `null` in its slot.
+
+The server checks each link against the readable project's repository
+before any provider call. It first uses a pull request tracked in that
+project. For an untracked PR, it reads through the project's currently
+granted connection. Concurrent copies of the same lookup share the
+provider read and its result is cached for 30 seconds. When the provider
+reports a rate limit, uncached reads of that host return null until its
+retry time. The chat preserves the original link for
+navigation, including any query or fragment.
 
 How the server fills it from the provider of the connection that serves the
 repository (`GitHostProvider`, see
@@ -7560,6 +7603,7 @@ read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
 | `auth.logout`                           | user               | user                        |                                                                                                                                                              |
 | `auth.password_reset`                   | system             | user (null when unknown)    | `email`, `revokedSessions`; refused: `reason`                                                                                                                |
 | `auth.setup`                            | user / anonymous   | instance                    | `email`, `adminId`; refused: `status`                                                                                                                        |
+| `auth.profile_update`                   | user               | user                        | `field` (`displayName` or `avatar`)                                                                                                                          |
 | `project.create`                        | user               | project                     | `name`, `repoUrl` (origin and path: no query or fragment)                                                                                                    |
 | `project.rename`                        | user               | project                     | `name`, `previousName`                                                                                                                                       |
 | `project.archive`, `project.unarchive`  | user               | project                     |                                                                                                                                                              |

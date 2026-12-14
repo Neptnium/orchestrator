@@ -10,6 +10,7 @@ import {
   type SessionDetail,
 } from '@app/protocol';
 import {
+  keepPreviousData,
   useMutation,
   useQuery,
   useQueryClient,
@@ -35,9 +36,6 @@ interface FieldErrors {
 
 /** No field error. */
 const NO_ERRORS: FieldErrors = { name: null, repoUrl: null };
-
-/** Agent, model and effort selected when the dialog opens: the fake driver, defaults. */
-const DEFAULT_SELECTION: ModelSelection = { driver: 'fake', model: null, effort: null };
 
 /** What the picker says while a driver's model list is unknown. */
 const UNKNOWN_MODELS_HINT =
@@ -67,17 +65,26 @@ interface CreateSessionFormProps {
 function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormProps) {
   const [name, setName] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
-  const [selection, setSelection] = useState<ModelSelection>(DEFAULT_SELECTION);
+  const [chosenSelection, setSelection] = useState<ModelSelection>();
   const [accountId, setAccountId] = useState<string>();
   const [chosenApproval, setApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
-  const approvalMode = selection.driver === 'aider' ? 'auto_approve' : chosenApproval;
   const [errors, setErrors] = useState<FieldErrors>(NO_ERRORS);
-  const drivers = useQuery(driversQuery(undefined, accountId));
+  const drivers = useQuery({
+    ...driversQuery(undefined, accountId),
+    placeholderData: keepPreviousData,
+  });
+  const offered = drivers.data ?? [];
+  const defaultDriver = offered.find(({ available }) => available) ?? offered[0];
+  const selection = offered.some(({ id }) => id === chosenSelection?.driver)
+    ? chosenSelection
+    : defaultDriver && { driver: defaultDriver.id, model: null, effort: null };
+  const approvalMode = selection?.driver === 'aider' ? 'auto_approve' : chosenApproval;
   const agentLabelId = useId();
   const approvalLabelId = useId();
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (selection === undefined) return;
     const trimmedUrl = repoUrl.trim();
     const parsed = CreateSessionRequestSchema.safeParse({
       name,
@@ -132,48 +139,68 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
         <span id={agentLabelId} className="text-secondary font-medium text-ink-2">
           Agent and model
         </span>
-        <ModelPicker
-          variant="field"
-          placement="bottom-start"
-          labelId={agentLabelId}
-          agents={agentChoices({
-            catalog: { drivers: drivers.data, failed: drivers.isError },
-            include: selection.driver,
-          })}
-          value={selection}
-          onChange={(next) => {
-            if (
-              next.driver !== selection.driver ||
-              modelProvider(next.model) !== modelProvider(selection.model)
-            )
-              setAccountId(undefined);
-            setSelection(next);
-          }}
-          unknownHint={UNKNOWN_MODELS_HINT}
-          onRetry={() => {
-            void drivers.refetch();
-          }}
-        />
+        {selection === undefined ? (
+          <div className="flex items-center gap-2 text-secondary text-ink-3">
+            <span role="status">
+              {drivers.isFetching
+                ? 'Loading agents…'
+                : drivers.isError
+                  ? 'Could not load agents.'
+                  : 'No agents are offered.'}
+            </span>
+            {drivers.isError && !drivers.isFetching && (
+              <Button
+                onClick={() => {
+                  void drivers.refetch();
+                }}
+              >
+                Retry
+              </Button>
+            )}
+          </div>
+        ) : (
+          <ModelPicker
+            variant="field"
+            placement="bottom-start"
+            labelId={agentLabelId}
+            agents={agentChoices({ catalog: { drivers: drivers.data, failed: drivers.isError } })}
+            value={selection}
+            onChange={(next) => {
+              if (
+                next.driver !== selection.driver ||
+                modelProvider(next.model) !== modelProvider(selection.model)
+              )
+                setAccountId(undefined);
+              setSelection(next);
+            }}
+            unknownHint={UNKNOWN_MODELS_HINT}
+            onRetry={() => {
+              void drivers.refetch();
+            }}
+          />
+        )}
       </div>
-      <AccountPicker
-        driver={selection.driver}
-        model={selection.model}
-        value={accountId}
-        onChange={setAccountId}
-      />
+      {selection !== undefined && (
+        <AccountPicker
+          driver={selection.driver}
+          model={selection.model}
+          value={accountId}
+          onChange={setAccountId}
+        />
+      )}
       <div className="flex flex-col gap-1.5">
         <span id={approvalLabelId} className="text-secondary font-medium text-ink-2">
           Approval
         </span>
         <ApprovalMenu
           variant="field"
-          driver={selection.driver}
+          {...(selection === undefined ? {} : { driver: selection.driver })}
           labelId={approvalLabelId}
           value={approvalMode}
           onChange={setApprovalMode}
         />
         <span className="text-secondary text-ink-3">
-          {selection.driver === 'aider'
+          {selection?.driver === 'aider'
             ? 'Aider runs headless with Auto-approve.'
             : `${APPROVAL_MODE_INFO[approvalMode].description}. You can change it in the session.`}
         </span>
@@ -203,9 +230,11 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
         <Button touchTarget onClick={onCancel} disabled={mutation.isPending} className="px-3.5">
           Cancel
         </Button>
-        <Button touchTarget type="submit" variant="primary" disabled={mutation.isPending}>
-          {mutation.isPending ? 'Starting…' : 'Start task'}
-        </Button>
+        {selection !== undefined && (
+          <Button touchTarget type="submit" variant="primary" disabled={mutation.isPending}>
+            {mutation.isPending ? 'Starting…' : 'Start task'}
+          </Button>
+        )}
       </div>
     </form>
   );

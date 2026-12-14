@@ -6,6 +6,7 @@ import {
 import {
   mayChangeRole,
   type Me,
+  type OrganizationAgentInstructions,
   type OrganizationMember,
   type OrganizationRole,
   type OrganizationSummary,
@@ -72,6 +73,50 @@ export class OrganizationsService {
       .executeTakeFirst();
     if (row === undefined) throw organizationError('not_found');
     return toSummary(row);
+  }
+
+  /**
+   * Reads the organization Markdown for its admin editor.
+   * @param user - Authenticated caller.
+   * @param id - Organization id.
+   * @returns The stored Markdown, which can be empty.
+   */
+  async agentInstructions(user: Me, id: string): Promise<OrganizationAgentInstructions> {
+    requireAction(
+      await organizationActor(this.db, id, user),
+      'organization.agent_instructions.read',
+    );
+    const row = await this.db
+      .selectFrom('organizations')
+      .select('agent_instructions')
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow();
+    return { markdown: row.agent_instructions };
+  }
+
+  /**
+   * Replaces the instructions used when this organization starts new sessions.
+   * @param user - Authenticated editor.
+   * @param id - Organization id.
+   * @param input - Validated replacement Markdown.
+   * @returns The saved Markdown.
+   */
+  async updateAgentInstructions(
+    user: Me,
+    id: string,
+    input: OrganizationAgentInstructions,
+  ): Promise<OrganizationAgentInstructions> {
+    return this.db.transaction().execute(async (tx) => {
+      await lockOrganization(tx, id);
+      requireAction(await organizationActor(tx, id, user), 'organization.policies.manage');
+      const row = await tx
+        .updateTable('organizations')
+        .set({ agent_instructions: input.markdown })
+        .where('id', '=', id)
+        .returning('agent_instructions')
+        .executeTakeFirstOrThrow();
+      return { markdown: row.agent_instructions };
+    });
   }
 
   /**

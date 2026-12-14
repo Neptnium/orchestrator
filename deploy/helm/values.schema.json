@@ -18,6 +18,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "fakeAgentEnabled": {
+          "type": "boolean"
+        },
         "image": {
           "type": "string"
         },

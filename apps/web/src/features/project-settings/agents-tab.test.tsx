@@ -252,6 +252,26 @@ describe('Agents tab', () => {
     expect(hasText('does not support Low effort.')).toBe(true);
   });
 
+  it('selects the first available driver for unset roles when Fake is off', async () => {
+    const server = settingsServer(defaultsProject);
+    const { requests } = await renderApp({
+      route: settingsUrl('agents', '/'),
+      respond: (request) =>
+        request.pathname === '/api/drivers'
+          ? json(200, [
+              { id: 'claude-code', available: false, reason: 'No credentials configured' },
+              { id: 'codex', available: true, reason: null },
+            ])
+          : server.respond(request),
+    });
+    await waitFor(() => buttonStarting('Worker agent:').textContent === 'Codex');
+    expect(buttonStarting('Orchestrator agent:').textContent).toBe('Codex');
+    expect(buttonStarting('Reviewer agent:').textContent).toBe('Codex');
+    click(buttonStarting('Worker agent:'));
+    expect(menuEntries('Worker agent').map(({ label }) => label)).toEqual(['Claude Code', 'Codex']);
+    expect(requests.filter(({ method }) => method === 'PATCH')).toEqual([]);
+  });
+
   it('starts from the defaults, and disables drivers the server cannot run', async () => {
     const catalog = DriverInfoSchema.array().parse([
       { id: 'fake', available: true, reason: null },
