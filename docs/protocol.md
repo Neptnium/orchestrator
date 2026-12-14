@@ -831,9 +831,11 @@ failure can be sent without readiness.
 Mailboxes hold at most one tool step and its bounded result per session.
 Postgres makes them visible across server instances, and the gateway clears
 expired mailboxes. The lease expires after 5 seconds without a host exchange.
-A turn stays queued while its sandbox runner polls. The gateway prioritizes
-earlier turns eligible for the claiming host. An unclaimed mailbox
-expires after 10 seconds without a sandbox heartbeat. Existing event ingestion
+A turn stays queued for up to 35 minutes while its sandbox runner polls.
+The gateway prioritizes earlier turns eligible for the claiming host.
+An unclaimed mailbox expires after 10 seconds without a sandbox heartbeat.
+If the sandbox is still polling at the queue deadline, the gateway fails
+the turn with “No agent host accepted the turn.” Existing event ingestion
 records permissions, tool calls and results through the sandbox runner. A
 consumed turn is never assigned again if a connection is lost.
 

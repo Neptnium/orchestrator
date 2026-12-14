@@ -164,6 +164,8 @@ checks the same sandbox generation and connection before accepting a step.
 Sessions in a shared sandbox use the same recorded execution mode. Hosted
 members keep separate turns and worktrees. Sandbox resource requests,
 hardening requirements and capacity limits still apply to the shared sandbox.
+If the host is busy or unavailable, an unclaimed turn waits up to 35 minutes
+before failing with “No agent host accepted the turn.”
 A lost host expires the lease and the runner fails the turn. A lost
 sandbox fences the host out of the mailbox. In both cases a later turn can
 use a fresh process. Interrupted tools are never replayed automatically.

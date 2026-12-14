@@ -171,7 +171,12 @@ function startSandbox(sandboxId: string, dir: string) {
   });
 }
 
-async function event<T extends SessionEvent['type']>(sessionId: string, type: T, after = 0) {
+async function event<T extends SessionEvent['type']>(
+  sessionId: string,
+  type: T,
+  after = 0,
+  timeout = 20_000,
+) {
   return waitFor(
     async () => {
       const page = await api.json<EventsPage>(
@@ -183,7 +188,7 @@ async function event<T extends SessionEvent['type']>(sessionId: string, type: T,
       );
     },
     type,
-    20000,
+    timeout,
   );
 }
 
@@ -456,6 +461,38 @@ it('keeps a queued turn alive while the only host slot is busy', async () => {
     expect((await event(queued.id, 'turn.completed', nextPermission.seq)).payload.stopReason).toBe(
       'end_turn',
     );
+  } finally {
+    await closeHost();
+  }
+});
+
+it('expires a hosted Claude turn that no enabled host accepts', async () => {
+  const closeHost = startHost(); // This host accepts fake turns only.
+  try {
+    const { id, ready } = await attached('Unclaimed hosted Claude turn', 'claude-code');
+    await prompt(id, 'Wait for an eligible host');
+    const mailbox = () =>
+      db
+        .selectFrom('agent_host_turns')
+        .select('host_id')
+        .where('session_id', '=', id)
+        .executeTakeFirst();
+    expect((await waitFor(mailbox, 'unclaimed Claude mailbox')).host_id).toBeNull();
+    await db
+      .updateTable('agent_host_turns')
+      .set({ queued_at: sql<Date>`clock_timestamp() - interval '36 minutes'` })
+      .where('session_id', '=', id)
+      .execute();
+    const failure = await event(id, 'agent.error', ready.seq, 4000);
+    expect(failure.payload).toMatchObject({
+      code: 'driver_error',
+      message: 'No agent host accepted the turn.',
+    });
+    expect((await event(id, 'turn.completed', failure.seq)).payload.stopReason).toBe('error');
+    expect(await mailbox()).toBeUndefined();
+    expect(await api.json<SessionDetail>('GET', `/api/sessions/${id}`)).toMatchObject({
+      status: 'ready',
+    });
   } finally {
     await closeHost();
   }

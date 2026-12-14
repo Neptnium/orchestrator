@@ -10,6 +10,7 @@ import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.j
 
 const queueDeadline = sql<Date>`clock_timestamp() + interval '10 seconds'`;
 const queueRenewal = sql<Date>`clock_timestamp() + interval '5 seconds'`;
+const oldestQueuedTurn = sql<Date>`clock_timestamp() - interval '35 minutes'`;
 const leaseDeadline = sql<Date>`clock_timestamp() + interval '5 seconds'`;
 const now = sql<Date>`clock_timestamp()`;
 
@@ -96,15 +97,23 @@ export class AgentHostMailbox {
         return reply(null);
       }
       const current = await mailbox
-        .select(sql<boolean>`expires_at <= ${queueRenewal}`.as('renew_queue'))
+        .select([
+          sql<boolean>`expires_at <= ${queueRenewal}`.as('renew_queue'),
+          sql<boolean>`queued_at <= ${oldestQueuedTurn}`.as('queue_timed_out'),
+        ])
         .where('turn_id', '=', turnId)
         .where('runner_connection_id', '=', connectionId)
         .where('generation', '=', grant.generation)
         .where('expires_at', '>', now)
         .executeTakeFirst();
       if (current === undefined) return reply({ kind: 'failed' });
-      if (request.action === 'close') {
+      const timedOut =
+        request.action === 'poll' && current.host_id === null && current.queue_timed_out;
+      if (request.action === 'close' || timedOut) {
         await tx.deleteFrom('agent_host_turns').where('session_id', '=', sessionId).execute();
+        return reply(
+          timedOut ? { kind: 'failed', reason: 'No agent host accepted the turn.' } : current.step,
+        );
       }
       if (request.action === 'poll' && current.host_id === null && current.renew_queue) {
         // A live runner keeps its request queued without renewing a host's lease.
@@ -169,6 +178,7 @@ export class AgentHostMailbox {
           if (owned !== undefined) return { reply: inactive };
           const turn = await current
             .where('turn.host_id', 'is', null)
+            .where('turn.queued_at', '>', oldestQueuedTurn)
             .where(
               'session.driver',
               'in',
