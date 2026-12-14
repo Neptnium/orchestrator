@@ -127,6 +127,7 @@ export const ProjectSettingsSchema = z.object({
   egress: ProjectEgressSchema.prefault({}),
   sandboxImage: ProjectSandboxImageSchema.nullable().default(null),
   sandboxIdleStopMinutes: SandboxIdleMinutesSchema.nullable().default(null),
+  shareOrchestratorSandbox: z.boolean().default(false),
   mcpServers: ProjectMcpServersSchema.default([]),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
 });
@@ -149,6 +150,7 @@ export const DEFAULT_PROJECT_SETTINGS: Readonly<ProjectSettings> = {
   egress: DEFAULT_PROJECT_EGRESS,
   sandboxImage: null,
   sandboxIdleStopMinutes: null,
+  shareOrchestratorSandbox: false,
   mcpServers: [],
 };
 
@@ -176,6 +178,7 @@ export const ProjectSettingsPatchSchema = z
     workerAutomation: SessionAutomationPatchSchema.optional(),
     sandboxImage: ProjectSandboxImageSchema.nullable().optional(),
     sandboxIdleStopMinutes: SandboxIdleMinutesSchema.nullable().optional(),
+    shareOrchestratorSandbox: z.boolean().optional(),
     mcpServers: ProjectMcpServersSchema.optional(),
     sandboxResources: SandboxResourceLimitsSchema.nullable().optional(),
     scripts: z
@@ -229,6 +232,7 @@ export function applyProjectSettingsPatch(
     },
     egress: patch.egress ?? current.egress,
     mcpServers: patch.mcpServers ?? current.mcpServers,
+    shareOrchestratorSandbox: patch.shareOrchestratorSandbox ?? current.shareOrchestratorSandbox,
     sandboxIdleStopMinutes:
       patch.sandboxIdleStopMinutes === undefined
         ? current.sandboxIdleStopMinutes

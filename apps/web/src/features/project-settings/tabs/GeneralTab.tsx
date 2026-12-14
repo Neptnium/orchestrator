@@ -541,6 +541,31 @@ function IdleStopRow({ project }: RowProps) {
   );
 }
 
+/** Adds the opt-in for workers launched by the project orchestrator.
+ * @param props - Project to edit.
+ */
+function ShareOrchestratorSandboxRow({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  const labelId = useId();
+  return (
+    <SettingRow
+      label="Share the orchestrator sandbox"
+      labelId={labelId}
+      description="Workers started by this project's orchestrator use its sandbox and Git object store."
+      message={patch.isError ? <FieldMessage>{errorMessage(patch.error)}</FieldMessage> : undefined}
+    >
+      <Toggle
+        checked={project.settings.shareOrchestratorSandbox}
+        aria-labelledby={labelId}
+        disabled={patch.isPending}
+        onCheckedChange={(shareOrchestratorSandbox) => {
+          patch.mutate({ settings: { shareOrchestratorSandbox } });
+        }}
+      />
+    </SettingRow>
+  );
+}
+
 /**
  * The General tab.
  *
@@ -561,6 +586,7 @@ export function GeneralTab({ project }: RowProps) {
         <PrefixRow project={project} />
       </section>
       <IdleStopRow project={project} />
+      <ShareOrchestratorSandboxRow project={project} />
       <SandboxImageSection key={project.id} project={project} />
       <SandboxLimits project={project} />
       <section aria-label="Pull requests">

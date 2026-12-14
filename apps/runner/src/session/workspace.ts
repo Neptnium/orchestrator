@@ -1,7 +1,7 @@
-import { readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { runGit } from '../git/git-command.js';
-import { commitOf } from '../git/repository.js';
+import { commitOf, DEFAULT_GIT_IDENTITY } from '../git/repository.js';
 
 /** Maximum duration of a `git clone`. */
 export const CLONE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -76,6 +76,65 @@ export async function cloneRepository(
     await rename(partial, target);
   }
   return commitOf(target, 'HEAD', signal);
+}
+
+/**
+ * Prepares a session's linked checkout without changing the existing checkout.
+ *
+ * @param dataDir - Sandbox's mounted storage root.
+ * @param sessionId - Session that owns the new checkout.
+ * @param repoUrl - The shared repository's URL.
+ * @param signal - Aborts workspace preparation.
+ * @returns The linked checkout and its starting commit.
+ */
+export async function prepareLinkedWorkspace(
+  dataDir: string,
+  sessionId: string,
+  repoUrl: string,
+  signal: AbortSignal,
+): Promise<{ workdir: string; commit: string | null }> {
+  const root = workspaceRoot(dataDir);
+  const primary = join(root, repoDirName(repoUrl));
+  const workdir = join(root, '.sessions', sessionId);
+  const options = { cwd: primary, signal, timeoutMs: CLONE_TIMEOUT_MS };
+  await mkdir(dirname(workdir), { recursive: true });
+  const linked = await stat(join(workdir, '.git')).then(
+    (entry) => entry.isFile(),
+    (error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    },
+  );
+  // The clone's default ref is independent of which branch its worktree uses.
+  const commit =
+    (await commitOf(primary, 'refs/remotes/origin/HEAD', signal)) ??
+    (await commitOf(primary, 'HEAD', signal));
+  if (!linked) {
+    // Git 2.39 needs a commit to register a worktree. For an empty clone,
+    // use an unreferenced empty commit, then give the worktree an unborn HEAD.
+    let start = commit;
+    if (start === null) {
+      const tree = (await runGit(['mktree'], { ...options, input: '' })).stdout.trim();
+      start = (
+        await runGit(['commit-tree', tree, '-m', 'Initialize an empty linked worktree'], {
+          ...options,
+          config: [
+            ['user.name', DEFAULT_GIT_IDENTITY.name],
+            ['user.email', DEFAULT_GIT_IDENTITY.email],
+          ],
+        })
+      ).stdout.trim();
+    }
+    await runGit(['worktree', 'add', '--no-checkout', '--detach', '--', workdir, start], options);
+  }
+  const inWorktree = { ...options, cwd: workdir };
+  if (commit === null) {
+    await runGit(['symbolic-ref', 'HEAD', `refs/heads/worktree/${sessionId}`], inWorktree);
+  } else {
+    // This is only called before the session records its workdir and runs Setup.
+    await runGit(['reset', '--quiet', '--hard', commit], inWorktree);
+  }
+  return { workdir, commit };
 }
 
 /**

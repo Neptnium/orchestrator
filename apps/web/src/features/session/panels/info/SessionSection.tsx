@@ -1,5 +1,6 @@
 import { formatBytes } from '../../composer/attachments';
 import { isTerminalSessionStatus, type SessionDetail } from '@app/protocol';
+import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { formatDateTime, formatRelativeTime } from '../../../../lib/format';
 import { useSessionAccess } from '../../../../lib/session-access';
@@ -48,7 +49,7 @@ function Fact({ term, children }: { term: string; children: ReactNode }) {
  */
 function SessionFacts({ session }: { session: SessionDetail }) {
   const now = useNow(60_000);
-  const { sandbox } = session;
+  const { sandbox, sandboxSharing } = session;
   return (
     <dl className="m-0 grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-3.5">
       <Fact term="Status">
@@ -73,6 +74,16 @@ function SessionFacts({ session }: { session: SessionDetail }) {
             <span className="text-ink-3">
               · {sandbox.runnerConnected ? 'runner connected' : 'runner not connected'}
             </span>
+            {sandboxSharing !== undefined && (
+              <span className="basis-full text-secondary text-ink-3">
+                {
+                  sandboxSharing.sessions.filter(({ status }) => !isTerminalSessionStatus(status))
+                    .length
+                }
+                {' / '}
+                {sandboxSharing.limit} active sessions shown
+              </span>
+            )}
             {sandbox.statusReason !== null && (
               <span className="basis-full text-secondary text-ink-3">{sandbox.statusReason}</span>
             )}
@@ -85,6 +96,28 @@ function SessionFacts({ session }: { session: SessionDetail }) {
             {sandbox.computeLimits.cpus} CPU · {formatBytes(sandbox.computeLimits.memoryBytes)}{' '}
             memory
           </span>
+        </Fact>
+      )}
+      {session.sandboxSharing !== undefined && session.sandboxSharing.sessions.length > 1 && (
+        <Fact term="Shared with">
+          <ul className="m-0 flex w-full flex-col gap-1.5 p-0">
+            {session.sandboxSharing.sessions
+              .filter(({ id }) => id !== session.id)
+              .map((member) => (
+                <li key={member.id} className="flex list-none items-baseline justify-between gap-2">
+                  <Link
+                    to="/sessions/$sessionId"
+                    params={{ sessionId: member.id }}
+                    className="min-w-0 break-words underline"
+                  >
+                    {member.title}
+                  </Link>
+                  <span className="text-secondary text-ink-3">
+                    {SESSION_STATUS_LABELS[member.status]}
+                  </span>
+                </li>
+              ))}
+          </ul>
         </Fact>
       )}
       <Fact term="Repository">
@@ -128,16 +161,25 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
   const ended = isTerminalSessionStatus(session.status);
   const stopping = requested || session.status === 'stopping';
   const canStop = !ended && !stopping;
+  const otherSessions =
+    session.sandboxSharing?.sessions.filter(({ id }) => id !== session.id) ?? [];
+  const peersActive = otherSessions.some(({ status }) => !isTerminalSessionStatus(status));
   return (
     <div className="flex flex-col">
       <SettingsRow
         label="Stop session"
         description={
-          stopping
-            ? 'Stopping the agent, then removing the sandbox.'
-            : ended
-              ? 'The sandbox has stopped.'
-              : 'Stops the agent and removes the sandbox. The workspace is kept.'
+          peersActive
+            ? ended
+              ? 'This session has ended.'
+              : 'The sandbox stays available to its other sessions.'
+            : session.sandboxSharing !== undefined
+              ? 'Stops this agent. Sandbox compute follows its remaining sessions.'
+              : stopping
+                ? 'Stopping the agent, then removing the sandbox.'
+                : ended
+                  ? 'The sandbox has stopped.'
+                  : 'Stops the agent and removes the sandbox. The workspace is kept.'
         }
         control={({ labelId, descriptionId }) => (
           <Button
@@ -161,7 +203,9 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
           label="Delete session"
           description={
             ended
-              ? 'Deletes the session and its workspace.'
+              ? otherSessions.length > 0
+                ? 'Deletes this session’s history.'
+                : 'Deletes the session and its workspace.'
               : 'Available once the session has ended.'
           }
           className="border-b-0"
@@ -186,9 +230,13 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
         open={confirm === 'stop'}
         title="Stop this session?"
         description={
-          permanent
-            ? 'The agent and sandbox stop. Your conversation stays in the project orchestrator.'
-            : 'The agent is stopped and the sandbox removed. The workspace is kept until you delete the session.'
+          peersActive
+            ? 'The agent stops. Other sessions can keep using the sandbox.'
+            : session.sandboxSharing !== undefined
+              ? 'This agent stops. The sandbox stays available while another session is active.'
+              : permanent
+                ? 'The agent and sandbox stop. Your conversation stays in the project orchestrator.'
+                : 'The agent is stopped and the sandbox removed. The workspace is kept until you delete the session.'
         }
         confirmLabel="Stop session"
         pendingLabel="Stopping…"
@@ -208,7 +256,11 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
       <ConfirmDialog
         open={confirm === 'delete'}
         title="Delete this session?"
-        description="The session and its workspace are deleted. This cannot be undone."
+        description={
+          otherSessions.length > 0
+            ? 'The session history is deleted. The shared workspace volume stays with the other sessions.'
+            : 'The session and its workspace are deleted. This cannot be undone.'
+        }
         confirmLabel="Delete session"
         pendingLabel="Deleting…"
         destructive

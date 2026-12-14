@@ -101,7 +101,10 @@ export class SessionsController {
         target: { kind: 'session', id: null },
         projectId: request.projectId ?? undefined,
         origin: this.audit.origin(incoming),
-        metadata: { linkedIssue: request.issue !== undefined },
+        metadata: {
+          linkedIssue: request.issue !== undefined,
+          shareSandboxWithSessionId: request.shareSandboxWithSessionId,
+        },
       },
       async () => {
         if (request.issue === undefined) return this.sessions.create(user, request, choice);

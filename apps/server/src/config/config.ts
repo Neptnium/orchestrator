@@ -17,6 +17,7 @@ import {
   SandboxRegistrySchema,
   SandboxComputeLimitsSchema,
   type SandboxComputeLimits,
+  MAX_SANDBOX_SESSIONS,
 } from '@app/protocol';
 import { z } from 'zod';
 import {
@@ -255,6 +256,12 @@ const ConfigSchema = z.object({
   ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(MIN_SANDBOX_MEMORY_MIB).default(2048),
   ORCH_SANDBOX_RESOURCE_MAX: z.string().optional(),
   ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
+  ORCH_MAX_SESSIONS_PER_SANDBOX: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_SANDBOX_SESSIONS)
+    .default(4),
   ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),
   ORCH_RUNNER_SERVER_URL: optional(z.string()),
   ORCH_RUNNER_TLS_MODE: z.enum(['required', 'compatibility', 'off']).default('required'),
@@ -549,6 +556,7 @@ export interface AppConfig {
     resourceMax: SandboxComputeLimits;
     pidsLimit: number;
     maxActive: number;
+    maxSessions: number;
     /** Base URL runners dial (as seen from inside a sandbox). */
     runnerServerUrl: string;
     /** Runner-facing listener and CA configuration. Null disables the TLS listener. */
@@ -895,6 +903,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       resourceMax,
       pidsLimit: c.ORCH_SANDBOX_PIDS_LIMIT,
       maxActive: c.ORCH_MAX_SANDBOXES,
+      maxSessions: c.ORCH_MAX_SESSIONS_PER_SANDBOX,
       runnerServerUrl,
       runnerTls,
       runnerEnv,

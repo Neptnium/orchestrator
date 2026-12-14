@@ -10,6 +10,8 @@ import {
   requirePolicy,
 } from '../organizations/policy-checks.js';
 import type { Me } from '@app/protocol';
+import { SYSTEM_ACTOR } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import {
   organizationActor,
   requireAction,
@@ -18,10 +20,12 @@ import {
 import { projectMembership, sessionMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
@@ -57,6 +61,7 @@ import {
   type SessionDetail,
   type SessionListQuerySchema,
   sessionSlug,
+  SHARED_SANDBOX_CAPABILITY,
   TERMINAL_SANDBOX_STATUSES,
   TERMINAL_SESSION_STATUSES,
   type SessionSummary,
@@ -80,9 +85,16 @@ import {
 } from '../automations/automation-schedules.service.js';
 import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
-import type { AgentAccountRow, Database, ProjectRow, SessionRow } from '../db/schema.js';
+import type {
+  AgentAccountRow,
+  Database,
+  ProjectRow,
+  SandboxRow,
+  SessionRow,
+} from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { openSessionPermissions } from '../events/pending-permissions.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
@@ -141,6 +153,8 @@ export interface SessionCreationHooks {
    * written, with the drivers the actor's sessions can use.
    */
   beforeProvision?: (agent: RoleAgent, drivers: readonly DriverInfo[]) => void;
+  /** Allows the orchestrator tool to honor the project's worker sandbox setting. */
+  shareParentSandbox?: boolean;
   /** Runs once the session, its sandbox and its attach command are stored. */
   after?(tx: Tx, created: { sessionId: string; sandboxId: string }): Promise<void>;
 }
@@ -242,6 +256,7 @@ export class SessionsService {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
@@ -291,7 +306,15 @@ export class SessionsService {
       .execute(async (tx) => {
         await this.lockCreation(tx);
         await hooks.before?.(tx);
-        const created = await this.createIn(tx, actor, request, choice, hooks.beforeProvision);
+        const created = await this.createIn(
+          tx,
+          actor,
+          request,
+          choice,
+          hooks.beforeProvision,
+          undefined,
+          hooks.shareParentSandbox,
+        );
         await hooks.after?.(tx, created);
         return created;
       })
@@ -316,6 +339,7 @@ export class SessionsService {
    * @param choice - Agent fields explicitly chosen for the session.
    * @param beforeProvision - Optional check of the resolved agent before writing rows.
    * @param continuation - Source session and remote branch for a handoff.
+   * @param shareParentSandbox - Honor the project's worker sandbox setting for a tool call.
    * @returns Ids for after-commit notifications.
    */
   async createIn(
@@ -325,13 +349,28 @@ export class SessionsService {
     choice: SessionAgentChoice,
     beforeProvision?: SessionCreationHooks['beforeProvision'],
     continuation?: { sourceId: string; branch: string },
-  ): Promise<{ sessionId: string; sandboxId: string; projectId: string | null }> {
+    shareParentSandbox = false,
+  ): Promise<{ sessionId: string; sandboxId: string; projectId: string | null; shared: boolean }> {
     const sessionId = randomUUID();
     const project =
       request.projectId === null ? null : await this.lockProject(tx, actor, request.projectId);
     if (project !== null && request.repoUrl !== null && request.repoUrl !== project.repo_url) {
       throw new BadRequestException("repoUrl must be absent or equal to the project's repository");
     }
+    const shareWith =
+      request.shareSandboxWithSessionId ??
+      (shareParentSandbox && project !== null && projectSettingsOf(project).shareOrchestratorSandbox
+        ? request.parentSessionId
+        : null);
+    if (shareWith != null && (project === null || request.role === 'orchestrator')) {
+      throw new BadRequestException('Only sessions in a project can join its sandbox');
+    }
+    const shared = shareWith != null && project !== null;
+    // A stop locks the sandbox before its session. Joining follows that order
+    // even when the new session also names a parent on the same sandbox.
+    const joinedSandbox = shared
+      ? await this.lockSharedSandbox(tx, actor.id, project, shareWith)
+      : null;
     if (request.parentSessionId !== null) {
       // Key-share lock: a concurrent delete of the parent either commits
       // first (not found: 404) or waits for this creation (the child's
@@ -371,39 +410,51 @@ export class SessionsService {
       routingOrganizationId,
     );
     beforeProvision?.(agent, drivers);
-    const gatewayApi = requireAvailableAgent(drivers, agent);
+    const sessionAccount = {
+      owner_id: actor.id,
+      driver: agent.driver,
+      agent_account_id: account?.id ?? null,
+      agent_account_organization_id: scope.organizationId,
+      agent_account_selected_by: actor.id,
+      model_gateway_api: requireAvailableAgent(drivers, agent),
+      project_id: project?.id ?? null,
+    };
+    const sandboxId =
+      shared && joinedSandbox !== null
+        ? await this.joinSandbox(
+            tx,
+            joinedSandbox,
+            project,
+            shareWith,
+            sessionAccount,
+            sandboxImage,
+            policies,
+          )
+        : await this.allocateSandbox(tx, actor.id, project, policies, agent.driver, sandboxImage);
     const branch =
       project !== null && request.role === 'worker'
-        ? await this.uniqueBranch(tx, project, request.name)
+        ? await this.uniqueBranch(tx, project, request.name, shared ? sandboxId : null)
         : null;
-    const sandboxId = await this.allocateSandbox(
-      tx,
-      actor.id,
-      project,
-      policies,
-      agent.driver,
-      sandboxImage,
-    );
+    if (shared && branch !== null) {
+      await tx
+        .insertInto('sandbox_workspace_branches')
+        .values({ sandbox_id: sandboxId, branch })
+        .execute();
+    }
     await tx
       .insertInto('sessions')
       .values({
         id: sessionId,
-        owner_id: actor.id,
+        ...sessionAccount,
         sandbox_id: sandboxId,
         name: request.name,
-        driver: agent.driver,
-        agent_account_id: account?.id ?? null,
-        agent_account_organization_id: scope.organizationId,
-        agent_account_selected_by: actor.id,
         repo_url: repoUrl,
         model: agent.model,
-        model_gateway_api: gatewayApi,
         effort: agent.effort,
         approval_mode: agent.approvalMode,
         automation: JSON.stringify(automation),
         status: 'provisioning',
         ended_at: null,
-        project_id: project?.id ?? null,
         role: request.role,
         title: request.title,
         branch,
@@ -413,6 +464,18 @@ export class SessionsService {
         activity: INITIAL_SESSION_ACTIVITY,
       })
       .execute();
+    if (joinedSandbox?.agent_home_account_id != null) {
+      await tx
+        .insertInto('agent_account_deliveries')
+        .values({
+          session_id: sessionId,
+          sandbox_id: sandboxId,
+          account_id: joinedSandbox.agent_home_account_id,
+          user_id: actor.id,
+          generation: joinedSandbox.generation,
+        })
+        .execute();
+    }
     await this.auditSharedAccount(tx, scope, sessionId, account);
     await this.attach(tx, {
       sessionId,
@@ -428,9 +491,20 @@ export class SessionsService {
           ? attachBranches(branch, project)
           : { ...attachBranches(branch, project), baseBranch: continuation.branch },
       continuedFrom: continuation?.sourceId,
+      shared,
       restart: false,
     });
-    return { sessionId, sandboxId, projectId: request.projectId };
+    if (shared && shareParentSandbox) {
+      await this.audit.recordIn(tx, {
+        action: 'session.create',
+        actor: SYSTEM_ACTOR,
+        target: { kind: 'session', id: sessionId },
+        projectId: project.id,
+        outcome: 'success',
+        metadata: { parentSessionId: request.parentSessionId, sandboxId, ownerId: actor.id },
+      });
+    }
+    return { sessionId, sandboxId, projectId: request.projectId, shared };
   }
 
   /**
@@ -495,7 +569,7 @@ export class SessionsService {
         ? undefined
         : await tx
             .selectFrom('sandboxes')
-            .select('status')
+            .select(['status', 'has_shared_sessions'])
             .where('id', '=', session.sandbox_id)
             .forNoKeyUpdate()
             .executeTakeFirst();
@@ -514,6 +588,7 @@ export class SessionsService {
     if (!isTerminalSessionStatus(current.status)) return null;
     if (
       previousSandbox !== undefined &&
+      !previousSandbox.has_shared_sessions &&
       !TERMINAL_SANDBOX_STATUSES.includes(previousSandbox.status)
     ) {
       throw new ConflictException('Wait for the previous sandbox to finish stopping');
@@ -695,6 +770,127 @@ export class SessionsService {
     });
   }
 
+  private async lockSharedSandbox(
+    tx: Tx,
+    ownerId: string,
+    project: ProjectRow,
+    sourceId: string,
+  ): Promise<SandboxRow> {
+    await this.requireActiveOwner(tx, ownerId);
+    const target = await tx
+      .selectFrom('sessions')
+      .select('sandbox_id')
+      .where('id', '=', sourceId)
+      .where('owner_id', '=', ownerId)
+      .where('project_id', '=', project.id)
+      .executeTakeFirst();
+    if (target === undefined) throw new NotFoundException('Sandbox session not found');
+    if (target.sandbox_id === null) throw new ConflictException('Session has no sandbox');
+    const sandbox = await tx
+      .selectFrom('sandboxes')
+      .selectAll()
+      .where('id', '=', target.sandbox_id)
+      .where('owner_id', '=', ownerId)
+      .where('organization_id', '=', project.organization_id)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (sandbox === undefined) throw new NotFoundException('Sandbox session not found');
+    return sandbox;
+  }
+
+  private async joinSandbox(
+    tx: Tx,
+    sandbox: SandboxRow,
+    project: ProjectRow,
+    sourceId: string,
+    session: Parameters<SandboxesService['requiredAgentHome']>[1] & { driver: RoleAgent['driver'] },
+    image: PreparedSession['sandboxImage'],
+    policies: Awaited<ReturnType<OrganizationPoliciesService['layers']>>,
+  ): Promise<string> {
+    const source = await tx
+      .selectFrom('sessions')
+      .select(['status', 'archived_at'])
+      .where('id', '=', sourceId)
+      .where('sandbox_id', '=', sandbox.id)
+      .where('owner_id', '=', sandbox.owner_id)
+      .where('project_id', '=', project.id)
+      .forShare()
+      .executeTakeFirst();
+    if (
+      source === undefined ||
+      source.archived_at !== null ||
+      !['ready', 'running', 'waiting_permission'].includes(source.status) ||
+      !['running', 'idle_stopping', 'sleeping', 'waking', 'wake_failed'].includes(sandbox.status) ||
+      (await this.commands.findDetach(tx, sourceId)) !== undefined ||
+      (await tx
+        .selectFrom('session_continuations')
+        .select('source_id')
+        .where('source_id', '=', sourceId)
+        .where('status', 'in', ['writing', 'starting'])
+        .executeTakeFirst()) !== undefined ||
+      (await tx
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('sandbox_id', '=', sandbox.id)
+        .where('kind', '=', 'session.transfer')
+        .executeTakeFirst()) !== undefined
+    ) {
+      throw new ConflictException('This sandbox is unavailable for new sessions');
+    }
+    if (!sandbox.runner_capabilities.includes(SHARED_SANDBOX_CAPABILITY)) {
+      throw new ConflictException('This sandbox runner does not support shared sessions');
+    }
+    if (
+      !isDeepStrictEqual(sandbox.image_source, image) ||
+      sandbox.image !== sandboxImageForDriver(this.config, session.driver) ||
+      sandbox.agent_home_account_id !==
+        ((await this.sandboxes.requiredAgentHome(tx, session))?.accountId ?? null)
+    ) {
+      throw new ConflictException(
+        'This session requires a different sandbox image or credential mount',
+      );
+    }
+    const { count } = await tx
+      .selectFrom('sessions')
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('sandbox_id', '=', sandbox.id)
+      .where('status', 'not in', TERMINAL_SESSION_STATUSES)
+      .executeTakeFirstOrThrow();
+    if (Number(count) >= this.config.sandbox.maxSessions) {
+      throw apiError(HttpStatus.TOO_MANY_REQUESTS, 'This sandbox has reached its session limit', {
+        code: 'sandbox_session_limit_reached',
+      });
+    }
+    await checkQuotas(
+      tx,
+      { organizationId: project.organization_id, projectId: project.id, userId: sandbox.owner_id },
+      policies,
+      this.config.sandbox.maxActive,
+      'join',
+    );
+    if (!sandbox.has_shared_sessions) {
+      await tx
+        .insertInto('sandbox_workspace_branches')
+        .columns(['sandbox_id', 'branch'])
+        .expression((eb) =>
+          eb
+            .selectFrom('sessions')
+            .select(['sandbox_id', 'branch'])
+            .where('sandbox_id', '=', sandbox.id)
+            .where('branch', 'is not', null)
+            .$narrowType<{ sandbox_id: string; branch: string }>(),
+        )
+        .onConflict((conflict) => conflict.doNothing())
+        .execute();
+    }
+    await tx
+      .updateTable('sandboxes')
+      .set({ has_shared_sessions: true })
+      .where('id', '=', sandbox.id)
+      .execute();
+    return sandbox.id;
+  }
+
   private async allocateSandbox(
     tx: Tx,
     ownerId: string,
@@ -754,6 +950,7 @@ export class SessionsService {
       restart,
       conversationContext,
       continuedFrom,
+      shared = false,
     }: {
       sessionId: string;
       sandboxId: string;
@@ -767,6 +964,7 @@ export class SessionsService {
       restart: boolean;
       conversationContext?: string | undefined;
       continuedFrom?: string | undefined;
+      shared?: boolean;
     },
   ): Promise<void> {
     const event = await this.eventLog.appendServerEvent(
@@ -791,6 +989,7 @@ export class SessionsService {
     }
     await this.commands.enqueue(tx, sandboxId, {
       kind: 'session.attach',
+      ...(shared ? { sharedWorkspace: true as const } : {}),
       sessionId,
       name,
       driver: agent.driver,
@@ -803,17 +1002,25 @@ export class SessionsService {
       ...(scripts === null ? {} : { scripts }),
       ...(conversationContext === undefined ? {} : { conversationContext }),
     });
-    await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
+    if (!shared) {
+      await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
+    }
   }
 
   /**
    * Wakes project and session streams and the runner after creation commits.
    * @param session - Ids returned by the creation transaction.
    */
-  notifyCreated(session: { sessionId: string; sandboxId: string; projectId: string | null }): void {
+  notifyCreated(session: {
+    sessionId: string;
+    sandboxId: string;
+    projectId: string | null;
+    shared?: boolean;
+  }): void {
     this.eventLog.notifyAppended(session.sessionId);
     this.bus.publish('project.changed', { projectId: session.projectId });
     this.commands.notify(session.sandboxId);
+    if (session.shared) void this.sandboxes.notifySessions(session.sandboxId);
   }
 
   /**
@@ -971,20 +1178,21 @@ export class SessionsService {
    */
   async get(actor: Actor, sessionId: string): Promise<SessionDetail> {
     const session = await this.requireOwned(actor, sessionId);
-    return this.detailOf(session);
+    return this.detailOf(session, actor.id);
   }
 
   /**
    * Reads a session with its sandbox, without an ownership check (internal).
    *
    * @param sessionId - Session id.
+   * @param viewerId - Authorized viewer for peer-session visibility, when needed.
    * @returns The session, or null.
    */
-  async detailById(sessionId: string): Promise<SessionDetail | null> {
+  async detailById(sessionId: string, viewerId?: string): Promise<SessionDetail | null> {
     const session = await selectSessions(this.db)
       .where('sessions.id', '=', sessionId)
       .executeTakeFirst();
-    return session === undefined ? null : this.detailOf(session);
+    return session === undefined ? null : this.detailOf(session, viewerId);
   }
 
   /**
@@ -1439,7 +1647,7 @@ export class SessionsService {
       session.status === 'stopping' ||
       session.sandbox_id === null
     ) {
-      return this.detailOf(session);
+      return this.detailOf(session, actor.id);
     }
     const sandboxId = await this.db.transaction().execute((tx) => this.stopIn(tx, session.id));
     if (sandboxId !== null) this.notifyStopping(sessionId, sandboxId);
@@ -1512,30 +1720,30 @@ export class SessionsService {
       throw new ConflictException('Stop the session before deleting it');
     }
     const sandboxId = session.sandbox_id;
-    let lastUser = false;
-    if (sandboxId !== null) {
-      const users = await this.db
-        .selectFrom('sessions')
-        .select('id')
-        .where('sandbox_id', '=', sandboxId)
-        .where('id', '!=', sessionId)
-        .execute();
-      lastUser = users.length === 0;
-      if (lastUser) await this.provider.remove(sandboxId, { removeVolume: true });
-    }
-    const stoppingReviewers = await this.db.transaction().execute(async (tx) => {
+    const { stoppingReviewers, lastUser } = await this.db.transaction().execute(async (tx) => {
       const stopping: { reviewerId: string; sandboxId: string }[] = [];
-      // Delivery and sandbox lifecycle code lock the sandbox, then its runner
-      // tokens, before its session. Deleting the sandbox deletes its tokens:
-      // a runner write in progress finishes first.
-      if (sandboxId !== null && lastUser) {
-        await tx
+      let lastUser = false;
+      if (sandboxId !== null) {
+        // Serialize last-member deletion with joins, stops and other deletes.
+        const sandbox = await tx
           .selectFrom('sandboxes')
           .select('id')
           .where('id', '=', sandboxId)
           .forUpdate()
           .executeTakeFirst();
-        await lockRunnerTokens(tx, sandboxId);
+        if (sandbox !== undefined) {
+          const other = await tx
+            .selectFrom('sessions')
+            .select('id')
+            .where('sandbox_id', '=', sandboxId)
+            .where('id', '!=', sessionId)
+            .executeTakeFirst();
+          lastUser = other === undefined;
+          if (lastUser) {
+            await lockRunnerTokens(tx, sandboxId);
+            await this.provider.remove(sandboxId, { removeVolume: true });
+          }
+        }
       }
       if (session.role === 'worker') {
         // Review requests lock the worker before creating their run.
@@ -1579,12 +1787,15 @@ export class SessionsService {
       if (sandboxId !== null && lastUser) {
         await tx.deleteFrom('sandboxes').where('id', '=', sandboxId).execute();
       }
-      return stopping;
+      return { stoppingReviewers: stopping, lastUser };
     });
     for (const reviewer of stoppingReviewers) {
       this.notifyStopping(reviewer.reviewerId, reviewer.sandboxId);
     }
-    if (sandboxId !== null && lastUser) this.bus.publish('sandbox.ended', { sandboxId });
+    if (sandboxId !== null) {
+      if (lastUser) this.bus.publish('sandbox.ended', { sandboxId });
+      else await this.sandboxes.notifySessions(sandboxId);
+    }
     this.bus.publish('session.changed', { sessionId });
     this.bus.publish('project.changed', { projectId: session.project_id });
   }
@@ -1807,18 +2018,34 @@ export class SessionsService {
    * @param tx - The creation transaction.
    * @param project - The session's project.
    * @param name - The session's name.
+   * @param sandboxId - Shared sandbox whose retired worktree branches must stay reserved.
    * @returns The branch.
    */
-  private async uniqueBranch(tx: Tx, project: ProjectRow, name: string): Promise<string> {
+  private async uniqueBranch(
+    tx: Tx,
+    project: ProjectRow,
+    name: string,
+    sandboxId: string | null,
+  ): Promise<string> {
     const slug = sessionSlug(name);
     // Prefix and slug hold only [a-z0-9-]: no LIKE wildcard to escape.
+    const pattern = `${project.branch_prefix}/${slug}%`;
+    const reservedBranches =
+      sandboxId === null
+        ? []
+        : await tx
+            .selectFrom('sandbox_workspace_branches')
+            .select('branch')
+            .where('sandbox_id', '=', sandboxId)
+            .where('branch', 'like', pattern)
+            .execute();
     const rows = await tx
       .selectFrom('sessions')
       .select('branch')
       .where('project_id', '=', project.id)
-      .where('branch', 'like', `${project.branch_prefix}/${slug}%`)
+      .where('branch', 'like', pattern)
       .execute();
-    const taken = new Set(rows.map((row) => row.branch));
+    const taken = new Set([...rows, ...reservedBranches].map(({ branch }) => branch));
     let branch = workerBranchName(project.branch_prefix, slug);
     for (let suffix = 2; taken.has(branch); suffix++) {
       branch = workerBranchName(project.branch_prefix, `${slug}-${suffix.toString()}`);
@@ -1826,14 +2053,30 @@ export class SessionsService {
     return branch;
   }
 
-  private async detailOf(session: SessionSummaryRow): Promise<SessionDetail> {
+  private async detailOf(
+    session: SessionSummaryRow,
+    viewerId: string | undefined,
+  ): Promise<SessionDetail> {
     const sandbox =
       session.sandbox_id === null ? undefined : await this.sandboxes.find(session.sandbox_id);
     const resourceRequests = await listResourceRequests(this.db, session.id);
-    const detail = {
+    const detail: SessionDetail = {
       ...toSessionDetail(session, sandbox),
       ...(resourceRequests.length === 0 ? {} : { resourceRequests }),
     };
+    if (sandbox?.has_shared_sessions && viewerId !== undefined) {
+      const sessions = await this.db
+        .selectFrom('sessions')
+        .select(['id', 'status', sql<string>`coalesce(title, name)`.as('title')])
+        .where('sandbox_id', '=', sandbox.id)
+        .where('owner_id', '=', session.owner_id)
+        .where('project_id', '=', session.project_id)
+        .where(sessionMembership(viewerId))
+        .orderBy('created_at')
+        .limit(MAX_LISTED_SESSIONS)
+        .execute();
+      detail.sandboxSharing = { limit: this.config.sandbox.maxSessions, sessions };
+    }
     if (sandbox === undefined || !sandbox.runner_capabilities.includes('model_gateway'))
       return detail;
     const token = await this.db

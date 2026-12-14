@@ -51,7 +51,8 @@ export interface JobPayloads {
       | 'history_budget'
       | 'clock_skew'
       | 'workspace_unavailable'
-      | 'agent_account_revoked';
+      | 'agent_account_revoked'
+      | 'session_failed';
   };
   /** Stop the source once the successor is ready. */
   'session.continue': { successorId: string };

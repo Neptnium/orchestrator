@@ -68,7 +68,7 @@ export function credentialHelperConfig(repoUrl: string, helperCommand: string): 
 
 /**
  * Writes the credential helper and the default identity into a clone's
- * configuration (`.git/config`).
+ * worktree configuration, so helpers address the agent's own session.
  *
  * @remarks
  * Idempotent: the helper entries are replaced, the identity is set only
@@ -91,14 +91,21 @@ export async function configureRepository(
     const helpers = entries.filter(([key]) => key === helperKey).map(([, value]) => value);
     // Exit 1: no value. Rewritten only when different: git run meanwhile
     // (an agent still running) never sees the helper missing.
-    const current = await run(['config', '--local', '--get-all', helperKey], [0, 1]);
+    const extension = await run(
+      ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'],
+      [0, 1],
+    );
+    if (extension.stdout.trim() !== 'true') {
+      await run(['config', '--local', 'extensions.worktreeConfig', 'true']);
+    }
+    const current = await run(['config', '--worktree', '--get-all', helperKey], [0, 1]);
     if (current.stdout !== helpers.map((value) => `${value}\n`).join('')) {
       // Exit 5: nothing to unset.
-      await run(['config', '--local', '--unset-all', helperKey], [0, 5]);
-      for (const value of helpers) await run(['config', '--local', '--add', helperKey, value]);
+      await run(['config', '--worktree', '--unset-all', helperKey], [0, 5]);
+      for (const value of helpers) await run(['config', '--worktree', '--add', helperKey, value]);
     }
     for (const [key, value] of entries) {
-      if (key !== helperKey) await run(['config', '--local', key, value]);
+      if (key !== helperKey) await run(['config', '--worktree', key, value]);
     }
   }
   for (const [key, value] of [
@@ -264,8 +271,17 @@ export async function checkoutSessionBranch(
       await run(['checkout', '--quiet', '--no-track', '-b', branch, head]);
       result = { branch, baseBranch, baseCommit: head, remoteHead: head };
     } else {
+      const head = await commitOf(dir, 'HEAD', signal);
+      const emptyRemote =
+        head === null &&
+        (
+          await run(['ls-remote', '--exit-code', '--heads', 'origin'], {
+            okCodes: [0, 2],
+            network: true,
+          })
+        ).code === 2;
       let start: string | null;
-      if (baseBranch !== null) {
+      if (baseBranch !== null && !emptyRemote) {
         const baseRef = `refs/remotes/origin/${baseBranch}`;
         await run(
           [
@@ -281,7 +297,7 @@ export async function checkoutSessionBranch(
         start = await commitOf(dir, baseRef, signal);
         if (start === null) throw new Error(`The base branch ${baseBranch} has no commit`);
       } else {
-        start = await commitOf(dir, 'HEAD', signal);
+        start = head;
       }
       if (start === null) {
         // A repository without commits: the branch is born with its first commit.

@@ -840,6 +840,60 @@ describe('orchestrator tools', () => {
     expect(all.workers[0]?.archived).toBe(true);
   });
 
+  it('only shares the orchestrator sandbox after the project opts in', async () => {
+    const { project, lead } = await startOrchestrator({}, [...CAPABILITIES, 'sandbox.shared']);
+    const dedicated = await spawn(lead);
+    expect((await detailOf(dedicated.sessionId)).sandboxId).not.toBe(lead.runner.sandboxId);
+    await api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: { shareOrchestratorSandbox: true },
+      visibility: 'public',
+    });
+    const shared = await spawn(lead);
+    expect((await detailOf(shared.sessionId)).sandboxId).toBe(lead.runner.sandboxId);
+    expect(await lead.runner.nextCommand('session.attach')).toMatchObject({
+      sessionId: shared.sessionId,
+      sharedWorkspace: true,
+    });
+    expect(await lead.nextPrompt()).toMatchObject({ sessionId: shared.sessionId });
+    const viewer = await other.json<{ id: string }>('GET', '/api/auth/me');
+    const membership = { organization_id: project.organizationId!, user_id: viewer.id };
+    const previous = await db
+      .selectFrom('organization_members')
+      .select('role')
+      .where((eb) => eb.and(membership))
+      .executeTakeFirst();
+    await db
+      .insertInto('organization_members')
+      .values({ ...membership, role: 'member' })
+      .onConflict((conflict) =>
+        conflict.columns(['organization_id', 'user_id']).doUpdateSet({ role: 'member' }),
+      )
+      .execute();
+    try {
+      const detail = await other.json<SessionDetail>('GET', `/api/sessions/${shared.sessionId}`);
+      expect(detail.sandboxSharing?.sessions.map(({ id }) => id)).toEqual([shared.sessionId]);
+      const refused = await other.request('POST', '/api/sessions', {
+        name: 'other member',
+        projectId: project.id,
+        shareSandboxWithSessionId: shared.sessionId,
+      });
+      expect(refused.status).toBe(404);
+    } finally {
+      if (previous === undefined) {
+        await db
+          .deleteFrom('organization_members')
+          .where((eb) => eb.and(membership))
+          .execute();
+      } else {
+        await db
+          .updateTable('organization_members')
+          .set({ role: previous.role })
+          .where((eb) => eb.and(membership))
+          .execute();
+      }
+    }
+  });
+
   it('creates a worker as "+ Task" does, with the orchestrator as its parent', async () => {
     const { project, lead } = await startOrchestrator({ approvalMode: 'auto' });
     const stream = await openStream(project.id);

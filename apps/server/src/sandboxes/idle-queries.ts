@@ -3,18 +3,18 @@ import type { DbOrTx } from '../db/database.js';
 import { SANDBOX_SLEEP_CAPABILITY } from '@app/protocol';
 
 /**
- * Finds single-session sandboxes whose durable activity and open work permit sleep.
+ * Finds sandboxes whose live sessions are all idle and have no work to deliver.
  *
  * @param db - Database or the transaction holding the lifecycle and runner token locks.
  * @param defaultMinutes - Installation timeout, in minutes.
  * @param sandboxId - When present, rechecks a single locked candidate.
- * @returns Candidate sandbox and session ids.
+ * @returns Candidate sandboxes and their live session IDs.
  */
 export async function idleCandidates(db: DbOrTx, defaultMinutes: number, sandboxId?: string) {
-  const result = await sql<{ sandboxId: string; sessionId: string }>`
-    select b.id as "sandboxId", s.id as "sessionId"
+  const result = await sql<{ sandboxId: string; sessionIds: string[] }>`
+    select b.id as "sandboxId", array_agg(s.id order by s.id) as "sessionIds"
     from sandboxes b
-    join sessions s on s.sandbox_id = b.id
+    join sessions s on s.sandbox_id = b.id and s.status not in ('stopped', 'crashed', 'failed')
     left join projects p on p.id = s.project_id
     cross join lateral (
       select coalesce((p.settings->>'sandboxIdleStopMinutes')::double precision, ${defaultMinutes}) minutes
@@ -24,18 +24,17 @@ export async function idleCandidates(db: DbOrTx, defaultMinutes: number, sandbox
     ) idle
     where b.status = 'running' and b.runner_connected
       and ${SANDBOX_SLEEP_CAPABILITY} = any(b.runner_capabilities)
-      and b.volume_ref is not null and s.status = 'ready'
-      and policy.minutes > 0
+      and b.volume_ref is not null
       and (b.idle_stream_until is null or b.idle_stream_until <= statement_timestamp())
       and (${sandboxId ?? null}::uuid is null or b.id = ${sandboxId ?? null}::uuid)
+    group by b.id
+    having bool_and(
+      s.status = 'ready'
+      and policy.minutes > 0
       and (b.idle_activity_at is null or b.idle_activity_at <= idle.deadline)
       and s.updated_at <= idle.deadline
       and not exists (
         select 1 from runner_commands c where c.sandbox_id = b.id and c.created_at > idle.deadline
-      )
-      and not exists (
-        select 1 from sessions other where other.sandbox_id = b.id and other.id <> s.id
-          and other.status not in ('stopped', 'crashed', 'failed')
       )
       and not exists (
         select 1 from runner_commands c where c.sandbox_id = b.id and c.status = 'pending'
@@ -44,7 +43,8 @@ export async function idleCandidates(db: DbOrTx, defaultMinutes: number, sandbox
         select 1 from resource_requests r where r.sandbox_id = b.id and r.state in ('pending', 'applying')
       )
       and not exists (
-        select 1 from runner_commands c where c.sandbox_id = b.id and c.kind = 'session.detach'
+        select 1 from runner_commands c where c.session_id = s.id and c.sandbox_id = b.id
+          and c.kind = 'session.detach'
       )
       and not exists (
         select 1 from session_events started
@@ -64,25 +64,48 @@ export async function idleCandidates(db: DbOrTx, defaultMinutes: number, sandbox
               and finished.payload->>'runId' = started.payload->>'runId'
           )
       )
+    )
   `.execute(db);
   return result.rows;
 }
 
 /**
- * Checks whether the fenced runner committed its final, ordered sleep event.
+ * Checks the runner's ordered sleep proof for every participant, or one named session.
  *
  * @param db - Database or locked transaction.
  * @param commandId - Current sleep attempt.
- * @returns Whether the event was committed.
+ * @param sessionId - Only look for this session's proof, if provided.
+ * @returns Whether all requested proofs were committed.
  */
-export async function sleepConfirmed(db: DbOrTx, commandId: string): Promise<boolean> {
-  const event = await db
-    .selectFrom('runner_commands as command')
-    .innerJoin('session_events as event', 'event.session_id', 'command.session_id')
-    .select('event.seq')
-    .where('command.id', '=', commandId)
-    .where('event.type', '=', 'session.sleeping')
-    .where(sql<string>`event.payload->>'commandId'`, '=', commandId)
-    .executeTakeFirst();
-  return event !== undefined;
+export async function sleepConfirmed(
+  db: DbOrTx,
+  commandId: string,
+  sessionId?: string,
+): Promise<boolean> {
+  if (sessionId !== undefined) {
+    const event = await db
+      .selectFrom('session_events')
+      .select('seq')
+      .where('session_id', '=', sessionId)
+      .where('type', '=', 'session.sleeping')
+      .where(sql<string>`payload->>'commandId'`, '=', commandId)
+      .executeTakeFirst();
+    return event !== undefined;
+  }
+  const { rows } = await sql<{ confirmed: boolean }>`
+    select not exists (
+      select 1
+      from jsonb_array_elements_text(coalesce(
+        command.command->'sessionIds',
+        jsonb_build_array(command.session_id)
+      )) as membership(id)
+      where not exists (
+        select 1 from session_events event where event.session_id = membership.id::uuid
+          and event.type = 'session.sleeping' and event.payload->>'commandId' = command.id::text
+      )
+    ) as confirmed
+    from runner_commands command
+    where command.id = ${commandId}
+  `.execute(db);
+  return rows[0]?.confirmed ?? false;
 }

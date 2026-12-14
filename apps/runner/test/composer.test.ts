@@ -41,6 +41,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'session.transfer',
     'scripts',
     'sandbox.sleep',
+    'sandbox.shared',
     'environment',
     'project.mcp',
     'command.receipts',

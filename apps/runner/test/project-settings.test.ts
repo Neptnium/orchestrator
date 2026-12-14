@@ -85,6 +85,7 @@ it('inherits the sandbox environment for Setup, Cleanup and command cues without
       'test -n "$HOME" && test "${PATH%%:*}" = "$HOME/bin"',
       'test "$USER" = sandbox-agent && test "$LC_ALL" = C && test "$PROJECT_MODE" = local',
       'test -z "${ORCH_RUNNER_TOKEN+x}${OPENAI_API_KEY+x}${ORCH_DATA_DIR+x}"',
+      `test "$ORCH_SESSION_ID" = "${sessionId}" && test -S "$ORCH_RUNNER_SOCKET"`,
     ].join(' && ');
     await h.startRunner();
     h.server.sendCommand(settings([step('Setup', inspect)], [step('Cleanup', inspect)]));
@@ -314,6 +315,53 @@ it('re-fetches the environment and reruns the interrupted Setup step only', asyn
   await waitFor(() => start.mock.calls.length === 1, 'restarted agent');
   expect(h.storage.environmentRequests).toHaveLength(3);
   expect(h.storage.ofType(sessionId, 'script.started')).toHaveLength(3);
+});
+
+it('runs Cleanup when detaching a deferred member after a shared wake', async () => {
+  const addressed = randomUUID();
+  environment();
+  const runner = await h.startRunner();
+  await h.attach(addressed);
+  h.server.sendCommand({
+    ...attachCommand(sessionId),
+    sharedWorkspace: true,
+    scripts: {
+      setup: [],
+      cleanup: [step('Cleanup', 'test "$CLEANUP_MODE" = wake && touch cleanup')],
+    },
+  });
+  const { workdir } = (await h.nth(sessionId, 'session.ready')).payload;
+  await h.nth(sessionId, 'agent.models');
+  h.server.sendCommand({
+    kind: 'sandbox.sleep',
+    sessionId: addressed,
+    sessionIds: [addressed, sessionId],
+    commandId: randomUUID(),
+  });
+  await Promise.all([h.nth(addressed, 'session.sleeping'), h.nth(sessionId, 'session.sleeping')]);
+  await h.stopRunner(runner);
+
+  environment([{ name: 'CLEANUP_MODE', value: 'wake' }]);
+  const wakeAttemptId = randomUUID();
+  await h.startRunner({ config: { wakeAttemptId, wakeSessionId: addressed } });
+  expect((await h.nth(addressed, 'session.resume_result')).payload).toEqual({
+    attemptId: wakeAttemptId,
+    error: null,
+  });
+  const environmentFetches = () =>
+    h.storage.environmentRequests.filter((request) => request.sessionId === sessionId);
+  expect(environmentFetches()).toHaveLength(1);
+
+  detach();
+  const detached = await h.nth(sessionId, 'session.detached');
+  const [started] = h.storage.ofType(sessionId, 'script.started');
+  expect(started?.payload.origin).toEqual({ kind: 'cleanup', stepIndex: 0, stepCount: 1 });
+  const finished = await h.nth(sessionId, 'script.finished');
+  expect(finished.payload.outcome).toBe('succeeded');
+  expect(finished.seq).toBeLessThan(detached.seq);
+  await expect(stat(join(workdir, 'cleanup'))).resolves.toBeDefined();
+  expect(environmentFetches()).toHaveLength(2);
+  expect(h.storage.ofType(sessionId, 'session.resume_result')).toHaveLength(0);
 });
 
 it('serializes, stops and deduplicates cues, and bounds their output before delivery', async () => {

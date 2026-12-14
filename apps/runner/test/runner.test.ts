@@ -4,8 +4,10 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDriver } from '../src/drivers/registry.js';
+import { runGit } from '../src/git/git-command.js';
 import { RESTARTED_DURING_TURN } from '../src/session/session-runtime.js';
 import {
   SessionStateSchema,
@@ -14,6 +16,7 @@ import {
   STATE_FILE,
 } from '../src/store/session-store.js';
 import {
+  attachCommand,
   delay,
   expectCompleteLog,
   failPromptRecordOnce,
@@ -48,6 +51,115 @@ async function exists(path: string): Promise<boolean> {
     () => false,
   );
 }
+
+it('shares Git objects but keeps session files, prompts and replay independent', async () => {
+  const repository = await mkdtemp(join(h.dataDir, 'repo-'));
+  const signal = new AbortController().signal;
+  const git = (cwd: string, ...args: string[]) =>
+    runGit(args, {
+      cwd,
+      signal,
+      config: [
+        ['user.name', 'Test Agent'],
+        ['user.email', 'test@example.invalid'],
+      ],
+    });
+  await git(repository, 'init', '-b', 'main');
+  await git(repository, 'commit', '--allow-empty', '-m', 'Initial commit');
+  const repoUrl = pathToFileURL(repository).href;
+  const first = randomUUID();
+  const second = randomUUID();
+  const runner = await h.startRunner();
+  h.server.sendCommand(
+    attachCommand(first, { repoUrl, branch: 'worker/first', baseBranch: 'main' }),
+  );
+  const primary = (await h.nth(first, 'session.ready', 1)).payload.workdir;
+  await writeFile(join(primary, 'first.txt'), 'first worktree\n');
+  await git(primary, 'add', 'first.txt');
+  await git(primary, 'commit', '-m', 'Commit a file in the first worktree');
+
+  h.server.sendCommand({
+    ...attachCommand(second, { repoUrl, branch: 'worker/second', baseBranch: 'main' }),
+    sharedWorkspace: true,
+  });
+  const linked = (await h.nth(second, 'session.ready', 1)).payload.workdir;
+  expect(linked).not.toBe(primary);
+  expect(await exists(join(linked, 'first.txt'))).toBe(false);
+  expect((await git(linked, 'show', 'worker/first:first.txt')).stdout).toBe('first worktree\n');
+  expect((await git(primary, 'branch', '--show-current')).stdout.trim()).toBe('worker/first');
+  expect((await git(linked, 'branch', '--show-current')).stdout.trim()).toBe('worker/second');
+
+  for (const [id, word] of [
+    [first, 'snowdrop'],
+    [second, 'lavender'],
+  ] as const) {
+    h.server.sendCommand(promptCommand(id, `[fake:remember] ${word}`));
+    await h.nth(id, 'turn.completed', 1);
+  }
+  h.server.sendCommand({
+    kind: 'sandbox.sleep',
+    sessionId: first,
+    sessionIds: [first, second],
+    commandId: randomUUID(),
+  });
+  await Promise.all([h.nth(first, 'session.sleeping', 1), h.nth(second, 'session.sleeping', 1)]);
+  await h.stopRunner(runner);
+  await h.restartServer(0);
+  const wakeAttemptId = randomUUID();
+  await h.startRunner({ config: { wakeAttemptId, wakeSessionId: second } });
+  expect((await h.nth(second, 'session.resume_result', 1)).payload).toEqual({
+    attemptId: wakeAttemptId,
+    error: null,
+  });
+  expect(h.storage.ofType(first, 'session.resume_result')).toHaveLength(0);
+
+  for (const [id, word] of [
+    [second, 'lavender'],
+    [first, 'snowdrop'],
+  ] as const) {
+    h.server.sendCommand(promptCommand(id, '[fake:recall]'));
+    await h.nth(id, 'turn.completed', 2);
+    expect(
+      expectCompleteLog(h.storage, id)
+        .filter((event) => event.type === 'assistant.delta')
+        .map((event) => event.payload.text)
+        .join(''),
+    ).toContain(word);
+    expect(await exists(join(sessionsRoot(h.dataDir), id, STATE_FILE))).toBe(true);
+  }
+});
+
+it('can attach concurrent unborn worktrees before the first repository commit', async () => {
+  const repository = await mkdtemp(join(h.dataDir, 'empty-repo-'));
+  await runGit(['init', '-b', 'main'], { cwd: repository });
+  const repoUrl = pathToFileURL(repository).href;
+  const first = randomUUID();
+  const second = randomUUID();
+  const third = randomUUID();
+  await h.startRunner();
+  h.server.sendCommand(
+    attachCommand(first, { repoUrl, branch: 'worker/first', baseBranch: 'main' }),
+  );
+  const primary = (await h.nth(first, 'session.ready', 1)).payload.workdir;
+  h.server.sendCommand({
+    ...attachCommand(second, { repoUrl, branch: 'worker/second', baseBranch: 'main' }),
+    sharedWorkspace: true,
+  });
+  h.server.sendCommand({
+    ...attachCommand(third, { repoUrl, branch: 'worker/third', baseBranch: 'main' }),
+    sharedWorkspace: true,
+  });
+  const linked = (await h.nth(second, 'session.ready', 1)).payload.workdir;
+  await h.nth(third, 'session.ready', 1);
+  expect((await runGit(['symbolic-ref', '--short', 'HEAD'], { cwd: primary })).stdout.trim()).toBe(
+    'worker/first',
+  );
+  expect((await runGit(['symbolic-ref', '--short', 'HEAD'], { cwd: linked })).stdout.trim()).toBe(
+    'worker/second',
+  );
+  expect((await h.nth(second, 'branch.created', 1)).payload.baseCommit).toBeNull();
+  expect((await h.nth(third, 'branch.created', 1)).payload.baseCommit).toBeNull();
+});
 
 it('F12: settles receipts after both sides restart and applies a pending resend only once', async () => {
   const sessionId = randomUUID();

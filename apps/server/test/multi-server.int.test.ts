@@ -1301,7 +1301,9 @@ describe('two servers', () => {
     };
     // A still takes its old connection for current: the signal has not arrived.
     expect(
-      await a.app.get(SandboxesService).failUnsupported(older, 'unsupported', () => true),
+      await a.app
+        .get(SandboxesService)
+        .failUnsupported(older, session.id, 'unsupported', () => true),
     ).toBe(false);
     const sandbox = await db
       .selectFrom('sandboxes')

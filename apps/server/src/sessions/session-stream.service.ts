@@ -165,7 +165,7 @@ export class SessionStreamService {
     };
 
     const sendStatus = async (onlyChanges: boolean): Promise<void> => {
-      const detail = await this.sessions.detailById(sessionId);
+      const detail = await this.sessions.detailById(sessionId, actor.id);
       if (detail === null) return;
       const data = JSON.stringify(detail);
       if ((onlyChanges && data === lastStatus) || !(await checkAuth())) return;

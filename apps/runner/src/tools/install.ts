@@ -128,7 +128,7 @@ export function installPullRequestCommand(paths: ToolPaths): Promise<void> {
  * Environment variables an agent's processes get for the runner's tools.
  *
  * @remarks
- * The tools' `bin` directory first on `PATH` (`orch-pr`), the session id and
+ * The tools' `bin` directory on `PATH` (`orch-pr`), the session id and
  * the tool socket (which `orch-pr` reads), and the variables that keep git
  * from prompting. Nothing secret: a credential is only ever handed to git
  * through its helper.
@@ -137,6 +137,7 @@ export function installPullRequestCommand(paths: ToolPaths): Promise<void> {
  * @param sessionId - Session id.
  * @param basePath - The `PATH` to extend (the runner's by default).
  * @param orchestrator - Whether to include the orchestrator commands.
+ * @param placement - Where to put the tool directories relative to the existing PATH.
  * @returns The variables.
  */
 export function agentToolEnvironment(
@@ -144,9 +145,13 @@ export function agentToolEnvironment(
   sessionId: string,
   basePath: string | undefined = process.env.PATH,
   orchestrator = false,
+  placement: 'before' | 'after' = 'before',
 ): Record<string, string> {
   const dirs = orchestrator ? [join(paths.binDir, 'orchestrator'), paths.binDir] : [paths.binDir];
-  if (basePath) dirs.push(basePath);
+  if (basePath) {
+    if (placement === 'after') dirs.unshift(basePath);
+    else dirs.push(basePath);
+  }
   return {
     PATH: dirs.join(delimiter),
     [SESSION_ID_ENV]: sessionId,

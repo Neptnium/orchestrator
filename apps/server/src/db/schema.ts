@@ -341,6 +341,8 @@ export interface SandboxesTable {
   /** Id of that WebSocket connection: a connection with another id was replaced. */
   runner_connection_id: string | null;
   runner_capabilities: Generated<string[]>;
+  /** Whether another session has ever joined this sandbox. */
+  has_shared_sessions: Generated<boolean>;
   /** Last usable port snapshot, scoped to the connection that reported it. */
   preview_ports: Generated<number[]>;
   preview_ports_connection_id: Generated<string | null>;
@@ -351,6 +353,10 @@ export interface SandboxesTable {
   /** Quiesce command for the current idle stop and subsequent wake. */
   wake_attempt_id: ColumnType<string | null, undefined, string | null>;
   idle_command_id: ColumnType<string | null, undefined, string | null>;
+  /** Session of the most recent authorized live access. */
+  idle_access_session_id: Generated<string | null>;
+  /** Session whose restored driver gates command delivery on this wake. */
+  wake_session_id: Generated<string | null>;
   /** Whether a failed sandbox still needs its container removed. */
   cleanup_pending: Generated<boolean>;
   /** A replaced or cleared orchestrator workspace to release once terminal. */
@@ -1213,6 +1219,7 @@ export interface Database extends NotificationTables {
   egress_denial_notices: EgressDenialNoticesTable;
   sandboxes: SandboxesTable;
   resource_requests: ResourceRequestsTable;
+  sandbox_workspace_branches: { sandbox_id: string; branch: string };
   runner_tokens: RunnerTokensTable;
   sessions: SessionsTable;
   session_continuations: SessionContinuationsTable;

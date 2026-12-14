@@ -118,10 +118,37 @@ waiting_permission → stopping → stopped`, or `crashed` / `failed`. It may
   run's prompt gets the event's details as `{{variables}}`. See
   docs/protocol.md, "Automations".
 
-Tonight creating a session creates one sandbox. Nothing in the schema, the
-protocol or the runner assumes one session per sandbox: every runner message
-carries a `sessionId`, the runner keeps per-session state, and the runner token
-belongs to the sandbox.
+## Shared sandboxes
+
+Each sandbox belongs to one owner and organization. A project session can
+explicitly join a live sandbox of another session with the same owner and
+project. Postgres records membership in `sessions.sandbox_id`, with the
+sandbox row lock serializing admission and lifecycle transitions. A project
+can opt in to sharing for workers started by its orchestrator. Session
+quotas count each member and sandbox quotas count each physical sandbox.
+
+The first session's clone stays on the volume as the repository for
+additional Git worktrees. Each joining session gets a separate checkout,
+branch state, Git credential helper, driver process, conversation, on-disk
+event buffer and Chromium profile. All worktrees see the same Git objects
+and refs. Sandbox-level dependency caches and network ports are shared.
+A worktree prevents incidental file changes between checkouts. All agents
+in the sandbox have the same trust boundary and can access its files and
+credentials.
+
+The runner uses one connection and token per sandbox. Session-bearing
+requests and writes still validate current membership in Postgres. A stop
+or driver failure retires the affected session. The last live session ends
+compute, and a crash ends all live members. The volume survives until its
+last retained session is deleted. Ownership transfer and continuation
+handoff are unavailable after a sandbox has hosted shared sessions.
+
+Idle sleep requires a durable confirmation from every live session. A
+wake recreates the container or Pod on the retained volume, starts the
+addressed session's driver, and releases queued work. Other drivers can
+resume when work arrives for their session. The same lifecycle jobs,
+provider interface, generation fencing and session event sequence apply
+to both dedicated and shared sandboxes.
 
 ### Organization
 
@@ -152,10 +179,11 @@ for migration logs and recovery.
 ## Data flow of a session
 
 1. **Create.** `POST /api/sessions {name, repoUrl?}` inserts a sandbox row
-   (`provisioning`) and a session row referencing it, writes the session's
+   (`provisioning`) or locks the existing one for a shared attachment. It
+   inserts a session row referencing it, writes the session's
    first event `session.created` (seq 1), inserts an `attach` command for the
    runner (carrying `nextSeq: 2`), and enqueues a pg-boss `sandbox.provision`
-   job. All in one transaction.
+   job for new compute. All in one transaction.
 2. **Provision.** The job generates a random runner token (only its SHA-256 is
    stored, in `runner_tokens`, with its scopes and the sandbox's new
    generation), asks the `SandboxProvider` to create the volume and the compute unit
@@ -168,7 +196,7 @@ for migration logs and recovery.
    per session and receives `welcome` with the last seq the server stored per
    session. Sandbox → `running`. The server then sends every pending command.
 4. **Attach.** On the `attach` command the runner prepares the workspace
-   (clones `repoUrl` into `/data/workspace` if given), starts the session's
+   (clones `repoUrl` into `/data/workspace` or creates a linked worktree), starts the session's
    `AgentDriver`, and emits `session.ready`. The runner reads project MCP
    declarations with the authenticated environment request and resolves their
    references in the sandbox. Agent CLIs start stdio MCP children and route

@@ -53,6 +53,7 @@ import { RunnerAuthErrorCodeSchema } from './runner-tokens.js';
 import { AutomationErrorCodeSchema } from './scheduled-automations.js';
 import { SessionActivitySchema, SessionRoleSchema } from './session-meta.js';
 import { SourceControlErrorCodeSchema } from './source-control.js';
+import { SandboxSharingSchema, ShareSandboxWithSessionSchema } from './shared-sandboxes.js';
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
 import { WorkspaceErrorCodeSchema } from './workspace.js';
 
@@ -128,6 +129,7 @@ export const CreateSessionRequestSchema = z.object({
   role: SessionRoleSchema.default('worker'),
   title: SessionTitleSchema.nullish().transform(orNull),
   parentSessionId: IdSchema.nullish().transform(orNull),
+  shareSandboxWithSessionId: ShareSandboxWithSessionSchema,
   /** Model; null: the driver's default. */
   model: ModelIdSchema.nullish().transform(orNull),
   /** Effort; null: the default. */
@@ -313,6 +315,7 @@ export const SessionDetailSchema = SessionSummarySchema.extend({
   modelGatewayApi: ModelGatewayApiSchema.nullable().optional(),
   sandbox: SandboxSummarySchema.nullable(),
   resourceRequests: z.array(ResourceRequestSchema).optional(),
+  sandboxSharing: SandboxSharingSchema.optional(),
 });
 
 /** A session with its sandbox. */

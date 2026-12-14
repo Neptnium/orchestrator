@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { IdSchema } from './common.js';
+import { SandboxSleepSessionsSchema } from './shared-sandboxes.js';
 
 /** Idle timeout in minutes. Zero disables idle stops. */
 export const SandboxIdleMinutesSchema = z.number().min(0).max(525600);
@@ -12,6 +13,7 @@ export const SandboxSleepCommandSchema = z.object({
   kind: z.literal(SANDBOX_SLEEP_CAPABILITY),
   commandId: IdSchema,
   sessionId: IdSchema,
+  sessionIds: SandboxSleepSessionsSchema,
 });
 
 /** Confirms that the driver closed and all prior events were buffered. */

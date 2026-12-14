@@ -71,6 +71,7 @@ export const SessionStateSchema = z.object({
     repoUrl: z.string().nullable(),
     /** Agent working directory, once the workspace is prepared. */
     workdir: z.string().nullable(),
+    sharedWorkspace: z.literal(true).optional(),
     /** Setup finished in this workspace before a previous buffer was lost. */
     recoveredWorkspace: z.literal(true).optional(),
     model: ModelIdSchema.nullable().optional(),

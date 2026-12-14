@@ -547,6 +547,16 @@ export class SessionHandoffService {
     ) {
       throw new ConflictException('Wait for the session to be idle before handing it off');
     }
+    const sandbox = await tx
+      .selectFrom('sandboxes')
+      .select('has_shared_sessions')
+      .where('id', '=', source.sandbox_id)
+      .executeTakeFirst();
+    if (sandbox?.has_shared_sessions) {
+      throw new ConflictException(
+        'Handoff is unavailable for a sandbox that has hosted shared sessions',
+      );
+    }
     // A prompt ACK precedes its user.message. Treat it as queued until a
     // matching turn started or it was cancelled. The session lock also
     // serializes admission of new prompts and ingestion of turn events.
