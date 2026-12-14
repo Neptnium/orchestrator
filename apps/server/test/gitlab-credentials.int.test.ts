@@ -76,7 +76,7 @@ async function setUp(): Promise<void> {
 /**
  * A worker session of a project, its repository on the fake GitLab. The
  * API takes public repository URLs only, and the fake is on a loopback
- * address, so the project row is pointed at it directly after creating the session.
+ * address. Point the project's primary at it before the new session snapshots it.
  */
 async function worker(
   owner = test.api,
@@ -87,6 +87,22 @@ async function worker(
     (await createProject(test.api, {
       repoUrl: 'https://example.com/acme/widgets.git',
     }));
+  await test.db.transaction().execute(async (tx) => {
+    await tx
+      .updateTable('projects')
+      .set({ repo_url: repoUrl })
+      .where('id', '=', created.id)
+      .execute();
+    await tx
+      .updateTable('project_repositories')
+      .set({
+        repo_url: repoUrl,
+        full_name: new URL(repoUrl).pathname.slice(1).replace(/\.git$/, ''),
+      })
+      .where('project_id', '=', created.id)
+      .where('is_primary', '=', true)
+      .execute();
+  });
   const session = await createSession(owner, { projectId: created.id });
   await waitFor(async () => {
     const row = await test.db
@@ -96,11 +112,6 @@ async function worker(
       .executeTakeFirst();
     return row?.status === 'starting' || row?.status === 'running' ? true : undefined;
   }, 'the sandbox to start');
-  await test.db
-    .updateTable('projects')
-    .set({ repo_url: repoUrl })
-    .where('id', '=', created.id)
-    .execute();
   return { session, runnerToken: test.provider.tokenOf(session.sandboxId ?? ''), project: created };
 }
 
