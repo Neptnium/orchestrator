@@ -1,14 +1,24 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
+import { promisify } from 'node:util';
 import { SecretRedactor } from '@app/protocol';
-import { expect, it } from 'vitest';
+import { expect, inject, it } from 'vitest';
 import {
   executeProviderCli,
   isProviderCliManagementCommand,
   providerCliEnvironment,
 } from '../src/tools/provider-cli.js';
+
+it.each(['gh', 'glab'])('loads the %s wrapper from the bundled tools', async (cli) => {
+  const run = promisify(execFile);
+  await expect(run(process.execPath, [inject('toolsPath'), cli, 'auth'])).rejects.toMatchObject({
+    code: 1,
+    stderr: `${cli}: the runner supplies temporary credentials. Use the CLI inside a session checkout.\n`,
+  });
+});
 
 it('allows management words used as arguments to ordinary provider commands', () => {
   expect(isProviderCliManagementCommand(['issue', 'list', '--label', 'config'])).toBe(false);

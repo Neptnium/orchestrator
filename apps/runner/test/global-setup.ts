@@ -22,11 +22,16 @@ export async function setup(project: TestProject): Promise<void> {
   const toolsPath = join(dir, 'tools.mjs');
   await build({
     entryPoints: [fileURLToPath(new URL('../src/tools/main.ts', import.meta.url))],
-    outfile: toolsPath,
+    outdir: dir,
+    entryNames: 'tools',
+    chunkNames: 'tool-chunks/[name]-[hash]',
+    outExtension: { '.js': '.mjs' },
     bundle: true,
+    splitting: true,
     platform: 'node',
     target: 'node24',
     format: 'esm',
+    conditions: ['@app/source'],
     logLevel: 'silent',
   });
   project.provide('toolsPath', toolsPath);

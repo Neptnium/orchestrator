@@ -15,7 +15,8 @@
  * - `artifact [--] <path>`: saves a workspace file as a session artifact
  *   (`orch-artifact` on the agent's `PATH`).
  *
- * Only Node built-ins: the bundle stays small and starts fast.
+ * Git's helper starts with Node built-ins. The GitHub and GitLab wrappers
+ * load their protocol code when requested.
  *
  * @packageDocumentation
  */
@@ -33,7 +34,6 @@ import {
   TOOL_PROTOCOL_VERSION,
 } from './tool-protocol.js';
 import { submitReview } from './submit-review.js';
-import { runProviderCli } from './provider-cli.js';
 import { ask, readStdin } from './tool-client.js';
 import { runOrchestratorCommand, WORKER_COMMAND_NAME } from '../orchestrator/commands.js';
 
@@ -190,7 +190,7 @@ let exitCode: number;
 switch (tool) {
   case 'gh':
   case 'glab':
-    exitCode = await runProviderCli(tool, rest);
+    exitCode = await (await import('./provider-cli.js')).runProviderCli(tool, rest);
     break;
   case 'git-credential':
     exitCode = await gitCredential(rest);

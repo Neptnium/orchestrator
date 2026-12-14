@@ -39,6 +39,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 RUN pnpm --filter @app/runner bundle \
  && test -s apps/runner/dist/runner.mjs \
  && test -s apps/runner/dist/tools.mjs \
+ && test -d apps/runner/dist/tool-chunks \
  && test -s apps/runner/dist/orch-browser.cjs \
  && test -s apps/runner/dist/orch-resources.cjs
 
@@ -151,6 +152,7 @@ COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/runne
 # (the runner puts `orch-pr` on the agent's PATH). They talk to the runner
 # over a Unix socket; no credential is ever written to the image or the volume.
 COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/tools.mjs /opt/runner/tools.mjs
+COPY --from=builder --chown=root:root /build/apps/runner/dist/tool-chunks/ /opt/runner/tool-chunks/
 # Keep the worker command on the default shell PATH, including in login shells.
 RUN printf '#!/bin/sh\nexec node /opt/runner/tools.mjs orch-worker "$@"\n' > /usr/local/bin/orch-worker \
  && chmod 0755 /usr/local/bin/orch-worker
