@@ -16,6 +16,9 @@ const ENVIRONMENT_PATH = /^\/api\/projects\/[^/]+\/environment(?:\/[^/]+)?\/?$/i
 /** Path of the project PATCH that can replace both script lists. */
 const PROJECT_PATH = /^\/api\/projects\/[^/]+\/?$/i;
 
+/** The organization editor accepts 64 KiB of Markdown after decoding JSON. */
+const AGENT_INSTRUCTIONS_PATH = /^\/api\/organizations\/[^/]+\/agent-instructions\/?$/i;
+
 /** Message answered for each status of a refused body; never the body's text. */
 const BODY_ERROR_MESSAGES: Readonly<Record<number, string>> = {
   400: 'Malformed JSON body',
@@ -32,7 +35,8 @@ const BODY_ERROR_MESSAGES: Readonly<Record<number, string>> = {
  * may send it back. A body can hold a secret (a password, an environment
  * value), so a refused body is answered here with a fixed message per
  * status and is never logged. Environment routes and project PATCH use
- * {@link PROJECT_JSON_LIMIT}. Other routes keep Express's default limit.
+ * {@link PROJECT_JSON_LIMIT}. The agent instructions editor allows for JSON
+ * escaping of its Markdown, up to six bytes per byte of decoded ASCII.
  *
  * @returns Middleware parsing JSON bodies.
  */
@@ -44,6 +48,7 @@ export function jsonBodyParser(): (
   const parse = express.json();
   const parseLarge = express.json({ limit: PROJECT_JSON_LIMIT });
   const parseMetadata = express.json({ limit: '1mb' });
+  const parseAgentInstructions = express.json({ limit: '400kb' });
   const parseScim = express.json({ limit: '512kb', type: [SCIM_MEDIA_TYPE, 'application/json'] });
   return (request, response, next) => {
     const large =
@@ -53,7 +58,16 @@ export function jsonBodyParser(): (
     const metadata =
       request.path.toLowerCase() === SAML_PROVIDERS_PATH ||
       request.path.toLowerCase().startsWith(`${SAML_PROVIDERS_PATH}/`);
-    const parser = scim ? parseScim : metadata ? parseMetadata : large ? parseLarge : parse;
+    const instructions = request.method === 'PUT' && AGENT_INSTRUCTIONS_PATH.test(request.path);
+    const parser = scim
+      ? parseScim
+      : metadata
+        ? parseMetadata
+        : large
+          ? parseLarge
+          : instructions
+            ? parseAgentInstructions
+            : parse;
     parser(request, response, (error?: unknown) => {
       if (error === undefined || error === null) {
         next();

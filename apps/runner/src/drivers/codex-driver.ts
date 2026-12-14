@@ -1,6 +1,6 @@
 import { addAbortListener } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, readlink, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import {
@@ -356,10 +356,22 @@ export class CodexDriver implements AgentDriver {
     const local = this.options.codexHome ?? join(this.dataDir, 'codex-home');
     // Through the model gateway, Codex needs no login: the account's shared
     // volume is only for its own sign-in.
-    const codexHome = ctx.modelGateway === undefined ? (this.options.accountHome ?? local) : local;
+    const accountHome = this.options.accountHome ?? local;
+    const previousHome = ctx.modelGateway === undefined ? accountHome : local;
+    const sessionHome =
+      ctx.instructions === undefined ? undefined : join(ctx.instructions.home, '.codex');
+    // Older threads live in the original home. A config in a session home
+    // marks that this thread started with the new home and can resume there.
+    const nativeInstructions =
+      sessionHome !== undefined &&
+      (ctx.conversation?.id === undefined || (await hasCodexConfig(sessionHome)));
+    const codexHome = nativeInstructions ? sessionHome : previousHome;
     let connection = this.options.connect?.(ctx.workdir);
     if (connection === undefined) {
       await prepareCodexHome(codexHome);
+      if (nativeInstructions) {
+        await configureCodexCredential(codexHome, accountHome, ctx.modelGateway !== undefined);
+      }
       ctx.startupSignal?.throwIfAborted();
       const process = new AgentProcess(
         CODEX_COMMAND,
@@ -367,14 +379,19 @@ export class CodexDriver implements AgentDriver {
         ctx.workdir,
         agentEnvironment(
           this.options.env ?? globalThis.process.env,
-          { ...ctx.env, CODEX_HOME: codexHome, ...ctx.credential },
+          {
+            ...ctx.env,
+            ...(ctx.instructions === undefined ? {} : { HOME: ctx.instructions.home }),
+            CODEX_HOME: codexHome,
+            ...ctx.credential,
+          },
           ['OPENAI_API_KEY', 'CODEX_API_KEY'],
         ),
         ctx.agentStopGraceMs,
       );
       connection = { ...process.nodeStreams(), process };
     }
-    const session = new CodexSession(ctx, connection.process);
+    const session = new CodexSession(ctx, connection.process, nativeInstructions);
     try {
       await session.open(connection.input, connection.output);
       ctx.startupSignal?.throwIfAborted();
@@ -403,6 +420,43 @@ async function prepareCodexHome(codexHome: string): Promise<void> {
   }).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   });
+}
+
+async function hasCodexConfig(home: string): Promise<boolean> {
+  try {
+    await access(join(home, 'config.toml'));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function configureCodexCredential(
+  home: string,
+  accountHome: string,
+  usesGateway: boolean,
+): Promise<void> {
+  // The pinned Codex resolves the auth-file symlink before atomically
+  // saving a refresh, so parallel sessions keep a single credential.
+  const source = join(accountHome, 'auth.json');
+  const target = join(home, 'auth.json');
+  if (usesGateway) {
+    const linked = await readlink(target).catch((error: unknown) => {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === 'ENOENT' || code === 'EINVAL') return null;
+      throw error;
+    });
+    if (linked === source) await unlink(target);
+    return;
+  }
+  await mkdir(accountHome, { recursive: true, mode: 0o700 });
+  try {
+    await symlink(source, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    if ((await readlink(target)) !== source) throw error;
+  }
 }
 
 /** One Codex thread; at most one turn runs at a time. */
@@ -441,6 +495,7 @@ class CodexSession implements AgentSession {
   constructor(
     private readonly ctx: DriverSessionContext,
     private readonly process: AgentProcess | null,
+    private readonly nativeInstructions: boolean,
   ) {}
 
   async open(input: Readable, output: Writable): Promise<void> {
@@ -516,15 +571,26 @@ class CodexSession implements AgentSession {
       ]),
     );
     const threadId = this.ctx.conversation?.id;
+    const instructions = this.ctx.instructions?.markdown;
+    const config = {
+      ...(servers.length === 0 ? {} : { mcp_servers: mcpServers }),
+      ...(this.nativeInstructions && instructions !== undefined
+        ? { project_doc_max_bytes: 32 * 1024 + Buffer.byteLength(instructions) }
+        : {}),
+    };
     const started = await rpc.request(
       threadId === undefined ? 'thread/start' : 'thread/resume',
       {
         ...(threadId === undefined ? {} : { threadId }),
         cwd: this.ctx.workdir,
         ...CODEX_THREAD_SETTINGS,
-        ...(servers.length === 0 ? {} : { config: { mcp_servers: mcpServers } }),
+        ...(Object.keys(config).length === 0 ? {} : { config }),
         developerInstructions:
-          [this.ctx.browserInstructions, this.ctx.resourceInstructions, this.ctx.workerInstructions]
+          [
+            this.ctx.browserInstructions,
+            this.ctx.resourceInstructions,
+            this.nativeInstructions ? undefined : instructions,
+          ]
             .filter(Boolean)
             .join('\n\n') || undefined,
       },

@@ -1169,6 +1169,17 @@ session the orchestrator tools; an older runner ignores the field, and the
 session is then a chat without tools. The role only says which tools to
 offer: the server authorizes every tool request from its own rows.
 
+The optional `session.attach.agentInstructions` holds the organization's
+custom Markdown captured when the session first starts. Organization
+administrators can read or replace it for future sessions with
+`GET` or `PUT /api/organizations/:id/agent-instructions` using
+`{ "markdown": "..." }`. The limit is 64 KiB of UTF-8 text. An empty
+value clears the organization text. A runner combines the snapshot with
+built-in instructions for the session role and writes the result in the
+agent's session-local home before starting it (`.claude/CLAUDE.md` and
+`.codex/AGENTS.md`). Each session keeps its snapshot across restarts.
+An absent field means the runner uses the built-in instructions alone.
+
 When a `session.cancel` exceeds the runner's cancellation grace period,
 the runner reports fatal `agent.error` (`driver_cancel_timeout`), closes
 the driver and then emits `turn.completed` with `error`. The session's

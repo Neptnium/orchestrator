@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk/unstable';
@@ -43,12 +45,30 @@ if (process.argv[2] === 'host') {
     .agent()
     .onRequest(acp.methods.agent.initialize, () => ({
       protocolVersion: acp.PROTOCOL_VERSION,
-      agentCapabilities: { mcpCapabilities: { acp: true } },
+      agentCapabilities: {
+        mcpCapabilities: { acp: true },
+        sessionCapabilities: { systemPrompt: {} },
+      },
     }))
-    .onRequest(acp.methods.agent.session.new, ({ params }) => {
+    .onRequest(acp.methods.agent.session.new, async ({ params }) => {
       z.object({
         claudeCode: z.object({ options: z.object({ tools: z.tuple([]) }) }),
       }).parse(params._meta);
+      const [claudeInstructions, codexInstructions] = await Promise.all([
+        readFile(join(home, '.claude', 'CLAUDE.md'), 'utf8'),
+        readFile(join(home, '.codex', 'AGENTS.md'), 'utf8'),
+      ]);
+      const prompt = params.systemPrompt;
+      const firstBlock = prompt?.content[0];
+      if (
+        prompt?.mode !== 'append' ||
+        prompt.content.length !== 1 ||
+        firstBlock?.type !== 'text' ||
+        firstBlock.text !== claudeInstructions ||
+        codexInstructions !== claudeInstructions
+      ) {
+        throw new Error('Hosted instructions must match the private home files');
+      }
       if (params.mcpServers.length !== 1) throw new Error('Invalid hosted tool options');
       const declared = params.mcpServers[0];
       if (!acp.isMcpServerAcp(declared)) throw new Error('Missing hosted MCP server');

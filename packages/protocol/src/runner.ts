@@ -19,6 +19,7 @@ import {
 } from './preview.js';
 import { SANDBOX_SLEEP_CAPABILITY, SandboxSleepCommandSchema } from './sandbox-idle.js';
 import { OrchestratorRestartContextSchema } from './orchestrator-lifecycle.js';
+import { AgentInstructionsMarkdownSchema } from './organizations.js';
 import { AgentEffortSchema, ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AttachmentListSchema } from './attachments.js';
 import { PromptSourceSchema } from './automation.js';
@@ -261,6 +262,8 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
      * server authorizes every request from its own rows.
      */
     role: SessionRoleSchema.optional(),
+    /** Organization Markdown captured on first start. Absent for older sessions or empty rules. */
+    agentInstructions: AgentInstructionsMarkdownSchema.optional(),
     /**
      * The project's enabled Setup and Cleanup steps when the session was
      * created; absent: none. Sent only to runners announcing `scripts`,

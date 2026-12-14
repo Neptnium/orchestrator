@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { AgentInstructionsMarkdownSchema } from './organizations.js';
+import { SessionRoleSchema } from './session-meta.js';
 import { ModelGatewayTokenSchema } from './model-gateway.js';
 import { IdSchema, MAX_PROMPT_LENGTH } from './common.js';
 
@@ -54,7 +56,11 @@ export const HostedStepSchema = z.discriminatedUnion('kind', [
 /** Output of the isolated process. Readiness is consumed by the host supervisor. */
 export const HostedProcessStepSchema = z.union([
   HostedStepSchema,
-  z.object({ kind: z.literal('ready') }),
+  z.object({
+    kind: z.literal('ready'),
+    /** The verified turn uses the private CLAUDE.md because ACP append was unavailable. */
+    instructionsFromFile: z.literal(true).optional(),
+  }),
 ]);
 
 /** A readiness signal, workspace tool call, or terminal result from an isolated process. */
@@ -77,6 +83,14 @@ export type HostedToolAnswer = z.infer<typeof HostedToolAnswerSchema>;
 export const HostedTurnInputSchema = z.object({
   text: z.string().max(MAX_PROMPT_LENGTH),
   checkpoint: z.string().max(4096).nullable(),
+});
+
+/** Server-captured user instructions for a leased hosted Claude turn. */
+export const HostedAgentInstructionsSchema = z.object({
+  role: SessionRoleSchema,
+  markdown: AgentInstructionsMarkdownSchema,
+  /** Whether the workspace's shell can invoke the worker command. */
+  workers: z.boolean().optional(),
 });
 
 const turn = { sessionId: IdSchema, turnId: IdSchema };
@@ -132,6 +146,7 @@ export const HostedHostReplySchema = z.object({
       sandboxId: IdSchema,
       driver: z.enum(['fake', 'claude-code']).default('fake'),
       model: z.string().nullable().optional(),
+      instructions: HostedAgentInstructionsSchema.optional(),
     })
     .nullable(),
   credential: ModelGatewayTokenSchema.optional(),

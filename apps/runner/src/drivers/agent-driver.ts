@@ -224,8 +224,13 @@ export interface DriverSessionContext {
   browserInstructions?: string;
   /** Instructions for requesting sandbox resources, when the tool is available. */
   resourceInstructions?: string;
-  /** Instructions for managing workers, available to the project orchestrator. */
-  workerInstructions?: string;
+  /** Session-local user instruction files and the Markdown they contain. */
+  instructions?: {
+    /** Home containing the generated `.claude/CLAUDE.md` and `.codex/AGENTS.md`. */
+    home: string;
+    /** File contents for a driver whose native config directory must stay elsewhere. */
+    markdown: string;
+  };
   /** Selection requested at attach or recovered after restart. */
   settings?: AgentSettings;
   /** Approval mode at startup, for drivers that require a specific mode. */
