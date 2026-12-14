@@ -18,7 +18,7 @@ import {
 } from '@nestjs/common';
 import { LoginRequestSchema, type Me, ProfileUpdateSchema } from '@app/protocol';
 import express, { type Request, type Response } from 'express';
-import { ANONYMOUS_ACTOR, userActor } from '../audit/audit-record.js';
+import { ANONYMOUS_ACTOR, type AuditEntry, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -187,12 +187,19 @@ export class AuthController {
    * Updates the caller's display name.
    * @param user - Authenticated user.
    * @param body - Display name update.
+   * @param request - HTTP request supplying the audit origin.
    * @returns The updated account.
    */
   @Patch('me')
-  updateProfile(@CurrentUser() user: Me, @Body() body: unknown): Promise<Me> {
+  async updateProfile(
+    @CurrentUser() user: Me,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<Me> {
     const { displayName } = parseInput(ProfileUpdateSchema, body);
-    return this.auth.updateProfileName(user.id, displayName);
+    const updated = await this.auth.updateProfileName(user.id, displayName);
+    await this.audit.record(this.profileAudit(user, request, 'displayName'));
+    return updated;
   }
 
   /**
@@ -222,18 +229,23 @@ export class AuthController {
       });
     });
     const data = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0);
-    return this.auth.uploadAvatar(user.id, data);
+    const updated = await this.auth.uploadAvatar(user.id, data);
+    await this.audit.record(this.profileAudit(user, request, 'avatar'));
+    return updated;
   }
 
   /**
    * Removes the caller's avatar.
    * @param user - Authenticated user.
+   * @param request - HTTP request supplying the audit origin.
    * @returns The updated account.
    */
   @BodylessMutation()
   @Delete('me/avatar')
-  removeAvatar(@CurrentUser() user: Me): Promise<Me> {
-    return this.auth.removeAvatar(user.id);
+  async removeAvatar(@CurrentUser() user: Me, @Req() request: Request): Promise<Me> {
+    const updated = await this.auth.removeAvatar(user.id);
+    await this.audit.record(this.profileAudit(user, request, 'avatar'));
+    return updated;
   }
 
   /**
@@ -248,5 +260,16 @@ export class AuthController {
   async avatar(@CurrentUser() user: Me, @Query('v') version: unknown): Promise<StreamableFile> {
     const { data, type } = await this.auth.readAvatar(user, version);
     return new StreamableFile(data, { type });
+  }
+
+  private profileAudit(user: Me, request: Request, field: 'displayName' | 'avatar'): AuditEntry {
+    return {
+      action: 'auth.profile_update',
+      actor: userActor(user),
+      target: { kind: 'user', id: user.id },
+      outcome: 'success',
+      origin: this.audit.origin(request),
+      metadata: { field },
+    };
   }
 }

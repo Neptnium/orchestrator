@@ -63,6 +63,17 @@ function upload(
   });
 }
 
+async function profileAudit(userId: string) {
+  return server.app
+    .get<Db>(DATABASE)
+    .selectFrom('audit_events')
+    .select(['metadata', 'outcome'])
+    .where('action', '=', 'auth.profile_update')
+    .where('actor_user_id', '=', userId)
+    .where('target_id', '=', userId)
+    .execute();
+}
+
 it('updates, trims, and clears only the authenticated account name', async () => {
   const initial = await owner.json<Me>('GET', profilePath);
   expect(initial.displayName).toBeUndefined();
@@ -81,6 +92,12 @@ it('updates, trims, and clears only the authenticated account name', async () =>
   expect(
     (await owner.json<Me>('PATCH', profilePath, { displayName: null })).displayName,
   ).toBeUndefined();
+  expect(
+    (await profileAudit(initial.id)).filter((event) => event.metadata.field === 'displayName'),
+  ).toEqual([
+    { metadata: { field: 'displayName' }, outcome: 'success' },
+    { metadata: { field: 'displayName' }, outcome: 'success' },
+  ]);
 });
 
 it('checks image bytes and size, versions replacements, and serves pictures only to their signed-in owner', async () => {
@@ -94,7 +111,8 @@ it('checks image bytes and size, versions replacements, and serves pictures only
 
   const first = await upload(owner, Uint8Array.from(png));
   expect(first.status).toBe(200);
-  const firstUrl = MeSchema.parse(await first.json()).avatarUrl!;
+  const updated = MeSchema.parse(await first.json());
+  const firstUrl = updated.avatarUrl!;
   expect((await owner.json<Me>('GET', profilePath)).avatarUrl).toBe(firstUrl);
   expect((await anonymous.request('GET', firstUrl)).status).toBe(401);
   expect((await other.request('GET', firstUrl)).status).toBe(404);
@@ -113,4 +131,11 @@ it('checks image bytes and size, versions replacements, and serves pictures only
   expect((await owner.request('GET', nextUrl)).status).toBe(200);
   expect((await owner.json<Me>('DELETE', avatarPath)).avatarUrl).toBeUndefined();
   expect((await owner.request('GET', nextUrl)).status).toBe(404);
+  expect(
+    (await profileAudit(updated.id)).filter((event) => event.metadata.field === 'avatar'),
+  ).toEqual([
+    { metadata: { field: 'avatar' }, outcome: 'success' },
+    { metadata: { field: 'avatar' }, outcome: 'success' },
+    { metadata: { field: 'avatar' }, outcome: 'success' },
+  ]);
 });

@@ -18,7 +18,7 @@ import { GIT_TOKEN_AUDIT_ACTIONS } from './git-token-audit.js';
  *
  * @remarks
  * - `auth.*`: logins (successful and refused), logouts, password resets (the
- *   `reset-admin-password` command), the first-run setup.
+ *   `reset-admin-password` command), first-run setup, and profile changes.
  * - `project.*`: creation, renaming, archiving and its undo, settings
  *   (`project.settings_update`: the names of the changed sections), and the
  *   other fields (`project.update`: default branch, branch prefix, colour,
@@ -171,6 +171,7 @@ export const AUDIT_ACTIONS = [
   'sandbox.resources.request',
   'sandbox.resources.decide',
   'sandbox.resources.apply',
+  'auth.profile_update',
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */
