@@ -1,16 +1,8 @@
 # Source control
 
-The instance settings page "Source control" (`/settings/source-control`,
-`SOURCE_CONTROL_SETTINGS_PAGE_PATH`; docs/protocol.md "Source control"): the
-GitHub and GitLab connections of the server, for admins. There is no mockup;
-it uses the instance settings frame (`InstanceSettingsLayout` in
-`../instance-settings/`, shared with the "Audit log" and "Single sign-on"
-pages), in the settings modal's visual language (SPEC.md "Modal (project
-settings)"): the settings navigation on the left (`SettingsNav` of
-`../agent-accounts/`, 230px: "Your settings", then "Instance settings" for
-admins: "Source control", "Audit log" and "Single sign-on"), the section on
-the right with its 20px title. On phones the navigation is a row of tabs
-above the section.
+The Source control page at /settings/source-control manages the server's
+GitHub and GitLab connections. Instance admins can open it in the Organization
+group of the settings sidebar, or in the drawer on phones.
 
 ## Opening it
 

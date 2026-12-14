@@ -1,4 +1,6 @@
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
+import { SettingsGroup } from '../instance-settings/SettingsGroup';
+import { SettingsRow } from '../../ui/SettingsRow';
 import {
   AGENT_ACCOUNT_AGENTS,
   AgentLoginAgentSchema,
@@ -7,8 +9,7 @@ import {
   type AgentAccountsList,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState, type ReactNode } from 'react';
-import { AgentBadge } from '../../ui/AgentBadge';
+import { useState, type ReactNode } from 'react';
 import { AGENT_LABELS } from '../../ui/agents';
 import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
@@ -167,7 +168,6 @@ function AgentSection({
   organizationId,
   organizationOwned = false,
 }: AgentSectionProps) {
-  const headingId = useId();
   const loginAgent = AgentLoginAgentSchema.safeParse(agent).data;
   const queryClient = useQueryClient();
   const accounts = list.accounts.filter((account) => account.agent === agent);
@@ -207,33 +207,29 @@ function AgentSection({
   });
 
   return (
-    <section
-      aria-labelledby={headingId}
-      className="flex flex-col gap-3.5 border-t border-line pt-[18px]"
-    >
-      <div className="flex items-center gap-2.5">
-        <AgentBadge agent={agent} size={22} decorative />
-        <h3 id={headingId} className="m-0 text-[16px] font-semibold">
-          {AGENT_LABELS[agent]}
-        </h3>
-      </div>
+    <SettingsGroup title={AGENT_LABELS[agent]} className="flex flex-col gap-3.5 py-3.5">
+      {!organizationOwned && source.warning && (
+        <p className="m-0 text-secondary text-orange">{source.text}</p>
+      )}
       {!organizationOwned && (
-        <>
-          <p className={cx('m-0 text-secondary', source.warning ? 'text-orange' : 'text-ink-2')}>
-            {source.text}
-          </p>
-          {alternateDefault && (
-            <AccountPicker
-              driver={agent}
-              organizationId={organizationId}
-              onChange={(id) => {
-                makeDefault.mutate(id ?? null);
-              }}
-              label="Default account"
-              disabled={makeDefault.isPending}
-            />
-          )}
-        </>
+        <SettingsRow
+          label="Default account"
+          description={source.warning ? undefined : source.text}
+          className="flex-wrap"
+          control={() =>
+            alternateDefault ? (
+              <AccountPicker
+                driver={agent}
+                organizationId={organizationId}
+                onChange={(id) => {
+                  makeDefault.mutate(id ?? null);
+                }}
+                label="Default account"
+                disabled={makeDefault.isPending}
+              />
+            ) : null
+          }
+        />
       )}
       {accounts.length === 0 ? null : (
         <ul
@@ -348,7 +344,7 @@ function AgentSection({
           setRemoving(null);
         }}
       />
-    </section>
+    </SettingsGroup>
   );
 }
 

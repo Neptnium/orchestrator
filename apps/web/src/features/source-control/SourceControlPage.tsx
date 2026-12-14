@@ -79,6 +79,7 @@ export function SourceControlPage({ query, onDismissQuery }: SourceControlPagePr
   return (
     <InstanceSettingsLayout
       title="Source control"
+      groupTitle="Connections"
       description="The GitHub and GitLab accounts that hold your projects’ repositories. Workers clone, push and open pull requests through them: each project uses the connection of its repository’s host."
     >
       <SourceControlContent query={query} onDismissQuery={onDismissQuery} />

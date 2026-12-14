@@ -1,4 +1,6 @@
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
+import { SettingsGroup } from '../instance-settings/SettingsGroup';
+import { SettingsRow } from '../../ui/SettingsRow';
 import {
   CreatedPersonalTokenSchema,
   MAX_PERSONAL_TOKEN_EXPIRY_DAYS,
@@ -47,11 +49,10 @@ export function TokensPage() {
         title="Tokens"
         description="Use personal access tokens to call the HTTP API as your account. Access to organization resources depends on your current membership and the token’s scopes."
       >
-        <TokenForm onCreated={() => void client.invalidateQueries({ queryKey: KEY })} />
-        <section aria-labelledby="existing-tokens" className="border-t border-line pt-5">
-          <h3 id="existing-tokens" className="m-0 font-semibold">
-            Your tokens
-          </h3>
+        <SettingsGroup title="Create a token">
+          <TokenForm onCreated={() => void client.invalidateQueries({ queryKey: KEY })} />
+        </SettingsGroup>
+        <SettingsGroup title="Your tokens" className="pb-2">
           {tokens.isPending && <p role="status">Loading tokens…</p>}
           {tokens.isError && <p role="alert">{errorMessage(tokens.error)}</p>}
           {tokens.data?.length === 0 && (
@@ -89,7 +90,7 @@ export function TokensPage() {
               </li>
             ))}
           </ul>
-        </section>
+        </SettingsGroup>
       </InstanceSettingsLayout>
       <ConfirmDialog
         open={selected !== null}
@@ -194,24 +195,31 @@ function TokenForm({ onCreated }: { onCreated: () => void }) {
     );
   }
   return (
-    <form
-      onSubmit={(event) => void create(event)}
-      className="flex flex-col gap-4 rounded-control border border-line p-4"
-    >
-      <h3 className="m-0 font-semibold">Create a token</h3>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <TextField
-          label="Name"
-          value={name}
-          onChange={(event) => {
-            setName(event.target.value);
-          }}
-          required
-          maxLength={100}
-        />
-        <label className="flex flex-col gap-1.5 text-secondary font-medium text-ink-2">
-          Expiry
+    <form onSubmit={(event) => void create(event)} className="flex flex-col pb-4">
+      <SettingsRow
+        label="Name"
+        description="Identify this token in your list."
+        control={() => (
+          <TextField
+            label="Name"
+            hideLabel
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+            }}
+            required
+            maxLength={100}
+            className="w-44 mobile:w-32"
+          />
+        )}
+      />
+      <SettingsRow
+        label="Expiry"
+        description="How long the token can be used."
+        control={({ labelId, descriptionId }) => (
           <select
+            aria-labelledby={labelId}
+            aria-describedby={descriptionId}
             value={days}
             onChange={(event) => {
               setDays(event.target.value);
@@ -225,9 +233,9 @@ function TokenForm({ onCreated }: { onCreated: () => void }) {
               {MAX_PERSONAL_TOKEN_EXPIRY_DAYS} days
             </option>
           </select>
-        </label>
-      </div>
-      <fieldset className="m-0 min-w-0 border-0 p-0">
+        )}
+      />
+      <fieldset className="m-0 mt-3 min-w-0 border-0 p-0">
         <legend className="mb-2 text-secondary font-medium text-ink-2">Scopes</legend>
         <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
           {PERSONAL_TOKEN_SCOPES.map((scope) => (
@@ -255,7 +263,7 @@ function TokenForm({ onCreated }: { onCreated: () => void }) {
       <Button
         type="submit"
         variant="primary"
-        className="self-start"
+        className="mt-4 self-end"
         disabled={pending || scopes.length === 0}
       >
         {pending ? 'Creating…' : 'Create token'}

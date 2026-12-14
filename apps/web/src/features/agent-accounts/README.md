@@ -1,14 +1,8 @@
 # Agent accounts
 
-The user settings page "Agent accounts" (`/settings/agent-accounts`,
-`AGENT_ACCOUNTS_SETTINGS_PAGE_PATH`; docs/protocol.md "Agent accounts"): the
-credentials each person gives the agents of their own sessions. There is no
-mockup; it reuses the settings modal's visual language (SPEC.md "Modal
-(project settings)"): the sections' navigation on the left (`SettingsNav`,
-shared with the instance settings pages: "Your settings", then "Instance
-settings" for admins: "Source control" and "Single sign-on"), the section on
-the right with its 20px title. On phones the navigation is a row of tabs
-above the section and the two options of an agent stack.
+Personal settings let you manage the credentials agents use in your sessions.
+Agent accounts are at /settings/agent-accounts, with one settings card per
+agent. On phones, open the settings navigation in the drawer.
 
 ## Opening it
 

@@ -2,14 +2,21 @@ import { createRoute } from '@tanstack/react-router';
 import { shellRoute } from '../../app/shell-route';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { ChatSettings } from './ChatSettings';
+import { PushSettings } from './PushSettings';
+import { SettingsGroup } from '../instance-settings/SettingsGroup';
 
 function NotificationSettingsPage() {
   return (
     <InstanceSettingsLayout
       title="Notification settings"
-      description="Send your account’s notifications to Slack or Teams."
+      description="Choose where this account receives notifications."
     >
-      <ChatSettings />
+      <SettingsGroup title="Browser">
+        <PushSettings inSettings />
+      </SettingsGroup>
+      <SettingsGroup title="Chat delivery" className="pt-3">
+        <ChatSettings />
+      </SettingsGroup>
     </InstanceSettingsLayout>
   );
 }

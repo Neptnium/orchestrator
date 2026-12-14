@@ -7,6 +7,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button } from '../../ui/Button';
+import { SettingsRow } from '../../ui/SettingsRow';
 import { TextField } from '../../ui/TextField';
 import { OrganizationAgentAccounts } from '../agent-accounts/AgentAccountsPage';
 import { authKeys, meQuery } from '../auth/queries';
@@ -67,6 +68,17 @@ export function OrganizationSettings({
   return (
     <InstanceSettingsLayout
       title={title}
+      groupTitle={
+        {
+          general: 'Organization details',
+          members: 'Organization members',
+          invitations: 'Member invitations',
+          policies: 'Project policy',
+          provisioning: 'Directory sync',
+          secrets: 'Shared variables',
+          usage: 'Organization usage',
+        }[section]
+      }
       description={description}
       maxWidth={section === 'usage' ? 1120 : 860}
     >
@@ -129,36 +141,43 @@ function General({ organization, actor }: OrganizationSettingsProps) {
 
   return (
     <form
-      className="flex flex-col gap-2.5 border-b border-line pb-4"
+      className="flex flex-col gap-2.5"
       onSubmit={(event) => {
         event.preventDefault();
         if (editReason === null && name.trim() && name.trim() !== savedName)
           rename.mutate(name.trim());
       }}
     >
-      <div className="flex items-end gap-3 mobile:flex-wrap">
-        <TextField
-          className="w-full max-w-[360px]"
-          label="Organization name"
-          required
-          maxLength={MAX_ORGANIZATION_NAME_LENGTH}
-          value={name}
-          readOnly={editReason !== null}
-          onChange={(event) => {
-            setDraft(event.target.value);
-          }}
-        />
-        {editReason === null && (
-          <Button
-            type="submit"
-            variant="primary"
-            touchTarget
-            disabled={rename.isPending || !name.trim() || name.trim() === savedName}
-          >
-            {rename.isPending ? 'Saving…' : 'Save name'}
-          </Button>
+      <SettingsRow
+        label="Organization name"
+        description="The name displayed to members."
+        className="flex-wrap border-b-0"
+        control={() => (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <TextField
+              label="Organization name"
+              hideLabel
+              required
+              maxLength={MAX_ORGANIZATION_NAME_LENGTH}
+              value={name}
+              readOnly={editReason !== null}
+              onChange={(event) => {
+                setDraft(event.target.value);
+              }}
+            />
+            {editReason === null && (
+              <Button
+                type="submit"
+                variant="primary"
+                touchTarget
+                disabled={rename.isPending || !name.trim() || name.trim() === savedName}
+              >
+                {rename.isPending ? 'Saving…' : 'Save name'}
+              </Button>
+            )}
+          </div>
         )}
-      </div>
+      />
       {editReason !== null && <FieldMessage tone="note">{editReason}</FieldMessage>}
       {rename.isError && <FieldMessage>{organizationErrorText(rename.error)}</FieldMessage>}
       {rename.isSuccess && (

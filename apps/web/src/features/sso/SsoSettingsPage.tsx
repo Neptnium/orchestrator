@@ -44,6 +44,7 @@ export function SsoSettingsPage() {
   return (
     <InstanceSettingsLayout
       title="Single sign-on"
+      groupTitle="Sign-on providers"
       description="Let people sign in through an OpenID Connect or SAML 2.0 identity provider."
     >
       {canManage && (

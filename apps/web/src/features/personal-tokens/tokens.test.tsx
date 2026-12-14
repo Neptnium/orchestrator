@@ -37,13 +37,14 @@ it('opens Tokens from user settings and shows the value only until dismissed', a
   });
   click(named<HTMLButtonElement>('button', 'Account actions')!);
   click(named('[role="menuitem"]', 'Settings')!);
+  click(await waitFor(() => named<HTMLAnchorElement>('nav a', 'Tokens')));
   await waitFor(() => router.state.location.pathname === PERSONAL_TOKENS_SETTINGS_PAGE_PATH);
   expect(
     named('nav[aria-label="Settings sections"] a', 'Tokens')?.getAttribute('aria-current'),
   ).toBe('page');
   typeInto(field<HTMLInputElement>('Name')!, metadata.name);
   click(named<HTMLLabelElement>('label', 'project.read')!);
-  const expiry = document.querySelector<HTMLSelectElement>('label select')!;
+  const expiry = document.querySelector<HTMLSelectElement>('main select')!;
   act(() => {
     expiry.value = '365';
     expiry.dispatchEvent(new Event('change', { bubbles: true }));

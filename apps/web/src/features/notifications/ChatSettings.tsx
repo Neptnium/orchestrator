@@ -10,6 +10,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 import { apiJson, apiVoid, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
+import { SettingsRow } from '../../ui/SettingsRow';
 import { TextField } from '../../ui/TextField';
 import { meQuery } from '../auth/queries';
 import { useUnsavedChanges } from '../project-settings/unsaved-changes';
@@ -52,7 +53,7 @@ export function ChatSettings({ projectId }: ChatSettingsProps) {
   const refresh = () =>
     client.invalidateQueries({ queryKey: ['chat-notification-settings', userId] });
   return (
-    <div className="flex flex-col gap-5">
+    <div className={projectId === undefined ? 'flex flex-col gap-2' : 'flex flex-col gap-5'}>
       <p className="m-0 text-ink-2">
         {projectId === undefined
           ? 'These destinations receive your notifications unless a project sets its own destination or disables delivery.'
@@ -124,86 +125,103 @@ function DestinationSettings({
   const save = (destination: SetChatDestination) =>
     run(() => apiVoid('PUT', endpoint, destination), 'Settings saved.', true);
   const connectLabel = connected ? 'Replace' : 'Connect';
+  const description =
+    (connected
+      ? status.approvals
+        ? 'Connected · Slack approvals enabled'
+        : 'Connected'
+      : status === 'inherited'
+        ? 'Using account settings'
+        : status === 'disabled'
+          ? 'Disabled for this project'
+          : 'No destination configured') + (provider === 'teams' ? ' · Notifications only' : '');
+  const form = editing ? (
+    <DestinationForm
+      provider={provider}
+      initialKind={connected ? status.kind : undefined}
+      interactionUrl={settings.interactionUrl}
+      pending={pending}
+      onCancel={() => {
+        setEditing(false);
+        setMessage(null);
+      }}
+      onSave={(destination) => void save(destination)}
+    />
+  ) : null;
+  const actions = editing ? null : (
+    <div className="flex flex-wrap gap-1">
+      <Button
+        touchTarget
+        disabled={!settings.available || pending}
+        aria-label={`${connectLabel} ${name}`}
+        onClick={() => {
+          setEditing(true);
+          setMessage(null);
+        }}
+      >
+        {connectLabel}
+      </Button>
+      {(connected || status === 'inherited') && (
+        <Button
+          touchTarget
+          disabled={!settings.available || pending}
+          aria-label={`Send ${name} test`}
+          onClick={() =>
+            void run(
+              () => apiVoid('POST', `${endpoint}/test`),
+              'The provider accepted the test notification.',
+              false,
+            )
+          }
+        >
+          Send test
+        </Button>
+      )}
+      {(connected || status === 'disabled') && (
+        <Button
+          touchTarget
+          disabled={pending}
+          onClick={() => void run(() => apiVoid('DELETE', endpoint), 'Settings saved.', true)}
+        >
+          {project ? 'Use account settings' : 'Disconnect'}
+        </Button>
+      )}
+      {project && status !== 'disabled' && (
+        <Button touchTarget disabled={pending} onClick={() => void save({ kind: 'disabled' })}>
+          Disable for project
+        </Button>
+      )}
+    </div>
+  );
+  const feedback = message !== null && (
+    <p role={message.error ? 'alert' : 'status'} className="m-0 text-secondary text-ink-2">
+      {message.text}
+    </p>
+  );
+
+  if (!project) {
+    return (
+      <div className="border-b border-line last:border-b-0">
+        <SettingsRow
+          label={name}
+          description={description}
+          control={() => actions}
+          className="flex-wrap border-b-0"
+        />
+        {form}
+        {feedback}
+      </div>
+    );
+  }
   return (
     <section
       aria-label={name}
       className="flex flex-col gap-2 rounded-control border border-line p-3.5"
     >
       <h3 className="m-0 text-ui font-semibold">{name}</h3>
-      <p className="m-0 text-secondary text-ink-2">
-        {connected
-          ? status.approvals
-            ? 'Connected · Slack approvals enabled'
-            : 'Connected'
-          : status === 'inherited'
-            ? 'Using account settings'
-            : status === 'disabled'
-              ? 'Disabled for this project'
-              : 'No destination configured'}
-        {provider === 'teams' && ' · Notifications only'}
-      </p>
-      {editing ? (
-        <DestinationForm
-          provider={provider}
-          initialKind={connected ? status.kind : undefined}
-          interactionUrl={settings.interactionUrl}
-          pending={pending}
-          onCancel={() => {
-            setEditing(false);
-            setMessage(null);
-          }}
-          onSave={(destination) => void save(destination)}
-        />
-      ) : (
-        <div className="flex flex-wrap gap-1">
-          <Button
-            touchTarget
-            disabled={!settings.available || pending}
-            aria-label={`${connectLabel} ${name}`}
-            onClick={() => {
-              setEditing(true);
-              setMessage(null);
-            }}
-          >
-            {connectLabel}
-          </Button>
-          {(connected || status === 'inherited') && (
-            <Button
-              touchTarget
-              disabled={!settings.available || pending}
-              aria-label={`Send ${name} test`}
-              onClick={() =>
-                void run(
-                  () => apiVoid('POST', `${endpoint}/test`),
-                  'The provider accepted the test notification.',
-                  false,
-                )
-              }
-            >
-              Send test
-            </Button>
-          )}
-          {(connected || status === 'disabled') && (
-            <Button
-              touchTarget
-              disabled={pending}
-              onClick={() => void run(() => apiVoid('DELETE', endpoint), 'Settings saved.', true)}
-            >
-              {project ? 'Use account settings' : 'Disconnect'}
-            </Button>
-          )}
-          {project && status !== 'disabled' && (
-            <Button touchTarget disabled={pending} onClick={() => void save({ kind: 'disabled' })}>
-              Disable for project
-            </Button>
-          )}
-        </div>
-      )}
-      {message !== null && (
-        <p role={message.error ? 'alert' : 'status'} className="m-0 text-secondary text-ink-2">
-          {message.text}
-        </p>
-      )}
+      <p className="m-0 text-secondary text-ink-2">{description}</p>
+      {form ?? actions}
+      {feedback}
     </section>
   );
 }

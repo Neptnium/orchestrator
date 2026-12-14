@@ -10,6 +10,8 @@ import { errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/TextField';
 import { meQuery } from '../auth/queries';
+import { SettingsRow } from '../../ui/SettingsRow';
+import { SettingsGroup } from '../instance-settings/SettingsGroup';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { useOrganizationAccess } from '../organizations/access';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
@@ -119,8 +121,7 @@ function RetentionForm({
     },
   });
   return (
-    <section className="flex flex-col gap-3 border-b border-line pb-5">
-      <h3 className="m-0 text-[15px] font-semibold">Retention</h3>
+    <SettingsGroup title="Retention" className="flex flex-col gap-3 py-4">
       <p className="m-0 text-ink-2">
         Leave a field blank to inherit the instance policy. Session history is removed as a whole
         after a session ends. Attachments stay available while a session references them.
@@ -171,7 +172,7 @@ function RetentionForm({
           </p>
         )}
       </form>
-    </section>
+    </SettingsGroup>
   );
 }
 
@@ -186,23 +187,25 @@ function Exports({
 }) {
   const request = useMutation({ mutationFn: () => lifecycleApi.request(id), onSuccess: refresh });
   return (
-    <section className="flex flex-col items-start gap-3 border-b border-line pb-5">
-      <h3 className="m-0 text-[15px] font-semibold">Export data</h3>
-      <p className="m-0 text-ink-2">
-        Prepare a compressed archive of your available data. Each archive can be downloaded once.
-      </p>
-      <Button
-        touchTarget
-        onClick={() => {
-          request.mutate();
-        }}
-        disabled={
-          request.isPending ||
-          exports.some(({ status }) => status === 'pending' || status === 'ready')
-        }
-      >
-        Request export
-      </Button>
+    <SettingsGroup title="Exports">
+      <SettingsRow
+        label="Export data"
+        description="Prepare a compressed archive of the data available to you."
+        control={() => (
+          <Button
+            touchTarget
+            onClick={() => {
+              request.mutate();
+            }}
+            disabled={
+              request.isPending ||
+              exports.some(({ status }) => status === 'pending' || status === 'ready')
+            }
+          >
+            Request export
+          </Button>
+        )}
+      />
       {request.isError && <FieldMessage>{errorMessage(request.error)}</FieldMessage>}
       {exports.length > 0 && (
         <ul className="m-0 flex w-full flex-col gap-3 p-0">
@@ -211,7 +214,7 @@ function Exports({
           ))}
         </ul>
       )}
-    </section>
+    </SettingsGroup>
   );
 }
 
@@ -268,39 +271,44 @@ function Deletion({ deadline, refresh }: { deadline: string | null; refresh: Ref
   });
   const cancel = useMutation({ mutationFn: lifecycleApi.cancel, onSuccess: refresh });
   return (
-    <section className="flex flex-col items-start gap-3">
-      <h3 className="m-0 text-[15px] font-semibold">Delete account</h3>
-      {deadline === null ? (
-        <>
-          <p className="m-0 text-ink-2">
-            Deletion can be cancelled for {DATA_DELETION_GRACE_DAYS} days.
-          </p>
-          <Button
-            touchTarget
-            className="text-red"
-            onClick={() => {
-              schedule.reset();
-              setConfirm(true);
-            }}
-          >
-            Schedule deletion
-          </Button>
-        </>
-      ) : (
-        <>
-          <p role="status" className="m-0 text-ink-2">
-            Deletion scheduled for {formatDate(deadline)}.
-          </p>
-          <Button
-            touchTarget
-            onClick={() => {
-              cancel.mutate();
-            }}
-            disabled={cancel.isPending}
-          >
-            Cancel deletion
-          </Button>
-        </>
+    <SettingsGroup title="Account deletion">
+      <SettingsRow
+        label="Delete account"
+        description={
+          deadline === null
+            ? `Deletion can be cancelled for ${DATA_DELETION_GRACE_DAYS} days.`
+            : `Deletion scheduled for ${formatDate(deadline)}.`
+        }
+        className="flex-wrap"
+        control={() =>
+          deadline === null ? (
+            <Button
+              touchTarget
+              className="text-red"
+              onClick={() => {
+                schedule.reset();
+                setConfirm(true);
+              }}
+            >
+              Schedule deletion
+            </Button>
+          ) : (
+            <Button
+              touchTarget
+              onClick={() => {
+                cancel.mutate();
+              }}
+              disabled={cancel.isPending}
+            >
+              Cancel deletion
+            </Button>
+          )
+        }
+      />
+      {deadline !== null && (
+        <span role="status" className="sr-only">
+          Deletion scheduled for {formatDate(deadline)}.
+        </span>
       )}
       {cancel.isError && <FieldMessage>{errorMessage(cancel.error)}</FieldMessage>}
       <ConfirmDialog
@@ -318,6 +326,6 @@ function Deletion({ deadline, refresh }: { deadline: string | null; refresh: Ref
           setConfirm(false);
         }}
       />
-    </section>
+    </SettingsGroup>
   );
 }

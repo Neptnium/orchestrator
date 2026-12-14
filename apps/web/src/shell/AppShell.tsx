@@ -1,4 +1,5 @@
 import { Outlet } from '@tanstack/react-router';
+import type { ReactNode } from 'react';
 import { focusWhenRendered, MAIN_CONTENT_ID, SIDEBAR_SHOW_BUTTON_ID } from './focus-targets';
 import { ShellLayoutProvider, useShellLayout } from './layout';
 import { MobileDrawer } from './MobileDrawer';
@@ -13,9 +14,10 @@ const SIDEBAR_ID = 'shell-sidebar';
  * drawer on phones), and the page column where the matched route renders its
  * `TopBar` and `ContentPanel`.
  *
+ * @param props - Alternate navigation for the workspace on screen.
  * @returns The frame.
  */
-function ShellFrame() {
+function ShellFrame({ navigation }: { navigation?: ReactNode }) {
   const { isMobile, sidebarOpen, setSidebarOpen, sidebarWidth } = useShellLayout();
   return (
     <div className="flex h-dvh min-h-0 overflow-hidden">
@@ -25,23 +27,29 @@ function ShellFrame() {
       >
         Skip to content
       </a>
-      {!isMobile && sidebarOpen && (
-        <div className="relative min-h-0 flex-none" style={{ width: sidebarWidth }}>
-          <Sidebar
-            id={SIDEBAR_ID}
-            variant="rail"
-            onToggle={() => {
-              setSidebarOpen(false);
-              focusWhenRendered(SIDEBAR_SHOW_BUTTON_ID);
-            }}
-          />
+      {!isMobile && (sidebarOpen || navigation != null) && (
+        <div
+          id={navigation == null ? undefined : SIDEBAR_ID}
+          className="relative min-h-0 flex-none"
+          style={{ width: sidebarWidth }}
+        >
+          {navigation ?? (
+            <Sidebar
+              id={SIDEBAR_ID}
+              variant="rail"
+              onToggle={() => {
+                setSidebarOpen(false);
+                focusWhenRendered(SIDEBAR_SHOW_BUTTON_ID);
+              }}
+            />
+          )}
           <SidebarSeparator sidebarId={SIDEBAR_ID} />
         </div>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
         <Outlet />
       </div>
-      <MobileDrawer />
+      <MobileDrawer>{navigation}</MobileDrawer>
     </div>
   );
 }
@@ -52,12 +60,13 @@ function ShellFrame() {
  * bar and a full-bleed panel. Pages render `TopBar` and `ContentPanel`; the
  * rest comes from the extensions registered in `src/app/registry.ts`.
  *
+ * @param props - Alternate navigation for the workspace on screen.
  * @returns The shell.
  */
-export function AppShell() {
+export function AppShell({ navigation }: { navigation?: ReactNode }) {
   return (
     <ShellLayoutProvider>
-      <ShellFrame />
+      <ShellFrame navigation={navigation} />
     </ShellLayoutProvider>
   );
 }
