@@ -1021,8 +1021,8 @@ describe('git credentials on a server with a GitHub App', () => {
       code: 'token_superseded',
     });
     expect(fake.tokens).toHaveLength(issuedBefore + 1);
-    // What it already holds is not revoked: it dies with its expiry.
-    expect(await use(held.token, 'GET', '/repos/acme/widgets')).toBe(200);
+    // Session end queues revocation of the GitHub token it already holds.
+    await expectRevoked(held, 'session_ended');
   });
 
   it('records every issuance, and never the token', async () => {
