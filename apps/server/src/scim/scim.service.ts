@@ -569,7 +569,7 @@ export class ScimService {
   }
 
   private async deactivate(directory: Directory, id: string) {
-    const { tx, stops } = directory;
+    const { tx, stops, scope } = directory;
     await this.sessions.lockCreation(tx);
     const user = await tx
       .selectFrom('users')
