@@ -7,6 +7,7 @@ import {
   Get,
   HttpCode,
   Inject,
+  NotFoundException,
   Param,
   Patch,
   Post,
@@ -73,6 +74,26 @@ export class ProjectsController {
       user,
       parseInput(OrganizationFilterQuerySchema, query).organizationId,
     );
+  }
+
+  /**
+   * Serves the primary repository owner's avatar to a project viewer.
+   * @param user - Authenticated user.
+   * @param id - Project id.
+   * @param response - Same-origin image response.
+   * @throws NotFoundException when the project or avatar is unavailable.
+   */
+  @Get(':id/avatar')
+  async avatar(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Res() response: Response,
+  ): Promise<void> {
+    response.setHeader('Cache-Control', 'private, no-store');
+    const avatar = await this.projects.avatar(user, parseInput(IdSchema, id));
+    if (avatar === null) throw new NotFoundException('Project avatar unavailable');
+    response.setHeader('Content-Type', avatar.type);
+    response.send(avatar.bytes);
   }
 
   /**
@@ -315,6 +336,15 @@ export class ProjectsController {
     const before =
       update.name === undefined ? null : await this.projects.get(user, projectId).catch(() => null);
     const changes = projectChanges(update, before);
+    if (update.useRepositoryAvatar !== undefined) {
+      changes.push({
+        action: 'project.update',
+        metadata: {
+          fields: ['useRepositoryAvatar'],
+          useRepositoryAvatar: update.useRepositoryAvatar,
+        },
+      });
+    }
     const record = async (
       outcome: 'success' | 'denied' | 'failure',
       extra: Record<string, unknown>,

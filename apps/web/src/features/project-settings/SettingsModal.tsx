@@ -15,6 +15,7 @@ import { useFocusReturn } from '../../ui/use-focus-return';
 import { ChatSettings } from '../notifications/ChatSettings';
 import { TabScroll } from './layout';
 import { projectQuery, useProjectAccess } from '../projects/queries';
+import { ProjectAvatar } from '../projects/ProjectAvatar';
 import { SettingsIcon } from './SettingsIcon';
 import { SETTINGS_TAB_LABELS, SETTINGS_TABS, type SettingsTab } from './settings-url';
 import { AgentsTab } from './tabs/AgentsTab';
@@ -284,7 +285,10 @@ export function SettingsModal({
                 )
               ) : (
                 <div className="px-7 pb-5 mobile:px-4">
-                  <p className="m-0 font-medium">{project.name}</p>
+                  <p className="m-0 flex items-center gap-1 font-medium">
+                    <ProjectAvatar project={project} />
+                    {project.name}
+                  </p>
                   <p className="m-0 text-ink-2 [overflow-wrap:anywhere]">{project.repoUrl}</p>
                   <p className="mt-2 text-secondary text-ink-3">{editReason}</p>
                 </div>

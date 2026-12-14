@@ -159,6 +159,8 @@ export interface Repository {
   id: string;
   /** Owning account. */
   owner: string;
+  /** Avatar URL of the owning account, when supplied by the host. */
+  ownerAvatarUrl?: string;
   /** Repository name. */
   name: string;
   /** False when anyone can read it. */

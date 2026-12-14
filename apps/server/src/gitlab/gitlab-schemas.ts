@@ -59,6 +59,8 @@ export const ProjectSchema = z.object({
   id: IdSchema,
   path: z.string().min(1),
   path_with_namespace: z.string().min(1),
+  namespace: z.object({ avatar_url: z.string().nullish() }).nullish().catch(null),
+  owner: z.object({ avatar_url: z.string().nullish() }).nullish().catch(null),
   default_branch: z.string().nullish(),
   visibility: z.string().nullish(),
   archived: z.boolean().nullish(),
@@ -255,9 +257,11 @@ export function repositoryRefOf(pathWithNamespace: string): RepositoryRef {
  */
 export function toRepository(raw: z.output<typeof ProjectSchema>): Repository {
   const ref = repositoryRefOf(raw.path_with_namespace);
+  const ownerAvatarUrl = raw.namespace?.avatar_url ?? raw.owner?.avatar_url;
   return {
     id: String(raw.id),
     owner: ref.owner,
+    ...(ownerAvatarUrl ? { ownerAvatarUrl } : {}),
     name: ref.name,
     private: raw.visibility !== 'public',
     archived: raw.archived === true,

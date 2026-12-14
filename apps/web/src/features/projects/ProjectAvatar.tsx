@@ -1,4 +1,5 @@
 import type { Project } from '@app/protocol';
+import { useState } from 'react';
 import { cx } from '../../ui/cx';
 
 /** Box and letter sizes of each avatar size. */
@@ -10,8 +11,8 @@ const SIZES = {
 
 /** Props of {@link ProjectAvatar}. */
 export interface ProjectAvatarProps {
-  /** The project's colour and initial. */
-  project: Pick<Project, 'color' | 'initial'>;
+  /** The project's owner avatar and fallback colour and initial. */
+  project: Pick<Project, 'color' | 'initial' | 'repositoryAvatar'>;
   /** Size in pixels: 18 in the sidebar, 20 in the phone header, 28 in dialogs. */
   size?: keyof typeof SIZES;
   /** Extra classes. */
@@ -19,25 +20,40 @@ export interface ProjectAvatarProps {
 }
 
 /**
- * A project's avatar (SPEC.md "Sidebar", project row): a rounded tile in the
- * project's colour with its initial in white. Decorative: the project's name
- * is always next to it.
+ * A decorative project avatar, falling back to the project's coloured initial.
  *
- * @param props - Colour, initial, size.
+ * @param props - The project, size and optional classes.
  * @returns The tile.
  */
 export function ProjectAvatar({ project, size = 18, className }: ProjectAvatarProps) {
+  const url = project.repositoryAvatar?.enabled ? project.repositoryAvatar.url : null;
   return (
     <span
       aria-hidden="true"
       style={{ backgroundColor: project.color }}
       className={cx(
-        'inline-block flex-none text-center font-semibold text-white',
+        'inline-block flex-none overflow-hidden text-center font-semibold text-white',
         SIZES[size],
         className,
       )}
     >
-      {project.initial}
+      {url ? <OwnerImage key={url} url={url} initial={project.initial} /> : project.initial}
     </span>
+  );
+}
+
+function OwnerImage({ url, initial }: { url: string; initial: string }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? (
+    initial
+  ) : (
+    <img
+      alt=""
+      src={url}
+      className="block size-full object-cover"
+      onError={() => {
+        setFailed(true);
+      }}
+    />
   );
 }

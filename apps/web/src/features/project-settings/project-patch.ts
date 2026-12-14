@@ -45,6 +45,12 @@ export function optimisticProject(project: Project, request: UpdateProjectReques
   const next: Project = { ...project };
   if (request.name !== undefined) next.name = request.name.trim();
   if (request.branchPrefix !== undefined) next.branchPrefix = request.branchPrefix;
+  if (request.useRepositoryAvatar !== undefined) {
+    next.repositoryAvatar = {
+      enabled: request.useRepositoryAvatar,
+      url: project.repositoryAvatar?.url ?? null,
+    };
+  }
   if (request.defaultBranch !== undefined) {
     next.defaultBranch = request.defaultBranch;
     next.defaultBranchAuto = false;
@@ -96,6 +102,8 @@ export function changeApplied(
   if (request.name !== undefined) checks.push(answer.name === expected.name);
   if (request.branchPrefix !== undefined)
     checks.push(answer.branchPrefix === expected.branchPrefix);
+  if (request.useRepositoryAvatar !== undefined)
+    checks.push(answer.repositoryAvatar?.enabled === request.useRepositoryAvatar);
   if (request.defaultBranch !== undefined) {
     checks.push(answer.defaultBranch === expected.defaultBranch && !answer.defaultBranchAuto);
   }

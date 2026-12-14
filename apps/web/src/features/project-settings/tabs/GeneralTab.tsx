@@ -16,6 +16,7 @@ import { Spinner } from '../../../ui/Spinner';
 import { TextField } from '../../../ui/TextField';
 import { Toggle } from '../../../ui/Toggle';
 import { PolicyResourceFields, readResourceFields } from '../../organizations/PolicyResourceFields';
+import { ProjectAvatar } from '../../projects/ProjectAvatar';
 import { InlineEditor, PencilButton, SettingRow } from '../controls';
 import { FieldMessage, SectionTitle, TabScroll } from '../layout';
 import { useProjectPatch } from '../project-patch';
@@ -97,6 +98,7 @@ function NameRow({ project }: RowProps) {
     <SettingRow label="Project name">
       {editing === null ? (
         <span className="inline-flex min-w-0 items-center gap-1 text-ink-2">
+          <ProjectAvatar project={project} />
           <span className="clip">{project.name}</span>
           <Saving pending={patch.isPending} />
           <PencilButton
@@ -122,6 +124,27 @@ function NameRow({ project }: RowProps) {
           }}
         />
       )}
+    </SettingRow>
+  );
+}
+
+function RepositoryAvatarRow({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  const labelId = useId();
+  return (
+    <SettingRow
+      label="Use the repository owner's avatar"
+      labelId={labelId}
+      message={patch.isError ? <FieldMessage>{errorMessage(patch.error)}</FieldMessage> : undefined}
+    >
+      <Toggle
+        checked={project.repositoryAvatar?.enabled ?? true}
+        aria-labelledby={labelId}
+        disabled={patch.isPending}
+        onCheckedChange={(useRepositoryAvatar) => {
+          patch.mutate({ useRepositoryAvatar });
+        }}
+      />
     </SettingRow>
   );
 }
@@ -613,6 +636,7 @@ export function GeneralTab({ project }: RowProps) {
         <SectionTitle first>Project details</SectionTitle>
         <NameRow project={project} />
         <RepositoryRow project={project} />
+        <RepositoryAvatarRow project={project} />
       </section>
       <section aria-label="Worktrees">
         <SectionTitle>Worktrees</SectionTitle>
