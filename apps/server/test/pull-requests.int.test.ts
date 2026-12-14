@@ -18,6 +18,7 @@ import {
   PromptSourceSchema,
   type PullRequestDetail,
   PullRequestDetailSchema,
+  PullRequestLookupSchema,
   type RunnerCommand,
   type SessionAutomation,
   type SessionDetail,
@@ -2829,6 +2830,102 @@ describe('ownership', () => {
       ).toBe(400);
     }
     expect((await detailOf(session.id)).number).toBeGreaterThan(0);
+  });
+});
+
+describe('chat pull request lookup', () => {
+  const path = (projectId: string, ...urls: string[]) =>
+    `/api/projects/${projectId}/pull-requests/lookup?${new URLSearchParams(urls.map((url): [string, string] => ['url', url])).toString()}`;
+
+  it('uses the tracked copy and caches untracked previews fetched through the project connection', async () => {
+    const session = await createSession('tracked chat PR');
+    const tracked = openPull(session.branch ?? '', { title: 'Tracked PR' });
+    await syncNow(session.id);
+    const trackedUrl = `${REPO_URL}/pull/${tracked.number}`;
+    const remote = openPull('untracked-chat-pr', { title: 'Remote draft', draft: true });
+    const remoteUrl = `${REPO_URL}/pull/${remote.number}`;
+    const trackedCalls = callsAbout(tracked).length;
+    const remoteCalls = () =>
+      callsAbout(remote).filter(
+        ({ path: requested }) => requested === `/repos/acme/widgets/pulls/${remote.number}`,
+      ).length;
+
+    const result = PullRequestLookupSchema.parse(
+      await stack.api.json('GET', path(project.id, trackedUrl, remoteUrl, remoteUrl)),
+    );
+    expect(result).toMatchObject([
+      { title: 'Tracked PR', state: 'open', head: session.branch },
+      { title: 'Remote draft', state: 'draft', head: 'untracked-chat-pr' },
+      { title: 'Remote draft', state: 'draft' },
+    ]);
+    expect(callsAbout(tracked)).toHaveLength(trackedCalls);
+    expect(remoteCalls()).toBe(1);
+
+    await expect(stack.api.json('GET', path(project.id, remoteUrl))).resolves.toEqual([result[1]]);
+    expect(remoteCalls()).toBe(1);
+  });
+
+  it('refuses another repository or host without calling a provider', async () => {
+    const asked = fake.requests.length;
+    expect(
+      await stack.api.json(
+        'GET',
+        path(
+          project.id,
+          `${WEB}/acme/gizmos/pull/1`,
+          'https://outside.example/acme/widgets/pull/1',
+        ),
+      ),
+    ).toEqual([null, null]);
+    expect(fake.requests).toHaveLength(asked);
+  });
+
+  it('honors provider backoff across distinct untracked PRs', async () => {
+    const first = openPull('lookup-rate-limit-first');
+    const second = openPull('lookup-rate-limit-second');
+    const previous = { remaining: fake.rateLimit.remaining, resetAt: fake.rateLimit.resetAt };
+    const asked = fake.requests.length;
+    try {
+      fake.rateLimit.remaining = 0;
+      fake.rateLimit.resetAt = Math.floor(fake.now() / 1000) + 60;
+      const preview = await stack.api.json(
+        'GET',
+        path(project.id, `${REPO_URL}/pull/${first.number}`),
+      );
+      expect(preview).toEqual([null]);
+      expect(fake.requests.length).toBeGreaterThan(asked);
+      const limited = fake.requests.length;
+      expect(
+        await stack.api.json('GET', path(project.id, `${REPO_URL}/pull/${second.number}`)),
+      ).toEqual([null]);
+      expect(fake.requests).toHaveLength(limited);
+    } finally {
+      Object.assign(fake.rateLimit, previous);
+    }
+  });
+
+  it('refuses a private project the caller cannot read', async () => {
+    const repoUrl = 'https://example.test/team/private-lookup';
+    const privateProject = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'Private chat lookup',
+      repoUrl,
+      visibility: 'private',
+    });
+    const email = 'lookup-viewer@example.com';
+    const password = 'lookup-viewer-password';
+    await stack.db
+      .insertInto('users')
+      .values({
+        id: randomUUID(),
+        email,
+        password_hash: await hashPassword(password),
+      })
+      .execute();
+    const other = new ApiClient(stack.server.url);
+    expect((await other.login(email, password)).status).toBe(200);
+    const target = path(privateProject.id, `${repoUrl}/pull/1`);
+    expect((await stack.api.request('GET', target)).status).toBe(200);
+    expect((await other.request('GET', target)).status).toBe(404);
   });
 });
 

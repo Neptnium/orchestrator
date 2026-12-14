@@ -1,8 +1,11 @@
+import { useQuery } from '@tanstack/react-query';
 import { ResourceRequestCard } from './ResourceRequestCard';
 import type { ResourceRequest, SessionStatus } from '@app/protocol';
 import { useCallback, useMemo, useState } from 'react';
 import type { OpenWorkspaceFile } from '../panels/files/use-open-in-files';
 import { ChatFileLinks } from './file-links';
+import { ChatPullRequestProject } from './PullRequestLink';
+import { sessionQuery } from '../queries';
 import { formatDuration } from '../../../lib/format';
 import { useNow } from '../../../lib/use-now';
 import { cx } from '../../../ui/cx';
@@ -162,6 +165,12 @@ export function ChatTimeline({
   resourceRequests = [],
   canAnswerResourceRequests = false,
 }: ChatTimelineProps) {
+  // Observe the session page's query without asking for the same session again.
+  const { data: projectId = null } = useQuery({
+    ...sessionQuery(sessionId),
+    enabled: false,
+    select: (session) => session.projectId,
+  });
   const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(() => new Set());
   const toggleTurn = useCallback((turnId: string) => {
     setOpenTurns((current) => {
@@ -177,59 +186,61 @@ export function ChatTimeline({
     resourceRequests,
   );
   return (
-    <ChatFileLinks value={onOpenFile}>
-      {live !== undefined && <TimelineAnnouncements {...live} items={timeline.items} />}
-      <ol className="m-0 flex list-none flex-col gap-3 p-0 mobile:gap-3.5">
-        {rows.map((row, index) => {
-          if ('request' in row) {
+    <ChatPullRequestProject value={projectId}>
+      <ChatFileLinks value={onOpenFile}>
+        {live !== undefined && <TimelineAnnouncements {...live} items={timeline.items} />}
+        <ol className="m-0 flex list-none flex-col gap-3 p-0 mobile:gap-3.5">
+          {rows.map((row, index) => {
+            if ('request' in row) {
+              return (
+                <li key={`resource-${row.request.id}`} className="min-w-0">
+                  <ResourceRequestCard
+                    sessionId={sessionId}
+                    request={row.request}
+                    canAnswer={canAnswerResourceRequests}
+                  />
+                </li>
+              );
+            }
+            const { item, head } = row;
             return (
-              <li key={`resource-${row.request.id}`} className="min-w-0">
-                <ResourceRequestCard
+              <li
+                key={item.key}
+                className={cx(
+                  'min-w-0',
+                  item.kind === 'user-message' && index > 0 && 'pt-3',
+                  item.kind === 'tool-group' && 'mobile:-mt-2 mobile:-mb-1.5',
+                )}
+              >
+                <TimelineRow
                   sessionId={sessionId}
-                  request={row.request}
-                  canAnswer={canAnswerResourceRequests}
+                  item={item}
+                  steps={head?.steps}
+                  expanded={head === undefined ? undefined : openTurns.has(head.turnId)}
+                  onToggleTurn={head === undefined ? undefined : toggleTurn}
+                  onReview={item.kind === 'files-changed' ? onReview : undefined}
                 />
               </li>
             );
-          }
-          const { item, head } = row;
-          return (
-            <li
-              key={item.key}
-              className={cx(
-                'min-w-0',
-                item.kind === 'user-message' && index > 0 && 'pt-3',
-                item.kind === 'tool-group' && 'mobile:-mt-2 mobile:-mb-1.5',
-              )}
-            >
-              <TimelineRow
-                sessionId={sessionId}
-                item={item}
-                steps={head?.steps}
-                expanded={head === undefined ? undefined : openTurns.has(head.turnId)}
-                onToggleTurn={head === undefined ? undefined : toggleTurn}
-                onReview={item.kind === 'files-changed' ? onReview : undefined}
+          })}
+          {queued.map((prompt) => (
+            <li key={prompt.commandId} className="min-w-0 pt-3">
+              <QueuedBubble text={prompt.text} />
+            </li>
+          ))}
+          {timeline.activeTurnId !== null && (
+            <li className="min-w-0 pt-1">
+              <TurnActivity
+                waiting={
+                  status === 'waiting_permission' ||
+                  resourceRequests.some(({ state }) => state === 'pending')
+                }
+                startedAt={timeline.activeTurnStartedAt}
               />
             </li>
-          );
-        })}
-        {queued.map((prompt) => (
-          <li key={prompt.commandId} className="min-w-0 pt-3">
-            <QueuedBubble text={prompt.text} />
-          </li>
-        ))}
-        {timeline.activeTurnId !== null && (
-          <li className="min-w-0 pt-1">
-            <TurnActivity
-              waiting={
-                status === 'waiting_permission' ||
-                resourceRequests.some(({ state }) => state === 'pending')
-              }
-              startedAt={timeline.activeTurnStartedAt}
-            />
-          </li>
-        )}
-      </ol>
-    </ChatFileLinks>
+          )}
+        </ol>
+      </ChatFileLinks>
+    </ChatPullRequestProject>
   );
 }
