@@ -145,6 +145,8 @@ describe('sign-in schemas', () => {
     };
     expect(AgentAccountSchema.parse(account)).toEqual(account);
     expect(AgentAccountSchema.safeParse({ ...account, secret: ANTHROPIC_KEY }).success).toBe(false);
+    const signedIn = { ...account, kind: 'cli_login', hint: null, email: 'alex@example.com' };
+    expect(AgentAccountSchema.parse(signedIn)).toEqual(signedIn);
   });
 
   it('reads a sign-in with its address and code', () => {
@@ -213,6 +215,19 @@ describe('sign-in schemas', () => {
       RunnerAgentLoginResultSchema.parse({ outcome: 'failed', failure: 'code_rejected' }),
     ).toEqual({ outcome: 'failed', failure: 'code_rejected' });
     expect(RunnerAgentLoginResultSchema.safeParse({ outcome: 'failed' }).success).toBe(false);
+  });
+
+  it('accepts a CLI success with or without an email and rejects credential fields', () => {
+    const legacy = { outcome: 'succeeded' };
+    const identified = { ...legacy, email: 'alex@example.com' };
+    expect(RunnerAgentLoginResultSchema.parse(legacy)).toEqual(legacy);
+    expect(RunnerAgentLoginResultSchema.parse(identified)).toEqual(identified);
+    expect(RunnerAgentLoginResultSchema.safeParse({ ...legacy, email: 'invalid' }).success).toBe(
+      false,
+    );
+    expect(
+      RunnerAgentLoginResultSchema.safeParse({ ...identified, token: 'fixture' }).success,
+    ).toBe(false);
   });
 });
 

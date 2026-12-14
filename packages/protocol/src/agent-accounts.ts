@@ -194,6 +194,9 @@ export const AgentAccountStatusSchema = z.enum(AGENT_ACCOUNT_STATUSES);
 /** An agent account status, see {@link AGENT_ACCOUNT_STATUSES}. */
 export type AgentAccountStatus = z.infer<typeof AgentAccountStatusSchema>;
 
+/** An email reported by the CLI after it signs in. */
+export const AgentAccountEmailSchema = z.email().max(320);
+
 /**
  * Schema of an agent account as the API lists it. Write-only secrets: no
  * field carries the key or token, only `hint`.
@@ -203,6 +206,8 @@ export const AgentAccountSchema = z.strictObject({
   agent: AgentAccountAgentSchema,
   kind: AgentAccountKindSchema,
   label: AgentAccountLabelSchema,
+  /** Sign-in identity, when reported by the CLI. */
+  email: AgentAccountEmailSchema.optional(),
   /** Masked pasted secret (`sk-ant-api03-…x7Qa`); null for `cli_login`. */
   hint: z.string().max(40).nullable(),
   status: AgentAccountStatusSchema,
@@ -676,7 +681,7 @@ export type RunnerAgentLoginCodeResponse = z.infer<typeof RunnerAgentLoginCodeRe
 
 /** Schema of how a sign-in's CLI ended. */
 export const RunnerAgentLoginResultSchema = z.discriminatedUnion('outcome', [
-  z.strictObject({ outcome: z.literal('succeeded') }),
+  z.strictObject({ outcome: z.literal('succeeded'), email: AgentAccountEmailSchema.optional() }),
   z.strictObject({ outcome: z.literal('failed'), failure: AgentLoginFailureCodeSchema }),
 ]);
 

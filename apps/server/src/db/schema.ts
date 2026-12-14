@@ -821,6 +821,8 @@ export interface AgentAccountsTable {
   hint: string | null;
   /** Whether the CLI of a `cli_login` account signed in at least once. */
   signed_in: Generated<boolean>;
+  /** Identity reported at the last successful CLI sign-in. */
+  email: Generated<string | null>;
   /** A `cli_login` account being removed: its volume is deleted, then the row. */
   removing: Generated<boolean>;
   created_at: GeneratedTimestamp;

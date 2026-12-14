@@ -50,7 +50,7 @@ import { SignInPanel } from './SignInPanel';
  * the settings modal's visual language (SPEC.md "Modal (project
  * settings)"): the sections' navigation on the left, the section on the
  * right with its 20px title. One block per agent: where its sessions take
- * their credential from, the accounts (masked), and the two ways to add one:
+ * their credential from, the accounts and their sign-in identities, and the two ways to add one:
  * sign in with the agent's own CLI, or paste a key or token.
  *
  * @returns The page.
@@ -362,7 +362,7 @@ interface AccountRowProps {
 }
 
 /**
- * One account: its label, what it is, its masked hint, its status, whether
+ * One account: its label, sign-in identity or masked hint, type, status, whether
  * sessions use it, and its actions.
  *
  * @param props - The account and its actions.
@@ -403,6 +403,11 @@ function AccountRow({
           <h4 className="m-0 truncate text-ui font-medium">{account.label}</h4>
           {account.isDefault ? <Pill>Default</Pill> : null}
         </div>
+        {account.kind === 'cli_login' && account.email !== undefined && (
+          <p className="m-0 truncate text-secondary text-ink-3" title={account.email}>
+            {account.email}
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-2 text-secondary text-ink-3">
           {details.map((detail, index) => (
             <span key={index} className="inline-flex items-center">

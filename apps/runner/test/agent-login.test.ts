@@ -27,6 +27,7 @@ const TOKEN = 'test-sign-in-token-0123456789';
 const CODE = 'fakeAuthCode0123#fakeState0123456789';
 const CREDENTIAL = `dummy-credential-${randomUUID()}`;
 const NOISE = `printed-by-the-cli-${randomUUID()}`;
+const EMAIL = 'alex@example.com';
 const FAST: AgentLoginTimings = { urlMs: 3000, verifyMs: 3000, pollMs: 50, deadlineMs: 20_000 };
 
 /** A stand-in for the server's three sign-in routes. */
@@ -138,10 +139,43 @@ function sent(server: FakeLoginServer): string {
   return server.bodies.join('\n');
 }
 
+/** A fixture for the Codex account metadata handshake, without any agent session. */
+function codexIdentityCommand(account: unknown): string[] {
+  const fixture = `
+    const { createInterface } = require('node:readline');
+    const account = JSON.parse(process.argv[1]);
+    let initialized = false;
+    createInterface({ input: process.stdin }).on('line', (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === 'initialized') {
+        initialized = true;
+      } else if (method === 'initialize') {
+        console.log(JSON.stringify({ id, result: {} }));
+      } else if (method === 'account/read' && initialized && params.refreshToken === false) {
+        console.log(JSON.stringify({ id, result: { account } }));
+      } else {
+        process.exit(1);
+      }
+    });
+  `;
+  return [process.execPath, '-e', fixture, JSON.stringify(account)];
+}
+
 describe('sign-in mode', () => {
   it('signs Claude Code in: shows the address, relays the code once, reports success', async () => {
     const { server, config, home } = await setUp('claude-code');
-    const run = runAgentLogin(config, testLog, FAST, cliEnv('claude'));
+    const identityCommand = [
+      process.execPath,
+      '-p',
+      'process.argv[1]',
+      JSON.stringify({
+        loggedIn: true,
+        authMethod: 'claude.ai',
+        email: EMAIL,
+        credential: CREDENTIAL,
+      }),
+    ];
+    const run = runAgentLogin({ ...config, identityCommand }, testLog, FAST, cliEnv('claude'));
     // The user pastes the code once the address is shown.
     await expect.poll(() => server.prompts.length).toBe(1);
     expect(server.prompts[0]).toEqual({
@@ -149,8 +183,8 @@ describe('sign-in mode', () => {
       userCode: null,
     });
     server.code = { state: 'code', code: CODE };
-    await expect(run).resolves.toEqual({ outcome: 'succeeded' });
-    expect(server.results).toEqual([{ outcome: 'succeeded' }]);
+    await expect(run).resolves.toEqual({ outcome: 'succeeded', email: EMAIL });
+    expect(server.results).toEqual([{ outcome: 'succeeded', email: EMAIL }]);
     // The CLI wrote its credential in its home; the runner never read or sent it.
     expect(await readFile(join(home, '.credentials.json'), 'utf8')).toContain(CREDENTIAL);
     expect(sent(server)).not.toContain(CREDENTIAL);
@@ -211,9 +245,15 @@ describe('sign-in mode', () => {
 
   it('signs Codex in with a device code and its own credential file', async () => {
     const { server, config, home } = await setUp('codex');
-    await expect(runAgentLogin(config, testLog, FAST, cliEnv('codex'))).resolves.toEqual({
-      outcome: 'succeeded',
+    const identityCommand = codexIdentityCommand({
+      type: 'chatgpt',
+      email: EMAIL,
+      credential: CREDENTIAL,
     });
+    await expect(
+      runAgentLogin({ ...config, identityCommand }, testLog, FAST, cliEnv('codex')),
+    ).resolves.toEqual({ outcome: 'succeeded', email: EMAIL });
+    expect(server.results).toEqual([{ outcome: 'succeeded', email: EMAIL }]);
     expect(server.prompts).toEqual([
       { url: 'https://auth.openai.com/codex/device', userCode: 'FAKE-C0DE1' },
     ]);
@@ -224,6 +264,22 @@ describe('sign-in mode', () => {
     );
     expect(sent(server)).not.toContain(CREDENTIAL);
   });
+
+  it.each([
+    { type: 'chatgpt', email: null },
+    { type: 'apiKey', email: EMAIL },
+  ])(
+    'reports success without an identity for a Codex account of type $type when no email qualifies',
+    async (account) => {
+      const { server, config } = await setUp('codex');
+      const identityCommand = codexIdentityCommand({ ...account, credential: CREDENTIAL });
+      await expect(
+        runAgentLogin({ ...config, identityCommand }, testLog, FAST, cliEnv('codex')),
+      ).resolves.toEqual({ outcome: 'succeeded' });
+      expect(server.results).toEqual([{ outcome: 'succeeded' }]);
+      expect(sent(server)).not.toContain(CREDENTIAL);
+    },
+  );
 
   it('reports a Codex device code that was refused', async () => {
     const { server, config } = await setUp('codex');
