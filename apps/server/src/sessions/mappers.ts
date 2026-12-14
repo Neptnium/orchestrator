@@ -96,6 +96,7 @@ export function toSessionDetail(
 ): SessionDetail {
   return {
     ...toSessionSummary(session),
+    modelGatewayApi: session.model_gateway_api,
     sandbox: sandbox === undefined ? null : toSandboxSummary(sandbox),
   };
 }

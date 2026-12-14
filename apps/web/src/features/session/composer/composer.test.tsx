@@ -23,6 +23,8 @@ import {
   workerBySlug,
   type MockResponse,
 } from '../../../../test/fixtures/v2';
+import { json } from '../../../../test/fixtures/v2/responses';
+import { claudeKeyAccount } from '../../agent-accounts/fixtures';
 import { SessionComposer } from './SessionComposer';
 import type { Uploader } from './use-attachment-drafts';
 
@@ -501,6 +503,57 @@ function queueStrip(): HTMLElement | null {
 }
 
 describe('composer on a session page', () => {
+  it.each([
+    ['opencode', 'anthropic'],
+    ['aider', 'openai'],
+  ] as const)(
+    'offers only %s keys matching the session’s %s gateway on the default model',
+    async (driver, modelGatewayApi) => {
+      const { detail, events } = composerSessionBySlug('composer-codex');
+      const organizationId = fixtureId(24, 1);
+      const session = {
+        ...detail,
+        driver,
+        model: null,
+        accountId: null,
+        accountOrganizationId: organizationId,
+        accountSwitchable: true,
+        modelGatewayApi,
+      };
+      const accounts = (['anthropic', 'openai'] as const).map((provider, index) => ({
+        ...claudeKeyAccount,
+        id: fixtureId(80, index + 10),
+        agent: driver,
+        provider,
+        label: `${provider} account`,
+        hint: null,
+        isDefault: false,
+        source: 'personal',
+      }));
+      await renderApp({
+        route: routeOf('composer-codex'),
+        streams: { [session.id]: { status: session, events: [...events] } },
+        respond: ({ method, pathname }) => {
+          if (method === 'GET' && pathname === `/api/sessions/${session.id}`)
+            return json(200, session);
+          if (
+            method === 'GET' &&
+            pathname === `/api/organizations/${organizationId}/agent-accounts/options`
+          )
+            return json(200, { accounts });
+          return undefined;
+        },
+      });
+      click(await waitFor(() => named<HTMLButtonElement>('button', 'Account')));
+      const items = await waitFor(() => {
+        const options = Array.from(document.querySelectorAll('[role="menuitemradio"]'));
+        return options.length > 0 ? options : undefined;
+      });
+      expect(items).toHaveLength(1);
+      expect(items[0]?.textContent).toContain(`${modelGatewayApi} account`);
+    },
+  );
+
   it('keeps queue replay quiet even when the last replay batch includes a live turn', async () => {
     const { detail, events } = composerSessionBySlug('composer-queued');
     const firstQueued = fixtureId(4, 2012);

@@ -39,6 +39,7 @@ import { CueErrorCodeSchema } from './cues.js';
 import { EnvironmentErrorCodeSchema, RunnerEnvironmentErrorCodeSchema } from './environment.js';
 import { SessionEventSchema } from './events.js';
 import { GitCredentialErrorCodeSchema } from './git.js';
+import { ModelGatewayApiSchema } from './model-gateway.js';
 import {
   CurrentOrganizationSchema,
   OrganizationErrorCodeSchema,
@@ -308,6 +309,8 @@ export type SessionSummary = z.infer<typeof SessionSummarySchema>;
 /** Schema of `GET /api/sessions/:id`: a session with its sandbox. */
 export const SessionDetailSchema = SessionSummarySchema.extend({
   accountSwitchable: z.boolean().optional(),
+  /** The gateway API chosen for the session, including when it uses the default model. */
+  modelGatewayApi: ModelGatewayApiSchema.nullable().optional(),
   sandbox: SandboxSummarySchema.nullable(),
   resourceRequests: z.array(ResourceRequestSchema).optional(),
 });

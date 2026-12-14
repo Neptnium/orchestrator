@@ -238,6 +238,7 @@ describe('the accounts', () => {
               email: 'member@example.com',
               role: 'member',
               joinedAt: subscription.createdAt,
+              disabled: false,
             },
           ]);
       },
@@ -289,6 +290,23 @@ describe('the accounts', () => {
 });
 
 describe('pasting a key or token', () => {
+  it('shows the server’s account limit on the paste form', async () => {
+    const message =
+      'The limit is 50 personal agent accounts. Remove an account before adding another.';
+    await openPage({
+      respond: ({ method, pathname }) =>
+        method === 'POST' && pathname === AGENT_ACCOUNTS_API_PATH
+          ? json(409, { code: 'limit_reached', message, statusCode: 409 })
+          : undefined,
+    });
+    const claude = section('Claude Code');
+    const input = claude.querySelector<HTMLInputElement>('input[type="password"]');
+    if (input === null) throw new Error('No field');
+    typeInto(input, ANTHROPIC_KEY);
+    click(buttonIn(claude, 'Save'));
+    await waitFor(() => hasText(message, claude));
+  });
+
   it('checks the format first and never sends a text that is not a key', async () => {
     const app = await openPage();
     const claude = section('Claude Code');

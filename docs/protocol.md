@@ -2011,6 +2011,9 @@ deployment's id is available in `GET /api/auth/me` and organization
 discovery. Creation, deletion, switching, leaving and membership-only
 removal have no API routes.
 
+An `OrganizationMember` includes a `disabled` boolean. A user deactivated
+through SCIM stays in the list with their stored role and `disabled: true`.
+
 Errors are `OrganizationApiError` bodies (the API error, `code`, and
 `requiredRole` for `role_required`):
 
@@ -5057,6 +5060,11 @@ for all members. Only the owner (or organization owners and admins for
 organization accounts) can manage access. The API never replies with an
 unmasked key, token or CLI credential.
 
+Each user can store up to 50 personal agent accounts. The organization can
+store up to 200 organization accounts. Each limit counts all account kinds,
+including accounts awaiting cleanup. Adding a key, token or new CLI account
+at capacity returns 409 `limit_reached` with the applicable limit.
+
 **Session selection.** Session creation, orchestrator startup and manual
 review requests accept optional `accountId`. Automation definitions can set
 `agent.accountId`. Omit the selection to resolve the session owner's default
@@ -5069,7 +5077,9 @@ new session.
 
 `PUT /api/sessions/:id/agent-account { accountId }` switches an idle,
 gateway-backed session to another API key for the same agent. Null resolves
-the current default. A session must finish its queued turns before switching.
+the current default. Session detail includes `modelGatewayApi`, the chosen
+gateway API or null, so clients can offer matching keys even on the default
+model. A session must finish its queued turns before switching.
 A CLI sign-in uses a volume selected when provisioning the sandbox, so a change
 of login requires a new sandbox. `GET /api/drivers` accepts optional
 `organizationId` and `accountId` to return the selected account's model

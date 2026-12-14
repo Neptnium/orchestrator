@@ -7,6 +7,7 @@ import {
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
+import { Pill } from '../../ui/Pill';
 import { authKeys, meQuery } from '../auth/queries';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { FieldMessage } from '../project-settings/layout';
@@ -84,6 +85,7 @@ export function Members({ organization, actor }: OrganizationSettingsProps) {
                   <div className="text-secondary text-ink-3">
                     {roleLabels[member.role]}
                     {locked && ' · Last owner'}
+                    {member.disabled && <Pill className="ml-2 align-middle">Disabled</Pill>}
                   </div>
                 </div>
                 <MemberControls

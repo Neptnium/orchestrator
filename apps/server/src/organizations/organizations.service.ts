@@ -110,7 +110,13 @@ export class OrganizationsService {
     const rows = await this.db
       .selectFrom('organization_members as membership')
       .innerJoin('users', 'users.id', 'membership.user_id')
-      .select(['membership.user_id', 'membership.role', 'membership.created_at', 'users.email'])
+      .select([
+        'membership.user_id',
+        'membership.role',
+        'membership.created_at',
+        'users.email',
+        'users.disabled_at',
+      ])
       .where('membership.organization_id', '=', resourceId(id))
       .orderBy(
         sql`case membership.role when 'owner' then 0 when 'admin' then 1 when 'member' then 2 else 3 end`,
@@ -174,7 +180,13 @@ export class OrganizationsService {
     const member = await tx
       .selectFrom('organization_members as membership')
       .innerJoin('users', 'users.id', 'membership.user_id')
-      .select(['membership.user_id', 'membership.role', 'membership.created_at', 'users.email'])
+      .select([
+        'membership.user_id',
+        'membership.role',
+        'membership.created_at',
+        'users.email',
+        'users.disabled_at',
+      ])
       .where('membership.organization_id', '=', id)
       .where('membership.user_id', '=', resourceId(userId))
       .executeTakeFirst();
@@ -245,11 +257,13 @@ function toMember(row: {
   email: string;
   role: OrganizationRole;
   created_at: Date;
+  disabled_at: Date | null;
 }): OrganizationMember {
   return {
     userId: row.user_id,
     email: row.email,
     role: row.role,
     joinedAt: row.created_at.toISOString(),
+    disabled: row.disabled_at !== null,
   };
 }

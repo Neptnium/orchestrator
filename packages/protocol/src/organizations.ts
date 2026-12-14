@@ -213,6 +213,8 @@ export const OrganizationMemberSchema = z.object({
   email: z.string(),
   role: OrganizationRoleSchema,
   joinedAt: TimestampSchema,
+  /** Whether the user account is disabled while retaining its stored membership. */
+  disabled: z.boolean().default(false),
 });
 
 /** A member of an organization. */

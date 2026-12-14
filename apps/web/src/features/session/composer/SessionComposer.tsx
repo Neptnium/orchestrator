@@ -324,6 +324,7 @@ export function SessionComposer({
               <AccountPicker
                 driver={driver}
                 model={session.model}
+                modelGatewayApi={session.modelGatewayApi}
                 organizationId={session.accountOrganizationId}
                 value={session.accountId}
                 onChange={(id) => {
