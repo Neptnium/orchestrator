@@ -1276,7 +1276,8 @@ export const EnsureOrchestratorRequestSchema = z.object({
   accountId: IdSchema.nullable().optional(),
   /** When set, refuses to start a different conversation after a concurrent Clear. */
   sessionId: IdSchema.optional(),
-  driver: AgentDriverIdSchema.default('fake'),
+  /** Omit to use the project's resolved orchestrator agent. */
+  driver: AgentDriverIdSchema.optional(),
   /** Model; null or absent: the driver's default. */
   model: ModelIdSchema.nullish().transform((value) => value ?? null),
   /** Effort; null or absent: the default. */

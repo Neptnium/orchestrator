@@ -132,7 +132,8 @@ export const ProfileUpdateSchema = z.strictObject({ displayName: profileDisplayN
  * {@link sessionSlug}); `title` is what lists show, the name when null. With
  * a `projectId`, the session clones the project's repository: `repoUrl` must
  * then be absent or equal to it. `parentSessionId` is the orchestrator that
- * spawned the session.
+ * spawned the session. A standalone request defaults to the fake driver when
+ * omitted. When fake is disabled, choose a driver from `GET /api/drivers`.
  */
 export const CreateSessionRequestSchema = z.object({
   name: z.string().trim().min(1).max(MAX_SESSION_NAME_LENGTH),

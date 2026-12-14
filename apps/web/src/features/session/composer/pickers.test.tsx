@@ -231,7 +231,8 @@ describe('model picker', () => {
       />,
     );
     expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Opus 5.5, effort Xhigh');
-    expect(pill().textContent).toBe('COpus 5.5Xhigh');
+    expect(pill().querySelector('svg[aria-hidden="true"] path')).not.toBeNull();
+    expect(pill().textContent).toBe('Opus 5.5Xhigh');
     click(pill());
     click(byName('[role="option"]', 'Fable 5.2'));
     expect(onChange).toHaveBeenLastCalledWith({

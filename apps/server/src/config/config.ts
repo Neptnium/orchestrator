@@ -265,6 +265,7 @@ const ConfigSchema = z.object({
     .default(4),
   ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),
   ORCH_RUNNER_SERVER_URL: optional(z.string()),
+  ORCH_FAKE_AGENT_ENABLED: bool.optional(),
   ORCH_AGENT_EXECUTION_MODE: AgentExecutionModeSchema.default('in_sandbox'),
   ORCH_AGENT_HOST_TOKEN: optional(z.string().min(32)),
   ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: bool.default(false),
@@ -529,6 +530,8 @@ export interface AppConfig {
    * to another server.
    */
   internalUrl: string | null;
+  /** Offer the fake driver for new sessions. */
+  fakeAgentEnabled: boolean;
   /** Default agent location and the deployment-only host service bearer. */
   agentHost: { defaultMode: AgentExecutionMode; token: string | null; claude: boolean };
   /** Sandbox settings. */
@@ -878,6 +881,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     streamLimits: { perUser: c.ORCH_MAX_USER_STREAMS, perToken: c.ORCH_MAX_TOKEN_STREAMS },
     instanceId: c.ORCH_INSTANCE_ID,
     internalUrl: c.ORCH_INTERNAL_URL ?? null,
+    fakeAgentEnabled: c.ORCH_FAKE_AGENT_ENABLED ?? env.NODE_ENV !== 'production',
     agentHost: {
       defaultMode: c.ORCH_AGENT_EXECUTION_MODE,
       token: c.ORCH_AGENT_HOST_TOKEN ?? null,

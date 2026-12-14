@@ -18,6 +18,7 @@ import {
   MAX_ORCHESTRATOR_OUTPUT_CHARS,
   MAX_ORCHESTRATOR_OUTPUT_EVENTS,
   MAX_ORCHESTRATOR_REQUESTS_IN_FLIGHT,
+  NO_AVAILABLE_ROLE_AGENT,
   type OrchestratorHome,
   OrchestratorHomeSchema,
   type OrchestratorToolOp,
@@ -295,6 +296,62 @@ function creation(overrides: Partial<CreateWorker> = {}): CreateWorker {
     ...overrides,
   };
 }
+
+it.each([
+  { gatewayOnly: 'false', expected: 'starts the orchestrator and its worker with Codex' },
+  { gatewayOnly: 'true', expected: 'explains how to configure a role when no driver can run' },
+])('$expected when Fake is off', async ({ gatewayOnly }) => {
+  const isolated = await createTestDatabase();
+  const image = 'test-role-agent-runner';
+  const configuration = testConfig(isolated.url, {
+    ORCH_FAKE_AGENT_ENABLED: 'false',
+    ORCH_MODEL_GATEWAY_ONLY: gatewayOnly,
+    ORCH_SANDBOX_AGENTS_IMAGE: image,
+    ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: image,
+  });
+  const stub = new StubSandboxProvider();
+  const running = await startTestServer(configuration, stub);
+  try {
+    const client = new ApiClient(running.url);
+    await client.login();
+    const project = await createProject({}, client);
+    const path = homePath(project.id);
+    const reserved = await client.json<OrchestratorHome>('POST', `${path}/open`, {});
+    if (gatewayOnly === 'true') {
+      const response = await client.request('POST', path, { sessionId: reserved.session?.id });
+      expect(response.status).toBe(409);
+      expect(await response.text()).toContain(NO_AVAILABLE_ROLE_AGENT);
+      return;
+    }
+    const home = await client.json<OrchestratorHome>('POST', path, {
+      sessionId: reserved.session?.id,
+    });
+    expect(home.session?.id).toBe(reserved.session?.id);
+    expect(home.session?.driver).toBe('codex');
+    const sessionId = home.session?.id ?? '';
+    const sandboxId = home.session?.sandboxId ?? '';
+    await waitForSandboxStart(client, sessionId);
+    const runner = new FakeRunner(running.url, sandboxId, stub.tokenOf(sandboxId));
+    try {
+      await runner.connect([], CAPABILITIES);
+      const command = await runner.nextCommand('session.attach');
+      expect(command.driver).toBe('codex');
+      const lead = new Attached(runner, sessionId, command);
+      await lead.emit(ready[0]!, {
+        type: 'session.ready',
+        payload: { workdir: '/data/workspace', driver: 'codex', runnerVersion: 't' },
+      });
+      const worker = okOf(await lead.ask(creation()), 'create_worker').worker;
+      expect((await detailOf(worker.sessionId, client)).driver).toBe('codex');
+    } finally {
+      await runner.close();
+    }
+  } finally {
+    await running.close();
+    await isolated.drop();
+    await rm(configuration.blob.dir, { recursive: true, force: true });
+  }
+});
 
 async function spawn(
   lead: Attached,

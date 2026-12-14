@@ -23,6 +23,12 @@ The `multi` profile adds the services of [Several servers](#several-servers)
 (`redis`, `minio`, `minio-init`, `socket-proxy-b`, `server-b`, `lb`) and the
 `minio-data` volume, with the same labels.
 
+Set `ORCH_FAKE_AGENT_ENABLED=true` to offer the fake agent for new sessions.
+Compose and Helm default to `false`. For Helm, set `server.fakeAgentEnabled=true`.
+When running the server directly, the setting defaults to `true` unless
+`NODE_ENV=production`. The end-to-end stack explicitly enables it.
+Existing fake sessions remain readable when the setting is off.
+
 ## Sandbox resources
 
 Each sandbox is one container and one named volume:

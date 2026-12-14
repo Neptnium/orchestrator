@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  DEFAULT_APPROVAL_MODE,
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
   ProjectSchema,
   type Project,
@@ -261,6 +262,43 @@ function topBarLink(): HTMLAnchorElement | null {
 }
 
 describe('orchestrator home', () => {
+  it('uses the available catalog driver when the project default is Fake and Fake is off', async () => {
+    const app = await renderApp({
+      route: ROUTE,
+      respond: (request) => {
+        if (request.pathname === `/api/projects/${project.id}/drivers`) {
+          return json(200, [
+            { id: 'claude-code', available: false, reason: 'Connect an account' },
+            { id: 'codex', available: true, reason: null },
+          ]);
+        }
+        if (request.method === 'POST' && request.pathname === HOME_PATH) {
+          return json(201, {
+            ...startedHome,
+            session: {
+              ...startedHome.session,
+              driver: 'codex',
+              model: null,
+              effort: null,
+              approvalMode: DEFAULT_APPROVAL_MODE,
+            },
+          });
+        }
+        return undefined;
+      },
+    });
+    await waitFor(() =>
+      Array.from(document.querySelectorAll('main button')).find((button) =>
+        button.getAttribute('aria-label')?.startsWith('Model: Codex,'),
+      ),
+    );
+    expect(named('main button', DEFAULT_AGENT_PILL)).toBeNull();
+    typeInto(await waitFor(messageBox), PROMPT);
+    click(named<HTMLButtonElement>('main button', 'Send')!);
+    await waitFor(() => promptBodies(app).length === 1);
+    expect(ensureBodies(app)).toEqual([{ sessionId: STARTED_ORCHESTRATOR_ID }]);
+  });
+
   it('shows the suggestions, and a suggestion fills the composer without sending', async () => {
     const { requests } = await renderApp({ route: ROUTE });
     await waitFor(() => hasText('What do you want to work on?'));

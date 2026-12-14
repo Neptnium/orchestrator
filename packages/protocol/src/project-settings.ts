@@ -62,8 +62,8 @@ export const RoleAgentSchema = z.object({
 export type RoleAgent = z.infer<typeof RoleAgentSchema>;
 
 /**
- * Agent of a role whose project never chose one, and of every session
- * without project: what a session got before project settings existed.
+ * Legacy agent settings for an unset role and standalone sessions. A server
+ * that disables Fake resolves unset project roles against the caller's catalog.
  */
 export const FALLBACK_ROLE_AGENT: Readonly<RoleAgent> = {
   driver: 'fake',
@@ -71,6 +71,10 @@ export const FALLBACK_ROLE_AGENT: Readonly<RoleAgent> = {
   effort: null,
   approvalMode: DEFAULT_APPROVAL_MODE,
 };
+
+/** Guidance when an unset role has no usable agent. */
+export const NO_AVAILABLE_ROLE_AGENT =
+  'No agent is available for this role. Connect an agent account or choose the role’s agent in Project settings.';
 
 /**
  * Schema of the agents of a project, one per role.
@@ -260,6 +264,32 @@ export function projectRoleAgent(settings: ProjectSettings | null, role: Session
 }
 
 /**
+ * Resolves a disabled Fake role against the catalog in its advertised order.
+ * @param agent - The role's saved or default settings.
+ * @param catalog - The caller's driver choices.
+ * @returns The role agent, or undefined if Fake is off and no driver is available.
+ */
+export function catalogRoleAgent(
+  agent: RoleAgent,
+  catalog: readonly DriverInfo[],
+): RoleAgent | undefined {
+  if (agent.driver !== 'fake' || catalog.some(({ id }) => id === 'fake')) return agent;
+  const first = catalog.find(
+    ({ available, models, explicitModelRequired }) =>
+      available && (!explicitModelRequired || models.length > 0),
+  );
+  return first === undefined
+    ? undefined
+    : resolveSessionAgent(
+        {
+          driver: first.id,
+          model: first.explicitModelRequired ? (first.models[0]?.id ?? null) : null,
+        },
+        agent,
+      );
+}
+
+/**
  * Schema of the agent choices a new session makes for itself; an absent
  * field inherits the project's agent for the session's role.
  *
@@ -322,7 +352,7 @@ export interface ParsedAgentFields {
   /** Parsed account selection. */
   accountId?: string | null | undefined;
   /** Parsed driver. */
-  driver: RoleAgent['driver'];
+  driver?: RoleAgent['driver'] | undefined;
   /** Parsed model. */
   model: RoleAgent['model'];
   /** Parsed effort. */
@@ -338,8 +368,7 @@ const AGENT_FIELDS = ['accountId', 'driver', 'model', 'effort', 'approvalMode'] 
  * Keeps, from a parsed creation body, the agent fields its raw JSON holds.
  *
  * @remarks
- * `CreateSessionRequestSchema` and `EnsureOrchestratorRequestSchema` fill
- * absent fields with their defaults, so the parsed body cannot tell "not
+ * Creation schemas can fill absent fields with their defaults, so the parsed body cannot tell "not
  * chosen" from a choice equal to the default. The raw body can: a key that
  * is present (even `null`) is a choice. The server passes the result to
  * {@link resolveSessionAgent}.
