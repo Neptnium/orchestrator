@@ -190,6 +190,7 @@ describe('the accounts', () => {
     expect(hasText('Sessions use Anthropic API key.', claude)).toBe(true);
     const rows = claude.querySelectorAll('ul[aria-label="Claude Code accounts"] > li');
     expect(rows).toHaveLength(1);
+    expect(rows[0]?.querySelector('svg[role="img"][aria-label="Claude Code"]')).not.toBeNull();
     expect(hasText('sk-ant-api03-…x7Qa', claude)).toBe(true);
     expect(hasText('Default', claude)).toBe(true);
     expect(hasText('Ready', claude)).toBe(true);
@@ -198,6 +199,7 @@ describe('the accounts', () => {
     // Both ways to add one, with what each means.
     for (const name of ['Claude Code', 'Codex']) {
       const block = section(name);
+      expect(block.querySelector(`h4 svg[role="img"][aria-label="${name}"]`)).not.toBeNull();
       expect(hasText('Paste a key or token', block)).toBe(true);
       expect(hasText('this app never reads', block)).toBe(true);
     }

@@ -1,3 +1,4 @@
+import { AgentLogo } from '../components/AgentLogo';
 import { AGENT_LABELS, type AgentKind } from './agents';
 import { cx } from './cx';
 import { Icon } from './Icon';
@@ -6,27 +7,23 @@ import { Icon } from './Icon';
 export type AgentBadgeSize = 18 | 22 | 28;
 
 /** Box, monogram font sizes and orchestrator icon size for each badge size. */
-const SIZES: Record<AgentBadgeSize, { box: string; letter: string; prompt: string; icon: number }> =
-  {
-    18: {
-      box: 'size-[18px] rounded-[5px]',
-      letter: 'text-[11px]',
-      prompt: 'text-[10px]',
-      icon: 12,
-    },
-    22: {
-      box: 'size-[22px] rounded-[6px]',
-      letter: 'text-[13px]',
-      prompt: 'text-[12px]',
-      icon: 14,
-    },
-    28: {
-      box: 'size-[28px] rounded-[7px]',
-      letter: 'text-[16px]',
-      prompt: 'text-[14px]',
-      icon: 17,
-    },
-  };
+const SIZES: Record<AgentBadgeSize, { box: string; letter: string; icon: number }> = {
+  18: {
+    box: 'size-[18px] rounded-[5px]',
+    letter: 'text-[11px]',
+    icon: 12,
+  },
+  22: {
+    box: 'size-[22px] rounded-[6px]',
+    letter: 'text-[13px]',
+    icon: 14,
+  },
+  28: {
+    box: 'size-[28px] rounded-[7px]',
+    letter: 'text-[16px]',
+    icon: 17,
+  },
+};
 
 /** Props of {@link AgentBadge}. */
 export interface AgentBadgeProps {
@@ -44,10 +41,7 @@ export interface AgentBadgeProps {
 }
 
 /**
- * Monogram tile of an agent (never the vendor's logo): `C` for Claude Code,
- * `>_` for Codex, the tree icon for the orchestrator, and a neutral `F` for
- * the fake driver (surface-3 tile, ink-2 letter, line-strong inner border;
- * derived from the tokens, SPEC.md has no fake badge).
+ * A compact agent tile with the product mark, the role icon or a monogram.
  *
  * @param props - Agent, size and whether it is decorative.
  * @returns The badge.
@@ -64,21 +58,17 @@ export function AgentBadge({ agent, size = 18, decorative = false, className }: 
   );
   switch (agent) {
     case 'claude-code':
-      return (
-        <span
-          {...a11y}
-          className={cx(base, dims.letter, 'bg-agent-claude font-ui text-agent-claude-ink')}
-        >
-          C
-        </span>
-      );
     case 'codex':
       return (
         <span
-          {...a11y}
-          className={cx(base, dims.prompt, 'bg-agent-codex font-code text-agent-codex-ink')}
+          className={cx(
+            base,
+            agent === 'claude-code'
+              ? 'bg-agent-claude text-agent-claude-ink'
+              : 'bg-agent-codex text-agent-codex-ink',
+          )}
         >
-          &gt;_
+          <AgentLogo agent={agent} size={dims.icon} decorative={decorative} />
         </span>
       );
     case 'orchestrator':
@@ -97,7 +87,11 @@ export function AgentBadge({ agent, size = 18, decorative = false, className }: 
             'bg-surface-3 font-ui text-ink-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]',
           )}
         >
-          {AGENT_LABELS[agent][0]}
+          {agent === 'fake' ? (
+            <Icon name="flask" size={dims.icon} strokeWidth={2} />
+          ) : (
+            AGENT_LABELS[agent][0]
+          )}
         </span>
       );
   }

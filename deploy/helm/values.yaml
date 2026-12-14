@@ -3,6 +3,8 @@ server:
   image: ''
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
+  # Enable the fake agent for new sessions in development or testing.
+  fakeAgentEnabled: false
   # Optional environment settings and credentials, keyed by environment variable name.
   existingSecret: ''
   # Defaults to the ingress origin when ingress is enabled.

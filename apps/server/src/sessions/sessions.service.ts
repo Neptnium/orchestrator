@@ -40,6 +40,7 @@ import {
   usesModelProvider,
   type EventPayload,
   type EventsPage,
+  type AgentDriverId,
   AgentDriverIdSchema,
   type AgentExecutionMode,
   GitBranchNameSchema,
@@ -391,6 +392,7 @@ export class SessionsService {
     const repoUrl = project?.repo_url ?? request.repoUrl;
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, request.role, choice);
+    this.requireNewSessionDriver(agent.driver);
     const { policies, executionMode } = await this.checkStartPolicy(tx, project, agent);
     const scope =
       project === null
@@ -624,6 +626,7 @@ export class SessionsService {
             }
           : choice,
       );
+    if (!restart) this.requireNewSessionDriver(agent.driver);
     const { policies, executionMode } = await this.checkStartPolicy(
       tx,
       project,
@@ -692,6 +695,14 @@ export class SessionsService {
       conversationContext: restart ? await readRestartContext(tx, current.id) : undefined,
     });
     return sandboxId;
+  }
+
+  private requireNewSessionDriver(driver: AgentDriverId): void {
+    if (driver === 'fake' && !this.config.fakeAgentEnabled) {
+      throw new ConflictException(
+        'The fake agent is disabled on this server. Choose another agent.',
+      );
+    }
   }
 
   private async checkStartPolicy(

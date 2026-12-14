@@ -1,6 +1,7 @@
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { SettingsGroup } from '../instance-settings/SettingsGroup';
 import { SettingsRow } from '../../ui/SettingsRow';
+import { AgentBadge } from '../../ui/AgentBadge';
 import {
   AGENT_ACCOUNT_AGENTS,
   AgentLoginAgentSchema,
@@ -396,6 +397,7 @@ function AccountRow({
   }
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line px-4 py-3">
+      <AgentBadge agent={account.agent} size={22} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex items-center gap-2">
           <h4 className="m-0 truncate text-ui font-medium">{account.label}</h4>

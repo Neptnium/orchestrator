@@ -238,7 +238,7 @@ export function sandboxImageForDriver(config: AppConfig, driver: AgentDriverId):
  * @param scope - Organization and member for this operation. Defaults to the member’s current organization.
  * @param accountId - Optional account whose model catalog is requested.
  * @param routingOrganizationId - Project tenant for model routing.
- * @returns One entry per known driver.
+ * @returns One entry per driver offered for new sessions.
  */
 export async function readDriverCatalog(
   db: DbOrTx,
@@ -270,17 +270,17 @@ export async function readDriverCatalog(
             options.map((account) => account.id),
           )
           .execute();
-  return (
-    await driverAvailabilityFor(
-      db,
-      config,
-      userId,
-      resolvedScope,
-      accountId,
-      true,
-      routingOrganizationId,
-    )
-  ).map((driver) => {
+  const drivers = await driverAvailabilityFor(
+    db,
+    config,
+    userId,
+    resolvedScope,
+    accountId,
+    true,
+    routingOrganizationId,
+  );
+  const offered = drivers.filter(({ id }) => config.fakeAgentEnabled || id !== 'fake');
+  return offered.map((driver) => {
     if (usesModelProvider(driver.id)) {
       const models = new Map(driver.models.map((model) => [model.id, model]));
       let reported = false;

@@ -49,6 +49,7 @@ reject() {
 }
 
 reject external database.url=inline-value 'additional properties'
+reject external server.fakeAgentEnabled=invalid /server/fakeAgentEnabled
 reject external sandbox.enabled=true 'sandbox.image must name the sandbox image'
 reject external ingress.enabled=true /ingress/host
 reject bundled postgresql.auth.existingSecret= /postgresql/auth/existingSecret
