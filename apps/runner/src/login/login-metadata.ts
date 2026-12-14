@@ -27,7 +27,11 @@ const REQUEST_TIMEOUT_MS = 5_000;
 const MODEL_LOOKUP_TIMEOUT_MS = 10_000;
 const CLIENT_INFO = { name: 'agent-login', version: RUNNER_VERSION };
 
-type LoginMetadata = Omit<Extract<RunnerAgentLoginResult, { outcome: 'succeeded' }>, 'outcome'>;
+/** Optional account identity and model catalog reported after a successful CLI sign-in. */
+export type LoginMetadata = Omit<
+  Extract<RunnerAgentLoginResult, { outcome: 'succeeded' }>,
+  'outcome'
+>;
 
 const ClaudeStatusSchema = z.object({
   loggedIn: z.literal(true),
