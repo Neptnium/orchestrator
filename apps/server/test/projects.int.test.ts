@@ -11,6 +11,7 @@ import {
   defaultProjectColor,
   type EventBody,
   type Me,
+  type OrchestratorHome,
   type Project,
   type ProjectRepository,
   ProjectSchema,
@@ -437,6 +438,36 @@ describe('projects API', () => {
 });
 
 describe('sessions in projects', () => {
+  it('refreshes a dormant orchestrator checkout when first started after a primary change', async () => {
+    const project = await createProject({ defaultBranch: 'main' });
+    const home = `/api/projects/${project.id}/orchestrator`;
+    const opened = await api.json<OrchestratorHome>('POST', `${home}/open`, {});
+    const dormant = opened.session;
+    if (dormant === null) throw new Error('Expected the reserved orchestrator');
+    expect(dormant).toMatchObject({ sandboxId: null, lastSeq: 0 });
+
+    const repositoriesPath = `/api/projects/${project.id}/repositories`;
+    const backend = 'https://example.com/acme/backend.git';
+    const added = await api.json<ProjectRepository>('POST', repositoriesPath, {
+      repoUrl: backend,
+      defaultBranch: 'trunk',
+    });
+    await api.json('PATCH', `${repositoriesPath}/${added.id}`, { primary: true });
+    const started = await api.json<OrchestratorHome>('POST', home, {});
+    expect(started.session?.id).toBe(dormant.id);
+
+    const repositories = await api.json<ProjectRepository[]>('GET', repositoriesPath);
+    const saved = await db
+      .selectFrom('sessions')
+      .select(['repo_url', 'repository_snapshot'])
+      .where('id', '=', dormant.id)
+      .executeTakeFirstOrThrow();
+    expect(saved).toEqual({ repo_url: backend, repository_snapshot: repositories });
+    const detail = await api.json<SessionDetail>('GET', `/api/sessions/${dormant.id}`);
+    const { command } = await attach(detail);
+    expect(command.repoUrl).toBe(backend);
+  });
+
   it('clones the project repository, names worker branches uniquely, stores the settings', async () => {
     const project = await createProject({ branchPrefix: 'orch' });
     const first = await createSession({

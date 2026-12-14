@@ -632,6 +632,8 @@ export class SessionsService {
     if (current.project_id === null) throw new Error('Orchestrator conversation has no project');
     const project = await this.lockProject(tx, actor, current.project_id);
     const restart = current.last_seq > 0;
+    const repoUrl = restart ? current.repo_url : project.repo_url;
+    const repositories = restart ? [] : await projectRepositories(tx, project.id);
     if (BigInt(current.history_bytes) >= BigInt(this.config.history.maxSessionBytes)) {
       throw new ConflictException(
         'This conversation reached its history limit. Clear it to start again.',
@@ -693,6 +695,8 @@ export class SessionsService {
         ...(restart
           ? {}
           : {
+              repo_url: repoUrl,
+              repository_snapshot: repositories.length === 0 ? null : JSON.stringify(repositories),
               status: 'provisioning',
               activity: INITIAL_SESSION_ACTIVITY,
               automation: JSON.stringify(automation),
@@ -705,7 +709,7 @@ export class SessionsService {
       sessionId: current.id,
       sandboxId,
       name: current.name,
-      repoUrl: current.repo_url,
+      repoUrl,
       agent,
       fields,
       executionMode,

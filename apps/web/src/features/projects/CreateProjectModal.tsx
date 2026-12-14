@@ -99,6 +99,7 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
   const [pickedColor, setPickedColor] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<ProjectVisibility>('public');
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
+  const [repositoryErrorId, setRepositoryErrorId] = useState<number>();
   const color = pickedColor ?? defaultProjectColor(name.trim());
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -121,9 +122,14 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
           next[field as Field] = FIELD_ERRORS[field as Field];
         }
       }
+      const repositoryIndex = parsed.error.issues.find(({ path }) => path[0] === 'repositories')
+        ?.path[1];
       const form = event.currentTarget;
       flushSync(() => {
         setErrors(next);
+        setRepositoryErrorId(
+          typeof repositoryIndex === 'number' ? repositories[repositoryIndex]?.id : primaryId,
+        );
       });
       form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
       return;
@@ -199,7 +205,7 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
               draft={draft}
               options={options}
               disabled={mutation.isPending}
-              error={id === primaryId ? errors.repositories : undefined}
+              error={id === repositoryErrorId ? errors.repositories : undefined}
               onChange={(value) => {
                 setRepositories((rows) =>
                   rows.map((row) => (row.id === id ? { id, draft: value } : row)),

@@ -443,8 +443,8 @@ export interface SessionsTable {
   /** Organization agent instructions captured when this session first starts. */
   agent_instructions: Generated<string>;
   repo_url: string | null;
-  /** Repository list captured at creation; null for historical and project-less sessions. */
-  repository_snapshot: ColumnType<ProjectRepository[] | null, string | undefined, never>;
+  /** Repository list captured at creation or a dormant orchestrator's first start. */
+  repository_snapshot: ColumnType<ProjectRepository[] | null, string | undefined, string | null>;
   model: Generated<string | null>;
   model_gateway_api: Generated<ModelGatewayApi | null>;
   effort: Generated<AgentEffort | null>;

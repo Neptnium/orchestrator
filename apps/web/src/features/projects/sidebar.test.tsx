@@ -584,6 +584,25 @@ describe('creating', () => {
     });
   });
 
+  it('places a repository validation error on the invalid secondary checkout', async () => {
+    await renderApp({ route: '/' });
+    click(await waitFor(() => named<HTMLButtonElement>('nav button', 'Add project')));
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
+    typeInto(field('Name')!, 'Frontend and backend');
+    typeInto(field('Repository')!, 'https://git.example.com/team/front.git');
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Add repository')!);
+    const [primary, secondary] = Array.from(
+      dialog.querySelectorAll<HTMLInputElement>('input[type="url"]'),
+    );
+    if (primary === undefined || secondary === undefined)
+      throw new Error('Expected two repositories');
+    typeInto(secondary, 'http://git.example.com/team/back.git');
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
+    await waitFor(() => secondary.getAttribute('aria-invalid') === 'true');
+    expect(primary.getAttribute('aria-invalid')).not.toBe('true');
+    expect(focused()).toBe(secondary);
+  });
+
   it('starts a worker in the project from "+ Task" and opens it', async () => {
     // Like the server: once created, the worker is in the project's list.
     let created: unknown = null;
