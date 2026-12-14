@@ -1205,10 +1205,12 @@ export const GitHubAppManifestSchema = z.strictObject({
   description: z.string().max(MAX_GITHUB_APP_DESCRIPTION_LENGTH),
   /** Only the owner account can install it. */
   public: z.literal(false),
-  hook_attributes: z.strictObject({
-    url: z.string().min(1),
-    active: z.boolean(),
-  }),
+  hook_attributes: z
+    .strictObject({
+      url: z.string().min(1),
+      active: z.boolean(),
+    })
+    .optional(),
   /** Where GitHub sends the browser with the code. */
   redirect_url: z.string().min(1),
   /** Where GitHub sends the browser after an installation. */
@@ -1281,15 +1283,15 @@ export function defaultGitHubAppName(suffix: string): string {
  * Builds the manifest of a new GitHub App.
  *
  * @remarks
- * Every URL is on the server's public origin. The webhook is active only for
- * an `https` origin: GitHub cannot deliver to a server reached on plain
- * `http` (a local install), which then polls, as without a webhook secret.
- * The manifest asks {@link GITHUB_APP_PERMISSIONS} and
- * {@link GITHUB_APP_EVENTS}, never more, and is not public.
+ * Every URL is on the server's public origin. An included webhook is active
+ * only for an `https` origin. When the server omits the webhook it also
+ * leaves the event list empty. The private App requests
+ * {@link GITHUB_APP_PERMISSIONS} and subscribes only to {@link GITHUB_APP_EVENTS}.
  *
  * @param input - `name`: the App's name; `publicOrigin`: the server's
  *   origin; `connectionId`: the id reserved for the connection, in the setup
- *   and webhook URLs.
+ *   and webhook URLs; `includeWebhook`: defaults to true, set false when
+ *   GitHub cannot reach the server's origin.
  * @returns The manifest, valid for {@link GitHubAppManifestSchema}.
  * @throws ZodError when the connection id is not a UUID.
  */
@@ -1297,9 +1299,11 @@ export function buildGitHubAppManifest(input: {
   name: string;
   publicOrigin: string;
   connectionId: string;
+  includeWebhook?: boolean;
 }): GitHubAppManifest {
   const origin = input.publicOrigin.replace(/\/+$/, '');
   const host = URL.parse(origin)?.host ?? origin;
+  const includeWebhook = input.includeWebhook ?? true;
   return {
     name: input.name.slice(0, MAX_GITHUB_APP_NAME_LENGTH),
     url: origin,
@@ -1308,16 +1312,20 @@ export function buildGitHubAppManifest(input: {
       MAX_GITHUB_APP_DESCRIPTION_LENGTH,
     ),
     public: false,
-    hook_attributes: {
-      url: `${origin}${gitHubAppWebhookPath(input.connectionId)}`,
-      active: origin.startsWith('https:'),
-    },
+    ...(includeWebhook
+      ? {
+          hook_attributes: {
+            url: `${origin}${gitHubAppWebhookPath(input.connectionId)}`,
+            active: origin.startsWith('https:'),
+          },
+        }
+      : {}),
     redirect_url: `${origin}${GITHUB_APP_CALLBACK_PATH}`,
     setup_url: `${origin}${gitHubAppSetupPath(input.connectionId)}`,
     setup_on_update: true,
     request_oauth_on_install: false,
     default_permissions: { ...GITHUB_APP_PERMISSIONS },
-    default_events: [...GITHUB_APP_EVENTS],
+    default_events: includeWebhook ? [...GITHUB_APP_EVENTS] : [],
   };
 }
 

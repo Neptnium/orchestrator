@@ -19,6 +19,7 @@ import { AutomationEventsService } from '../automations/automation-events.servic
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import {
@@ -217,6 +218,8 @@ type HostRead =
       kind: 'found';
       /** Provider of the connection it was read with, for example `github`. */
       host: string;
+      /** Whether the serving connection delivers webhook events. */
+      webhooks: boolean;
       /** The repository used to read the pull request. */
       repository: RepositoryRef;
       /** True when this reading found the pull request on the session's branch. */
@@ -329,6 +332,7 @@ export class PullRequestSyncService {
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(AutomationEventsService) private readonly automationEvents: AutomationEventsService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
@@ -787,6 +791,7 @@ export class PullRequestSyncService {
     return {
       kind: 'found',
       host: provider.provider,
+      webhooks: provider.has('webhooks'),
       repository,
       discovered,
       snapshot: {
@@ -1199,6 +1204,9 @@ export class PullRequestSyncService {
     // Both the terminal and successor webhooks can predate this read. A
     // linked PR just found terminal gets one more pass to search its branch.
     if (row.host_state === 'open' && copy.host_state !== 'open' && !archived) return now;
+    if (copy.host_state === 'open' && read.host === 'github' && !read.webhooks) {
+      return new Date(now.getTime() + this.config.githubPollIntervalSeconds * 1000);
+    }
     return this.nextTime(
       session,
       { changed_at: outcome.changed ? now : row.changed_at },

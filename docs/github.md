@@ -55,9 +55,15 @@ permissions the server needs, then GitHub's own page installs it.
 - The URLs given to GitHub are on the server's public origin:
   `ORCH_PUBLIC_ORIGIN` when it is set (behind a reverse proxy, set it to the
   browser-facing `https` origin), else the origin the browser used.
-- Webhooks only on `https`: GitHub cannot deliver to a server reached on
-  plain `http` (a local install). The App is then created with its webhook
-  inactive and the server polls, which only costs time.
+- Local mode applies to `localhost`, names ending in `.localhost`, and
+  literal loopback, private or link-local addresses. The manifest omits the
+  webhook and its event subscriptions, including for local `https` origins.
+  GitHub still redirects the browser to the configured origin to complete
+  creation and installation.
+- In local mode the server polls open pull requests linked to sessions for PR
+  and CI state every 60 seconds by default. Set
+  `ORCH_GITHUB_POLL_INTERVAL_SECONDS` to change the interval. A public `https`
+  origin still receives webhooks.
 
 **What the App gets.** The permissions of "Least privilege" below and
 nothing more (`GITHUB_APP_PERMISSIONS`):
@@ -526,6 +532,10 @@ GitHub outside any transaction, then stores everything in one transaction
 that also completes the job: an attempt whose claim was cancelled or expired
 commits nothing, so two attempts never both act. After a restart the rows
 say what is due; nothing is kept in memory.
+
+An open pull request linked to a session on a GitHub App connection without
+webhooks is due again after `ORCH_GITHUB_POLL_INTERVAL_SECONDS` (1–86,400
+seconds, default 60). The table shows the other scheduling rules.
 
 | Situation                                                                    | Next read |
 | ---------------------------------------------------------------------------- | --------- |

@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   APP_SLUG,
-  buildGitHubAppManifest,
+  buildGitHubAppManifest as buildManifest,
   defaultGitHubAppName,
   GITHUB_MANIFEST_STATE_TTL_MS,
   type GitHubAppManifest,
@@ -33,6 +33,7 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { GitHostError } from '../git-host/git-host-provider.js';
+import { parseWebhookUrl } from '../webhooks/webhook-transport.js';
 import {
   countActiveConnections,
   lockSourceControlConnections,
@@ -61,6 +62,23 @@ import {
 
 /** Path of the page that posts a manifest to GitHub (`GET`, `?state=`). */
 export const GITHUB_APP_MANIFEST_FORM_PATH = '/api/source-control/github/manifest/form';
+
+/**
+ * Builds a GitHub App manifest without webhook settings for local origins.
+ *
+ * @param input - App name, browser-facing origin and reserved connection id.
+ * @returns The manifest, including the browser redirects even for local origins.
+ */
+export function buildGitHubAppManifest(input: {
+  name: string;
+  publicOrigin: string;
+  connectionId: string;
+}): GitHubAppManifest {
+  return buildManifest({
+    ...input,
+    includeWebhook: parseWebhookUrl(input.publicOrigin, false) !== null,
+  });
+}
 
 /** Characters of the random suffix of a default App name. */
 const NAME_SUFFIX_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -379,6 +397,12 @@ export class GitHubAppFlowService {
       await recordCreate(connection, 'encryption_key_missing');
       return this.redirect(publicOrigin, { connection, error: 'encryption_key_missing' });
     }
+    const form = await this.db
+      .selectFrom('github_manifest_forms')
+      .select('manifest')
+      .where('state_hash', '=', hashSourceControlState(parsed.data.state))
+      .executeTakeFirst();
+    const manifest = form?.manifest as GitHubAppManifest | undefined;
     let app: GitHubAppConversion;
     try {
       app = await new GitHubAppClient({
@@ -404,6 +428,9 @@ export class GitHubAppFlowService {
         connection,
         error: refused ? 'conversion_failed' : 'host_unavailable',
       });
+    }
+    if (manifest !== undefined && !manifest.hook_attributes?.active) {
+      app = { ...app, webhookSecret: null };
     }
     try {
       await this.storeApp({

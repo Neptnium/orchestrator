@@ -60,7 +60,7 @@ const ConversionSchema = z.object({
   html_url: z.string().min(1),
   client_id: z.string().min(1).nullish(),
   client_secret: z.string().min(1).nullish(),
-  webhook_secret: z.string().min(1).nullish(),
+  webhook_secret: z.string().nullish(),
   pem: z.string().min(1),
 });
 
@@ -352,7 +352,7 @@ export class GitHubAppClient {
       htmlUrl: app.html_url,
       clientId: app.client_id ?? null,
       clientSecret: app.client_secret ?? null,
-      webhookSecret: app.webhook_secret ?? null,
+      webhookSecret: app.webhook_secret || null,
       privateKey: app.pem,
     };
   }

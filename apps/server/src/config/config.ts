@@ -395,6 +395,7 @@ const ConfigSchema = z.object({
   ORCH_GITHUB_API_URL: optional(z.string()),
   ORCH_GITHUB_HOST: optional(z.string()),
   ORCH_GITHUB_WEBHOOK_SECRET: optional(z.string()),
+  ORCH_GITHUB_POLL_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(86_400).default(60),
   // Checked by readEnvironmentKeys, whose errors name the variable, never the key.
   ORCH_ENVIRONMENT_KEY: optional(z.string()),
   ORCH_ENVIRONMENT_PREVIOUS_KEYS: optional(z.string()),
@@ -685,6 +686,8 @@ export interface AppConfig {
   webDist: string;
   /** Git host integration. */
   gitHost: GitHostConfig;
+  /** Seconds between refreshes of an open GitHub pull request without a webhook. */
+  githubPollIntervalSeconds: number;
   /** Optional Web Push encryption settings. */
   push: PushConfig & {
     /**
@@ -975,6 +978,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     usage: { maxAccountsPerDriver: c.ORCH_USAGE_ACCOUNTS_PER_DRIVER },
     webDist: c.ORCH_WEB_DIST,
     gitHost,
+    githubPollIntervalSeconds: c.ORCH_GITHUB_POLL_INTERVAL_SECONDS,
     push: {
       ...loadPushConfig(env.ORCH_PUSH_ENCRYPTION_KEY),
       maxSubscriptionsPerUser: c.ORCH_PUSH_SUBSCRIPTIONS_PER_USER,
