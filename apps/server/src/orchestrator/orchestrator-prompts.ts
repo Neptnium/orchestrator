@@ -54,18 +54,19 @@ export function workerWaitingText(
   options: { initialPromptFailed?: boolean; bufferRecovered?: boolean } = {},
 ): string {
   const worker = `Worker "${title}" (session ${workerSessionId})`;
+  const output = `Read its output with \`orch-worker output --worker ${workerSessionId}\``;
   switch (reason) {
     case 'needs_input':
       return `${worker} needs the user's input: a permission request waits for an answer. Only the user can answer it.`;
     case 'idle':
-      return `${worker} finished its turn and waits for instructions. Read its output with read_worker_output, then send it a message or stop it.`;
+      return `${worker} finished its turn and waits for instructions. ${output}, then send it a message or stop it.`;
     case 'failed':
       if (options.bufferRecovered) {
-        return `${worker} recovered after losing its runner buffer. Read its saved output with read_worker_output, then resend any unfinished work.`;
+        return `${worker} recovered after losing its runner buffer. ${output}, then resend any unfinished work.`;
       }
       if (options.initialPromptFailed) {
-        return `${worker}'s initial prompt failed. Read its output with read_worker_output before deciding what to do.`;
+        return `${worker}'s initial prompt failed. ${output} before deciding what to do.`;
       }
-      return `${worker} failed: its last turn or its session ended with an error. Read its output with read_worker_output before deciding what to do.`;
+      return `${worker} failed: its last turn or its session ended with an error. ${output} before deciding what to do.`;
   }
 }

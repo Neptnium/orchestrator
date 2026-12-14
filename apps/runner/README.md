@@ -294,8 +294,8 @@ contains `[fake:git]` runs its git flow instead: append a line to
 `fake-agent-change.md` and commit it, `git push`, then `orch-pr`, each as an
 `execute` tool call without a permission request. Each git command has a
 2-minute deadline. In an orchestrator session, a prompt that contains
-`[fake:orchestrator]` runs `list_workers`, `create_worker` and
-`message_worker` through the sandbox's orchestrator commands, so the
+`[fake:orchestrator]` runs `orch-worker list`, `orch-worker create` and
+`orch-worker send` through the sandbox's tool socket, so the
 session's approval mode applies as for an agent (docs/protocol.md, "What an
 orchestrator may do"). These commands have no deadline of the driver: one
 waits as long as the user takes to answer its approval, and the command

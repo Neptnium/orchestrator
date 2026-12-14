@@ -2,7 +2,6 @@ import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GIT_NO_PROMPT_ENV } from '../git/git-command.js';
-import { orchestratorCommands } from '../orchestrator/commands.js';
 import { PULL_REQUEST_TOOL_NAME, RUNNER_SOCKET_ENV, SESSION_ID_ENV } from './tool-protocol.js';
 
 /** Where the runner's tools are and how they reach the runner. */
@@ -101,18 +100,6 @@ export async function installToolCommand(
 }
 
 /**
- * Places the orchestrator commands in their own PATH directory.
- * @param paths - Tool paths.
- * @returns Resolves when all wrappers were installed.
- */
-export async function installOrchestratorCommands(paths: ToolPaths): Promise<void> {
-  const binDir = join(paths.binDir, 'orchestrator');
-  await Promise.all(
-    orchestratorCommands.map((name) => installToolCommand({ ...paths, binDir }, name, name)),
-  );
-}
-
-/**
  * Writes the pull request command (`orch-pr`) into the tools' `bin`
  * directory ({@link installToolCommand}).
  *
@@ -136,7 +123,6 @@ export function installPullRequestCommand(paths: ToolPaths): Promise<void> {
  * @param paths - Tool paths.
  * @param sessionId - Session id.
  * @param basePath - The `PATH` to extend (the runner's by default).
- * @param orchestrator - Whether to include the orchestrator commands.
  * @param placement - Where to put the tool directories relative to the existing PATH.
  * @returns The variables.
  */
@@ -144,10 +130,9 @@ export function agentToolEnvironment(
   paths: ToolPaths,
   sessionId: string,
   basePath: string | undefined = process.env.PATH,
-  orchestrator = false,
   placement: 'before' | 'after' = 'before',
 ): Record<string, string> {
-  const dirs = orchestrator ? [join(paths.binDir, 'orchestrator'), paths.binDir] : [paths.binDir];
+  const dirs = [paths.binDir];
   if (basePath) {
     if (placement === 'after') dirs.unshift(basePath);
     else dirs.push(basePath);

@@ -243,7 +243,9 @@ class FakeAgentSession implements AgentSession {
     if (turn.text.includes(FAKE_ORCHESTRATOR_FLOW_MARKER)) {
       // No deadline: a command waits while the user is asked to approve it
       // (`approve_for_me`), and bounds the rest of its wait itself.
-      return runFakeOrchestratorTurn(turn, (op, args) => this.command(op, args, turn.signal, null));
+      return runFakeOrchestratorTurn(turn, (executable, args) =>
+        this.command(executable, args, turn.signal, null),
+      );
     }
     const { turnId, signal } = turn;
     const wait = (ms: number): Promise<void> => sleep(ms * this.speed, undefined, { signal });

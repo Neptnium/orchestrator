@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readBufferedEvents, waitFor } from '../../test/helpers.js';
+import { attachCommand, Harness, readBufferedEvents, waitFor } from '../../test/helpers.js';
 import { runtimeHarness } from '../../test/runtime-harness.js';
 import { createLogger } from '../log.js';
 import type {
@@ -688,6 +688,36 @@ describe('CodexDriver (app-server, scripted)', () => {
       await run.session.close();
     }
   });
+
+  it.each(['orchestrator', 'worker'] as const)(
+    'sends worker management instructions only to the project orchestrator (%s)',
+    async (role) => {
+      const harness = await Harness.create();
+      const server = new FakeAppServer();
+      try {
+        await harness.startRunner({
+          driverFactory: () =>
+            new CodexDriver(dataDir, {
+              connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+            }),
+        });
+        const sessionId = randomUUID();
+        harness.server.sendCommand({ ...attachCommand(sessionId, { driver: 'codex' }), role });
+        await harness.nth(sessionId, 'session.ready');
+
+        const startup = server.received.find(({ method }) => method === 'thread/start');
+        expect(startup).toBeDefined();
+        const instructions = startup?.params?.developerInstructions;
+        if (role === 'orchestrator') {
+          expect(instructions).toEqual(expect.stringContaining('orch-worker create'));
+        } else {
+          expect(instructions).not.toEqual(expect.stringContaining('orch-worker'));
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    },
+  );
 
   it.each(['error', 'empty'] as const)(
     'reports models only after login when the startup lookup returns %s',

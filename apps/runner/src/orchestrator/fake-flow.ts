@@ -1,9 +1,6 @@
-import {
-  OrchestratorToolResultSchema,
-  type OrchestratorToolOp,
-  type OrchestratorToolResponse,
-} from '@app/protocol';
+import { OrchestratorToolResultSchema, type OrchestratorToolResponse } from '@app/protocol';
 import type { TurnContext, TurnResult } from '../drivers/agent-driver.js';
+import { WORKER_COMMAND_NAME } from './commands.js';
 
 /** A fake prompt marker that runs the sandbox's orchestrator commands. */
 export const FAKE_ORCHESTRATOR_FLOW_MARKER = '[fake:orchestrator]';
@@ -16,22 +13,26 @@ export const FAKE_ORCHESTRATOR_FLOW_MARKER = '[fake:orchestrator]';
  */
 export async function runFakeOrchestratorTurn(
   turn: TurnContext,
-  command: (
-    op: OrchestratorToolOp,
-    args: string[],
-  ) => Promise<{ exitCode: number; output: string }>,
+  command: (executable: string, args: string[]) => Promise<{ exitCode: number; output: string }>,
 ): Promise<TurnResult> {
   const { turnId, signal } = turn;
   const call = async (
-    op: OrchestratorToolOp,
+    subcommand: 'list' | 'create' | 'send',
     args: string[],
   ): Promise<OrchestratorToolResponse | null> => {
-    const toolCallId = `${turnId}-${op}`;
+    const toolCallId = `${turnId}-${subcommand}`;
     turn.emit({
       type: 'tool.call',
-      payload: { turnId, toolCallId, name: op, title: op, kind: 'other', input: { args } },
+      payload: {
+        turnId,
+        toolCallId,
+        name: WORKER_COMMAND_NAME,
+        title: `${WORKER_COMMAND_NAME} ${subcommand}`,
+        kind: 'other',
+        input: { args: [subcommand, ...args] },
+      },
     });
-    const { exitCode, output } = await command(op, args);
+    const { exitCode, output } = await command(WORKER_COMMAND_NAME, [subcommand, ...args]);
     signal.throwIfAborted();
     turn.emit({
       type: 'tool.result',
@@ -48,15 +49,15 @@ export async function runFakeOrchestratorTurn(
     return result.status === 'ok' ? result.response : null;
   };
   let messaged = false;
-  if ((await call('list_workers', []))?.op === 'list_workers') {
-    const created = await call('create_worker', [
+  if ((await call('list', []))?.op === 'list_workers') {
+    const created = await call('create', [
       '--title',
       'Fake worker',
       '--prompt',
       'Inspect the workspace',
     ]);
     if (created?.op === 'create_worker') {
-      const message = await call('message_worker', [
+      const message = await call('send', [
         '--worker',
         created.worker.sessionId,
         '--text',

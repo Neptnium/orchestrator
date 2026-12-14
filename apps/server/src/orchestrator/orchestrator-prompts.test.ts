@@ -49,7 +49,9 @@ describe('orchestrator prompt sources', () => {
       expect(text.length).toBeLessThanOrEqual(MAX_PROMPT_LENGTH);
     }
     expect(workerWaitingText('needs_input', 'speed-trap', id)).toContain('Only the user');
-    expect(workerWaitingText('idle', 'speed-trap', id)).toContain('read_worker_output');
+    expect(workerWaitingText('idle', 'speed-trap', id)).toContain(
+      `orch-worker output --worker ${id}`,
+    );
     expect(workerWaitingText('failed', 'speed-trap', id)).toContain('failed');
   });
 });

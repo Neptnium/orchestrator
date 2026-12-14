@@ -143,6 +143,9 @@ COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/runne
 # (the runner puts `orch-pr` on the agent's PATH). They talk to the runner
 # over a Unix socket; no credential is ever written to the image or the volume.
 COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/tools.mjs /opt/runner/tools.mjs
+# Keep the worker command on the default shell PATH, including in login shells.
+RUN printf '#!/bin/sh\nexec node /opt/runner/tools.mjs orch-worker "$@"\n' > /usr/local/bin/orch-worker \
+ && chmod 0755 /usr/local/bin/orch-worker
 # How an agent drives the sandbox's browser: `orch-browser --help`.
 COPY --from=builder --chown=root:root --chmod=0755 /build/apps/runner/dist/orch-browser.cjs /usr/local/bin/orch-browser
 COPY --from=builder --chown=root:root --chmod=0755 /build/apps/runner/dist/orch-resources.cjs /usr/local/bin/orch-resources
