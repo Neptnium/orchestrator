@@ -279,6 +279,7 @@ describe('projects API', () => {
     try {
       const [primary] = await other.json<ProjectRepository[]>('GET', url);
       if (primary === undefined) throw new Error('Expected primary repository');
+      expect((await other.request('GET', '/api/projects/repository-options')).status).toBe(403);
       expect(
         (await other.request('POST', url, { repoUrl: REPO, folderName: 'another' })).status,
       ).toBe(403);

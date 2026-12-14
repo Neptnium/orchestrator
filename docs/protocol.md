@@ -1816,9 +1816,10 @@ Each repository has a URL, full name, optional `connectionId`, default
 branch with automatic or fixed mode, and a workspace `folderName`. A folder
 defaults to the repository name and must be a single path segment unique
 within the project, ignoring case. Select a connection when the organization
-has a grant for the repository or paste a public HTTPS URL. The picker uses
-the current organization or `?organizationId=…` and lists known granted
-names. You can also enter a full name covered by a wildcard grant.
+has a grant for the repository or paste a public HTTPS URL. Project creators
+can list known granted names in the current organization or select one with
+`?organizationId=…`. They can also enter a full name covered by a wildcard
+grant.
 
 Project administrators can add, edit and remove checkouts. These changes
 are recorded as project settings audit events. Set `primary: true` in a
@@ -2425,7 +2426,7 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `POST /api/automations/preview`                            | `personal`            | (own data)                         |
 | `GET /api/projects`                                        | `organization_filter` | `project.read`                     |
 | `POST /api/projects`                                       | `organization_body`   | `project.create`                   |
-| `GET /api/projects/repository-options`                     | `organization_filter` | `project.create`                   |
+| `GET /api/projects/repository-options`                     | `organization_filter` | `project.read`                     |
 | `GET /api/projects/:id/drivers`                            | `project`             | `project.read`                     |
 | `GET /api/projects/:id`                                    | `project`             | `project.read`                     |
 | `PATCH /api/projects/:id`                                  | `project`             | `project.settings.edit`            |
