@@ -15,7 +15,7 @@ import {
 
 const settings = { ORCH_MAX_USER_STREAMS: '2', ORCH_MAX_TOKEN_STREAMS: '1' };
 const notifications = '/api/notifications/stream';
-const readers: AbortController[] = [];
+const readers: { close: () => void; response: Promise<Response> }[] = [];
 let primary: SettingsTestServer;
 let peer: SettingsTestServer;
 
@@ -28,7 +28,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  for (const reader of readers.splice(0)) reader.abort();
+  for (const reader of readers.splice(0)) reader.close();
   await waitFor(async () => {
     const row = await primary.db.selectFrom('stream_leases').select('id').executeTakeFirst();
     return row === undefined || undefined;
@@ -42,8 +42,7 @@ afterAll(async () => {
 
 function open(server: SettingsTestServer, path: string, token?: string) {
   const controller = new AbortController();
-  readers.push(controller);
-  return {
+  const reader = {
     close: () => {
       controller.abort();
     },
@@ -55,6 +54,9 @@ function open(server: SettingsTestServer, path: string, token?: string) {
       signal: controller.signal,
     }),
   };
+  // Node can cancel an unread body when its Response is collected. Keep it alive until close().
+  readers.push(reader);
+  return reader;
 }
 
 async function refused(response: Response, scope: 'token' | 'user', limit: number) {
