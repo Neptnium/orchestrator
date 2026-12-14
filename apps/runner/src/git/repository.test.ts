@@ -66,10 +66,15 @@ describe('configureRepository', () => {
     // A new tools path replaces the old helper.
     await configureRepository(dir, { repoUrl: REPO, helperCommand: '!helper two' });
     expect(await git('config', '--get-all', `credential.${REPO}.helper`)).toBe('\n!helper two\n');
+    const short = REPO.replace(/\.git$/, '');
+    expect(await git('config', '--get-all', `credential.${short}.helper`)).toBe('\n!helper two\n');
     expect(credentialHelperConfig(REPO, '!h')).toEqual([
       [`credential.${REPO}.helper`, ''],
       [`credential.${REPO}.helper`, '!h'],
       [`credential.${REPO}.useHttpPath`, 'true'],
+      [`credential.${short}.helper`, ''],
+      [`credential.${short}.helper`, '!h'],
+      [`credential.${short}.useHttpPath`, 'true'],
     ]);
   });
 

@@ -84,7 +84,8 @@ export function cloneFailureMessage(
   let hint = '.';
   if (reason !== undefined) hint = `: ${DENIAL_HINTS[reason]}`;
   else if (auth !== null || missing || rejected)
-    hint = '. Check the connection and repository grant in Settings → Source control.';
+    hint =
+      '. Check the connection and organization repository grant in Settings → Source control. For GitHub, verify that the App is installed on this repository.';
   return secrets.redact(
     `Could not clone ${repository}${hint}${details === null ? '' : ` (git: ${details})`}`,
   );

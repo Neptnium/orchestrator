@@ -27,6 +27,13 @@ client knows) and what it does not, with why (`limitations`). Actions:
 confirmation; not for the environment's App, which the `ORCH_GITHUB_*`
 variables manage).
 
+Each connected provider lists the repositories visible to it. The two groups
+show which repositories the current organization has authorized for sessions.
+Instance admins can search the list, authorize a repository or revoke an exact
+grant. A row covered by a wildcard identifies the broader grant that applies
+to it. For a GitHub App, use
+"Add repositories on GitHub" to change the repositories on the installation.
+
 ## Connecting
 
 - **GitHub** (`GitHubConnectForm`): owner (personal account or an

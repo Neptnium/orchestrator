@@ -37,6 +37,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  host.redirectWithoutDotGit = false;
   await h.cleanup();
 });
 
@@ -44,7 +45,7 @@ const BRANCH = 'ws/elf-run/root';
 
 // Attaches a worker session on a new private repository; returns its workdir.
 async function attachWorker(
-  options: { branch?: string | null; log?: string[] } = {},
+  options: { branch?: string | null; log?: string[]; withoutDotGit?: boolean } = {},
 ): Promise<{ sessionId: string; repo: string; workdir: string; runner: Runner }> {
   const repo = `acme/${randomUUID()}`;
   await host.createRepo(repo);
@@ -53,9 +54,10 @@ async function attachWorker(
     options.log ? { log: createLogger('debug', (line) => options.log?.push(line)) } : {},
   );
   const branch = options.branch === undefined ? BRANCH : options.branch;
+  const repoUrl = options.withoutDotGit ? host.url(repo).replace(/\.git$/, '') : host.url(repo);
   h.server.sendCommand(
     attachCommand(sessionId, {
-      repoUrl: host.url(repo),
+      repoUrl,
       ...(branch === null ? {} : { branch }),
     }),
   );
@@ -86,6 +88,16 @@ function credentialGet(sessionId: string, input: string): Promise<ToolResponse> 
 }
 
 describe('git credentials', () => {
+  it('uses the helper across a same-host redirect to the repository URL with .git', async () => {
+    host.redirectWithoutDotGit = true;
+    const { workdir, repo, sessionId } = await attachWorker({ withoutDotGit: true });
+    expect(h.storage.credentialRequests.map(({ body }) => body.repoUrl)).toContain(host.url(repo));
+    expect(h.storage.ofType(sessionId, 'agent.error')).toEqual([]);
+    await commit(workdir);
+    expect(await agentGit(workdir, 'push', '--quiet')).toMatchObject({ code: 0 });
+    expect(await host.hasBranch(repo, BRANCH)).toBe(true);
+  });
+
   it('pushes with the helper credential and reuses it while it stays valid', async () => {
     const { workdir, repo } = await attachWorker();
     await commit(workdir);
@@ -96,7 +108,10 @@ describe('git credentials', () => {
     expect(await agentGit(workdir, 'push', '--quiet')).toMatchObject({ code: 0 });
     // One request at the clone; the pushes reused it.
     expect(h.storage.credentialRequests).toHaveLength(1);
-    expect(new Set(host.tokensUsed())).toEqual(new Set(issued));
+    const presented = host.attempts.flatMap(({ repo: requestedRepo, token }) =>
+      requestedRepo === repo && token !== null ? [token] : [],
+    );
+    expect(new Set(presented)).toEqual(new Set(issued));
     // Registered for redaction the moment it arrived.
     expect(secrets.redact(`token ${issued[0]!}`)).toBe('token [redacted]');
   });
@@ -310,6 +325,9 @@ describe('git credentials', () => {
       code: 'clone_failed',
       fatal: true,
     });
+    expect(failure.payload.message).toContain('organization repository grant');
+    expect(failure.payload.message).toContain('terminal prompts disabled');
+    expect(h.storage.ofType(sessionId, 'workspace.ready')).toEqual([]);
     expect(h.storage.ofType(sessionId, 'branch.created')).toEqual([]);
     // A public repository still clones without a credential, as before.
     const publicRepo = `acme/${randomUUID()}`;
