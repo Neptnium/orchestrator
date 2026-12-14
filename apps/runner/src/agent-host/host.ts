@@ -192,6 +192,7 @@ export class AgentHost {
             credential,
             model: turn.model ?? null,
             gatewayUrl: modelGatewayBaseUrl(gateway.origin, 'anthropic'),
+            instructions: turn.instructions,
           }),
         }) + '\n',
       );

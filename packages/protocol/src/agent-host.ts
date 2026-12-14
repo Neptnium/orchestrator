@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { AgentInstructionsMarkdownSchema } from './organizations.js';
+import { SessionRoleSchema } from './session-meta.js';
 import { ModelGatewayTokenSchema } from './model-gateway.js';
 import { IdSchema, MAX_PROMPT_LENGTH } from './common.js';
 
@@ -79,6 +81,14 @@ export const HostedTurnInputSchema = z.object({
   checkpoint: z.string().max(4096).nullable(),
 });
 
+/** Server-captured user instructions for a leased hosted Claude turn. */
+export const HostedAgentInstructionsSchema = z.object({
+  role: SessionRoleSchema,
+  markdown: AgentInstructionsMarkdownSchema,
+  /** Whether the workspace's shell can invoke the worker command. */
+  workers: z.boolean().optional(),
+});
+
 const turn = { sessionId: IdSchema, turnId: IdSchema };
 const begin = { ...turn, ...HostedTurnInputSchema.shape };
 
@@ -132,6 +142,7 @@ export const HostedHostReplySchema = z.object({
       sandboxId: IdSchema,
       driver: z.enum(['fake', 'claude-code']).default('fake'),
       model: z.string().nullable().optional(),
+      instructions: HostedAgentInstructionsSchema.optional(),
     })
     .nullable(),
   credential: ModelGatewayTokenSchema.optional(),

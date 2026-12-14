@@ -82,6 +82,7 @@ import {
   sliceText,
 } from './event-bounds.js';
 import { admitTurn } from './turn-admission.js';
+import { agentInstructionsMarkdown, writeAgentInstructions } from './agent-instructions.js';
 import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
 import { rememberWorkspace } from '../store/workspace-recovery.js';
 import {
@@ -167,8 +168,8 @@ export interface SessionRuntimeDeps {
   browser?: SessionBrowserHooks;
   /** Instructions for the runnable sandbox resource command. */
   resourceInstructions?: string;
-  /** Instructions for the runnable worker command, in a project orchestrator session. */
-  workerInstructions?: string;
+  /** Whether worker management is runnable in this sandbox. */
+  workerToolAvailable?: boolean;
   /** Wake attempt whose driver readiness must be reported to the server. */
   wakeAttemptId?: string;
 }
@@ -1656,6 +1657,14 @@ export class SessionRuntime {
       const unavailableMcp: string[] = [];
       const projectEnvironment = this.projectEnvironment;
       const resumed = state.driverConversationId !== undefined;
+      const home = join(this.store.dir, 'home');
+      const instructions = agentInstructionsMarkdown(
+        session.role ?? 'worker',
+        session.agentInstructions ?? '',
+        this.deps.workerToolAvailable === true,
+      );
+      await writeAgentInstructions(home, instructions, join(this.store.dir, 'claude'));
+      startupSignal.throwIfAborted();
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
@@ -1690,7 +1699,7 @@ export class SessionRuntime {
             }),
         browserInstructions: this.deps.browser?.toolInstructions,
         resourceInstructions: this.deps.resourceInstructions,
-        workerInstructions: this.deps.workerInstructions,
+        instructions: { home, markdown: instructions },
         env: {
           ...this.projectEnvironment?.variables,
           ...this.toolEnvironment(),

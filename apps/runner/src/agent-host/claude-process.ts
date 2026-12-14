@@ -7,11 +7,16 @@ import { McpOverAcpProvider } from '@agentclientprotocol/sdk/unstable';
 import {
   HostedToolAnswerSchema,
   HostedTurnInputSchema,
+  HostedAgentInstructionsSchema,
   ModelGatewayTokenSchema,
   type HostedProcessStep,
   type HostedStep,
   type HostedTool,
 } from '@app/protocol';
+import {
+  agentInstructionsMarkdown,
+  writeAgentInstructions,
+} from '../session/agent-instructions.js';
 import { z } from 'zod';
 import { secrets } from '../secrets.js';
 import { hostedWorkspaceMcp } from './claude-mcp.js';
@@ -59,6 +64,7 @@ const input = HostedTurnInputSchema.extend({
   credential: ModelGatewayTokenSchema,
   model: z.string().nullable(),
   gatewayUrl: z.url(),
+  instructions: HostedAgentInstructionsSchema.optional(),
 });
 
 function send(step: HostedProcessStep): void {
@@ -85,6 +91,12 @@ export async function runHostedClaudeProcess(adapter = CLAUDE_ADAPTER): Promise<
     if (new URL(turn.gatewayUrl).protocol !== 'https:')
       throw new Error('Hosted Claude requires TLS');
     secrets.add(turn.credential);
+    const instructions = agentInstructionsMarkdown(
+      turn.instructions?.role ?? 'worker',
+      turn.instructions?.markdown ?? '',
+      turn.instructions?.workers === true,
+    );
+    await writeAgentInstructions(home, instructions);
 
     const child = spawn(process.execPath, [adapter], {
       cwd: home,
@@ -135,7 +147,7 @@ export async function runHostedClaudeProcess(adapter = CLAUDE_ADAPTER): Promise<
         await runClaudeAcpTurn(
           target,
           home,
-          turn,
+          { ...turn, instructionText: instructions },
           forward,
           () => {
             send({ kind: 'ready' });
@@ -174,7 +186,7 @@ export async function runHostedClaudeProcess(adapter = CLAUDE_ADAPTER): Promise<
 export async function runClaudeAcpTurn(
   target: acp.Stream,
   home: string,
-  turn: { text: string; model: string | null; checkpoint: string | null },
+  turn: { text: string; model: string | null; checkpoint: string | null; instructionText?: string },
   forward: (
     tool: HostedTool,
     signal: AbortSignal,
@@ -259,10 +271,24 @@ export async function runClaudeAcpTurn(
     if (initialized.agentCapabilities?.mcpCapabilities?.acp !== true) {
       throw new Error('Claude ACP did not advertise MCP-over-ACP');
     }
+    if (
+      turn.instructionText !== undefined &&
+      initialized.agentCapabilities.sessionCapabilities?.systemPrompt == null
+    ) {
+      throw new Error('Claude ACP did not advertise system prompt append');
+    }
     const session = await connection.agent
       .request(acp.methods.agent.session.new, {
         cwd: home,
         mcpServers: [registration.declaration],
+        ...(turn.instructionText === undefined
+          ? {}
+          : {
+              systemPrompt: {
+                mode: 'append' as const,
+                content: [{ type: 'text' as const, text: turn.instructionText }],
+              },
+            }),
         _meta: {
           claudeCode: {
             options: { ...options, ...(turn.model === null ? {} : { model: turn.model }) },

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getEventListeners } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -690,7 +690,7 @@ describe('CodexDriver (app-server, scripted)', () => {
   });
 
   it.each(['orchestrator', 'worker'] as const)(
-    'sends worker management instructions only to the project orchestrator (%s)',
+    'writes both user instruction files and advertises worker commands only to the orchestrator (%s)',
     async (role) => {
       const harness = await Harness.create();
       const server = new FakeAppServer();
@@ -702,16 +702,33 @@ describe('CodexDriver (app-server, scripted)', () => {
             }),
         });
         const sessionId = randomUUID();
-        harness.server.sendCommand({ ...attachCommand(sessionId, { driver: 'codex' }), role });
+        const markdown = '## Engineering rules\n\nRun the focused tests.';
+        harness.server.sendCommand({
+          ...attachCommand(sessionId, { driver: 'codex' }),
+          role,
+          agentInstructions: markdown,
+        });
         await harness.nth(sessionId, 'session.ready');
 
         const startup = server.received.find(({ method }) => method === 'thread/start');
-        expect(startup).toBeDefined();
-        const instructions = startup?.params?.developerInstructions;
+        const workdir = startup?.params?.cwd;
+        if (typeof workdir !== 'string')
+          throw new Error('Expected a Codex thread working directory');
+        const home = join(harness.dataDir, 'runner', 'sessions', sessionId, 'home');
+        const codex = await readFile(join(home, '.codex', 'AGENTS.md'), 'utf8');
+        const claude = await readFile(join(home, '.claude', 'CLAUDE.md'), 'utf8');
+        expect(codex).toBe(claude);
+        expect(codex).toContain(markdown);
+        expect(startup?.params?.developerInstructions).not.toEqual(
+          expect.stringContaining(markdown),
+        );
         if (role === 'orchestrator') {
-          expect(instructions).toEqual(expect.stringContaining('orch-worker create'));
+          expect(codex).toContain('orch-worker create');
         } else {
-          expect(instructions).not.toEqual(expect.stringContaining('orch-worker'));
+          expect(codex).not.toContain('orch-worker');
+        }
+        for (const name of ['AGENTS.md', 'CLAUDE.md', '.codex', '.claude']) {
+          await expect(access(join(workdir, name))).rejects.toMatchObject({ code: 'ENOENT' });
         }
       } finally {
         await harness.cleanup();

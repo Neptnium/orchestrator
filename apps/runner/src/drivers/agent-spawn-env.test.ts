@@ -3,7 +3,7 @@
 // path that does not exist (F24): no agent runs, the driver reports itself
 // unavailable, and the recorded environment is the one the CLI would get.
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -140,6 +140,42 @@ describe('agent process environment', () => {
       ),
     ).rejects.toBeInstanceOf(DriverUnavailableError);
     expect(spawns.map(({ env }) => env.CODEX_HOME)).toEqual([home, join(dir, 'codex-home')]);
+  });
+
+  it('codex: uses a private instruction home for new threads and preserves the login and legacy thread location', async () => {
+    const accountHome = join(dir, 'agent-home');
+    const home = join(dir, 'session', 'home');
+    const driver = new CodexDriver(dir, { env: RUNNER_ENV, accountHome });
+    const ctx = { ...context(), instructions: { home, markdown: 'Run the focused tests.' } };
+    await expect(driver.startSession(ctx)).rejects.toBeInstanceOf(DriverUnavailableError);
+    const codexHome = join(home, '.codex');
+    expect(spawns[0]?.env).toMatchObject({ HOME: home, CODEX_HOME: codexHome });
+    expect(await readlink(join(codexHome, 'auth.json'))).toBe(join(accountHome, 'auth.json'));
+
+    const previous = {
+      ...ctx,
+      conversation: { id: 'legacy-thread', directory: dir, saveId: () => Promise.resolve() },
+      instructions: { ...ctx.instructions, home: join(dir, 'legacy', 'home') },
+    };
+    await expect(driver.startSession(previous)).rejects.toBeInstanceOf(DriverUnavailableError);
+    expect(spawns[1]?.env).toMatchObject({ CODEX_HOME: accountHome });
+
+    await expect(
+      driver.startSession({ ...ctx, conversation: previous.conversation }),
+    ).rejects.toBeInstanceOf(DriverUnavailableError);
+    expect(spawns[2]?.env).toMatchObject({ CODEX_HOME: codexHome });
+    await expect(
+      driver.startSession({
+        ...context(
+          { OPENAI_API_KEY: GATEWAY_TOKEN },
+          { api: 'openai', baseUrl: 'http://server:3000/api/model-gateway/openai/v1' },
+        ),
+        instructions: ctx.instructions,
+        conversation: previous.conversation,
+      }),
+    ).rejects.toBeInstanceOf(DriverUnavailableError);
+    expect(spawns[3]?.env).toMatchObject({ CODEX_HOME: codexHome });
+    await expect(readlink(join(codexHome, 'auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('codex: no credential by default, and whatever the server answers when it does', async () => {

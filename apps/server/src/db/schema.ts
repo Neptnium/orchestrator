@@ -97,6 +97,8 @@ export interface OrganizationsTable {
   is_default: Generated<boolean>;
   policy: Generated<unknown>;
   allow_sandbox_account_sharing: Generated<boolean>;
+  /** Organization administrators' shared Markdown for new sessions. */
+  agent_instructions: Generated<string>;
   created_at: GeneratedTimestamp;
   delete_at: Generated<Date | null>;
   retention: ColumnType<DataRetention | null, string | undefined, string>;
@@ -421,6 +423,8 @@ export interface SessionsTable {
   agent_account_selection_seq: Generated<number>;
   /** Retains the original grant scope even when that organization is deleted. */
   agent_account_organization_id: Generated<string | null>;
+  /** Organization agent instructions captured when this session first starts. */
+  agent_instructions: Generated<string>;
   repo_url: string | null;
   model: Generated<string | null>;
   model_gateway_api: Generated<ModelGatewayApi | null>;

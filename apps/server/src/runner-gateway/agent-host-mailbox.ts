@@ -160,7 +160,13 @@ export class AgentHostMailbox {
           .innerJoin('sandboxes as sandbox', 'sandbox.id', 'turn.sandbox_id')
           .innerJoin('sessions as session', 'session.id', 'turn.session_id')
           .selectAll('turn')
-          .select(['session.driver as driver', 'session.model as model'])
+          .select([
+            'session.driver as driver',
+            'session.model as model',
+            'session.role',
+            'session.agent_instructions',
+            'sandbox.runner_capabilities',
+          ])
           .whereRef('turn.generation', '=', 'sandbox.generation')
           .whereRef('turn.runner_connection_id', '=', 'sandbox.runner_connection_id')
           .whereRef('turn.sandbox_id', '=', 'session.sandbox_id')
@@ -207,6 +213,15 @@ export class AgentHostMailbox {
                 checkpoint: turn.checkpoint,
                 driver: turn.driver === 'claude-code' ? 'claude-code' : 'fake',
                 model: turn.model,
+                ...(turn.driver === 'claude-code'
+                  ? {
+                      instructions: {
+                        role: turn.role,
+                        markdown: turn.agent_instructions,
+                        workers: turn.runner_capabilities.includes('orchestrator.tools'),
+                      },
+                    }
+                  : {}),
               },
             },
           };

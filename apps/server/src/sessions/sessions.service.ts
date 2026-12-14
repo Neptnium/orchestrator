@@ -1007,6 +1007,26 @@ export class SessionsService {
       shared?: boolean;
     },
   ): Promise<void> {
+    const { agent_instructions: agentInstructions } = restart
+      ? await tx
+          .selectFrom('sessions')
+          .select('agent_instructions')
+          .where('id', '=', sessionId)
+          .executeTakeFirstOrThrow()
+      : await tx
+          .updateTable('sessions')
+          .set((eb) => ({
+            agent_instructions: eb.fn.coalesce(
+              eb
+                .selectFrom('organizations')
+                .select('agent_instructions')
+                .whereRef('organizations.id', '=', 'sessions.agent_account_organization_id'),
+              eb.val(''),
+            ),
+          }))
+          .where('id', '=', sessionId)
+          .returning('agent_instructions')
+          .executeTakeFirstOrThrow();
     const event = await this.eventLog.appendServerEvent(
       tx,
       sessionId,
@@ -1038,6 +1058,7 @@ export class SessionsService {
       nextSeq: event.seq + (continuedFrom === undefined ? 1 : 2),
       ...(continuedFrom === undefined ? {} : { requireBranch: true }),
       role,
+      ...(agentInstructions === '' ? {} : { agentInstructions }),
       ...fields,
       ...branches,
       ...(scripts === null ? {} : { scripts }),

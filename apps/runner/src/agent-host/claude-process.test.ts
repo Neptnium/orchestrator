@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { runClaudeAcpTurn } from './claude-process.js';
 
 it('disables local tools and routes only the declared workspace MCP calls', async () => {
+  const instructionText = 'Run the focused checks for this organization.';
   const calls: HostedTool[] = [];
   const mcp = new McpOverAcpCaller();
   let workspace: McpServerAcpDeclaration;
@@ -25,11 +26,18 @@ it('disables local tools and routes only the declared workspace MCP calls', asyn
       });
       return {
         protocolVersion: acp.PROTOCOL_VERSION,
-        agentCapabilities: { mcpCapabilities: { acp: true } },
+        agentCapabilities: {
+          mcpCapabilities: { acp: true },
+          sessionCapabilities: { systemPrompt: {} },
+        },
       };
     })
     .onRequest(acp.methods.agent.session.new, ({ params }) => {
       expect(params.cwd).toBe('/isolated');
+      expect(params.systemPrompt).toEqual({
+        mode: 'append',
+        content: [{ type: 'text', text: instructionText }],
+      });
       expect(params._meta).toMatchObject({
         claudeCode: {
           emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
@@ -161,7 +169,7 @@ it('disables local tools and routes only the declared workspace MCP calls', asyn
     const result = await runClaudeAcpTurn(
       { readable: toClient.readable, writable: toAgent.writable },
       '/isolated',
-      { text: '/plugin install something', model: null, checkpoint: null },
+      { text: '/plugin install something', model: null, checkpoint: null, instructionText },
       (tool) => {
         calls.push(tool);
         return Promise.resolve({ callId: randomUUID(), ok: true, output: 'Sandbox README' });
