@@ -12,7 +12,7 @@
 // ORCH_BUNDLE_OUTDIR: write there and not in dist/ (the runner's tests build
 // the bundles into a temporary directory).
 import { statSync } from 'node:fs';
-import { build } from 'esbuild-wasm';
+import { build, stop } from 'esbuild-wasm';
 
 const outdir = process.env.ORCH_BUNDLE_OUTDIR || 'dist';
 
@@ -20,57 +20,61 @@ const outdir = process.env.ORCH_BUNDLE_OUTDIR || 'dist';
 // build), after the first bundle: it logs warnings only, and this prints.
 const report = (file) => console.log(`${file}  ${Math.round(statSync(file).size / 1024)} kB`);
 
-await build({
-  entryPoints: ['src/tools/main.ts'],
-  outfile: `${outdir}/tools.mjs`,
-  bundle: true,
-  platform: 'node',
-  target: 'node24',
-  format: 'esm',
-  sourcemap: false,
-  legalComments: 'none',
-  logLevel: 'warning',
-});
-report(`${outdir}/tools.mjs`);
-
-await build({
-  entryPoints: ['src/main.ts'],
-  outfile: `${outdir}/runner.mjs`,
-  bundle: true,
-  platform: 'node',
-  target: 'node24',
-  format: 'esm',
-  conditions: ['@app/source'],
-  // ws optionally loads these native addons inside try/catch; they are not installed.
-  external: ['bufferutil', 'utf-8-validate'],
-  // ws is CommonJS: its require() calls of Node built-ins need a real require in ESM.
-  banner: {
-    js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
-  },
-  sourcemap: false,
-  legalComments: 'none',
-  logLevel: 'warning',
-});
-report(`${outdir}/runner.mjs`);
-
-// CommonJS with a shebang: installed without an extension, and Node reads an
-// extensionless file as CommonJS. It only uses Node built-ins.
-for (const [command, entry] of [
-  ['orch-browser', 'src/browser/cli-main.ts'],
-  ['orch-resources', 'src/resources/cli-main.ts'],
-]) {
-  const outfile = `${outdir}/${command}.cjs`;
+try {
   await build({
-    entryPoints: [entry],
-    outfile,
+    entryPoints: ['src/tools/main.ts'],
+    outfile: `${outdir}/tools.mjs`,
     bundle: true,
     platform: 'node',
     target: 'node24',
-    format: 'cjs',
-    banner: { js: '#!/usr/bin/env node' },
+    format: 'esm',
     sourcemap: false,
     legalComments: 'none',
     logLevel: 'warning',
   });
-  report(outfile);
+  report(`${outdir}/tools.mjs`);
+
+  await build({
+    entryPoints: ['src/main.ts'],
+    outfile: `${outdir}/runner.mjs`,
+    bundle: true,
+    platform: 'node',
+    target: 'node24',
+    format: 'esm',
+    conditions: ['@app/source'],
+    // ws optionally loads these native addons inside try/catch; they are not installed.
+    external: ['bufferutil', 'utf-8-validate'],
+    // ws is CommonJS: its require() calls of Node built-ins need a real require in ESM.
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+    sourcemap: false,
+    legalComments: 'none',
+    logLevel: 'warning',
+  });
+  report(`${outdir}/runner.mjs`);
+
+  // CommonJS with a shebang: installed without an extension, and Node reads an
+  // extensionless file as CommonJS. It only uses Node built-ins.
+  for (const [command, entry] of [
+    ['orch-browser', 'src/browser/cli-main.ts'],
+    ['orch-resources', 'src/resources/cli-main.ts'],
+  ]) {
+    const outfile = `${outdir}/${command}.cjs`;
+    await build({
+      entryPoints: [entry],
+      outfile,
+      bundle: true,
+      platform: 'node',
+      target: 'node24',
+      format: 'cjs',
+      banner: { js: '#!/usr/bin/env node' },
+      sourcemap: false,
+      legalComments: 'none',
+      logLevel: 'warning',
+    });
+    report(outfile);
+  }
+} finally {
+  await stop();
 }
