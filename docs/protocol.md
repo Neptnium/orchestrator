@@ -1748,7 +1748,7 @@ data: {"seq":13,"type":"assistant.delta","payload":{…},"ts":"…"}
 
 ## Projects
 
-A project is a repository and its settings (`packages/protocol/src/projects.ts`).
+A project has one or more repositories and its settings (`packages/protocol/src/projects.ts`).
 Sessions belong to a project, or to none (project-less chats).
 
 ```json
@@ -1767,15 +1767,21 @@ Sessions belong to a project, or to none (project-less chats).
 }
 ```
 
-- `CreateProjectRequest`: `name` and `repoUrl` (public `https`, as for
-  sessions) are required. Without `defaultBranch` the server reads the
-  repository's `HEAD` and uses `main` when it cannot. `branchPrefix`
+- `CreateProjectRequest` requires `name` and either `repositories` with
+  exactly one `primary: true` entry or the legacy single `repoUrl`.
+  Without `defaultBranch` the server reads the repository's default
+  branch and uses `main` when it cannot. `branchPrefix`
   defaults to `orch` (`DEFAULT_BRANCH_PREFIX`); `color` and `initial`
   default to `defaultProjectColor(name)` and `projectInitial(name)`.
 - `UpdateProjectRequest`: any of `name`, `defaultBranch`,
   `defaultBranchAuto`, `branchPrefix`, `color`, `initial`, `archived` (sets
   or clears `archivedAt`) and `settings` (see "Project settings"), at least
-  one. The repository never changes: create another project.
+  one. Repository settings have their own routes below.
+- `Project.repoUrl` is deprecated and continues to return the current
+  primary's URL. The project branch fields refer to the primary as well.
+  New sessions snapshot the full checkout list and the primary URL at
+  creation. Historical sessions keep their saved URL. The current runner
+  uses the primary URL to create a checkout.
 - `defaultBranchAuto` (default `false` from older servers) is "auto" on the
   General tab: the project follows the repository's default branch on the
   remote. The server reads the remote's `HEAD` again before it creates a
@@ -1795,6 +1801,32 @@ Sessions belong to a project, or to none (project-less chats).
 - A project scope (`ProjectScopeSchema`) is a project id or `none` (the
   project-less sessions), in `GET /api/sessions?projectId=` and the project
   stream path.
+
+### Project repositories
+
+| Method and path                                       | Body                      | Response                    |
+| ----------------------------------------------------- | ------------------------- | --------------------------- |
+| `GET /api/projects/repository-options`                |                           | `ProjectRepositoryOption[]` |
+| `GET /api/projects/:id/repositories`                  |                           | `ProjectRepository[]`       |
+| `POST /api/projects/:id/repositories`                 | `AddProjectRepository`    | 201 `ProjectRepository`     |
+| `PATCH /api/projects/:id/repositories/:repositoryId`  | `UpdateProjectRepository` | `ProjectRepository`         |
+| `DELETE /api/projects/:id/repositories/:repositoryId` |                           | 204                         |
+
+Each repository has a URL, full name, optional `connectionId`, default
+branch with automatic or fixed mode, and a workspace `folderName`. A folder
+defaults to the repository name and must be a single path segment unique
+within the project, ignoring case. Select a connection when the organization
+has a grant for the repository or paste a public HTTPS URL. The picker uses
+the current organization or `?organizationId=…` and lists known granted
+names. You can also enter a full name covered by a wildcard grant.
+
+Project administrators can add, edit and remove checkouts. These changes
+are recorded as project settings audit events. Set `primary: true` in a
+repository patch to promote it and demote the previous primary in the same
+transaction. The primary cannot be removed until another repository is
+promoted. A patch with `defaultBranch: null` restores automatic branch
+selection. To replace a repository URL or connection, add a checkout with
+the new identity and remove the old one.
 
 ## Organizations and access
 
@@ -2393,9 +2425,14 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `POST /api/automations/preview`                            | `personal`            | (own data)                         |
 | `GET /api/projects`                                        | `organization_filter` | `project.read`                     |
 | `POST /api/projects`                                       | `organization_body`   | `project.create`                   |
+| `GET /api/projects/repository-options`                     | `organization_filter` | `project.create`                   |
 | `GET /api/projects/:id/drivers`                            | `project`             | `project.read`                     |
 | `GET /api/projects/:id`                                    | `project`             | `project.read`                     |
 | `PATCH /api/projects/:id`                                  | `project`             | `project.settings.edit`            |
+| `GET /api/projects/:id/repositories`                       | `project`             | `project.read`                     |
+| `POST /api/projects/:id/repositories`                      | `project`             | `project.settings.edit`            |
+| `PATCH /api/projects/:id/repositories/:repositoryId`       | `project`             | `project.settings.edit`            |
+| `DELETE /api/projects/:id/repositories/:repositoryId`      | `project`             | `project.settings.edit`            |
 | `GET /api/projects/:id/board`                              | `project`             | `project.read`                     |
 | `GET /api/projects/:scope/stream`                          | `project_scope`       | `project.read`                     |
 | `GET /api/projects/:id/orchestrator`                       | `project`             | `project.read`                     |

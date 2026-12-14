@@ -109,6 +109,7 @@ import {
   ProjectSettingsService,
   projectSettingsOf,
 } from '../project-settings/project-settings.service.js';
+import { projectRepositories } from '../projects/project-repositories.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { checkQuotas, lockSandboxCapacity } from '../budgets/budget-accounting.js';
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
@@ -389,6 +390,7 @@ export class SessionsService {
       }
     }
     const repoUrl = project?.repo_url ?? request.repoUrl;
+    const repositories = project === null ? [] : await projectRepositories(tx, project.id);
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, request.role, choice);
     const { policies, executionMode } = await this.checkStartPolicy(tx, project, agent);
@@ -458,6 +460,7 @@ export class SessionsService {
         sandbox_id: sandboxId,
         name: request.name,
         repo_url: repoUrl,
+        ...(repositories.length === 0 ? {} : { repository_snapshot: JSON.stringify(repositories) }),
         model: agent.model,
         effort: agent.effort,
         approval_mode: agent.approvalMode,
@@ -529,6 +532,7 @@ export class SessionsService {
     const project = await this.lockProject(tx, actor, projectId);
     const { agent, automation } = this.projectSettings.prepareSession(project, 'orchestrator', {});
     const id = randomUUID();
+    const repositories = await projectRepositories(tx, projectId);
     await tx
       .insertInto('sessions')
       .values({
@@ -540,6 +544,7 @@ export class SessionsService {
         role: 'orchestrator',
         name: SESSION_ROLE_LABELS.orchestrator,
         repo_url: project.repo_url,
+        ...(repositories.length === 0 ? {} : { repository_snapshot: JSON.stringify(repositories) }),
         driver: agent.driver,
         model: agent.model,
         effort: agent.effort,
@@ -658,7 +663,6 @@ export class SessionsService {
         agent_account_selected_by: current.owner_id,
         agent_account_selection_seq: current.last_seq,
         agent_account_organization_id: scope.organizationId,
-        repo_url: project.repo_url,
         driver: agent.driver,
         agent_execution_mode: executionMode,
         model: agent.model,
@@ -681,7 +685,7 @@ export class SessionsService {
       sessionId: current.id,
       sandboxId,
       name: current.name,
-      repoUrl: project.repo_url,
+      repoUrl: current.repo_url,
       agent,
       fields,
       executionMode,
@@ -843,13 +847,16 @@ export class SessionsService {
   ): Promise<string> {
     const source = await tx
       .selectFrom('sessions')
-      .select(['status', 'archived_at', 'agent_execution_mode'])
+      .select(['status', 'archived_at', 'agent_execution_mode', 'repo_url'])
       .where('id', '=', sourceId)
       .where('sandbox_id', '=', sandbox.id)
       .where('owner_id', '=', sandbox.owner_id)
       .where('project_id', '=', project.id)
       .forShare()
       .executeTakeFirst();
+    if (source !== undefined && source.repo_url !== project.repo_url) {
+      throw new ConflictException('This sandbox uses a different primary repository');
+    }
     if (
       source === undefined ||
       source.archived_at !== null ||

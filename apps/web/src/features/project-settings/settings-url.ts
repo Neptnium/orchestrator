@@ -11,6 +11,7 @@ import { defaultStringifySearch } from '@tanstack/react-router';
 /** Tabs of the modal, in the order of its navigation. */
 export const SETTINGS_TABS = [
   'general',
+  'repositories',
   'access',
   'agents',
   'scripts',
@@ -28,6 +29,7 @@ export type SettingsTab = (typeof SETTINGS_TABS)[number];
 /** Names of the tabs, as the navigation and the titles show them. */
 export const SETTINGS_TAB_LABELS: Readonly<Record<SettingsTab, string>> = {
   general: 'General',
+  repositories: 'Repositories',
   access: 'Access',
   agents: 'Agents',
   scripts: 'Scripts',

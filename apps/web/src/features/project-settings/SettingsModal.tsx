@@ -23,6 +23,7 @@ import { CuesTab } from './tabs/CuesTab';
 import { EnvironmentTab } from './tabs/EnvironmentTab';
 import { McpTab } from './tabs/McpTab';
 import { GeneralTab } from './tabs/GeneralTab';
+import { RepositoriesTab } from './tabs/RepositoriesTab';
 import { IssueTrackerTab } from './tabs/IssueTrackerTab';
 import { WebhooksTab } from './tabs/WebhooksTab';
 import { ScriptsTab } from './tabs/ScriptsTab';
@@ -30,6 +31,7 @@ import { ScriptsTab } from './tabs/ScriptsTab';
 /** Icon of each tab in the navigation, as the mockups draw them. */
 const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
   general: <Icon name="gear" />,
+  repositories: <Icon name="list" />,
   access: <Icon name="lock" />,
   agents: <SettingsIcon name="bot" />,
   scripts: <Icon name="wrench" />,
@@ -265,6 +267,12 @@ export function SettingsModal({
                     void projectState.refetch();
                   }}
                 />
+              ) : tab === 'repositories' ? (
+                <RepositoriesTab
+                  key={project.id}
+                  project={project}
+                  canManage={editReason === null}
+                />
               ) : editReason === null || tab === 'access' ? (
                 tab === 'environment' ? (
                   <EnvironmentTab
@@ -292,7 +300,7 @@ export function SettingsModal({
 /** Props of {@link TabContent}. */
 interface TabContentProps {
   /** The tab. */
-  tab: Exclude<SettingsTab, 'environment'>;
+  tab: Exclude<SettingsTab, 'environment' | 'repositories'>;
   /** The project, loaded. */
   project: Project;
 }
