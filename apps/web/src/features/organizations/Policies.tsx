@@ -410,6 +410,7 @@ export function InstancePolicyDefaults() {
   return (
     <InstanceSettingsLayout
       title="Policy defaults"
+      groupTitle="Project policy"
       description="Set minimum requirements for every organization and project-less session."
     >
       {isAllowed(actor, 'instance.policies.read') ? (

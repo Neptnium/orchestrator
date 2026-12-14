@@ -1,17 +1,17 @@
 import {
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   isAllowed,
-  PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
 } from '@app/protocol';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useLocation, useNavigate } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
 import { Menu } from '../../ui/Menu';
+import { ACCOUNT_SETTINGS_PATH } from '../instance-settings/paths';
 import { organizationActor } from '../organizations/access';
 import { SourceControlIcon } from '../source-control/SourceControlIcon';
-import { logout } from './api';
+import { useLogout } from './use-logout';
 import { meQuery } from './queries';
 
 const AVATAR_COLORS = [
@@ -40,21 +40,11 @@ function avatarColor(email: string) {
  */
 export function AccountFooter() {
   const { data: me } = useQuery(meQuery());
-  const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const selected = useLocation({
-    select: ({ pathname }) => pathname === '/settings' || pathname.startsWith('/settings/'),
-  });
-  const mutation = useMutation({
-    mutationFn: logout,
-    onSettled: async () => {
-      queryClient.clear();
-      await navigate({ to: '/login', replace: true });
-    },
-  });
+  const mutation = useLogout();
   const name = me?.email.split('@', 1)[0]?.trim() || 'Account';
   const items = [
-    { value: PERSONAL_TOKENS_SETTINGS_PAGE_PATH, label: 'Settings', leading: <Icon name="gear" /> },
+    { value: ACCOUNT_SETTINGS_PATH, label: 'Settings', leading: <Icon name="gear" /> },
     {
       value: AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
       label: 'Agent accounts',
@@ -97,7 +87,7 @@ export function AccountFooter() {
             size={28}
             label={mutation.isPending ? 'Logging out…' : 'Account actions'}
             disabled={mutation.isPending}
-            className={`mobile:size-11! ${selected ? 'bg-surface-2! text-ink!' : ''}`}
+            className="mobile:size-11!"
           />
         )}
       />

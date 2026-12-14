@@ -1,4 +1,4 @@
-import { useRef, type MouseEvent } from 'react';
+import { useRef, type MouseEvent, type ReactNode } from 'react';
 import { Portal } from '../ui/Portal';
 import { useShellLayout } from './layout';
 import { Sidebar } from './Sidebar';
@@ -9,9 +9,10 @@ import { useModalLayer } from './use-modal-layer';
  * Modal (focus trapped, Escape and a tap on the veil close it, focus returns
  * to the "Open navigation" button); following a link inside closes it.
  *
+ * @param props - Optional navigation to show in place of the project sidebar.
  * @returns The drawer, or nothing when closed.
  */
-export function MobileDrawer() {
+export function MobileDrawer({ children }: { children?: ReactNode }) {
   const { drawerOpen, setDrawerOpen } = useShellLayout();
   const surfaceRef = useRef<HTMLDivElement>(null);
   const close = (): void => {
@@ -37,7 +38,7 @@ export function MobileDrawer() {
           onClick={onClick}
           className="absolute inset-y-0 left-0 flex w-[min(300px,86vw)] flex-col border-r border-line-raised bg-ambient pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-modal outline-none"
         >
-          <Sidebar variant="drawer" onToggle={close} />
+          {children ?? <Sidebar variant="drawer" onToggle={close} />}
         </div>
       </div>
     </Portal>

@@ -1,0 +1,78 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { named, renderApp, typeInto, waitFor } from '../../../test/app';
+import { cleanup, click } from '../../../test/dom';
+import { organizationAccount } from '../../../test/fixtures/v2/organizations/data';
+import { ACCOUNT_SETTINGS_PATH } from './paths';
+
+const NAV = 'nav[aria-label="Settings sections"]';
+const ORG = `${NAV} [role="group"][aria-label="Organization"]`;
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+it('replaces the project sidebar with settings navigation and keeps a settings Back target', async () => {
+  const { router } = await renderApp({ route: '/archived' });
+  click(named<HTMLButtonElement>('button', 'Account actions')!);
+  click(named('[role="menuitem"]', 'Settings')!);
+  await waitFor(() => router.state.location.pathname === ACCOUNT_SETTINGS_PATH);
+  expect(document.querySelector('nav[aria-label="Main"]')).toBeNull();
+  expect(named(`${NAV} a`, 'Account')?.getAttribute('aria-current')).toBe('page');
+  expect(named(`${ORG} a`, 'Source control')).not.toBeNull();
+
+  click(named(`${NAV} a`, 'Tokens')!);
+  await waitFor(() => named('main h2', 'Tokens'));
+  click(named(`${NAV} button`, 'Back')!);
+  await waitFor(() => router.state.location.pathname === '/archived');
+  expect(named('nav button', 'Account actions')).not.toBeNull();
+});
+
+it('shows only personal sections to an organization member without admin access', async () => {
+  await renderApp({
+    route: ACCOUNT_SETTINGS_PATH,
+    mock: { organizationAccount: organizationAccount('member') },
+  });
+  expect(document.querySelector(ORG)).toBeNull();
+  expect(named(`${NAV} a`, 'Notifications')).not.toBeNull();
+
+  typeInto(named<HTMLInputElement>(`${NAV} input`, 'Search settings')!, 'source control');
+  expect(document.querySelector(ORG)).toBeNull();
+  expect(named('main p[role="status"]', 'No matching settings.')).not.toBeNull();
+});
+
+it('filters section and row labels and opens a result', async () => {
+  const { router } = await renderApp({ route: ACCOUNT_SETTINGS_PATH });
+  const input = named<HTMLInputElement>(`${NAV} input`, 'Search settings')!;
+  typeInto(input, ' expiry ');
+  expect(named(`${NAV} a`, 'Tokens')).not.toBeNull();
+  expect(named(`${NAV} a`, 'Notifications')).toBeNull();
+  expect(named('main a', 'Expiry')).not.toBeNull();
+  expect(named('main a', 'Create a token')).toBeNull();
+  typeInto(input, 'Tokens');
+  expect(named('main a', 'Create a token')).not.toBeNull();
+  click(named('main a', 'Expiry')!);
+  await waitFor(() => router.state.location.pathname === '/settings/tokens');
+  expect(named('main h2', 'Tokens')).not.toBeNull();
+  expect(input.value).toBe('');
+});
+
+it('moves settings navigation to the phone drawer and falls back home from a direct link', async () => {
+  const { router } = await renderApp({ route: ACCOUNT_SETTINGS_PATH, mobile: true });
+  expect(document.querySelector(NAV)).toBeNull();
+  click(named<HTMLButtonElement>('button', 'Open navigation')!);
+  expect(named(`${NAV} a`, 'Account')).not.toBeNull();
+  expect(document.querySelector('[role="dialog"] ' + NAV)).not.toBeNull();
+  click(named(`${NAV} button`, 'Back')!);
+  await waitFor(() => router.state.location.pathname === '/');
+  expect(document.querySelector('[role="dialog"][aria-label="Navigation"]')).toBeNull();
+});
+
+it('logs out from the Account section', async () => {
+  const { router, requests } = await renderApp({ route: ACCOUNT_SETTINGS_PATH });
+  click(named('main button', 'Log out')!);
+  await waitFor(() => router.state.location.pathname === '/login');
+  expect(requests.some(({ path }) => path === '/api/auth/logout')).toBe(true);
+});

@@ -8,13 +8,15 @@ import {
   type ModelUpstream,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState, type SubmitEvent } from 'react';
+import { useState, type SubmitEvent } from 'react';
 import { apiJson, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
 import { Spinner } from '../../ui/Spinner';
 import { Textarea } from '../../ui/Textarea';
 import { TextField } from '../../ui/TextField';
 import { meQuery } from '../auth/queries';
+import { SettingsRow } from '../../ui/SettingsRow';
+import { SettingsGroup } from '../instance-settings/SettingsGroup';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { sessionKeys } from '../session/queries';
 
@@ -139,20 +141,25 @@ function RoutingForm({ initial }: { initial: ModelRoutingSettings }) {
   return (
     <form onSubmit={submit} className="flex flex-col gap-4">
       <fieldset disabled={save.isPending} className="flex flex-col gap-4 border-0 p-0">
-        <fieldset className="flex flex-col gap-3 rounded-control border border-line p-4">
-          <legend className="px-1 text-ui font-semibold">Data residency</legend>
-          <label className="flex items-center gap-2 text-ui">
-            <input
-              type="checkbox"
-              checked={restrict}
-              onChange={(event) => {
-                setRestrict(event.target.checked);
-              }}
-            />
-            Restrict model requests to allowed processing regions
-          </label>
+        <SettingsGroup title="Data residency">
+          <SettingsRow
+            label="Restrict model requests to allowed processing regions"
+            description="Allow model requests only through routes in the regions you select."
+            control={({ labelId, descriptionId }) => (
+              <input
+                type="checkbox"
+                aria-labelledby={labelId}
+                aria-describedby={descriptionId}
+                checked={restrict}
+                onChange={(event) => {
+                  setRestrict(event.target.checked);
+                }}
+              />
+            )}
+          />
           {restrict && (
             <TextField
+              className="py-2.5"
               label="Allowed regions"
               hint="Use comma-separated region identifiers. An empty list blocks all gateway routes."
               placeholder="eu-west-1, europe-west4"
@@ -162,7 +169,7 @@ function RoutingForm({ initial }: { initial: ModelRoutingSettings }) {
               }}
             />
           )}
-        </fieldset>
+        </SettingsGroup>
         <UpstreamFields api="anthropic" draft={anthropic} onChange={setAnthropic} />
         <UpstreamFields api="openai" draft={openai} onChange={setOpenAi} />
         <div className="flex items-center gap-3">
@@ -192,7 +199,6 @@ function UpstreamFields({
   draft: UpstreamDraft;
   onChange: (draft: UpstreamDraft) => void;
 }) {
-  const id = useId();
   const label = api === 'anthropic' ? 'Claude Code' : 'Codex';
   const { provider } = draft;
   const set = (key: keyof Omit<UpstreamDraft, 'provider'>, value: string): void => {
@@ -200,30 +206,32 @@ function UpstreamFields({
   };
   const declaredRegions = provider === 'anthropic' || provider === 'openai' || provider === 'azure';
   return (
-    <fieldset className="flex flex-col gap-3 rounded-control border border-line p-4">
-      <legend className="px-1 text-ui font-semibold">{label}</legend>
-      <label htmlFor={id} className="text-secondary font-medium text-ink-2">
-        Provider
-      </label>
-      <select
-        id={id}
-        value={provider}
-        className="h-[34px] rounded-control border border-input-stroke bg-surface px-2.5 text-ui text-ink"
-        onChange={(event) => {
-          onChange({ ...toDraft(null), provider: event.target.value as Provider });
-        }}
-      >
-        {providers[api].map(([value, name]) => (
-          <option key={value} value={value}>
-            {name}
-          </option>
-        ))}
-      </select>
-      {provider === 'default' && (
-        <p className="m-0 text-meta text-ink-3">
-          The server default has no verified processing region.
-        </p>
-      )}
+    <SettingsGroup title={label} className="flex flex-col gap-3 pb-3">
+      <SettingsRow
+        label="Provider"
+        description={
+          provider === 'default'
+            ? 'The server default has no verified processing region.'
+            : 'Select the upstream service that processes requests.'
+        }
+        control={({ labelId, descriptionId }) => (
+          <select
+            aria-labelledby={labelId}
+            aria-describedby={descriptionId}
+            value={provider}
+            className="h-[34px] rounded-control border border-input-stroke bg-surface px-2.5 text-ui text-ink"
+            onChange={(event) => {
+              onChange({ ...toDraft(null), provider: event.target.value as Provider });
+            }}
+          >
+            {providers[api].map(([value, name]) => (
+              <option key={value} value={value}>
+                {name}
+              </option>
+            ))}
+          </select>
+        )}
+      />
       {declaredRegions && (
         <>
           <TextField
@@ -311,7 +319,7 @@ function UpstreamFields({
           }}
         />
       )}
-    </fieldset>
+    </SettingsGroup>
   );
 }
 

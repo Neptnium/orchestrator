@@ -1,7 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { createRoute } from '@tanstack/react-router';
+import { createRoute, useLocation } from '@tanstack/react-router';
 import { meQuery } from '../features/auth/queries';
 import { requireLogin } from '../features/auth/require-login';
+import { isSettingsPath } from '../features/instance-settings/paths';
+import { SettingsNav } from '../features/instance-settings/SettingsNav';
+import { SettingsNavigationProvider } from '../features/instance-settings/settings-navigation';
 import { rootRoute } from '../routes/root';
 import { AppShell } from '../shell/AppShell';
 import { useShellExtensions } from '../shell/extensions';
@@ -15,13 +18,16 @@ import { useShellExtensions } from '../shell/extensions';
  */
 function SignedInLayout() {
   const { dialogs } = useShellExtensions();
+  const settings = useLocation({ select: ({ pathname }) => isSettingsPath(pathname) });
   useQuery({
     ...meQuery(),
     refetchInterval: (query) => (query.state.data?.currentOrganization == null ? false : 30_000),
   });
   return (
     <>
-      <AppShell />
+      <SettingsNavigationProvider>
+        <AppShell navigation={settings ? <SettingsNav /> : undefined} />
+      </SettingsNavigationProvider>
       {dialogs?.map(({ id, Component }) => (
         <Component key={id} />
       ))}

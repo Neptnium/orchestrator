@@ -124,19 +124,22 @@ describe('opening the audit log', () => {
 
   it('keeps every section reachable on a phone', async () => {
     await openPage({ mobile: true });
+    click(named<HTMLButtonElement>('button', 'Open navigation')!);
+    await waitFor(() => document.querySelector('[role="dialog"][aria-label="Navigation"]'));
     const links = Array.from(
       document.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Settings sections"] a'),
     ).map((link) => link.textContent.trim());
     expect(links).toEqual([
+      'Account',
       'Agent accounts',
       'Tokens',
       'Notifications',
       'Data',
+      'Model routing',
       'Source control',
       'Audit log',
       'Single sign-on',
       'Policy defaults',
-      'Model routing',
     ]);
   });
 });

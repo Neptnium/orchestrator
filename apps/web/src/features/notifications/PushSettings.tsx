@@ -18,9 +18,10 @@ const explanations = {
 /**
  * Device push preferences. Permission is requested only in the Enable action.
  *
+ * @param props - Whether the row is rendered in a settings card.
  * @returns The settings row and its status or retry control.
  */
-export function PushSettings() {
+export function PushSettings({ inSettings = false }: { inSettings?: boolean }) {
   const client = useQueryClient();
   const userId = useQuery(meQuery()).data?.id;
   const settingsKey = ['notification-push-settings', userId] as const;
@@ -76,7 +77,7 @@ export function PushSettings() {
       ? 'Checking push availability…'
       : explanations[status];
 
-  if (!canToggle && !settings.isError) {
+  if (!inSettings && !canToggle && !settings.isError) {
     return (
       <p className="m-0 shrink-0 border-t border-line px-[18px] py-2 text-secondary text-ink-3">
         <span className="font-medium text-ink-2">Web Push</span> · <span>{description}</span>
@@ -85,9 +86,9 @@ export function PushSettings() {
   }
 
   return (
-    <div className="shrink-0 border-t border-line">
+    <div className={inSettings ? undefined : 'shrink-0 border-t border-line'}>
       <SettingsRow
-        className="border-b-0 px-[18px]"
+        className={inSettings ? 'border-b-0' : 'border-b-0 px-[18px]'}
         label="Web Push"
         description={description}
         control={({ descriptionId }) => {
@@ -103,6 +104,7 @@ export function PushSettings() {
               </Button>
             );
           }
+          if (!canToggle) return null;
           return (
             <Button
               className="mobile:min-h-10"

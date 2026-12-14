@@ -1,13 +1,8 @@
 # Single sign-on
 
-The instance settings page "Single sign-on" (`/settings/sso`,
-`SSO_SETTINGS_PAGE_PATH`; docs/protocol.md "Single sign-on", setup in
-docs/sso.md): the OpenID Connect identity providers of the server, for
-admins. There is no mockup; it uses the instance settings' frame
-(`InstanceSettingsLayout` in `instance-settings/`, shared with "Source
-control" and "Audit log"), with the settings navigation (`SettingsNav`:
-"Agent accounts", then "Source control", "Audit log" and "Single sign-on"
-for admins; a row of tabs on phones).
+The Single sign-on page at /settings/sso manages the instance's identity
+providers. Instance admins can open it in the Organization group of the
+settings sidebar, or in the drawer on phones. See docs/sso.md for setup.
 
 ## Providers
 

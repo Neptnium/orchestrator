@@ -30,6 +30,7 @@ it('navigates from instance settings and saves provider and residency settings',
       return json(200, { anthropic: null, openai: null, allowedRegions: null });
     },
   });
+  click(button('Open navigation'));
   const link = await waitFor(() => named<HTMLAnchorElement>('nav a', 'Model routing'));
   click(link);
   const provider = await waitFor(() =>
@@ -63,14 +64,14 @@ it('navigates from instance settings and saves provider and residency settings',
 });
 
 it.each([
-  page,
-  AUDIT_LOG_SETTINGS_PAGE_PATH,
-  SSO_SETTINGS_PAGE_PATH,
-  PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
-])('highlights the account menu on %s', async (route) => {
+  [page, 'Model routing'],
+  [AUDIT_LOG_SETTINGS_PAGE_PATH, 'Audit log'],
+  [SSO_SETTINGS_PAGE_PATH, 'Single sign-on'],
+  [PERSONAL_TOKENS_SETTINGS_PAGE_PATH, 'Tokens'],
+])('highlights the current settings section on %s', async (route, label) => {
   await renderApp({ route });
-  const trigger = await waitFor(() => named<HTMLButtonElement>('button', 'Account actions'));
-  expect(trigger.classList.contains('bg-surface-2!')).toBe(true);
+  const link = await waitFor(() => named<HTMLAnchorElement>('nav a', label));
+  expect(link.getAttribute('aria-current')).toBe('page');
 });
 
 it('does not request routing settings for a non-admin', async () => {

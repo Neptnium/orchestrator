@@ -124,7 +124,7 @@ describe('organization settings', () => {
       mock: { organizationAccount: organizationAccount('owner', true) },
     });
     const name = await waitFor(() => input('Organization name'));
-    expect(named('a', 'Organization')).not.toBeNull();
+    expect(named('[aria-label="Organization"] a', 'Overview')).not.toBeNull();
     expect(field('Current organization')).toBeNull();
     expect(named('button', 'Create organization')).toBeNull();
     expect(named('button', 'Delete organization')).toBeNull();
@@ -340,10 +340,10 @@ describe('organization settings', () => {
     const name = await waitFor(() => input('Organization name'));
     expect(name.readOnly).toBe(true);
     expect(named('button', 'Delete organization')).toBeNull();
-    expect(named('a', 'Invitations')).toBeNull();
-    expect(named('a', 'Provisioning')).toBeNull();
-    expect(named('a', 'Usage and budgets')).toBeNull();
-    expect(named('a', 'Members')).not.toBeNull();
+    click(button('Open navigation'));
+    const drawer = await waitFor(() => document.querySelector('[aria-label="Navigation"]'));
+    expect(drawer.querySelector('[role="group"][aria-label="Organization"]')).toBeNull();
+    expect(named('[aria-label="Navigation"] a', 'Account')).not.toBeNull();
   });
 });
 
