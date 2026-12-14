@@ -141,7 +141,7 @@ describe('checkoutReviewCommit', () => {
     const traces = join(root, 'trace2');
     await mkdir(traces);
     vi.stubEnv('GIT_TRACE2_EVENT', traces);
-    await checkoutReviewCommit(clone, head);
+    await checkoutReviewCommit(clone, head, `file://${join(root, 'origin.git')}`);
     const commands = await startedGitCommands(traces);
     expect(commands.some((argv) => argv.includes('fetch'))).toBe(true);
     // A fetch starts `git maintenance run --auto`, detached by default
@@ -162,7 +162,7 @@ describe('checkoutReviewCommit', () => {
     const traces = join(root, 'trace2');
     await mkdir(traces);
     vi.stubEnv('GIT_TRACE2_EVENT', traces);
-    await checkoutReviewCommit(clone, head);
+    await checkoutReviewCommit(clone, head, `file://${join(root, 'origin.git')}`);
     const fetches = (await startedGitCommands(traces)).filter((argv) => argv.includes('fetch'));
     const deepens = fetches.filter((argv) =>
       argv.includes(`--deepen=${String(REVIEW_DEEPEN_STEP)}`),
@@ -182,5 +182,14 @@ describe('checkoutReviewCommit', () => {
     expect((await git(clone, 'log', '--oneline', 'origin/main..HEAD')).split('\n')).toHaveLength(
       60,
     );
+  });
+
+  it('refuses to fetch when origin has been changed to another repository', async () => {
+    const { clone, head } = await makeClone();
+    await git(clone, 'remote', 'set-url', 'origin', 'https://other.example/repository.git');
+    await expect(
+      checkoutReviewCommit(clone, head, `file://${join(root, 'origin.git')}`),
+    ).rejects.toThrow('Review checkout remote differs from the session repository');
+    expect(await git(clone, 'rev-parse', 'HEAD')).not.toBe(head);
   });
 });

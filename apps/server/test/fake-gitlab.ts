@@ -617,7 +617,7 @@ export class FakeGitLab {
   tokenWorks(value: string): boolean {
     for (const project of this.projects) {
       const deploy = project.deployTokens.find((token) => token.token === value);
-      if (deploy !== undefined) return !deploy.revoked && !this.dateExpired(deploy.expiresAt);
+      if (deploy !== undefined) return !deploy.revoked && !this.deployExpired(deploy);
       const access = project.accessTokens.find((token) => token.token === value);
       if (access !== undefined) return !access.revoked && !this.dateExpired(access.expiresAt);
     }
@@ -1367,7 +1367,10 @@ export class FakeGitLab {
       ) {
         return { status: 400, body: { error: 'scopes does not have a valid value' } };
       }
-      const expiresAt = typeof body.expires_at === 'string' ? body.expires_at.slice(0, 10) : null;
+      const expiresAt = typeof body.expires_at === 'string' ? Date.parse(body.expires_at) : null;
+      if (expiresAt !== null && !Number.isFinite(expiresAt)) {
+        return { status: 400, body: { error: 'expires_at is invalid' } };
+      }
       const id = this.id();
       const token: FakeDeployToken = {
         id,
@@ -1379,7 +1382,7 @@ export class FakeGitLab {
             : `gitlab+deploy-token-${id}`,
         token: `gldt-${randomToken(20)}`,
         scopes,
-        expiresAt,
+        expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
         revoked: false,
       };
       project.deployTokens.push(token);
@@ -1407,11 +1410,15 @@ export class FakeGitLab {
       id: token.id,
       name: token.name,
       username: token.username,
-      expires_at: token.expiresAt === null ? null : `${token.expiresAt}T00:00:00.000Z`,
+      expires_at: token.expiresAt,
       revoked: token.revoked,
-      expired: this.dateExpired(token.expiresAt),
+      expired: this.deployExpired(token),
       scopes: token.scopes,
     };
+  }
+
+  private deployExpired(token: FakeDeployToken): boolean {
+    return token.expiresAt !== null && Date.parse(token.expiresAt) <= this.now();
   }
 
   private accessTokens(

@@ -319,7 +319,7 @@ export class SourceControlService {
         select coalesce(provider_expires_at, token_expires_at) as until
         from git_credential_issuances
         where connection_id = ${connectionId}
-          and (outcome = 'issued' or provider_token_id is not null)
+          and (outcome = 'issued' or provider_token_kind is not null)
           and revocation_settled_at is null
           and coalesce(provider_expires_at, token_expires_at) > now()
         union all

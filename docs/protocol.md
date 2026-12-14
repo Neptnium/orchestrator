@@ -3568,23 +3568,22 @@ its authorization until the sandbox tokens it issued can no longer be used.
      towards the one GitLab connection per base URL.
 2. **Its sealed authorization stays** (the GitHub App's key, or the GitLab
    tokens with their refresh), only for cleanup. The revocation jobs of its
-   outstanding sandbox tokens keep running as scheduled ("Repository
-   credentials on GitLab", "Issuing and revoking"). A removal also revokes
-   at once every token of its live sessions, and refreshes a GitLab access
-   token under the row lock as usual when it is needed.
+   outstanding sandbox tokens keep running as scheduled. Removal queues
+   immediate revocation of outstanding GitHub and GitLab credentials and
+   refreshes the GitLab OAuth grant under the row lock as needed.
    - **Outstanding:** every row of `git_credential_issuances` of that
      connection whose token is neither confirmed revoked nor past the
      provider's own expiry, and every request of it still `pending` (the
      provider may be issuing its token) for an hour after it was asked. A
-     token issued after the removal is recorded but never handed out. On GitLab that expiry is the `expires_at` date;
-     on GitHub it is the hour of an installation token, which GitHub cannot
-     revoke by id, so its rows simply wait for that hour.
+     token issued after the removal is recorded and withheld. GitLab deploy
+     tokens expire at a timestamp, and project access tokens expire on their
+     UTC expiry date. GitHub tokens have a one-hour expiry and are revoked
+     by authenticating with the issued bearer.
    - **The retry:** each revocation is a pg-boss job, retried with backoff
      (30 s doubling to 15 min) until it is settled
-     (`sandboxTokenRevocationState`). That means the provider confirmed it,
-     or confirmed the token absent or inactive after a 404, or the token's
-     provider expiry passed. An ambiguous 404 (the user lost access to the
-     project) stays pending, so the grant is kept for the retries
+     when GitHub returns success or rejects the bearer with 401, GitLab
+     confirms removal (`sandboxTokenRevocationState`), or provider expiry
+     passes. An ambiguous GitLab 404 stays pending for retries
      ("Repository credentials on GitLab", "Issuing and revoking").
 3. **Then the cleanup job** deletes the row and its secrets. A GitLab
    connection's grant is revoked first (`POST /oauth/revoke` for the access
@@ -3995,20 +3994,21 @@ other repositories would let anything in the sandbox clone them.
 
 What GitLab allows (docs.gitlab.com, December 2026):
 
-| GitLab credential           | Confined by GitLab to one project                                                                                                                                                       | Push                        | Lifetime                                        | Available                                                                         |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------- |
-| OAuth access token          | no: every project of its user, the whole API                                                                                                                                            | yes                         | 2 h, refreshable                                | everywhere                                                                        |
-| Deploy token                | yes: not a user; "permissions apply only to the project" (user/project/deploy_tokens)                                                                                                   | no (`read_repository` only) | until a date (00:00 UTC), or forever; revocable | every tier, Maintainer of the project                                             |
-| Project access token        | **only under a confinement below**: its bot is an internal user, and "can access all projects that have visibility level set to Internal" (user/project/settings/project_access_tokens) | yes (`write_repository`)    | until a date (00:00 UTC); revocable, rotatable  | self-managed any tier; gitlab.com Premium and Ultimate; Maintainer of the project |
-| Fine-grained personal token | yes                                                                                                                                                                                     | yes                         | until a date                                    | GitLab 19.2 and later; created in the UI only, so not issued per session          |
-| Deploy key (read-write)     | yes: "access is limited to the selected project" (user/project/deploy_keys)                                                                                                             | yes                         | optional date; revocable                        | every tier, Maintainer of the project; SSH only                                   |
+| GitLab credential           | Confined by GitLab to one project                                                                                                                                                       | Push                        | Lifetime                                       | Available                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------- |
+| OAuth access token          | no: every project of its user, the whole API                                                                                                                                            | yes                         | 2 h, refreshable                               | everywhere                                                                        |
+| Deploy token                | yes: permissions apply only to the project (user/project/deploy_tokens)                                                                                                                 | no (`read_repository` only) | timestamp; revocable                           | every tier, Maintainer of the project                                             |
+| Project access token        | **only under a confinement below**: its bot is an internal user, and "can access all projects that have visibility level set to Internal" (user/project/settings/project_access_tokens) | yes (`write_repository`)    | until a date (00:00 UTC); revocable, rotatable | self-managed any tier; gitlab.com Premium and Ultimate; Maintainer of the project |
+| Fine-grained personal token | yes                                                                                                                                                                                     | yes                         | until a date                                   | GitLab 19.2 and later; created in the UI only, so not issued per session          |
+| Deploy key (read-write)     | yes: "access is limited to the selected project" (user/project/deploy_keys)                                                                                                             | yes                         | optional date; revocable                       | every tier, Maintainer of the project; SSH only                                   |
 
 The OAuth token reaches every project of its user with the full API, so it
 never leaves the server.
 
 **`fetch`** (`repository_fetch`, every GitLab connection): a project
 **deploy token**, created with `POST /projects/:id/deploy_tokens` and scope
-`read_repository`, one per answer. It is issued with the connection's
+`read_repository`, one per answer, with an expiry timestamp one hour ahead.
+It is issued with the connection's
 token, whose user must be a Maintainer or Owner of the project. Username:
 the token's `username` (`gitlab+deploy-token-N`).
 
@@ -4060,11 +4060,12 @@ limitation `push_not_confined`. **What the product does then:**
 - the settings page and the project show "Workers cannot push to this
   GitLab" with the reason.
 
-**Issuing and revoking.** GitLab only takes a date: a token expires at
-00:00 UTC on its `expires_at`.
+**Issuing and revoking.** Deploy tokens use the API's timestamp expiry.
+Project access tokens use a UTC date.
 
-- **The date:** the server sets the first date whose midnight is at least
-  two hours away. Each answer says `expiresAt`, one hour after issuance.
+- **The project access token's date:** the server sets the first date whose
+  midnight is at least two hours away. The answer advertises `expiresAt`
+  one hour after issuance.
 - **Revocation at `expiresAt`:** the server schedules a revocation for every
   sandbox token, in the transaction that records its issuance (pg-boss, at
   `expiresAt`):
@@ -4086,12 +4087,11 @@ limitation `push_not_confined`. **What the product does then:**
   - **Anything else stays pending:** a project that does not answer, a
     lookup that fails, a token still active. The job keeps retrying, so a
     restored access lets it finish, until the token's provider expiry (its
-    `expires_at` date) passes.
+    `expires_at`) passes.
 
-  The token's id, never its value, is on the `git_credential_issuances` row
-  for that. So a session that pushes once
-  and stays open loses its credential at the advertised expiry, not at the
-  date.
+  The `git_credential_issuances` row holds the provider token ID, the token's
+  SHA-256, the advertised expiry and the provider expiry. The job and the
+  per-session Postgres lock serialize revocation with rotation across replicas.
 
 - **The next push request:**
   - Before its token's revocation, the session's project access token is
@@ -4102,9 +4102,14 @@ limitation `push_not_confined`. **What the product does then:**
     a new bot, made External again under `external_bot`.
   - Rotations and creations of a session run one at a time, since rotating
     a token that was already rotated revokes the whole family.
-- **Session end:** every token of the session is revoked at once.
-- **If revocation keeps failing,** the date still ends the token: at most
-  about 26 hours.
+- **Access ends:** terminal session transitions, deletion, sandbox sleep,
+  handoff, project access loss and connection removal invalidate existing
+  and pending issuances transactionally. Provider tokens are queued for
+  immediate revocation. A pending issuance that finishes afterward records
+  its token for cleanup and withholds it from the runner.
+- **If revocation keeps failing,** GitLab still expires deploy tokens within
+  an hour and project access tokens at their UTC date, at most about 26
+  hours after issuance.
 - **A push credential refused: read access, for that request at least.** A
   worker asks `push` for every git operation, clones included. So a refusal
   of the push credential must not leave it without any credential. The
@@ -4455,7 +4460,8 @@ Content-Type: application/json
   one it has cached.
 - `token`: the secret, git's HTTPS password with `username`. 8 to 4,096
   characters without control characters.
-- `expiresAt`: when the git host stops accepting it.
+- `expiresAt`: when the helper must stop using the credential. For GitLab
+  push credentials the server schedules revocation at that time.
 
 ### Rules
 
@@ -4469,10 +4475,12 @@ to 4):
    sandbox of the token; anything else answers `not_found`, whatever the
    reason. A session that ended answers `session_closed`.
 3. **The session's own repository.** The server issues the credential for
-   the repository of the session row, never for one the request names.
+   the repository of the session's project row.
    `repoUrl` is only compared with it (`sameRepository`: same host, same
-   path without `.git`, case ignored); another repository, another host or a
-   session without repository answers `repository_mismatch`. Git sends a
+   path without `.git`, case ignored); another repository or host answers
+   `repository_mismatch`. A project-less session gets `not_configured`.
+   The same rule applies to workers, reviewers and orchestrators. Review
+   checkouts fetch their pinned commit over the project's remote. Git sends a
    credential to the host it asked about, so this also keeps a credential
    from ever reaching another host. A runner applies the same comparison
    before it reuses a credential it holds (`canReuseGitCredential`).
@@ -4482,7 +4490,7 @@ to 4):
    the repository. No credential ever carries a permission on pull requests,
    workflows or settings: the server opens pull requests itself.
 5. **Short-lived.** The server only answers a credential that stays valid
-   for more than a minute (`GIT_CREDENTIAL_MIN_VALIDITY_MS`), and a runner
+   for more than a minute and advertises at most one hour, and a runner
    stops handing one to git at that margin (`isGitCredentialUsable`), then
    asks again.
 6. **Dropped when rejected.** A credential the git host rejects before its
@@ -4554,20 +4562,20 @@ to 4):
 when the server could not read it) and `retryAt` (set for `rate_limited`).
 The message never contains a credential.
 
-| Code                     | HTTP | Meaning                                                          | Ask again    |
-| ------------------------ | ---- | ---------------------------------------------------------------- | ------------ |
-| `unauthorized`           | 401  | missing or invalid runner token                                  | no           |
-| `token_superseded`       | 401  | the runner token is of an earlier generation of its sandbox      | no           |
-| `insufficient_scope`     | 403  | the runner token lacks the `git` scope                           | no           |
-| `not_found`              | 404  | no such session, or not attached to the token's sandbox          | no           |
-| `session_closed`         | 410  | the session ended                                                | no           |
-| `repository_mismatch`    | 403  | the request is about another repository, or the session has none | no           |
-| `forbidden`              | 403  | the session may not do this operation, or the git host refuses   | no           |
-| `not_configured`         | 501  | no source control connection serves this repository              | no           |
-| `repository_unavailable` | 422  | the server's identity on the git host cannot see the repository  | no           |
-| `rate_limited`           | 429  | the git host's rate limit, or fresh credentials asked too often  | at `retryAt` |
-| `host_unavailable`       | 502  | the git host failed or did not answer                            | yes          |
-| `internal`               | 500  | anything else                                                    | yes          |
+| Code                     | HTTP | Meaning                                                         | Ask again    |
+| ------------------------ | ---- | --------------------------------------------------------------- | ------------ |
+| `unauthorized`           | 401  | missing or invalid runner token                                 | no           |
+| `token_superseded`       | 401  | the runner token is of an earlier generation of its sandbox     | no           |
+| `insufficient_scope`     | 403  | the runner token lacks the `git` scope                          | no           |
+| `not_found`              | 404  | no such session, or not attached to the token's sandbox         | no           |
+| `session_closed`         | 410  | the session ended                                               | no           |
+| `repository_mismatch`    | 403  | the request names another host or repository path               | no           |
+| `forbidden`              | 403  | the session may not do this operation, or the git host refuses  | no           |
+| `not_configured`         | 501  | no serving connection or the session has no project             | no           |
+| `repository_unavailable` | 422  | the server's identity on the git host cannot see the repository | no           |
+| `rate_limited`           | 429  | the git host's rate limit, or fresh credentials asked too often | at `retryAt` |
+| `host_unavailable`       | 502  | the git host failed or did not answer                           | yes          |
+| `internal`               | 500  | anything else                                                   | yes          |
 
 `isRetryableGitCredentialError` gives the last column. The server gets the
 credential from the git host client of the connection that serves the
@@ -4616,8 +4624,15 @@ instance can answer it, and a server that does not know it answers a plain
 - **Not limited to a branch.** A git host limits a credential to a
   repository, not to the session's branch: protect the default branch on
   the host.
-- **Not revoked.** A credential stays valid until it expires, also after its
-  session ended.
+- **Revocation.** Session end or deletion, sandbox sleep, ownership transfer,
+  project access loss and connection removal persist revocation intent and
+  queue immediate provider cleanup. GitLab accepts the provider token ID.
+  GitHub's `DELETE /installation/token` uses that token as its bearer.
+  The server seals the GitHub bearer with `ORCH_ENVIRONMENT_KEY` before
+  delivery and binds the envelope to its issuance ID and original GitHub
+  API base. Only the revocation worker opens it, using the configured
+  current or previous key. The worker deletes the ciphertext upon
+  revocation or expiry. The ledger retains the token hash and expiry.
 
 What the server adds to these rules (`apps/server/src/git-credentials/`, see
 [github.md](github.md), "Credentials for sandboxes"):
@@ -4641,7 +4656,9 @@ What the server adds to these rules (`apps/server/src/git-credentials/`, see
   repository: `repository_mismatch`.
 - **Recorded.** Every request that reaches the git host is a row of
   `git_credential_issuances` (who, when, which repository, which operation,
-  the outcome), never the token.
+  the outcome, and the credential's hash and expiry when issued).
+  `git_credential.issue` audits the response or refusal, and
+  `git_credential.revoke` audits provider revocation settlement and GitLab rotation.
 
 ## Agent credential
 
@@ -7455,6 +7472,8 @@ read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
 | `environment.delivered`                 | runner             | sandbox                     | `names`, `inheritedNames`                                                                                                                                    |
 | `environment.delivery_failed`           | runner             | sandbox                     | `reason`, `name` when known                                                                                                                                  |
 | `agent_credential.issue`                | runner             | session                     | `requestId`, `issued`; refused: `code`                                                                                                                       |
+| `git_credential.issue`                  | runner             | session                     | `requestId`, `operation`, then `expiresAt` on success or `code` on refusal                                                                                   |
+| `git_credential.revoke`                 | system             | session                     | `issuanceId`, `connectionId`, `reason`, `disposition`                                                                                                        |
 | `source_control.connection_create`      | user / anonymous   | source_control_connection   | `provider`, `result`, the App's name and id, the base URL                                                                                                    |
 | `source_control.connection_install`     | user / anonymous   | source_control_connection   | `provider`, `result` (`installed` once the provider reports an installation, `install_requested`, `authorized`, or the error or the reason the check stored) |
 | `source_control.connection_remove`      | user               | source_control_connection   |                                                                                                                                                              |

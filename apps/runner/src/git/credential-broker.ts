@@ -197,7 +197,7 @@ export class GitCredentialBroker {
   }
 
   /**
-   * Forgets every credential (the session ended or was detached), aborts
+   * Forgets every credential (including on ownership transfer), aborts
    * the requests in flight and drops any answer they still bring, so a
    * credential never reaches git after the session stopped.
    */
@@ -277,10 +277,11 @@ export class GitCredentialBroker {
     const key = `${operation} ${repoUrl.toLowerCase()}`;
     let pending = this.inflight.get(key);
     if (pending === undefined) {
-      pending = this.fetchCredential(operation, repoUrl).finally(() => {
-        this.inflight.delete(key);
+      const request = this.fetchCredential(operation, repoUrl).finally(() => {
+        if (this.inflight.get(key) === request) this.inflight.delete(key);
       });
-      this.inflight.set(key, pending);
+      this.inflight.set(key, request);
+      pending = request;
     }
     return pending;
   }

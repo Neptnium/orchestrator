@@ -17,6 +17,8 @@ export interface ReviewTurnsDeps {
   emit: (body: EventBody) => Promise<boolean>;
   /** The clone of the session's repository, or null when there is none. */
   gitDir: () => string | null;
+  /** Repository assigned to the session by the server. */
+  repoUrl: () => string | null;
   /**
    * True when the session has a branch of its own: a worker. The protocol
    * gives the runner no session role; a reviewer session never has a branch.
@@ -87,9 +89,11 @@ export class ReviewTurns {
       return 'A review turn runs only in a reviewer session; this session has a branch of its own.';
     }
     const dir = this.deps.gitDir();
-    if (dir === null) return 'The workspace has no clone of the repository to review.';
+    const repoUrl = this.deps.repoUrl();
+    if (dir === null || repoUrl === null)
+      return 'The workspace has no clone of the repository to review.';
     try {
-      await checkoutReviewCommit(dir, source.headCommit, signal);
+      await checkoutReviewCommit(dir, source.headCommit, repoUrl, signal);
     } catch (error) {
       this.deps.log.warn('Review checkout failed', { error: errorMessage(error) });
       return `Could not check out the commit to review, ${source.headCommit}: ${errorMessage(error)}`;

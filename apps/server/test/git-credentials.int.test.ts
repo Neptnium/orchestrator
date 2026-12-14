@@ -4,15 +4,18 @@ import { grantTestRepository } from './repository-grant-fixtures.js';
 // keeps a credential where it belongs: who may ask, for which repository,
 // with which access, how often, and that the token exists nowhere but in the
 // answer.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
+  type CreatedInvitation,
   ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
   type EventBody,
   EventsPageSchema,
   GIT_CREDENTIAL_FRESH_INTERVAL_MS,
   GitCredentialErrorSchema,
   GitCredentialResponseSchema,
+  type GitCredentialResponse,
+  type Me,
   type Project,
   runnerGitCredentialPath,
   type SessionDetail,
@@ -25,10 +28,13 @@ import {
   GIT_CREDENTIAL_RATE_WINDOW_MS,
 } from '../src/git-credentials/git-credentials.service.js';
 import { secrets } from '../src/common/secrets.js';
+import { readEnvironmentKeys } from '../src/environment/environment-cipher.js';
 import { GIT_HOST_PROVIDER, type GitHostProvider } from '../src/git-host/git-host-provider.js';
 import { GitHubSourceControlKit } from '../src/github/github-source-control-kit.js';
+import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
 import { SourceControlService } from '../src/source-control/source-control.service.js';
+import { SourceControlSecrets } from '../src/source-control/source-control-secrets.js';
 import { FakeGitHub, type FakeRepository } from './fake-github.js';
 import {
   ApiClient,
@@ -39,6 +45,7 @@ import {
   testConfig,
   waitFor,
 } from './harness.js';
+import { READY } from './settings-harness.js';
 
 const WIDGETS_URL = 'https://github.example/acme/widgets.git';
 const GADGETS_URL = 'https://github.example/acme/gadgets.git';
@@ -188,12 +195,12 @@ describe('git credentials on a server without a git host', () => {
     // Nothing was asked of any host, so nothing is recorded.
     expect(await query(database.url, 'select id from git_credential_issuances')).toEqual([]);
 
-    // The rules that need no git host still answer first.
+    // A project-less session cannot use any connection.
     const other = await ask(server.url, runnerToken, session.id, {
       operation: 'fetch',
       repoUrl: GADGETS_URL,
     });
-    expect(other.body).toMatchObject({ statusCode: 403, code: 'repository_mismatch' });
+    expect(other.body).toMatchObject({ statusCode: 501, code: 'not_configured' });
     expect((await ask(server.url, 'not-a-runner-token', session.id, {})).status).toBe(401);
 
     // The runner attaches and clones its public repository without a credential, as today.
@@ -227,10 +234,10 @@ describe('git credentials on a server with a GitHub App', () => {
   const written: string[] = [];
 
   /** Creates a session and waits until its runner token is committed. */
-  async function attached(body: Record<string, unknown>): Promise<Attached> {
-    const session = await api.json<SessionDetail>('POST', '/api/sessions', body);
+  async function attached(body: Record<string, unknown>, owner = api): Promise<Attached> {
+    const session = await owner.json<SessionDetail>('POST', '/api/sessions', body);
     const sandboxId = session.sandboxId ?? '';
-    await sandboxStarted(api, session.id);
+    await sandboxStarted(owner, session.id);
     return { session, sandboxId, runnerToken: sandboxes.tokenOf(sandboxId) };
   }
 
@@ -278,6 +285,51 @@ describe('git credentials on a server with a GitHub App', () => {
     );
   }
 
+  async function expectRevoked(issued: GitCredentialResponse, reason: string): Promise<void> {
+    const row = await waitFor(async () => {
+      const [entry] = await query<{
+        id: string;
+        revocation_reason: string;
+        revocation_settled_at: Date | null;
+      }>(
+        database.url,
+        'select id, revocation_reason, revocation_settled_at from git_credential_issuances where request_id = $1',
+        [issued.requestId],
+      );
+      return entry?.revocation_settled_at == null ? undefined : entry;
+    }, 'GitHub token revocation');
+    expect(row.revocation_reason).toBe(reason);
+    expect(
+      fake
+        .requestsTo('DELETE', /\/installation\/token$/)
+        .some((call) => call.token === issued.token && call.status === 204),
+    ).toBe(true);
+    expect(await use(issued.token, 'GET', '/repos/acme/widgets')).toBe(401);
+    expect(
+      await query(
+        database.url,
+        'select issuance_id from git_credential_revocation_secrets where issuance_id = $1',
+        [row.id],
+      ),
+    ).toEqual([]);
+  }
+
+  async function addMember(): Promise<{ member: Me; client: ApiClient }> {
+    const invitation = await api.json<CreatedInvitation>(
+      'POST',
+      `/api/organizations/${project.organizationId ?? ''}/invitations`,
+      { email: `${randomUUID()}@example.test`, role: 'member' },
+    );
+    const client = new ApiClient(server.url);
+    const password = 'github-lifecycle-fixture-password';
+    const member = await client.json<Me>('POST', '/api/invitations/register', {
+      token: invitation.token,
+      password,
+    });
+    expect((await client.login(invitation.email, password)).status).toBe(200);
+    return { member, client };
+  }
+
   beforeAll(async () => {
     fake = await FakeGitHub.start({ webOrigin: 'https://github.example' });
     fake.addInstallation({ account: 'acme' });
@@ -298,6 +350,8 @@ describe('git credentials on a server with a GitHub App', () => {
       ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
       ORCH_GITHUB_API_URL: fake.url,
       ORCH_GITHUB_HOST: 'github.example',
+      ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+      ORCH_SANDBOX_IDLE_STOP_MINUTES: '1',
     });
     sandboxes = new StubSandboxProvider();
     server = await startTestServer(config, sandboxes);
@@ -350,6 +404,13 @@ describe('git credentials on a server with a GitHub App', () => {
     expect(Date.parse(issued.expiresAt)).toBe(Math.floor((onHost?.expiresAt ?? 0) / 1000) * 1000);
     expect(Date.parse(issued.expiresAt) - before).toBeGreaterThan(59 * 60_000);
     expect(Date.parse(issued.expiresAt) - before).toBeLessThanOrEqual(60 * 60_000 + 1000);
+    expect(
+      await query(
+        database.url,
+        'select token_sha256 from git_credential_issuances where request_id = $1',
+        [requestId],
+      ),
+    ).toEqual([{ token_sha256: createHash('sha256').update(issued.token).digest('hex') }]);
 
     // What a sandbox can do with it.
     fake.addBranch(widgets, branch);
@@ -361,6 +422,22 @@ describe('git credentials on a server with a GitHub App', () => {
     expect(await use(issued.token, 'GET', '/repos/acme/widgets/pulls')).toBe(403);
     expect(widgets.pulls).toHaveLength(0);
     expect(gadgets.pulls).toHaveLength(0);
+  });
+
+  it('refuses to mint a GitHub token when revocation encryption is unavailable', async () => {
+    const from = await worker('missing encryption key');
+    const requests = fake.requestsTo('POST', /\/access_tokens$/).length;
+    const storage = vi
+      .spyOn(server.app.get(SourceControlSecrets), 'available', 'get')
+      .mockReturnValue(false);
+    try {
+      const answer = await credential(from);
+      expect(answer.status).toBe(501);
+      expect(answer.body).toMatchObject({ code: 'not_configured' });
+      expect(fake.requestsTo('POST', /\/access_tokens$/)).toHaveLength(requests);
+    } finally {
+      storage.mockRestore();
+    }
   });
 
   it('issues read access to fetch, and write access only to a worker with a branch', async () => {
@@ -397,14 +474,20 @@ describe('git credentials on a server with a GitHub App', () => {
       code: 'not_configured',
     });
     expect((await credential(loose, { operation: 'push' })).body).toMatchObject({
-      code: 'forbidden',
+      code: 'not_configured',
     });
   });
 
   it('refuses a credential for another repository, whatever names it', async () => {
     const from = await worker('other repositories');
+    // A previous session snapshot cannot select another repository, even
+    // when the same App installation can serve that repository.
+    await query(database.url, 'update sessions set repo_url = $1 where id = $2', [
+      GADGETS_URL,
+      from.session.id,
+    ]);
     const issuedBefore = fake.tokens.length;
-    for (const repoUrl of [
+    const mismatches = [
       // Another repository of the same installation.
       GADGETS_URL,
       // The same owner and name on another host: git would send the token there.
@@ -417,7 +500,8 @@ describe('git credentials on a server with a GitHub App', () => {
       'https://127.0.0.1/acme/widgets.git',
       'ssh://git@github.example/acme/widgets.git',
       '',
-    ]) {
+    ];
+    for (const repoUrl of mismatches) {
       for (const operation of ['fetch', 'push']) {
         const answer = await credential(from, { operation, repoUrl });
         expect(GitCredentialErrorSchema.parse(answer.body), repoUrl).toMatchObject({
@@ -431,6 +515,18 @@ describe('git credentials on a server with a GitHub App', () => {
     // Nothing was asked of the host, and nothing is recorded as issued.
     expect(fake.tokens).toHaveLength(issuedBefore);
     expect(await issuances(from.session.id)).toEqual([]);
+    expect(
+      await query(
+        database.url,
+        "select outcome, metadata->>'code' as code from audit_events where action = 'git_credential.issue' and target_id = $1",
+        [from.session.id],
+      ),
+    ).toEqual(
+      Array.from({ length: mismatches.length * 2 }, () => ({
+        outcome: 'denied',
+        code: 'repository_mismatch',
+      })),
+    );
 
     // The same repository under another spelling is the session's own.
     const same = await credential(from, { repoUrl: 'https://GitHub.Example/Acme/Widgets' });
@@ -444,8 +540,10 @@ describe('git credentials on a server with a GitHub App', () => {
       name: 'another host',
       repoUrl: 'https://gitlab.example/acme/widgets.git',
     });
-    const issuedBefore = fake.tokens.length;
-    const requestsBefore = fake.requests.length;
+    const issuer = vi.spyOn(
+      server.app.get<GitHostProvider>(GIT_HOST_PROVIDER),
+      'issueRepositoryCredential',
+    );
     const answer = await credential(elsewhere, {
       operation: 'fetch',
       repoUrl: 'https://gitlab.example/acme/widgets.git',
@@ -454,9 +552,8 @@ describe('git credentials on a server with a GitHub App', () => {
       statusCode: 501,
       code: 'not_configured',
     });
-    // The host was not even asked: its token must never travel to gitlab.example.
-    expect(fake.requests).toHaveLength(requestsBefore);
-    expect(fake.tokens).toHaveLength(issuedBefore);
+    expect(issuer).not.toHaveBeenCalled();
+    expect(await issuances(elsewhere.session.id)).toEqual([]);
 
     // A repository of the host the App is not installed on.
     const things = 'https://github.example/elsewhere/things.git';
@@ -470,16 +567,21 @@ describe('git credentials on a server with a GitHub App', () => {
       statusCode: 422,
       code: 'repository_unavailable',
     });
-    expect(fake.tokens).toHaveLength(issuedBefore);
     expect(await issuances(uninstalled.session.id)).toMatchObject([
       { outcome: 'failed', error_code: 'repository_unavailable', token_expires_at: null },
     ]);
+    issuer.mockRestore();
   });
 
   it('opens only to the runner token of the sandbox the session is attached to', async () => {
     const mine = await worker('my session');
     const theirs = await worker('their session');
-    const issuedBefore = fake.tokens.length;
+    // Background repository work may mint its own App token. Spy on the
+    // sandbox credential entry point to detect issuance for these requests.
+    const issuer = vi.spyOn(
+      server.app.get<GitHostProvider>(GIT_HOST_PROVIDER),
+      'issueRepositoryCredential',
+    );
 
     // Another sandbox's runner, an unknown session, a malformed id: one answer.
     for (const [runnerToken, sessionId] of [
@@ -529,7 +631,7 @@ describe('git credentials on a server with a GitHub App', () => {
       });
       expect(answer.cacheControl).toBe('no-store');
     }
-    expect(fake.tokens).toHaveLength(issuedBefore);
+    expect(issuer).not.toHaveBeenCalled();
     expect(await issuances(mine.session.id)).toEqual([]);
     expect(await issuances(theirs.session.id)).toEqual([]);
 
@@ -542,7 +644,6 @@ describe('git credentials on a server with a GitHub App', () => {
       { origin: 'https://evil.example' },
     );
     expect(crossSite.status).toBe(403);
-    expect(fake.tokens).toHaveLength(issuedBefore);
 
     // A request that is not one is refused without a code: no credential.
     for (const request of [{ operation: 'merge' }, { requestId: 'nope' }, { fresh: 'yes' }]) {
@@ -551,7 +652,8 @@ describe('git credentials on a server with a GitHub App', () => {
       expect(answer.body).not.toHaveProperty('code');
       expect(answer.cacheControl).toBe('no-store');
     }
-    expect(fake.tokens).toHaveLength(issuedBefore);
+    expect(issuer).not.toHaveBeenCalled();
+    issuer.mockRestore();
   });
 
   it('gives every request a token of its own, never one shared between sandboxes', async () => {
@@ -565,12 +667,180 @@ describe('git credentials on a server with a GitHub App', () => {
     expect(new Set(tokens).size).toBe(3);
     for (const token of tokens) expect(await use(token, 'GET', '/repos/acme/widgets')).toBe(200);
 
-    // Revoking what one sandbox holds cuts nobody else off.
+    // GitHub might already have revoked one. Stopping the first sandbox
+    // also revokes its other token, and clears both revocation envelopes.
     fake.revokeToken(String(a.body.token));
-    expect(await use(a.body.token, 'GET', '/repos/acme/widgets')).toBe(401);
+    await api.json('POST', `/api/sessions/${first.session.id}/stop`, undefined, [202]);
+    await waitFor(async () => {
+      const rows = await issuances(first.session.id);
+      return rows.every((row) => row.revocation_settled_at != null) ? true : undefined;
+    }, 'GitHub token revocation on stop');
+    expect(await use(again.body.token, 'GET', '/repos/acme/widgets')).toBe(401);
     expect(await use(b.body.token, 'GET', '/repos/acme/widgets')).toBe(200);
-    expect(await use(again.body.token, 'GET', '/repos/acme/widgets')).toBe(200);
+    expect(
+      await query(
+        database.url,
+        'select issuance_id from git_credential_revocation_secrets join git_credential_issuances on id = issuance_id where session_id = $1',
+        [first.session.id],
+      ),
+    ).toEqual([]);
   });
+
+  it('revokes a remaining GitHub credential when its session is deleted', async () => {
+    const from = await worker('delete GitHub credentials');
+    const issued = GitCredentialResponseSchema.parse(
+      (await credential(from, { operation: 'fetch' })).body,
+    );
+    // Leave the token outstanding on a terminal row to exercise deletion
+    // independently of the revocation that ordinarily accompanies stopping.
+    await query(
+      database.url,
+      "update sessions set status = 'stopped', ended_at = now() where id = $1",
+      [from.session.id],
+    );
+    await api.json('DELETE', `/api/sessions/${from.session.id}`, undefined, [204]);
+    await expectRevoked(issued, 'session_deleted');
+  });
+
+  it('revokes a GitHub credential when its sandbox sleeps', async () => {
+    const from = await worker('sleep GitHub credentials');
+    const runner = new FakeRunner(server.url, from.sandboxId, from.runnerToken);
+    try {
+      await runner.connect([], ['sandbox.sleep']);
+      const attach = await runner.nextCommand('session.attach');
+      await runner.emit(from.session.id, attach.nextSeq, READY);
+      const issued = GitCredentialResponseSchema.parse(
+        (await credential(from, { operation: 'fetch' })).body,
+      );
+      await query(
+        database.url,
+        "update sessions set updated_at = now() - interval '2 minutes' where id = $1",
+        [from.session.id],
+      );
+      await query(
+        database.url,
+        "update runner_commands set created_at = now() - interval '2 minutes' where sandbox_id = $1",
+        [from.sandboxId],
+      );
+      await query(
+        database.url,
+        "update sandboxes set idle_activity_at = now() - interval '2 minutes' where id = $1",
+        [from.sandboxId],
+      );
+      const monitor = server.app.get(SandboxesService);
+      await monitor.monitorTick();
+      const sleep = await runner.nextCommand('sandbox.sleep');
+      await runner.emit(from.session.id, attach.nextSeq + READY.length, [
+        { type: 'session.sleeping', payload: { commandId: sleep.commandId } },
+      ]);
+      await monitor.monitorTick();
+      await expectRevoked(issued, 'sandbox_sleeping');
+      expect((await credential(from, { operation: 'fetch' })).status).toBe(401);
+    } finally {
+      await runner.close();
+    }
+  });
+
+  it('revokes a GitHub credential when its session is handed off', async () => {
+    const { member } = await addMember();
+    const from = await worker('handoff GitHub credentials');
+    const runner = new FakeRunner(server.url, from.sandboxId, from.runnerToken);
+    try {
+      await runner.connect([], ['session.transfer', 'git.branches']);
+      const attach = await runner.nextCommand('session.attach');
+      await runner.emit(from.session.id, attach.nextSeq, READY);
+      const issued = GitCredentialResponseSchema.parse((await credential(from)).body);
+      await api.json('POST', `/api/sessions/${from.session.id}/handoff/transfer`, {
+        receiverId: member.id,
+      });
+      await expectRevoked(issued, 'session_transferred');
+    } finally {
+      await runner.close();
+    }
+  });
+
+  it('retries GitHub revocation on two replicas after the owner loses project access', async () => {
+    const { client } = await addMember();
+    const restricted = await api.json<Project>('POST', '/api/projects', {
+      name: 'GitHub access until private',
+      repoUrl: WIDGETS_URL,
+      defaultBranch: 'main',
+    });
+    const from = await attached({ name: 'lose GitHub access', projectId: restricted.id }, client);
+    const issued = GitCredentialResponseSchema.parse(
+      (await credential(from, { operation: 'fetch' })).body,
+    );
+    const replica = await startTestServer(config, sandboxes);
+    try {
+      const deleteEndpoint = /\/installation\/token$/;
+      fake.failNext({ method: 'DELETE', path: deleteEndpoint, status: 503 });
+      await api.json('PATCH', `/api/projects/${restricted.id}/access`, { visibility: 'private' });
+      expect((await credential(from, { operation: 'fetch' })).body).toMatchObject({
+        code: 'not_found',
+      });
+      const retry = await waitFor(async () => {
+        const [job] = await query<{ id: string }>(
+          database.url,
+          `select j.id from pgboss.job j join git_credential_issuances i on j.data->>'issuanceId' = i.id::text
+           where j.name = 'sandbox_token.revoke' and j.state = 'retry' and i.request_id = $1`,
+          [issued.requestId],
+        );
+        return job;
+      }, 'a retry on the shared queue');
+      expect(await use(issued.token, 'GET', '/repos/acme/widgets')).toBe(200);
+      await query(database.url, 'update pgboss.job set start_after = now() where id = $1', [
+        retry.id,
+      ]);
+      await expectRevoked(issued, 'project_access_lost');
+      expect(
+        fake
+          .requestsTo('DELETE', deleteEndpoint)
+          .filter((call) => call.token === issued.token)
+          .map((call) => call.status),
+      ).toEqual([503, 204]);
+    } finally {
+      await replica.close();
+    }
+  });
+
+  it.each([
+    { aheadMs: 8_000, operation: 'fetch' },
+    { aheadMs: 4 * 60_000, operation: 'push' },
+  ])(
+    'caps the advertised expiry with GitHub’s clock $aheadMs ms ahead',
+    async ({ aheadMs, operation }) => {
+      const from = await worker(`GitHub clock skew during ${operation}`);
+      const hour = 60 * 60_000;
+      const before = Date.now();
+      fake.advance(aheadMs);
+      try {
+        const answer = await credential(from, { operation });
+        expect(answer.status).toBe(200);
+        const issued = GitCredentialResponseSchema.parse(answer.body);
+        const advertisedExpiry = new Date(issued.expiresAt);
+        const hostToken = fake.tokens.find((token) => token.token === issued.token);
+        const providerExpiry = new Date(Math.floor((hostToken?.expiresAt ?? 0) / 1000) * 1000);
+        expect(advertisedExpiry.getTime()).toBeGreaterThanOrEqual(before + hour);
+        expect(advertisedExpiry.getTime()).toBeLessThanOrEqual(Date.now() + hour);
+        expect(providerExpiry.getTime()).toBeGreaterThan(advertisedExpiry.getTime());
+        const [row] = await issuances(from.session.id);
+        expect(row).toMatchObject({
+          token_expires_at: advertisedExpiry,
+          provider_expires_at: providerExpiry,
+          revocation_settled_at: null,
+        });
+        expect(
+          await query(
+            database.url,
+            "select start_after from pgboss.job where name = 'sandbox_token.revoke' and data->>'issuanceId' = $1",
+            [row?.id],
+          ),
+        ).toEqual([{ start_after: providerExpiry }]);
+      } finally {
+        fake.advance(-aheadMs);
+      }
+    },
+  );
 
   it('passes the expiry along, and issues a new credential once the old one is dead', async () => {
     const from = await worker('an hour later');
@@ -582,6 +852,30 @@ describe('git credentials on a server with a GitHub App', () => {
     if (onHost === undefined) throw new Error('the fake did not issue this token');
     onHost.expiresAt = fake.now() - 1000;
     expect(await use(first.token, 'GET', '/repos/acme/widgets')).toBe(401);
+    const issuanceId = (await issuances(from.session.id))[0]?.id;
+    await query(
+      database.url,
+      "update git_credential_issuances set provider_expires_at = now() - interval '1 second' where id = $1",
+      [issuanceId],
+    );
+    await query(
+      database.url,
+      "update pgboss.job set start_after = now() where name = 'sandbox_token.revoke' and data->>'issuanceId' = $1",
+      [issuanceId],
+    );
+    await waitFor(async () => {
+      const rows = await query(
+        database.url,
+        'select issuance_id from git_credential_revocation_secrets where issuance_id = $1',
+        [issuanceId],
+      );
+      return rows.length === 0 ? true : undefined;
+    }, 'the expiry job to discard the sealed credential');
+    expect(
+      fake
+        .requestsTo('DELETE', /\/installation\/token$/)
+        .some((call) => call.token === first.token),
+    ).toBe(false);
 
     // The runner asks again: a new token, with its own expiry.
     const second = GitCredentialResponseSchema.parse((await credential(from)).body);
@@ -787,14 +1081,23 @@ describe('git credentials on a server with a GitHub App', () => {
       'provider_token_kind',
       'repository',
       'request_id',
+      'revocation_reason',
       'revocation_settled_at',
       'sandbox_id',
       'session_id',
       'token_expires_at',
+      'token_sha256',
     ]);
     // Issued by the environment's App.
     expect(rows[0]?.connection_id).toBe(ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID);
     expect(rows[0]?.provider_token_id).toBeNull();
+    expect(
+      await query(
+        database.url,
+        'select api_url, key_id, octet_length(sealed) > 0 as encrypted from git_credential_revocation_secrets where issuance_id = $1',
+        [rows[0]?.id],
+      ),
+    ).toEqual([{ api_url: fake.url, key_id: config.environmentKeys.current?.id, encrypted: true }]);
   });
 
   it('redacts an issued token from the events its sandbox sends', async () => {
@@ -1132,6 +1435,7 @@ describe('git credentials on a server with a GitHub App', () => {
       // Cache the metadata credential so the delayed request is the sandbox token.
       await environment.getRepository({ owner: 'acme', name: 'widgets' });
       const from = await worker('removed meanwhile');
+      const existing = GitCredentialResponseSchema.parse((await credential(from)).body);
       // The token request takes a while; the admin removes the connection meanwhile.
       const asked = fake.requestsTo('POST', /\/access_tokens$/).length;
       fake.failNext({ method: 'POST', path: /\/access_tokens$/, delayMs: 800 });
@@ -1146,17 +1450,22 @@ describe('git credentials on a server with a GitHub App', () => {
       const answer = await pending;
       expect(answer.status).toBe(501);
       expect(GitCredentialErrorSchema.parse(answer.body)).toMatchObject({ code: 'not_configured' });
-      // The token exists at the host: recorded as issued, so the removal waits for it.
-      const rows = await issuances(from.session.id);
-      expect(rows.map((row) => [row.outcome, row.connection_id])).toEqual([
-        ['issued', connectionId],
-      ]);
+      await waitFor(async () => {
+        const rows = await issuances(from.session.id);
+        return rows.length === 2 &&
+          rows.every(
+            (row) => row.connection_id === connectionId && row.revocation_settled_at != null,
+          )
+          ? true
+          : undefined;
+      }, 'GitHub revocation of both the outstanding and late tokens');
+      expect(await use(existing.token, 'GET', '/repos/acme/widgets')).toBe(401);
       await server.app.get(SourceControlService).runCleanup({ connectionId });
       expect(
         await query(database.url, 'select id from source_control_connections where id = $1', [
           connectionId,
         ]),
-      ).toHaveLength(1);
+      ).toHaveLength(0);
     } finally {
       build.mockRestore();
       await query(database.url, 'delete from source_control_connections where id = $1', [
@@ -1241,11 +1550,13 @@ describe('git credentials across a server restart', () => {
     fake.addInstallation({ account: 'acme' });
     fake.addRepository({ owner: 'acme', name: 'widgets' });
     const database = await createTestDatabase();
+    const encryptionKey = randomBytes(32).toString('base64');
     const config = testConfig(database.url, {
       ORCH_GITHUB_APP_ID: fake.appId,
       ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
       ORCH_GITHUB_API_URL: fake.url,
       ORCH_GITHUB_HOST: 'github.example',
+      ORCH_ENVIRONMENT_KEY: encryptionKey,
     });
     const sandboxes = new StubSandboxProvider();
     const before = await startTestServer(config, sandboxes);
@@ -1317,6 +1628,7 @@ describe('git credentials across a server restart', () => {
       const restarted = {
         ...config,
         gitHost: provider === 'none' ? ({ provider } as const) : config.gitHost,
+        environmentKeys: readEnvironmentKeys(randomBytes(32).toString('base64'), encryptionKey),
       };
       after = await fresh.startServer(restarted, sandboxes, new JsonLogger(config.logLevel));
       expect(registry.redact(marker)).toBe(marker);
@@ -1356,6 +1668,42 @@ describe('git credentials across a server restart', () => {
         expect(hits.rows[0]?.hits).toBe('0');
       } finally {
         await client.end();
+      }
+      if (provider === 'none') {
+        // The issuing App configuration has gone. The revoker can still use
+        // the pinned endpoint and the key retained for decrypting old values.
+        fake.failNext({ method: 'DELETE', path: /\/installation\/token$/, status: 503 });
+        await apiAfter.json('POST', `/api/sessions/${session.id}/stop`, undefined, [202]);
+        const detach = await again.nextCommand('session.detach');
+        await again.emit(session.id, 6, [
+          { type: 'session.detached', payload: { reason: detach.reason } },
+        ]);
+        const retry = await waitFor(async () => {
+          const [job] = await query<{ id: string }>(
+            database.url,
+            `select j.id from pgboss.job j join git_credential_issuances i on j.data->>'issuanceId' = i.id::text
+             where j.name = 'sandbox_token.revoke' and j.state = 'retry' and i.session_id = $1`,
+            [session.id],
+          );
+          return job;
+        }, 'GitHub revocation retry');
+        await query(database.url, 'update pgboss.job set start_after = now() where id = $1', [
+          retry.id,
+        ]);
+        await waitFor(() => {
+          const matching = fake
+            .requestsTo('DELETE', /\/installation\/token$/)
+            .filter((call) => call.token === issued.token);
+          return matching.some((call) => call.status === 204) ? matching : undefined;
+        }, 'GitHub revocation to retry using the stored bearer');
+        await waitFor(async () => {
+          const [row] = await query<{ revocation_settled_at: Date | null }>(
+            database.url,
+            'select revocation_settled_at from git_credential_issuances where session_id = $1',
+            [session.id],
+          );
+          return row?.revocation_settled_at == null ? undefined : true;
+        }, 'the worker to finish revocation after restart');
       }
     } finally {
       await Promise.all(runners.map((runner) => runner.close()));

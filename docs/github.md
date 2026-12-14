@@ -98,11 +98,9 @@ server's `GitHubGitHostProvider` is its git implementation ("The server
 side: `SourceControlProvider` and `GitHostProvider`").
 
 **Removing.** "Remove" in the settings takes the connection out of use at
-once, then deletes it and its secrets once the installation tokens it handed
-to sandboxes have expired (an hour at most: GitHub cannot revoke them by id;
-[protocol.md](protocol.md), "Removing a connection"). The App itself stays on GitHub with its installations: delete it
-there (the App's page, "Advanced", "Delete GitHub App") to revoke it
-entirely.
+once and queues revocation of its sandbox tokens. Connection cleanup deletes
+its secrets once those tokens have settled or expired. The App itself and
+its installations remain on GitHub.
 
 ## Alternative: environment variables
 
@@ -135,6 +133,11 @@ that is installed on the repository's owner wins
    can only ever reach repositories the installation includes.
 
 ### Configuration
+
+Set `ORCH_ENVIRONMENT_KEY` to enable sandbox credentials, including with an
+App configured through environment variables. The server uses this key to
+seal each bearer needed for revocation. A sandbox credential request made
+without a current encryption key returns `not_configured`.
 
 | Variable                           | Meaning                                                                                                                                                                          |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -265,10 +268,11 @@ enforced by the server; a runner is not trusted to apply any of them.
 1. **Who.** Only a runner token opens the route (a login cookie does not).
    The session must be attached to the sandbox of that token. Another
    sandbox's session, an unknown one and a malformed id get the same answer.
-2. **Which repository.** The one of the session row, which is its project's.
-   The repository the request names is only compared with it. And only when
-   a connection serves that URL ([protocol.md](protocol.md), "Which
-   connection serves a repository"): its host is the App's.
+2. **Which repository.** The server reads it from the session's project
+   row. The runner's URL is used for comparison, and another host or path
+   is refused and audited. Reviewers and orchestrators follow the same
+   rule. A project-less session can clone a public repository without
+   managed credentials. A connection must serve the project's URL.
 3. **Which access.** One permission, on the repository's content: read to
    fetch; write to push, for a worker session that has a branch. Never a
    permission on pull requests, workflows or settings. The answer of the git
@@ -293,28 +297,33 @@ enforced by the server; a runner is not trusted to apply any of them.
 6. **Recorded.** A row of `git_credential_issuances` is written before
    GitHub is asked: sandbox, session, owner, project, repository, operation,
    access, `fresh`, the runner's request id, then the outcome and the
-   token's expiry. A row left `pending` means the outcome is not known (the
+   token's SHA-256 and expiry. A row left `pending` means the outcome is not known (the
    server stopped in between). The same rows are what the limit counts, so
-   both hold across restarts and server instances. The table has no column
-   for a token, nor for anything derived from one.
-7. **Nowhere else.** The token is registered for redaction when GitHub
-   issues it, and leaves the server in the answer only: it is not written to
-   Postgres, to a log line or to an event. In the server it lives in one
-   place, the redaction registry: in memory, as a value to replace by
-   `[redacted]`, until a day after it expires. A server that restarts has
-   lost those values, so tokens are also redacted by their format ("Secrets"
-   below). What GitHub
-   said about a failure goes to the server's log; the sandbox gets one fixed
-   sentence per error code.
+   both hold across restarts and server instances. The audit log records
+   issuance and refusals with their request ID, operation and outcome.
+7. **Revocation storage.** Before the answer, the server seals the bearer
+   with the same keys used for stored source control secrets. The envelope
+   authenticates its issuance ID and the original API base URL. Only the
+   revocation worker opens it, using the current key or a previous key
+   during rotation. The response carries the git credential. Audit entries,
+   logs and events carry no bearer or ciphertext. Tokens are also registered
+   for redaction when issued and when opened for revocation.
 
-**Ending a session** ends issuance at once (`session_closed`, then
-`unauthorized` once its sandbox is gone). It does not revoke what the
-session already holds: nothing records which tokens a session received (the
-redaction registry holds values, not their owners). Those tokens stop
-working when they expire, within the hour. Because every token belongs to
-one session, a later change can revoke them without touching any other
-session (by remembering them per session until they expire, or by having
-the runner revoke its own at detach).
+**Revocation.** Session end or deletion, sleep, handoff, loss of project
+access and connection removal queue immediate revocation. The job
+authenticates `DELETE /installation/token` with that session's own bearer.
+It retries through Postgres, even after a restart or removal of the App
+configuration. On revocation, confirmed invalid credentials or provider
+expiry, the job audits settlement and deletes the ciphertext in one
+transaction. GitHub expires each token after one hour if revocation
+cannot complete earlier.
+[GitHub installation-token revocation](https://docs.github.com/en/rest/apps/installations#revoke-an-installation-access-token)
+
+When GitHub's clock is ahead, the server caps the expiry advertised to the
+runner at one hour on the server's clock. Cleanup uses GitHub's timestamp.
+
+Installation tokens issued before the server could seal revocation
+credentials keep their original one-hour expiry.
 
 **What GitHub does not limit.** A token is bound to a repository, not to a
 branch: a worker's write token can push to any branch its repository lets
@@ -676,9 +685,6 @@ GitHub and scripted runners.
   fix review comments" sends every review comment it has not sent yet.
 - One sync job runs at a time per server instance: a few dozen pull requests
   with running checks are fine, hundreds would queue.
-- Tokens are not revoked when a session ends; they expire after an hour.
-- The record of issued credentials has no API, and its rows are never
-  removed.
 - Pull request requests are handled one at a time per server instance.
 - The end-to-end test does not run the fake GitHub: git credentials and pull
   requests are covered by integration tests only.

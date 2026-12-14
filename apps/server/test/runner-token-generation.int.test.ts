@@ -289,8 +289,8 @@ describe('runner token scopes', () => {
     expect(withoutEvents.environment).toEqual(missing);
     expect(withoutEvents.attachment).toEqual(missing);
     expect(withoutEvents.artifact).toEqual(missing);
-    // Past the token, the git route answers about the session (it has no repository).
-    expect(withoutEvents.git).toEqual({ status: 403, code: 'repository_mismatch' });
+    // The git scope is accepted, but this session has no project for managed credentials.
+    expect(withoutEvents.git).toEqual({ status: 501, code: 'not_configured' });
     expect(await upgradeRefusal(token)).toEqual(missing);
     expect(await authorize(token, 'events')).toEqual({ ok: false, code: 'insufficient_scope' });
 

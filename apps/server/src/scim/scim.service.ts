@@ -14,6 +14,10 @@ import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { ScimGroupsTable, ScimSettingsTable } from '../db/schema.js';
 import { organizationActor, requireAction } from '../organizations/organization-access.js';
 import { lockOrganization } from '../organizations/organizations.service.js';
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import {
   SCIM_SCHEMA,
@@ -166,6 +170,7 @@ export class ScimService {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
   ) {}
 
   /**
@@ -564,7 +569,7 @@ export class ScimService {
   }
 
   private async deactivate(directory: Directory, id: string) {
-    const { tx, stops } = directory;
+    const { tx, stops, scope } = directory;
     await this.sessions.lockCreation(tx);
     const user = await tx
       .selectFrom('users')
@@ -600,6 +605,10 @@ export class ScimService {
       const sandboxId = await this.sessions.stopIn(tx, sessionId);
       if (sandboxId !== null) stops.push({ sessionId, sandboxId });
     }
+    await this.gitTokens.revokeOutstanding(tx, {
+      organizationId: scope.organizationId,
+      ownerId: id,
+    });
   }
 
   private async writeGroup(directory: Directory, method: ScimMutation, id: string, body: unknown) {
@@ -705,6 +714,7 @@ export class ScimService {
           .where('organization_members.role', '!=', 'owner'),
       )
       .execute();
+    await this.gitTokens.revokeOutstanding(tx, { organizationId });
   }
 }
 

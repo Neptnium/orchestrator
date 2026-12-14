@@ -1,3 +1,7 @@
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import {
   agentPolicyViolations,
@@ -237,6 +241,7 @@ export class SessionsService {
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
@@ -562,6 +567,7 @@ export class SessionsService {
         agent_account_selected_by: current.owner_id,
         agent_account_selection_seq: current.last_seq,
         agent_account_organization_id: scope.organizationId,
+        repo_url: project.repo_url,
         driver: agent.driver,
         model: agent.model,
         model_gateway_api: gatewayApi,
@@ -583,7 +589,7 @@ export class SessionsService {
       sessionId: current.id,
       sandboxId,
       name: current.name,
-      repoUrl: current.repo_url,
+      repoUrl: project.repo_url,
       agent,
       fields,
       scripts,
@@ -1563,6 +1569,7 @@ export class SessionsService {
         await followAutomationRun(tx, activeRun, this.automationClock, this.automationEvents);
       }
       await tx.deleteFrom('sessions').where('id', '=', sessionId).execute();
+      await this.gitTokens.revokeOutstanding(tx, { sessionId, reason: 'session_deleted' });
       await this.blobCleanup.enqueue(tx, `sessions/${sessionId}`);
       if (sandboxId !== null && lastUser) {
         await tx.deleteFrom('sandboxes').where('id', '=', sandboxId).execute();

@@ -105,7 +105,7 @@ export interface ProviderTokenRef {
 
 /** A token the host can revoke, as {@link RepositoryCredential.providerToken} reports it. */
 export interface ProviderToken extends ProviderTokenRef {
-  /** When the host itself stops accepting the token (GitLab: 00:00 UTC of its date). */
+  /** When the host stops accepting the token, including GitLab's date-based expiry for push. */
   expiresAt: Date;
 }
 
@@ -125,7 +125,8 @@ export interface ProviderTokenRevocation {
  *
  * @remarks
  * `token` is a secret: pass it to the one consumer that needs it and nowhere
- * else. Never store it in Postgres, an event or an error message. Its value
+ * else. Persist only the encrypted revocation copy when the host needs
+ * the original bearer. Its value
  * is registered with the server's redactor when it is issued, so a log line
  * or a stored event that contains it shows `[redacted]`.
  */
@@ -143,9 +144,11 @@ export interface RepositoryCredential {
   /**
    * The host's own id and expiry of the token, when the host can revoke it
    * by id (GitLab): the caller records it, never the value, and schedules
-   * its revocation. Absent on hosts that cannot (GitHub).
+   * its revocation.
    */
   providerToken?: ProviderToken;
+  /** Issuer's API URL when an exclusive GitHub token must authenticate its own revocation. */
+  githubInstallationApiUrl?: string;
   /** True when the token replaced {@link RepositoryCredentialRequest.rotate}, which the host revoked. */
   rotated?: boolean;
 }

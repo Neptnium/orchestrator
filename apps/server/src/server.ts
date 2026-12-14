@@ -65,7 +65,7 @@ import { EgressService } from './egress/egress.service.js';
 import { SsoProvidersService } from './sso/sso-providers.service.js';
 import { SourceControlService } from './source-control/source-control.service.js';
 import { RepositoryGrantMigration } from './organizations/repository-grant-migration.js';
-import { GitLabTokenRevocations } from './gitlab/gitlab-token-revocations.service.js';
+import { SandboxTokenRevocationService } from './source-control/sandbox-token-revocation.service.js';
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -246,8 +246,7 @@ export async function startServer(
   await app.get(AuditService).start();
   await app.get(DataExports).start();
   await app.get(DataRetentionWorker).start();
-  const sandboxTokens = app.get(GitLabTokenRevocations);
-  await sandboxTokens.start();
+  await app.get(SandboxTokenRevocationService).start();
   await app.get(AutomationSchedules).reconcile();
   const automationRuns = app.get(AutomationRunsService);
   await automationRuns.start();
@@ -314,7 +313,6 @@ export async function startServer(
         await reviews.stop();
         pullRequests.stop();
         await issueComments.stop();
-        sandboxTokens.stop();
         await automationRuns.stop();
         await jobs.stop();
         await servers.stop();

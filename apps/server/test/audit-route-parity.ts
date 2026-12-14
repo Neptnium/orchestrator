@@ -34,8 +34,6 @@ const exceptions: Readonly<Record<string, string>> = {
   'POST /api/runner/agent-logins/:id/prompt': 'Updates progress of the pending sign-in.',
   'POST /api/runner/agent-logins/:id/code':
     'Consumes the already sealed code for the pending sign-in.',
-  'POST /api/runner/sessions/:sessionId/git-credential':
-    'Each issuance is recorded in the dedicated git_credential_issuances ledger.',
   'POST /api/runner/sessions/:sessionId/turn-admission':
     'Checks the current budget and event watermark for an authenticated runner.',
   'POST /api/runner/sessions/:id/artifacts': 'Stores a session output through runner admission.',

@@ -1,30 +1,35 @@
-import type { DbOrTx, Tx } from '../db/database.js';
+import type { Tx } from '../db/database.js';
 import type { ProviderTokenRef, RepositoryCredential } from '../git-host/git-host-provider.js';
 
 /**
- * Injection token of the {@link SandboxTokenRevocations}: what the git
- * credential route uses for tokens a provider can revoke by id (GitLab's
- * deploy tokens and project access tokens).
+ * Injection token of the {@link SandboxTokenRevocations} used by the
+ * credential route and lifecycle writers.
  */
 export const SANDBOX_TOKEN_REVOCATIONS = Symbol('SANDBOX_TOKEN_REVOCATIONS');
 
+/** A lifecycle change that invalidates a set of sandbox git credentials. */
+export type SandboxTokenRevocationScope =
+  | { sessionId: string; reason?: 'session_ended' | 'session_deleted' | 'session_transferred' }
+  | { sandboxId: string }
+  | { projectId: string }
+  | { organizationId: string; ownerId?: string }
+  | { connectionId: string };
+
 /**
- * The life of the sandbox tokens a provider can revoke by id
- * (docs/protocol.md, "Repository credentials on GitLab", "Issuing and
- * revoking"), as the git credential route drives it.
+ * Records revocable sandbox tokens and queues their provider revocation
+ * (docs/protocol.md, "Git credentials").
  *
  * @remarks
  * A push credential is asked inside
  * {@link SandboxTokenRevocations.issueExclusive}: a session's issuances run
  * one at a time, each is given the token to rotate, and records the token it
- * got before the next one starts. Every credential with a `providerToken` is
- * recorded (its id, never its value) with its revocation scheduled at its
- * `expiresAt`, by {@link SandboxTokenRevocations.recordIssued} in the
- * transaction that marks its issuance row issued if it was not already. A
+ * got before the next one starts. The worker uses GitLab token IDs and
+ * sealed GitHub bearers. {@link SandboxTokenRevocations.recordIssued}
+ * schedules cleanup when it records the issuance. A
  * token that is not handed out (its connection was removed, or its session
  * ended, while it was issued) is revoked at once
- * ({@link SandboxTokenRevocations.revokeIssuedNow}). Ending a session revokes
- * its tokens at once, and so does removing their connection.
+ * ({@link SandboxTokenRevocations.revokeIssuedNow}). Lifecycle changes record
+ * revocation intent and queue outstanding tokens in the same transaction.
  */
 export interface SandboxTokenRevocations {
   /**
@@ -68,17 +73,16 @@ export interface SandboxTokenRevocations {
   ): Promise<R>;
 
   /**
-   * Records an issued credential's provider token on its issuance row and
-   * schedules its revocation at the credential's `expiresAt`, unless
-   * {@link SandboxTokenRevocations.issueExclusive} already did. Nothing for a
-   * credential without a provider token.
+   * Records the data required to revoke a credential and schedules settlement
+   * at its expiry, unless {@link SandboxTokenRevocations.issueExclusive}
+   * already did.
    *
    * @param tx - The transaction that marks the row issued.
    * @param input - The row and the credential.
    */
   recordIssued(
     tx: Tx,
-    input: { issuanceId: string; credential: RepositoryCredential },
+    input: { issuanceId: string; credential: RepositoryCredential; connectionId?: string },
   ): Promise<void>;
 
   /**
@@ -91,14 +95,11 @@ export interface SandboxTokenRevocations {
   revokeIssuedNow(tx: Tx, issuanceId: string): Promise<void>;
 
   /**
-   * Revokes at once every outstanding token of a session (it ended) or of a
-   * connection (it was removed).
+   * Invalidates outstanding and pending credentials at a lifecycle change
+   * and queues revocation of any provider tokens already recorded.
    *
-   * @param db - Connection or transaction.
-   * @param scope - The session or the connection.
+   * @param tx - The lifecycle change's transaction.
+   * @param scope - The resource whose access ended.
    */
-  revokeOutstanding(
-    db: DbOrTx,
-    scope: { sessionId: string } | { connectionId: string },
-  ): Promise<void>;
+  revokeOutstanding(tx: Tx, scope: SandboxTokenRevocationScope): Promise<void>;
 }

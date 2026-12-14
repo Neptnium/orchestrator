@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { IdSchema, TimestampSchema } from './common.js';
+import { GIT_TOKEN_AUDIT_ACTIONS } from './git-token-audit.js';
 
 /*
  * The audit log (docs/protocol.md, "Audit log"): an append-only record of
@@ -166,6 +167,7 @@ export const AUDIT_ACTIONS = [
   'preview.request',
   'sandbox.idle_stop',
   'sandbox.wake',
+  ...GIT_TOKEN_AUDIT_ACTIONS,
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */

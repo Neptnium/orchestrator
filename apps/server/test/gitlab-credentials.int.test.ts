@@ -7,7 +7,10 @@ import { grantTestRepository } from './repository-grant-fixtures.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   gitLabAuthorizePath,
+  type CreatedInvitation,
   type GitLabAuthorizationStart,
+  type Me,
+  type Project,
   type RepositoryGrant,
   runnerGitCredentialPath,
   type SessionDetail,
@@ -15,13 +18,16 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
+import { EventLogService } from '../src/events/event-log.service.js';
+import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import { ACCESS, FakeGitLab, type FakeGitLabUser, type FakeProject } from './fake-gitlab.js';
 import { type ConnectedGitLab, connectGitLab } from './gitlab-harness.js';
-import { waitFor } from './harness.js';
+import { ApiClient, startTestServer, waitFor } from './harness.js';
 import {
+  attach,
   createProject,
   createSession,
+  READY,
   type SettingsTestServer,
   startSettingsServer,
   stopSettingsServer,
@@ -37,7 +43,10 @@ let connected: ConnectedGitLab;
 let repoUrl: string;
 
 beforeAll(async () => {
-  test = await startSettingsServer({ ORCH_ENVIRONMENT_KEY: KEY });
+  test = await startSettingsServer({
+    ORCH_ENVIRONMENT_KEY: KEY,
+    ORCH_SANDBOX_IDLE_STOP_MINUTES: '1',
+  });
 });
 
 afterAll(async () => {
@@ -45,6 +54,7 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
+  for (const close of test.cleanups.splice(0).reverse()) await close();
   await fake.close();
   await test.db.deleteFrom('source_control_push_refusals').execute();
   await test.db.deleteFrom('source_control_states').execute();
@@ -66,13 +76,18 @@ async function setUp(): Promise<void> {
 /**
  * A worker session of a project, its repository on the fake GitLab. The
  * API takes public repository URLs only, and the fake is on a loopback
- * address, so the session row is pointed at it directly.
+ * address, so the project row is pointed at it directly after creating the session.
  */
-async function worker(): Promise<{ session: SessionDetail; runnerToken: string }> {
-  const created = await createProject(test.api, {
-    repoUrl: 'https://example.com/acme/widgets.git',
-  });
-  const session = await createSession(test.api, { projectId: created.id });
+async function worker(
+  owner = test.api,
+  target?: Project,
+): Promise<{ session: SessionDetail; runnerToken: string; project: Project }> {
+  const created =
+    target ??
+    (await createProject(test.api, {
+      repoUrl: 'https://example.com/acme/widgets.git',
+    }));
+  const session = await createSession(owner, { projectId: created.id });
   await waitFor(async () => {
     const row = await test.db
       .selectFrom('sandboxes')
@@ -82,11 +97,11 @@ async function worker(): Promise<{ session: SessionDetail; runnerToken: string }
     return row?.status === 'starting' || row?.status === 'running' ? true : undefined;
   }, 'the sandbox to start');
   await test.db
-    .updateTable('sessions')
+    .updateTable('projects')
     .set({ repo_url: repoUrl })
-    .where('id', '=', session.id)
+    .where('id', '=', created.id)
     .execute();
-  return { session, runnerToken: test.provider.tokenOf(session.sandboxId ?? '') };
+  return { session, runnerToken: test.provider.tokenOf(session.sandboxId ?? ''), project: created };
 }
 
 async function credential(
@@ -110,7 +125,195 @@ async function issuances(sessionId: string) {
     .execute();
 }
 
+async function projectMember(organizationId: string): Promise<{ api: ApiClient; me: Me }> {
+  const invitation = await test.api.json<CreatedInvitation>(
+    'POST',
+    `/api/organizations/${organizationId}/invitations`,
+    { email: `${randomUUID()}@example.test`, role: 'member' },
+  );
+  const api = new ApiClient(test.server.url);
+  const password = 'git-lifecycle-fixture-password';
+  const me = await api.json<Me>('POST', '/api/invitations/register', {
+    token: invitation.token,
+    password,
+  });
+  expect((await api.login(invitation.email, password)).status).toBe(200);
+  return { api, me };
+}
+
+async function expectRevoked(sessionId: string, token: unknown, reason: string): Promise<void> {
+  const row = await waitFor(async () => {
+    const issuance = (await issuances(sessionId)).at(-1);
+    return issuance?.revocation_settled_at == null ? undefined : issuance;
+  }, 'the GitLab revocation to settle');
+  expect(row.revocation_reason).toBe(reason);
+  expect(fake.tokenWorks(String(token))).toBe(false);
+  const result = await test.db
+    .selectFrom('audit_events')
+    .select(['outcome', 'metadata'])
+    .where('action', '=', 'git_credential.revoke')
+    .where('target_id', '=', sessionId)
+    .execute();
+  expect(result).toHaveLength(1);
+  expect(result[0]?.outcome).toBe('success');
+  expect(result[0]?.metadata).toMatchObject({ issuanceId: row.id, reason });
+  expect(JSON.stringify(result)).not.toContain(String(token));
+}
+
 describe('GitLab credentials through the credential route', () => {
+  it.each(['stop', 'failure'] as const)('revokes on a session %s', async (ending) => {
+    await setUp();
+    const from = await worker();
+    const { runner, command } = await attach(test, from.session);
+    await runner.emit(from.session.id, command.nextSeq, READY);
+    let seq = command.nextSeq + READY.length;
+    const fetched = await credential(from, 'fetch');
+    expect(fetched.status).toBe(200);
+    if (ending === 'stop') {
+      expect((await test.api.request('POST', `/api/sessions/${from.session.id}/stop`)).status).toBe(
+        202,
+      );
+    } else {
+      await runner.emit(from.session.id, seq, [
+        {
+          type: 'agent.error',
+          payload: {
+            turnId: null,
+            code: 'driver_unavailable',
+            message: 'Driver exited',
+            fatal: true,
+          },
+        },
+      ]);
+      seq += 1;
+    }
+    const detach = await runner.nextCommand('session.detach');
+    await runner.emit(from.session.id, seq, [
+      { type: 'session.detached', payload: { reason: detach.reason } },
+    ]);
+    await expectRevoked(from.session.id, fetched.body.token, 'session_ended');
+  });
+
+  it('revokes a remaining token when the session is deleted', async () => {
+    await setUp();
+    const from = await worker();
+    const fetched = await credential(from, 'fetch');
+    expect(fetched.status).toBe(200);
+    await test.db
+      .updateTable('sessions')
+      .set({ status: 'stopped', ended_at: new Date() })
+      .where('id', '=', from.session.id)
+      .execute();
+    await test.api.json('DELETE', `/api/sessions/${from.session.id}`, undefined, [204]);
+    await expectRevoked(from.session.id, fetched.body.token, 'session_deleted');
+  });
+
+  it('revokes on sleep through the durable sandbox job', async () => {
+    await setUp();
+    const from = await worker();
+    const id = from.session.id;
+    const sandboxId = from.session.sandboxId ?? '';
+    const { runner, command } = await attach(test, from.session, ['sandbox.sleep']);
+    await runner.emit(id, command.nextSeq, READY);
+    const fetched = await credential(from, 'fetch');
+    expect(fetched.status).toBe(200);
+    const past = sql<Date>`clock_timestamp() - interval '2 minutes'`;
+    await test.db.updateTable('sessions').set({ updated_at: past }).where('id', '=', id).execute();
+    await test.db
+      .updateTable('sandboxes')
+      .set({ idle_activity_at: past })
+      .where('id', '=', sandboxId)
+      .execute();
+    await test.db
+      .updateTable('runner_commands')
+      .set({ created_at: past })
+      .where('sandbox_id', '=', sandboxId)
+      .execute();
+    const sandboxes = test.server.app.get(SandboxesService);
+    await sandboxes.monitorTick();
+    const sleep = await runner.nextCommand('sandbox.sleep');
+    await runner.emit(id, command.nextSeq + READY.length, [
+      { type: 'session.sleeping', payload: { commandId: sleep.commandId } },
+    ]);
+    await sandboxes.monitorTick();
+    await expectRevoked(id, fetched.body.token, 'sandbox_sleeping');
+    expect((await credential(from, 'fetch')).status).toBe(401);
+  });
+
+  it('revokes on handoff without rotating the previous owner’s push token', async () => {
+    await setUp();
+    const from = await worker();
+    const receiver = await projectMember(from.project.organizationId ?? '');
+    const { runner, command } = await attach(test, from.session, [
+      'session.transfer',
+      'git.branches',
+    ]);
+    await runner.emit(from.session.id, command.nextSeq, READY);
+    const pushed = await credential(from, 'push');
+    expect(pushed.status).toBe(200);
+    await test.api.json('POST', `/api/sessions/${from.session.id}/handoff/transfer`, {
+      receiverId: receiver.me.id,
+    });
+    await expectRevoked(from.session.id, pushed.body.token, 'session_transferred');
+    const after = await credential(from, 'push');
+    expect(after.status).toBe(200);
+    expect(project.accessTokens.at(-1)?.userId).not.toBe(project.accessTokens.at(-2)?.userId);
+  });
+
+  it('revokes after project access loss and retries a failed attempt with two servers', async () => {
+    await setUp();
+    const target = await createProject(test.api);
+    const member = await projectMember(target.organizationId ?? '');
+    const from = await worker(member.api, target);
+    const fetched = await credential(from, 'fetch');
+    expect(fetched.status).toBe(200);
+    const replica = await startTestServer(test.config, test.provider);
+    test.cleanups.push(() => replica.close());
+    // A provider 404 followed by an active token lookup is inconclusive.
+    const deletes = /\/deploy_tokens\/\d+$/;
+    fake.failNext({ method: 'DELETE', path: deletes, status: 404 });
+    await test.api.json('PATCH', `/api/projects/${target.id}/access`, {
+      visibility: 'private',
+    });
+    expect((await credential(from, 'fetch')).body).toMatchObject({ code: 'not_found' });
+    const issuance = (await issuances(from.session.id))[0];
+    expect(issuance?.revocation_reason).toBe('project_access_lost');
+    await waitFor(async () => {
+      const { rows } = await sql<{ id: string }>`
+        select id from pgboss.job where name = 'sandbox_token.revoke'
+        and data->>'issuanceId' = ${issuance?.id} and state = 'retry'
+      `.execute(test.db);
+      return rows[0];
+    }, 'pg-boss to persist the failed revocation for retry');
+    expect(fake.tokenWorks(String(fetched.body.token))).toBe(true);
+    // Advance the persisted retry's start instead of waiting for the backoff.
+    await sql`
+      update pgboss.job set start_after = now() where name = 'sandbox_token.revoke'
+        and data->>'issuanceId' = ${issuance?.id} and state = 'retry'
+    `.execute(test.db);
+    await expectRevoked(from.session.id, fetched.body.token, 'project_access_lost');
+    expect(fake.requestsTo('DELETE', deletes)).toHaveLength(2);
+  });
+
+  it('withholds an in-flight token even when project access has already been restored', async () => {
+    await setUp();
+    const target = await createProject(test.api);
+    const member = await projectMember(target.organizationId ?? '');
+    const from = await worker(member.api, target);
+    fake.failNext({ method: 'POST', path: /\/deploy_tokens$/, delayResponseMs: 2000 });
+    const issuing = credential(from, 'fetch');
+    await waitFor(() => project.deployTokens.at(-1), 'GitLab to issue the token');
+    await test.api.json('PATCH', `/api/projects/${target.id}/access`, { visibility: 'private' });
+    await test.api.json('PATCH', `/api/projects/${target.id}/access`, { visibility: 'public' });
+    const answer = await issuing;
+    expect(answer.status).toBe(502);
+    expect(answer.body).toMatchObject({ code: 'host_unavailable' });
+    expect(answer.body).not.toHaveProperty('token');
+    const issued = project.deployTokens.at(-1) ?? fake.revokedDeployTokens.at(-1);
+    expect(issued).toBeDefined();
+    await expectRevoked(from.session.id, issued?.token, 'project_access_lost');
+  });
+
   it('pushes through a confined project access token, rotates it, and revokes it at session end', async () => {
     await setUp();
     const from = await worker();
@@ -153,14 +356,13 @@ describe('GitLab credentials through the credential route', () => {
     expect(String(fetched.body.username)).toMatch(/^gitlab\+deploy-token-\d+$/);
 
     // The session ends: every token it holds is revoked.
-    await test.db
-      .updateTable('sessions')
-      .set({ status: 'stopped', ended_at: new Date() })
-      .where('id', '=', from.session.id)
-      .execute();
-    test.server.app
-      .get<EventBus>(EVENT_BUS)
-      .publish('session.changed', { sessionId: from.session.id });
+    const events = test.server.app.get(EventLogService);
+    await test.db.transaction().execute((tx) =>
+      events.appendServerEvent(tx, from.session.id, {
+        type: 'session.stopped',
+        payload: { reason: 'user' },
+      }),
+    );
     await waitFor(async () => {
       const pending = (await issuances(from.session.id)).filter(
         (row) => row.provider_token_id !== null && row.revocation_settled_at === null,
@@ -273,6 +475,9 @@ describe('GitLab credentials through the credential route', () => {
     const rowLocked = new Promise<void>((resolve) => {
       locked = resolve;
     });
+    fake.failNext({ method: 'POST', path: /\/access_tokens$/, delayMs: 1500 });
+    const asked = credential(from, 'push');
+    await waitFor(() => fake.requestsTo('POST', /\/access_tokens$/)[0], 'push token requested');
     const holder = test.db.transaction().execute(async (tx) => {
       await tx
         .selectFrom('sessions')
@@ -284,7 +489,6 @@ describe('GitLab credentials through the credential route', () => {
       await held;
     });
     await rowLocked;
-    const asked = credential(from, 'push');
     const recorded = await waitFor(async () => {
       const row = (await issuances(from.session.id)).find(
         (item) => item.provider_token_id !== null,
