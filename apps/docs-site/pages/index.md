@@ -14,7 +14,7 @@ hero:
 
 features:
   - title: Configure your workspace
-    details: Set up sign-in, organizations, source control, and agent accounts.
+    details: Set up sign-in, organization membership, source control, and agent accounts.
     link: /configure.html
   - title: Run sessions and reviews
     details: Start a worker, follow its pull request, and automate recurring work.

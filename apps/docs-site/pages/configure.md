@@ -7,8 +7,8 @@ Use [password sign-in](/docs/sso.md#password-login) or configure an [OpenID Conn
 
 ## Organizations
 
-Use the organization switcher to choose the organization whose projects you want to open.
-Manage invitations and member roles in the organization settings. See [organizations and members](/docs/protocol.md#organization-and-members) for role and membership rules.
+Each deployment has one organization. [Projects can be public or private](/docs/protocol.md#project-visibility).
+Manage [member roles](/docs/protocol.md#organization-and-members) and [invitations](/docs/protocol.md#invitations) in organization settings.
 
 ## Source control
 
