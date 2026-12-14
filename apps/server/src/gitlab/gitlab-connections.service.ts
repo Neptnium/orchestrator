@@ -24,6 +24,7 @@ import {
   type SourceControlErrorCode,
   type SourceControlLimitation,
   type SourceControlRedirectQuery,
+  type SourceControlRepositoryInventory,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import type { z } from 'zod';
@@ -200,6 +201,19 @@ export class GitLabConnections implements SourceControlProviderKit {
    */
   build(record: SourceControlConnectionRecord): Promise<GitLabGitHostProvider> {
     return Promise.resolve(this.providerOf(record, true));
+  }
+
+  /**
+   * Lists projects reachable by the connected GitLab account.
+   * @param record - GitLab connection.
+   * @param signal - Aborts the listing.
+   * @returns Provider repository names.
+   */
+  listRepositories(
+    record: SourceControlConnectionRecord,
+    signal: AbortSignal,
+  ): Promise<SourceControlRepositoryInventory> {
+    return this.providerOf(record, true).listRepositories(signal);
   }
 
   /**

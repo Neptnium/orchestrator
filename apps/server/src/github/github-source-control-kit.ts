@@ -12,6 +12,7 @@ import {
   type SourceControlAccountReach,
   type SourceControlConnectionStatus,
   type SourceControlLimitation,
+  type SourceControlRepositoryInventory,
 } from '@app/protocol';
 import { type ColumnType, sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -224,6 +225,37 @@ export class GitHubSourceControlKit implements SourceControlProviderKit {
   }
 
   /**
+   * Lists repositories on active installations using metadata-only tokens held on the server.
+   * @param record - The environment or stored GitHub App.
+   * @param signal - Aborts the provider calls.
+   * @returns Names visible through the App's installations.
+   */
+  async listRepositories(
+    record: SourceControlConnectionRecord,
+    signal: AbortSignal,
+  ): Promise<SourceControlRepositoryInventory> {
+    const appId = typeof record.details.appId === 'string' ? record.details.appId : null;
+    const key =
+      record.source === 'environment' && this.config.gitHost.provider === 'github'
+        ? this.config.gitHost.github.privateKey
+        : await this.secretStore.get(this.db, record.id, GITHUB_PRIVATE_KEY_SECRET);
+    if (appId === null || key === null)
+      throw new GitHostError('not_configured', 'GitHub App is unavailable');
+    const client = this.appClient(appId, record.apiUrl, key);
+    const installations = (await client.listInstallations(signal)).filter(
+      ({ suspended }) => !suspended,
+    );
+    const repositories: string[] = [];
+    let truncated = installations.length > MAX_GITHUB_INSTALLATIONS;
+    for (const installation of installations.slice(0, MAX_GITHUB_INSTALLATIONS)) {
+      const names = await client.listInstallationRepositories(installation.id, signal);
+      if (names === null) truncated = true;
+      else repositories.push(...names.map((name) => `${installation.account}/${name}`));
+    }
+    return { repositories, truncated };
+  }
+
+  /**
    * Asks GitHub about a GitHub App connection and stores the answer.
    *
    * @param connectionId - The connection (stored, or the environment's).
@@ -348,17 +380,7 @@ export class GitHubSourceControlKit implements SourceControlProviderKit {
     signal: AbortSignal,
   ): Promise<GitHubCheckResult> {
     try {
-      const client = new GitHubAppClient({
-        appId: app.appId,
-        privateKey: parseAppPrivateKey(await app.privateKey()),
-        apiUrl: app.apiUrl,
-        userAgent: `${APP_SLUG}-server`,
-        redact: (text) => secrets.redact(text),
-        registerSecret: (value, expiresAt) => {
-          if (expiresAt === null) secrets.add(value);
-          else secrets.addExpiring(value, expiresAt);
-        },
-      });
+      const client = this.appClient(app.appId, app.apiUrl, await app.privateKey());
       const info = await client.getApp(signal);
       const installations = await client.listInstallations(signal);
       const reach: SourceControlAccountReach[] = [];
@@ -407,6 +429,20 @@ export class GitHubSourceControlKit implements SourceControlProviderKit {
         details: null,
       };
     }
+  }
+
+  private appClient(appId: string, apiUrl: string, privateKey: string): GitHubAppClient {
+    return new GitHubAppClient({
+      appId,
+      privateKey: parseAppPrivateKey(privateKey),
+      apiUrl,
+      userAgent: `${APP_SLUG}-server`,
+      redact: (text) => secrets.redact(text),
+      registerSecret: (value, expiresAt) => {
+        if (expiresAt === null) secrets.add(value);
+        else secrets.addExpiring(value, expiresAt);
+      },
+    });
   }
 
   private async buildStored(record: SourceControlConnectionRecord): Promise<GitHostProvider> {

@@ -4,6 +4,7 @@ import {
   type Me,
   type SourceControlConnection,
   type SourceControlOptions,
+  type SourceControlRepositoryInventory,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { userActor } from '../audit/audit-record.js';
@@ -111,6 +112,24 @@ export class SourceControlController {
     requireAdmin(user);
     response.setHeader('Cache-Control', 'no-store');
     return this.sourceControl.get(connectionIdOf(id));
+  }
+
+  /**
+   * Lists repositories on one connection for the instance-admin grant controls.
+   * @param user - Authenticated user.
+   * @param id - Connection id.
+   * @param response - Receives `Cache-Control: no-store`.
+   * @returns The provider's repository inventory.
+   */
+  @Get('connections/:id/repositories')
+  repositories(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<SourceControlRepositoryInventory> {
+    requireAdmin(user);
+    response.setHeader('Cache-Control', 'no-store');
+    return this.sourceControl.repositories(connectionIdOf(id));
   }
 
   /**

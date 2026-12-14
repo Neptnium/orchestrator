@@ -3,10 +3,14 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import {
   type AddProjectRepository,
   defaultWorkspaceFolder,
+  exactGrantPattern,
+  hasSourceControlCapability,
   isRepositoryGranted,
   type ProjectRepository,
   type ProjectRepositoryOption,
   repositoryFromPath,
+  RepositoryGrantPatternSchema,
+  type SourceControlRepository,
 } from '@app/protocol';
 import type { Selectable } from 'kysely';
 import type { Tx, DbOrTx } from '../db/database.js';
@@ -148,6 +152,45 @@ export async function lookupRepositoryBranch(
   }
 }
 
+/** A canonical repository verified by an instance admin's selected connection. */
+export interface ProjectGrantVerification {
+  /** Selected connection id. */
+  id: string;
+  /** Current grant identity, checked again when the project is written. */
+  identity: string;
+  /** Repository returned by the provider. */
+  repository: SourceControlRepository;
+}
+
+async function verifyRepositoryForGrant(
+  registry: SourceControlRegistry,
+  connectionId: string,
+  repoUrl: string,
+): Promise<{ found: Repository; verified: ProjectGrantVerification }> {
+  const record = await registry.connection(connectionId);
+  if (
+    record === null ||
+    record.status !== 'connected' ||
+    !hasSourceControlCapability(record, 'repository_fetch')
+  )
+    throw new GitHostError('not_configured', 'The connection cannot read repositories');
+  const match = rankRecords(repoUrl, [record])[0];
+  const { identity } = grantableConnection(record);
+  if (match === undefined || identity === null)
+    throw new GitHostError('not_configured', 'The connection does not serve this repository');
+  const provider = await registry.provider(record);
+  const found = await provider.repositories.getRepository(match.repository, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  const repository = repositoryFromPath(`${found.owner}/${found.name}`);
+  if (
+    repository === null ||
+    !RepositoryGrantPatternSchema.safeParse(exactGrantPattern(repository)).success
+  )
+    throw new GitHostError('validation', 'The provider returned an invalid repository name');
+  return { found, verified: { id: connectionId, identity, repository } };
+}
+
 /**
  * Resolves the selected connection and prepares a checkout outside the project lock.
  * @param registry - Source control registry.
@@ -155,7 +198,8 @@ export async function lookupRepositoryBranch(
  * @param organizationId - Organization selecting the repository.
  * @param input - Validated checkout input.
  * @param primary - Whether the checkout is the new project's primary.
- * @returns The checkout to store.
+ * @param instanceAdmin - Whether the caller can grant a repository on the selected connection.
+ * @returns The checkout and any canonical repository verified for an exact grant.
  * @throws BadRequestException when a selected connection does not serve the URL.
  */
 export async function prepareProjectRepository(
@@ -164,20 +208,29 @@ export async function prepareProjectRepository(
   organizationId: string,
   input: AddProjectRepository,
   primary: boolean,
-): Promise<ProjectRepository> {
+  instanceAdmin: boolean,
+): Promise<{ repository: ProjectRepository; verified: ProjectGrantVerification | null }> {
   let fullName =
     new URL(input.repoUrl).pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '') ||
     'repository';
   let defaultBranch = input.defaultBranch;
+  let repoUrl = input.repoUrl;
+  let verified: ProjectGrantVerification | null = null;
   const connectionId = input.connectionId?.toLowerCase() ?? null;
   if (connectionId !== null) {
     try {
-      const found = await connectedRepository(
-        registry,
-        organizationId,
-        connectionId,
-        input.repoUrl,
-      );
+      let found: Repository;
+      if (instanceAdmin) {
+        ({ found, verified } = await verifyRepositoryForGrant(registry, connectionId, repoUrl));
+        const canonical = `${found.owner}/${found.name}`;
+        if (canonical.toLowerCase() !== fullName.toLowerCase()) {
+          const url = new URL(repoUrl);
+          url.pathname = canonical;
+          repoUrl = url.href;
+        }
+      } else {
+        found = await connectedRepository(registry, organizationId, connectionId, repoUrl);
+      }
       fullName = `${found.owner}/${found.name}`;
       defaultBranch ??= found.defaultBranch;
     } catch (error) {
@@ -186,15 +239,17 @@ export async function prepareProjectRepository(
     }
   }
   return {
-    id: randomUUID(),
-    connectionId,
-    repoUrl: input.repoUrl,
-    fullName,
-    defaultBranch:
-      defaultBranch ?? (await branches.lookup(input.repoUrl)) ?? FALLBACK_DEFAULT_BRANCH,
-    defaultBranchAuto: input.defaultBranch === undefined,
-    folderName: input.folderName ?? defaultWorkspaceFolder(fullName),
-    primary,
+    verified,
+    repository: {
+      id: randomUUID(),
+      connectionId,
+      repoUrl,
+      fullName,
+      defaultBranch: defaultBranch ?? (await branches.lookup(repoUrl)) ?? FALLBACK_DEFAULT_BRANCH,
+      defaultBranchAuto: input.defaultBranch === undefined,
+      folderName: input.folderName ?? defaultWorkspaceFolder(fullName),
+      primary,
+    },
   };
 }
 
@@ -226,16 +281,18 @@ export async function insertProjectRepository(
 }
 
 /**
- * Lists known, granted names without exposing the instance's other connections.
+ * Lists known repository names. Only instance admins can discover ungranted options.
  * @param db - Database.
  * @param registry - Source control registry.
  * @param organizationId - Organization selecting repositories.
+ * @param instanceAdmin - Whether the caller can authorize a selected repository.
  * @returns Picker choices. A user can also enter a name covered by a wildcard grant.
  */
 export async function projectRepositoryOptions(
   db: DbOrTx,
   registry: SourceControlRegistry,
   organizationId: string,
+  instanceAdmin: boolean,
 ): Promise<ProjectRepositoryOption[]> {
   const [records, byOrganization] = await Promise.all([
     registry.connections(db),
@@ -248,7 +305,12 @@ export async function projectRepositoryOptions(
       (grant) =>
         grant.connectionId === connection.id && grant.connectionIdentity === connection.identity,
     );
-    if (rules.length === 0 || record.status !== 'connected') return [];
+    if (
+      record.status !== 'connected' ||
+      connection.identity === null ||
+      (rules.length === 0 && !instanceAdmin)
+    )
+      return [];
     const repositoryOrigin = `https://${record.repositoryHost}`;
     const names = new Set(
       rules.map(({ pattern }) => pattern).filter((pattern) => !pattern.includes('*')),
@@ -262,8 +324,9 @@ export async function projectRepositoryOptions(
         const repository = repositoryFromPath(name);
         return (
           repository !== null &&
-          isRepositoryGranted(rules, connection, repository) &&
-          rankRecords(`${repositoryOrigin}/${name}`, [record], rules).length !== 0
+          (instanceAdmin || isRepositoryGranted(rules, connection, repository)) &&
+          rankRecords(`${repositoryOrigin}/${name}`, [record], instanceAdmin ? undefined : rules)
+            .length !== 0
         );
       })
       .sort();

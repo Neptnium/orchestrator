@@ -231,7 +231,9 @@ the default resolved to), or `null` when the driver does not say.
 ```
 
 `workspace.cloning` / `workspace.ready`: repository preparation. `commit` is
-the checked-out commit, or `null` for an empty workspace.
+the checked-out commit, or `null` for an empty workspace. If cloning fails,
+the runner emits a fatal `clone_failed` event and never reports the workspace
+or session ready.
 
 ```json
 { "repoUrl": "https://github.com/octocat/Hello-World.git" }
@@ -656,7 +658,7 @@ by its `permission.resolved`, so the history shows what ran without asking.
 
 `agent.error`: an error from the agent or runner. `fatal: true` means the
 driver cannot continue. Codes in use: `clone_failed` (the repository could not
-be cloned; the session continues in an empty workspace), `driver_unavailable`
+be cloned, fatal), `driver_unavailable`
 (unknown or not yet implemented driver, fatal), `driver_start_failed` (fatal),
 `driver_error` (a turn failed), `runner_restarted` (the runner process restarted during a turn),
 `codex_error` (a non-retried error reported by Codex),
@@ -1844,7 +1846,11 @@ within the project, ignoring case. Select a connection when the organization
 has a grant for the repository or paste a public HTTPS URL. Project creators
 can list known granted names in the current organization or select one with
 `?organizationId=…`. They can also enter a full name covered by a wildcard
-grant.
+grant. Instance admins can also pick an ungranted repository on a connection.
+When that connection can read the repository, project creation or repository
+addition writes an exact grant for its canonical name in the same transaction.
+Pasting a URL with no selected connection leaves the organization's grants as
+they were.
 
 Project administrators can add, edit and remove checkouts. These changes
 are recorded as project settings audit events. Set `primary: true` in a
@@ -2559,6 +2565,7 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `GET /api/source-control/options`                          | `instance`            | `source_control.read`              |
 | `GET /api/source-control/connections`                      | `instance`            | `source_control.read`              |
 | `GET /api/source-control/connections/:id`                  | `instance`            | `source_control.read`              |
+| `GET /api/source-control/connections/:id/repositories`     | `instance`            | `source_control.read`              |
 | `POST /api/source-control/connections/:id/check`           | `instance`            | `source_control.manage`            |
 | `DELETE /api/source-control/connections/:id`               | `instance`            | `source_control.manage`            |
 | `POST /api/source-control/github/manifest`                 | `instance`            | `source_control.manage`            |
@@ -3607,6 +3614,7 @@ flow. The webhooks need no login, because each delivery is signed.
 | `GET /api/source-control/options`                                         |                         | `SourceControlOptions`: public origin, whether secrets can be stored, the providers, GitHub and GitLab setup values                             |
 | `GET /api/source-control/connections`                                     |                         | `SourceControlConnection[]`, oldest first, the environment's App included                                                                       |
 | `GET /api/source-control/connections/:id`                                 |                         | `SourceControlConnection`                                                                                                                       |
+| `GET /api/source-control/connections/:id/repositories`                    |                         | `SourceControlRepositoryInventory`: names visible to the connection; `truncated` marks a provider listing limit                                 |
 | `POST /api/source-control/connections/:id/check`                          |                         | `SourceControlConnection`, after asking the provider (reach, capabilities, status)                                                              |
 | `DELETE /api/source-control/connections/:id`                              |                         | 204: out of use at once; cleanup of its sandbox tokens continues ("Removing a connection"); 409 `environment_managed`                           |
 | `POST /api/source-control/github/manifest`                                | `StartGitHubAppRequest` | 201 `GitHubManifestStart`; 409 `encryption_key_missing`, `limit_reached`                                                                        |
@@ -4678,13 +4686,16 @@ to 4):
   includes read); any other session asks `fetch`.
 - It waits 30 s for the answer (`GIT_CREDENTIAL_TIMEOUT_MS`). Without one,
   git goes on without a credential: a public repository still works, as
-  before, and a private one fails with git's own error.
+  before, and a failed private clone reports safe git diagnostics and guidance
+  for fixing its connection or grant, when available.
 
 ### Errors
 
 `GitCredentialError` bodies: the API error plus `code`, `requestId` (null
 when the server could not read it) and `retryAt` (set for `rate_limited`).
-The message never contains a credential.
+An optional `reason` distinguishes `connection_missing`, `grant_missing` and
+`github_app_not_installed` for the session's repository. The message never
+contains a credential.
 
 | Code                     | HTTP | Meaning                                                         | Ask again    |
 | ------------------------ | ---- | --------------------------------------------------------------- | ------------ |

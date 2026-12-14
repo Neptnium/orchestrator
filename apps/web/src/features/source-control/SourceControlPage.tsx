@@ -2,6 +2,7 @@ import { isAllowed } from '@app/protocol';
 import { organizationActor } from '../organizations/access';
 import {
   MAX_SOURCE_CONTROL_CONNECTIONS,
+  type CurrentOrganization,
   type SourceControlConnection,
   type SourceControlConnectionList,
   type SourceControlOptions,
@@ -124,6 +125,7 @@ function SourceControlContent({ query, onDismissQuery }: SourceControlPageProps)
           void options.refetch();
         }}
         highlighted={query.connection}
+        organization={me.data?.currentOrganization ?? undefined}
       />
     );
   } else if (connections.isError) {
@@ -259,6 +261,8 @@ interface ConnectionsProps {
   onRetryOptions: () => void;
   /** The connection a callback was about, drawn highlighted. */
   highlighted: string | undefined;
+  /** Organization whose repository grants the admin can change. */
+  organization: CurrentOrganization | undefined;
 }
 
 /** The retry instructions for a registered GitLab connection. */
@@ -284,6 +288,7 @@ function Connections({
   optionsRetrying,
   onRetryOptions,
   highlighted,
+  organization,
 }: ConnectionsProps) {
   const queryClient = useQueryClient();
   const now = useNow(60_000);
@@ -483,6 +488,7 @@ function Connections({
             <ConnectionCard
               key={connection.id}
               connection={connection}
+              {...(organization === undefined ? {} : { organization })}
               now={now}
               highlighted={connection.id === highlighted}
               handoff={connection.id === handoff}

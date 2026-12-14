@@ -1968,6 +1968,12 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/source-control/options', 'instance', 'source_control.read'),
   route('GET', '/api/source-control/connections', 'instance', 'source_control.read'),
   route('GET', '/api/source-control/connections/:id', 'instance', 'source_control.read'),
+  route(
+    'GET',
+    '/api/source-control/connections/:id/repositories',
+    'instance',
+    'source_control.read',
+  ),
   route('POST', '/api/source-control/connections/:id/check', 'instance', 'source_control.manage'),
   route('DELETE', '/api/source-control/connections/:id', 'instance', 'source_control.manage'),
   route('POST', '/api/source-control/github/manifest', 'instance', 'source_control.manage'),

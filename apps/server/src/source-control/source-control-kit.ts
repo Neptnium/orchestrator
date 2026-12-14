@@ -1,4 +1,4 @@
-import type { SourceControlProviderKind } from '@app/protocol';
+import type { SourceControlProviderKind, SourceControlRepositoryInventory } from '@app/protocol';
 import type { DbOrTx } from '../db/database.js';
 import type { GitHostProvider } from '../git-host/git-host-provider.js';
 import type { SourceControlConnectionRecord } from './source-control-records.js';
@@ -35,6 +35,17 @@ export interface SourceControlProviderKit {
    *   registry then answers every operation with a `GitHostError`.
    */
   build(record: SourceControlConnectionRecord): Promise<GitHostProvider>;
+
+  /**
+   * Lists repository names visible to the connection for the instance-admin settings page.
+   * @param record - The active connection.
+   * @param signal - Aborts the provider calls.
+   * @returns The bounded inventory, without credentials or repository contents.
+   */
+  listRepositories?(
+    record: SourceControlConnectionRecord,
+    signal: AbortSignal,
+  ): Promise<SourceControlRepositoryInventory>;
 
   /**
    * Asks the provider about a connection of this provider and stores what it

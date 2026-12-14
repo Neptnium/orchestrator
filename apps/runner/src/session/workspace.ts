@@ -1,7 +1,9 @@
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import type { GitCredentialError } from '@app/protocol';
 import { GitCommandError, runGit } from '../git/git-command.js';
-import { commitOf, DEFAULT_GIT_IDENTITY, usesCredentialHelper } from '../git/repository.js';
+import { commitOf, DEFAULT_GIT_IDENTITY } from '../git/repository.js';
+import { secrets } from '../secrets.js';
 
 /** Maximum duration of a `git clone`. */
 export const CLONE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -32,6 +34,61 @@ export function repoDirName(repoUrl: string): string {
       .pop() ?? '';
   const name = last.replace(/\.git$/, '').replace(/[^A-Za-z0-9._-]/g, '-');
   return name === '' || name === '.' || name === '..' ? 'repo' : name;
+}
+
+const DENIAL_HINTS: Readonly<Record<NonNullable<GitCredentialError['reason']>, string>> = {
+  connection_missing:
+    'no source-control connection serves this repository. Connect its host in Settings → Source control.',
+  grant_missing:
+    'this organization has no repository grant. Ask an instance admin to authorize it in Settings → Source control.',
+  github_app_not_installed:
+    'the GitHub App is not installed on this repository. In Settings → Source control, use Add repositories on GitHub.',
+};
+
+/**
+ * Explains a failed clone using the session's URL and safe parts of Git's stderr.
+ * @param repoUrl - The session's repository URL.
+ * @param error - The rejected clone's error.
+ * @param reason - Structured credential denial, if available.
+ * @returns An actionable message without credentials or untrusted remote output.
+ */
+export function cloneFailureMessage(
+  repoUrl: string,
+  error: unknown,
+  reason: GitCredentialError['reason'],
+): string {
+  const url = URL.parse(repoUrl);
+  if (url !== null) {
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+  }
+  const repository = url?.href ?? 'the session repository';
+  const stderr = error instanceof GitCommandError ? error.message : '';
+  const auth =
+    /fatal: (could not read (?:Username|Password) for) '[^'\r\n]*': terminal prompts disabled(?:\r?\n|$)/.exec(
+      stderr,
+    );
+  const missing = /fatal: repository '[^'\r\n]*' not found(?:\r?\n|$)/.test(stderr);
+  const rejected = /fatal: Authentication failed for '[^'\r\n]*'(?:\r?\n|$)/.test(stderr);
+  // Remote stderr can echo secrets. Keep recognized Git diagnostics and use only the session URL.
+  let details: string | null = null;
+  if (auth?.[1] !== undefined)
+    details = `fatal: ${auth[1]} '${repository}': terminal prompts disabled`;
+  else if (missing) details = `fatal: repository '${repository}' not found`;
+  else if (rejected) details = `fatal: Authentication failed for '${repository}'`;
+  else if (error instanceof GitCommandError && error.code !== null)
+    details = `exit ${String(error.code)}`;
+
+  let hint = '.';
+  if (reason !== undefined) hint = `: ${DENIAL_HINTS[reason]}`;
+  else if (auth !== null || missing || rejected)
+    hint =
+      '. Check the connection and organization repository grant in Settings → Source control. For GitHub, verify that the App is installed on this repository.';
+  return secrets.redact(
+    `Could not clone ${repository}${hint}${details === null ? '' : ` (git: ${details})`}`,
+  );
 }
 
 /**
@@ -66,26 +123,12 @@ export async function cloneRepository(
   if (!(await isNonEmptyDir(target))) {
     const partial = partialCloneDir(target);
     await rm(partial, { recursive: true, force: true });
-    try {
-      await runGit(['clone', '--quiet', '--depth', '1', '--', repoUrl, partial], {
-        cwd: dirname(target),
-        signal,
-        timeoutMs: CLONE_TIMEOUT_MS,
-        config,
-      });
-    } catch (error) {
-      if (
-        error instanceof GitCommandError &&
-        usesCredentialHelper(repoUrl) &&
-        /terminal prompts disabled|authentication failed/i.test(error.message)
-      ) {
-        throw new GitCommandError(
-          `Git could not authenticate to ${repoUrl}. Check the source control connection and organization repository grant. For GitHub, verify that the App is installed on this repository.`,
-          error.code,
-        );
-      }
-      throw error;
-    }
+    await runGit(['clone', '--quiet', '--depth', '1', '--', repoUrl, partial], {
+      cwd: dirname(target),
+      signal,
+      timeoutMs: CLONE_TIMEOUT_MS,
+      config,
+    });
     // Replaces an empty target directory, if any.
     await rename(partial, target);
   }

@@ -111,19 +111,20 @@ export class ProjectsController {
     @Req() request: Request,
   ): Promise<Project> {
     const input = parseInput(CreateProjectRequestSchema, body);
+    const origin = this.audit.origin(request);
     return this.audit.audited(
       {
         action: 'project.create',
         actor: userActor(user),
         target: { kind: 'project', id: null },
-        origin: this.audit.origin(request),
+        origin,
         metadata: {
           name: input.name,
           repoUrl: repositoryAddress(input.repoUrl),
           visibility: input.visibility ?? 'public',
         },
       },
-      () => this.projects.create(user, input),
+      () => this.projects.create(user, input, origin),
       (project) => ({
         target: { kind: 'project', id: project.id },
         ...(project.organizationId === undefined ? {} : { organizationId: project.organizationId }),
@@ -176,15 +177,16 @@ export class ProjectsController {
   ): Promise<ProjectRepository> {
     const projectId = parseInput(IdSchema, id);
     const input = parseInput(AddProjectRepositorySchema, body);
+    const origin = this.audit.origin(request);
     return this.audit.audited(
       {
         action: 'project.settings_update',
         actor: userActor(user),
         target: { kind: 'project', id: projectId },
-        origin: this.audit.origin(request),
+        origin,
         metadata: { sections: ['repositories'], operation: 'add' },
       },
-      () => this.projects.addRepository(user, projectId, input),
+      () => this.projects.addRepository(user, projectId, input, origin),
       (added) => ({
         metadata: { sections: ['repositories'], operation: 'add', repositoryId: added.id },
       }),

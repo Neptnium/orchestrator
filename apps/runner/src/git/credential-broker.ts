@@ -10,6 +10,7 @@ import {
   RepoUrlSchema,
   runnerGitCredentialPath,
   sameRepository,
+  type GitCredentialError,
   type GitCredentialErrorCode,
   type GitCredentialOperation,
   type HeldGitCredential,
@@ -154,6 +155,7 @@ const MAX_ERASED_TOKENS = 64;
  */
 export class GitCredentialBroker {
   private held: HeldCredential | null = null;
+  private denial: GitCredentialError['reason'];
   /** SHA-256 of tokens git erased, oldest first. */
   private readonly erased: string[] = [];
   /** Operations whose next request must be fresh (after an eviction). */
@@ -173,6 +175,14 @@ export class GitCredentialBroker {
    */
   constructor(private readonly options: GitCredentialBrokerOptions) {
     this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * Safe detail from the credential route for the session's last denied request.
+   * @returns The reason, if the server provided one and no newer request succeeded.
+   */
+  get denialReason(): GitCredentialError['reason'] {
+    return this.denial;
   }
 
   /**
@@ -203,6 +213,7 @@ export class GitCredentialBroker {
    */
   clear(): void {
     this.held = null;
+    this.denial = undefined;
     this.inflight.clear();
     this.generation += 1;
     this.cancel.abort();
@@ -291,6 +302,7 @@ export class GitCredentialBroker {
     repoUrl: string,
   ): Promise<HeldCredential | null> {
     const { log } = this.options;
+    this.denial = undefined;
     const requestId = randomUUID();
     const fresh = this.freshNext.has(operation);
     const generation = this.generation;
@@ -331,6 +343,8 @@ export class GitCredentialBroker {
 
     if (status !== 200) {
       const parsed = GitCredentialErrorSchema.safeParse(body);
+      if (generation === this.generation && parsed.success && parsed.data.requestId === requestId)
+        this.denial = parsed.data.reason;
       // An answer without an error body (a server without the route): not configured.
       const code: GitCredentialErrorCode = parsed.success ? parsed.data.code : 'not_configured';
       log.warn('Git credential refused', { requestId, operation, status, code, fresh });
@@ -364,6 +378,7 @@ export class GitCredentialBroker {
       return null;
     }
     this.freshNext.delete(operation);
+    this.denial = undefined;
     this.held = { repoUrl, operation, expiresAt, username, token };
     log.info('Git credential received', { requestId, operation, fresh, expiresAt });
     return this.held;

@@ -48,6 +48,7 @@ import { sql, type UpdateObject } from 'kysely';
 import type { z } from 'zod';
 import { AutomationSchedules } from '../automations/automation-schedules.service.js';
 import { type AuditEntry, insertAuditEvent, userActor } from '../audit/audit-record.js';
+import { RepositoryGrantsService } from '../organizations/repository-grants.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
@@ -69,6 +70,7 @@ import {
   insertProjectRepository,
   lookupRepositoryBranch,
   prepareProjectRepository,
+  type ProjectGrantVerification,
   projectRepositories,
   projectRepositoryOptions,
   requireUniqueFolder,
@@ -98,6 +100,7 @@ export class ProjectsService {
     @Inject(ProjectSettingsService) private readonly settings: ProjectSettingsService,
     @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(SourceControlRegistry) private readonly sourceControl: SourceControlRegistry,
+    @Inject(RepositoryGrantsService) private readonly repositoryGrants: RepositoryGrantsService,
     @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -132,13 +135,20 @@ export class ProjectsService {
    *
    * @param actor - Authenticated caller.
    * @param request - Validated creation request.
+   * @param origin - Where the project write came from, for grant audit events.
    * @returns The new project.
    */
-  async create(actor: Me, request: z.output<typeof CreateProjectRequestSchema>): Promise<Project> {
+  async create(
+    actor: Me,
+    request: z.output<typeof CreateProjectRequestSchema>,
+    origin?: AuditEntry['origin'],
+  ): Promise<Project> {
     const organizationId = selectedOrganization(actor, request.organizationId);
     if (organizationId === null) throw organizationError('not_found');
-    requireAction(await organizationActor(this.db, organizationId, actor), 'project.create');
+    const access = await organizationActor(this.db, organizationId, actor);
+    requireAction(access, 'project.create');
     const repositories: ProjectRepository[] = [];
+    const verifiedGrants: ProjectGrantVerification[] = [];
     for (const input of request.repositories ?? [
       {
         repoUrl: request.repoUrl,
@@ -146,15 +156,17 @@ export class ProjectsService {
         ...(request.defaultBranch === undefined ? {} : { defaultBranch: request.defaultBranch }),
       },
     ]) {
-      const repository = await prepareProjectRepository(
+      const { repository, verified } = await prepareProjectRepository(
         this.sourceControl,
         this.branches,
         organizationId,
         input,
         input.primary,
+        access.instanceAdmin,
       );
       requireUniqueFolder(repositories, repository.folderName);
       repositories.push(repository);
+      if (verified !== null) verifiedGrants.push(verified);
     }
     const primary = repositories.find((repository) => repository.primary);
     if (primary === undefined) throw new BadRequestException('Choose a primary repository');
@@ -183,6 +195,12 @@ export class ProjectsService {
         .executeTakeFirstOrThrow();
       for (const repository of repositories)
         await insertProjectRepository(tx, project.id, repository);
+      for (const verified of verifiedGrants)
+        await this.repositoryGrants.ensureProjectGrant(tx, actor, verified, {
+          organizationId,
+          projectId: project.id,
+          origin,
+        });
       await tx
         .insertInto('project_members')
         .values({
@@ -199,7 +217,7 @@ export class ProjectsService {
   }
 
   /**
-   * Lists known, granted repository choices for project creation.
+   * Lists known repository choices for project creation. Only instance admins see ungranted options.
    * @param user - Authenticated account.
    * @param requestedOrganizationId - Organization filter, if supplied.
    * @returns Connections visible to the project creator and their repository choices.
@@ -210,8 +228,14 @@ export class ProjectsService {
   ): Promise<ProjectRepositoryOption[]> {
     const organizationId = selectedOrganization(user, requestedOrganizationId);
     if (organizationId === null) throw organizationError('not_found');
-    requireAction(await organizationActor(this.db, organizationId, user), 'project.create');
-    return projectRepositoryOptions(this.db, this.sourceControl, organizationId);
+    const access = await organizationActor(this.db, organizationId, user);
+    requireAction(access, 'project.create');
+    return projectRepositoryOptions(
+      this.db,
+      this.sourceControl,
+      organizationId,
+      access.instanceAdmin,
+    );
   }
 
   /**
@@ -230,26 +254,37 @@ export class ProjectsService {
    * @param user - Authenticated account.
    * @param projectId - Project in scope.
    * @param input - New repository configuration.
+   * @param origin - Where the project write came from, for grant audit events.
    * @returns The added repository.
    */
   async addRepository(
     user: Me,
     projectId: string,
     input: AddProjectRepository,
+    origin?: AuditEntry['origin'],
   ): Promise<ProjectRepository> {
-    requireAction(await projectActor(this.db, projectId, user), 'project.settings.edit');
+    const access = await projectActor(this.db, projectId, user);
+    requireAction(access, 'project.settings.edit');
     const project = await this.requireOwned(user, projectId);
-    const repository = await prepareProjectRepository(
+    const { repository, verified } = await prepareProjectRepository(
       this.sourceControl,
       this.branches,
       project.organization_id,
       input,
       false,
+      access.instanceAdmin,
     );
     await this.db.transaction().execute(async (tx) => {
+      if (verified !== null) await lockOrganization(tx, project.organization_id);
       await this.lockRepositoryProject(tx, user, projectId);
       requireUniqueFolder(await projectRepositories(tx, projectId), repository.folderName);
       await insertProjectRepository(tx, projectId, repository);
+      if (verified !== null)
+        await this.repositoryGrants.ensureProjectGrant(tx, user, verified, {
+          organizationId: project.organization_id,
+          projectId,
+          origin,
+        });
       await this.recordRepositoryChange(tx, projectId);
     });
     this.bus.publish('project.changed', { projectId });

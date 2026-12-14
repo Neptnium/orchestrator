@@ -7,6 +7,7 @@ import {
   type SandboxTokenLookup,
   sandboxTokenRevocationState,
   sourceControlRepositoryOf,
+  type SourceControlRepositoryInventory,
 } from '@app/protocol';
 import { z } from 'zod';
 import {
@@ -82,6 +83,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Items asked per page: GitLab's maximum. */
 const PAGE_SIZE = 100;
+const MAX_PROJECT_INVENTORY_PAGES = 10;
+const ProjectInventorySchema = z.array(z.object({ path_with_namespace: z.string() }));
 
 /** Most nested groups above a project (GitLab's limit). */
 const MAX_GROUP_DEPTH = 20;
@@ -940,6 +943,31 @@ export class GitLabGitHostProvider implements GitHostProvider {
     const pages = await this.listPath(path, options?.signal, query);
     options?.onValidator?.(null);
     return pages;
+  }
+
+  /**
+   * Lists projects where the connection's OAuth user has repository read access.
+   * @param signal - Aborts the listing.
+   * @returns The bounded list of project paths.
+   */
+  async listRepositories(signal: AbortSignal): Promise<SourceControlRepositoryInventory> {
+    const repositories: string[] = [];
+    const query = { membership: 'true', min_access_level: 20, per_page: PAGE_SIZE, order_by: 'id' };
+    for (let page = 1; page <= MAX_PROJECT_INVENTORY_PAGES; page += 1) {
+      const response = await this.call(signal, (token) =>
+        this.http.request({
+          method: 'GET',
+          path: '/projects',
+          query: { ...query, page },
+          token,
+          signal,
+        }),
+      );
+      const projects = parseGitLab(ProjectInventorySchema, response.body, 'project inventory');
+      repositories.push(...projects.map((project) => project.path_with_namespace));
+      if (response.nextUrl === null) return { repositories, truncated: false };
+    }
+    return { repositories, truncated: true };
   }
 
   private listPath(

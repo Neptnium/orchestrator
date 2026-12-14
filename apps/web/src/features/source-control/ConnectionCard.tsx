@@ -1,4 +1,5 @@
 import type {
+  CurrentOrganization,
   GitHubConnectionDetails,
   GitLabConnectionDetails,
   SourceControlConnection,
@@ -30,6 +31,7 @@ import {
   STATUS_TONES,
   statusReasonText,
 } from './format';
+import { RepositoryAccess } from './RepositoryAccess';
 import { ProviderTile, StatusBadge } from './parts';
 import { useBackForwardReset } from './use-back-forward-reset';
 
@@ -60,6 +62,8 @@ export interface ConnectionCardProps {
    * leave at any moment): its Authorize and Check now wait.
    */
   handoff?: boolean;
+  /** Organization whose repository grants the admin can change. */
+  organization?: CurrentOrganization;
 }
 
 /**
@@ -80,6 +84,7 @@ export function ConnectionCard({
   onRemove,
   encryptionAvailable,
   handoff = false,
+  organization,
 }: ConnectionCardProps) {
   const titleId = useId();
   const label = providerLabel(connection.provider);
@@ -265,6 +270,9 @@ export function ConnectionCard({
         </FieldMessage>
       )}
       {actionError !== null && <FieldMessage>{actionError}</FieldMessage>}
+      {organization !== undefined && connection.status === 'connected' && (
+        <RepositoryAccess connection={connection} organization={organization} />
+      )}
     </li>
   );
 }
