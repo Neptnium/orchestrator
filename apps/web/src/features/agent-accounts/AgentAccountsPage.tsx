@@ -10,7 +10,7 @@ import {
   type AgentAccountsList,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { AGENT_LABELS } from '../../ui/agents';
 import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
@@ -362,7 +362,7 @@ interface AccountRowProps {
 }
 
 /**
- * One account: its label, sign-in identity, type, status, whether
+ * One account: its label, sign-in identity or masked hint, type, status, whether
  * sessions use it, and its actions.
  *
  * @param props - The account and its actions.
@@ -378,12 +378,23 @@ function AccountRow({
   onSignIn,
 }: AccountRowProps) {
   const look = STATUS_LOOK[account.status];
-  const detail =
+  const details: ReactNode[] = [
     account.provider === 'anthropic'
       ? 'Anthropic API key'
       : account.provider === 'openai'
         ? 'OpenAI API key'
-        : KIND_LABELS[account.agent][account.kind];
+        : KIND_LABELS[account.agent][account.kind],
+  ];
+  if (account.hint !== null) {
+    details.push(
+      <code
+        key="hint"
+        className="mono rounded-chip bg-code-bg px-1.5 py-px text-mono text-code-ink"
+      >
+        {account.hint}
+      </code>,
+    );
+  }
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line px-4 py-3">
       <AgentBadge agent={account.agent} size={22} />
@@ -398,7 +409,11 @@ function AccountRow({
           </p>
         )}
         <div className="flex flex-wrap items-center gap-2 text-secondary text-ink-3">
-          <span>{detail}</span>
+          {details.map((detail, index) => (
+            <span key={index} className="inline-flex items-center">
+              {detail}
+            </span>
+          ))}
           <span className={cx('inline-flex items-center gap-1.5', TONE_TEXT_CLASS[look.tone])}>
             <StatusDot tone={look.tone} />
             {look.label}

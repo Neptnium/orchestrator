@@ -184,7 +184,7 @@ describe('the entry point', () => {
 });
 
 describe('the accounts', () => {
-  it('lists API key accounts by label and type without a key fragment', async () => {
+  it('lists API key accounts with their existing masked hint', async () => {
     await openPage();
     const claude = section('Claude Code');
     expect(hasText('Sessions use Anthropic API key.', claude)).toBe(true);
@@ -192,7 +192,7 @@ describe('the accounts', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.querySelector('svg[role="img"][aria-label="Claude Code"]')).not.toBeNull();
     expect(rows[0]?.textContent).toContain('Anthropic API key');
-    expect(rows[0]?.textContent).not.toContain('x7Qa');
+    expect(rows[0]?.querySelector('code')?.textContent).toBe(claudeKeyAccount.hint);
     expect(hasText('Default', claude)).toBe(true);
     expect(hasText('Ready', claude)).toBe(true);
     const codex = section('Codex');
@@ -207,9 +207,10 @@ describe('the accounts', () => {
     expect(hasText('sk-ant-oat', claude)).toBe(true);
   });
 
-  it('shows the signed-in email beneath the account name and omits the line when absent', async () => {
+  it('only shows an email beneath an identified CLI account', async () => {
     const account = {
       ...claudeKeyAccount,
+      id: 'c0ffee00-0000-4000-8000-000000000032',
       kind: 'cli_login' as const,
       isDefault: false,
       label: 'Subscription',
@@ -223,15 +224,18 @@ describe('the accounts', () => {
           accounts: [
             { ...account, email },
             { ...account, id: 'c0ffee00-0000-4000-8000-000000000033', agent: 'codex' },
+            { ...claudeKeyAccount, email },
           ],
         },
       },
     });
-    const claudeRow = section('Claude Code').querySelector('li');
+    const [claudeRow, keyRow] = section('Claude Code').querySelectorAll('li');
     const identity = claudeRow?.querySelector(`p[title="${email}"]`);
     expect(identity?.textContent).toBe(email);
     expect(identity?.classList.contains('truncate')).toBe(true);
     expect(claudeRow?.querySelector('h4')?.textContent).toBe('Subscription');
+    expect(keyRow?.querySelector('code')?.textContent).toBe(claudeKeyAccount.hint);
+    expect(keyRow?.textContent).not.toContain(email);
     const codexRow = section('Codex').querySelector('li');
     expect(codexRow).not.toBeNull();
     expect(codexRow?.querySelector('p')).toBeNull();

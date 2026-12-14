@@ -5099,7 +5099,7 @@ An account response carries `id`, agent, kind (`api_key`, `oauth_token` or
 `cli_login`), label, status and timestamps. `isDefault` is relative to the
 caller. Management responses include an optional sign-in email for CLI
 accounts and retain the masked hint field for pasted secrets. The settings
-list shows the email for CLI accounts and a label and type for pasted secrets.
+list shows the email for CLI accounts and the existing masked hint for pasted secrets.
 The session picker omits identities and hints and gives each result a
 `source` of `personal`, `shared` or `organization`.
 
