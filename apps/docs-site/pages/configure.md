@@ -8,7 +8,7 @@ Use [password sign-in](/docs/sso.md#password-login) or configure an [OpenID Conn
 ## Organizations
 
 Use the organization switcher to choose the organization whose projects you want to open.
-Manage invitations and member roles in the organization settings. See [organizations and members](/docs/protocol.md#organizations-and-members) for role and membership rules.
+Manage invitations and member roles in the organization settings. See [organizations and members](/docs/protocol.md#organization-and-members) for role and membership rules.
 
 ## Source control
 
