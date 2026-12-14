@@ -859,6 +859,8 @@ export interface AgentAccountDeliveriesTable {
 export interface AgentAccountCatalogsTable {
   account_id: string;
   models: ColumnType<AgentModel[], string, string>;
+  /** When the runner last fetched the catalog, unknown for legacy reports. */
+  fetched_at: Generated<Date | null>;
 }
 
 /** Usage reported by a completed turn with a selected account. */

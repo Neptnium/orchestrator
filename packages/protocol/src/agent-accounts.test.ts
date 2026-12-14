@@ -229,6 +229,25 @@ describe('sign-in schemas', () => {
       RunnerAgentLoginResultSchema.safeParse({ ...identified, token: 'fixture' }).success,
     ).toBe(false);
   });
+
+  it('accepts an optional nonempty catalog on success and projects only model fields', () => {
+    const model = { id: 'sonnet', label: 'Sonnet', isDefault: true, supportedEfforts: [] };
+    const catalog = [{ ...model, credential: 'fixture' }];
+    expect(RunnerAgentLoginResultSchema.parse({ outcome: 'succeeded', models: catalog })).toEqual({
+      outcome: 'succeeded',
+      models: [model],
+    });
+    expect(
+      RunnerAgentLoginResultSchema.safeParse({ outcome: 'succeeded', models: [] }).success,
+    ).toBe(false);
+    expect(
+      RunnerAgentLoginResultSchema.safeParse({
+        outcome: 'failed',
+        failure: 'cli_failed',
+        models: [model],
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe('agent account routes', () => {

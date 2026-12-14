@@ -24,6 +24,7 @@ import {
   MAX_AGENT_MODELS,
   ModelIdSchema,
   type AgentEffort,
+  type AgentModel,
   type EventPayload,
 } from '@app/protocol';
 import { CHILD_TLS_ENV_NAMES } from '../connection/runner-tls.js';
@@ -523,9 +524,7 @@ class ClaudeCodeSession implements AgentSession {
     this.acpSessionId = created.sessionId;
     this.updateConfigOptions(created.configOptions ?? []);
     const model = this.modelOption('model');
-    this.defaultModel = selectRows(model).some(({ value }) => value === 'default')
-      ? 'default'
-      : (model?.currentValue ?? null);
+    this.defaultModel = defaultClaudeModel(model);
     const modes = created.modes;
     if (
       modes === undefined ||
@@ -573,17 +572,7 @@ class ClaudeCodeSession implements AgentSession {
 
   modelCatalog(): AgentModelCatalog {
     const model = this.modelOption('model');
-    const models = selectRows(model)
-      .flatMap(({ value, name }) => {
-        const row = AgentModelSchema.safeParse({
-          id: value,
-          label: name,
-          isDefault: value === this.defaultModel,
-          supportedEfforts: this.modelEfforts.get(value) ?? [],
-        });
-        return row.success ? [row.data] : [];
-      })
-      .slice(0, MAX_AGENT_MODELS);
+    const models = claudeModelEntries(model, this.defaultModel, this.modelEfforts);
     const current = ModelIdSchema.safeParse(model?.currentValue);
     return { models, currentModelId: current.success ? current.data : null };
   }
@@ -1122,6 +1111,54 @@ type AcpSelect = Extract<acp.SessionConfigOption, { type: 'select' }>;
 
 function selectRows(option: AcpSelect | undefined): acp.SessionConfigSelectOption[] {
   return (option?.options ?? []).flatMap((row) => ('options' in row ? row.options : [row]));
+}
+
+function defaultClaudeModel(model: AcpSelect | undefined): string | null {
+  return selectRows(model).some(({ value }) => value === 'default')
+    ? 'default'
+    : (model?.currentValue ?? null);
+}
+
+function claudeModelEntries(
+  model: AcpSelect | undefined,
+  defaultModel: string | null,
+  efforts: ReadonlyMap<string, AgentEffort[]>,
+): AgentModel[] {
+  return selectRows(model)
+    .flatMap(({ value, name }) => {
+      const row = AgentModelSchema.safeParse({
+        id: value,
+        label: name,
+        isDefault: value === defaultModel,
+        supportedEfforts: efforts.get(value) ?? [],
+      });
+      return row.success ? [row.data] : [];
+    })
+    .slice(0, MAX_AGENT_MODELS);
+}
+
+/**
+ * Projects the catalog from Claude's initial ACP session configuration.
+ * @param options - The config options returned before the first prompt.
+ * @returns Models with the default and any initially known effort choices.
+ */
+export function initialClaudeModels(options: readonly acp.SessionConfigOption[]): AgentModel[] {
+  const model = options.find(
+    (option): option is AcpSelect => option.type === 'select' && option.category === 'model',
+  );
+  if (model === undefined) return [];
+  const effort = options.find(
+    (option): option is AcpSelect =>
+      option.type === 'select' && option.category === 'thought_level',
+  );
+  const efforts = AGENT_EFFORTS.filter((id) =>
+    selectRows(effort).some(({ value }) => value === id),
+  );
+  return claudeModelEntries(
+    model,
+    defaultClaudeModel(model),
+    new Map([[model.currentValue, efforts]]),
+  );
 }
 
 function textOf(block: acp.ContentBlock): string {

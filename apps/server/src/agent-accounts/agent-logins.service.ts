@@ -545,7 +545,26 @@ export class AgentLoginsService {
           .where('removing', '=', false)
           .returning(['id', 'user_id', 'agent'])
           .executeTakeFirst();
-        if (account !== undefined) await this.accounts.defaultIfNone(tx, account);
+        if (account !== undefined) {
+          await this.accounts.defaultIfNone(tx, account);
+          if (result.models === undefined) {
+            // A successful reconnect can replace the account's credentials.
+            await tx
+              .deleteFrom('agent_account_model_catalogs')
+              .where('account_id', '=', account.id)
+              .execute();
+          } else {
+            const models = JSON.stringify(result.models);
+            const fetchedAt = sql<Date>`now()`;
+            await tx
+              .insertInto('agent_account_model_catalogs')
+              .values({ account_id: account.id, models, fetched_at: fetchedAt })
+              .onConflict((conflict) =>
+                conflict.column('account_id').doUpdateSet({ models, fetched_at: fetchedAt }),
+              )
+              .execute();
+          }
+        }
       }
       return true;
     });

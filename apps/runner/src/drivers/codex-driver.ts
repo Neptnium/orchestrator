@@ -169,6 +169,59 @@ const ModelListResult = z.object({
   ),
   nextCursor: Id.nullish(),
 });
+/**
+ * Reads the visible model catalog from a connected Codex app-server.
+ * @param rpc - An initialized app-server connection.
+ * @param defaultModel - A session's remembered default, when known.
+ * @param timeoutMs - Optional total time budget for pagination.
+ * @returns Models and their default effort, in the app-server's order.
+ */
+export async function listCodexModels(
+  rpc: JsonLineRpc,
+  defaultModel: string | null = null,
+  timeoutMs?: number,
+): Promise<Map<string, { model: AgentModel; defaultEffort: string }>> {
+  const deadline = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
+  const models = new Map<string, { model: AgentModel; defaultEffort: string }>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    if (deadline !== undefined && performance.now() >= deadline) {
+      throw new Error('Codex model listing timed out');
+    }
+    const response = await rpc.request(
+      'model/list',
+      {
+        cursor,
+        limit: MAX_AGENT_MODELS,
+      },
+      ModelListResult,
+      deadline === undefined ? undefined : Math.max(1, deadline - performance.now()),
+    );
+    for (const row of response.data) {
+      if (row.hidden) continue;
+      const model = AgentModelSchema.safeParse({
+        id: row.model,
+        label: row.displayName,
+        isDefault: defaultModel === null ? row.isDefault : row.model === defaultModel,
+        supportedEfforts: AGENT_EFFORTS.filter((effort) =>
+          row.supportedReasoningEfforts.some(({ reasoningEffort }) => reasoningEffort === effort),
+        ),
+      });
+      if (model.success)
+        models.set(model.data.id, {
+          model: model.data,
+          defaultEffort: row.defaultReasoningEffort,
+        });
+      if (models.size === MAX_AGENT_MODELS) break;
+    }
+    cursor = response.nextCursor ?? undefined;
+    if (cursor === undefined || cursors.has(cursor) || cursors.size >= MAX_AGENT_MODELS) break;
+    cursors.add(cursor);
+  } while (models.size < MAX_AGENT_MODELS);
+  return models;
+}
+
 const TurnStartResult = z.object({
   turn: z.object({ id: Id, status: z.enum(['inProgress', 'completed', 'interrupted', 'failed']) }),
 });
@@ -633,42 +686,9 @@ class CodexSession implements AgentSession {
   }
 
   private async refreshModels(rpc: JsonLineRpc): Promise<void> {
-    const models = new Map<string, { model: AgentModel; defaultEffort: string }>();
-    const cursors = new Set<string>();
-    let cursor: string | undefined;
+    let models: Awaited<ReturnType<typeof listCodexModels>>;
     try {
-      do {
-        const response = await rpc.request(
-          'model/list',
-          {
-            cursor,
-            limit: MAX_AGENT_MODELS,
-          },
-          ModelListResult,
-        );
-        for (const row of response.data) {
-          if (row.hidden) continue;
-          const model = AgentModelSchema.safeParse({
-            id: row.model,
-            label: row.displayName,
-            isDefault: this.defaultModel === null ? row.isDefault : row.model === this.defaultModel,
-            supportedEfforts: AGENT_EFFORTS.filter((effort) =>
-              row.supportedReasoningEfforts.some(
-                ({ reasoningEffort }) => reasoningEffort === effort,
-              ),
-            ),
-          });
-          if (model.success)
-            models.set(model.data.id, {
-              model: model.data,
-              defaultEffort: row.defaultReasoningEffort,
-            });
-          if (models.size === MAX_AGENT_MODELS) break;
-        }
-        cursor = response.nextCursor ?? undefined;
-        if (cursor === undefined || cursors.has(cursor) || cursors.size >= MAX_AGENT_MODELS) break;
-        cursors.add(cursor);
-      } while (models.size < MAX_AGENT_MODELS);
+      models = await listCodexModels(rpc, this.defaultModel);
     } catch (error) {
       // A server can be usable before login, even when its catalog is not.
       this.ctx.log.debug('Could not read the Codex model catalog', {

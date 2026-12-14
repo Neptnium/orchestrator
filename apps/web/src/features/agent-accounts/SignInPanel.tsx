@@ -11,6 +11,7 @@ import { Button } from '../../ui/Button';
 import { Icon } from '../../ui/Icon';
 import { Spinner } from '../../ui/Spinner';
 import { TextField } from '../../ui/TextField';
+import { sessionKeys } from '../session/queries';
 import { CopyValue, Notice } from '../source-control/parts';
 import { useLoginRecovery } from '../source-control/use-login-recovery';
 import {
@@ -132,7 +133,9 @@ function LoginProgress({ agent, loginId, onRestart, restarting }: LoginProgressP
   const finished = status !== undefined && isFinishedAgentLogin(status);
   useEffect(() => {
     if (finished) void queryClient.invalidateQueries({ queryKey: agentAccountsKeys.all });
-  }, [finished, queryClient]);
+    if (status === 'succeeded')
+      void queryClient.invalidateQueries({ queryKey: sessionKeys.drivers });
+  }, [finished, queryClient, status]);
 
   if (login.data === undefined) {
     return login.isError ? (

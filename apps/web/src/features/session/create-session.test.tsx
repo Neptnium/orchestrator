@@ -278,6 +278,43 @@ describe('new task dialog', () => {
     expect(request.body).toMatchObject({ driver: 'codex' });
   });
 
+  it('shows the connected account model catalog before any session is created', async () => {
+    const { requests } = await renderApp({
+      route: '/',
+      respond: (request) =>
+        request.pathname === '/api/drivers'
+          ? {
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify([
+                {
+                  id: 'codex',
+                  available: true,
+                  reason: null,
+                  modelsSource: 'reported',
+                  modelsFetchedAt: '2026-12-14T10:00:00.000Z',
+                  models: [
+                    { id: 'account-default', label: 'Account default', isDefault: true },
+                    { id: 'account-model', label: 'Account model' },
+                  ],
+                },
+              ]),
+            }
+          : undefined,
+    });
+    click(topBarTask());
+    const picker = await waitFor(() =>
+      dialog().querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]'),
+    );
+    expect(picker.textContent).toContain('Account default');
+    click(picker);
+    click(await waitFor(() => option('Account model')));
+    expect(picker.textContent).toContain('Account model');
+    expect(requests.some(({ method, path }) => method === 'POST' && path === '/api/sessions')).toBe(
+      false,
+    );
+  });
+
   it('closes on Escape and gives focus back to the button that opened it', async () => {
     await renderApp({ route: '/' });
     const trigger = topBarTask();

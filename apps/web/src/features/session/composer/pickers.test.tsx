@@ -127,6 +127,39 @@ function byName<T extends HTMLElement>(selector: string, name: string): T {
 }
 
 describe('model picker', () => {
+  it('uses the connected account catalog while the session has no model report', () => {
+    const accountCatalog = {
+      id: 'claude-code' as const,
+      available: true,
+      reason: null,
+      modelsSource: 'reported' as const,
+      modelsFetchedAt: '2026-12-14T10:00:00.000Z',
+      models: [
+        { id: 'account-default', label: 'Account default', isDefault: true, supportedEfforts: [] },
+        { id: 'account-only', label: 'Account only', isDefault: false, supportedEfforts: [] },
+      ],
+    };
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={CLAUDE_DEFAULT}
+        choices={{
+          catalog: { drivers: [accountCatalog], failed: false },
+          lockedDriver: 'claude-code',
+        }}
+        onChange={onChange}
+      />,
+    );
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Account default');
+    click(pill());
+    click(byName('[role="option"]', 'Account only'));
+    expect(onChange).toHaveBeenLastCalledWith({
+      driver: 'claude-code',
+      model: 'account-only',
+      effort: null,
+    });
+  });
+
   it('shows Gemini CLI, OpenCode and Aider and selects a provider-qualified model', () => {
     const extra = (['gemini-cli', 'opencode', 'aider'] as const).map((id) => ({
       id,

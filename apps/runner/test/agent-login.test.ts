@@ -139,11 +139,11 @@ function sent(server: FakeLoginServer): string {
   return server.bodies.join('\n');
 }
 
-/** A fixture for the Codex account metadata handshake, without any agent session. */
-function codexIdentityCommand(account: unknown): string[] {
+/** A fixture for the Codex metadata handshake, without any agent session. */
+function codexIdentityCommand(account: unknown, models: unknown[] = []): string[] {
   const fixture = `
     const { createInterface } = require('node:readline');
-    const account = JSON.parse(process.argv[1]);
+    const { account, models } = JSON.parse(process.argv[1]);
     let initialized = false;
     createInterface({ input: process.stdin }).on('line', (line) => {
       const { id, method, params } = JSON.parse(line);
@@ -153,12 +153,70 @@ function codexIdentityCommand(account: unknown): string[] {
         console.log(JSON.stringify({ id, result: {} }));
       } else if (method === 'account/read' && initialized && params.refreshToken === false) {
         console.log(JSON.stringify({ id, result: { account } }));
+      } else if (method === 'model/list' && initialized) {
+        console.log(JSON.stringify({
+          id,
+          result: params.cursor
+            ? { data: models.slice(1) }
+            : { data: models.slice(0, 1), nextCursor: models.length > 1 ? 'next' : null },
+        }));
       } else {
         process.exit(1);
       }
     });
   `;
-  return [process.execPath, '-e', fixture, JSON.stringify(account)];
+  return [process.execPath, '-e', fixture, JSON.stringify({ account, models })];
+}
+
+/** A fixture for the model options of a new, empty Claude ACP session. */
+function claudeModelCommand(): string[] {
+  const fixture = `
+    const { createInterface } = require('node:readline');
+    let initialized = false;
+    createInterface({ input: process.stdin }).on('line', (line) => {
+      const { id, method, params } = JSON.parse(line);
+      let result;
+      if (method === 'initialize') {
+        initialized = true;
+        result = { protocolVersion: params.protocolVersion };
+      } else if (method === 'session/new' && initialized && params.mcpServers.length === 0) {
+        result = JSON.parse(process.argv[1]);
+      } else {
+        process.exit(1);
+      }
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    });
+  `;
+  return [
+    process.execPath,
+    '-e',
+    fixture,
+    JSON.stringify({
+      sessionId: 'metadata-session',
+      credential: CREDENTIAL,
+      configOptions: [
+        {
+          type: 'select',
+          id: 'model',
+          category: 'model',
+          name: 'Model',
+          currentValue: 'sonnet',
+          options: [
+            { value: 'default', name: 'Default model' },
+            { value: 'sonnet', name: 'Claude Sonnet' },
+          ],
+        },
+        {
+          type: 'select',
+          id: 'effort',
+          category: 'thought_level',
+          name: 'Effort',
+          currentValue: 'high',
+          options: [{ value: 'high', name: 'High' }],
+        },
+      ],
+    }),
+  ];
 }
 
 describe('sign-in mode', () => {
@@ -175,7 +233,12 @@ describe('sign-in mode', () => {
         credential: CREDENTIAL,
       }),
     ];
-    const run = runAgentLogin({ ...config, identityCommand }, testLog, FAST, cliEnv('claude'));
+    const run = runAgentLogin(
+      { ...config, identityCommand, modelCommand: claudeModelCommand() },
+      testLog,
+      FAST,
+      cliEnv('claude'),
+    );
     // The user pastes the code once the address is shown.
     await expect.poll(() => server.prompts.length).toBe(1);
     expect(server.prompts[0]).toEqual({
@@ -183,8 +246,16 @@ describe('sign-in mode', () => {
       userCode: null,
     });
     server.code = { state: 'code', code: CODE };
-    await expect(run).resolves.toEqual({ outcome: 'succeeded', email: EMAIL });
-    expect(server.results).toEqual([{ outcome: 'succeeded', email: EMAIL }]);
+    const result = {
+      outcome: 'succeeded',
+      email: EMAIL,
+      models: [
+        { id: 'default', label: 'Default model', isDefault: true, supportedEfforts: [] },
+        { id: 'sonnet', label: 'Claude Sonnet', isDefault: false, supportedEfforts: ['high'] },
+      ],
+    };
+    await expect(run).resolves.toEqual(result);
+    expect(server.results).toEqual([result]);
     // The CLI wrote its credential in its home; the runner never read or sent it.
     expect(await readFile(join(home, '.credentials.json'), 'utf8')).toContain(CREDENTIAL);
     expect(sent(server)).not.toContain(CREDENTIAL);
@@ -245,15 +316,35 @@ describe('sign-in mode', () => {
 
   it('signs Codex in with a device code and its own credential file', async () => {
     const { server, config, home } = await setUp('codex');
-    const identityCommand = codexIdentityCommand({
-      type: 'chatgpt',
-      email: EMAIL,
+    const model = {
+      model: 'codex-fixture',
+      displayName: 'Codex fixture',
+      hidden: false,
+      isDefault: true,
+      supportedReasoningEfforts: [{ reasoningEffort: 'high' }],
+      defaultReasoningEffort: 'high',
       credential: CREDENTIAL,
-    });
+    };
+    const identityCommand = codexIdentityCommand(
+      { type: 'chatgpt', email: EMAIL, credential: CREDENTIAL },
+      [{ ...model, model: 'hidden', hidden: true }, model],
+    );
+    const result = {
+      outcome: 'succeeded',
+      email: EMAIL,
+      models: [
+        {
+          id: 'codex-fixture',
+          label: 'Codex fixture',
+          isDefault: true,
+          supportedEfforts: ['high'],
+        },
+      ],
+    };
     await expect(
       runAgentLogin({ ...config, identityCommand }, testLog, FAST, cliEnv('codex')),
-    ).resolves.toEqual({ outcome: 'succeeded', email: EMAIL });
-    expect(server.results).toEqual([{ outcome: 'succeeded', email: EMAIL }]);
+    ).resolves.toEqual(result);
+    expect(server.results).toEqual([result]);
     expect(server.prompts).toEqual([
       { url: 'https://auth.openai.com/codex/device', userCode: 'FAKE-C0DE1' },
     ]);
