@@ -15,7 +15,7 @@ import {
   type BrowserRpcResult,
   type SessionEvent,
 } from '@app/protocol';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserManager, type SessionBrowserHooks } from '../src/browser/browser-manager.js';
 import { FRAME_QUALITIES } from '../src/browser/frames.js';
 import type { BrowserLauncher } from '../src/browser/launcher.js';
@@ -383,6 +383,36 @@ describe('browser.navigated', () => {
     fake.pageNavigates('http://localhost/elsewhere');
     await waitFor(() => lastNavigated()?.url === 'http://localhost/elsewhere', 'the redirect');
     expect(lastNavigated()?.source).toBe('agent');
+  });
+
+  it('lets a navigation settle when it commits just after a title check', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    try {
+      await ask({ op: 'navigate', url: 'http://localhost/before' });
+      await vi.advanceTimersByTimeAsync(TIMINGS.navigatedSettleMs);
+      // The status round trip lets earlier DevTools messages finish at this clock time.
+      await agent('status');
+      expect(ofType('browser.navigated')).toHaveLength(1);
+
+      // Commit halfway through the settle window that a poll at 1000 ms could start.
+      await vi.advanceTimersByTimeAsync(1000 - TIMINGS.navigatedSettleMs / 2);
+      fake.pageNavigates('http://localhost/after', '');
+      await agent('status');
+      await vi.advanceTimersByTimeAsync(TIMINGS.navigatedSettleMs - 5);
+      await agent('status');
+      expect(ofType('browser.navigated')).toHaveLength(1);
+
+      fake.pageRetitles('After');
+      await agent('status');
+      await vi.advanceTimersByTimeAsync(5);
+      await agent('status');
+      expect(ofType('browser.navigated')).toHaveLength(2);
+      expect(lastNavigated()).toMatchObject({ url: 'http://localhost/after', title: 'After' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('still reports a page whose state the browser could not give at first', async () => {

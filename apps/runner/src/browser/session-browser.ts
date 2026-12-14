@@ -91,6 +91,9 @@ export const DEFAULT_BROWSER_TIMINGS: Readonly<BrowserTimings> = {
 /** Longest the handshake with a browser's DevTools endpoint may take, in milliseconds. */
 const CDP_CONNECT_TIMEOUT_MS = 5000;
 
+/** How often to look for title changes Chromium may leave unannounced. */
+const TITLE_CHECK_INTERVAL_MS = 1000;
+
 /** Most pages one browser keeps open; the oldest is closed when a page opens one more. */
 const MAX_PAGES = 8;
 
@@ -219,6 +222,7 @@ interface LiveBrowser {
   /** When the last `browser.navigated` was written. */
   lastReportAt: number;
   reportTimer: NodeJS.Timeout | null;
+  titleCheckTimer: NodeJS.Timeout | null;
   reporting: boolean;
   reportAgain: boolean;
   /** Reads of the page's state that failed in a row. */
@@ -832,6 +836,7 @@ export class SessionBrowser {
     }
     this.live = live;
     await this.emit({ type: 'browser.opened', payload: { viewport: deps.viewport } });
+    this.scheduleTitleCheck(live);
     const gone = (what: string): void => {
       if (this.live !== live) return;
       deps.log.warn('The browser stopped by itself', { what });
@@ -890,6 +895,7 @@ export class SessionBrowser {
       lastCommitLoaderId: null,
       lastReportAt: -Infinity,
       reportTimer: null,
+      titleCheckTimer: null,
       reporting: false,
       reportAgain: false,
       reportRetries: 0,
@@ -1294,6 +1300,38 @@ export class SessionBrowser {
   }
 
   /**
+   * Schedules the next title check. Chromium can update the title in history
+   * without a Target.targetInfoChanged event.
+   *
+   * @param live - The browser.
+   */
+  private scheduleTitleCheck(live: LiveBrowser): void {
+    live.titleCheckTimer = setTimeout(() => {
+      this.detached('checking the page title', this.checkTitle(live));
+    }, TITLE_CHECK_INTERVAL_MS).unref();
+  }
+
+  /**
+   * Looks for an unannounced title change without starting a report timer for
+   * an unchanged page. A navigation can then start its own full settle window.
+   *
+   * @param live - The browser.
+   */
+  private async checkTitle(live: LiveBrowser): Promise<void> {
+    const reported = live.reported;
+    if (reported !== null && live.reportTimer === null && !live.reporting) {
+      const shown = await this.refresh(live);
+      if (
+        shown?.url === reported.url &&
+        shown.title !== reported.title &&
+        live.reported === reported
+      )
+        this.scheduleReport(live);
+    }
+    if (this.live === live) this.scheduleTitleCheck(live);
+  }
+
+  /**
    * Notes that the page shown changed (its address, its title, or which page
    * it is) and schedules a `browser.navigated`.
    *
@@ -1308,6 +1346,15 @@ export class SessionBrowser {
     if (this.live !== live) return;
     // For the metadata of the frames sent meanwhile.
     this.detached('reading the page shown', this.refresh(live));
+    this.scheduleReport(live);
+  }
+
+  /**
+   * Schedules a deduplicated report when the next event can be written.
+   *
+   * @param live - The browser.
+   */
+  private scheduleReport(live: LiveBrowser): void {
     if (live.reporting) {
       live.reportAgain = true;
       return;
@@ -1482,6 +1529,7 @@ export class SessionBrowser {
     this.live = null;
     // Closing the browser ends the indicator without an event.
     this.agentActive = false;
+    if (live.titleCheckTimer !== null) clearTimeout(live.titleCheckTimer);
     for (const timer of [this.agentTimer, this.idleTimer, live.reportTimer, live.castTimer]) {
       if (timer !== null) clearTimeout(timer);
     }

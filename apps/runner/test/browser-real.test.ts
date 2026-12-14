@@ -55,7 +55,7 @@ const SECRET = `page-secret-${randomUUID()}`;
 const execFileAsync = promisify(execFile);
 
 /** Pages served on the loopback interface: nothing leaves the machine. */
-function servePages(): Promise<Server> {
+function servePages(retitle = Promise.resolve()): Promise<Server> {
   const page = (title: string, body: string): string =>
     `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body style="font-family:sans-serif">${body}</body></html>`;
   const server = createServer((request, response) => {
@@ -77,9 +77,17 @@ function servePages(): Promise<Server> {
         response.end(
           page(
             'Before',
-            `<h1>Retitle</h1><script>setTimeout(() => { document.title = 'After'; }, 300)</script>`,
+            `<h1>Retitle</h1><script>
+              window.addEventListener('load', async () => {
+                await fetch('/retitle-ready');
+                document.title = 'After';
+              });
+            </script>`,
           ),
         );
+        return;
+      case '/retitle-ready':
+        void retitle.then(() => response.writeHead(204).end());
         return;
       case '/tab':
         response.end(
@@ -260,6 +268,10 @@ describe.skipIf(executable === null)(
     let bundles: Bundles;
     let sessionId: string;
     const started: BrowserProcess[] = [];
+    let releaseTitle!: () => void;
+    const retitle = new Promise<void>((resolve) => {
+      releaseTitle = resolve;
+    });
     const savedPath = process.env.PATH;
 
     const overrides: BrowserOverrides = {
@@ -307,7 +319,7 @@ describe.skipIf(executable === null)(
       bundles = await buildBundles();
       // The fake agent runs `orch-browser` from the PATH, like in a sandbox.
       process.env.PATH = `${bundles.bin}${delimiter}${savedPath ?? ''}`;
-      pages = await servePages();
+      pages = await servePages(retitle);
       origin = `http://127.0.0.1:${(pages.address() as AddressInfo).port}`;
       // Pings every 15 s, as the server's gateway does: without them the
       // runner drops a connection silent for 45 s, and with it the answer to
@@ -378,14 +390,20 @@ describe.skipIf(executable === null)(
       expect(await h.server.browser(sessionId, { op: 'reload' })).toEqual({ status: 'ok' });
     });
 
-    it('reports a title that changes after the page loaded, in one more event at most', async () => {
-      const before = h.storage.ofType(sessionId, 'browser.navigated').length;
-      await navigate('/retitle');
-      await waitFor(() => lastNavigated()?.title === 'After', 'the new title');
-      expect(lastNavigated()).toMatchObject({ url: `${origin}/retitle`, source: 'user' });
-      const added = h.storage.ofType(sessionId, 'browser.navigated').length - before;
-      expect(added).toBeGreaterThanOrEqual(1);
-      expect(added).toBeLessThanOrEqual(2);
+    it('reports a post-load title change in one more event', async () => {
+      const url = `${origin}/retitle`;
+      const titles = () =>
+        h.storage
+          .ofType(sessionId, 'browser.navigated')
+          .filter((event) => event.payload.url === url)
+          .map((event) => event.payload.title);
+      expect(await navigate('/retitle')).toEqual({ status: 'ok' });
+      await waitFor(() => titles().includes('Before'), 'the initial title');
+      // Keep the title change separate from the event reporting the navigation.
+      releaseTitle();
+      await waitFor(() => titles().includes('After'), 'the new title');
+      expect(lastNavigated()).toMatchObject({ url, title: 'After', source: 'user' });
+      expect(titles()).toEqual(['Before', 'After']);
     });
 
     it('answers navigation_failed for a page that never answers and for a host that does not exist', async () => {
