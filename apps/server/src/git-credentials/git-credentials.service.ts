@@ -538,13 +538,13 @@ export class GitCredentialsService {
   ): Promise<PreparedIssuance> {
     // The connections are read before the transaction: reading them inside
     // it would hold one pooled connection while waiting for another, and a
-    // burst of requests could exhaust the pool. The transaction checks the
-    // project still authorizes the repository ranked here.
+    // burst of requests could exhaust the pool. The transaction rechecks the
+    // session's repository and its project membership before using the ranking.
     const { sandboxId } = runner;
     const known = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
-      .select(['projects.repo_url', 'projects.organization_id', 'sessions.project_id'])
+      .select(['sessions.repo_url', 'projects.organization_id', 'sessions.project_id'])
       .where('sessions.id', '=', sessionId)
       .where('sessions.sandbox_id', '=', sandboxId)
       .where((eb) =>
@@ -579,7 +579,7 @@ export class GitCredentialsService {
           'sessions.status',
           'sessions.role',
           'sessions.branch',
-          'projects.repo_url',
+          'sessions.repo_url',
           'projects.organization_id',
         ])
         .where('sessions.id', '=', sessionId)
@@ -602,8 +602,7 @@ export class GitCredentialsService {
         request,
       );
       if (!decision.allowed) throw new GitCredentialRefusal(decision.code);
-      // The repository of the project row, and only from a connection on its
-      // URL's host: never what the request names.
+      // Serve the repository snapshotted by the session through a connection on that host.
       const head =
         session.project_id === known?.project_id &&
         session.repo_url === known.repo_url &&

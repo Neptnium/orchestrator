@@ -213,6 +213,12 @@ describe('projects API', () => {
       409,
     );
     expect((await api.request('PATCH', `${url}/${front.id}`, { primary: false })).status).toBe(400);
+    const stream = await openStream(project.id);
+    await api.json('PATCH', `${url}/${back.id}`, { folderName: 'backend-source' });
+    await waitFor(
+      () => stream.of<Project>('project').find((frame) => frame.updatedAt !== project.updatedAt),
+      'project frame after editing a secondary repository',
+    );
     await api.json('PATCH', `${url}/${back.id}`, { primary: true, folderName: 'backend' });
     expect((await api.request('DELETE', `${url}/${front.id}`)).status).toBe(204);
     expect((await api.request('DELETE', `${url}/${back.id}`)).status).toBe(409);

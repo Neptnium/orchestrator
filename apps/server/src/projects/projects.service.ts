@@ -247,6 +247,7 @@ export class ProjectsService {
       await this.lockRepositoryProject(tx, user, projectId);
       requireUniqueFolder(await projectRepositories(tx, projectId), repository.folderName);
       await insertProjectRepository(tx, projectId, repository);
+      await this.recordRepositoryChange(tx, projectId);
     });
     this.bus.publish('project.changed', { projectId });
     return repository;
@@ -317,18 +318,7 @@ export class ProjectsService {
         .where('id', '=', repositoryId)
         .returningAll()
         .executeTakeFirstOrThrow();
-      if (row.is_primary) {
-        await tx
-          .updateTable('projects')
-          .set({
-            repo_url: row.repo_url,
-            default_branch: row.default_branch,
-            default_branch_auto: row.default_branch_auto,
-            updated_at: sql<Date>`now()`,
-          })
-          .where('id', '=', projectId)
-          .execute();
-      }
+      await this.recordRepositoryChange(tx, projectId, row.is_primary ? row : undefined);
       return toProjectRepository(row);
     });
     this.bus.publish('project.changed', { projectId });
@@ -354,8 +344,31 @@ export class ProjectsService {
       if (repository.is_primary)
         throw new ConflictException('Choose another primary repository before removing this one');
       await tx.deleteFrom('project_repositories').where('id', '=', repositoryId).execute();
+      await this.recordRepositoryChange(tx, projectId);
     });
     this.bus.publish('project.changed', { projectId });
+  }
+
+  private async recordRepositoryChange(
+    tx: Tx,
+    projectId: string,
+    primary?: Pick<ProjectRow, 'repo_url' | 'default_branch' | 'default_branch_auto'>,
+  ): Promise<void> {
+    await tx
+      .updateTable('projects')
+      .set({
+        ...(primary === undefined
+          ? {}
+          : {
+              repo_url: primary.repo_url,
+              default_branch: primary.default_branch,
+              default_branch_auto: primary.default_branch_auto,
+            }),
+        // The stream compares serialized project payloads with millisecond precision.
+        updated_at: sql<Date>`greatest(clock_timestamp(), updated_at + interval '1 millisecond')`,
+      })
+      .where('id', '=', projectId)
+      .execute();
   }
 
   private async lockRepositoryProject(tx: Tx, user: Me, projectId: string): Promise<void> {

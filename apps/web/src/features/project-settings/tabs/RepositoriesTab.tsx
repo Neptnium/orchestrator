@@ -23,6 +23,7 @@ import {
   repositoryRequest,
 } from '../../projects/RepositoryFields';
 import { projectKeys } from '../../projects/queries';
+import { useProjectStream } from '../../projects/use-project-stream';
 import { FieldMessage, TabScroll } from '../layout';
 
 type RepositoryChange =
@@ -42,8 +43,9 @@ interface RepositoriesTabProps {
  * @returns The repositories settings tab.
  */
 export function RepositoriesTab({ project, canManage }: RepositoriesTabProps) {
+  useProjectStream(project.id);
   const queryClient = useQueryClient();
-  const queryKey = ['project-repositories', project.id];
+  const queryKey = projectKeys.repositories(project.id);
   const repositories = useQuery({ queryKey, queryFn: () => fetchProjectRepositories(project.id) });
   const [adding, setAdding] = useState(false);
   const [newRepository, setNewRepository] = useState(EMPTY_REPOSITORY_DRAFT);
