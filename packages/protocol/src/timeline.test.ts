@@ -416,6 +416,7 @@ describe('capabilities', () => {
       'network.denied',
       'session.recovery',
       'agent_host',
+      'git.repositories',
     ]);
   });
 

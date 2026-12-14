@@ -159,7 +159,6 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  * ones are ignored, not refused.
  */
 export const RUNNER_CAPABILITIES = [
-  'git.repositories',
   SANDBOX_SLEEP_CAPABILITY,
   SHARED_SANDBOX_CAPABILITY,
   'session.configure',
@@ -195,6 +194,7 @@ export const RUNNER_CAPABILITIES = [
   'network.denied',
   SESSION_RECOVERY_CAPABILITY,
   AGENT_HOST_CAPABILITY,
+  'git.repositories',
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */

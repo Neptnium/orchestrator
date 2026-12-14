@@ -86,7 +86,6 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'files.changed',
   'usage.updated',
   'git.credentials',
-  'git.repositories',
   'git.branches',
   'pull_requests',
   'prompt.source',
@@ -105,6 +104,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'network.denied',
   SESSION_RECOVERY_CAPABILITY,
   AGENT_HOST_CAPABILITY,
+  'git.repositories',
 ];
 
 /**

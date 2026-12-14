@@ -69,8 +69,10 @@ import { GIT_NO_PROMPT_ENV } from '../git/git-command.js';
 import { describePush, remoteBranchHead } from '../git/push-detection.js';
 import {
   checkoutSessionBranch,
+  commitOf,
   configureRepository,
   credentialHelperConfig,
+  currentBranch,
   usesCredentialHelper,
 } from '../git/repository.js';
 import { agentToolEnvironment, credentialHelperCommand, type ToolPaths } from '../tools/install.js';
@@ -1297,18 +1299,48 @@ export class SessionRuntime {
         continue;
       }
       const signal = this.attachAbort.signal;
-      await configureRepository(directory, {
-        repoUrl: repository.repoUrl,
-        repositoryId: repository.id,
-        helperCommand: this.helperCommand(repository.id),
-        signal,
-      });
-      if (session.workdir === null && session.branch !== undefined) {
-        await checkoutSessionBranch(directory, {
-          branch: session.branch,
-          baseBranch: repository.defaultBranchAuto ? null : repository.defaultBranch,
+      try {
+        await configureRepository(directory, {
+          repoUrl: repository.repoUrl,
+          repositoryId: repository.id,
+          helperCommand: this.helperCommand(repository.id),
           signal,
         });
+      } catch (error) {
+        if (signal.aborted) return;
+        await this.reportGitFailure(
+          'git_setup_failed',
+          `Could not configure git in ${repository.folderName}`,
+          error,
+        );
+        continue;
+      }
+      const { branch } = session;
+      if (branch === undefined) continue;
+      try {
+        if (
+          session.workdir !== null &&
+          ((await currentBranch(directory, signal)) === branch ||
+            (await commitOf(directory, `refs/heads/${branch}`, signal)) !== null)
+        )
+          continue;
+        const defaultBranch = repository.defaultBranchAuto ? null : repository.defaultBranch;
+        await checkoutSessionBranch(directory, {
+          branch,
+          baseBranch:
+            session.requireBranch === true ? (session.baseBranch ?? defaultBranch) : defaultBranch,
+          ...(session.requireBranch === true
+            ? { requireNewBranch: true, fallbackBaseBranch: defaultBranch }
+            : {}),
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) return;
+        await this.reportGitFailure(
+          'branch_failed',
+          `Could not check out ${branch} in ${repository.folderName}`,
+          error,
+        );
       }
     }
   }

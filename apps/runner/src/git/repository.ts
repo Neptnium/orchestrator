@@ -198,7 +198,8 @@ export function branchFetchRefspec(branch: string): string {
  * @param options - Branch, base branch (null: the cloned one), the remote
  *   head recorded by an earlier attempt (`remoteBaseline`), a callback that
  *   records the remote head before the local branch is created
- *   (`onRemoteHead`), and abort signal.
+ *   (`onRemoteHead`), and abort signal. A continuation can supply a default
+ *   `fallbackBaseBranch` if the origin has no matching source branch.
  * @returns The branch and where it starts.
  * @throws Error when a name is not a safe branch name, or what
  *   `onRemoteHead` throws; GitCommandError when git fails.
@@ -208,15 +209,21 @@ export async function checkoutSessionBranch(
   options: {
     branch: string;
     baseBranch: string | null;
+    fallbackBaseBranch?: string | null;
     remoteBaseline?: string | null;
     requireNewBranch?: boolean;
     onRemoteHead?: (head: string) => Promise<void>;
     signal?: AbortSignal;
   },
 ): Promise<CheckedOutBranch> {
-  const { branch, baseBranch, signal } = options;
+  const { branch, fallbackBaseBranch, signal } = options;
+  let { baseBranch } = options;
   const remoteBaseline = options.remoteBaseline ?? null;
-  if (!isSafeGitRefName(branch) || (baseBranch !== null && !isSafeGitRefName(baseBranch))) {
+  if (
+    !isSafeGitRefName(branch) ||
+    (baseBranch !== null && !isSafeGitRefName(baseBranch)) ||
+    (fallbackBaseBranch != null && !isSafeGitRefName(fallbackBaseBranch))
+  ) {
     throw new Error('Refusing an unsafe branch name');
   }
   const run = (
@@ -301,6 +308,21 @@ export async function checkoutSessionBranch(
             network: true,
           })
         ).code === 2;
+      if (
+        !emptyRemote &&
+        baseBranch !== null &&
+        fallbackBaseBranch !== undefined &&
+        baseBranch !== fallbackBaseBranch
+      ) {
+        const source = await run(
+          ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${baseBranch}`],
+          {
+            okCodes: [0, 2],
+            network: true,
+          },
+        );
+        if (source.code === 2) baseBranch = fallbackBaseBranch;
+      }
       let start: string | null;
       if (baseBranch !== null && !emptyRemote) {
         const baseRef = `refs/remotes/origin/${baseBranch}`;
