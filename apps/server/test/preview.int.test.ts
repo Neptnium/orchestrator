@@ -38,6 +38,7 @@ let a: RunningServer;
 let b: RunningServer;
 let api: ApiClient;
 let databaseConnection: Db;
+let databaseUrl: string;
 let runner: FakeRunner;
 let path: string;
 let organizationId: string;
@@ -46,6 +47,7 @@ let projectId: string;
 beforeAll(async () => {
   const database = await createTestDatabase();
   cleanup.push(database.drop);
+  databaseUrl = database.url;
   const config = () =>
     testConfig(database.url, {
       ORCH_PUBLIC_ORIGIN: APP,
@@ -153,8 +155,8 @@ afterAll(async () => {
   for (const close of cleanup.reverse()) await close();
 });
 
-async function issue(client = api): Promise<URL> {
-  const grant = await client.json<PreviewGrant>('POST', `${path}/grants`, { port: PORT });
+async function issue(client = api, previewPath = path): Promise<URL> {
+  const grant = await client.json<PreviewGrant>('POST', `${previewPath}/grants`, { port: PORT });
   return new URL(grant.url);
 }
 
@@ -438,6 +440,83 @@ it('serves a burst of plain preview requests without creating stream leases', as
   } finally {
     for (const admission of admit) admission.mockRestore();
   }
+});
+
+it('routes parallel previews on the same port to their own sessions', async () => {
+  const local = await startTestServer(
+    testConfig(databaseUrl, { ORCH_MONITOR_INTERVAL_MS: '60000' }),
+    provider,
+  );
+  cleanup.push(() => local.close());
+  const client = new ApiClient(local.url);
+  await client.login();
+  const previews = [];
+  for (const body of ['first session', 'second session']) {
+    const session = await client.json<SessionDetail>('POST', '/api/sessions', {
+      name: body,
+      projectId,
+    });
+    const previewPath = `/api/sessions/${session.id}/preview`;
+    await waitForSandboxStart(client, session.id);
+    const sandboxId = session.sandboxId ?? '';
+    const target = new FakeRunner(local.url, sandboxId, provider.tokenOf(sandboxId));
+    cleanup.push(() => target.close());
+    await target.connect([], ['preview']);
+    await target.nextCommand('session.attach');
+    await target.emit(session.id, 2, [
+      {
+        type: 'session.ready',
+        payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 'test' },
+      },
+    ]);
+    target.send({ type: 'preview.ports', ports: [PORT] });
+    await waitFor(
+      async () =>
+        (await client.json<PreviewPorts>('GET', `${previewPath}/ports`)).ports.includes(PORT) ||
+        undefined,
+      `preview port for ${body}`,
+    );
+    const address = await issue(client, previewPath);
+    expect(address.hostname).toBe(`p${PORT}-${session.id}.localhost`);
+    const cookie = await redeem(address, local);
+    previews.push({ target, address, cookie, body });
+  }
+
+  const signal = AbortSignal.timeout(10_000);
+  const responses = Promise.all(
+    previews.map(({ address, cookie }) =>
+      previewRequest(local, address, '/', { cookie }, 'GET', signal),
+    ),
+  );
+  // Wait for both runners to receive their requests before either can reply.
+  const opens = Promise.all(
+    previews.map(async ({ target, body }) => {
+      const open = await waitFor(
+        () => target.received.find((message) => message.type === 'preview.open'),
+        `preview request for ${body}`,
+        5_000,
+      );
+      return { target, body, streamId: open.streamId };
+    }),
+  );
+  const replies = opens.then((requests) =>
+    Promise.all(
+      requests.map(async ({ target, body, streamId }) => {
+        target.send({ type: 'preview.ready', streamId });
+        target.send({ type: 'preview.headers', streamId, status: 200, headers: [] });
+        target.send({ type: 'preview.data', streamId, data: Buffer.from(body).toString('base64') });
+        await waitFor(
+          () => target.received.find((m) => m.type === 'preview.ack' && m.streamId === streamId),
+          `preview acknowledgement for ${body}`,
+        );
+        target.send({ type: 'preview.end', streamId });
+      }),
+    ),
+  );
+  const [results] = await Promise.all([responses, replies]);
+  expect(results.map(({ status, body }) => ({ status, body }))).toEqual(
+    previews.map(({ body }) => ({ status: 200, body })),
+  );
 });
 
 it('limits streams and body sizes on the owning server and carries upgrades across replicas', async () => {
