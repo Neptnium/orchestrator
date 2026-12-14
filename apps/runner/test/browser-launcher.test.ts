@@ -1,12 +1,13 @@
 // launchBrowser against shell scripts that stand in for the browser binary:
 // what the runner passes to it, what it gives it as environment, how it stops
 // it, and what it does when the "browser" misbehaves. No browser is needed.
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserManager } from '../src/browser/browser-manager.js';
 import {
   DEFAULT_BROWSER_CONFIG,
@@ -21,6 +22,8 @@ import {
 } from '../src/browser/launcher.js';
 import { secrets } from '../src/secrets.js';
 import { testLog, waitFor } from './helpers.js';
+
+vi.mock('node:child_process', { spy: true });
 
 let dir: string;
 let profileRoot: string;
@@ -161,12 +164,15 @@ exit 3`);
   });
 
   it('gives up on a browser that never prints its endpoint, and kills it', async () => {
-    const silent = await script(`echo $$ > '${dir}/pid'
-sleep 300`);
+    const silent = await script('exec sleep 300');
+    // The timeout can kill the child before its script runs. Observe the PID at spawn.
+    const spawnSpy = vi.mocked(spawn).mockClear();
     await expect(launch(silent, { startTimeoutMs: 300 })).rejects.toThrow(
       /did not print a DevTools endpoint in time/,
     );
-    const pid = Number(await readFile(join(dir, 'pid'), 'utf8'));
+    const [result] = spawnSpy.mock.results;
+    const pid = result?.type === 'return' ? result.value.pid : undefined;
+    assert.isDefined(pid);
     await waitFor(() => !alive(pid), 'the silent browser to be killed');
   });
 
