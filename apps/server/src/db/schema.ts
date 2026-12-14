@@ -201,6 +201,12 @@ export interface ProjectsTable {
   branch_prefix: string;
   color: string;
   initial: string;
+  /** Owner avatar preference and the last lookup for the current primary repository. */
+  repository_avatar: ColumnType<
+    { enabled: boolean; url?: string | null; checkedAt?: number },
+    string | undefined,
+    string
+  >;
   /** `ProjectSettings` as stored JSON; `toProject` parses it with its defaults. */
   settings: ColumnType<ProjectSettingsInput, string | undefined, string>;
   created_at: GeneratedTimestamp;

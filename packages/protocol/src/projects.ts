@@ -181,6 +181,10 @@ export const ProjectSchema = z.object({
   color: z.string(),
   /** Avatar initial. */
   initial: z.string(),
+  /** Owner avatar preference and the same-origin image route when available. */
+  repositoryAvatar: z
+    .object({ enabled: z.boolean(), url: z.string().startsWith('/api/projects/').nullable() })
+    .optional(),
   /** Agents per role, new workers' toggles and scripts, see `ProjectSettingsSchema`. */
   settings: ProjectSettingsSchema.default(() => ProjectSettingsSchema.parse({})),
   createdAt: TimestampSchema,
@@ -301,6 +305,7 @@ export const UpdateProjectRequestSchema = z
     branchPrefix: BranchPrefixSchema.optional(),
     color: ProjectColorSchema.optional(),
     initial: ProjectInitialSchema.optional(),
+    useRepositoryAvatar: z.boolean().optional(),
     archived: z.boolean().optional(),
     settings: ProjectSettingsPatchSchema.optional(),
   })

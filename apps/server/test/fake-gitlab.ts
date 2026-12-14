@@ -222,6 +222,8 @@ export type FakeAccessTokenPolicy = 'allowed' | { status: number; message: strin
 
 export interface FakeProject {
   id: number;
+  /** Owning namespace's avatar URL to include in responses. */
+  ownerAvatarUrl?: string;
   /** `group/subgroup/name`. */
   path: string;
   visibility: 'private' | 'internal' | 'public';
@@ -438,6 +440,7 @@ export class FakeGitLab {
 
   addProject(input: {
     path: string;
+    ownerAvatarUrl?: string;
     visibility?: FakeProject['visibility'];
     defaultBranch?: string;
     members?: [FakeGitLabUser, number][];
@@ -446,6 +449,7 @@ export class FakeGitLab {
     const project: FakeProject = {
       id: this.id(),
       path: input.path,
+      ...(input.ownerAvatarUrl === undefined ? {} : { ownerAvatarUrl: input.ownerAvatarUrl }),
       visibility: input.visibility ?? 'private',
       archived: false,
       defaultBranch,
@@ -1543,7 +1547,11 @@ export class FakeGitLab {
       name,
       path: name,
       path_with_namespace: project.path,
-      namespace: { full_path: project.path.split('/').slice(0, -1).join('/'), kind: 'group' },
+      namespace: {
+        full_path: project.path.split('/').slice(0, -1).join('/'),
+        kind: 'group',
+        avatar_url: project.ownerAvatarUrl,
+      },
       default_branch: project.defaultBranch,
       visibility: project.visibility,
       archived: project.archived,

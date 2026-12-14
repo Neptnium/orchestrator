@@ -155,6 +155,8 @@ export interface FakeIssue {
 export interface FakeRepository {
   id: number;
   owner: string;
+  /** Owning account's avatar URL to include in responses. */
+  ownerAvatarUrl?: string;
   name: string;
   private: boolean;
   archived: boolean;
@@ -512,6 +514,7 @@ export class FakeGitHub {
   addRepository(input: {
     owner: string;
     name: string;
+    ownerAvatarUrl?: string;
     private?: boolean;
     defaultBranch?: string;
     installed?: boolean;
@@ -520,6 +523,7 @@ export class FakeGitHub {
       id: this.id(),
       owner: input.owner,
       name: input.name,
+      ...(input.ownerAvatarUrl === undefined ? {} : { ownerAvatarUrl: input.ownerAvatarUrl }),
       private: input.private ?? true,
       archived: false,
       defaultBranch: input.defaultBranch ?? 'main',
@@ -1518,7 +1522,7 @@ export class FakeGitHub {
       id: repository.id,
       name: repository.name,
       full_name: fullName,
-      owner: { login: repository.owner },
+      owner: { login: repository.owner, avatar_url: repository.ownerAvatarUrl },
       private: repository.private,
       archived: repository.archived,
       default_branch: repository.defaultBranch,

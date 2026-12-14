@@ -1798,9 +1798,10 @@ Sessions belong to a project, or to none (project-less chats).
   defaults to `orch` (`DEFAULT_BRANCH_PREFIX`); `color` and `initial`
   default to `defaultProjectColor(name)` and `projectInitial(name)`.
 - `UpdateProjectRequest`: any of `name`, `defaultBranch`,
-  `defaultBranchAuto`, `branchPrefix`, `color`, `initial`, `archived` (sets
-  or clears `archivedAt`) and `settings` (see "Project settings"), at least
-  one. Repository settings have their own routes below.
+  `defaultBranchAuto`, `branchPrefix`, `color`, `initial`, `useRepositoryAvatar`
+  (sets `Project.repositoryAvatar.enabled`, on by default, with a same-origin
+  `url` when available), `archived` (sets or clears `archivedAt`) and `settings`
+  (see "Project settings"), at least one. Repository settings have their own routes below.
 - `Project.repoUrl` is deprecated and continues to return the current
   primary's URL. The project branch fields refer to the primary as well.
   New sessions snapshot the full checkout list and the primary URL at

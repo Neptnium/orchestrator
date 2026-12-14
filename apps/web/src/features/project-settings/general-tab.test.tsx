@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { UpdateProjectRequestSchema } from '@app/protocol';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -98,6 +99,59 @@ function settingSwitch(label: string): HTMLButtonElement {
 }
 
 describe('General tab', () => {
+  it('shows the owner avatar, falls back on image error, and saves the avatar toggle', async () => {
+    const label = "Use the repository owner's avatar";
+    const url = `/api/projects/${project.id}/avatar?v=abc`;
+    let enabled = true;
+    const avatarProject = () => ({
+      ...settingsProject,
+      repositoryAvatar: { enabled, url },
+    });
+    const server = settingsServer(avatarProject());
+    const { requests } = await openGeneral({
+      ...server,
+      project: avatarProject,
+      respond: async (request) => {
+        if (request.method === 'GET' && request.pathname === '/api/projects') {
+          return json(200, [avatarProject()]);
+        }
+        if (request.pathname === `/api/projects/${project.id}`) {
+          if (request.method === 'PATCH') {
+            enabled = UpdateProjectRequestSchema.parse(request.body).useRepositoryAvatar ?? true;
+          }
+          return json(200, avatarProject());
+        }
+        return server.respond(request);
+      },
+    });
+    const selector = `img[src="${url}"]`;
+    const dialog = settingsDialog()!;
+    const avatar = dialog.querySelector<HTMLImageElement>(selector);
+    expect(avatar).not.toBeNull();
+    expect(document.querySelector(`nav[aria-label="Main"] ${selector}`)).not.toBeNull();
+    expect(settingSwitch(label).getAttribute('aria-checked')).toBe('true');
+
+    const tile = avatar?.parentElement;
+    act(() => {
+      avatar?.dispatchEvent(new Event('error'));
+    });
+    expect(tile?.textContent).toBe(settingsProject.initial);
+    expect(dialog.querySelector(selector)).toBeNull();
+
+    click(settingSwitch(label));
+    await waitFor(() => !settingSwitch(label).disabled && !enabled);
+    expect(settingSwitch(label).getAttribute('aria-checked')).toBe('false');
+    expect(document.querySelector(selector)).toBeNull();
+
+    click(settingSwitch(label));
+    await waitFor(() => !settingSwitch(label).disabled && enabled);
+    expect(dialog.querySelector(selector)).not.toBeNull();
+    expect(patches(requests)).toEqual([
+      { useRepositoryAvatar: false },
+      { useRepositoryAvatar: true },
+    ]);
+  });
+
   it('saves and clears an explicit project agent execution mode', async () => {
     const { requests } = await openGeneral();
     const select = settingsDialog()!.querySelector<HTMLSelectElement>(

@@ -58,7 +58,7 @@ export const RepositoryIdSchema = z.object({ id: z.number() });
 export const RepositorySchema = z.object({
   id: z.number(),
   name: z.string(),
-  owner: z.object({ login: z.string() }),
+  owner: z.object({ login: z.string(), avatar_url: z.string().nullish().catch(null) }),
   private: z.boolean(),
   archived: z.boolean().optional(),
   default_branch: z.string(),
@@ -206,6 +206,7 @@ export function toRepository(raw: z.output<typeof RepositorySchema>): Repository
   return {
     id: String(raw.id),
     owner: raw.owner.login,
+    ...(raw.owner.avatar_url ? { ownerAvatarUrl: raw.owner.avatar_url } : {}),
     name: raw.name,
     private: raw.private,
     archived: raw.archived ?? false,

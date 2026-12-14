@@ -64,6 +64,7 @@ import { SourceControlRegistry } from '../source-control/source-control-registry
 import { lockOrganization } from '../organizations/organizations.service.js';
 import { DefaultBranchResolver } from './default-branch.js';
 import { toProject } from './mappers.js';
+import { readProjectAvatar, resolveProjectAvatar } from './project-avatar.js';
 import {
   insertProjectRepository,
   lookupRepositoryBranch,
@@ -157,6 +158,7 @@ export class ProjectsService {
     }
     const primary = repositories.find((repository) => repository.primary);
     if (primary === undefined) throw new BadRequestException('Choose a primary repository');
+    const avatar = await resolveProjectAvatar(this.sourceControl, organizationId, primary);
     const row = await this.db.transaction().execute(async (tx) => {
       await lockOrganization(tx, organizationId);
       requireAction(await organizationActor(tx, organizationId, actor), 'project.create');
@@ -174,6 +176,7 @@ export class ProjectsService {
           branch_prefix: request.branchPrefix,
           color: request.color ?? defaultProjectColor(request.name),
           initial: request.initial ?? projectInitial(request.name),
+          repository_avatar: JSON.stringify({ enabled: true, ...avatar }),
           archived_at: null,
         })
         .returningAll()
@@ -270,7 +273,8 @@ export class ProjectsService {
     requireAction(await projectActor(this.db, projectId, user), 'project.settings.edit');
     const project = await this.requireOwned(user, projectId);
     let remoteDefault: string | null = null;
-    if (input.defaultBranch === null) {
+    let avatar: Awaited<ReturnType<typeof resolveProjectAvatar>> | undefined;
+    if (input.defaultBranch === null || input.primary === true) {
       const stored = await this.db
         .selectFrom('project_repositories')
         .selectAll()
@@ -278,16 +282,28 @@ export class ProjectsService {
         .where('id', '=', repositoryId)
         .executeTakeFirst();
       if (stored === undefined) throw new NotFoundException('Project repository not found');
-      remoteDefault = await lookupRepositoryBranch(
-        this.sourceControl,
-        this.branches,
-        project.organization_id,
-        stored.repo_url,
-        stored.connection_id,
-      );
+      if (input.defaultBranch === null) {
+        remoteDefault = await lookupRepositoryBranch(
+          this.sourceControl,
+          this.branches,
+          project.organization_id,
+          stored.repo_url,
+          stored.connection_id,
+        );
+      }
+      if (input.primary === true) {
+        avatar = await resolveProjectAvatar(this.sourceControl, project.organization_id, {
+          repoUrl: stored.repo_url,
+          connectionId: stored.connection_id,
+        });
+      }
     }
     const updated = await this.db.transaction().execute(async (tx) => {
-      await this.lockRepositoryProject(tx, user, projectId);
+      const { repository_avatar: savedAvatar } = await this.lockRepositoryProject(
+        tx,
+        user,
+        projectId,
+      );
       const repositories = await projectRepositories(tx, projectId);
       const current = repositories.find((repository) => repository.id === repositoryId);
       if (current === undefined) throw new NotFoundException('Project repository not found');
@@ -318,7 +334,12 @@ export class ProjectsService {
         .where('id', '=', repositoryId)
         .returningAll()
         .executeTakeFirstOrThrow();
-      await this.recordRepositoryChange(tx, projectId, row.is_primary ? row : undefined);
+      await this.recordRepositoryChange(
+        tx,
+        projectId,
+        row.is_primary ? row : undefined,
+        avatar === undefined ? undefined : { ...savedAvatar, ...avatar },
+      );
       return toProjectRepository(row);
     });
     this.bus.publish('project.changed', { projectId });
@@ -353,6 +374,7 @@ export class ProjectsService {
     tx: Tx,
     projectId: string,
     primary?: Pick<ProjectRow, 'repo_url' | 'default_branch' | 'default_branch_auto'>,
+    avatar?: ProjectRow['repository_avatar'],
   ): Promise<void> {
     await tx
       .updateTable('projects')
@@ -364,6 +386,7 @@ export class ProjectsService {
               default_branch: primary.default_branch,
               default_branch_auto: primary.default_branch_auto,
             }),
+        ...(avatar === undefined ? {} : { repository_avatar: JSON.stringify(avatar) }),
         // The stream compares serialized project payloads with millisecond precision.
         updated_at: sql<Date>`greatest(clock_timestamp(), updated_at + interval '1 millisecond')`,
       })
@@ -371,16 +394,17 @@ export class ProjectsService {
       .execute();
   }
 
-  private async lockRepositoryProject(tx: Tx, user: Me, projectId: string): Promise<void> {
+  private async lockRepositoryProject(tx: Tx, user: Me, projectId: string) {
     const locked = await tx
       .selectFrom('projects')
-      .select('id')
+      .select('repository_avatar')
       .where('id', '=', projectId)
       .where(projectMembership(user.id))
       .forUpdate()
       .executeTakeFirst();
     if (locked === undefined) throw new NotFoundException('Project not found');
     requireAction(await projectActor(tx, projectId, user), 'project.settings.edit');
+    return locked;
   }
 
   /**
@@ -567,6 +591,17 @@ export class ProjectsService {
   }
 
   /**
+   * Reads an avatar for a project visible to the caller.
+   * @param actor - Authenticated caller.
+   * @param projectId - Project id.
+   * @returns The owner's avatar if it can be served without host credentials.
+   */
+  async avatar(actor: Actor, projectId: string) {
+    const project = await this.requireOwned(actor, projectId);
+    return readProjectAvatar(this.db, this.sourceControl, project);
+  }
+
+  /**
    * Updates a project's name, default branch (or "auto"), branch prefix,
    * colour, initial, archive state or settings. The repository never changes.
    *
@@ -643,6 +678,12 @@ export class ProjectsService {
       if (request.branchPrefix !== undefined) changes.branch_prefix = request.branchPrefix;
       if (request.color !== undefined) changes.color = request.color;
       if (request.initial !== undefined) changes.initial = request.initial;
+      if (request.useRepositoryAvatar !== undefined) {
+        changes.repository_avatar = JSON.stringify({
+          ...locked.repository_avatar,
+          enabled: request.useRepositoryAvatar,
+        });
+      }
       if (request.archived !== undefined) {
         changes.archived_at = request.archived ? sql<Date>`coalesce(archived_at, now())` : null;
       }
