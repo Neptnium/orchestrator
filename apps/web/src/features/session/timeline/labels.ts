@@ -175,32 +175,3 @@ export function inputRepeatsPaths(input: unknown, paths: readonly string[]): boo
   if (typeof input !== 'object' || Array.isArray(input)) return false;
   return Object.values(input).every((value) => typeof value === 'string' && paths.includes(value));
 }
-
-/** File extensions an inline code span may end with to be drawn as a file chip. */
-const FILE_EXTENSIONS = new Set(
-  (
-    'md mdx txt toml yaml yml json jsonc lock ini cfg conf env xml csv tsv gpx kml ' +
-    'ts tsx js jsx mjs cjs py rb go rs c h cc cpp hpp java kt swift sh bash zsh fish ' +
-    'sql html css scss vue svelte php lua pl r ipynb dockerfile tf hcl proto graphql ' +
-    'png jpg jpeg gif svg webp pdf zip gz tar wasm bin hex pcap log'
-  ).split(' '),
-);
-
-/**
- * Tells whether an inline code span names a file, to draw it as a file chip
- * (`challenge.toml`, `src/lib/format.ts`) rather than a code chip
- * (`submissions = 3`, `065ae1e`, `origin/main`).
- *
- * @param text - Content of the code span.
- * @returns True for a path without spaces whose name has a known file
- *   extension, or any extension when the path has a folder.
- */
-export function isFilePath(text: string): boolean {
-  if (!/^[\w.~@+-]+(?:\/[\w.@+-]+)*$/.test(text)) return false;
-  const name = fileName(text);
-  const dot = name.lastIndexOf('.');
-  if (dot <= 0 || dot === name.length - 1) return false;
-  const extension = name.slice(dot + 1);
-  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(extension)) return false;
-  return FILE_EXTENSIONS.has(extension.toLowerCase()) || text.includes('/');
-}

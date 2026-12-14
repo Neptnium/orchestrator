@@ -1,6 +1,7 @@
 import type { SidePanelTab } from '../../../../shell/extensions';
 import { FilesTab } from './FilesTab';
 import { FilesToolbar } from './FilesToolbar';
+import { FILES_TAB_ID } from './use-open-in-files';
 import { useFilesBadge } from './use-files-badge';
 
 /**
@@ -9,7 +10,7 @@ import { useFilesBadge } from './use-files-badge';
  * filter in the top bar, the tree filling the panel column.
  */
 export const filesPanelTab: SidePanelTab = {
-  id: 'files',
+  id: FILES_TAB_ID,
   label: 'Files',
   icon: 'folder',
   Component: FilesTab,

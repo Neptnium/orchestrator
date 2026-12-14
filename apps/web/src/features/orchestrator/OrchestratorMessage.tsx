@@ -4,7 +4,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { useIsMobile } from '../../shell/use-is-mobile';
 import { AgentBadge } from '../../ui/AgentBadge';
 import { Icon } from '../../ui/Icon';
-import { AgentText } from '../session/timeline/AgentText';
+import type { ChatPromptProps } from '../../shell/extensions';
 import { formatClock } from './format';
 
 /** Height of a folded message, in pixels: four chat lines on desktop, three on phones. */
@@ -31,6 +31,8 @@ export interface OrchestratorMessageProps {
   source: Extract<PromptSource, { kind: 'orchestrator' }>;
   /** When the worker's runner accepted it. */
   ts: string;
+  /** The session timeline’s Markdown renderer. */
+  MessageText: ChatPromptProps['MessageText'];
 }
 
 /**
@@ -43,7 +45,7 @@ export interface OrchestratorMessageProps {
  * @param props - Text, source and time.
  * @returns The block.
  */
-export function OrchestratorMessage({ text, source, ts }: OrchestratorMessageProps) {
+export function OrchestratorMessage({ text, source, ts, MessageText }: OrchestratorMessageProps) {
   const isMobile = useIsMobile();
   const bodyId = useId();
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -87,6 +89,15 @@ export function OrchestratorMessage({ text, source, ts }: OrchestratorMessagePro
       id={bodyId}
       ref={bodyRef}
       className="min-w-0 overflow-hidden [overflow-wrap:anywhere]"
+      onFocus={({ target, currentTarget }) => {
+        if (
+          folded &&
+          (currentTarget.scrollTop > 0 ||
+            target.getBoundingClientRect().bottom > currentTarget.getBoundingClientRect().bottom)
+        ) {
+          setExpanded(true);
+        }
+      }}
       style={
         folded
           ? {
@@ -97,7 +108,7 @@ export function OrchestratorMessage({ text, source, ts }: OrchestratorMessagePro
           : undefined
       }
     >
-      <AgentText text={text} lead={isMobile ? undefined : author} />
+      <MessageText text={text} lead={isMobile ? undefined : author} />
     </div>
   );
   const toggle = (long || expanded) && (

@@ -1249,8 +1249,10 @@ describe("the orchestrator's messages in a worker's chat", () => {
     await renderApp({ route: `/sessions/${MESSAGED_WORKER_ID}` });
     await waitFor(() => messages().length === 2);
     const [short, long] = messages();
-    expect(short?.querySelector('button')).toBeNull();
-    const more = await waitFor(() => long?.querySelector('button'));
+    expect(short?.querySelector('button[aria-controls]')).toBeNull();
+    const more = await waitFor(() =>
+      long?.querySelector<HTMLButtonElement>('button[aria-controls]'),
+    );
     expect(more.textContent).toBe('Show more');
     expect(more.getAttribute('aria-expanded')).toBe('false');
     const body = document.getElementById(more.getAttribute('aria-controls')!)!;
@@ -1272,7 +1274,7 @@ describe("the orchestrator's messages in a worker's chat", () => {
     // The text starts below the head, folded to three lines.
     expect(head?.textContent).not.toContain("L'utilisateur");
     const body = document.getElementById(
-      long.querySelector('button')!.getAttribute('aria-controls')!,
+      long.querySelector('button[aria-controls]')!.getAttribute('aria-controls')!,
     )!;
     expect(body.style.maxHeight).toBe('72px');
   });

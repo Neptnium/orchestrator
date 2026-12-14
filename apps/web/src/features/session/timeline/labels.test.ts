@@ -3,7 +3,6 @@ import type { ToolCallItem } from './items';
 import {
   fileName,
   inputRepeatsPaths,
-  isFilePath,
   lineCounts,
   splitPath,
   toolInputText,
@@ -207,30 +206,5 @@ describe('inputRepeatsPaths', () => {
     ['an array', ['a.md'], ['a.md'], false],
   ])('%s: %s', (_name, input, paths, expected) => {
     expect(inputRepeatsPaths(input, paths)).toBe(expected);
-  });
-});
-
-describe('isFilePath', () => {
-  it.each([
-    ['challenge.toml', true],
-    ['README.2.md', true],
-    ['osint_multi_speed-trap_qr/challenge.toml', true],
-    ['src/lib/format.ts', true],
-    ['./scripts/e2e.sh', true],
-    ['~/code/cctf-2/solve.py', true],
-    ['docs/notes.custom', true],
-    ['065ae1e', false],
-    ['[challenge.limits]', false],
-    ['submissions = 3', false],
-    ['python3 tools/gzctf.py check', false],
-    ['gzctf.py check', false],
-    ['origin/main', false],
-    ['event.payload', false],
-    ['v1.2', false],
-    ['.env', false],
-    ['file.', false],
-    ['a.b()', false],
-  ])('%s: %s', (text, expected) => {
-    expect(isFilePath(text)).toBe(expected);
   });
 });

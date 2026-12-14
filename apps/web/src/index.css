@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 @import './ui/fonts.css';
 @import './ui/theme.css';
+@import './features/session/code/syntax.css';
 
 /*
  * Phone layout (docs/design/v2 mobile boards): at 640px and below the sidebar

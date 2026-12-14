@@ -23,6 +23,10 @@ export interface ChipProps {
   variant?: ChipVariant;
   /** Chip text (a path for `file`). */
   children: ReactNode;
+  /** Opens the target when this chip acts as a button. */
+  onClick?: () => void;
+  /** Optional color class for the file glyph. */
+  fileIconClassName?: string;
   /** Extra classes. */
   className?: string;
 }
@@ -33,11 +37,30 @@ export interface ChipProps {
  * @param props - Variant and content.
  * @returns The chip.
  */
-export function Chip({ variant = 'code', children, className }: ChipProps) {
-  return (
-    <span className={cx(VARIANT_CLASSES[variant], className)}>
-      {variant === 'file' && <Icon name="file" size={12} className="flex-none" />}
-      {variant === 'file' ? <span className="clip">{children}</span> : children}
-    </span>
-  );
+export function Chip({
+  variant = 'code',
+  children,
+  className,
+  onClick,
+  fileIconClassName,
+}: ChipProps) {
+  const classes = cx(VARIANT_CLASSES[variant], className);
+  const content =
+    variant === 'file' ? (
+      <>
+        <Icon name="file" size={12} className={cx('flex-none', fileIconClassName)} />
+        <span className="clip">{children}</span>
+      </>
+    ) : (
+      children
+    );
+  if (onClick !== undefined) {
+    return (
+      <button type="button" className={cx(classes, 'border-0 hover:underline')} onClick={onClick}>
+        {content}
+      </button>
+    );
+  }
+  if (variant === 'code') return <code className={classes}>{content}</code>;
+  return <span className={classes}>{content}</span>;
 }

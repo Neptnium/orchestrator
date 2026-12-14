@@ -183,6 +183,7 @@ export function FilesTab({ sessionId }: SidePanelTabProps) {
           key={view.openFile}
           sessionId={sessionId}
           path={view.openFile}
+          lineTarget={view.lineTarget}
           readable={readable}
           wakeOnMount={wakeOnMount}
           onBack={() => {

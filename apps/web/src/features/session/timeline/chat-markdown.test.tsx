@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest';
+import { waitFor } from '../../../../test/app';
+import { cleanup, render } from '../../../../test/dom';
+import { AgentText } from './AgentText';
+import { parseFileReference } from './file-reference';
+import { UserBubble } from './UserBubble';
+
+afterEach(cleanup);
+
+describe('chat Markdown', () => {
+  it('renders headings, emphasis, links, lists, quotes, tables, and GFM tasks in a user message', () => {
+    const { container } = render(
+      <UserBubble
+        text={[
+          '# Heading',
+          '',
+          '**bold** and *italic* with `some code` and ~~deleted~~.',
+          '',
+          '> quoted words',
+          '',
+          '3. number',
+          '',
+          '- [x] first task',
+          '- [ ] second task',
+          '',
+          '| Key | Value |',
+          '| --- | ---: |',
+          '| A | B |',
+          '',
+          '[Docs](https://example.com/docs), <me@example.com>, www.example.com',
+        ].join('\n')}
+      />,
+    );
+
+    expect(container.querySelector('h1')?.textContent).toBe('Heading');
+    expect(container.querySelector('strong')?.textContent).toBe('bold');
+    expect(container.querySelector('em')?.textContent).toBe('italic');
+    expect(container.querySelector('code')?.textContent).toBe('some code');
+    expect(container.querySelector('del')?.textContent).toBe('deleted');
+    expect(container.querySelector('blockquote')?.textContent).toBe('quoted words');
+    expect(container.querySelector('ol')?.start).toBe(3);
+    expect(container.querySelectorAll('ul li')).toHaveLength(2);
+    expect(
+      Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'), (task) => [
+        task.checked,
+        task.disabled,
+      ]),
+    ).toEqual([
+      [true, true],
+      [false, true],
+    ]);
+    expect(container.querySelector('table th')?.textContent).toBe('Key');
+    expect(container.querySelector('table td:last-child')?.textContent).toBe('B');
+    const links = Array.from(container.querySelectorAll('a'));
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      'https://example.com/docs',
+      'mailto:me@example.com',
+      'http://www.example.com',
+    ]);
+    for (const link of links) {
+      expect(link.target).toBe('_blank');
+      expect(link.rel).toBe('noopener noreferrer');
+    }
+  });
+
+  it('shows raw markup as text and drops javascript, data and relative link destinations', () => {
+    const img = '<img src=x onerror=alert(1)>';
+    const script = '<script>alert(1)</script>';
+    const { container } = render(
+      <AgentText
+        text={[
+          img,
+          '',
+          script,
+          '',
+          '[unsafe](javascript:alert%281%29) [encoded](java&#x73;cript:alert%281%29)',
+          '',
+          '[data](data:text/html,hi) [relative](/other) [safe](https://example.com)',
+        ].join('\n')}
+      />,
+    );
+
+    expect(container.textContent).toContain(img);
+    expect(container.textContent).toContain(script);
+    expect(container.querySelector('img, script')).toBeNull();
+    expect(container.querySelectorAll('a')).toHaveLength(1);
+    expect(container.querySelector('a')?.href).toBe('https://example.com/');
+  });
+
+  it('keeps the same fence as text streams and renders syntax tokens when ready', async () => {
+    const first = '# Intro\n\n```ts\nconst first = 1;';
+    const { container, rerender } = render(<AgentText text={first} />);
+    const heading = container.querySelector('h1');
+    const fence = container.querySelector('pre');
+    expect(fence?.textContent).toContain('const first = 1;');
+    await waitFor(() => fence?.querySelector('.token.keyword'));
+
+    rerender(<AgentText text={first + '\nconst second = 2;\n```'} />);
+    expect(container.querySelector('h1')).toBe(heading);
+    expect(container.querySelector('pre')).toBe(fence);
+    expect(fence?.textContent).toContain('const second = 2;');
+    expect(fence?.querySelectorAll('.token.keyword')).toHaveLength(2);
+  });
+
+  it('renders large fences as plain code', () => {
+    const code = 'const value = 42;\n'.repeat(2500);
+    const { container } = render(<AgentText text={'```ts\n' + code + '```'} />);
+    expect(container.querySelector('pre code')?.textContent).toBe(code);
+    expect(container.querySelector('.token')).toBeNull();
+  });
+});
+
+describe('workspace file references', () => {
+  it.each([
+    ['deploy/compose/.env.example', 'deploy/compose/.env.example', undefined],
+    ['apps/web/src/x.tsx:42', 'apps/web/src/x.tsx', 42],
+    ['./scripts/e2e.sh:3', 'scripts/e2e.sh', 3],
+    ['README.md', 'README.md', undefined],
+    ['docs/notes.custom', 'docs/notes.custom', undefined],
+    ['Dockerfile', 'Dockerfile', undefined],
+    ['.env', '.env', undefined],
+  ])('recognizes %s', (text, path, line) => {
+    expect(parseFileReference(text)).toEqual(line === undefined ? { path } : { path, line });
+  });
+
+  it.each([
+    'git status',
+    'origin/main',
+    '065ae1e',
+    'event.payload',
+    'example.com',
+    'v1.2',
+    'python3 tools/check.py',
+    'a.b()',
+    'file.',
+    'my file.ts',
+    '../other.ts',
+    'apps/../other.ts',
+    'apps/.git/config.json',
+    '/etc/hosts',
+    '~/project/file.ts',
+    'https://example.com/a.ts',
+    'a.ts:0',
+    'a.ts:9007199254740992',
+  ])('keeps %s as ordinary inline code', (text) => {
+    expect(parseFileReference(text)).toBeNull();
+  });
+});
