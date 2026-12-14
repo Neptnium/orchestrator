@@ -10,6 +10,7 @@ import {
   type RenderAppOptions,
 } from '../../../test/app';
 import { cleanup, click, focused, press } from '../../../test/dom';
+import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data.ts';
 import { settingsUrl } from '../../../test/fixtures/v2/project-settings/data.ts';
 import { settingsServer } from '../../../test/fixtures/v2/project-settings/server.ts';
 import { error } from '../../../test/fixtures/v2/responses.ts';
@@ -93,6 +94,24 @@ describe('project settings modal', () => {
     await waitFor(() => dialog() === null);
     expect(app.router.state.location.search).not.toHaveProperty('settings');
     expect(focused()).toBe(trigger);
+  });
+
+  it('opens the read-only settings view from the project menu for a viewer', async () => {
+    const server = settingsServer({ ...project, organizationId: team.id });
+    await renderApp({
+      route: '/',
+      respond: server.respond,
+      mock: { organizationAccount: organizationAccount('viewer'), sampleProject: server.project() },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'cctf-2 actions')));
+    expect(named('[role="menuitem"]', 'Archive project')).toBeNull();
+    click(named('[role="menuitem"]', 'Project settings')!);
+
+    const settings = await waitFor(dialog);
+    await waitFor(() => hasText('Admin access or higher is required.', settings));
+    expect(hasText(project.name, settings)).toBe(true);
+    expect(hasText(project.repoUrl, settings)).toBe(true);
+    expect(named('button', 'Rename project')).toBeNull();
   });
 
   it('gives each tab a URL, so a link or a reload opens it', async () => {

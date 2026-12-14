@@ -105,7 +105,7 @@ describe('login', () => {
   it('logs out from the sidebar footer and clears the cache', async () => {
     const { router, requests } = await renderApp({ route: '/' });
     const sidebar = document.querySelector('nav')!;
-    expect(hasText('Account', sidebar)).toBe(true);
+    expect(hasText('you', sidebar)).toBe(true);
     expect(hasText('you@example.com', sidebar)).toBe(false);
     click(named<HTMLButtonElement>('button', 'Account actions')!);
     click(named('[role="menuitem"]', 'Log out')!);
@@ -115,33 +115,27 @@ describe('login', () => {
 });
 
 describe('account footer', () => {
-  it.each([null, 'https://example.com/avatar.png'])(
-    'shows just the name and an avatar for picture %s',
-    async (avatarUrl) => {
-      const me = { ...account, displayName: 'Ada Lovelace', avatarUrl };
-      const respond = ({ pathname }: { pathname: string }) =>
-        pathname === '/api/auth/me' ? json(200, me) : undefined;
+  it('uses the email local part for the name and initial with a stable avatar color', async () => {
+    const me = { ...account, email: 'ada.lovelace@example.com' };
+    const respond = ({ pathname }: { pathname: string }) =>
+      pathname === '/api/auth/me' ? json(200, me) : undefined;
 
-      await renderApp({ route: '/', respond });
-      const footer = named('nav button', 'Account actions')!.parentElement!;
-      expect(footer.querySelectorAll('button')).toHaveLength(1);
-      expect(footer.querySelector('a')).toBeNull();
-      expect(hasText('Ada Lovelace', footer)).toBe(true);
-      expect(footer.outerHTML).not.toContain(account.email);
+    await renderApp({ route: '/', respond });
+    const footer = named('nav button', 'Account actions')!.parentElement!;
+    expect(footer.querySelectorAll('button')).toHaveLength(1);
+    expect(footer.querySelector('a')).toBeNull();
+    expect(hasText('ada.lovelace', footer)).toBe(true);
+    expect(footer.outerHTML).not.toContain(me.email);
 
-      if (avatarUrl === null) {
-        const avatar = footer.firstElementChild!;
-        expect(avatar.textContent).toBe('A');
-        expect(avatar.className).toMatch(/bg-(blue|pink|orange|green|red|violet)/);
-        cleanup();
-        await renderApp({ route: '/', respond });
-        const restored = named('nav button', 'Account actions')!.parentElement!.firstElementChild!;
-        expect(restored.className).toBe(avatar.className);
-      } else {
-        expect(footer.querySelector('img')?.getAttribute('src')).toBe(avatarUrl);
-      }
-    },
-  );
+    const avatar = footer.firstElementChild!;
+    expect(avatar.textContent).toBe('A');
+    expect(avatar.className).toMatch(/bg-(blue|pink|orange|green|red|violet)/);
+    cleanup();
+
+    await renderApp({ route: '/', respond });
+    const restored = named('nav button', 'Account actions')!.parentElement!.firstElementChild!;
+    expect(restored.className).toBe(avatar.className);
+  });
 });
 
 describe('sidebar session list', () => {

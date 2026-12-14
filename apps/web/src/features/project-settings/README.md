@@ -14,10 +14,9 @@ settings"): General, Agents, Scripts, Environment and Cues.
   pushes a history entry, switching tabs replaces it, and closing goes back
   to the entry before (or drops the parameters when the page was loaded with
   them).
-- Entry points call `openProjectSettings(projectId, tab?)`
-  (`open-request.ts`): the "Project settings" entry of a project row's menu
-  (the `projectMenuItems` shell extension) and the gear of the sidebar
-  footer, shown on the pages of a project (its pages, or a session of it).
+- The "Project settings" entry of a project row's menu calls
+  `openProjectSettings(projectId, tab?)` (`open-request.ts`). Project viewers
+  can open the dialog and see a read-only summary on the General tab.
 
 ## Behaviour
 

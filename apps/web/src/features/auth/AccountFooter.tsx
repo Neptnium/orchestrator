@@ -6,7 +6,6 @@ import {
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
-import { useState } from 'react';
 import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
 import { Menu } from '../../ui/Menu';
@@ -46,7 +45,6 @@ export function AccountFooter() {
   const selected = useLocation({
     select: ({ pathname }) => pathname === '/settings' || pathname.startsWith('/settings/'),
   });
-  const [failedPicture, setFailedPicture] = useState<string>();
   const mutation = useMutation({
     mutationFn: logout,
     onSettled: async () => {
@@ -54,10 +52,7 @@ export function AccountFooter() {
       await navigate({ to: '/login', replace: true });
     },
   });
-  const displayName = me?.displayName?.trim();
-  const name =
-    displayName && displayName.toLowerCase() !== me?.email.toLowerCase() ? displayName : 'Account';
-  const picture = me?.avatarUrl;
+  const name = me?.email.split('@', 1)[0]?.trim() || 'Account';
   const items = [
     { value: PERSONAL_TOKENS_SETTINGS_PAGE_PATH, label: 'Settings', leading: <Icon name="gear" /> },
     {
@@ -77,23 +72,12 @@ export function AccountFooter() {
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2">
-      {picture && picture !== failedPicture ? (
-        <img
-          src={picture}
-          alt=""
-          className="size-7 flex-none rounded-full object-cover"
-          onError={() => {
-            setFailedPicture(picture);
-          }}
-        />
-      ) : (
-        <span
-          aria-hidden="true"
-          className={`inline-flex size-7 flex-none items-center justify-center rounded-full text-secondary font-semibold text-ground ${avatarColor(me?.email ?? '')}`}
-        >
-          {Array.from(name)[0]?.toUpperCase()}
-        </span>
-      )}
+      <span
+        aria-hidden="true"
+        className={`inline-flex size-7 flex-none items-center justify-center rounded-full text-secondary font-semibold text-ground ${avatarColor(me?.email ?? '')}`}
+      >
+        {Array.from(name)[0]?.toUpperCase()}
+      </span>
       <span className="clip min-w-0 flex-1 text-ui text-ink" title={name}>
         {name}
       </span>
