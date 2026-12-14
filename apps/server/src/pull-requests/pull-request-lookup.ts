@@ -179,7 +179,7 @@ export async function lookupPullRequestPreviews(
   db: Db,
   registry: SourceControlRegistry,
   cache: PullRequestPreviewCache,
-  project: ProjectRepository,
+  project: ProjectRow,
   urls: string[],
 ): Promise<(PullRequestPreview | null)[]> {
   const requested = urls.map((url) => {
