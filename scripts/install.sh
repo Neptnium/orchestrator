@@ -12,11 +12,18 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 compose_dir="$root/deploy/compose"
 env_file="$compose_dir/.env"
 
-case $# in
-  0) ;;
-  2) [[ $1 == --version && -n $2 ]] || fail 'Usage: install.sh [--version X.Y.Z]'
-     export ORCH_VERSION="$2" ;;
-  *) fail 'Usage: install.sh [--version X.Y.Z]' ;;
+while (( $# )); do
+  [[ -n ${2:-} ]] || fail 'Usage: install.sh [--version X.Y.Z] [--sandbox-profile standard|hardened]'
+  case $1 in
+    --version) export ORCH_VERSION="$2" ;;
+    --sandbox-profile) export ORCH_SANDBOX_PROFILE="$2" ;;
+    *) fail 'Usage: install.sh [--version X.Y.Z] [--sandbox-profile standard|hardened]' ;;
+  esac
+  shift 2
+done
+case ${ORCH_SANDBOX_PROFILE:-standard} in
+  standard|hardened) ;;
+  *) fail 'Use standard or hardened for ORCH_SANDBOX_PROFILE.' ;;
 esac
 # A release bundle ships its version. Existing Compose settings can select a
 # different release, and an explicit --version takes precedence over both.
@@ -35,7 +42,15 @@ if [[ ! $compose_version =~ ^v?([0-9]+)\.([0-9]+) ]] ||
   (( BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 24) )); then
   fail 'Docker Compose 2.24 or newer is required.'
 fi
-docker_os=$(docker info --format '{{.OperatingSystem}}') || fail 'Start Docker and check that your user can access it.'
+docker_status=$(docker info --format '{{.OperatingSystem}}|{{json .SecurityOptions}}|{{.CgroupVersion}}|{{.CgroupDriver}}|{{.CPUCfsQuota}} {{.MemoryLimit}} {{.SwapLimit}} {{.PidsLimit}}') ||
+  fail 'Start Docker and check that your user can access it.'
+IFS='|' read -r docker_os docker_security docker_cgroup_version docker_cgroup_driver docker_limits <<< "$docker_status"
+if [[ $docker_security == *'"name=rootless"'* ]]; then
+  [[ $docker_cgroup_version == 2 && $docker_cgroup_driver == systemd ]] ||
+    fail 'Rootless Docker needs cgroup v2 with the systemd driver. See docs/docker.md.'
+fi
+[[ $docker_limits == 'true true true true' ]] ||
+  fail 'Docker must enforce CPU, memory, swap and PID limits. For rootless Docker, delegate cpu, memory and pids. See docs/docker.md.'
 
 compose() {
   docker compose --project-directory "$compose_dir" --env-file "$env_file" \
@@ -64,13 +79,31 @@ create_settings() {
 
 if [[ ! -f $env_file ]]; then
   [[ ! -e $env_file && ! -L $env_file ]] || fail "Expected a file at $env_file."
-  docker_gid=${ORCH_DOCKER_GID:-}
-  if [[ -z $docker_gid ]]; then
-    docker_gid=0
-    if [[ $(uname -s) == Linux && $docker_os != 'Docker Desktop' ]]; then
-      docker_gid=$(stat -Lc '%g' /var/run/docker.sock) ||
-        fail 'Could not determine the Docker socket group. Set ORCH_DOCKER_GID to the numeric group ID of the mounted socket.'
+  docker_socket=${ORCH_DOCKER_SOCKET_SOURCE:-/var/run/docker.sock}
+  docker_socket_user=${ORCH_DOCKER_SOCKET_USER:-}
+  docker_socket_userns_mode=${ORCH_DOCKER_SOCKET_USERNS_MODE:-}
+  if [[ $(uname -s) == Linux && $docker_os != 'Docker Desktop' ]]; then
+    if [[ -z ${ORCH_DOCKER_SOCKET_SOURCE:-} ]]; then
+      docker_endpoint=${DOCKER_HOST:-}
+      if [[ -n ${DOCKER_CONTEXT:-} || -z $docker_endpoint ]]; then
+        docker_endpoint=$(docker context inspect --format '{{(index .Endpoints "docker").Host}}') ||
+          fail 'Could not determine the Docker socket. Set ORCH_DOCKER_SOCKET_SOURCE to its path.'
+      fi
+      [[ $docker_endpoint == unix:///* ]] ||
+        fail 'The installer requires a local Docker Unix socket. See docs/docker.md.'
+      docker_socket=${docker_endpoint#unix://}
     fi
+    [[ -S $docker_socket ]] || fail "No Docker Unix socket at $docker_socket."
+  fi
+  if [[ $docker_security == *'"name=rootless"'* ]]; then
+    docker_socket_user=${docker_socket_user:-0:0}
+  elif [[ $docker_security == *'"name=userns"'* ]]; then
+    docker_socket_userns_mode=${docker_socket_userns_mode:-host}
+  fi
+  docker_gid=${ORCH_DOCKER_GID:-0}
+  if [[ -z ${ORCH_DOCKER_GID:-} && $(uname -s) == Linux && $docker_os != 'Docker Desktop' ]]; then
+    docker_gid=$(stat -Lc '%g' "$docker_socket") ||
+      fail 'Could not determine the Docker socket group. Set ORCH_DOCKER_GID to its numeric group ID.'
   fi
   [[ $docker_gid =~ ^[0-9]+$ ]] || fail 'ORCH_DOCKER_GID must be a numeric group ID.'
   secrets_file=${ORCH_SECRETS_FILE:-../../.env.secrets}
@@ -78,7 +111,16 @@ if [[ ! -f $env_file ]]; then
     secrets_file="$compose_dir/$secrets_file"
   fi
   create_settings "$secrets_file" ORCH_ENVIRONMENT_KEY -base64
-  env_settings=(ORCH_DOCKER_GID "$docker_gid")
+  env_settings=(ORCH_DOCKER_GID "$docker_gid" ORCH_SANDBOX_PROFILE "${ORCH_SANDBOX_PROFILE:-standard}")
+  if [[ $docker_socket != /var/run/docker.sock ]]; then
+    env_settings+=(ORCH_DOCKER_SOCKET_SOURCE "$docker_socket")
+  fi
+  if [[ -n $docker_socket_user ]]; then
+    env_settings+=(ORCH_DOCKER_SOCKET_USER "$docker_socket_user")
+  fi
+  if [[ -n $docker_socket_userns_mode ]]; then
+    env_settings+=(ORCH_DOCKER_SOCKET_USERNS_MODE "$docker_socket_userns_mode")
+  fi
   if [[ -n ${ORCH_VERSION:-} ]]; then
     env_settings+=(ORCH_VERSION "$ORCH_VERSION")
   fi

@@ -893,9 +893,18 @@ Details, the metric list and a dashboard: docs/observability.md.
   the request body, never in a URL. Details and every regex: docs/docker.md.
 - **Sandboxes**: siblings of the server on a dedicated Docker network
   (`ORCH_SANDBOX_NETWORK`), with CPU, memory and PID limits, internet egress,
-  and a non-root `agent` user that has passwordless sudo (owner decision:
-  agents must be able to install what they need). Newly created containers
-  drop `NET_RAW` from the capability bounding set, including for root.
+  and a non-root `agent` user. Docker and Kubernetes drop all capabilities
+  and restore only the capabilities needed to install packages in the
+  default `standard` profile, which keeps passwordless sudo (SEC-01).
+  `ORCH_SANDBOX_PROFILE=hardened` or a policy requiring hardened sandboxes
+  removes those exceptions and enforces no privilege elevation, default
+  seccomp and a read-only root filesystem. Temporary files and the normal
+  workspace and credential volumes stay writable. Install system packages
+  into a project image for hardened sessions. Kubernetes enforces process
+  limits through the kubelet and can opt into pod user namespaces with
+  `hostUsers: false`. Compose supports a rootless daemon or
+  `userns-remap` and checks daemon support for configured limits at startup.
+  See [isolation profiles](docs/docker.md#isolation-profiles).
 - **Network egress** (`ORCH_EGRESS_MODE`): `open` by default (direct, as
   above). In `restricted` mode (the compose overlay `restricted.yml`, Docker
   Engine 28 or later) new sandboxes join an internal network
@@ -943,9 +952,10 @@ Details, the metric list and a dashboard: docs/observability.md.
     refuses host bind mounts, but it does not inspect the rest of a create
     body: a compromised server could still ask for privileged mode, host
     networking, host PID, devices or extra capabilities, and so escape to the
-    host. Not solved tonight. Mitigations planned: a proxy that validates
-    create bodies, rootless Docker or user namespaces, or a Kubernetes
-    provider with admission policies.
+    host on a rootful daemon. Rootless Docker or user namespaces reduce
+    the host privileges available to a sandbox. Admission policies on
+    Kubernetes or a proxy that validates create bodies can constrain
+    what a compromised server can create.
   - `GET /containers/json` through the proxy lists every container of the
     host (names and labels), not only sandboxes.
   - Sandboxes on the same network can reach each other. The runner channel
@@ -956,7 +966,6 @@ Details, the metric list and a dashboard: docs/observability.md.
   - Sandbox processes can read the runner token from the initial environment
     of Docker's init or the runner via `/proc`, even without sudo. Anyone
     who can inspect the container can also read it.
-  - `sudo` inside the sandbox defeats `no-new-privileges`; see future work.
 - **Model gateway (API keys never enter the sandbox)**: a session whose
   agent account is an API key (Anthropic for `claude-code`, OpenAI for
   `codex`) reaches its model through the server. The server keeps no key of
@@ -1095,18 +1104,18 @@ Details, the metric list and a dashboard: docs/observability.md.
     keeps the sandbox). The probes with Chromium 156 on Docker 29 used a
     provider-shaped container with default seccomp and capabilities:
 
-    | Container                                        | Chromium's sandbox                                                             |
-    | ------------------------------------------------ | ------------------------------------------------------------------------------ |
-    | default seccomp profile and capabilities         | fails: the setuid helper cannot create namespaces, user namespaces are blocked |
-    | plus `no-new-privileges` (the planned hardening) | fails: the setuid helper is no longer root                                     |
-    | `seccomp=unconfined`                             | starts                                                                         |
-    | `--cap-add SYS_ADMIN`                            | starts                                                                         |
+    | Container                                | Chromium's sandbox                                                             |
+    | ---------------------------------------- | ------------------------------------------------------------------------------ |
+    | default seccomp profile and capabilities | fails: the setuid helper cannot create namespaces, user namespaces are blocked |
+    | plus `no-new-privileges`                 | fails: the setuid helper cannot gain root                                      |
+    | `seccomp=unconfined`                     | starts                                                                         |
+    | `--cap-add SYS_ADMIN`                    | starts                                                                         |
 
     The settings that allow Chromium's sandbox broaden the kernel surface
     available to every container process. The image keeps the provider's
-    default seccomp profile and capabilities and uses the container as the
+    sandbox profiles' capability and seccomp restrictions and uses the container as the
     isolation boundary. A compromised renderer can access the workspace,
-    passwordless `sudo`, the runner token readable by the sandbox user, the
+    passwordless `sudo` in standard, the runner token readable by the sandbox user, the
     local tool socket, and any network services reachable from the sandbox.
     The sandbox's agent credentials have the same exposure described above.
     For a session with Git credentials, the same tool socket can request

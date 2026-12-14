@@ -4,6 +4,7 @@ import {
   agentPolicyViolations,
   imagePolicyViolations,
   projectPolicyViolations,
+  sandboxProfileFor,
   sandboxResourcesFor,
   supportsCap,
 } from '../organizations/policy-checks.js';
@@ -289,7 +290,7 @@ export class SandboxesService {
     // this attempt still owns container creation and its build log.
     let buildLog: SandboxBuildLog | undefined;
     const prepare = async () => {
-      const resources = await this.provisionResources(this.db, snapshot, false);
+      const { resources } = await this.provisionSettings(this.db, snapshot, false);
       const image = await this.images.prepare(
         snapshot,
         signal,
@@ -347,7 +348,7 @@ export class SandboxesService {
         // token. No stop or other provisioning attempt can interleave them.
         await this.jobs.assertActive(tx, job, signal);
         if ('error' in prepared) throw prepared.error;
-        const resources = await this.provisionResources(tx, sandbox, true);
+        const { resources, profile } = await this.provisionSettings(tx, sandbox, true);
         if (
           sandbox.image_source?.kind === 'dockerfile' &&
           (resources.cpus < prepared.resources.cpus ||
@@ -372,6 +373,7 @@ export class SandboxesService {
             env: runnerEnv,
             restrictedEgress,
             resources,
+            profile,
             ...(agentHome === null
               ? {}
               : {
@@ -472,7 +474,7 @@ export class SandboxesService {
     this.logger.info('sandbox started', { sandboxId, providerRef: outcome.providerRef });
   }
 
-  private async provisionResources(
+  private async provisionSettings(
     db: Db | Tx,
     sandbox: Pick<SandboxRow, 'id' | 'image_source'>,
     lock: boolean,
@@ -500,7 +502,10 @@ export class SandboxesService {
         );
       }
     }
-    return sandboxResourcesFor(layers, limits, this.config);
+    return {
+      resources: sandboxResourcesFor(layers, limits, this.config),
+      profile: sandboxProfileFor(layers, this.config.sandbox.profile),
+    };
   }
 
   /**

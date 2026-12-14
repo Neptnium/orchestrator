@@ -97,6 +97,7 @@ function PolicyForm({
             : undefined,
           maxApprovalMode: data.get('maxApprovalMode') || undefined,
           requireRestrictedEgress: data.has('restrictEgress') || undefined,
+          requireHardenedSandbox: data.has('requireHardenedSandbox') || undefined,
           allowedExtraHosts: data.has('restrictHosts') ? readList(data, 'hosts') : undefined,
           sandboxResources: Object.keys(resources).length === 0 ? undefined : resources,
           allowedImageRegistries: data.has('restrictRegistries')
@@ -175,6 +176,14 @@ function PolicyForm({
             defaultChecked={settings.requireRestrictedEgress}
           />
           Require restricted egress
+        </label>
+        <label className="flex items-center gap-2 text-ui">
+          <input
+            type="checkbox"
+            name="requireHardenedSandbox"
+            defaultChecked={settings.requireHardenedSandbox}
+          />
+          Require hardened sandboxes
         </label>
         <RestrictList
           name="restrictHosts"

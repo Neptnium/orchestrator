@@ -147,6 +147,41 @@ beforeEach(() => {
   dockerLog.mockClear();
 });
 
+describe('daemon startup prerequisites', () => {
+  const rootless = {
+    SecurityOptions: ['name=rootless', 'name=seccomp,profile=builtin'],
+    CgroupVersion: '2',
+    CgroupDriver: 'systemd',
+    CpuCfsQuota: true,
+    MemoryLimit: true,
+    SwapLimit: true,
+    PidsLimit: true,
+  };
+
+  it('accepts a rootless daemon with delegated controllers and seccomp', async () => {
+    route('GET', '/info', { status: 200, json: rootless });
+    await expect(provider.checkPrerequisites('hardened')).resolves.toBeUndefined();
+  });
+
+  it.each([
+    [{ CgroupVersion: '1' }, /cgroup v2 with the systemd driver/],
+    [{ CgroupDriver: 'none' }, /cgroup v2 with the systemd driver/],
+    [{ CpuCfsQuota: false }, /delegate the cpu, memory and pids controllers/],
+    [{ PidsLimit: false }, /delegate the cpu, memory and pids controllers/],
+    [{ SecurityOptions: ['name=rootless'] }, /require Docker seccomp support/],
+  ])('refuses missing prerequisites (%j)', async (missing, message) => {
+    route('GET', '/info', { status: 200, json: { ...rootless, ...missing } });
+    await expect(provider.checkPrerequisites('hardened')).rejects.toThrow(message);
+  });
+
+  it('diagnoses a proxy that denies info', async () => {
+    route('GET', '/info', { status: 403 });
+    await expect(provider.checkPrerequisites('standard')).rejects.toThrow(
+      /proxy permissions and allowlist/,
+    );
+  });
+});
+
 describe('runner image compatibility', () => {
   it('lets provisioning retry when Docker cannot inspect the image', async () => {
     route('GET', '/images/test:current/json', {
@@ -454,7 +489,8 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     );
     expect(body.HostConfig).toEqual({
       NetworkMode: 'orch-sandboxes',
-      CapDrop: ['NET_RAW'],
+      CapDrop: ['ALL'],
+      CapAdd: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID'],
       Mounts: [{ Type: 'volume', Source: VOLUME, Target: '/data' }],
       Memory: 512 * 1024 * 1024,
       MemorySwap: 512 * 1024 * 1024,
@@ -466,6 +502,39 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
       Privileged: false,
       PublishAllPorts: false,
     });
+  });
+
+  it('creates a hardened sandbox with no escalation, capabilities or writable root', async () => {
+    route('GET', '/info', {
+      status: 200,
+      json: {
+        SecurityOptions: ['name=seccomp,profile=builtin'],
+        CpuCfsQuota: true,
+        MemoryLimit: true,
+        SwapLimit: true,
+        PidsLimit: true,
+      },
+    });
+    route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
+    route('POST', '/containers/create', { status: 201, json: { Id: 'abc' } });
+
+    await provider.create({ ...spec, profile: 'hardened' });
+
+    const body = JSON.parse(requests[3]!.body) as { HostConfig: Record<string, unknown> };
+    expect(body).toMatchObject({
+      User: '1001:1001',
+      Env: [`ORCH_RUNNER_TOKEN=${SECRET}`, 'ORCH_SERVER_URL=http://server:8080', 'HOME=/tmp'],
+      HostConfig: {
+        CapDrop: ['ALL'],
+        ReadonlyRootfs: true,
+        SecurityOpt: ['no-new-privileges', 'seccomp=builtin'],
+        Tmpfs: { '/tmp': 'rw,nosuid,nodev,mode=1777,size=256m' },
+        Mounts: [{ Type: 'volume', Source: VOLUME, Target: '/data' }],
+        PidsLimit: 256,
+      },
+    });
+    expect(body.HostConfig).not.toHaveProperty('CapAdd');
   });
 
   it('recreates compute on the existing workspace without creating a volume', async () => {

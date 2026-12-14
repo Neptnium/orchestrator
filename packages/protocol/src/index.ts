@@ -52,6 +52,7 @@ export * from './project-mcp.js';
 export * from './sandbox-image.js';
 export * from './sandbox-idle.js';
 export * from './sandbox-compatibility.js';
+export * from './sandbox-profile.js';
 export * from './project-stream.js';
 export * from './projects.js';
 export * from './project-access.js';

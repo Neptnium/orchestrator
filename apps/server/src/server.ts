@@ -122,6 +122,7 @@ export async function startServer(
   secretsProviders?: ExternalSecretsProviders,
 ): Promise<RunningServer> {
   registerConfigSecrets(config);
+  await sandboxProvider.checkPrerequisites?.(config.sandbox.profile);
   const resolveRunnerImage = sandboxProvider.resolveRunnerImage?.bind(sandboxProvider);
   if (resolveRunnerImage !== undefined) {
     const references = new Set([config.sandbox.image, config.sandbox.agentsImage]);

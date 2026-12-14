@@ -2054,6 +2054,7 @@ omitted field adds no requirement. An empty allowlist denies all entries.
 | `allowedExtraHosts`        | Limits only the project-added egress rules. Each hostname pattern and port must be covered by the policy. Installation and git-host allowances still apply. |
 | `sandboxResources`         | Ceilings for `cpus`, `memoryBytes`, `diskBytes` and `pidsLimit`. Omitted project resource fields inherit the lower policy and deployment limits.            |
 | `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                            |
+| `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                             |
 | `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                   |
 | `requirePullRequestReview` | Requires verified host-side approval protection on the base of worker pull requests.                                                                        |
 | `allowedMcpServers`        | Full project MCP declarations permitted for the organization, including name, transport, executable and arguments or endpoint, and variable references.     |
@@ -2076,7 +2077,7 @@ returns the caller's driver catalog with that project's policies applied.
 `DriverInfo.explicitModelRequired` tells the composer to offer named choices
 only. Queued sandboxes recheck current project settings and the captured agent
 and image source before image preparation and again before container creation.
-Already-running sandboxes keep their allocated resources, network mode, and
+Already-running sandboxes keep their allocated resources, network mode, isolation profile, and
 current agent settings. Restricted sandboxes' next proxy decision uses the
 current policy for project-added rules.
 
@@ -2086,7 +2087,9 @@ refuses a session requiring one. Kubernetes supports CPU and memory limits.
 For disk limits, set `ORCH_KUBERNETES_VOLUME_QUOTA_ENFORCED=true` only with a
 storage class that enforces the requested PVC quota. The cap bounds the
 workspace claim and is also passed as the pod's ephemeral storage limit.
-Kubernetes refuses sessions that require a per-sandbox PID limit. The current
+Kubernetes refuses sessions that require a per-sandbox PID limit. For
+hardened sandboxes its operator must declare the node-wide kubelet
+`podPidsLimit` for all sandbox pods. See [isolation profiles](docker.md#isolation-profiles). The current
 Dockerfile builder applies CPU and memory limits to build steps. In restricted
 egress mode its build steps have no network.
 

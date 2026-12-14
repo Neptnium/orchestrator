@@ -8,6 +8,7 @@ import {
   SANDBOX_CONTAINER_PREFIX,
   SANDBOX_RUNNER_EPOCH,
   SANDBOX_RUNNER_EPOCH_LABEL,
+  type SandboxProfile,
   type SandboxRegistryCredential,
 } from '@app/protocol';
 import Docker from 'dockerode';
@@ -23,7 +24,10 @@ import {
   SANDBOX_ID_PATTERN,
 } from './sandbox-resources.js';
 import {
+  HARDENED_TMP_MIB,
   incompatibleSandboxImageMessage,
+  SANDBOX_AGENT_ID,
+  STANDARD_SANDBOX_CAPABILITIES,
   SandboxImageError,
   SandboxImageIncompatibleError,
   SandboxImageMissingError,
@@ -34,6 +38,16 @@ import {
   type SandboxSpec,
   type SandboxState,
 } from './sandbox-provider.js';
+
+type DockerPrerequisites = {
+  SecurityOptions?: string[];
+  CgroupDriver?: string;
+  CgroupVersion?: string;
+  CpuCfsQuota?: boolean;
+  MemoryLimit?: boolean;
+  SwapLimit?: boolean;
+  PidsLimit?: boolean;
+};
 
 /** Label holding the agent account of a credential volume (`orch.agent-account.id`). */
 export const LABEL_AGENT_ACCOUNT_ID = `${LABEL_PREFIX}agent-account.id`;
@@ -306,6 +320,62 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   /**
+   * Checks that the daemon can enforce sandbox isolation and resource limits.
+   * @param profile - Profile whose prerequisites the daemon must meet.
+   * @param signal - Cancellation signal when checking from a provision attempt.
+   * @throws DockerSandboxError when the proxy or daemon lacks a prerequisite.
+   */
+  async checkPrerequisites(profile: SandboxProfile, signal?: AbortSignal): Promise<void> {
+    let info: DockerPrerequisites;
+    try {
+      // dockerode 5 accepts abortSignal here, although its declaration omits it.
+      const readInfo = this.docker.info.bind(this.docker) as (options: {
+        abortSignal: AbortSignal;
+      }) => Promise<DockerPrerequisites>;
+      info = await this.request((abortSignal) => readInfo({ abortSignal }), signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new DockerSandboxError(
+        'ping',
+        '-',
+        'cannot read Docker /info; check the daemon socket, proxy permissions and allowlist',
+        statusCodeOf(error),
+      );
+    }
+    const options = info.SecurityOptions ?? [];
+    if (
+      options.includes('name=rootless') &&
+      (info.CgroupVersion !== '2' || info.CgroupDriver !== 'systemd')
+    ) {
+      throw new DockerSandboxError(
+        'ping',
+        '-',
+        'rootless Docker requires cgroup v2 with the systemd driver to enforce sandbox limits',
+        null,
+      );
+    }
+    if (!info.CpuCfsQuota || !info.MemoryLimit || !info.SwapLimit || !info.PidsLimit) {
+      throw new DockerSandboxError(
+        'ping',
+        '-',
+        'Docker cannot enforce CPU, memory, swap or PID limits; for rootless Docker, delegate the cpu, memory and pids controllers to the user service',
+        null,
+      );
+    }
+    if (
+      profile === 'hardened' &&
+      !options.some((option) => option === 'name=seccomp' || option.startsWith('name=seccomp,'))
+    ) {
+      throw new DockerSandboxError(
+        'ping',
+        '-',
+        'hardened sandboxes require Docker seccomp support',
+        null,
+      );
+    }
+  }
+
+  /**
    * Pulls an allowlisted project reference and verifies its ancestry and runner configuration.
    * @param reference - Docker image reference.
    * @param base - Installed official base image.
@@ -568,6 +638,9 @@ export class DockerSandboxProvider implements SandboxProvider {
     const secrets = Object.values(spec.env);
     validateSandboxId('create', sandboxId);
     validateSpec(spec);
+    const hardened = spec.profile === 'hardened';
+    // An organization policy can select hardened even on a standard installation.
+    if (hardened) await this.checkPrerequisites('hardened', signal);
     const networkMode = spec.restrictedEgress === true ? this.restrictedNetwork : this.network;
     if (networkMode === null) {
       throw new DockerSandboxError('create', sandboxId, 'no restricted network configured', null);
@@ -623,9 +696,11 @@ export class DockerSandboxProvider implements SandboxProvider {
       });
     }
 
+    const env = hardened ? { ...spec.env, HOME: '/tmp' } : spec.env;
     const body: Docker.ContainerCreateOptions = {
       Image: spec.image,
-      Env: Object.entries(spec.env).map(([key, value]) => `${key}=${value}`),
+      Env: Object.entries(env).map(([key, value]) => `${key}=${value}`),
+      ...(hardened ? { User: `${SANDBOX_AGENT_ID}:${SANDBOX_AGENT_ID}` } : {}),
       Labels:
         spec.imageReference === undefined
           ? labels
@@ -634,7 +709,14 @@ export class DockerSandboxProvider implements SandboxProvider {
         // A restricted sandbox's network is internal: no route out but the
         // egress proxy and the server, its only other members.
         NetworkMode: networkMode,
-        CapDrop: ['NET_RAW'],
+        CapDrop: ['ALL'],
+        ...(hardened
+          ? {
+              ReadonlyRootfs: true,
+              SecurityOpt: ['no-new-privileges', 'seccomp=builtin'],
+              Tmpfs: { '/tmp': `rw,nosuid,nodev,mode=1777,size=${HARDENED_TMP_MIB}m` },
+            }
+          : { CapAdd: [...STANDARD_SANDBOX_CAPABILITIES] }),
         Mounts: mounts,
         Memory: spec.resources.memoryBytes,
         // Memory + swap = memory: no swap, so the OOM killer acts at the limit.
@@ -701,6 +783,9 @@ export class DockerSandboxProvider implements SandboxProvider {
         'container belongs to another provision attempt; retry',
         409,
       );
+    }
+    if (hardened && existing.HostConfig.ReadonlyRootfs !== true) {
+      throw new DockerSandboxError('create', sandboxId, 'existing container is not hardened', 409);
     }
     this.logger?.log(`Sandbox container ${handle.providerRef} already exists, reusing it`);
     return handle;

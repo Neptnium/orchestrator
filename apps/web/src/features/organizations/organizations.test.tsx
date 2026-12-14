@@ -91,7 +91,7 @@ describe('organization settings', () => {
         if (pathname !== path) return undefined;
         if (method === 'PUT') saved = true;
         return json(200, {
-          policy: saved ? { requireRestrictedEgress: true } : {},
+          policy: saved ? { requireRestrictedEgress: true, requireHardenedSandbox: true } : {},
           instanceDefaults: {},
           affectedProjects: saved ? [blocked] : [],
         });
@@ -101,12 +101,17 @@ describe('organization settings', () => {
     const checkbox = document.querySelector<HTMLInputElement>('input[name="restrictEgress"]');
     if (checkbox === null) throw new Error('Missing restricted egress checkbox');
     click(checkbox);
+    const hardened = document.querySelector<HTMLInputElement>(
+      'input[name="requireHardenedSandbox"]',
+    );
+    if (hardened === null) throw new Error('Missing hardened sandbox checkbox');
+    click(hardened);
     click(button('Save policies'));
     await waitFor(() => hasText('Blocked project') && hasText('Policies saved.'));
     expect(app.requests).toContainEqual({
       method: 'PUT',
       path,
-      body: { requireRestrictedEgress: true },
+      body: { requireRestrictedEgress: true, requireHardenedSandbox: true },
     });
   });
 

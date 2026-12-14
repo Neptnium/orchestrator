@@ -154,6 +154,16 @@
         "enabled": {
           "type": "boolean"
         },
+        "profile": {
+          "enum": ["standard", "hardened"]
+        },
+        "userNamespaces": {
+          "type": "boolean"
+        },
+        "podPidsLimit": {
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
         "image": {
           "type": "string"
         },

@@ -46,6 +46,7 @@ const HOME = 'orch-home-[0-9a-fA-F-]{36}';
  */
 export const SOCKET_PROXY_ALLOW_FLAGS: readonly string[] = [
   `-allowGET=${V}/(_ping|version)`,
+  `-allowGET=${V}/info`,
   `-allowHEAD=${V}/_ping`,
   `-allowHEAD=${V}/containers/${SBX}/archive`,
   `-allowGET=${V}/images/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*(/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*)*/json`,

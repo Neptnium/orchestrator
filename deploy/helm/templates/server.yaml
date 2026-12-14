@@ -94,6 +94,19 @@ spec:
             {{- if .Values.sandbox.enabled }}
             - name: ORCH_SANDBOX_PROVIDER
               value: kubernetes
+            - name: ORCH_SANDBOX_PROFILE
+              value: {{ .Values.sandbox.profile | quote }}
+            {{- if .Values.sandbox.userNamespaces }}
+            - name: ORCH_KUBERNETES_USER_NAMESPACES
+              value: 'true'
+            {{- end }}
+            {{- if eq .Values.sandbox.profile "hardened" }}
+            {{- $_ := required "sandbox.podPidsLimit must declare the kubelet podPidsLimit for hardened sandboxes" .Values.sandbox.podPidsLimit }}
+            {{- end }}
+            {{- with .Values.sandbox.podPidsLimit }}
+            - name: ORCH_KUBERNETES_POD_PIDS_LIMIT
+              value: {{ . | toString | quote }}
+            {{- end }}
             - name: ORCH_KUBERNETES_NAMESPACE
               value: {{ include "orch.sandboxNamespace" . | quote }}
             - name: ORCH_KUBERNETES_SERVER_NAMESPACE

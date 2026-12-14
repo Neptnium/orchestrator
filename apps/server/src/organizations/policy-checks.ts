@@ -12,12 +12,24 @@ import {
   type ProjectSettings,
   type RoleAgent,
   type SandboxResourceLimits,
+  type SandboxProfile,
 } from '@app/protocol';
 import { apiError } from '../common/api-error.js';
 import type { AppConfig } from '../config/config.js';
 import type { SandboxResources } from '../sandbox/sandbox-provider.js';
 
 const RESOURCE_FIELDS = ['cpus', 'memoryBytes', 'diskBytes', 'pidsLimit'] as const;
+
+/** Resolves the installation profile with any stricter policy that applies.
+ * @param layers - Policies applying to the sandbox.
+ * @param fallback - Configured installation profile.
+ * @returns The profile to use for sandbox creation.
+ */
+export function sandboxProfileFor(layers: PolicyLayers, fallback: SandboxProfile): SandboxProfile {
+  return layers.some(({ policy }) => policy.requireHardenedSandbox === true)
+    ? 'hardened'
+    : fallback;
+}
 
 /**
  * Reads policy constraints on an agent selection.
@@ -183,6 +195,19 @@ export function projectPolicyViolations(
         policy: 'requireRestrictedEgress',
         field: 'egress.mode',
         message: `The ${scope} policy requires the server's restricted egress mode.`,
+      });
+    }
+    if (
+      policy.requireHardenedSandbox === true &&
+      config.sandbox.provider === 'kubernetes' &&
+      (config.sandbox.kubernetes.podPidsLimit === undefined ||
+        config.sandbox.kubernetes.podPidsLimit > config.sandbox.pidsLimit)
+    ) {
+      violations.push({
+        scope,
+        policy: 'requireHardenedSandbox',
+        field: 'sandboxProfile',
+        message: `The ${scope} policy requires hardened sandboxes. Set ORCH_KUBERNETES_POD_PIDS_LIMIT to the kubelet limit on sandbox nodes.`,
       });
     }
     const allowed = policy.allowedExtraHosts;

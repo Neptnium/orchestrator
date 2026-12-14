@@ -22,6 +22,7 @@ export const OrganizationPolicySchema = z.strictObject({
   allowedModels: z.partialRecord(AgentDriverIdSchema, z.array(ModelIdSchema).max(100)).optional(),
   maxApprovalMode: ApprovalModeSchema.optional(),
   requireRestrictedEgress: z.boolean().optional(),
+  requireHardenedSandbox: z.boolean().optional(),
   allowedExtraHosts: z.array(EgressRuleTextSchema).max(100).optional(),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
   allowedImageRegistries: z.array(SandboxRegistrySchema).max(100).optional(),
