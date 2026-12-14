@@ -699,7 +699,8 @@ export const SESSION_EVENT_TYPES = Object.keys(EventPayloadSchemas) as SessionEv
  *
  * @remarks
  * The server writes only while no runner owns the session, which keeps a
- * single `seq` order without coordination (see [DECISIONS.md](https://github.com/Neptnium/orchestrator/blob/main/docs/decisions/2026-12-10-foundations.md#2026-12-10--who-writes-a-sessions-event-log)).
+ * single `seq` order without coordination (see
+ * docs/decisions/2026-12-10-foundations.md, "Who writes a session's event log").
  */
 export const SERVER_EVENT_TYPES = [
   'session.continued_from',
