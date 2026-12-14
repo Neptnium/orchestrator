@@ -31,6 +31,7 @@ import { TONE_TEXT_CLASS } from '../../ui/tone';
 import { unstartedPrompts } from './composer/queue';
 import { SessionComposer } from './composer/SessionComposer';
 import { NewTaskButton } from './NewTaskButton';
+import { useOpenInFiles } from './panels/files/use-open-in-files';
 import { useWorkspaceAutoRefresh } from './panels/files/use-workspace-refresh';
 import { SessionHandoffMenu } from './SessionHandoffMenu';
 import { SessionActivityIcon } from './SessionActivityIcon';
@@ -290,6 +291,10 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
   );
   const { unseen, jumpToLatest } = useStickToBottom(scrollRef, conversation, timeline.tasks.length);
   const onReview = useReviewTarget();
+  const onOpenFile = useOpenInFiles(sessionId, {
+    canRead: access('session.workspace.read') === null,
+    reveal: true,
+  });
   // The side panel reads the events the stream already received (Activity).
   const sessionEvents = useMemo(() => ({ sessionId, events }), [sessionId, events]);
 
@@ -394,6 +399,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
                   status={status}
                   live={{ events, replayThrough }}
                   onReview={onReview}
+                  onOpenFile={onOpenFile}
                   resourceRequests={session?.resourceRequests}
                   canAnswerResourceRequests={
                     user?.id !== undefined &&

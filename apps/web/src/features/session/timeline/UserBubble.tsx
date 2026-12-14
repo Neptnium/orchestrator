@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { IconButton } from '../../../ui/IconButton';
+import { AgentText } from './AgentText';
 
 /** How long the copy button shows its result, in milliseconds. */
 const COPY_FEEDBACK_MS = 1500;
@@ -63,9 +64,9 @@ function CopyButton({ text }: { text: string }) {
 export function UserBubble({ text }: { text: string }) {
   return (
     <div className="group flex flex-col items-end gap-1">
-      <div className="max-w-[80%] rounded-panel bg-surface-2 px-4 py-2.5 text-chat break-words whitespace-pre-wrap text-ink mobile:max-w-[88%]">
+      <div className="min-w-0 max-w-[80%] rounded-panel bg-surface-2 px-4 py-2.5 text-chat text-ink mobile:max-w-[88%]">
         <span className="sr-only">You: </span>
-        {text}
+        <AgentText text={text} />
       </div>
       <div className="flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none mobile:hidden">
         <CopyButton text={text} />

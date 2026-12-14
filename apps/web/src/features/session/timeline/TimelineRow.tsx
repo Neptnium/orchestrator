@@ -256,7 +256,15 @@ function PromptRow({ sessionId, item }: { sessionId: string; item: UserMessageIt
   const { source } = item;
   const Prompt = source === undefined ? undefined : promptBlockFor(blocks, source.kind)?.Prompt;
   if (source === undefined || Prompt === undefined) return <UserBubble text={item.text} />;
-  return <Prompt sessionId={sessionId} text={item.text} source={source} ts={item.ts} />;
+  return (
+    <Prompt
+      sessionId={sessionId}
+      text={item.text}
+      source={source}
+      ts={item.ts}
+      MessageText={AgentText}
+    />
+  );
 }
 
 /**

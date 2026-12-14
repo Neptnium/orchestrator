@@ -1,0 +1,43 @@
+@layer components {
+  .syntax-code {
+    --syntax-comment: var(--color-ink-3);
+    --syntax-keyword: light-dark(
+      color-mix(in srgb, var(--color-violet) 48%, black),
+      var(--color-violet)
+    );
+    --syntax-string: light-dark(
+      color-mix(in srgb, var(--color-green) 44%, black),
+      var(--color-green)
+    );
+    --syntax-literal: light-dark(
+      color-mix(in srgb, var(--color-orange) 48%, black),
+      var(--color-orange)
+    );
+    --syntax-name: light-dark(color-mix(in srgb, var(--color-blue) 56%, black), var(--color-blue));
+    --syntax-deleted: light-dark(color-mix(in srgb, var(--color-red) 58%, black), var(--color-red));
+  }
+
+  .syntax-code .token:is(.comment, .prolog, .doctype) {
+    color: var(--syntax-comment);
+  }
+
+  .syntax-code .token:is(.keyword, .atrule, .selector, .important) {
+    color: var(--syntax-keyword);
+  }
+
+  .syntax-code .token:is(.string, .char, .attr-value, .inserted, .regex) {
+    color: var(--syntax-string);
+  }
+
+  .syntax-code .token:is(.number, .boolean, .constant, .symbol) {
+    color: var(--syntax-literal);
+  }
+
+  .syntax-code .token:is(.tag, .function, .class-name, .builtin, .property, .attr-name) {
+    color: var(--syntax-name);
+  }
+
+  .syntax-code .token.deleted {
+    color: var(--syntax-deleted);
+  }
+}

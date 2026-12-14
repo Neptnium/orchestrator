@@ -5,7 +5,7 @@ import type {
   SessionEvent,
 } from '@app/protocol';
 import type { LinkOptions } from '@tanstack/react-router';
-import { createContext, useContext, type ComponentType } from 'react';
+import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
 import type { IconName } from '../ui/Icon';
 
 /*
@@ -139,6 +139,8 @@ export interface ChatPromptProps {
   source: PromptSource;
   /** When the runner accepted it. */
   ts: string;
+  /** Renders the message with the same Markdown and file links as the rest of the chat. */
+  MessageText: ComponentType<{ text: string; lead?: ReactNode }>;
 }
 
 /** A row a {@link ChatBlock} adds to a session's chat, derived from its events. */

@@ -22,8 +22,7 @@ not finished: the pending look, no spinner, no current step, "Not finished"
 for screen readers. The header keeps the protocol's count.
 
 The chat blocks include user bubble with a copy
-button, agent text (paragraphs, inline code and file chips, fenced code; no
-other Markdown), collapsed tool lines labelled from the tool kind, command
+button, chat Markdown (including tables, fenced code and workspace file chips), collapsed tool lines labelled from the tool kind, command
 and paths ("Ran sp", "Wrote r5.md +11") that expand to the command block
 (long output cut to 12 lines, the link to a truncated output's full text,
 exit code and duration), permission card, plan card, files changed card

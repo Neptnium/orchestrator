@@ -15,6 +15,7 @@ import {
   type MockRequest,
   type MockResponse,
 } from '../../../../../test/fixtures/v2';
+import { json } from '../../../../../test/fixtures/v2/responses';
 import { EXPANDED_STORAGE_KEY, resetFilesViews } from './files-view';
 
 afterEach(() => {
@@ -267,6 +268,55 @@ describe('Files tab', () => {
     expect(rowNames()).toContain('README.md, modified');
     press(filterField(), 'ArrowDown');
     expect(focused()).toBe(rows()[0]);
+  });
+
+  it.each([false, true])('opens a chat file chip at its line (mobile: %s)', async (mobile) => {
+    localStorage.setItem('shell.sidePanelOpen', 'false');
+    const fixture = workerBySlug('sleigh-bus');
+    const base = sessionDetail(fixture);
+    const history = sessionEvents(fixture);
+    const next = history.at(-1)!.seq + 1;
+    const path = 'apps/web/src/example.ts';
+    const reference = `${path}:2`;
+    const content = '// Example\nexport const answer = 42;\n';
+    const record = workspaceRequests((call) =>
+      call === `file?path=${path}`
+        ? json(200, {
+            path,
+            kind: 'text',
+            content,
+            size: content.length,
+            truncated: false,
+            git: 'clean',
+          })
+        : undefined,
+    );
+    await renderApp({
+      route: routeOf('sleigh-bus'),
+      mobile,
+      respond: record.respond,
+      streams: {
+        [base.id]: {
+          status: { ...base, lastSeq: next + 1 },
+          events: [
+            ...history,
+            makeEvent(next, 'turn.started', { turnId: 'file-chip-turn' }),
+            makeEvent(next + 1, 'assistant.delta', {
+              turnId: 'file-chip-turn',
+              messageId: 'file-chip',
+              text: 'Open `' + reference + '`.',
+            }),
+          ],
+        },
+      },
+    });
+
+    click(await waitFor(() => named<HTMLButtonElement>('main button', reference)));
+    const region = await waitFor(() => named('[role="region"]', 'Content of example.ts, line 2'));
+    expect(record.calls).toContain(`file?path=${path}`);
+    expect(region.querySelector('code')?.textContent).toBe(content);
+    const keyword = await waitFor(() => region.querySelector('code .token.keyword'));
+    expect(keyword.textContent).toBe('export');
   });
 
   it('previews text with line numbers, cut files with their size, binary files without bytes', async () => {

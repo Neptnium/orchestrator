@@ -12,10 +12,10 @@ import { WorkerWaitingLine } from './WorkerWaitingLine';
  * @param props - The prompt.
  * @returns The block, or nothing for another source.
  */
-function OrchestratorPrompt({ text, source, ts }: ChatPromptProps) {
+function OrchestratorPrompt({ text, source, ts, MessageText }: ChatPromptProps) {
   switch (source.kind) {
     case 'orchestrator':
-      return <OrchestratorMessage text={text} source={source} ts={ts} />;
+      return <OrchestratorMessage text={text} source={source} ts={ts} MessageText={MessageText} />;
     case 'worker_waiting':
       return <WorkerWaitingLine source={source} ts={ts} />;
     default:

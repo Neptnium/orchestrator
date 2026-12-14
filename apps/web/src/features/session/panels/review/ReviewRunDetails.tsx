@@ -23,7 +23,7 @@ import {
   useCancelReview,
   useDeliverReview,
 } from './use-review-actions';
-import { useOpenInFiles } from './use-open-in-files';
+import { useOpenInFiles } from '../files/use-open-in-files';
 
 /** Which actions a run's details offer, by where they are shown. */
 export interface RunDetailActions {

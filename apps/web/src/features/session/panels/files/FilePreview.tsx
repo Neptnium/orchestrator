@@ -5,12 +5,15 @@ import {
   type WorkspacePath,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent } from 'react';
 import { cx } from '../../../../ui/cx';
 import { Icon } from '../../../../ui/Icon';
 import { IconButton } from '../../../../ui/IconButton';
 import { TONE_TEXT_CLASS } from '../../../../ui/tone';
 import { Tooltip } from '../../../../ui/Tooltip';
+import { HighlightedCode } from '../../code/HighlightedCode';
+import { fileLanguage } from '../../code/languages';
+import type { FilesViewState } from './files-view';
 import { binaryKindLabel, formatBytes, gitMark, utf8Length } from './file-kinds';
 import { PanelMessage } from './PanelMessage';
 import { workspaceErrorCode } from './api';
@@ -33,6 +36,8 @@ export interface FilePreviewProps {
   sessionId: string;
   /** The file. */
   path: WorkspacePath;
+  /** Requested line in this file, or null when opened from the tree. */
+  lineTarget?: FilesViewState['lineTarget'];
   /** Whether the workspace can be read. */
   readable: boolean;
   /** Whether to refetch a cached preview when opening a sleeping workspace. */
@@ -41,19 +46,71 @@ export interface FilePreviewProps {
   onBack: () => void;
 }
 
-/**
- * Line numbers of a text, one per line (a final newline does not start a line).
- *
- * @param text - The text.
- * @returns The numbers from 1, one per line.
- */
-function lineNumbers(text: string): string {
-  let count = 1;
+function codeLineCount(text: string): number {
+  let count = text.endsWith('\n') ? 0 : 1;
   for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) {
     count += 1;
   }
-  if (text.endsWith('\n')) count -= 1;
-  return Array.from({ length: count }, (_, index) => index + 1).join('\n');
+  return count;
+}
+
+function TextPreview({
+  text,
+  name,
+  lineTarget,
+}: {
+  text: string;
+  name: string;
+  lineTarget: FilesViewState['lineTarget'];
+}) {
+  const scroll = useRef<HTMLDivElement>(null);
+  const marker = useRef<HTMLSpanElement>(null);
+  const count = useMemo(() => codeLineCount(text), [text]);
+  const numbers = useMemo(
+    () => Array.from({ length: count }, (_, index) => index + 1).join('\n'),
+    [count],
+  );
+  const line = lineTarget?.line;
+  const selected = line !== undefined && line <= count ? line : undefined;
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    const target = marker.current;
+    if (viewport === null || target === null) return;
+    viewport.scrollTop = Math.max(
+      0,
+      target.offsetTop - (viewport.clientHeight - target.offsetHeight) / 2,
+    );
+  }, [lineTarget, selected]);
+
+  return (
+    <div
+      ref={scroll}
+      role="region"
+      aria-label={`Content of ${name}${selected === undefined ? '' : `, line ${selected}`}`}
+      tabIndex={0}
+      className="min-h-0 flex-1 overflow-auto outline-offset-[-2px]"
+    >
+      <div className="relative flex min-w-max py-3 mono text-code">
+        {selected !== undefined && (
+          <span
+            ref={marker}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 h-[var(--text-code--line-height)] bg-code-bg"
+            style={{ top: `calc(0.75rem + ${selected - 1} * var(--text-code--line-height))` }}
+          />
+        )}
+        <pre
+          aria-hidden="true"
+          className="relative m-0 flex-none px-3 text-right text-ink-4 select-none num"
+        >
+          {numbers}
+        </pre>
+        <pre className="relative m-0 pr-5 pl-1 text-ink">
+          <HighlightedCode text={text} language={fileLanguage(name)} />
+        </pre>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -61,10 +118,18 @@ function lineNumbers(text: string): string {
  * (long lines scroll sideways), a notice when it is cut, a placeholder with
  * the type and size for a binary file (its bytes are never shown).
  *
- * @param props - The file and its name.
+ * @param props - The file, its name and the requested line.
  * @returns The content.
  */
-function PreviewBody({ file, name }: { file: WorkspaceFile; name: string }) {
+function PreviewBody({
+  file,
+  name,
+  lineTarget,
+}: {
+  file: WorkspaceFile;
+  name: string;
+  lineTarget: FilesViewState['lineTarget'];
+}) {
   if (file.kind === 'binary' || file.content === null) {
     return (
       <PanelMessage
@@ -94,24 +159,7 @@ function PreviewBody({ file, name }: { file: WorkspaceFile; name: string }) {
           </span>
         </p>
       )}
-      <div
-        role="region"
-        aria-label={`Content of ${name}`}
-        tabIndex={0}
-        className="min-h-0 flex-1 overflow-auto outline-offset-[-2px]"
-      >
-        <div className="flex min-w-max py-3 mono text-code">
-          <pre
-            aria-hidden="true"
-            className="m-0 flex-none px-3 text-right text-ink-4 select-none num"
-          >
-            {lineNumbers(file.content)}
-          </pre>
-          <pre className="m-0 pr-5 pl-1 text-ink">
-            <code>{file.content}</code>
-          </pre>
-        </div>
-      </div>
+      <TextPreview text={file.content} name={name} lineTarget={lineTarget} />
     </>
   );
 }
@@ -128,6 +176,7 @@ function PreviewBody({ file, name }: { file: WorkspaceFile; name: string }) {
 export function FilePreview({
   sessionId,
   path,
+  lineTarget = null,
   readable,
   wakeOnMount = false,
   onBack,
@@ -160,7 +209,7 @@ export function FilePreview({
   };
 
   let body;
-  if (file !== undefined) body = <PreviewBody file={file} name={name} />;
+  if (file !== undefined) body = <PreviewBody file={file} name={name} lineTarget={lineTarget} />;
   else if (error !== null) {
     const problem = describeWorkspaceError(error, 'file');
     body = (

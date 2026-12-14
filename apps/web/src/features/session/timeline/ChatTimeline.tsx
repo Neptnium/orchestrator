@@ -1,6 +1,8 @@
 import { ResourceRequestCard } from './ResourceRequestCard';
 import type { ResourceRequest, SessionStatus } from '@app/protocol';
 import { useCallback, useMemo, useState } from 'react';
+import type { OpenWorkspaceFile } from '../panels/files/use-open-in-files';
+import { ChatFileLinks } from './file-links';
 import { formatDuration } from '../../../lib/format';
 import { useNow } from '../../../lib/use-now';
 import { cx } from '../../../ui/cx';
@@ -131,6 +133,8 @@ export interface ChatTimelineProps {
   live?: Omit<TimelineAnnouncementsProps, 'items'>;
   /** Opens the Review panel from a files card; null (or absent) when there is none. */
   onReview?: (() => void) | null;
+  /** Opens a file referenced by a message, when the workspace is available. */
+  onOpenFile?: OpenWorkspaceFile | null;
 }
 
 /**
@@ -154,6 +158,7 @@ export function ChatTimeline({
   status,
   live,
   onReview = null,
+  onOpenFile = null,
   resourceRequests = [],
   canAnswerResourceRequests = false,
 }: ChatTimelineProps) {
@@ -172,7 +177,7 @@ export function ChatTimeline({
     resourceRequests,
   );
   return (
-    <>
+    <ChatFileLinks value={onOpenFile}>
       {live !== undefined && <TimelineAnnouncements {...live} items={timeline.items} />}
       <ol className="m-0 flex list-none flex-col gap-3 p-0 mobile:gap-3.5">
         {rows.map((row, index) => {
@@ -225,6 +230,6 @@ export function ChatTimeline({
           </li>
         )}
       </ol>
-    </>
+    </ChatFileLinks>
   );
 }

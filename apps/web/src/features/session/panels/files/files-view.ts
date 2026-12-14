@@ -16,6 +16,8 @@ export interface FilesViewState {
   filter: string;
   /** File shown in the preview, or null for the tree. */
   openFile: WorkspacePath | null;
+  /** Requested source line. A new reference scrolls again when the same chip is clicked. */
+  lineTarget: { line: number } | null;
   /** Last file opened: highlighted in the tree, where focus returns from the preview. */
   selected: WorkspacePath | null;
   /** Paths of the expanded directories. */
@@ -93,6 +95,7 @@ function viewOf(sessionId: string): FilesViewState {
     view = {
       filter: '',
       openFile: null,
+      lineTarget: null,
       selected: null,
       expanded: new Set(readStored().get(sessionId)?.paths ?? []),
     };
@@ -132,7 +135,7 @@ export interface FilesViewActions {
   /** Sets the filter text (and goes back to the tree, where the results are). */
   setFilter: (filter: string) => void;
   /** Opens a file in the preview, or goes back to the tree with null. */
-  openFile: (path: WorkspacePath | null) => void;
+  openFile: (path: WorkspacePath | null, line?: number) => void;
   /** Expands or collapses a directory. */
   setExpanded: (path: WorkspacePath, expanded: boolean) => void;
 }
@@ -149,10 +152,17 @@ export function useFilesView(sessionId: string): [FilesViewState, FilesViewActio
   const actions = useMemo<FilesViewActions>(
     () => ({
       setFilter: (filter) => {
-        update(sessionId, { filter, openFile: null });
+        update(sessionId, { filter, openFile: null, lineTarget: null });
       },
-      openFile: (path) => {
-        update(sessionId, path === null ? { openFile: null } : { openFile: path, selected: path });
+      openFile: (path, line) => {
+        if (path === null) update(sessionId, { openFile: null, lineTarget: null });
+        else {
+          update(sessionId, {
+            openFile: path,
+            selected: path,
+            lineTarget: line === undefined ? null : { line },
+          });
+        }
       },
       setExpanded: (path, expanded) => {
         const current = viewOf(sessionId).expanded;
