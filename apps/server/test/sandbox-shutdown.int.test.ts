@@ -4,6 +4,7 @@ import {
   SANDBOX_WAKE_ATTEMPT_ENV,
   type SessionDetail,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -185,10 +186,23 @@ it('preserves sleeping across an interrupted provider stop and finishes cleanup 
     expect(sleeping.status).toBe('sleeping');
     expect(sleeping.provider_ref).not.toBeNull();
     expect((await provider.inspect(session.sandboxId)).status).toBe('running');
+
+    let creationLockAvailable: boolean | undefined;
+    stop.mockImplementation(async (id) => {
+      if (id === session.sandboxId) {
+        const db = server.app.get<Db>(DATABASE);
+        const result = await sql<{ acquired: boolean }>`
+          select pg_try_advisory_xact_lock(hashtext('orch.sandbox.create')) as acquired
+        `.execute(db);
+        creationLockAvailable = result.rows[0]?.acquired;
+      }
+      await originalStop(id);
+    });
+    await wake(session, 'wake after interrupted shutdown');
+    expect(creationLockAvailable).toBe(true);
   } finally {
     stop.mockRestore();
   }
-  await wake(session, 'wake after interrupted shutdown');
 });
 
 it.each([

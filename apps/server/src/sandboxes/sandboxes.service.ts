@@ -273,17 +273,7 @@ export class SandboxesService {
     });
     if (sleeping === undefined) return;
 
-    await this.db.transaction().execute(async (tx) => {
-      const sandbox = await this.lock(tx, id, true);
-      if (
-        signal.aborted ||
-        sandbox?.status !== 'sleeping' ||
-        sandbox.generation !== sleeping.generation ||
-        sandbox.provider_ref === null
-      )
-        return;
-      await this.stopSleepingCompute(tx, id, signal);
-    });
+    await this.stopSleepingCompute(id, sleeping.generation, signal);
     await this.notifySleeping(id);
   }
 
@@ -1258,29 +1248,29 @@ export class SandboxesService {
 
     const transitions = await this.db
       .selectFrom('sandboxes')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'generation', 'provider_ref'])
       .where('status', 'in', ['idle_stopping', 'sleeping', 'waking', 'wake_failed'])
       .execute();
-    for (const { id, status } of transitions) {
+    for (const { id, status, generation, provider_ref: providerRef } of transitions) {
+      if (status === 'sleeping' && providerRef !== null) {
+        // Finish a stop left by shutdown before taking the installation-wide
+        // capacity lock. The provider may be slow or unavailable.
+        try {
+          if (!(await this.stopSleepingCompute(id, generation))) continue;
+        } catch (error) {
+          this.logger.warn('could not finish sandbox suspension', {
+            sandboxId: id,
+            error: String(error),
+          });
+          continue;
+        }
+      }
       const canWake = status === 'sleeping' || status === 'wake_failed';
       const changed = await this.db.transaction().execute(async (tx) => {
         if (canWake) await lockSandboxCapacity(tx);
         const sandbox = await this.lock(tx, id, true);
         if (sandbox === undefined) return false;
         if (sandbox.status === 'idle_stopping') return this.reconcileSleep(tx, sandbox);
-        if (sandbox.status === 'sleeping' && sandbox.provider_ref !== null) {
-          // A previous shutdown may have committed the suspension before
-          // finishing the provider stop. Complete it before allowing a wake.
-          try {
-            await this.stopSleepingCompute(tx, id);
-          } catch (error) {
-            this.logger.warn('could not finish sandbox suspension', {
-              sandboxId: id,
-              error: String(error),
-            });
-            return false;
-          }
-        }
         if (canWake && (sandbox.status === 'sleeping' || sandbox.status === 'wake_failed'))
           return this.queueWake(tx, sandbox);
         if (
@@ -1389,17 +1379,29 @@ export class SandboxesService {
   }
 
   private async stopSleepingCompute(
-    tx: Tx,
     sandboxId: string,
+    generation: number,
     signal?: AbortSignal,
-  ): Promise<void> {
-    await this.provider.stop(sandboxId, 10, signal);
-    await this.provider.remove(sandboxId, { removeVolume: false }, signal);
-    await tx
-      .updateTable('sandboxes')
-      .set({ provider_ref: null })
-      .where('id', '=', sandboxId)
-      .execute();
+  ): Promise<boolean> {
+    return this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lock(tx, sandboxId, true);
+      if (
+        signal?.aborted === true ||
+        sandbox?.status !== 'sleeping' ||
+        sandbox.generation !== generation
+      )
+        return false;
+      if (sandbox.provider_ref !== null) {
+        await this.provider.stop(sandboxId, 10, signal);
+        await this.provider.remove(sandboxId, { removeVolume: false }, signal);
+        await tx
+          .updateTable('sandboxes')
+          .set({ provider_ref: null })
+          .where('id', '=', sandboxId)
+          .execute();
+      }
+      return true;
+    });
   }
 
   private async notifySleeping(sandboxId: string): Promise<void> {
@@ -1408,7 +1410,12 @@ export class SandboxesService {
   }
 
   private async queueWake(tx: Tx, sandbox: SandboxRow): Promise<boolean> {
-    if (sandbox.cleanup_pending || (await this.onlyStoppingSessions(tx, sandbox.id))) return false;
+    if (
+      (sandbox.status === 'sleeping' && sandbox.provider_ref !== null) ||
+      sandbox.cleanup_pending ||
+      (await this.onlyStoppingSessions(tx, sandbox.id))
+    )
+      return false;
     const failed = sandbox.status === 'wake_failed';
     const sleep =
       sandbox.idle_command_id === null
