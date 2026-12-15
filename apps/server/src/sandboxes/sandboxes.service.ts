@@ -27,6 +27,7 @@ import {
   MODEL_GATEWAY_API_OF_DRIVER,
   isTerminalSessionStatus,
   RUNNER_TOKEN_SCOPES,
+  SANDBOX_SUSPENDED_EXIT_CODE,
   SANDBOX_RUNNER_EPOCH,
   SANDBOX_RUNNER_EPOCH_HEADER,
   SANDBOX_WAKE_ATTEMPT_ENV,
@@ -229,6 +230,83 @@ export class SandboxesService {
   }
 
   /**
+   * Suspends the instance's live sandboxes in parallel during deliberate shutdown.
+   * @param signal - Ends the suspension budget. Unreachable runners can suspend themselves.
+   */
+  async suspendOnShutdown(signal: AbortSignal): Promise<void> {
+    if (this.config.sandbox.suspendOnShutdown === 'none') return;
+    this.stop();
+    const live = await this.db
+      .selectFrom('sandboxes')
+      .select(['id', 'generation'])
+      .where('status', 'in', LIVE_STATUSES)
+      .execute();
+    const sleeping = await Promise.all(
+      live.map(({ id, generation }) =>
+        this.markSleepingForShutdown(id, generation, signal).catch((error: unknown) => {
+          this.logger.warn('could not record sandbox suspension', {
+            sandboxId: id,
+            error: String(error),
+          });
+        }),
+      ),
+    );
+    await Promise.all(
+      sleeping
+        .filter((sandbox) => sandbox !== undefined)
+        .map(({ id, generation }) =>
+          this.stopOnShutdown(id, generation, signal).catch((error: unknown) => {
+            this.logger.warn('shutdown suspension did not finish', {
+              sandboxId: id,
+              error: String(error),
+            });
+          }),
+        ),
+    );
+  }
+
+  private async markSleepingForShutdown(id: string, generation: number, signal: AbortSignal) {
+    if (signal.aborted) return;
+    const state = await this.provider.inspect(id);
+    if (state.status !== 'running' && state.status !== 'created') return;
+    return this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockForEnd(tx, id, true);
+      if (
+        signal.aborted ||
+        sandbox === undefined ||
+        sandbox.generation !== generation ||
+        !(LIVE_STATUSES as readonly string[]).includes(sandbox.status) ||
+        sandbox.volume_ref === null ||
+        sandbox.provider_ref === null ||
+        (await this.onlyStoppingSessions(tx, id))
+      )
+        return;
+      return this.markSleeping(tx, sandbox, { stopPending: true });
+    });
+  }
+
+  private async stopOnShutdown(id: string, generation: number, signal: AbortSignal): Promise<void> {
+    let removed = false;
+    try {
+      signal.throwIfAborted();
+      await this.provider.stop(id, 10, signal);
+      signal.throwIfAborted();
+      await this.provider.remove(id, { removeVolume: false }, signal);
+      removed = true;
+    } finally {
+      await this.db
+        .updateTable('sandboxes')
+        .set({ runner_server_id: null, ...(removed ? { provider_ref: null } : {}) })
+        .where('id', '=', id)
+        .where('status', '=', 'sleeping')
+        .where('generation', '=', generation)
+        .where('runner_server_id', '=', this.servers.id)
+        .execute();
+    }
+    await this.notifySleeping(id);
+  }
+
+  /**
    * Counts active sandbox reservations across the installation.
    * @param db - Connection or transaction.
    * @returns Number of active sandboxes.
@@ -346,7 +424,19 @@ export class SandboxesService {
       // The agent credential is sealed to this key's public half when the
       // runner asks for it; the private half never leaves the container env.
       const credentialKey = hosted === undefined ? createSandboxCredentialKey() : null;
-      const wakeAttemptId = resume ? randomUUID() : null;
+      // A runner suspended before its first attach can start on the retained
+      // volume with the ordinary attach path. There is no driver to restore yet.
+      const initialAttach =
+        resume && !sandbox.has_shared_sessions && sandbox.idle_command_id === null
+          ? await tx
+              .selectFrom('runner_commands')
+              .select('id')
+              .where('sandbox_id', '=', sandboxId)
+              .where('kind', '=', 'session.attach')
+              .where('status', '=', 'pending')
+              .executeTakeFirst()
+          : undefined;
+      const wakeAttemptId = resume && initialAttach === undefined ? randomUUID() : null;
       const agentHome = hosted === undefined ? await this.agentHomeFor(tx, sandbox) : null;
       const agentHomeAccountId = agentHome?.accountId ?? null;
       const restrictedEgress = this.config.egress.mode === 'restricted';
@@ -447,6 +537,7 @@ export class SandboxesService {
         .set({
           status: 'starting',
           wake_attempt_id: wakeAttemptId,
+          wake_session_id: wakeAttemptId === null ? null : sandbox.wake_session_id,
           status_reason: null,
           started_at: sql<Date>`clock_timestamp()`,
           provider_ref: handle.providerRef,
@@ -643,7 +734,7 @@ export class SandboxesService {
             !(await this.onlyStoppingSessions(tx, sandboxId))
           : sandbox.status === 'provisioning' || sandbox.status === 'starting');
       if (!applies) return null;
-      if (sandbox.idle_command_id !== null) {
+      if (sandbox.wake_attempt_id !== null) {
         await this.markWakeFailed(tx, sandboxId, message);
         return [];
       }
@@ -1082,7 +1173,7 @@ export class SandboxesService {
           return null;
         });
         if (state?.status === 'exited' || state?.status === 'missing') {
-          await this.recordCrash(sandbox.id, sandbox.generation, state);
+          await this.recordExit(sandbox.id, sandbox.generation, state);
         } else if (
           sandbox.status === 'starting' &&
           sandbox.wake_attempt_id !== null &&
@@ -1186,10 +1277,23 @@ export class SandboxesService {
 
     const transitions = await this.db
       .selectFrom('sandboxes')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'generation', 'provider_ref'])
       .where('status', 'in', ['idle_stopping', 'sleeping', 'waking', 'wake_failed'])
       .execute();
-    for (const { id, status } of transitions) {
+    for (const { id, status, generation, provider_ref: providerRef } of transitions) {
+      if (status === 'sleeping' && providerRef !== null) {
+        // Finish a stop left by shutdown before taking the installation-wide
+        // capacity lock. The provider may be slow or unavailable.
+        try {
+          if (!(await this.stopSleepingCompute(id, generation))) continue;
+        } catch (error) {
+          this.logger.warn('could not finish sandbox suspension', {
+            sandboxId: id,
+            error: String(error),
+          });
+          continue;
+        }
+      }
       const canWake = status === 'sleeping' || status === 'wake_failed';
       const changed = await this.db.transaction().execute(async (tx) => {
         if (canWake) await lockSandboxCapacity(tx);
@@ -1261,19 +1365,7 @@ export class SandboxesService {
       await this.provider.stop(sandboxId, 5, signal);
       await this.jobs.assertActive(tx, job, signal);
       await this.provider.remove(sandboxId, { removeVolume: false }, signal);
-      await tx
-        .updateTable('sandboxes')
-        .set({
-          status: 'sleeping',
-          runner_connected: false,
-          runner_server_id: null,
-          provider_ref: null,
-          generation: nextGeneration(),
-          updated_at: sql<Date>`clock_timestamp()`,
-        })
-        .where('id', '=', sandboxId)
-        .execute();
-      await this.gitTokens.revokeOutstanding(tx, { sandboxId });
+      await this.markSleeping(tx, sandbox, { idle: true });
       await this.commands.settle(sandboxId, commandId, null, tx);
       await this.audit.recordIn(tx, {
         action: 'sandbox.idle_stop',
@@ -1284,14 +1376,78 @@ export class SandboxesService {
       await this.jobs.complete(tx, job, signal);
       return true;
     });
-    if (slept) {
-      this.bus.publish('sandbox.ended', { sandboxId });
-      await this.notifySessions(sandboxId);
-    }
+    if (slept) await this.notifySleeping(sandboxId);
+  }
+
+  private async markSleeping(
+    tx: Tx,
+    sandbox: SandboxRow,
+    options: { idle?: true; stopPending?: true } = {},
+  ): Promise<{ id: string; generation: number }> {
+    const { id, idle_command_id: commandId } = sandbox;
+    if (options.idle !== true && commandId !== null)
+      await this.commands.settle(id, commandId, 'The sandbox was suspended', tx);
+    const updated = await tx
+      .updateTable('sandboxes')
+      .set({
+        status: 'sleeping',
+        runner_connected: false,
+        // A sleeping runner is unreachable, but its shutdown server owns the
+        // pending provider stop while its heartbeat is live.
+        runner_server_id: options.stopPending === true ? this.servers.id : null,
+        provider_ref: options.stopPending === true ? sandbox.provider_ref : null,
+        ...(options.idle === true
+          ? {}
+          : { idle_command_id: null, wake_attempt_id: null, wake_session_id: null }),
+        generation: nextGeneration(),
+        updated_at: sql<Date>`clock_timestamp()`,
+      })
+      .where('id', '=', id)
+      .returning(['id', 'generation'])
+      .executeTakeFirstOrThrow();
+    await this.gitTokens.revokeOutstanding(tx, { sandboxId: id });
+    return updated;
+  }
+
+  private async stopSleepingCompute(sandboxId: string, generation: number): Promise<boolean> {
+    return this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lock(tx, sandboxId, true);
+      if (sandbox?.status !== 'sleeping' || sandbox.generation !== generation) return false;
+      if (sandbox.provider_ref !== null) {
+        const owner =
+          sandbox.runner_server_id === null
+            ? undefined
+            : await tx
+                .selectFrom('server_instances')
+                .select('id')
+                .where('id', '=', sandbox.runner_server_id)
+                .where('heartbeat_at', '>', goneBefore())
+                .executeTakeFirst();
+        if (owner !== undefined) return false;
+        await this.provider.stop(sandboxId, 10);
+        await this.provider.remove(sandboxId, { removeVolume: false });
+        await tx
+          .updateTable('sandboxes')
+          .set({ runner_server_id: null, provider_ref: null })
+          .where('id', '=', sandboxId)
+          .execute();
+      }
+      return true;
+    });
+  }
+
+  private async notifySleeping(sandboxId: string): Promise<void> {
+    this.bus.publish('sandbox.ended', { sandboxId });
+    await this.notifySessions(sandboxId);
   }
 
   private async queueWake(tx: Tx, sandbox: SandboxRow): Promise<boolean> {
-    if (sandbox.cleanup_pending || (await this.onlyStoppingSessions(tx, sandbox.id))) return false;
+    if (
+      (sandbox.status === 'sleeping' && sandbox.provider_ref !== null) ||
+      sandbox.cleanup_pending ||
+      (await this.onlyStoppingSessions(tx, sandbox.id))
+    )
+      return false;
     const failed = sandbox.status === 'wake_failed';
     const sleep =
       sandbox.idle_command_id === null
@@ -1943,7 +2099,7 @@ export class SandboxesService {
       .executeTakeFirst();
   }
 
-  private async recordCrash(
+  private async recordExit(
     sandboxId: string,
     generation: number,
     state: SandboxState,
@@ -1976,7 +2132,17 @@ export class SandboxesService {
       ) {
         return null;
       }
-      if (sandbox.status === 'starting' && sandbox.idle_command_id !== null) {
+      if (
+        state.status === 'exited' &&
+        state.exitCode === SANDBOX_SUSPENDED_EXIT_CODE &&
+        !state.oomKilled &&
+        !state.volumeMissing &&
+        sandbox.volume_ref !== null
+      ) {
+        await this.markSleeping(tx, sandbox);
+        return 'sleeping' as const;
+      }
+      if (sandbox.status === 'starting' && sandbox.wake_attempt_id !== null) {
         await this.markWakeFailed(tx, sandboxId, message);
         return 'wake_failed' as const;
       }
@@ -2008,6 +2174,10 @@ export class SandboxesService {
       });
     });
     if (ended === null) return;
+    if (ended === 'sleeping') {
+      await this.notifySleeping(sandboxId);
+      return;
+    }
     this.bus.publish('sandbox.ended', { sandboxId });
     if (ended === 'wake_failed') {
       await this.notifySessions(sandboxId);

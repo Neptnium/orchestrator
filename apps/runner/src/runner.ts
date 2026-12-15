@@ -31,6 +31,7 @@ import { DEFAULT_CHUNK_MAX_BYTES, type RunnerConfig } from './config.js';
 import {
   DEFAULT_CONNECTION_TIMINGS,
   ServerConnection,
+  type ServerConnectionOptions,
   type ConnectionTimings,
 } from './connection/server-connection.js';
 import { createDriver, type DriverFactory } from './drivers/registry.js';
@@ -128,6 +129,8 @@ export interface RunnerOptions {
   driverFactory?: DriverFactory;
   /** Connection timings, overriding {@link DEFAULT_CONNECTION_TIMINGS}. */
   timings?: Partial<ConnectionTimings>;
+  /** Asks the process to suspend after going this long without a server. */
+  orphanStop?: ServerConnectionOptions['orphanStop'];
   /** Delays between reloads of a session whose storage failed; 1 s doubling to 60 s by default. */
   storageRetry?: { initialDelayMs?: number; maxDelayMs?: number };
   /** Git and tool overrides (tests): tool paths, the pull request wait, the credential HTTP client. */
@@ -286,7 +289,7 @@ export class Runner {
    * Reloads every session buffer from disk, closes what a previous process
    * left unfinished, restarts drivers and connects to the server.
    *
-   * @returns Resolves once connecting started (the connection itself retries forever).
+   * @returns Resolves once connecting started.
    * @throws Error when the data directory cannot be read.
    */
   async start(): Promise<void> {
@@ -326,6 +329,7 @@ export class Runner {
       url: `${config.serverUrl}${RUNNER_WS_PATH}`,
       token: config.runnerToken,
       timings: this.timings,
+      orphanStop: this.options.orphanStop,
       log: this.log,
       handlers: {
         onOpen: () => {

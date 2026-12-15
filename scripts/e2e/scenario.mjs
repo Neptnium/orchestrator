@@ -1355,6 +1355,74 @@ async function agentHostFlow(client, testSandbox) {
   );
 }
 
+async function shutdownSandboxFlow(client, sessionId, sandboxId) {
+  const container = `orch-sbx-${sandboxId}`;
+  const [id, startedAt] = docker(
+    'container',
+    'inspect',
+    '--format',
+    '{{.Id}} {{.State.StartedAt}}',
+    container,
+  ).split(' ');
+  assert(/^[a-f0-9-]{36}$/.test(sandboxId), 'sandbox has a UUID');
+  compose('stop', 'server');
+  const status = compose(
+    'exec',
+    '-T',
+    'postgres',
+    'sh',
+    '-c',
+    'exec psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"',
+    'sh',
+    `select status from sandboxes where id = '${sandboxId}'`,
+  ).trim();
+  assert(status === 'sleeping', `sandbox is sleeping while the server is stopped (got ${status})`);
+  // The provider removes stopped compute, so the daemon's die event holds its exit code.
+  const exitCodes = docker(
+    'events',
+    '--since',
+    startedAt,
+    '--until',
+    new Date(Date.now() + 1_000).toISOString(),
+    '--filter',
+    `container=${id}`,
+    '--filter',
+    'event=die',
+    '--filter',
+    'label=orch.managed=true',
+    '--filter',
+    `label=orch.instance=${PROJECT}`,
+    '--format',
+    '{{index .Actor.Attributes "exitCode"}}',
+  ).split('\n');
+  assert(exitCodes.includes('75'), `sandbox exited suspended (Docker reported ${exitCodes})`);
+  assert(!dockerOk('container', 'inspect', container), 'shutdown removed sandbox compute');
+  assert(dockerOk('volume', 'inspect', `${container}-data`), 'shutdown kept the workspace volume');
+
+  compose('start', 'server');
+  await waitHealthy();
+  assert((await client.session(sessionId)).sandbox.status === 'sleeping', 'sandbox stayed asleep');
+  const path = `/api/sessions/${sessionId}`;
+  const { commandId } = await client.json('POST', `${path}/prompts`, {
+    text: 'Continue after shutdown',
+  });
+  const completed = await waitFor(async () => {
+    const history = await client.allEvents(sessionId);
+    const turn = history.find(
+      (event) => event.type === 'turn.started' && event.payload.commandId === commandId,
+    );
+    return history.find(
+      (event) => event.type === 'turn.completed' && event.payload.turnId === turn?.payload.turnId,
+    );
+  }, 'turn after a deliberate stack stop');
+  assert(completed.payload.stopReason === 'end_turn', 'the resumed turn completed normally');
+  assert(
+    docker('container', 'inspect', '-f', '{{.Id}}', container) !== id,
+    'wake created new compute for the same sandbox',
+  );
+  log('deliberate stop suspended the sandbox and the next prompt woke it');
+}
+
 async function idleSandboxFlow(client) {
   const project = await client.json('POST', '/api/projects', {
     name: 'e2e idle sandbox',
@@ -1646,7 +1714,7 @@ async function main() {
   resumed.close();
   log(`6. another device sees ${history.length} events; Last-Event-ID resume works`);
 
-  // 7. Restart the server container during a running turn: nothing is lost.
+  // 7. Crash the server during a running turn and verify it survives a restart.
   const { commandId } = await client.json('POST', `/api/sessions/${sessionId}/prompts`, {
     text: FIXTURE_PROMPT,
   });
@@ -1663,9 +1731,15 @@ async function main() {
     'turn 3 streaming',
   );
   const lastSeenBeforeRestart = stream.events.at(-1).seq;
-  log(`7. restarting the server at seq ${lastSeenBeforeRestart} while turn 3 runs`);
-  compose('restart', 'server');
+  const computeBeforeCrash = docker('container', 'inspect', '-f', '{{.Id}}', container);
+  log(`7. killing the server at seq ${lastSeenBeforeRestart} while turn 3 runs`);
+  compose('kill', '--signal', 'SIGKILL', 'server');
+  compose('start', 'server');
   await waitHealthy();
+  assert(
+    docker('container', 'inspect', '-f', '{{.Id}}', container) === computeBeforeCrash,
+    'the sandbox survived the server crash',
+  );
   stream.close();
   const afterRestart = new Stream(client, sessionId, lastSeenBeforeRestart);
   const turnId3 = started3.payload.turnId;
@@ -1823,6 +1897,8 @@ async function main() {
     'turn cancellation kept the session alive',
   );
   log('composer queue, cancellation, model change and automatic approval verified');
+
+  await shutdownSandboxFlow(client, sessionId, sandboxId);
 
   // 8. Stop the session: the container is removed, the volume kept until delete.
   const volume = `${container}-data`;

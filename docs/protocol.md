@@ -1335,6 +1335,16 @@ event. A runner calls the environment route and the artifact upload route
 only once the server attached it with the capability's commands, which an
 older server never sends.
 
+### Runner suspension
+
+The sandbox runner exits with status `75` after graceful suspension on
+SIGTERM, SIGINT, or expiry of `ORCH_SANDBOX_ORPHAN_STOP_MINUTES`. The timer
+runs until the first `welcome` and starts again on disconnection. A new
+`welcome` cancels it. The runner closes its agent and preserves unacknowledged
+events on the workspace volume for replay on wake. The server interprets
+status `75` with a retained volume as sleeping. A second signal during
+shutdown forces the runner to exit with status `1`.
+
 ### Resend rules
 
 1. The runner appends an event to its on-disk buffer before sending it. If

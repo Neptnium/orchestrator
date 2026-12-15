@@ -39,6 +39,7 @@ describe('config', () => {
     expect(config.sandbox.memoryBytes).toBe(2048 * 1024 * 1024);
     expect(config.sandbox.runnerEnv).toEqual({
       ORCH_LOG_LEVEL: 'info',
+      ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '30',
       ORCH_RUNNER_CHUNK_MAX_BYTES: String(32 * 1024 ** 2),
       ORCH_RUNNER_EVENT_LOG_MAX_BYTES: String(256 * 1024 ** 2),
     });
@@ -55,6 +56,7 @@ describe('config', () => {
       ORCH_KUBERNETES_VOLUME_MIB: '4096',
     });
     expect(sandbox.provider).toBe('kubernetes');
+    expect(sandbox.runnerEnv.ORCH_SANDBOX_ORPHAN_STOP_MINUTES).toBe('0');
     expect(sandbox.kubernetes).toMatchObject({
       namespace: 'sandbox-jobs',
       serverNamespace: 'sandbox-jobs',
@@ -64,6 +66,29 @@ describe('config', () => {
       storageClass: 'sandbox-storage',
       volumeMiB: 4096,
     });
+  });
+
+  it.each([
+    ['docker', '0'],
+    ['kubernetes', '15'],
+  ])('passes the configured orphan stop timeout to %s runners', (provider, minutes) => {
+    const { sandbox } = loadConfig({
+      ...base,
+      ORCH_SANDBOX_PROVIDER: provider,
+      ORCH_SANDBOX_ORPHAN_STOP_MINUTES: minutes,
+    });
+    expect(sandbox.runnerEnv.ORCH_SANDBOX_ORPHAN_STOP_MINUTES).toBe(minutes);
+  });
+
+  it('rejects orphan stop deadlines shorter than the runner connect timeout', () => {
+    const env = { ...base, ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '240' };
+    expect(() => loadConfig({ ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '3.5' })).toThrow(
+      /ORCH_SANDBOX_ORPHAN_STOP_MINUTES.*ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS/,
+    );
+    expect(
+      loadConfig({ ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '4' }).sandbox.runnerEnv
+        .ORCH_SANDBOX_ORPHAN_STOP_MINUTES,
+    ).toBe('4');
   });
 
   it('requires a kubelet PID limit within the configured sandbox ceiling for hardened', () => {
@@ -189,6 +214,7 @@ describe('config', () => {
     };
     expect(loadConfig({ ...base, ...deadlines }).sandbox.runnerEnv).toEqual({
       ORCH_LOG_LEVEL: 'info',
+      ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '30',
       ORCH_RUNNER_CHUNK_MAX_BYTES: String(32 * 1024 ** 2),
       ORCH_RUNNER_EVENT_LOG_MAX_BYTES: String(256 * 1024 ** 2),
       ...deadlines,

@@ -181,6 +181,7 @@ services:
     image: ${ORCH_VERSION:+ghcr.io/neptnium/orchestrator-server:}${ORCH_VERSION:-${ORCH_APP_SLUG:-orchestrator}-server:local}
     labels: *orch-labels
     restart: unless-stopped
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -238,6 +239,10 @@ services:
       ORCH_SANDBOX_DOCKERFILE_BUILDS: ${ORCH_SANDBOX_DOCKERFILE_BUILDS:-false}
       ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: ${ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES:-}
       ORCH_SANDBOX_IDLE_STOP_MINUTES: ${ORCH_SANDBOX_IDLE_STOP_MINUTES:-0}
+      # The server defaults to all with the single-server event bus and none with Redis.
+      ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: ${ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN:-}
+      ORCH_SANDBOX_ORPHAN_STOP_MINUTES: ${ORCH_SANDBOX_ORPHAN_STOP_MINUTES:-30}
+      ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: ${ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS:-180}
       ORCH_SANDBOX_CPUS: ${ORCH_SANDBOX_CPUS:-2}
       ORCH_SANDBOX_MEMORY_MB: ${ORCH_SANDBOX_MEMORY_MB:-2048}
       ORCH_SANDBOX_RESOURCE_MAX: ${ORCH_SANDBOX_RESOURCE_MAX:-}
@@ -442,6 +447,7 @@ services:
         condition: service_started
     environment:
       ORCH_DOCKER_HOST: tcp://socket-proxy-b:2375
+      ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: ${ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN:-none}
       ORCH_INTERNAL_URL: http://server-b:3000
     networks: !override
       backend:

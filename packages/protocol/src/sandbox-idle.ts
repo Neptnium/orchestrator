@@ -5,6 +5,12 @@ import { SandboxSleepSessionsSchema } from './shared-sandboxes.js';
 /** Idle timeout in minutes. Zero disables idle stops. */
 export const SandboxIdleMinutesSchema = z.number().min(0).max(525600);
 
+/** Sandbox runner exit status after a graceful stop that preserves its workspace. */
+export const SANDBOX_SUSPENDED_EXIT_CODE = 75;
+
+/** Time without a server before suspension, capped to fit Node's timer. Zero disables it. */
+export const SandboxOrphanStopMinutesSchema = z.coerce.number().min(0).max(35_791);
+
 /** Runner capability required before an idle stop can be attempted. */
 export const SANDBOX_SLEEP_CAPABILITY = 'sandbox.sleep';
 

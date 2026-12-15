@@ -54,6 +54,8 @@ export interface ServerConnectionOptions {
   token: string;
   /** Timings. */
   timings: ConnectionTimings;
+  /** Deadline for initial connection or reconnection. Omit to keep retrying. */
+  orphanStop?: { timeoutMs: number; onTimeout: () => void };
   /** Callbacks. */
   handlers: ConnectionHandlers;
   /** Logger. */
@@ -61,8 +63,8 @@ export interface ServerConnectionOptions {
 }
 
 /**
- * The runner's WebSocket to the server: dials out, reconnects forever with
- * capped exponential backoff and jitter, and detects dead connections.
+ * The runner's WebSocket to the server: dials out, reconnects with capped
+ * exponential backoff and jitter, and detects dead connections.
  *
  * @remarks
  * It knows nothing about sessions; the runner handles the protocol through
@@ -76,6 +78,7 @@ export class ServerConnection {
   private stopped = true;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private watchdog: NodeJS.Timeout | null = null;
+  private orphanTimer: NodeJS.Timeout | null = null;
 
   /**
    * Creates a stopped connection; call {@link ServerConnection.start}.
@@ -111,6 +114,7 @@ export class ServerConnection {
   /** Starts connecting (and reconnecting until {@link ServerConnection.stop}). */
   start(): void {
     this.stopped = false;
+    this.armOrphanTimer();
     this.connect();
   }
 
@@ -158,6 +162,7 @@ export class ServerConnection {
    */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.clearOrphanTimer();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     const socket = this.socket;
@@ -219,6 +224,7 @@ export class ServerConnection {
         return;
       }
       if (message.type === 'welcome' || message.type === 'agent_host.host_reply') this.attempts = 0;
+      if (message.type === 'welcome') this.clearOrphanTimer();
       this.options.handlers.onMessage(message);
     });
     socket.on('error', (error) => {
@@ -229,11 +235,23 @@ export class ServerConnection {
       this.watchdog = null;
       if (this.socket === socket) this.socket = null;
       if (opened) {
+        this.armOrphanTimer();
         log.info('Disconnected from the server', { code });
         this.options.handlers.onClose();
       }
       this.scheduleReconnect();
     });
+  }
+
+  private armOrphanTimer(): void {
+    const policy = this.options.orphanStop;
+    if (this.stopped || this.orphanTimer !== null || policy === undefined) return;
+    this.orphanTimer = setTimeout(policy.onTimeout, policy.timeoutMs);
+  }
+
+  private clearOrphanTimer(): void {
+    if (this.orphanTimer !== null) clearTimeout(this.orphanTimer);
+    this.orphanTimer = null;
   }
 
   /**

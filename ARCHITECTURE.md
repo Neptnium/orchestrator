@@ -221,10 +221,12 @@ for migration logs and recovery.
    `stopping`. The job waits for it (bounded), removes the compute unit (the
    volume is kept until Delete), and writes `session.stopped`. A fatal driver
    error uses the same drain and cleanup path and ends with `session.failed`.
-9. **Crash.** The sandbox monitor inspects running sandboxes every few seconds.
-   A container that exited or was OOM-killed marks the sandbox `crashed` and
-   writes `session.crashed {reason, exitCode, oomKilled}` to each of its
-   sessions.
+9. **Suspension and crash.** When configured, a deliberate server shutdown
+   records live sandboxes as `sleeping` before stopping their compute. The
+   sandbox monitor also records a runner's suspended exit as sleeping when the
+   workspace volume survives. The next message uses the normal wake path.
+   Unexpected exits or OOM kills mark the sandbox `crashed` and write
+   `session.crashed {reason, exitCode, oomKilled}` to its sessions.
 10. **Git.** A worker of a project is attached with its branch and the
     project's default branch as its base. When git needs a credential, the
     runner asks `POST /api/runner/sessions/:id/git-credential` with its
@@ -546,8 +548,9 @@ sent as ordered `event.chunk` parts that the server reassembles. The runner
 reads the backlog a page at a time and pauses event sends at 4 MiB in the
 socket's write queue, resuming as the socket drains. The server
 acks cumulatively (`ack {sessionId, upToSeq}`) after the insert commits. The
-runner reconnects with exponential backoff (capped) forever, so a server
-restart only delays events.
+runner reconnects with capped exponential backoff, so a server crash only
+delays events if the server returns before the optional orphan stop deadline.
+On expiry the runner suspends and keeps its event buffer for the next wake.
 
 Commands are rows in `runner_commands` (pending → acked or rejected).
 The runner persists a receipt with recoverable command state before it acks.

@@ -106,8 +106,8 @@ async function source() {
   await status(recovered.id, 'waiting_permission');
   const before = await events(recovered.id);
 
-  // Keep the sandbox monitor from mistaking the test's deliberate restart for a crash.
-  compose('stop', 'server');
+  // Take the monitor offline while keeping the runner alive for the workspace edits.
+  compose('kill', '--signal', 'SIGKILL', 'server');
   docker('exec', keepContainer, 'touch', '/data/workspace/recovery-fixture');
   docker('exec', keepContainer, 'rm', '-rf', `/data/runner/sessions/${recovered.id}`);
   docker('restart', '--timeout', '0', keepContainer);

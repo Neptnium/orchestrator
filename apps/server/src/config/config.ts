@@ -13,6 +13,7 @@ import {
   MAX_ARTIFACT_BYTES,
   type ModelGatewayApi,
   SandboxProfileSchema,
+  SandboxOrphanStopMinutesSchema,
   type SandboxProfile,
   SandboxRegistrySchema,
   SandboxComputeLimitsSchema,
@@ -198,6 +199,8 @@ const ConfigSchema = z.object({
     .regex(/^[a-z0-9][a-z0-9_.-]*$/)
     .default('default'),
   ORCH_SANDBOX_PROVIDER: z.enum(['docker', 'kubernetes']).default('docker'),
+  ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: optional(z.enum(['all', 'none'])),
+  ORCH_SANDBOX_ORPHAN_STOP_MINUTES: optional(SandboxOrphanStopMinutesSchema),
   ORCH_SANDBOX_PROFILE: SandboxProfileSchema.default('standard'),
   ORCH_KUBERNETES_NAMESPACE: kubernetesNamespace.default('default'),
   ORCH_KUBERNETES_KUBECONFIG: optional(z.string().trim().min(1)),
@@ -537,6 +540,8 @@ export interface AppConfig {
   /** Sandbox settings. */
   sandbox: {
     idleStopMinutes: number;
+    /** Whether a deliberate server shutdown suspends all sandboxes of the instance. */
+    suspendOnShutdown: 'all' | 'none';
     provider: 'docker' | 'kubernetes';
     /** Default isolation for newly created sandboxes. Policy can require hardened. */
     profile: SandboxProfile;
@@ -842,7 +847,17 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
         '(the file the egress proxy reads its credential from)',
     );
   }
-  const runnerEnv: Record<string, string> = { ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL };
+  const orphanStopMinutes =
+    c.ORCH_SANDBOX_ORPHAN_STOP_MINUTES ?? (c.ORCH_SANDBOX_PROVIDER === 'docker' ? 30 : 0);
+  if (orphanStopMinutes > 0 && orphanStopMinutes * 60 < c.ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS) {
+    throw new Error(
+      'Invalid configuration: ORCH_SANDBOX_ORPHAN_STOP_MINUTES must be 0 or at least ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS after converting minutes to seconds',
+    );
+  }
+  const runnerEnv: Record<string, string> = {
+    ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL,
+    ORCH_SANDBOX_ORPHAN_STOP_MINUTES: String(orphanStopMinutes),
+  };
   for (const key of [
     'ORCH_FAKE_SPEED',
     'ORCH_AGENT_STARTUP_TIMEOUT_MS',
@@ -889,6 +904,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     },
     sandbox: {
       idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,
+      suspendOnShutdown:
+        c.ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN ??
+        (c.ORCH_SANDBOX_PROVIDER === 'docker' && c.ORCH_EVENT_BUS === 'memory' ? 'all' : 'none'),
       provider: c.ORCH_SANDBOX_PROVIDER,
       profile: c.ORCH_SANDBOX_PROFILE,
       kubernetes: {

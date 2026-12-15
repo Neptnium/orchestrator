@@ -4,19 +4,23 @@ import { tracingLogFields } from './observability/observability-config.js';
 import type { TracingHandle } from './observability/tracing-sdk.js';
 import { DockerSandboxProvider } from './sandbox/docker-sandbox-provider.js';
 import { KubernetesSandboxProvider } from './sandbox/kubernetes-sandbox-provider.js';
+import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { startServer } from './server.js';
 
 /*
  * Process entry point: reads the configuration, selects the interface
  * implementations, starts tracing when configured, starts the server and
  * stops it cleanly on SIGTERM/SIGINT (docker stop, docker compose restart),
- * exporting the spans still queued. Runners keep working while the server is
- * down and resend their buffered events when it is back.
+ * suspending sandboxes when configured and exporting the spans still queued.
+ * After a crash, runners can keep working and resend buffered events when
+ * the server comes back.
  */
 
 /** A shutdown that takes longer exits with status 1. */
-const SHUTDOWN_DEADLINE_MS = 8_000;
-/** Most of that deadline the queued spans get to reach the collector. */
+const SHUTDOWN_DEADLINE_MS = 28_000;
+/** Leaves time for the server to close before the process deadline. */
+const SANDBOX_SHUTDOWN_BUDGET_MS = 20_000;
+/** Time for the queued spans to reach the collector. */
 const TRACE_FLUSH_BUDGET_MS = 3_000;
 
 const config = loadConfig(process.env);
@@ -56,16 +60,43 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
       const left = deadline - Date.now() - 500;
       await tracing?.shutdown(Math.max(0, Math.min(TRACE_FLUSH_BUDGET_MS, left)));
     };
-    server.close().then(
-      async () => {
-        await flushTraces();
-        process.exit(0);
-      },
-      async (error: unknown) => {
-        logger.error('shutdown failed', { error: String(error) });
-        await flushTraces();
-        process.exit(1);
-      },
-    );
+    const suspendSandboxes = async (): Promise<void> => {
+      const stop = new AbortController();
+      const budget = setTimeout(() => {
+        stop.abort();
+      }, SANDBOX_SHUTDOWN_BUDGET_MS);
+      const expired = new Promise<void>((resolve) => {
+        stop.signal.addEventListener(
+          'abort',
+          () => {
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      try {
+        await Promise.race([
+          server.app.get(SandboxesService).suspendOnShutdown(stop.signal),
+          expired,
+        ]);
+      } catch (error) {
+        logger.warn('could not suspend sandboxes during shutdown', { error: String(error) });
+      } finally {
+        clearTimeout(budget);
+      }
+    };
+    void suspendSandboxes()
+      .then(() => server.close())
+      .then(
+        async () => {
+          await flushTraces();
+          process.exit(0);
+        },
+        async (error: unknown) => {
+          logger.error('shutdown failed', { error: String(error) });
+          await flushTraces();
+          process.exit(1);
+        },
+      );
   });
 }
