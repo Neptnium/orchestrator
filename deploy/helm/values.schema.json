@@ -168,6 +168,14 @@
         "enabled": {
           "type": "boolean"
         },
+        "suspendOnShutdown": {
+          "enum": ["all", "none"]
+        },
+        "orphanStopMinutes": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 35791
+        },
         "profile": {
           "enum": ["standard", "hardened"]
         },

@@ -38,6 +38,30 @@ Each sandbox is one container and one named volume:
 | Container | `orch-sbx-<sandboxId>`      | Runs the sandbox image (the runner) as user `agent`.          |
 | Volume    | `orch-sbx-<sandboxId>-data` | Mounted at `/data`: workspace and runner state. Kept on stop. |
 
+### Stack shutdown and restart
+
+Single-server Compose suspends live sandboxes on `docker compose down` or
+`docker compose stop`. The server records them as sleeping in Postgres and
+stops their compute. The runner closes the agent and keeps its buffered events
+and workspace on the volume. The next message wakes the sandbox on that volume.
+A deliberate restart or upgrade also suspends sandboxes and interrupts active
+turns. Set `ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN=none` to leave runners connected
+to the remaining replicas or let them reconnect when the server returns. The
+multi profile uses this setting by default.
+
+After a server crash, runners keep working and reconnect on their own when the
+server returns. If a runner cannot establish a server connection for 30 minutes,
+it suspends itself. Set `ORCH_SANDBOX_ORPHAN_STOP_MINUTES` to change this timeout
+for newly provisioned runners, or set it to `0` to disable it. A graceful
+`docker stop` of an individual sandbox also suspends it. Sandbox containers use
+restart policy `no`. When the server observes a suspended runner with its
+volume intact, it records the sandbox as sleeping.
+
+The Helm chart defaults to `sandbox.suspendOnShutdown=none` and
+`sandbox.orphanStopMinutes=0` so runners can reconnect across server Pod
+restarts. On clusters that opt in to orphan suspension, the sandbox Pod uses
+`restartPolicy: Never`. A wake creates a new Pod on the retained PVC.
+
 `sandboxId` is a UUID; the provider refuses anything else, so names and API
 paths can be matched exactly by the proxy.
 

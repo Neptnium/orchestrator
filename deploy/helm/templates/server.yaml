@@ -28,6 +28,7 @@ spec:
         {{- include "orch.serverSelector" . | nindent 8 }}
         orch.instance: {{ include "orch.instanceId" . | quote }}
     spec:
+      terminationGracePeriodSeconds: 30
       {{- if .Values.sandbox.enabled }}
       serviceAccountName: {{ $name }}
       automountServiceAccountToken: true
@@ -104,6 +105,10 @@ spec:
             {{- end }}
             - name: ORCH_INSTANCE_ID
               value: {{ include "orch.instanceId" . | quote }}
+            - name: ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN
+              value: {{ .Values.sandbox.suspendOnShutdown | quote }}
+            - name: ORCH_SANDBOX_ORPHAN_STOP_MINUTES
+              value: {{ .Values.sandbox.orphanStopMinutes | toString | quote }}
             {{- if .Values.sandbox.enabled }}
             - name: ORCH_SANDBOX_PROVIDER
               value: kubernetes

@@ -10,7 +10,11 @@ import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHARED_AGENT_HOME_FILE_ENV } from '@app/protocol';
+import {
+  SANDBOX_SUSPENDED_EXIT_CODE,
+  SandboxOrphanStopMinutesSchema,
+  SHARED_AGENT_HOME_FILE_ENV,
+} from '@app/protocol';
 import { runHostedClaudeProcess } from './agent-host/claude-process.js';
 import { runAgentHost } from './agent-host/host.js';
 import { runHostedFakeProcess } from './agent-host/fake-process.js';
@@ -112,8 +116,12 @@ async function main(): Promise<void> {
   }
   let config: RunnerConfig;
   let disposableHome: string | undefined;
+  let orphanStopMs: number;
   try {
     config = loadConfigFromEnv(process.env);
+    orphanStopMs =
+      SandboxOrphanStopMinutesSchema.parse(process.env.ORCH_SANDBOX_ORPHAN_STOP_MINUTES ?? 0) *
+      60_000;
     configureRunnerTls(config.caCertificate);
     const sharedFile = process.env[SHARED_AGENT_HOME_FILE_ENV];
     if (sharedFile !== undefined && config.agentHome !== undefined) {
@@ -138,35 +146,44 @@ async function main(): Promise<void> {
   delete process.env.ORCH_AGENT_CREDENTIAL_KEY;
 
   const log = createLogger(config.logLevel);
-  const runner = new Runner({ config, log });
-
   let stopping = false;
-  const shutdown = (signal: NodeJS.Signals): void => {
-    if (stopping) {
-      log.warn('Second signal received; exiting now', { signal });
-      process.exit(1);
-    }
+  const suspend = (reason: NodeJS.Signals | 'orphaned'): void => {
+    if (stopping) return;
     stopping = true;
-    log.info('Signal received; stopping', { signal });
-    runner
-      .stop()
+    log.info('Suspending runner', { reason });
+    void startup
+      .then(() => runner.stop())
       .then(async () => {
         if (disposableHome !== undefined)
           await rm(disposableHome, { recursive: true, force: true });
       })
       .then(
-        () => process.exit(0),
+        () => process.exit(SANDBOX_SUSPENDED_EXIT_CODE),
         (error: unknown) => {
           log.error('Graceful stop failed', { error: errorMessage(error) });
           process.exit(1);
         },
       );
   };
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+  const runner = new Runner({
+    config,
+    log,
+    orphanStop:
+      orphanStopMs === 0
+        ? undefined
+        : {
+            timeoutMs: orphanStopMs,
+            onTimeout: () => {
+              suspend('orphaned');
+            },
+          },
+  });
+  const startup = runner.start();
+  process.on('SIGTERM', suspend);
+  process.on('SIGINT', suspend);
 
   try {
-    await runner.start();
+    await startup;
   } catch (error) {
     log.error('Runner failed to start', { error: errorMessage(error) });
     process.exit(1);

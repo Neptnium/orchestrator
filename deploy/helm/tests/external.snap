@@ -51,6 +51,7 @@ spec:
         orch.role: server
         orch.instance: "chart-4e3a289c"
     spec:
+      terminationGracePeriodSeconds: 30
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -98,6 +99,10 @@ spec:
               value: "false"
             - name: ORCH_INSTANCE_ID
               value: "chart-4e3a289c"
+            - name: ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN
+              value: "none"
+            - name: ORCH_SANDBOX_ORPHAN_STOP_MINUTES
+              value: "0"
             - name: ORCH_SANDBOX_PROVIDER
               value: docker
           startupProbe:
