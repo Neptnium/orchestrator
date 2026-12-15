@@ -1,10 +1,10 @@
 import { rm } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   SANDBOX_SUSPENDED_EXIT_CODE,
   SANDBOX_WAKE_ATTEMPT_ENV,
   type SessionDetail,
 } from '@app/protocol';
-import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -17,6 +17,7 @@ import {
   startTestServer,
   StubSandboxProvider,
   testConfig,
+  waitFor,
   waitForSandboxStart,
 } from './harness.js';
 
@@ -187,19 +188,20 @@ it('preserves sleeping across an interrupted provider stop and finishes cleanup 
     expect(sleeping.provider_ref).not.toBeNull();
     expect((await provider.inspect(session.sandboxId)).status).toBe('running');
 
-    let creationLockAvailable: boolean | undefined;
+    let createdWhileStopping = false;
     stop.mockImplementation(async (id) => {
       if (id === session.sandboxId) {
-        const db = server.app.get<Db>(DATABASE);
-        const result = await sql<{ acquired: boolean }>`
-          select pg_try_advisory_xact_lock(hashtext('orch.sandbox.create')) as acquired
-        `.execute(db);
-        creationLockAvailable = result.rows[0]?.acquired;
+        createdWhileStopping = await Promise.race([
+          api
+            .json('POST', '/api/sessions', { name: 'created during cleanup', driver: 'fake' })
+            .then(() => true),
+          sleep(3_000, false, { ref: false }),
+        ]);
       }
       await originalStop(id);
     });
     await wake(session, 'wake after interrupted shutdown');
-    expect(creationLockAvailable).toBe(true);
+    expect(createdWhileStopping).toBe(true);
   } finally {
     stop.mockRestore();
   }
@@ -258,4 +260,37 @@ it('defaults to suspension on Docker with a single server and disables it for re
   expect(() => loadConfig({ ...env, ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: 'invalid' })).toThrow(
     /ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN/,
   );
+});
+
+it('records all suspensions before starting more provider stops than the database pool can serve', async () => {
+  const sessions = await Promise.all(
+    Array.from({ length: 11 }, (_, index) => createSession(`parallel shutdown ${index}`)),
+  );
+  const originalStop = provider.stop.bind(provider);
+  const stopping = new Set<string>();
+  let releaseStops!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    releaseStops = resolve;
+  });
+  const stop = vi.spyOn(provider, 'stop').mockImplementation(async (id) => {
+    stopping.add(id);
+    await blocked;
+    await originalStop(id);
+  });
+  const suspension = server.app
+    .get(SandboxesService)
+    .suspendOnShutdown(AbortSignal.timeout(10_000));
+  try {
+    await waitFor(
+      () => sessions.every(({ sandboxId }) => stopping.has(sandboxId)) || undefined,
+      'every provider stop to start without a database connection',
+      5_000,
+    );
+    const rows = await Promise.all(sessions.map(({ sandboxId }) => sandbox(sandboxId)));
+    expect(rows.every((row) => row.status === 'sleeping' && row.provider_ref !== null)).toBe(true);
+  } finally {
+    releaseStops();
+    await suspension;
+    stop.mockRestore();
+  }
 });

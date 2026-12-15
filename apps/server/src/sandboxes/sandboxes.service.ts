@@ -241,23 +241,35 @@ export class SandboxesService {
       .select(['id', 'generation'])
       .where('status', 'in', LIVE_STATUSES)
       .execute();
-    await Promise.all(
+    const sleeping = await Promise.all(
       live.map(({ id, generation }) =>
-        this.suspendSandbox(id, generation, signal).catch((error: unknown) => {
-          this.logger.warn('shutdown suspension did not finish', {
+        this.markSleepingForShutdown(id, generation, signal).catch((error: unknown) => {
+          this.logger.warn('could not record sandbox suspension', {
             sandboxId: id,
             error: String(error),
           });
         }),
       ),
     );
+    await Promise.all(
+      sleeping
+        .filter((sandbox) => sandbox !== undefined)
+        .map(({ id, generation }) =>
+          this.stopOnShutdown(id, generation, signal).catch((error: unknown) => {
+            this.logger.warn('shutdown suspension did not finish', {
+              sandboxId: id,
+              error: String(error),
+            });
+          }),
+        ),
+    );
   }
 
-  private async suspendSandbox(id: string, generation: number, signal: AbortSignal): Promise<void> {
+  private async markSleepingForShutdown(id: string, generation: number, signal: AbortSignal) {
     if (signal.aborted) return;
     const state = await this.provider.inspect(id);
     if (state.status !== 'running' && state.status !== 'created') return;
-    const sleeping = await this.db.transaction().execute(async (tx) => {
+    return this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lockForEnd(tx, id, true);
       if (
         signal.aborted ||
@@ -271,9 +283,26 @@ export class SandboxesService {
         return;
       return this.markSleeping(tx, sandbox, { stopPending: true });
     });
-    if (sleeping === undefined) return;
+  }
 
-    await this.stopSleepingCompute(id, sleeping.generation, signal);
+  private async stopOnShutdown(id: string, generation: number, signal: AbortSignal): Promise<void> {
+    let removed = false;
+    try {
+      signal.throwIfAborted();
+      await this.provider.stop(id, 10, signal);
+      signal.throwIfAborted();
+      await this.provider.remove(id, { removeVolume: false }, signal);
+      removed = true;
+    } finally {
+      await this.db
+        .updateTable('sandboxes')
+        .set({ runner_server_id: null, ...(removed ? { provider_ref: null } : {}) })
+        .where('id', '=', id)
+        .where('status', '=', 'sleeping')
+        .where('generation', '=', generation)
+        .where('runner_server_id', '=', this.servers.id)
+        .execute();
+    }
     await this.notifySleeping(id);
   }
 
@@ -1354,7 +1383,7 @@ export class SandboxesService {
     tx: Tx,
     sandbox: SandboxRow,
     options: { idle?: true; stopPending?: true } = {},
-  ): Promise<{ generation: number }> {
+  ): Promise<{ id: string; generation: number }> {
     const { id, idle_command_id: commandId } = sandbox;
     if (options.idle !== true && commandId !== null)
       await this.commands.settle(id, commandId, 'The sandbox was suspended', tx);
@@ -1363,7 +1392,9 @@ export class SandboxesService {
       .set({
         status: 'sleeping',
         runner_connected: false,
-        runner_server_id: null,
+        // A sleeping runner is unreachable, but its shutdown server owns the
+        // pending provider stop while its heartbeat is live.
+        runner_server_id: options.stopPending === true ? this.servers.id : null,
         provider_ref: options.stopPending === true ? sandbox.provider_ref : null,
         ...(options.idle === true
           ? {}
@@ -1372,31 +1403,32 @@ export class SandboxesService {
         updated_at: sql<Date>`clock_timestamp()`,
       })
       .where('id', '=', id)
-      .returning('generation')
+      .returning(['id', 'generation'])
       .executeTakeFirstOrThrow();
     await this.gitTokens.revokeOutstanding(tx, { sandboxId: id });
     return updated;
   }
 
-  private async stopSleepingCompute(
-    sandboxId: string,
-    generation: number,
-    signal?: AbortSignal,
-  ): Promise<boolean> {
+  private async stopSleepingCompute(sandboxId: string, generation: number): Promise<boolean> {
     return this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lock(tx, sandboxId, true);
-      if (
-        signal?.aborted === true ||
-        sandbox?.status !== 'sleeping' ||
-        sandbox.generation !== generation
-      )
-        return false;
+      if (sandbox?.status !== 'sleeping' || sandbox.generation !== generation) return false;
       if (sandbox.provider_ref !== null) {
-        await this.provider.stop(sandboxId, 10, signal);
-        await this.provider.remove(sandboxId, { removeVolume: false }, signal);
+        const owner =
+          sandbox.runner_server_id === null
+            ? undefined
+            : await tx
+                .selectFrom('server_instances')
+                .select('id')
+                .where('id', '=', sandbox.runner_server_id)
+                .where('heartbeat_at', '>', goneBefore())
+                .executeTakeFirst();
+        if (owner !== undefined) return false;
+        await this.provider.stop(sandboxId, 10);
+        await this.provider.remove(sandboxId, { removeVolume: false });
         await tx
           .updateTable('sandboxes')
-          .set({ provider_ref: null })
+          .set({ runner_server_id: null, provider_ref: null })
           .where('id', '=', sandboxId)
           .execute();
       }

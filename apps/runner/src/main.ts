@@ -147,7 +147,15 @@ async function main(): Promise<void> {
 
   const log = createLogger(config.logLevel);
   let stopping = false;
+  let receivedSignal = false;
   const suspend = (reason: NodeJS.Signals | 'orphaned'): void => {
+    if (reason !== 'orphaned') {
+      if (receivedSignal) {
+        log.warn('Second signal received; exiting now', { signal: reason });
+        process.exit(1);
+      }
+      receivedSignal = true;
+    }
     if (stopping) return;
     stopping = true;
     log.info('Suspending runner', { reason });

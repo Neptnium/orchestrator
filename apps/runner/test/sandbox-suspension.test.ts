@@ -129,7 +129,7 @@ beforeAll(async () => {
 }, BUNDLE_HOOK_TIMEOUT_MS);
 afterAll(async () => cleanupBundles?.());
 
-function startProcess(harness: Harness, minutes: string) {
+function startProcess(harness: Harness, minutes: string, env: NodeJS.ProcessEnv = {}) {
   const config = harness.config();
   const child = spawn(process.execPath, [runnerBundle], {
     env: {
@@ -142,8 +142,9 @@ function startProcess(harness: Harness, minutes: string) {
       ORCH_SANDBOX_ORPHAN_STOP_MINUTES: minutes,
       ORCH_BROWSER_EXECUTABLE: '/nonexistent',
       ORCH_LOG_LEVEL: 'silent',
+      ...env,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'ignore'],
   });
   return { child, exited: once(child, 'exit') };
 }
@@ -156,6 +157,46 @@ it('exits with the suspended code when orphaned', async () => {
     await expect(exited).resolves.toEqual([SANDBOX_SUSPENDED_EXIT_CODE, null]);
   } finally {
     child.kill('SIGKILL');
+    await harness.cleanup();
+  }
+});
+
+it('forces exit when a second signal arrives during graceful shutdown', async () => {
+  const harness = await Harness.create();
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('Missing test port');
+  const hello = new Promise<WebSocket>((resolve) => {
+    server.once('connection', (socket) => {
+      socket.once('message', () => {
+        resolve(socket);
+      });
+    });
+  });
+  const { child, exited } = startProcess(harness, '0', {
+    ORCH_SERVER_URL: `ws://127.0.0.1:${address.port}`,
+    ORCH_LOG_LEVEL: 'info',
+  });
+  let logs = '';
+  child.stdout.on('data', (chunk: Buffer) => {
+    logs += chunk.toString('utf8');
+  });
+  try {
+    const socket = await hello;
+    socket.pause();
+    child.kill('SIGTERM');
+    await waitFor(() => logs.includes('Suspending runner'), 'first signal handler');
+    child.kill('SIGINT');
+    await expect(exited).resolves.toEqual([1, null]);
+  } finally {
+    child.kill('SIGKILL');
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
     await harness.cleanup();
   }
 });

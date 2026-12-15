@@ -847,11 +847,16 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
         '(the file the egress proxy reads its credential from)',
     );
   }
+  const orphanStopMinutes =
+    c.ORCH_SANDBOX_ORPHAN_STOP_MINUTES ?? (c.ORCH_SANDBOX_PROVIDER === 'docker' ? 30 : 0);
+  if (orphanStopMinutes > 0 && orphanStopMinutes * 60 < c.ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS) {
+    throw new Error(
+      'Invalid configuration: ORCH_SANDBOX_ORPHAN_STOP_MINUTES must be 0 or at least ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS after converting minutes to seconds',
+    );
+  }
   const runnerEnv: Record<string, string> = {
     ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL,
-    ORCH_SANDBOX_ORPHAN_STOP_MINUTES: String(
-      c.ORCH_SANDBOX_ORPHAN_STOP_MINUTES ?? (c.ORCH_SANDBOX_PROVIDER === 'docker' ? 30 : 0),
-    ),
+    ORCH_SANDBOX_ORPHAN_STOP_MINUTES: String(orphanStopMinutes),
   };
   for (const key of [
     'ORCH_FAKE_SPEED',

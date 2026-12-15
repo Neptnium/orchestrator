@@ -80,6 +80,17 @@ describe('config', () => {
     expect(sandbox.runnerEnv.ORCH_SANDBOX_ORPHAN_STOP_MINUTES).toBe(minutes);
   });
 
+  it('rejects orphan stop deadlines shorter than the runner connect timeout', () => {
+    const env = { ...base, ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: '240' };
+    expect(() => loadConfig({ ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '3.5' })).toThrow(
+      /ORCH_SANDBOX_ORPHAN_STOP_MINUTES.*ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS/,
+    );
+    expect(
+      loadConfig({ ...env, ORCH_SANDBOX_ORPHAN_STOP_MINUTES: '4' }).sandbox.runnerEnv
+        .ORCH_SANDBOX_ORPHAN_STOP_MINUTES,
+    ).toBe('4');
+  });
+
   it('requires a kubelet PID limit within the configured sandbox ceiling for hardened', () => {
     const hardened = {
       ...base,

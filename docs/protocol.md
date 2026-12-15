@@ -1342,7 +1342,8 @@ SIGTERM, SIGINT, or expiry of `ORCH_SANDBOX_ORPHAN_STOP_MINUTES`. The timer
 runs until the first `welcome` and starts again on disconnection. A new
 `welcome` cancels it. The runner closes its agent and preserves unacknowledged
 events on the workspace volume for replay on wake. The server interprets
-status `75` with a retained volume as sleeping.
+status `75` with a retained volume as sleeping. A second signal during
+shutdown forces the runner to exit with status `1`.
 
 ### Resend rules
 

@@ -52,7 +52,9 @@ multi profile uses this setting by default.
 After a server crash, runners keep working and reconnect on their own when the
 server returns. If a runner cannot establish a server connection for 30 minutes,
 it suspends itself. Set `ORCH_SANDBOX_ORPHAN_STOP_MINUTES` to change this timeout
-for newly provisioned runners, or set it to `0` to disable it. A graceful
+for newly provisioned runners, or set it to `0` to disable it. A nonzero timeout
+must be at least `ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` (180 seconds by default)
+after conversion to seconds. The server rejects shorter settings at startup. A graceful
 `docker stop` of an individual sandbox also suspends it. Sandbox containers use
 restart policy `no`. When the server observes a suspended runner with its
 volume intact, it records the sandbox as sleeping.
