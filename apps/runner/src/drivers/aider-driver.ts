@@ -2,7 +2,12 @@ import { addAbortListener } from 'node:events';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { modelProvider, STARTER_AGENT_MODELS, ToolPathSchema } from '@app/protocol';
+import {
+  AGENT_DRIVER_DEFINITIONS,
+  modelProvider,
+  STARTER_AGENT_MODELS,
+  ToolPathSchema,
+} from '@app/protocol';
 import {
   FatalDriverError,
   type AgentDriver,
@@ -19,6 +24,9 @@ import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js
 /** Runs one Aider process per turn, restoring the sandbox's Markdown chat history. */
 export class AiderDriver implements AgentDriver {
   readonly id = 'aider';
+
+  /** Display metadata of this driver. */
+  readonly definition = AGENT_DRIVER_DEFINITIONS[this.id];
 
   constructor(
     private readonly dataDir: string,

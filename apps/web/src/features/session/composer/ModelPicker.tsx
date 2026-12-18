@@ -1,4 +1,10 @@
-import { AGENT_DRIVER_LABELS, type AgentDriverId, type AgentEffort } from '@app/protocol';
+import {
+  AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
+  AGENT_DRIVER_LABELS,
+  type AgentDriverId,
+  type AgentEffort,
+} from '@app/protocol';
+import { Link } from '@tanstack/react-router';
 import {
   useEffect,
   useId,
@@ -19,8 +25,10 @@ import { Spinner } from '../../../ui/Spinner';
 import { Tooltip } from '../../../ui/Tooltip';
 import type { Placement } from '../../../ui/use-anchored-position';
 import {
+  connectedAgentChoices,
   effortFor,
   effortLabel,
+  initialModelId,
   isSelectedModel,
   resolveModel,
   searchModels,
@@ -234,6 +242,24 @@ function emptyMessage(
 }
 
 /**
+ * Settings entry offered when the composer has no agent it can use.
+ * @param props - Optional handler to close the picker on navigation.
+ * @returns A link to the current user's agent accounts.
+ */
+export function ConnectAgentLink({ onClick }: { onClick?: () => void } = {}) {
+  return (
+    <Link
+      to={AGENT_ACCOUNTS_SETTINGS_PAGE_PATH}
+      onClick={onClick}
+      className="hov flex min-h-10 items-center gap-2 rounded-control px-3 text-ui font-medium text-ink"
+    >
+      <Icon name="plus" size={14} className="shrink-0 text-ink-2" />
+      Connect an agent
+    </Link>
+  );
+}
+
+/**
  * The composer's model pill and its picker (SPEC.md "Model picker popover",
  * V2Composer.html): a search field, the agent row (28px tiles with
  * tooltips; agents that cannot be chosen are dimmed and say why; choosing
@@ -254,8 +280,8 @@ function emptyMessage(
  * @returns The trigger and, when open, the picker.
  */
 export function ModelPicker({
-  agents,
-  value,
+  agents: choices,
+  value: selection,
   onChange,
   variant = 'pill',
   placement = 'top-start',
@@ -294,6 +320,25 @@ export function ModelPicker({
   const optionRefs = useRef<(HTMLDivElement | null)[]>([]);
   const baseId = useId();
   const listId = `${baseId}-models`;
+
+  const agents = variant === 'pill' ? connectedAgentChoices(choices) : choices;
+  const fallback =
+    variant !== 'pill' || agents.some((agent) => agent.id === selection.driver)
+      ? undefined
+      : agents.find((agent) => agent.disabledReason === null);
+  const fallbackDriver = fallback?.id;
+  const fallbackModel = fallback === undefined ? null : initialModelId(fallback);
+  const value =
+    fallbackDriver === undefined
+      ? selection
+      : { driver: fallbackDriver, model: fallbackModel, effort: null };
+  const noConnectedAgent = variant === 'pill' && !agents.some((agent) => agent.id === value.driver);
+
+  useEffect(() => {
+    if (fallbackDriver !== undefined && !disabled && !pending) {
+      onChange({ driver: fallbackDriver, model: fallbackModel, effort: null });
+    }
+  }, [disabled, fallbackDriver, fallbackModel, onChange, pending]);
 
   const agentLabel = AGENT_DRIVER_LABELS[value.driver];
   const modelLabel = modelLabelOf(agents, value);
@@ -407,13 +452,19 @@ export function ModelPicker({
         <button
           {...triggerProps}
           type="button"
-          aria-label={`${triggerName(agentLabel, modelLabel, value.effort)}${pending ? ', applying' : ''}`}
+          aria-label={
+            noConnectedAgent
+              ? 'Model: Connect an agent'
+              : `${triggerName(agentLabel, modelLabel, value.effort)}${pending ? ', applying' : ''}`
+          }
           aria-busy={pending ? true : undefined}
           className="hov inline-flex h-8 max-w-[280px] min-w-0 flex-none items-center gap-2 rounded-control border-0 bg-hover px-2.5 text-ui whitespace-nowrap text-ink aria-expanded:bg-surface-3 disabled:text-ink-3 mobile:ml-1 mobile:h-11 mobile:max-w-[200px] mobile:gap-1.5 mobile:rounded-[10px]"
         >
-          <AgentBadge agent={value.driver} decorative />
-          <span className="clip min-w-0 font-medium">{modelLabel}</span>
-          {value.effort !== null && (
+          {!noConnectedAgent && <AgentBadge agent={value.driver} decorative />}
+          <span className="clip min-w-0 font-medium">
+            {noConnectedAgent ? 'Connect an agent' : modelLabel}
+          </span>
+          {!noConnectedAgent && value.effort !== null && (
             <span className="flex-none text-ink-2">{effortLabel(value.effort)}</span>
           )}
           {pending && <Spinner tone="idle" size={12} />}
@@ -440,134 +491,139 @@ export function ModelPicker({
         label="Agent and model"
         placement={placement}
         offset={10}
-        initialFocusRef={searchRef}
+        initialFocusRef={noConnectedAgent ? undefined : searchRef}
         className="w-[320px] max-w-[calc(100vw-16px)] p-2"
       >
-        <SearchField
-          variant="picker"
-          ref={searchRef}
-          label="Search agents and models"
-          placeholder="Search agents and models"
-          role="combobox"
-          aria-expanded="true"
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
-          autoComplete="off"
-          spellCheck={false}
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setActive(-1);
-          }}
-          onKeyDown={onSearchKeyDown}
-        />
-        <div
-          role="group"
-          aria-label="Agents"
-          className="flex h-11 flex-none items-center gap-1 px-0.5 pt-1"
-        >
-          {agents.map((agent) => (
-            <AgentTile
-              key={`${agent.id}:${String(tooltipReady)}`}
-              agent={agent}
-              shown={agent.id === value.driver}
-              defaultTooltip={tooltipReady && agent.id === defaultTooltipAgent}
-              onShow={() => {
-                setQuery('');
+        {noConnectedAgent ? (
+          <ConnectAgentLink onClick={close} />
+        ) : (
+          <>
+            <SearchField
+              variant="picker"
+              ref={searchRef}
+              label="Search agents and models"
+              placeholder="Search agents and models"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={listId}
+              aria-autocomplete="list"
+              aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
                 setActive(-1);
-                // Another agent starts on its default model and effort.
-                if (agent.id !== value.driver) {
-                  const first = agent.models.state === 'known' ? agent.models.models[0] : undefined;
-                  onChange({
-                    driver: agent.id,
-                    model: agent.explicitModelRequired === true ? (first?.id ?? null) : null,
-                    effort: null,
-                  });
-                }
               }}
+              onKeyDown={onSearchKeyDown}
             />
-          ))}
-        </div>
-        <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
-        <div
-          role="listbox"
-          id={listId}
-          aria-label="Models"
-          className="flex min-h-10 flex-col overflow-y-auto"
-        >
-          {rows.map((row, index) => {
-            const selected = isSelected(row);
-            const isActive = index === activeIndex && keyboardActive;
-            return (
-              <div
-                key={`${row.agent.id}:${row.model.id}`}
-                ref={(node) => {
-                  optionRefs.current[index] = node;
-                }}
-                id={`${listId}-${index}`}
-                role="option"
-                aria-selected={selected}
-                onClick={() => {
-                  choose(row);
-                }}
-                onPointerMove={() => {
-                  if (active !== index || keyboardActive) {
-                    setActive(index);
-                    setKeyboardActive(false);
-                  }
-                }}
-                className={cx(
-                  'flex h-10 flex-none cursor-default items-center gap-2.5 rounded-control px-3 text-ui text-ink',
-                  selected ? 'bg-surface-3' : 'hov',
-                  isActive && 'outline-2 outline-offset-[-2px] outline-focus',
-                )}
-              >
-                {severalAgents && <AgentBadge agent={row.agent.id} decorative />}
-                <span className="clip min-w-0 flex-1" title={row.model.label}>
-                  {row.model.label}
-                </span>
-                {selected && <Icon name="check" className="flex-none text-ink-2" />}
-              </div>
-            );
-          })}
-        </div>
-        {rows.length === 0 && emptyMessage(selectedList, query, unknownHint, onRetry)}
-        <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
-        <button
-          ref={effortRowRef}
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded={effortOpen}
-          aria-label={`Effort: ${effortLabel(value.effort)}`}
-          disabled={efforts.length === 0 && value.effort === null}
-          title={
-            efforts.length === 0 && value.effort === null
-              ? selectedModel === undefined
-                ? 'Effort levels are not known yet.'
-                : 'This model has no effort levels.'
-              : undefined
-          }
-          onClick={() => {
-            setEffortOpen((current) => !current);
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== 'ArrowRight') return;
-            event.preventDefault();
-            setEffortOpen(true);
-          }}
-          className={cx(
-            'flex h-10 w-full flex-none items-center gap-2 rounded-control border-0 pr-2 pl-3 text-left text-ui disabled:cursor-default',
-            effortOpen ? 'bg-surface-3' : 'hov bg-transparent',
-          )}
-        >
-          <span className={value.effort === null ? 'text-ink-3' : 'text-ink'}>Effort</span>
-          <span className="ml-auto text-ink-3">{effortLabel(value.effort)}</span>
-          <Icon name="chevron-right" size={14} className="text-ink-3" />
-        </button>
+            <div
+              role="group"
+              aria-label="Agents"
+              className="flex h-11 flex-none items-center gap-1 px-0.5 pt-1"
+            >
+              {agents.map((agent) => (
+                <AgentTile
+                  key={`${agent.id}:${String(tooltipReady)}`}
+                  agent={agent}
+                  shown={agent.id === value.driver}
+                  defaultTooltip={tooltipReady && agent.id === defaultTooltipAgent}
+                  onShow={() => {
+                    setQuery('');
+                    setActive(-1);
+                    // Another agent starts on its default model and effort.
+                    if (agent.id !== value.driver) {
+                      onChange({
+                        driver: agent.id,
+                        model: initialModelId(agent),
+                        effort: null,
+                      });
+                    }
+                  }}
+                />
+              ))}
+            </div>
+            <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
+            <div
+              role="listbox"
+              id={listId}
+              aria-label="Models"
+              className="flex min-h-10 flex-col overflow-y-auto"
+            >
+              {rows.map((row, index) => {
+                const selected = isSelected(row);
+                const isActive = index === activeIndex && keyboardActive;
+                return (
+                  <div
+                    key={`${row.agent.id}:${row.model.id}`}
+                    ref={(node) => {
+                      optionRefs.current[index] = node;
+                    }}
+                    id={`${listId}-${index}`}
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => {
+                      choose(row);
+                    }}
+                    onPointerMove={() => {
+                      if (active !== index || keyboardActive) {
+                        setActive(index);
+                        setKeyboardActive(false);
+                      }
+                    }}
+                    className={cx(
+                      'flex h-10 flex-none cursor-default items-center gap-2.5 rounded-control px-3 text-ui text-ink',
+                      selected ? 'bg-surface-3' : 'hov',
+                      isActive && 'outline-2 outline-offset-[-2px] outline-focus',
+                    )}
+                  >
+                    {severalAgents && <AgentBadge agent={row.agent.id} decorative />}
+                    <span className="clip min-w-0 flex-1" title={row.model.label}>
+                      {row.model.label}
+                    </span>
+                    {selected && <Icon name="check" className="flex-none text-ink-2" />}
+                  </div>
+                );
+              })}
+            </div>
+            {rows.length === 0 && emptyMessage(selectedList, query, unknownHint, onRetry)}
+            <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
+            <button
+              ref={effortRowRef}
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={effortOpen}
+              aria-label={`Effort: ${effortLabel(value.effort)}`}
+              disabled={efforts.length === 0 && value.effort === null}
+              title={
+                efforts.length === 0 && value.effort === null
+                  ? selectedModel === undefined
+                    ? 'Effort levels are not known yet.'
+                    : 'This model has no effort levels.'
+                  : undefined
+              }
+              onClick={() => {
+                setEffortOpen((current) => !current);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowRight') return;
+                event.preventDefault();
+                setEffortOpen(true);
+              }}
+              className={cx(
+                'flex h-10 w-full flex-none items-center gap-2 rounded-control border-0 pr-2 pl-3 text-left text-ui disabled:cursor-default',
+                effortOpen ? 'bg-surface-3' : 'hov bg-transparent',
+              )}
+            >
+              <span className={value.effort === null ? 'text-ink-3' : 'text-ink'}>Effort</span>
+              <span className="ml-auto text-ink-3">{effortLabel(value.effort)}</span>
+              <Icon name="chevron-right" size={14} className="text-ink-3" />
+            </button>
+          </>
+        )}
       </Popover>
       <EffortMenu
-        open={open && effortOpen}
+        open={open && effortOpen && !noConnectedAgent}
         onClose={() => {
           setEffortOpen(false);
         }}

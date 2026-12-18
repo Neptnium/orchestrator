@@ -1,5 +1,6 @@
 import { isFinishedAgentLogin } from '@app/protocol';
-import { queryOptions } from '@tanstack/react-query';
+import { queryOptions, type QueryClient } from '@tanstack/react-query';
+import { sessionKeys } from '../session/queries';
 import { fetchAgentAccounts, fetchAgentLogin } from './api';
 
 import { organizationAccountsApi } from './organization-api';
@@ -12,6 +13,18 @@ export const agentAccountsKeys = {
   list: ['agent-accounts', 'list'] as const,
   login: (id: string) => ['agent-accounts', 'login', id] as const,
 };
+
+/**
+ * Refreshes account lists and the driver availability derived from them.
+ * @param client - The app query client.
+ * @returns When active queries have been refreshed.
+ */
+export async function refreshAgentAccounts(client: QueryClient): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: agentAccountsKeys.all }),
+    client.invalidateQueries({ queryKey: sessionKeys.drivers }),
+  ]);
+}
 
 /**
  * Query of the user's agent accounts. Read again whenever the page opens.

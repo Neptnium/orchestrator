@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import { z } from 'zod';
 import {
+  AGENT_DRIVER_DEFINITIONS,
   AgentModelSchema,
   choosePermissionOption,
   DEFAULT_PLAN_ID,
@@ -68,6 +69,10 @@ export interface AcpDriverConfig {
 /** Drives a CLI through ACP v1 over stdio. */
 export class AcpDriver implements AgentDriver {
   readonly id: AgentDriverId;
+  /** Display metadata of this CLI's driver. */
+  get definition() {
+    return AGENT_DRIVER_DEFINITIONS[this.id];
+  }
 
   constructor(
     private readonly config: AcpDriverConfig,

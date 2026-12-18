@@ -3,6 +3,7 @@ import {
   DriverInfoSchema,
   queuedPrompts,
   type CommandAccepted,
+  type DriverInfo,
 } from '@app/protocol';
 import type { FixtureContribution } from '../../contracts.ts';
 import { error, json, noContent } from '../../responses.ts';
@@ -10,6 +11,13 @@ import { fixtureId } from '../../shared/ids.ts';
 import { sessionEndpoint } from '../route.ts';
 import { drivers, uploadedAttachment } from './catalog.ts';
 import { composerSessions, queuedAttachment } from './data.ts';
+
+declare module '../../contracts.ts' {
+  interface MockApiOptions {
+    /** Scoped driver catalog returned to chat and task pickers. */
+    driverCatalog?: readonly DriverInfo[];
+  }
+}
 
 export default {
   samples: [
@@ -28,7 +36,7 @@ export default {
     {
       method: 'GET',
       path: /^\/api\/(?:projects\/[^/]+\/)?drivers$/,
-      respond: () => json(200, drivers),
+      respond: (_request, options) => json(200, options.driverCatalog ?? drivers),
     },
     { method: 'POST', path: '/api/attachments', respond: () => json(201, uploadedAttachment) },
     // The mock keeps no uploads: any unsent attachment can be deleted.

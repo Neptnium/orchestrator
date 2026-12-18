@@ -12,7 +12,7 @@ import { useLoginRecovery } from '../source-control/use-login-recovery';
 import { addAgentAccount, agentAccountErrorText } from './api';
 import { KIND_LABELS, PASTE_TEXT } from './format';
 import { organizationAccountsApi } from './organization-api';
-import { agentAccountsKeys } from './queries';
+import { refreshAgentAccounts } from './queries';
 
 /** Props of {@link PasteSecretForm}. */
 export interface PasteSecretFormProps {
@@ -77,7 +77,7 @@ export function PasteSecretForm({
         : organizationAccountsApi.add(organizationId, request));
       setLabel('');
       setSaved(`${account.label} saved${account.isDefault ? ': sessions use it now' : ''}.`);
-      await queryClient.invalidateQueries({ queryKey: agentAccountsKeys.all });
+      await refreshAgentAccounts(queryClient);
     } catch (caught) {
       if (!recover(caught)) setError(agentAccountErrorText(caught));
     } finally {

@@ -47,6 +47,11 @@ export const drivers: DriverInfo[] = DriverInfoSchema.array().parse([
   },
 ]);
 
+/** The same models with no providers usable by the current user. */
+export const disconnectedDrivers = DriverInfoSchema.array().parse(
+  drivers.map((driver) => ({ ...driver, available: false, reason: 'No connected account' })),
+);
+
 /**
  * What `POST /api/attachments` answers, whatever the bytes: the mock keeps no
  * state and does not read the upload.

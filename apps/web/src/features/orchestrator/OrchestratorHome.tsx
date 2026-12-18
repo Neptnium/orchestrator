@@ -4,7 +4,6 @@ import {
   AGENT_DRIVER_LABELS,
   APPROVAL_MODE_INFO,
   catalogRoleAgent,
-  NO_AVAILABLE_ROLE_AGENT,
   PromptRequestSchema,
   type ApprovalMode,
   type OrchestratorHome as OrchestratorHomeData,
@@ -22,9 +21,13 @@ import { ApprovalMenu } from '../session/composer/ApprovalMenu';
 import { AttachmentChips } from '../session/composer/AttachmentChips';
 import { sendComposedPrompt } from '../session/composer/api';
 import { draftsReady } from '../session/composer/attachments';
-import { agentChoices } from '../session/composer/catalog';
+import { agentChoices, initialModelId } from '../session/composer/catalog';
 import { Composer } from '../session/composer/Composer';
-import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
+import {
+  ConnectAgentLink,
+  ModelPicker,
+  type ModelSelection,
+} from '../session/composer/ModelPicker';
 import { useAttachmentDrafts } from '../session/composer/use-attachment-drafts';
 import { driversQuery } from '../session/queries';
 import { ensureOrchestrator, isNotFound } from './api';
@@ -222,11 +225,23 @@ export function OrchestratorHome({
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
   const [chosenMode, setApprovalMode] = useState<ApprovalMode | null>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  const roleAgent =
-    agent.driver === 'fake' && drivers.data === undefined
-      ? undefined
-      : catalogRoleAgent(agent, drivers.data ?? []);
-  const selection = chosen ?? roleAgent;
+  const preferred = chosen ?? catalogRoleAgent(agent, drivers.data ?? []);
+  const choices = agentChoices({
+    catalog: {
+      drivers: drivers.data?.filter(
+        ({ explicitModelRequired, models }) => !explicitModelRequired || models.length > 0,
+      ),
+      failed: drivers.isError,
+    },
+  });
+  const preferredAvailable = choices.some(
+    (choice) => choice.id === preferred?.driver && choice.available === true,
+  );
+  const fallback = preferredAvailable ? undefined : choices.find((choice) => choice.available);
+  const selection = preferredAvailable
+    ? preferred
+    : fallback && { driver: fallback.id, model: initialModelId(fallback), effort: null };
+  const selectedAccountId = fallback === undefined ? accountId : undefined;
   const approvalMode =
     selection?.driver === 'aider' ? 'auto_approve' : (chosenMode ?? agent.approvalMode);
 
@@ -242,14 +257,16 @@ export function OrchestratorHome({
   const [waitingForRunner, setWaitingForRunner] = useState(false);
 
   const start = useMutation({
-    mutationFn: async ({ prompt, asked }: { prompt: FirstPrompt; asked: AgentSettings }) => {
+    mutationFn: async ({
+      prompt,
+      asked,
+      choice,
+    }: {
+      prompt: FirstPrompt;
+      asked: AgentSettings;
+      choice: SessionAgentChoice;
+    }) => {
       let started: Awaited<ReturnType<typeof ensureOrchestrator>>;
-      // Only what the user changed: the server resolves the rest from the project's settings now.
-      const choice: SessionAgentChoice = {
-        ...chosen,
-        ...(accountId === undefined ? {} : { accountId }),
-        ...(chosenMode === null && asked.driver !== 'aider' ? {} : { approvalMode }),
-      };
       try {
         started = await ensureOrchestrator(projectId, choice, home.session?.id);
       } catch (error) {
@@ -257,7 +274,7 @@ export function OrchestratorHome({
       }
       // An existing session keeps its settings: never send under others than shown.
       verifySettings(started.session, asked);
-      if (accountId !== undefined && started.session.accountId !== accountId)
+      if (choice.accountId !== undefined && started.session.accountId !== choice.accountId)
         throw new StartFailure(
           'start',
           new Error('The active orchestrator uses a different account'),
@@ -376,8 +393,15 @@ export function OrchestratorHome({
           onSubmit={() => {
             if (!parsed.success || selection === undefined) return;
             const sent = drafts.drafts.filter((draft) => draft.ref !== null);
+            const { driver, model, effort } = selection;
             start.mutate({
               asked: { ...selection, approvalMode },
+              // Preserve the server's project defaults when the chat still uses them.
+              choice: {
+                ...(chosen !== null || fallback !== undefined ? { driver, model, effort } : {}),
+                ...(selectedAccountId === undefined ? {} : { accountId: selectedAccountId }),
+                ...(chosenMode === null && driver !== 'aider' ? {} : { approvalMode }),
+              },
               prompt: {
                 text: parsed.data.text,
                 attachmentIds: sent.flatMap((draft) => (draft.ref === null ? [] : [draft.ref.id])),
@@ -399,28 +423,26 @@ export function OrchestratorHome({
           }
           modelControl={
             selection === undefined ? (
-              <span className="flex items-center gap-2 text-secondary text-ink-3">
-                <span role="status">
-                  {drivers.isFetching
-                    ? 'Loading agents…'
-                    : drivers.isError
-                      ? 'Could not load agents.'
-                      : NO_AVAILABLE_ROLE_AGENT}
+              drivers.isLoading ? (
+                <span role="status" className="text-secondary text-ink-3">
+                  Loading agents…
                 </span>
-                {drivers.isError && !drivers.isFetching && (
+              ) : drivers.data === undefined && drivers.isError ? (
+                <span className="flex items-center gap-2 text-secondary text-ink-3">
+                  <span role="status">Could not load agents.</span>
                   <Button onClick={() => void drivers.refetch()}>Retry</Button>
-                )}
-              </span>
+                </span>
+              ) : (
+                <ConnectAgentLink />
+              )
             ) : (
               <>
                 <ModelPicker
-                  agents={agentChoices({
-                    catalog: { drivers: drivers.data, failed: drivers.isError },
-                    include: selection.driver,
-                  })}
+                  agents={choices}
                   value={selection}
                   onChange={(next) => {
                     if (
+                      fallback !== undefined ||
                       next.driver !== selection.driver ||
                       modelProvider(next.model) !== modelProvider(selection.model)
                     )
@@ -437,8 +459,14 @@ export function OrchestratorHome({
                   driver={selection.driver}
                   model={selection.model}
                   organizationId={home.session?.accountOrganizationId}
-                  value={accountId ?? home.session?.accountId ?? undefined}
-                  onChange={setAccountId}
+                  value={
+                    selectedAccountId ??
+                    (fallback === undefined ? (home.session?.accountId ?? undefined) : undefined)
+                  }
+                  onChange={(id) => {
+                    if (fallback !== undefined) setChosen(selection);
+                    setAccountId(id);
+                  }}
                   disabled={sending}
                 />
               </>

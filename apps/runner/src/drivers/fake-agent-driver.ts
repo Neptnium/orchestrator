@@ -1,4 +1,10 @@
-import { DEFAULT_PLAN_ID, type AgentModel, type EventPayload, type PlanEntry } from '@app/protocol';
+import {
+  AGENT_DRIVER_DEFINITIONS,
+  DEFAULT_PLAN_ID,
+  type AgentModel,
+  type EventPayload,
+  type PlanEntry,
+} from '@app/protocol';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -96,6 +102,8 @@ const FAKE_DONE_PAGE = `<!doctype html>
 export class FakeAgentDriver implements AgentDriver {
   /** Driver id. */
   readonly id = 'fake' as const;
+  /** Display metadata of this driver. */
+  readonly definition = AGENT_DRIVER_DEFINITIONS[this.id];
 
   /**
    * Creates the driver.

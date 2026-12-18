@@ -1,0 +1,16 @@
+Provider glyphs adapted from agent-orchestrator
+Copyright 2026 Untrivial
+Licensed under the Apache License, Version 2.0. See
+apps/web/src/assets/agents/LICENSE-agent-orchestrator.txt.
+
+Source directory at revision 0f10e47ad2fc0d7409067db71905db7bf93284d1:
+https://github.com/OrchestratorInc/agent-orchestrator/tree/0f10e47ad2fc0d7409067db71905db7bf93284d1/frontend/src/renderer/assets/agents
+
+- Claude Code: claude-code.svg
+- Claude: claude.svg
+- Codex: codex.svg
+- Gemini CLI: gemini.svg
+- OpenCode: opencode-light.svg
+- Aider: aider.svg
+
+The glyphs render in one color. The OpenCode inset is transparent.

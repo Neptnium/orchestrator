@@ -4,6 +4,7 @@ import { access, mkdir, readlink, symlink, unlink, writeFile } from 'node:fs/pro
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import {
+  AGENT_DRIVER_DEFINITIONS,
   AGENT_EFFORTS,
   AgentModelSchema,
   choosePermissionOption,
@@ -385,6 +386,8 @@ const APPROVAL_OPTIONS: PermissionOption[] = [
  */
 export class CodexDriver implements AgentDriver {
   readonly id = 'codex' as const;
+  /** Display metadata of this driver. */
+  readonly definition = AGENT_DRIVER_DEFINITIONS[this.id];
 
   /**
    * Creates the driver.
