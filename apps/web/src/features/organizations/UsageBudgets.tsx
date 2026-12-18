@@ -5,7 +5,7 @@ import {
   budgetUsagePath,
   UpdateBudgetSchema,
 } from '@app/protocol';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { apiJson, apiVoid, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
@@ -13,6 +13,8 @@ import { TextField } from '../../ui/TextField';
 import { FieldMessage } from '../project-settings/layout';
 import { actionReason } from './access';
 import type { OrganizationSettingsProps } from './OrganizationSettings';
+import { initialUsageState, usageSearchFor } from './usage-model';
+import { UsageReport } from './usage-report';
 
 const scopes: { value: BudgetScope; label: string }[] = [
   { value: 'organization', label: 'Organization' },
@@ -22,36 +24,25 @@ const scopes: { value: BudgetScope; label: string }[] = [
 
 const fieldClass = 'min-h-9 rounded-md border border-line bg-surface px-2.5 text-ink';
 const count = new Intl.NumberFormat();
-const usd = new Intl.NumberFormat(undefined, {
-  style: 'currency',
-  currency: 'USD',
-  maximumFractionDigits: 6,
-});
-
-function formatCount(value: string): string {
-  return count.format(BigInt(value));
-}
 
 /**
- * Displays materialized consumption and manages limits for the selected organization.
+ * Displays consumption and manages limits for the selected organization.
  * @param props - Organization and caller's current role.
- * @returns Usage, downloadable breakdowns and policy controls.
+ * @returns The usage report, its CSV export and policy controls.
  */
 export function UsageBudgets({ organization, actor }: OrganizationSettingsProps) {
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
-  const [period, setPeriod] = useState<'day' | 'month'>('month');
-  const [scope, setScope] = useState<BudgetScope>('organization');
+  const [state, setState] = useState(() => initialUsageState());
   const [targetId, setTargetId] = useState(organization.id);
   const mayRead = actionReason(actor, 'budgets.read') === null;
   const mayManage = actionReason(actor, 'budgets.manage') === null;
   const path = budgetUsagePath(organization.id);
-  const params = new URLSearchParams({ month, period });
-  const key = ['organization-usage', organization.id];
+  const search = usageSearchFor(state);
   const query = useQuery({
-    queryKey: [...key, month, period],
+    queryKey: ['organization-usage', organization.id, search],
     queryFn: ({ signal }) =>
-      apiJson('GET', `${path}?${params}`, BudgetUsageSchema, undefined, signal),
+      apiJson('GET', `${path}?${search}`, BudgetUsageSchema, undefined, signal),
     enabled: mayRead,
+    placeholderData: keepPreviousData,
   });
 
   if (!mayRead)
@@ -65,66 +56,12 @@ export function UsageBudgets({ organization, actor }: OrganizationSettingsProps)
 
   return (
     <>
-      <section className="flex flex-col gap-3" aria-labelledby="usage-heading">
-        <h3 id="usage-heading" className="m-0 text-[16px] font-semibold">
-          Consumption
-        </h3>
-        <div className="flex flex-wrap items-end gap-3">
-          <TextField
-            label="Month (UTC)"
-            type="month"
-            value={month}
-            onChange={(event) => {
-              if (event.target.value) setMonth(event.target.value);
-            }}
-          />
-          <label className="flex flex-col gap-1">
-            Group by
-            <select
-              className={fieldClass}
-              value={period}
-              onChange={(event) => {
-                setPeriod(event.target.value === 'day' ? 'day' : 'month');
-              }}
-            >
-              <option value="month">Month</option>
-              <option value="day">Day</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            Breakdown
-            <select
-              className={fieldClass}
-              value={scope}
-              onChange={(event) => {
-                const option = scopes.find(({ value }) => value === event.target.value);
-                if (option !== undefined) setScope(option.value);
-              }}
-            >
-              {scopes.map(({ value, label }) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <a className="text-accent underline" href={`${path}/export?${params}`}>
-            Export all scopes as CSV
-          </a>
-        </div>
-        {query.isPending ? (
-          <p role="status" className="m-0 text-ink-2">
-            Loading consumption…
-          </p>
-        ) : query.isError ? (
-          <FieldMessage>{errorMessage(query.error)}</FieldMessage>
-        ) : report !== undefined ? (
-          <UsageTable
-            rows={report.rows.filter((row) => row.scope === scope)}
-            priced={report.rates !== null}
-          />
-        ) : null}
-      </section>
+      <UsageReport
+        state={state}
+        onChange={setState}
+        query={query}
+        exportHref={`${path}/export?${search}`}
+      />
 
       {mayManage && report !== undefined && selected !== undefined && (
         <section
@@ -166,54 +103,6 @@ export function UsageBudgets({ organization, actor }: OrganizationSettingsProps)
         </section>
       )}
     </>
-  );
-}
-
-function UsageTable({ rows, priced }: { rows: BudgetUsage['rows']; priced: boolean }) {
-  if (rows.length === 0)
-    return <p className="m-0 text-ink-2">No recorded usage for this period.</p>;
-  return (
-    <div className="overflow-x-auto rounded-md border border-line">
-      <table className="w-full border-collapse text-left tabular-nums">
-        <thead className="bg-white/4 text-ink-2">
-          <tr>
-            {[
-              'Date',
-              'Name',
-              'Input tokens',
-              'Output tokens',
-              'Turns',
-              'Gateway requests',
-              ...(priced ? ['Estimated USD'] : []),
-            ].map((heading) => (
-              <th key={heading} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">
-                {heading}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={`${row.date}/${row.id}`} className="border-t border-line">
-              <td className="whitespace-nowrap px-3 py-2">{row.date}</td>
-              <th scope="row" className="px-3 py-2 font-normal">
-                {row.label ?? row.id}
-              </th>
-              {[row.inputTokens, row.outputTokens, row.turns, row.requests].map((value, index) => (
-                <td key={index} className="whitespace-nowrap px-3 py-2">
-                  {formatCount(value)}
-                </td>
-              ))}
-              {priced && (
-                <td className="whitespace-nowrap px-3 py-2">
-                  {row.estimatedUsd === null ? '—' : usd.format(Number(row.estimatedUsd))}
-                </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 

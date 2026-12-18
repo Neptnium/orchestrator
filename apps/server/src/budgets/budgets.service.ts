@@ -1,6 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   type BudgetLimits,
+  type BudgetRates,
   type BudgetScope,
   type BudgetUsage,
   type BudgetUsageQuery,
@@ -24,6 +25,12 @@ import {
   lockBudget,
   type StoredBudget,
 } from './budget-accounting.js';
+import {
+  accountPlans,
+  breakdownOutput,
+  hasUsageFilter,
+  usageBreakdown,
+} from './usage-breakdown.js';
 
 const unlimited: BudgetLimits = {
   monthlyTokens: null,
@@ -42,13 +49,28 @@ export class BudgetsService {
   ) {}
 
   /**
-   * Reads materialized usage and editable targets for one organization.
+   * Reads usage and editable targets for one organization.
+   *
+   * @remarks
+   * The default report (grouped by scope, unfiltered) reads the materialized
+   * rollups that budgets enforce. Filters and the model and account groupings
+   * are computed from the retained sources ({@link usageBreakdown}). Both need
+   * `budgets.read`: members who may not read the organization's usage get 403
+   * whatever the grouping.
+   *
    * @param user - Authenticated organization administrator.
    * @param organizationId - Tenant to report.
-   * @param query - Reporting month and granularity.
+   * @param query - Reporting month, granularity, grouping and filters.
+   * @param options - `facets: false` skips the filter choices (CSV export), so
+   *   the unfiltered scope report reads only the rollups.
    * @returns Usage rows and policy settings.
    */
-  async report(user: Me, organizationId: string, query: BudgetUsageQuery): Promise<BudgetUsage> {
+  async report(
+    user: Me,
+    organizationId: string,
+    query: BudgetUsageQuery,
+    options: { facets: boolean } = { facets: true },
+  ): Promise<BudgetUsage> {
     return this.db
       .transaction()
       .setIsolationLevel('repeatable read')
@@ -57,30 +79,32 @@ export class BudgetsService {
         const policies = await storedBudgets(tx, organizationId);
         const rates =
           policies.find(({ scope }) => scope === 'organization')?.settings.rates ?? null;
-        const { rows } = await sql<BudgetUsage['rows'][number]>`
-        select r.start_date::text as date, r.scope, r.scope_id as id,
-          case r.scope when 'organization' then org.name
-            when 'project' then p.name else u.email end as label,
-          r.input_tokens::text as "inputTokens", r.output_tokens::text as "outputTokens",
-          r.turns::text, r.requests::text, ${estimatedCost(rates)} as "estimatedUsd"
-        from budget_usage_rollups r
-        join organizations org on org.id = r.organization_id
-        left join projects p on r.scope = 'project' and p.id = r.scope_id
-          and p.organization_id = r.organization_id
-        left join organization_members m on r.scope = 'member' and m.user_id = r.scope_id
-          and m.organization_id = r.organization_id
-        left join users u on u.id = m.user_id
-        where r.organization_id = ${organizationId} and r.period = ${query.period}
-          and r.start_date >= ${query.month + '-01'}::date
-          and r.start_date < ${query.month + '-01'}::date + interval '1 month'
-        order by case r.scope when 'organization' then 0 when 'project' then 1 else 2 end,
-          r.start_date, label, r.scope_id
-      `.execute(tx);
+        const output = breakdownOutput(query, options.facets);
+        const computed =
+          output === null
+            ? { rows: [], breakdown: [], facets: { models: [], accounts: [] } }
+            : await usageBreakdown(tx, organizationId, query, rates, output, options.facets);
+        const rows =
+          query.groupBy !== 'scope'
+            ? []
+            : hasUsageFilter(query)
+              ? computed.rows
+              : await rolledUpUsage(tx, organizationId, query, rates);
+        const plans =
+          query.groupBy === 'account'
+            ? await accountPlans(tx, organizationId, user.id, [
+                ...new Set(computed.breakdown.flatMap(({ accountId }) => accountId ?? [])),
+              ])
+            : [];
         const active = await activeBudgetUsage(tx, organizationId);
         const targets = await budgetTargets(tx, organizationId);
         return {
           rates,
+          groupBy: query.groupBy,
           rows,
+          breakdown: computed.breakdown,
+          plans,
+          facets: computed.facets,
           targets: targets.map(({ scope, id, label }) => {
             const counts =
               scope === 'organization'
@@ -187,6 +211,34 @@ export class BudgetsService {
       });
     });
   }
+}
+
+async function rolledUpUsage(
+  db: DbOrTx,
+  organizationId: string,
+  query: BudgetUsageQuery,
+  rates: BudgetRates | null,
+): Promise<BudgetUsage['rows']> {
+  const { rows } = await sql<BudgetUsage['rows'][number]>`
+    select r.start_date::text as date, r.scope, r.scope_id as id,
+      case r.scope when 'organization' then org.name
+        when 'project' then p.name else u.email end as label,
+      r.input_tokens::text as "inputTokens", r.output_tokens::text as "outputTokens",
+      r.turns::text, r.requests::text, ${estimatedCost(rates)} as "estimatedUsd"
+    from budget_usage_rollups r
+    join organizations org on org.id = r.organization_id
+    left join projects p on r.scope = 'project' and p.id = r.scope_id
+      and p.organization_id = r.organization_id
+    left join organization_members m on r.scope = 'member' and m.user_id = r.scope_id
+      and m.organization_id = r.organization_id
+    left join users u on u.id = m.user_id
+    where r.organization_id = ${organizationId} and r.period = ${query.period}
+      and r.start_date >= ${query.month + '-01'}::date
+      and r.start_date < ${query.month + '-01'}::date + interval '1 month'
+    order by case r.scope when 'organization' then 0 when 'project' then 1 else 2 end,
+      r.start_date, label, r.scope_id
+  `.execute(db);
+  return rows;
 }
 
 async function storedBudgets(db: DbOrTx, organizationId: string): Promise<StoredBudget[]> {

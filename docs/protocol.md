@@ -2026,6 +2026,37 @@ credential sign-in sandboxes do not belong to an organization.
 | `GET /api/organizations/:id/usage/export`                 | Same filters                                                    | CSV with the day or month, scope, ID, label, tokens, turns, gateway requests and estimated USD      |
 | `PUT /api/organizations/:id/usage/limits/:scope/:scopeId` | `UpdateBudget`                                                  | 204; writes `budget.update` to the organization's audit log                                         |
 
+Both `GET` routes also take an optional `groupBy=scope|model|account`
+(default `scope`, the report above) and the filters `projectId`, `memberId`
+(the session owner), `model` (exact name) and `accountId` (an agent account,
+or `none` for usage without one). `budgetUsageSearch` builds the query.
+
+- `scope` fills `rows`. Unfiltered, it reads the rollups budgets enforce;
+  with a filter it is computed from the retained sources, like the other
+  groupings.
+- `model` and `account` fill `breakdown` and leave `rows` empty. The sources
+  are completed turns the driver reported (unless the gateway measured that
+  turn: marked `usageSource: gateway`, or for an older runner's unmarked turn,
+  a metered request inside it, as budget accounting counts it) and model
+  gateway requests. A turn takes its session's current model;
+  a request takes the model the vendor answered with. An account row shows
+  the account's label, agent and provider, never its credential or the
+  identity its CLI signed in with. Usage without an account is one row per
+  driver.
+- `account` also fills `plans`: the last usage meters (`UsageMeter`) and plan
+  label recorded for each listed account the viewer may see, the
+  organization's own accounts and the viewer's personal ones.
+- `facets` lists the models and accounts with usage in the month, whatever
+  the filters, for the filter menus.
+- The export follows the grouping and filters: `scope` keeps the columns
+  above; `model` writes the date, model and counters; `account` writes the
+  date, account ID, label, agent, provider and counters.
+
+The grouping and filters need `budgets.read` like the rest of the report: a
+member without it gets 403 for every grouping and export. Sources removed by
+retention, or with their session, no longer count in computed reports, which
+can therefore show less than the rollups.
+
 `scope` is `organization`, `project` or `member`. For `organization`, both IDs
 must name the same organization. Limits are replaced for one scope at a time.
 A null limit is unlimited. A zero concurrency quota closes that scope to new
