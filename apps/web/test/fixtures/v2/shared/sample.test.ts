@@ -251,7 +251,7 @@ describe('V2 fixtures', () => {
       },
     );
     const emails = text.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) ?? [];
-    expect(new Set(emails)).toEqual(new Set(['you@example.com']));
+    expect(new Set(emails)).toEqual(new Set(['you@example.com', 'teammate@example.test']));
     expect(text).not.toMatch(/\/Users\/|\/home\/|C:\\\\/);
     expect(text).toContain('~/code/cctf-2');
     expect(strings.filter((value) => value.includes(APP_DISPLAY_NAME))).toEqual([]);
