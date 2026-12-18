@@ -36,7 +36,7 @@ export class BudgetsController {
    * Reads the organization usage report and its editable targets.
    * @param user - Authenticated administrator.
    * @param id - Organization.
-   * @param query - Month and granularity.
+   * @param query - Month, granularity, grouping and filters.
    * @returns Consumption and limits.
    */
   @Get()
@@ -50,10 +50,10 @@ export class BudgetsController {
   }
 
   /**
-   * Exports the same organization report to CSV.
+   * Exports the same organization report to CSV, in the requested grouping and filters.
    * @param user - Authenticated administrator.
    * @param id - Organization.
-   * @param query - Month and granularity.
+   * @param query - Month, granularity, grouping and filters.
    * @returns Spreadsheet-safe CSV.
    */
   @Get('export')
@@ -65,28 +65,8 @@ export class BudgetsController {
     @Param('id') id: string,
     @Query() query: unknown,
   ): Promise<string> {
-    const { rows } = await this.budgets.report(user, id, parseInput(BudgetUsageQuerySchema, query));
-    const header =
-      'date,scope,id,label,input_tokens,output_tokens,turns,gateway_requests,estimated_usd';
-    return [
-      header,
-      ...rows.map((row) =>
-        [
-          row.date,
-          row.scope,
-          row.id,
-          row.label,
-          row.inputTokens,
-          row.outputTokens,
-          row.turns,
-          row.requests,
-          row.estimatedUsd,
-        ]
-          .map(csvCell)
-          .join(','),
-      ),
-      '',
-    ].join('\r\n');
+    const report = await this.budgets.report(user, id, parseInput(BudgetUsageQuerySchema, query));
+    return usageCsv(report);
   }
 
   /**
@@ -117,4 +97,49 @@ export class BudgetsController {
       this.audit.origin(request),
     );
   }
+}
+
+/**
+ * Renders a usage report's rows as spreadsheet-safe CSV.
+ *
+ * @remarks
+ * The `scope` grouping keeps the columns this export always had. The `model`
+ * and `account` groupings list the model, or the account's ID, label, agent
+ * and provider, before the same counters.
+ *
+ * @param report - The report, already filtered and grouped.
+ * @returns CSV text with CRLF line endings and a trailing line break.
+ */
+export function usageCsv(report: BudgetUsage): string {
+  const counters = 'input_tokens,output_tokens,turns,gateway_requests,estimated_usd';
+  const lines =
+    report.groupBy === 'scope'
+      ? [
+          `date,scope,id,label,${counters}`,
+          ...report.rows.map((row) => [row.date, row.scope, row.id, row.label, ...counts(row)]),
+        ]
+      : report.groupBy === 'model'
+        ? [
+            `date,model,${counters}`,
+            ...report.breakdown.map((row) => [row.date, row.model, ...counts(row)]),
+          ]
+        : [
+            `date,account_id,label,agent,provider,${counters}`,
+            ...report.breakdown.map((row) => [
+              row.date,
+              row.accountId,
+              row.label,
+              row.driver,
+              row.provider,
+              ...counts(row),
+            ]),
+          ];
+  return [
+    ...lines.map((line) => (typeof line === 'string' ? line : line.map(csvCell).join(','))),
+    '',
+  ].join('\r\n');
+}
+
+function counts(row: BudgetUsage['rows'][number] | BudgetUsage['breakdown'][number]) {
+  return [row.inputTokens, row.outputTokens, row.turns, row.requests, row.estimatedUsd];
 }
