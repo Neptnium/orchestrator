@@ -35,6 +35,8 @@ export interface SidebarSection {
   id: string;
   /** The block. Rendered in the desktop sidebar and in the mobile drawer. */
   Component: ComponentType;
+  /** Compact content for the collapsed desktop sidebar. */
+  RailComponent?: ComponentType;
 }
 
 /** An entry of the sidebar footer row (account, phone, settings). */

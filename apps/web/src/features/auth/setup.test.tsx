@@ -71,7 +71,10 @@ describe('first-run setup', () => {
     });
     expect(router.state.location.pathname).toBe('/setup');
     expect(document.title).toContain('Set up');
-    expect(hasText('Create the admin account')).toBe(true);
+    expect(hasText('Create the instance administrator account')).toBe(true);
+    expect(hasText('The first account on this server becomes the instance administrator.')).toBe(
+      true,
+    );
 
     submitSetup({ token: ` ${FIXTURE_SETUP_TOKEN}\n`, email: ' you@example.com ' });
     await waitFor(() => router.state.location.pathname === '/');
@@ -84,7 +87,7 @@ describe('first-run setup', () => {
     });
     // Logged in by the setup itself: no login request, the account is in the sidebar.
     expect(requests.some((request) => request.path === '/api/auth/login')).toBe(false);
-    await waitFor(() => named('nav button', 'Account actions'));
+    await waitFor(() => named('nav button', 'Account: you'));
   });
 
   it('shows the login page, not the setup page, once an account exists', async () => {
@@ -114,8 +117,8 @@ describe('first-run setup', () => {
     });
     offline = true;
     onlineManager.setOnline(false);
-    click(named<HTMLButtonElement>('button', 'Account actions')!);
-    click(named('[role="menuitem"]', 'Log out')!);
+    click(named<HTMLButtonElement>('button', 'Account: you')!);
+    click(named('[aria-label="Account"] button', 'Log out')!);
     await waitFor(() => router.state.location.pathname === '/login');
     await waitFor(() => named('button', 'Log in'));
   });

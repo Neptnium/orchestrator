@@ -210,10 +210,10 @@ function copyOfApp(n: number): SourceControlConnection {
 }
 
 describe('the entry point', () => {
-  it('shows "Instance settings" to admins, and opens the page from it', async () => {
+  it('opens Source control from the settings navigation for admins', async () => {
     const app = await renderApp({ route: '/' });
-    click(named<HTMLButtonElement>('button', 'Account actions')!);
-    click(named('[role="menuitem"]', 'Instance settings')!);
+    click(named<HTMLButtonElement>('nav button', 'Settings')!);
+    click(await waitFor(() => named('nav[aria-label="Settings sections"] a', 'Source control')));
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => document.querySelector('ul[aria-label="Connections"]'));
     const sections = document.querySelector('nav[aria-label="Settings sections"]');
@@ -230,13 +230,13 @@ describe('the entry point', () => {
       { id: account.id, email: account.email },
     ],
   ])('hides it from %s', async (_case, me) => {
-    await renderApp({
+    const { router } = await renderApp({
       route: '/',
       respond: (request) => (request.pathname === '/api/auth/me' ? json(200, me) : undefined),
     });
-    click(named<HTMLButtonElement>('button', 'Account actions')!);
-    expect(named('[role="menuitem"]', 'Log out')).not.toBeNull();
-    expect(named('[role="menuitem"]', 'Instance settings')).toBeNull();
+    click(named<HTMLButtonElement>('nav button', 'Settings')!);
+    await waitFor(() => router.state.location.pathname === '/settings');
+    expect(named('nav[aria-label="Settings sections"] a', 'Source control')).toBeNull();
   });
   it('is in the phone drawer, which closes on the way to the page', async () => {
     const app = await renderApp({ route: '/', mobile: true });
@@ -244,10 +244,17 @@ describe('the entry point', () => {
     const drawer = await waitFor(() =>
       document.querySelector('[role="dialog"][aria-label="Navigation"]'),
     );
-    click(named<HTMLButtonElement>('[aria-label="Navigation"] button', 'Account actions')!);
-    click(named('[role="menuitem"]', 'Instance settings')!);
+    click(named<HTMLButtonElement>('[aria-label="Navigation"] button', 'Settings')!);
+    await waitFor(() => app.router.state.location.pathname === '/settings');
+    await waitFor(() => !drawer.isConnected);
+    click(named<HTMLButtonElement>('button', 'Open navigation')!);
+    const sourceControl = await waitFor(() =>
+      named('nav[aria-label="Settings sections"] a', 'Source control'),
+    );
+    const settingsDrawer = sourceControl.closest('[role="dialog"]')!;
+    click(sourceControl);
     await waitFor(() => app.router.state.location.pathname === PAGE);
-    await waitFor(() => !drawer.isConnected || drawer.getAttribute('aria-hidden') === 'true');
+    await waitFor(() => !settingsDrawer.isConnected);
     await waitFor(() => document.querySelector('ul[aria-label="Connections"]'));
     expect(document.querySelector('h1')?.textContent).toBe('Settings');
   });

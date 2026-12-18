@@ -83,7 +83,6 @@ export function AuditLogPage({ search, onSearch }: AuditLogPageProps) {
     <InstanceSettingsLayout
       title="Audit log"
       groupTitle="Activity"
-      maxWidth={1120}
       description="Security-relevant activity, including sign-ins, settings changes, permission answers and automation activity. Retention follows the server’s audit policy."
     >
       <AuditLogContent search={search} onSearch={onSearch} />

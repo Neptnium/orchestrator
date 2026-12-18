@@ -6,7 +6,7 @@ import { matchSettings, useSettingsSections, type SettingsSection } from './sect
 import { useSettingsNavigation } from './settings-navigation';
 
 const NAV_ITEM =
-  'hov flex min-h-[34px] w-full flex-none items-center gap-2.5 rounded-nav px-2.5 text-ui text-ink-2 no-underline mobile:min-h-11';
+  'hov flex min-h-8 w-full flex-none items-center gap-2 rounded-nav px-2.5 text-secondary font-medium text-ink-2 no-underline mobile:min-h-11';
 
 /** The settings sidebar, placed in the navigation drawer on phones.
  * @returns The search, available sections and Back control.
@@ -66,7 +66,7 @@ export function SettingsNav() {
                   setQuery('');
                 }}
               >
-                <Icon name={icon} className="shrink-0" />
+                <Icon name={icon} size={14} className="shrink-0" />
                 <span className="clip">{name}</span>
               </Link>
             ))}
@@ -83,7 +83,7 @@ export function SettingsNav() {
           void navigate({ href: returnTo, replace: true });
         }}
       >
-        <Icon name="arrow-left" />
+        <Icon name="arrow-left" size={14} />
         Back
       </button>
     </nav>

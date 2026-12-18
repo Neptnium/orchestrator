@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
-import { click, cleanup } from '../../../test/dom';
+import { click, cleanup, focused, press } from '../../../test/dom';
 import { account, workerBySlug } from '../../../test/fixtures/v2';
+import { footerAccount } from '../../../test/fixtures/v2/auth/account';
 import { json } from '../../../test/fixtures/v2/responses';
 
 afterEach(() => {
@@ -107,33 +109,76 @@ describe('login', () => {
     const sidebar = document.querySelector('nav')!;
     expect(hasText('you', sidebar)).toBe(true);
     expect(hasText('you@example.com', sidebar)).toBe(false);
-    click(named<HTMLButtonElement>('button', 'Account actions')!);
-    click(named('[role="menuitem"]', 'Log out')!);
+    click(named<HTMLButtonElement>('button', 'Account: you')!);
+    click(named('[aria-label="Account"] button', 'Log out')!);
     await waitFor(() => router.state.location.pathname === '/login');
     expect(requests.some((request) => request.path === '/api/auth/logout')).toBe(true);
   });
 });
 
 describe('account footer', () => {
+  it.each(['desktop', 'rail', 'mobile'] as const)(
+    'shows account details and restores focus on dismissal (%s)',
+    async (mode) => {
+      const mobile = mode === 'mobile';
+      if (mode === 'rail') localStorage.setItem('shell.sidebarOpen', 'false');
+      await renderApp({ route: '/', mobile, mock: { organizationAccount: footerAccount } });
+      if (mobile) click(named('button', 'Open navigation')!);
+      const trigger = named<HTMLButtonElement>(
+        'nav button',
+        `Account: ${footerAccount.displayName!}`,
+      )!;
+      trigger.focus();
+      click(trigger);
+
+      const popup = await waitFor(() => named('[role="dialog"]', 'Account'));
+      const logOut = named('[aria-label="Account"] button', 'Log out')!;
+      expect(popup.querySelectorAll('button')).toHaveLength(1);
+      expect(popup.querySelector('hr')).not.toBeNull();
+      expect(popup.textContent).toContain(footerAccount.displayName);
+      expect(popup.textContent).toContain(footerAccount.email);
+      expect(popup.textContent).toContain('Platform Studio · Owner');
+      expect(logOut.classList.contains('text-red')).toBe(true);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(focused()).toBe(logOut);
+
+      press(logOut, 'Escape');
+      expect(popup.isConnected).toBe(false);
+      expect(focused()).toBe(trigger);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      if (mobile) expect(named('[role="dialog"]', 'Navigation')).not.toBeNull();
+
+      click(trigger);
+      const surface = mobile
+        ? named('[role="dialog"]', 'Navigation')!
+        : document.querySelector('main')!;
+      act(() => {
+        surface.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      });
+      expect(named('[role="dialog"]', 'Account')).toBeNull();
+      expect(focused()).toBe(trigger);
+    },
+  );
+
   it('uses the email local part for the name and initial with a stable avatar color', async () => {
     const me = { ...account, email: 'ada.lovelace@example.com' };
     const respond = ({ pathname }: { pathname: string }) =>
       pathname === '/api/auth/me' ? json(200, me) : undefined;
 
     await renderApp({ route: '/', respond });
-    const footer = named('nav button', 'Account actions')!.parentElement!;
-    expect(footer.querySelectorAll('button')).toHaveLength(1);
-    expect(footer.querySelector('a')).toBeNull();
+    const trigger = named('nav button', 'Account: ada.lovelace')!;
+    const footer = trigger.parentElement!;
+    expect(named('nav button', 'Settings')).not.toBeNull();
     expect(hasText('ada.lovelace', footer)).toBe(true);
     expect(footer.outerHTML).not.toContain(me.email);
 
-    const avatar = footer.firstElementChild!;
+    const avatar = trigger.firstElementChild!;
     expect(avatar.textContent).toBe('A');
     expect(avatar.className).toMatch(/bg-(blue|pink|orange|green|red|violet)/);
     cleanup();
 
     await renderApp({ route: '/', respond });
-    const restored = named('nav button', 'Account actions')!.parentElement!.firstElementChild!;
+    const restored = named('nav button', 'Account: ada.lovelace')!.firstElementChild!;
     expect(restored.className).toBe(avatar.className);
   });
 });

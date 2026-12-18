@@ -80,7 +80,6 @@ export function OrganizationSettings({
         }[section]
       }
       description={description}
-      maxWidth={section === 'usage' ? 1120 : 860}
     >
       {organization == null ? null : section === 'general' ? (
         <>
