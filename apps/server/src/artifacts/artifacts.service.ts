@@ -14,6 +14,8 @@ import {
   MAX_ARTIFACT_BYTES,
   MAX_ARTIFACTS_PER_SESSION,
   type Artifact,
+  type ArtifactCatalogPage,
+  type ArtifactCatalogQuerySchema,
   type ArtifactListQuerySchema,
   type ArtifactPage,
   type ArtifactUploadError,
@@ -94,7 +96,7 @@ async function* verifiedBytes(
   if (hash.digest('hex') !== sha256) throw uploadError('digest_mismatch');
 }
 
-/** Stores uploaded artifacts and reads them within their session owner's scope. */
+/** Stores uploaded artifacts and reads them within the caller's session access. */
 @Injectable()
 export class ArtifactsService {
   constructor(
@@ -190,6 +192,68 @@ export class ArtifactsService {
       if (error instanceof HttpException) throw error;
       throw uploadError('internal');
     }
+  }
+
+  /**
+   * Reads a catalog page using the current session read predicate before paging.
+   * @param userId - Authenticated caller.
+   * @param organizationId - Deployment organization, or null for personal sessions only.
+   * @param query - Catalog filters and continuation.
+   * @returns Accessible metadata with source labels and the next cursor.
+   */
+  async catalog(
+    userId: string,
+    organizationId: string | null,
+    query: z.output<typeof ArtifactCatalogQuerySchema>,
+  ): Promise<ArtifactCatalogPage> {
+    let visible = this.owned(userId, organizationId).where('artifacts.deleted_at', 'is', null);
+    if (query.projectId === 'none') visible = visible.where('sessions.project_id', 'is', null);
+    else if (query.projectId !== undefined)
+      visible = visible.where('sessions.project_id', '=', query.projectId);
+    if (query.sessionId !== undefined)
+      visible = visible.where('artifacts.session_id', '=', query.sessionId);
+    if (query.name !== undefined)
+      visible = visible.where(
+        sql<boolean>`strpos(lower(artifacts.name), lower(${query.name})) > 0`,
+      );
+    if (query.mediaType?.endsWith('/*')) {
+      visible = visible.where(
+        sql<boolean>`starts_with(artifacts.media_type, ${query.mediaType.slice(0, -1)})`,
+      );
+    } else if (query.mediaType !== undefined) {
+      visible = visible.where('artifacts.media_type', '=', query.mediaType);
+    }
+    if (query.before !== undefined) {
+      const [timestamp, id] = query.before.split(',');
+      visible = visible.where(
+        sql<boolean>`(artifacts.created_at, artifacts.id) < (${timestamp}::timestamptz, ${id}::uuid)`,
+      );
+    }
+    const rows = await visible
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .selectAll('artifacts')
+      .select([
+        'sessions.project_id',
+        'projects.name as project_name',
+        sql<string>`coalesce(sessions.title, sessions.name)`.as('session_name'),
+        sql<string>`to_char(artifacts.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as(
+          'cursor_timestamp',
+        ),
+      ])
+      .orderBy('artifacts.created_at', 'desc')
+      .orderBy('artifacts.id', 'desc')
+      .limit(query.limit + 1)
+      .execute();
+    const page = rows.slice(0, query.limit);
+    const last = page.at(-1);
+    return {
+      artifacts: page.map((row) => ({
+        ...toArtifact(row),
+        sessionName: row.session_name,
+        projectName: row.project_name,
+      })),
+      nextCursor: rows.length > query.limit && last ? `${last.cursor_timestamp},${last.id}` : null,
+    };
   }
 
   /**

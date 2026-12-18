@@ -194,6 +194,16 @@ export function usePaletteItems(): PaletteItems {
 
     // Navigation.
     list.push({
+      id: 'nav:artifact-catalog',
+      group: 'navigation',
+      title: 'Go to Artifacts',
+      keywords: ['reports', 'screenshots', 'files'],
+      icon: 'artifacts',
+      run: () => {
+        void navigate({ to: '/artifact-catalog', search: {} });
+      },
+    });
+    list.push({
       id: 'nav:home',
       group: 'navigation',
       title: 'Home',

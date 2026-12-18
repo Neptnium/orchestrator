@@ -3,14 +3,17 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { dirname, join } from 'node:path';
 import {
+  ARTIFACT_CATALOG_PATH,
   MAX_ARTIFACT_BYTES,
   MAX_ARTIFACTS_PER_SESSION,
   ArtifactPageSchema,
+  ArtifactCatalogPageSchema,
   ArtifactSchema,
   ArtifactUploadErrorSchema,
   artifactBlobKey,
   runnerArtifactUploadPath,
   type Artifact,
+  type Me,
   type ArtifactUploadErrorCode,
   type Project,
   type SessionDetail,
@@ -149,6 +152,105 @@ function expectError(
 function key(artifact: Artifact) {
   return artifactBlobKey(artifact.sessionId, artifact.id);
 }
+
+it('pages visible artifacts across projects and filters on the stored metadata', async () => {
+  const [project, secondProject] = await Promise.all(
+    ['Rendering notes', 'Weather data'].map((name, index) =>
+      api.json<Project>('POST', '/api/projects', {
+        name,
+        repoUrl: `https://example.com/catalog/${index}.git`,
+        visibility: 'private',
+      }),
+    ),
+  );
+  if (!project?.organizationId || !secondProject) throw new Error('Expected catalog projects');
+  const [rendering, weather, personal] = await Promise.all([
+    session(project.id),
+    session(secondProject.id),
+    session(),
+  ]);
+  const [image, html, notes] = await Promise.all(
+    (
+      [
+        [weather, 'ac1_% screenshot.png', 'image/png'],
+        [rendering, 'ac1_% report.html', 'text/html'],
+        [personal, 'ac1_ notes.md', 'text/markdown'],
+      ] as const
+    ).map(async ([worker, name, mediaType], index) => {
+      const { body } = await upload(worker.session.id, worker.token, { name, mediaType });
+      const artifact = ArtifactSchema.parse(body);
+      await db
+        .updateTable('artifacts')
+        .set({ created_at: `2026-12-17T14:00:00.00000${3 - index}Z` })
+        .where('id', '=', artifact.id)
+        .execute();
+      return artifact;
+    }),
+  );
+  if (!image || !html || !notes) throw new Error('Expected catalog artifacts');
+  const catalog = async (client: ApiClient, filters: Record<string, string> = {}) =>
+    ArtifactCatalogPageSchema.parse(
+      await client.json(
+        'GET',
+        `${ARTIFACT_CATALOG_PATH}?${new URLSearchParams({ name: 'AC1_', ...filters }).toString()}`,
+      ),
+    );
+  const ids = (page: Awaited<ReturnType<typeof catalog>>) => page.artifacts.map(({ id }) => id);
+
+  const first = await catalog(api, { limit: '1' });
+  expect(first.artifacts).toMatchObject([
+    { id: image.id, projectName: secondProject.name, sessionName: weather.session.name },
+  ]);
+  expect(first.nextCursor).toBe(`2026-12-17T14:00:00.000003Z,${image.id}`);
+  const second = await catalog(api, { limit: '1', before: first.nextCursor ?? '' });
+  expect(ids(second)).toEqual([html.id]);
+  const last = await catalog(api, { limit: '1', before: second.nextCursor ?? '' });
+  expect(ids(last)).toEqual([notes.id]);
+  expect(last.nextCursor).toBeNull();
+  expect(
+    ids(await catalog(api, { projectId: project.id, sessionId: rendering.session.id })),
+  ).toEqual([html.id]);
+  expect(ids(await catalog(api, { projectId: 'none' }))).toEqual([notes.id]);
+  expect(ids(await catalog(api, { name: 'AC1_%', mediaType: 'image/*' }))).toEqual([image.id]);
+  expect(ids(await catalog(api, { mediaType: 'text/html' }))).toEqual([html.id]);
+  expect(ids(await catalog(api, { name: 'AC1_%' }))).toEqual([image.id, html.id]);
+
+  const owner = await api.json<Me>('GET', '/api/auth/me');
+  const guest = await other.json<Me>('GET', '/api/auth/me');
+  expect(await catalog(other, { projectId: project.id, limit: '1' })).toEqual({
+    artifacts: [],
+    nextCursor: null,
+  });
+  await db
+    .insertInto('project_members')
+    .values({
+      project_id: project.id,
+      organization_id: project.organizationId,
+      user_id: guest.id,
+      added_by: owner.id,
+    })
+    .execute();
+  expect(ids(await catalog(other, { limit: '1' }))).toEqual([html.id]);
+  expect((await catalog(other, { limit: '1' })).nextCursor).toBeNull();
+
+  await db
+    .insertInto('session_collaborators')
+    .values({
+      session_id: personal.session.id,
+      user_id: guest.id,
+      added_by: owner.id,
+    })
+    .execute();
+  expect(ids(await catalog(other))).toEqual([html.id, notes.id]);
+  await db.deleteFrom('project_members').where('project_id', '=', project.id).execute();
+  expect(ids(await catalog(other))).toEqual([notes.id]);
+  expect(ids(await catalog(other, { sessionId: rendering.session.id }))).toEqual([]);
+  await db
+    .deleteFrom('session_collaborators')
+    .where('session_id', '=', personal.session.id)
+    .execute();
+  expect(await catalog(other)).toEqual({ artifacts: [], nextCursor: null });
+});
 
 it('streams bytes, deduplicates concurrent retries, and lists before an event arrives', async () => {
   const project = await api.json<Project>('POST', '/api/projects', {

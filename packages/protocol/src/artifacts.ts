@@ -116,6 +116,60 @@ export const ArtifactPageSchema = z.object({
 /** A page of artifacts. */
 export type ArtifactPage = z.infer<typeof ArtifactPageSchema>;
 
+/** A catalog cursor preserves the database timestamp precision and breaks ties by id. */
+const catalogCursorSchema = z
+  .string()
+  .max(80)
+  .refine((value) => {
+    const [timestamp, id, extra] = value.split(',');
+    return (
+      extra === undefined &&
+      timestamp !== undefined &&
+      !timestamp.startsWith('0000-') &&
+      TimestampSchema.safeParse(timestamp).success &&
+      IdSchema.safeParse(id).success
+    );
+  }, 'Invalid artifact catalog cursor');
+
+/** Filters for the catalog in the current organization and readable personal sessions. */
+export const ArtifactCatalogQuerySchema = ArtifactListQuerySchema.pick({
+  projectId: true,
+  sessionId: true,
+  limit: true,
+}).extend({
+  before: catalogCursorSchema.optional(),
+  /** Literal case-insensitive substring of the artifact's filename. */
+  name: z.string().trim().min(1).max(MAX_ARTIFACT_NAME_LENGTH).optional(),
+  /** An exact media type or a family such as image/*. */
+  mediaType: z
+    .union([
+      MediaTypeSchema,
+      z
+        .string()
+        .max(255)
+        .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]*\/\*$/),
+    ])
+    .optional(),
+});
+
+/** A readable artifact and its producing session and project labels. */
+export const CatalogArtifactSchema = ArtifactSchema.extend({
+  sessionName: z.string(),
+  projectName: z.string().nullable(),
+});
+
+/** An artifact and the source labels shown in the catalog. */
+export type CatalogArtifact = z.infer<typeof CatalogArtifactSchema>;
+
+/** A newest-first catalog page with a continuation only when more visible rows exist. */
+export const ArtifactCatalogPageSchema = z.object({
+  artifacts: CatalogArtifactSchema.array().max(MAX_ARTIFACT_PAGE_SIZE),
+  nextCursor: catalogCursorSchema.nullable(),
+});
+
+/** A page of the artifact catalog. */
+export type ArtifactCatalogPage = z.infer<typeof ArtifactCatalogPageSchema>;
+
 /**
  * Builds the `Content-Disposition` of an artifact download.
  *

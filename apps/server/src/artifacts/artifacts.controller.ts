@@ -2,6 +2,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   Inject,
   Param,
@@ -13,6 +14,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import {
+  ArtifactCatalogQuerySchema,
   ArtifactListQuerySchema,
   ArtifactUploadQuerySchema,
   artifactContentDisposition,
@@ -25,7 +27,7 @@ import { parseInput } from '../common/validation.js';
 import { selectedOrganization } from '../organizations/organization-access.js';
 import { ArtifactsService } from './artifacts.service.js';
 
-/** Runner artifact upload and owner-scoped artifact routes. */
+/** Runner artifact upload and session-scoped artifact reads and downloads. */
 @Controller('api')
 export class ArtifactsController {
   constructor(@Inject(ArtifactsService) private readonly artifacts: ArtifactsService) {}
@@ -66,6 +68,22 @@ export class ArtifactsController {
   }
 
   /**
+   * Lists readable artifacts across today's organization and personal sessions.
+   * @param user - Authenticated caller.
+   * @param query - Catalog filters and paging.
+   * @returns A catalog page.
+   */
+  @Get('artifact-catalog')
+  @Header('Cache-Control', 'private, no-store')
+  catalog(@CurrentUser() user: Me, @Query() query: unknown) {
+    return this.artifacts.catalog(
+      user.id,
+      selectedOrganization(user),
+      parseInput(ArtifactCatalogQuerySchema, query),
+    );
+  }
+
+  /**
    * Lists the user's artifacts.
    * @param user - Authenticated owner.
    * @param query - Optional filters and paging.
@@ -99,6 +117,7 @@ export class ArtifactsController {
    * @returns An attachment stream.
    */
   @Get('artifacts/:id/content')
+  @Header('Cache-Control', 'private, no-store')
   async content(
     @CurrentUser() user: Me,
     @Param('id') id: string,

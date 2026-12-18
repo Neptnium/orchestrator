@@ -61,6 +61,9 @@ import { SandboxSharingSchema, ShareSandboxWithSessionSchema } from './shared-sa
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
 import { WorkspaceErrorCodeSchema } from './workspace.js';
 
+/** URL of the signed-in artifact catalog API. */
+export const ARTIFACT_CATALOG_PATH = '/api/artifact-catalog';
+
 /*
  * REST API request and response bodies. All routes live under `/api`.
  *
