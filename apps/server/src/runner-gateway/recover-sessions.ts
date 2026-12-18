@@ -1,4 +1,5 @@
 import {
+  AgentDriverIdSchema,
   isTerminalSessionStatus,
   RecoveryBranchStateSchema,
   RunnerCommandSchema,
@@ -11,6 +12,8 @@ import type { JobsService } from '../jobs/jobs.service.js';
 import { readRestartContext } from '../orchestrator/restart-context.js';
 import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 import type { CommandsService } from '../sessions/commands.service.js';
+import { openHandoff } from '../sessions/handoff/fence.js';
+import { recoverHandoffCommands } from '../sessions/handoff/recovery.js';
 
 const WORKSPACE_UNAVAILABLE =
   'The runner lost its buffer and could not verify the sandbox workspace. Saved history is available. Start or restart a session to continue.';
@@ -130,6 +133,7 @@ async function recoverSession(
   const {
     commandId: _commandId,
     conversationContext: _oldContext,
+    handoffPauseId: _oldPause,
     recoveryBranch: _oldBranch,
     ...body
   } = attach.data;
@@ -150,8 +154,11 @@ async function recoverSession(
   const recoveryBranch = RecoveryBranchStateSchema.safeParse(branch);
   const conversationContext =
     session.role === 'orchestrator' ? await readRestartContext(tx, id) : undefined;
+  const handoff = await openHandoff(tx, id);
   await commands.enqueue(tx, sandboxId, {
     ...body,
+    driver: AgentDriverIdSchema.parse(session.driver),
+    ...(handoff === undefined ? {} : { handoffPauseId: handoff.id }),
     model: session.model,
     effort: session.effort,
     approvalMode: session.approval_mode,
@@ -160,5 +167,6 @@ async function recoverSession(
     nextSeq: (marker?.seq ?? lastStoredSeq) + 1,
     recovery: true,
   });
+  if (handoff !== undefined) await recoverHandoffCommands(tx, commands, sandboxId, handoff);
   return true;
 }

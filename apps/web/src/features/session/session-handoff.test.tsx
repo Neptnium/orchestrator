@@ -7,6 +7,8 @@ import { cleanup, click } from '../../../test/dom';
 import { makeEvent } from '../../../test/fixtures';
 import { account, fixtureId, sessionDetail, workerBySlug } from '../../../test/fixtures/v2';
 import { json } from '../../../test/fixtures/v2/responses';
+import { receivedHandoff, sentHandoff } from '../../../test/fixtures/v2/session/handoff/fixtures';
+import { agentAccountsSample } from '../agent-accounts/fixtures';
 
 const fixture = workerBySlug('elf-run');
 const session = { ...sessionDetail(fixture), status: 'ready' as const, ownerId: account.id };
@@ -34,12 +36,11 @@ it('shows only server-eligible teammates and submits the selected receiver with 
     respond: ({ method, pathname }) => {
       if (pathname === `/api${source}`) return json(200, session);
       if (method === 'GET' && pathname === `${api}/receivers`) return json(200, [receiver]);
-      if (method === 'POST' && pathname === `${api}/transfer`)
-        return json(202, { commandId: fixtureId(92, 3) });
+      if (method === 'POST' && pathname === `${api}/transfer`) return json(202, sentHandoff);
       return undefined;
     },
   });
-  await choose('Transfer to a teammate');
+  await choose('Hand off to a teammate');
   const select = await waitFor(() =>
     named<HTMLOptionElement>('option', receiver.email)?.closest('select'),
   );
@@ -52,7 +53,7 @@ it('shows only server-eligible teammates and submits the selected receiver with 
     document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!,
     'Please run the checks.',
   );
-  click(named<HTMLButtonElement>('button', 'Transfer session')!);
+  click(named<HTMLButtonElement>('button', 'Request handoff')!);
   await waitFor(() =>
     requests.find(({ method, path }) => method === 'POST' && path === `${api}/transfer`),
   );
@@ -60,6 +61,101 @@ it('shows only server-eligible teammates and submits the selected receiver with 
     receiverId: receiver.id,
     note: 'Please run the checks.',
   });
+  expect(await waitFor(() => named('button', 'Cancel handoff'))).toBeTruthy();
+});
+
+it('shows the received invitation and gives the recipient a way to connect an account', async () => {
+  await renderApp({
+    route: source,
+    mock: { agentAccounts: { ...agentAccountsSample, accounts: [] } },
+    streams: { [session.id]: { status: session, events: [] } },
+    respond: ({ pathname }) => {
+      if (pathname === `/api${source}`) return json(200, session);
+      if (pathname === `${api}/request`) return json(200, { request: receivedHandoff });
+      return undefined;
+    },
+  });
+  expect(await waitFor(() => named('section', 'Session handoff'))).toBeTruthy();
+  const accept = await waitFor(() => named<HTMLButtonElement>('button', 'Accept'));
+  accept.focus();
+  click(accept);
+  const connect = await waitFor(() => named<HTMLAnchorElement>('a', 'connect one in Settings'));
+  expect(connect.closest('[role="dialog"]')?.textContent).toContain(
+    'You don’t have a connected Claude Code account',
+  );
+  expect(connect.getAttribute('href')).toBe('/settings/agent-accounts');
+  expect(named<HTMLButtonElement>('button', 'Accept handoff')?.disabled).toBe(true);
+  click(named<HTMLButtonElement>('button', 'Cancel')!);
+  expect(document.activeElement).toBe(named('button', 'Accept'));
+});
+
+it('accepts a handoff with another connected agent and keeps showing the credential barrier', async () => {
+  const { requests } = await renderApp({
+    route: source,
+    streams: { [session.id]: { status: session, events: [] } },
+    respond: ({ method, pathname }) => {
+      if (pathname === `/api${source}`) return json(200, session);
+      if (pathname === `${api}/request`)
+        return json(200, { request: { ...receivedHandoff, driver: 'codex' } });
+      if (method === 'POST' && pathname === `${api}/accept`)
+        return json(202, { ...receivedHandoff, state: 'accepted' });
+      return undefined;
+    },
+  });
+  click(await waitFor(() => named<HTMLButtonElement>('button', 'Accept')));
+  const choice = await waitFor(() =>
+    document.querySelector<HTMLOptionElement>('[role="dialog"] option[value]:not([value=""])'),
+  );
+  const select = choice.closest('select')!;
+  act(() => {
+    select.value = choice.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  click(
+    await waitFor(() => {
+      const accept = named<HTMLButtonElement>('button', 'Accept handoff');
+      return accept?.disabled === false ? accept : undefined;
+    }),
+  );
+  const call = await waitFor(() =>
+    requests.find(({ method, path }) => method === 'POST' && path === `${api}/accept`),
+  );
+  expect(call.body).toEqual({
+    handoffId: receivedHandoff.handoffId,
+    agentAccountId: choice.value,
+    driver: 'claude-code',
+    model: null,
+  });
+  await waitFor(
+    () =>
+      document.querySelector('[role="status"]')?.textContent?.includes('Switching') ||
+      Array.from(document.querySelectorAll('[role="status"]')).find(
+        (el) => el.textContent === 'Switching session accounts',
+      ),
+  );
+});
+
+it('can decline before the runner confirms its pause', async () => {
+  const { requests } = await renderApp({
+    route: source,
+    streams: { [session.id]: { status: session, events: [] } },
+    respond: ({ method, pathname }) => {
+      if (pathname === `/api${source}`) return json(200, session);
+      if (pathname === `${api}/request`)
+        return json(200, { request: { ...receivedHandoff, paused: false } });
+      if (method === 'POST' && pathname === `${api}/decline`)
+        return json(202, { ...receivedHandoff, state: 'declined' });
+      return undefined;
+    },
+  });
+  const accept = await waitFor(() => named<HTMLButtonElement>('button', 'Accept'));
+  expect(accept.disabled).toBe(true);
+  click(named<HTMLButtonElement>('button', 'Decline')!);
+  expect(
+    await waitFor(() =>
+      requests.find(({ method, path }) => method === 'POST' && path === `${api}/decline`),
+    ),
+  ).toMatchObject({ body: { handoffId: receivedHandoff.handoffId } });
 });
 
 it('requests a draft, submits the edited handoff note, and links to the successor', async () => {

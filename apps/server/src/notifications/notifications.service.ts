@@ -41,6 +41,8 @@ type NotificationSession = Pick<SessionRow, 'owner_id' | 'name' | 'title' | 'pro
 /** A trigger from an owning session. The recipient is looked up in Postgres. */
 export interface RaiseNotification {
   sessionId: string;
+  /** Recipient of a handoff invitation before they become the session owner. */
+  recipientId?: string;
   /** Stable identifier of the occurrence, scoped to the recipient and type. */
   dedupeKey: string;
   /**
@@ -92,11 +94,15 @@ export class NotificationsService {
     const insert = async (writing: Tx) => {
       const session = await writing
         .selectFrom('sessions as session')
-        .innerJoin('users as owner', 'owner.id', 'session.owner_id')
+        .innerJoin('users as owner', (join) =>
+          input.recipientId === undefined
+            ? join.onRef('owner.id', '=', 'session.owner_id')
+            : join.on('owner.id', '=', input.recipientId),
+        )
         .leftJoin('projects as project', 'project.id', 'session.project_id')
         .select([
           'session.id',
-          'session.owner_id',
+          'owner.id as owner_id',
           'session.name',
           'session.title',
           'project.id as project_id',
@@ -104,9 +110,7 @@ export class NotificationsService {
         ])
         .where('session.id', '=', input.sessionId)
         .where('owner.disabled_at', 'is', null)
-        .where((eb) =>
-          projectReferenceMembership(eb.ref('session.owner_id'), eb.ref('session.project_id')),
-        )
+        .where((eb) => projectReferenceMembership(eb.ref('owner.id'), eb.ref('session.project_id')))
         .forShare('session')
         .executeTakeFirst();
       if (session === undefined) return null;

@@ -410,6 +410,7 @@ describe('capabilities', () => {
       'artifacts',
       'automation.prompts',
       'session.transfer',
+      'session.handoff',
       'command.receipts',
       'agent_credential.fetch',
       'model_gateway',

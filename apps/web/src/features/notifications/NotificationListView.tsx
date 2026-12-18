@@ -27,6 +27,7 @@ const icons = {
   budget_threshold: 'bell',
   resource_requested: 'bell',
   session_transferred: 'arrow-right',
+  session_handoff_requested: 'arrow-right',
 } satisfies Record<Notification['type'], IconName>;
 
 const tone = {

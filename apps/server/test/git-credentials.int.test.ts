@@ -871,19 +871,35 @@ describe('git credentials on a server with a GitHub App', () => {
     }
   });
 
-  it('revokes a GitHub credential when its session is handed off', async () => {
-    const { member } = await addMember();
+  it('revokes the GitHub credential at request time and fences the old connection after acceptance', async () => {
+    const { member, client } = await addMember();
     const from = await worker('handoff GitHub credentials');
     const runner = new FakeRunner(server.url, from.sandboxId, from.runnerToken);
     try {
-      await runner.connect([], ['session.transfer', 'git.branches']);
+      await runner.connect([], ['session.handoff', 'git.branches']);
       const attach = await runner.nextCommand('session.attach');
       await runner.emit(from.session.id, attach.nextSeq, READY);
       const issued = GitCredentialResponseSchema.parse((await credential(from)).body);
-      await api.json('POST', `/api/sessions/${from.session.id}/handoff/transfer`, {
+      const path = `/api/sessions/${from.session.id}/handoff`;
+      const { handoffId } = await api.json<{ handoffId: string }>('POST', `${path}/transfer`, {
         receiverId: member.id,
       });
       await expectRevoked(issued, 'session_transferred');
+      expect((await credential(from, { operation: 'fetch' })).body).toMatchObject({
+        code: 'forbidden',
+      });
+      const pause = await runner.nextCommand('session.handoff');
+      await runner.emit(from.session.id, attach.nextSeq + READY.length, [
+        { type: 'session.handoff', payload: { ...pause.transition, commandId: pause.commandId } },
+      ]);
+      await client.json('POST', `${path}/accept`, { handoffId });
+      const accept = await runner.nextCommand('session.handoff');
+      await runner.emit(from.session.id, attach.nextSeq + READY.length + 1, [
+        { type: 'session.handoff', payload: { ...accept.transition, commandId: accept.commandId } },
+      ]);
+      expect((await credential(from, { operation: 'fetch' })).body).toMatchObject({
+        code: 'not_configured',
+      });
     } finally {
       await runner.close();
     }

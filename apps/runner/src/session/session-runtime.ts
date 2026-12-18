@@ -86,6 +86,7 @@ import {
 } from './event-bounds.js';
 import { admitTurn } from './turn-admission.js';
 import { agentInstructionsMarkdown, writeAgentInstructions } from './agent-instructions.js';
+import { removeHandoffCredentials } from './handoff-credentials.js';
 import { diffWorkspaceFiles, snapshotWorkspaceFiles } from './turn-files.js';
 import { rememberWorkspace } from '../store/workspace-recovery.js';
 import {
@@ -253,6 +254,7 @@ export class SessionRuntime {
   private storageError: string | null = null;
   /** Aborts workspace preparation and driver startup (detach, halt). */
   private readonly attachAbort = new AbortController();
+  private handoffAdmission = new AbortController();
   /** Aborts Cleanup and cues when the runtime halts, including during detach. */
   private readonly haltAbort = new AbortController();
   private readonly scripts: SessionScripts;
@@ -411,11 +413,13 @@ export class SessionRuntime {
       const written =
         pending.type === 'session.transferred'
           ? recovered.transferredCommandId === pending.payload.commandId
-          : pending.type === 'session.configured'
-            ? recovered.configuredCommandIds.has(pending.payload.commandId)
-            : pending.type === 'prompt.cancelled'
-              ? recovered.cancelledPromptIds.has(pending.payload.commandId)
-              : recovered.pullRequestCommandIds.has(pending.payload.commandId);
+          : pending.type === 'session.handoff'
+            ? recovered.handoffCommandId === pending.payload.commandId
+            : pending.type === 'session.configured'
+              ? recovered.configuredCommandIds.has(pending.payload.commandId)
+              : pending.type === 'prompt.cancelled'
+                ? recovered.cancelledPromptIds.has(pending.payload.commandId)
+                : recovered.pullRequestCommandIds.has(pending.payload.commandId);
       if (!written) await this.emit(pending);
     }
     state.pendingComposerEvent = undefined;
@@ -470,6 +474,15 @@ export class SessionRuntime {
       return;
     }
 
+    if (state.handoffPauseId !== undefined) {
+      const attemptId = this.deps.wakeAttemptId;
+      if (attemptId !== undefined) {
+        await this.emit({ type: 'session.resume_result', payload: { attemptId, error: null } });
+        this.reportedWake = true;
+      }
+      this.markReady();
+      return;
+    }
     this.deferredStart = true;
     if (!deferAgent || !state.attached || this.queue.length > 0) this.activate();
   }
@@ -518,7 +531,7 @@ export class SessionRuntime {
    * @returns A release callback, or null once the driver is quiescing.
    */
   beginLiveRequest(): (() => void) | null {
-    if (this.quiescing || this.halted) return null;
+    if (this.quiescing || this.halted || this.store.state.handoffPauseId !== undefined) return null;
     this.activate();
     this.liveRequests++;
     return () => {
@@ -536,7 +549,9 @@ export class SessionRuntime {
       !this.halted &&
       this.store.state.attached &&
       this.store.state.detached === null &&
-      (this.agent !== null || this.deferredStart) &&
+      (this.agent !== null ||
+        this.deferredStart ||
+        this.store.state.handoffPauseId !== undefined) &&
       this.queue.length === 0 &&
       this.loop === null &&
       this.turn === null &&
@@ -583,9 +598,13 @@ export class SessionRuntime {
   ): Promise<void> {
     const { state } = this.store;
     if (this.halted) return;
-    if (command.kind === 'session.detach') this.cancelDeferredStart();
+    if (command.kind === 'session.detach' || command.kind === 'session.handoff')
+      this.cancelDeferredStart();
     else this.activate();
     switch (command.kind) {
+      case 'session.handoff':
+        await this.applyHandoff(command, reply);
+        return;
       case 'session.transfer': {
         await this.ready;
         if (this.stopped()) {
@@ -615,8 +634,8 @@ export class SessionRuntime {
         return;
       }
       case 'session.prompt': {
-        if (state.detached) {
-          reply.reject('Session is detached');
+        if (state.detached || state.handoffPauseId !== undefined) {
+          reply.reject(state.detached ? 'Session is detached' : 'Session handoff is pending');
           return;
         }
         const prompt = {
@@ -1611,10 +1630,17 @@ export class SessionRuntime {
     cli?: 'github' | 'gitlab',
   ): Promise<ToolResponse> {
     const none: ToolResponse = { exitCode: 0, stdout: '', stderr: '' };
-    if (this.stopped() || (cli !== undefined && action !== 'get')) return none;
+    if (
+      this.stopped() ||
+      this.store.state.handoffPauseId !== undefined ||
+      (cli !== undefined && action !== 'get')
+    )
+      return none;
     const stdout = (await this.broker(repositoryId, cli)?.answer(action, input)) ?? '';
     // The session may have stopped while the server answered.
-    return this.stopped() ? none : { ...none, stdout };
+    return this.stopped() || this.store.state.handoffPauseId !== undefined
+      ? none
+      : { ...none, stdout };
   }
 
   /**
@@ -2052,11 +2078,89 @@ export class SessionRuntime {
     await Promise.all([reported, this.closeAgent()]);
   }
 
+  private async applyHandoff(
+    command: Extract<RunnerCommand, { kind: 'session.handoff' }>,
+    reply: CommandReply,
+  ): Promise<void> {
+    const { state } = this.store;
+    const { commandId, transition, selection, conversationContext } = command;
+    if (state.detached || this.halted) {
+      reply.reject('Session is detached');
+      return;
+    }
+    if (transition.action === 'requested') {
+      state.handoffPauseId = transition.handoffId;
+      this.handoffAdmission.abort();
+      this.turn?.controller.abort();
+      this.cue?.abort.abort();
+      this.settlePullRequests({ kind: 'stopped' });
+      this.clearCredentials();
+      await this.store.save();
+      await this.ready;
+      await this.loop;
+      await this.cue?.finished;
+      await this.closeAgent();
+      this.agentCredential = null;
+      await this.deps.browser?.sessionClosing();
+      await this.cancelQueuedPrompts('handoff');
+      state.queuedPrompts = [];
+      this.queue.length = 0;
+    } else {
+      if (state.handoffPauseId !== transition.handoffId) {
+        reply.reject('The session is paused for a different handoff');
+        return;
+      }
+      this.clearCredentials();
+      if (transition.action === 'accepted') {
+        if (selection === undefined) {
+          reply.reject('Handoff requires an agent selection');
+          return;
+        }
+        await removeHandoffCredentials(this.store.dir, this.deps.dataDir);
+        state.session.driver = selection.driver;
+        state.session.model = selection.model;
+        state.session.effort = null;
+        // Native conversation ids may live in the sender's login home.
+        // The server provides the durable conversation instead.
+        delete state.driverConversationId;
+        if (conversationContext === undefined) delete state.session.conversationContext;
+        else state.session.conversationContext = conversationContext;
+        this.contextDelivered = false;
+        this.lastModelReport = null;
+      }
+      this.agentFailure = null;
+      this.projectEnvironment ??= await this.loadProjectEnvironment(this.attachAbort.signal);
+      const workdir = state.session.workdir ?? workspaceRoot(this.deps.dataDir);
+      if (!(await this.prepareAgentCredential()) || !(await this.startAgent(workdir))) {
+        reply.reject('Could not start the agent with the selected account');
+        return;
+      }
+      if (state.session.recoveredWorkspace === true) {
+        await this.emit({
+          type: 'session.ready',
+          payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
+        });
+      }
+      delete state.handoffPauseId;
+      this.handoffAdmission = new AbortController();
+    }
+    await this.commitComposerEvent(
+      commandId,
+      {
+        type: 'session.handoff',
+        payload: { ...transition, commandId },
+      },
+      reply,
+    );
+    if (transition.action !== 'requested') await this.enableModelReports();
+  }
+
   private canRunTurns(): boolean {
     return (
       !this.halted &&
       !this.attachAbort.signal.aborted &&
       !this.store.state.detached &&
+      this.store.state.handoffPauseId === undefined &&
       this.agentFailure === null
     );
   }
@@ -2085,7 +2189,7 @@ export class SessionRuntime {
                 this.store.sessionId,
                 prompt.commandId,
                 this.store.lastSeq,
-                this.attachAbort.signal,
+                AbortSignal.any([this.attachAbort.signal, this.handoffAdmission.signal]),
               )
             : null;
         while (this.configurationWrite !== null) await this.configurationWrite;
@@ -2760,6 +2864,10 @@ export class SessionRuntime {
 
   /** Records each remaining queued prompt as detached, including on restart. */
   private async cancelDetachedPrompts(): Promise<void> {
+    await this.cancelQueuedPrompts('detached');
+  }
+
+  private async cancelQueuedPrompts(reason: 'detached' | 'handoff'): Promise<void> {
     const { state, recovered } = this.store;
     for (const { commandId } of state.queuedPrompts) {
       if (
@@ -2770,7 +2878,7 @@ export class SessionRuntime {
       if (
         !(await this.emit({
           type: 'prompt.cancelled',
-          payload: { commandId, reason: 'detached' },
+          payload: { commandId, reason },
         }))
       )
         return;
@@ -2807,8 +2915,8 @@ export class SessionRuntime {
   private emit(body: EventBody): Promise<boolean> {
     this.turn?.redaction.pause();
     if (
-      this.deps.wakeAttemptId !== undefined &&
-      !this.reportedWake &&
+      ((this.deps.wakeAttemptId !== undefined && !this.reportedWake) ||
+        this.store.state.handoffPauseId !== undefined) &&
       body.type === 'agent.error' &&
       body.payload.fatal
     ) {

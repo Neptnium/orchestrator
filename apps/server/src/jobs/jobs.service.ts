@@ -56,6 +56,8 @@ export interface JobPayloads {
   };
   /** Stop the source once the successor is ready. */
   'session.continue': { successorId: string };
+  /** Expire an unanswered teammate invitation. */
+  'session.handoff_expire': { sessionId: string; handoffId: string };
   /** Reconcile a finished review or scan for incomplete lifecycle work. */
   'reviews.reconcile': { stage: 'scan' } | { stage: 'recover' | 'effects' | 'stop'; runId: string };
   /** Open the pull request an agent asked for: the `pull_request.requested` event at `seq`. */
@@ -134,6 +136,7 @@ const QUEUES: Record<
   'sandbox.sleep': { retryLimit: 3, expireInSeconds: 60 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
   'session.continue': { retryLimit: 5, expireInSeconds: 60 },
+  'session.handoff_expire': { retryLimit: 5, expireInSeconds: 60 },
   'reviews.reconcile': { retryLimit: 5, expireInSeconds: 60 },
   // Also retried while the git host fails: about 2, 4 and 8 seconds apart.
   'pull_request.open': { retryLimit: 3, expireInSeconds: 180 },

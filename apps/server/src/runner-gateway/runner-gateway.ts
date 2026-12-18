@@ -1128,6 +1128,7 @@ export class RunnerGateway {
         case 'session.configure':
         case 'session.cancel_prompt':
         case 'session.transfer':
+        case 'session.handoff':
           if (
             !supports(command.kind) ||
             (command.kind === 'session.configure' &&

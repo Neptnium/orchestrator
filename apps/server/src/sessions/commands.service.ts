@@ -23,6 +23,7 @@ import {
   type RunnerGrant,
   type RunnerGrantRefusal,
 } from '../sandboxes/runner-tokens.js';
+import { openHandoff } from './handoff/fence.js';
 
 /** A runner command without its id, as built by callers. */
 export type NewRunnerCommand = RunnerCommand extends infer C
@@ -149,6 +150,8 @@ export class CommandsService {
       };
       return db.isTransaction ? admit(db as Tx) : db.transaction().execute(admit);
     }
+    if (body.kind === 'session.run_script' && (await openHandoff(db, body.sessionId)))
+      throw new ConflictException('Commands are paused during the session handoff');
     return this.insertCommand(db, sandboxId, body, permissionRequestSeq);
   }
 
@@ -176,6 +179,8 @@ export class CommandsService {
       await requireSessionWriteAccess(tx, body.sessionId, body.authorId);
     if (await this.isContinuing(tx, body.sessionId))
       throw new ConflictException('This session is continuing in a new session');
+    if (await openHandoff(tx, body.sessionId))
+      throw new ConflictException('Prompts are paused during the session handoff');
     const subject = await budgetSubject(tx, body.sessionId);
     const refusal = subject === undefined ? null : await findBudgetRefusal(tx, subject);
     if (refusal !== null) return refusal;
@@ -298,6 +303,17 @@ export class CommandsService {
           eb('sandboxes.status', '!=', 'idle_stopping'),
           eb('runner_commands.kind', '=', 'sandbox.sleep'),
         ]),
+      )
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('session_handoff_requests')
+              .select('id')
+              .whereRef('resolution_command_id', '=', 'runner_commands.id')
+              .whereRef('rotation_generation', '=', 'sandboxes.generation'),
+          ),
+        ),
       )
       .orderBy('runner_commands.position')
       .execute();

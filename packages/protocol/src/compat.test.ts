@@ -361,6 +361,7 @@ const SANDBOX_IDLE_EVENT_TYPES: readonly SessionEventType[] = [
   'session.resume_result',
 ];
 const HANDOFF_EVENT_TYPES: readonly SessionEventType[] = [
+  'session.handoff',
   'session.transferred',
   'session.continued_from',
   'session.continued_in',

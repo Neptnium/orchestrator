@@ -46,6 +46,7 @@ import {
   endHandoff,
   outstandingTransfers,
   projectHandoffEvent,
+  expectedHandoff,
 } from '../sessions/handoff-projection.js';
 import { openSessionPermissions } from './pending-permissions.js';
 
@@ -179,6 +180,15 @@ export class EventLogService {
     });
     const bytes = await this.insert(tx, sessionId, event);
     if (bytes === null) throw new Error('Unconditional session event insert returned no row');
+    if (isTerminalEventType(event.type)) {
+      await tx
+        .updateTable('session_handoff_requests')
+        .set({ closed_at: sql<Date>`now()` })
+        .where('session_id', '=', sessionId)
+        .where('ready_at', 'is', null)
+        .where('closed_at', 'is', null)
+        .execute();
+    }
     await this.reviews.apply(tx, session, event);
     const status = nextSessionStatus(session.status, event.type);
     const projection = {
@@ -393,6 +403,13 @@ export class EventLogService {
               rejected = 'Invalid transfer event';
               break;
             }
+          }
+          if (
+            event.type === 'session.handoff' &&
+            !(await expectedHandoff(tx, sessionId, event.payload))
+          ) {
+            rejected = 'Invalid handoff event';
+            break;
           }
           // Offloaded only now: the sandbox owns the session, the session is
           // live and this seq is new, so no rejected or duplicate event can

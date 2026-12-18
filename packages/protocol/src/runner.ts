@@ -59,7 +59,7 @@ import {
   SESSION_RECOVERY_CAPABILITY,
 } from './recovery.js';
 import { SHARED_SANDBOX_CAPABILITY } from './shared-sandboxes.js';
-import { SessionTransferredPayloadSchema } from './session-handoff.js';
+import { HandoffEventPayloadSchema, SessionTransferredPayloadSchema } from './session-handoff.js';
 import { SessionRoleSchema } from './session-meta.js';
 import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
 
@@ -188,6 +188,7 @@ export const RUNNER_CAPABILITIES = [
   'artifacts',
   'automation.prompts',
   'session.transfer',
+  'session.handoff',
   'command.receipts',
   'agent_credential.fetch',
   'model_gateway',
@@ -232,6 +233,8 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
   z.object({
     ...commandBase,
     kind: z.literal('session.attach'),
+    /** Retains the handoff fence when rebuilding a lost runner buffer. */
+    handoffPauseId: IdSchema.optional(),
     name: z.string(),
     driver: AgentDriverIdSchema,
     agentExecutionMode: AgentExecutionModeSchema.optional(),
@@ -286,6 +289,15 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     ...commandBase,
     kind: z.literal('session.transfer'),
     ...SessionTransferredPayloadSchema.omit({ commandId: true }).shape,
+    conversationContext: OrchestratorRestartContextSchema.optional(),
+  }),
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.handoff'),
+    transition: HandoffEventPayloadSchema.omit({ commandId: true }),
+    selection: z
+      .object({ driver: AgentDriverIdSchema, model: ModelIdSchema.nullable() })
+      .optional(),
     conversationContext: OrchestratorRestartContextSchema.optional(),
   }),
   z.object({

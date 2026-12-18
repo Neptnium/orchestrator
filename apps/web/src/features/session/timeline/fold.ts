@@ -726,6 +726,24 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       });
       return;
     }
+    case 'session.handoff': {
+      const { action, actorEmail, toEmail, fromEmail, note } = event.payload;
+      const text = {
+        requested: `${actorEmail} requested a handoff to ${toEmail}`,
+        accepted: `${toEmail} accepted the handoff from ${fromEmail}`,
+        declined: `${toEmail} declined the handoff from ${fromEmail}`,
+        cancelled: `${actorEmail} cancelled the handoff to ${toEmail}`,
+        expired: `The handoff from ${fromEmail} to ${toEmail} expired`,
+      }[action];
+      push(state, {
+        ...base,
+        kind: 'note',
+        noteKind: 'handoff',
+        text,
+        detail: action === 'requested' ? note : null,
+      });
+      return;
+    }
     case 'session.continued_from':
     case 'session.continued_in':
       push(state, {

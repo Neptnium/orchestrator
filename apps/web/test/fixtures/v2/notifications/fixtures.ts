@@ -25,7 +25,8 @@ import { workerBySlug } from '../shared/sessions';
 declare module '../contracts' {
   interface MockApiOptions {
     /** Notification list and stream scenario. */
-    notifications?: 'empty' | 'error' | 'missing' | 'loading' | 'long' | 'paged' | 'live';
+    notifications?:
+      'empty' | 'error' | 'missing' | 'loading' | 'long' | 'paged' | 'live' | 'handoff';
     /** Public-key route availability. */
     webPush?: 'configured' | 'missing';
   }
@@ -159,6 +160,17 @@ export const emptyNotifications = page([]);
 function scenarioRows(options: Readonly<MockApiOptions>) {
   if (options.notifications === 'empty') return [];
   if (options.notifications === 'long') return [longText, ...rows.slice(1)];
+  if (options.notifications === 'handoff')
+    return [
+      row(
+        40,
+        'star-trails',
+        2,
+        { type: 'session_handoff_requested', sender: 'teammate@example.test' },
+        true,
+      ),
+      ...rows,
+    ];
   return rows;
 }
 

@@ -1,3 +1,4 @@
+import { hasAcceptedHandoff } from '../sessions/handoff/fence.js';
 import {
   agentAccountUsesGateway,
   isAgentAccountAgent,
@@ -223,7 +224,7 @@ export async function resolveSessionAgentAccount(
     | 'agent_account_id'
     | 'agent_account_organization_id'
     | 'agent_account_selected_by'
-  >,
+  > & { id?: string },
 ): Promise<{ account: AgentAccountRow | undefined; selected: boolean; scope: AgentAccountScope }> {
   const scope =
     session.agent_account_organization_id === null
@@ -233,6 +234,16 @@ export async function resolveSessionAgentAccount(
     isAgentAccountAgent(session.driver) && usesModelProvider(session.driver)
       ? session.model_gateway_api
       : null;
+  if (session.id !== undefined && (await hasAcceptedHandoff(db, session.id))) {
+    const id = session.agent_account_id;
+    const account =
+      id === null ? undefined : await resolveAgentAccount(db, scope, session.driver, id, provider);
+    return {
+      account: account?.user_id === session.owner_id ? account : undefined,
+      selected: id !== null || session.driver !== 'fake',
+      scope,
+    };
+  }
   if (session.owner_id === session.agent_account_selected_by) {
     const id = session.agent_account_id;
     return {

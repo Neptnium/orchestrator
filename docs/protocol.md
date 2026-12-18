@@ -270,7 +270,8 @@ prompts with a source too.
 `prompt.cancelled` (runner, seq from the runner): a queued prompt was
 dropped before its turn started: on the user's request (`user`, after a
 `session.cancel_prompt` command) or because the session was detached with
-prompts still queued (`detached`, written before `session.detached`).
+prompts still queued (`detached`, written before `session.detached`). A handoff
+cancels any queued prompts with reason `handoff` before confirming its pause.
 
 ```json
 { "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "reason": "user" }
@@ -1574,40 +1575,50 @@ Bodies extended with the projects, board and composer contracts:
 
 ### Session handoff
 
-The owner of a project worker or an owner or admin of its organization can
-hand off the session. These endpoints accept a signed-in browser session or
-a personal access token. GET uses `session.handoff.read` and POST uses
-`session.handoff`. A caller without project access receives 404. Viewers and
-non-owning members with project access receive 403.
-Session summaries include `ownerId`. `GET /api/sessions?mine=true` filters
-the usual scope to sessions the caller owns. Project lists retain shared
-visibility.
+The current owner of a project worker or an organization owner can request
+or cancel its handoff. The recipient can accept or decline. They must be an
+active organization member who can read the project session. Unrelated members
+with session access receive 403 when attempting to act. A caller without
+project access receives 404. Continuation routes retain their own access rules.
 
 | Method and path (under `/api/sessions/:id/handoff`) | Input and response                                                                                                                            |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /receivers`                                    | `[{ id, email }]` for organization owners, admins, and members eligible to operate the session, excluding its current owner.                  |
-| `POST /transfer`                                    | `{ receiverId, note? }` (optional note up to 4,000 characters). Returns 202 with the command id after the ownership change commits.           |
+| `GET /receivers`                                    | `[{ id, email }]` for teammates who can read the session, excluding its current owner.                                                        |
+| `POST /transfer`                                    | `{ receiverId, note? }` (optional note up to 4,000 characters). Returns the pending handoff with 202.                                         |
+| `GET /request`                                      | The current handoff or null after the runner completes the transition.                                                                        |
+| `POST /accept`                                      | `{ handoffId, driver?, model?, agentAccountId? }`. Returns the accepted handoff with 202.                                                     |
+| `POST /decline`                                     | `{ handoffId }`. Returns the declined handoff with 202.                                                                                       |
+| `POST /cancel`                                      | `{ handoffId }`. Returns the cancelled handoff with 202.                                                                                      |
 | `POST /continuation`                                | No body. Returns 202 with the current draft or requests a new agent turn for a note.                                                          |
 | `GET /continuation`                                 | Returns the current `Continuation`, or null before a note is requested.                                                                       |
 | `POST /continuation/start`                          | `{ draftId, driver, model, effort?, note }`. Pass null for the driver's default model. Returns 202 with the successor id after scheduling it. |
 
-An ownership transfer requires an idle session with no queued prompt. The
-receiver list applies project visibility and the same agent availability rules
-as creating a session.
-A transfer returns 409 when the receiver cannot run the selected agent.
-On success the receiver immediately owns the session and gets a
-`session_transferred` notification. The runner records one `session.transferred` event (actor,
-previous and new owner, optional note), then reloads the agent process
-with the receiver's credential and a bounded excerpt of recent conversation.
-The workspace and full timeline remain available. A per-user CLI login
-mount on the source, or a required CLI login mount for the receiver,
-produces 409 with a suggestion to continue in a new session. Codex sessions
-can transfer after the server establishes gateway use and only while they
-have never been allowed to use a sandbox-local login. An existing Codex
-session from before credential mode was recorded also receives 409.
-Older runners without the `session.transfer` capability return 409.
-A sleeping sandbox stays asleep after transfer. Workspace activity or a prompt
-wakes it and the runner processes the transfer before later commands.
+The server stores the request in Postgres, fences prompt submission and
+turn admission, invalidates the session's git and model-gateway tokens, and
+sends the recipient a `session_handoff_requested` notification through the
+configured channels. The request names its participants and expiration
+and is `pending`, `accepted`, `declined`, `cancelled`, or `expired`.
+Invitations expire after 24 hours.
+
+The `session.handoff` capability enables the durable `session.handoff`
+command. Its `transition` names the request, actor, sender, recipient and
+action. For `requested`, the runner aborts the active turn, cancels remaining
+prompts with reason `handoff`, closes the agent, and records the matching
+`session.handoff` event. Cancelling queued prompts prevents earlier
+instructions from starting automatically when the handoff ends.
+
+Acceptance requires that pause confirmation. The server selects a
+recipient-owned connected agent account, updates session and sandbox
+ownership and queues the accepted transition. The recipient can select
+another connected agent and model if the current agent has no account.
+When the credential mount or agent driver changes, the server recreates
+compute on the retained workspace before dispatching acceptance. The runner
+drops the earlier auth files and git helper credentials, then starts the
+selected agent through the existing credential delivery path. Git requests
+subsequently use a recipient connection with a current repository grant.
+The runner's accepted event confirms readiness and lifts the prompt fence.
+Decline, cancellation and expiry restart the sender's agent without
+starting a turn. The runner sequences each transition in the timeline.
 
 A continuation asks for a note in an ordinary turn, waking the source sandbox
 if necessary. The server stores its answer as a draft for review. If the source
@@ -1631,10 +1642,11 @@ requests the source stop. `session.continued_from` and
 `session.continued_in` each carry the other `sessionId`. The latter
 is appended once the source runner has released its sequence.
 
-Handoff mutations are audited as `session.transfer`,
-`session.continuation_request`, and `session.continuation_start`. Audit
-metadata contains identifiers. The note lives in the session history and
-continuation draft.
+The audit actions are `session.handoff_request`, `session.handoff_accept`,
+`session.handoff_decline`, `session.handoff_cancel`, `session.handoff_expire`,
+`session.continuation_request` and `session.continuation_start`. Audit
+metadata contains request identifiers. The note lives in the invitation,
+session history and continuation draft where applicable.
 
 ### Session history pages
 
@@ -5280,9 +5292,9 @@ review requests accept optional `accountId`. Automation definitions can set
 at launch. The resolved ID is stored with the session, and appears as
 `accountId` on its summary. The selected ID stays in place if its account is
 removed, so the session cannot silently fall back to another credential.
-Handoff saves the receiver's default for the session's agent and model provider.
-A transfer that requires changing a CLI credential mount must continue in a
-new session.
+Handoff saves a recipient-owned account for the selected agent and model
+provider. A change to the CLI credential mount recreates compute on the
+existing workspace before the agent starts with the recipient's account.
 
 `PUT /api/sessions/:id/agent-account { accountId }` switches an idle,
 gateway-backed session to another API key for the same agent. Null resolves

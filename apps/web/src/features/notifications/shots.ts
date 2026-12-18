@@ -44,6 +44,7 @@ export default [
       { ...open, name: 'notifications-long', mock: { notifications: 'long' } },
       { ...open, name: 'notifications-paged', mock: { notifications: 'paged' } },
       { ...open, name: 'notifications-live', mock: { notifications: 'live' } },
+      { ...open, name: 'notifications-handoff', mock: { notifications: 'handoff' } },
       {
         ...open,
         name: 'notifications-loading',

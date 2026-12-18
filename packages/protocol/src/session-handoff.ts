@@ -58,3 +58,55 @@ export const SessionTransferredPayloadSchema = z.object({
 
 /** The session at the other end of a continuation. */
 export const SessionContinuationLinkPayloadSchema = z.object({ sessionId: IdSchema });
+
+/** Persistent state of a teammate handoff request. */
+export const HandoffStateSchema = z.enum([
+  'pending',
+  'accepted',
+  'declined',
+  'cancelled',
+  'expired',
+]);
+
+/** People, note and request id shared by the UI and timeline. */
+export const HandoffPeopleSchema = SessionTransferredPayloadSchema.omit({ commandId: true }).extend(
+  {
+    handoffId: IdSchema,
+  },
+);
+
+/** Current handoff, including the runner's pause and credential confirmation. */
+export const HandoffRequestSchema = HandoffPeopleSchema.extend({
+  state: HandoffStateSchema,
+  driver: AgentDriverIdSchema,
+  expiresAt: z.iso.datetime(),
+  paused: z.boolean(),
+  ready: z.boolean(),
+  error: z.string().nullable().default(null),
+});
+
+/** Current handoff as returned to a session reader. */
+export type HandoffRequest = z.infer<typeof HandoffRequestSchema>;
+
+/** JSON response for a session's current handoff, even when none is active. */
+export const CurrentHandoffSchema = z.object({ request: HandoffRequestSchema.nullable() });
+
+/** Recipient's agent, model and account selection. */
+export const AcceptHandoffSchema = z.strictObject({
+  handoffId: IdSchema,
+  driver: AgentDriverIdSchema.optional(),
+  model: ModelIdSchema.nullable().optional(),
+  agentAccountId: IdSchema.optional(),
+});
+
+/** Recipient's agent, model and account selection. */
+export type AcceptHandoff = z.infer<typeof AcceptHandoffSchema>;
+
+/** Explicit request id prevents stale actions from affecting a later handoff. */
+export const ResolveHandoffSchema = z.strictObject({ handoffId: IdSchema });
+
+/** Runner-confirmed handoff transitions in the session's event sequence. */
+export const HandoffEventPayloadSchema = HandoffPeopleSchema.extend({
+  commandId: IdSchema,
+  action: z.enum(['requested', 'accepted', 'declined', 'cancelled', 'expired']),
+});
