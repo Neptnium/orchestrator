@@ -234,7 +234,8 @@ function AgentChoice({
  * validation and scheduler preview) or when events happen (with their filters).
  * A starter prefills a new automation and saves it paused; nothing exists until
  * the user saves.
- * @param props - Project, optional existing automation or starter, query client, and close handler.
+ * @param props - Project, optional existing automation or starter, query client, saved and close handlers.
+ * `onSaved` runs after a successful save and before `onClose`, for a page that must place focus itself.
  * @returns The automation editor dialog.
  */
 export function AutomationEditor({
@@ -242,12 +243,14 @@ export function AutomationEditor({
   automation,
   starter,
   client,
+  onSaved,
   onClose,
 }: {
   project: Project;
   automation?: Automation;
   starter?: AutomationStarter;
   client: QueryClient;
+  onSaved?: () => void;
   onClose: () => void;
 }) {
   // An existing automation wins over a starter, which only prefills a new one.
@@ -323,6 +326,7 @@ export function AutomationEditor({
     },
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: ['automations', project.id] });
+      onSaved?.();
       onClose();
     },
   });

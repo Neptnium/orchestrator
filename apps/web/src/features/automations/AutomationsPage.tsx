@@ -22,7 +22,7 @@ import type { AutomationStarter } from './starters';
 import { describeEventTrigger, describeSchedule, scheduleTime } from './format';
 
 type Dialog =
-  | { kind: 'new'; starter?: AutomationStarter }
+  | { kind: 'new'; starter?: AutomationStarter; fromTile?: boolean }
   | { kind: 'edit' | 'history' | 'delete'; automation: Automation };
 
 function DeleteDialog({
@@ -326,7 +326,7 @@ function ProjectAutomations({ project }: { project: Project }) {
           {canEdit && (
             <StarterGrid
               onPick={(starter) => {
-                open({ kind: 'new', starter });
+                open({ kind: 'new', starter, fromTile: true });
               }}
             />
           )}
@@ -351,6 +351,10 @@ function ProjectAutomations({ project }: { project: Project }) {
           project={project}
           automation={dialog.kind === 'edit' ? dialog.automation : undefined}
           starter={dialog.kind === 'new' ? dialog.starter : undefined}
+          onSaved={() => {
+            // Saving the first automation removes the tiles the dialog would return focus to.
+            if (dialog.kind === 'new' && dialog.fromTile === true) focusHeading.current = true;
+          }}
           onClose={close}
           client={client}
         />

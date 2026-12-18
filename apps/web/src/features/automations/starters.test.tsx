@@ -2,6 +2,7 @@
 import {
   AUTOMATION_PROMPT_VARIABLES,
   AutomationSchema,
+  type Automation,
   AutomationScheduleSchema,
   CreateAutomationRequestSchema,
   MAX_AUTOMATION_NAME_LENGTH,
@@ -9,7 +10,7 @@ import {
 } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
-import { button, cleanup, click, queryByRole } from '../../../test/dom';
+import { button, cleanup, click, focused, queryByRole } from '../../../test/dom';
 import { automations } from '../../../test/fixtures/v2/automations/data';
 import { json } from '../../../test/fixtures/v2/responses';
 import { fixtureId } from '../../../test/fixtures/v2/shared/ids';
@@ -142,6 +143,42 @@ describe('Automation starters on the page', () => {
       schedule: { cron: '0 7 * * 1' },
       enabled: false,
     });
+  });
+
+  it('gives focus back to the tile on cancel, and to the Schedules heading after a save removed the tiles', async () => {
+    let rows: Automation[] = [];
+    const created = AutomationSchema.parse({
+      ...automations[0],
+      id: fixtureId(60, 97),
+      lastRun: null,
+      enabled: false,
+      nextRunAt: null,
+    });
+    await renderApp({
+      route: '/automations',
+      respond: ({ pathname, method }) => {
+        if (pathname === '/api/automations' && method === 'GET') return json(200, rows);
+        if (pathname === createPath && method === 'POST') {
+          rows = [created];
+          return json(201, created);
+        }
+        return undefined;
+      },
+    });
+    const tile = await waitFor(() => button('Triage new issues'));
+    tile.focus();
+    click(tile);
+    await waitFor(() => queryByRole('dialog'));
+    click(button('Cancel'));
+    expect(queryByRole('dialog')).toBeNull();
+    expect(focused()).toBe(tile);
+
+    click(tile);
+    await waitFor(() => queryByRole('dialog'));
+    click(button('Create automation'));
+    await waitFor(() => queryByRole('dialog') === null);
+    await waitFor(() => button(`Edit ${created.name}`));
+    expect(focused()).toBe(named('h2', 'Schedules'));
   });
 
   it('can be turned on in the editor before saving', async () => {
