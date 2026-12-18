@@ -2036,7 +2036,9 @@ or `none` for usage without one). `budgetUsageSearch` builds the query.
   groupings.
 - `model` and `account` fill `breakdown` and leave `rows` empty. The sources
   are completed turns the driver reported (unless the gateway measured that
-  turn) and model gateway requests. A turn takes its session's current model;
+  turn: marked `usageSource: gateway`, or for an older runner's unmarked turn,
+  a metered request inside it, as budget accounting counts it) and model
+  gateway requests. A turn takes its session's current model;
   a request takes the model the vendor answered with. An account row shows
   the account's label, agent and provider, never its credential or the
   identity its CLI signed in with. Usage without an account is one row per

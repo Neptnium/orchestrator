@@ -65,7 +65,11 @@ export class BudgetsController {
     @Param('id') id: string,
     @Query() query: unknown,
   ): Promise<string> {
-    const report = await this.budgets.report(user, id, parseInput(BudgetUsageQuerySchema, query));
+    // The CSV has no filter menus: skip the choices, so an unfiltered scope
+    // export reads only the rollups.
+    const report = await this.budgets.report(user, id, parseInput(BudgetUsageQuerySchema, query), {
+      facets: false,
+    });
     return usageCsv(report);
   }
 

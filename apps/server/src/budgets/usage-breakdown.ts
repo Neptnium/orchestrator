@@ -18,6 +18,23 @@ import { estimatedCost } from './budget-accounting.js';
 /** What {@link usageBreakdown} computes besides the filter choices. */
 export type BreakdownOutput = 'facets' | 'scope' | 'model' | 'account';
 
+/**
+ * Chooses what a report must compute from the retained sources.
+ *
+ * @remarks
+ * The unfiltered `scope` report reads the rollups: it scans the sources only
+ * for the filter choices, which a CSV export does not need.
+ *
+ * @param query - Parsed report query.
+ * @param facets - Whether the caller shows the filter choices.
+ * @returns The grouping to compute, `facets` for the choices only, or null
+ *   to skip the sources.
+ */
+export function breakdownOutput(query: BudgetUsageQuery, facets: boolean): BreakdownOutput | null {
+  if (query.groupBy !== 'scope' || hasUsageFilter(query)) return query.groupBy;
+  return facets ? 'facets' : null;
+}
+
 /** Rows and filter choices computed from the retained usage sources. */
 export interface UsageBreakdown {
   /** Organization, project and member rows (output `scope`), else empty. */
@@ -49,7 +66,8 @@ export function hasUsageFilter(query: BudgetUsageQuery): boolean {
  * @remarks
  * The sources are the ones budget accounting adds up: completed turns the
  * driver reported (their tokens, unless the gateway measured that turn's
- * requests) and model gateway requests (Anthropic's cached input counted as
+ * requests: a `usageSource` of `gateway`, or for unmarked turns of older
+ * runners a metered request inside the turn) and model gateway requests (Anthropic's cached input counted as
  * input). A turn carries no model: it takes the session's current one. Its
  * account comes from `agent_account_turn_usage`, a request's from the
  * request. Sources removed by retention or with their session are no longer
@@ -60,6 +78,7 @@ export function hasUsageFilter(query: BudgetUsageQuery): boolean {
  * @param query - Month, period, filters and grouping.
  * @param rates - Organization rates for the estimated cost, or null.
  * @param output - Grouping to compute, or `facets` for the filter choices only.
+ * @param facets - Whether to list the filter choices; false leaves them empty.
  * @returns The grouped rows and the month's filter choices.
  */
 export async function usageBreakdown(
@@ -68,6 +87,7 @@ export async function usageBreakdown(
   query: BudgetUsageQuery,
   rates: BudgetRates | null,
   output: BreakdownOutput,
+  facets = true,
 ): Promise<UsageBreakdown> {
   const firstDay = `${query.month}-01`;
   const start = sql`(${firstDay}::timestamp at time zone 'UTC')`;
@@ -154,15 +174,29 @@ export async function usageBreakdown(
     with usage as materialized (
       select (e.created_at at time zone 'UTC')::date as day, s.project_id::uuid,
         s.owner_id::uuid as user_id, s.model::text, t.account_id::uuid, s.driver::text,
-        case when e.payload->>'usageSource' = 'gateway' then 0
+        case when gateway.metered then 0
           else coalesce((e.payload #>> '{usage,inputTokens}')::numeric, 0) end as input_tokens,
-        case when e.payload->>'usageSource' = 'gateway' then 0
+        case when gateway.metered then 0
           else coalesce((e.payload #>> '{usage,outputTokens}')::numeric, 0) end as output_tokens,
         1 as turns, 0 as requests
       from sessions s
       join projects p on p.id = s.project_id
       join session_events e on e.session_id = s.id
       left join agent_account_turn_usage t on t.session_id = e.session_id and t.seq = e.seq
+      -- The gateway's requests carry a metered turn's tokens. Runners mark such
+      -- turns; for older unmarked ones, look for a metered request inside the
+      -- turn, as migration 0049 does.
+      cross join lateral (
+        select coalesce(e.payload->>'usageSource' = 'gateway', exists (
+          select 1 from session_events started
+          join usage_model_requests r on r.session_id = started.session_id
+            and r.started_at >= started.created_at and r.started_at <= e.created_at
+            and coalesce(r.input_tokens, r.output_tokens, r.cache_read_input_tokens,
+                         r.cache_creation_input_tokens) is not null
+          where started.session_id = e.session_id and started.type = 'turn.started'
+            and started.seq < e.seq and started.payload->>'turnId' = e.payload->>'turnId'
+        )) as metered
+      ) gateway
       where p.organization_id = ${organizationId} and s.created_at < ${end}
         and e.type = 'turn.completed' and e.created_at >= ${start} and e.created_at < ${end}
       union all
@@ -179,18 +213,22 @@ export async function usageBreakdown(
         and r.started_at >= ${start} - interval '1 day' and r.started_at < ${end}
         and r.finished_at >= ${start} and r.finished_at < ${end}
     )
-    select ${rows} as rows,
-      (select coalesce(json_agg(distinct u.model order by u.model), '[]'::json)
+    select ${rows} as rows, ${
+      facets
+        ? sql`(select coalesce(json_agg(distinct u.model order by u.model), '[]'::json)
         from usage u where u.model is not null) as models,
       (select coalesce(json_agg(json_build_object(
           'id', a.id, 'label', a.label, 'driver', a.agent, 'provider', a.provider
         ) order by a.label, a.id), '[]'::json)
-        from agent_accounts a where a.id in (select account_id from usage)) as accounts
+        from agent_accounts a where a.id in (select account_id from usage)) as accounts`
+        : sql`'[]'::json as models, '[]'::json as accounts`
+    }
   `.execute(db);
   const row = result[0];
-  const facets = BudgetUsageFacetsSchema.parse({ models: row?.models, accounts: row?.accounts });
+  const choices = BudgetUsageFacetsSchema.parse({ models: row?.models, accounts: row?.accounts });
   const raw = (row?.rows ?? []) as Record<string, unknown>[];
-  if (output === 'scope') return { rows: raw as BudgetUsage['rows'], breakdown: [], facets };
+  if (output === 'scope')
+    return { rows: raw as BudgetUsage['rows'], breakdown: [], facets: choices };
   const breakdown = raw.map((entry) =>
     BudgetUsageBreakdownRowSchema.parse({
       ...entry,
@@ -198,7 +236,7 @@ export async function usageBreakdown(
       driver: AgentDriverIdSchema.safeParse(entry.driver).data ?? null,
     }),
   );
-  return { rows: [], breakdown, facets };
+  return { rows: [], breakdown, facets: choices };
 }
 
 /**

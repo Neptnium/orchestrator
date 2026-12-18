@@ -25,7 +25,12 @@ import {
   lockBudget,
   type StoredBudget,
 } from './budget-accounting.js';
-import { accountPlans, hasUsageFilter, usageBreakdown } from './usage-breakdown.js';
+import {
+  accountPlans,
+  breakdownOutput,
+  hasUsageFilter,
+  usageBreakdown,
+} from './usage-breakdown.js';
 
 const unlimited: BudgetLimits = {
   monthlyTokens: null,
@@ -56,9 +61,16 @@ export class BudgetsService {
    * @param user - Authenticated organization administrator.
    * @param organizationId - Tenant to report.
    * @param query - Reporting month, granularity, grouping and filters.
+   * @param options - `facets: false` skips the filter choices (CSV export), so
+   *   the unfiltered scope report reads only the rollups.
    * @returns Usage rows and policy settings.
    */
-  async report(user: Me, organizationId: string, query: BudgetUsageQuery): Promise<BudgetUsage> {
+  async report(
+    user: Me,
+    organizationId: string,
+    query: BudgetUsageQuery,
+    options: { facets: boolean } = { facets: true },
+  ): Promise<BudgetUsage> {
     return this.db
       .transaction()
       .setIsolationLevel('repeatable read')
@@ -67,18 +79,15 @@ export class BudgetsService {
         const policies = await storedBudgets(tx, organizationId);
         const rates =
           policies.find(({ scope }) => scope === 'organization')?.settings.rates ?? null;
-        const filtered = hasUsageFilter(query);
-        const computed = await usageBreakdown(
-          tx,
-          organizationId,
-          query,
-          rates,
-          query.groupBy === 'scope' && !filtered ? 'facets' : query.groupBy,
-        );
+        const output = breakdownOutput(query, options.facets);
+        const computed =
+          output === null
+            ? { rows: [], breakdown: [], facets: { models: [], accounts: [] } }
+            : await usageBreakdown(tx, organizationId, query, rates, output, options.facets);
         const rows =
           query.groupBy !== 'scope'
             ? []
-            : filtered
+            : hasUsageFilter(query)
               ? computed.rows
               : await rolledUpUsage(tx, organizationId, query, rates);
         const plans =

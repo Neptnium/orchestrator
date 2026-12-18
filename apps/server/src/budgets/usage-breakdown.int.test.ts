@@ -303,6 +303,58 @@ it('keeps the default report on the rollups and exports the selected grouping', 
   ]);
 });
 
+it('counts an unmarked turn the gateway metered once, through its requests', async () => {
+  const project = await createProject(test.api, { organizationId: organization });
+  const session = await createSession(test.api, { projectId: project.id });
+  await test.db
+    .updateTable('sessions')
+    .set({ model: 'alias' })
+    .where('id', '=', session.id)
+    .execute();
+  const { runner, command } = await attach(test, session);
+  await runner.emit(session.id, command.nextSeq, READY);
+  const seq = command.nextSeq + READY.length;
+  await runner.emit(session.id, seq, [{ type: 'turn.started', payload: { turnId: 'legacy' } }]);
+  // An older runner omits `usageSource`: the request inside the turn carries its tokens.
+  await recordModelRequest(test.db, {
+    userId: owner.id,
+    sessionId: session.id,
+    accountId: null,
+    api: 'anthropic',
+    operation: 'messages',
+    model: 'claude-x',
+    status: 200,
+    outcome: 'completed',
+    inputTokens: 10,
+    outputTokens: 20,
+    cacheReadInputTokens: null,
+    cacheCreationInputTokens: null,
+    startedAt: new Date(),
+    finishedAt: new Date(),
+  });
+  await runner.emit(session.id, seq + 1, [
+    {
+      type: 'turn.completed',
+      payload: {
+        turnId: 'legacy',
+        stopReason: 'end_turn',
+        usage: { inputTokens: 10, outputTokens: 20 },
+      },
+    },
+  ]);
+
+  const byModel = await report({ groupBy: 'model' });
+  expect(byModel.breakdown).toEqual([
+    expect.objectContaining({ model: 'claude-x', ...counters('10', '20', '0', '1') }),
+    expect.objectContaining({ model: 'alias', ...counters('0', '0', '1', '0') }),
+  ]);
+  const scoped = await report({ projectId: project.id });
+  expect(scoped.rows[0]).toMatchObject({
+    scope: 'organization',
+    ...counters('10', '20', '1', '1'),
+  });
+});
+
 it('refuses every grouping and export to members who may not read organization usage', async () => {
   await seed();
   const membership = await test.db
