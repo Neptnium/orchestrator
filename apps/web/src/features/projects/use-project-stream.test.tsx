@@ -270,7 +270,7 @@ describe('useProjectStream', () => {
     expect(ControlledSource.opened).toHaveLength(1);
   });
 
-  it('refreshes the archived list when a frame changes the archived count', () => {
+  it('refreshes only the scope’s archive when a frame changes the archived count', () => {
     const invalidate = vi.spyOn(client, 'invalidateQueries');
     renderWithClient(<Probe scope={project.id} name="a" />);
     last().snapshot();
@@ -282,7 +282,7 @@ describe('useProjectStream', () => {
       session: { ...elf, archivedAt: FIXTURE_NOW },
       archivedSessionCount: 2,
     });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: projectKeys.archived });
+    expect(invalidate.mock.calls).toEqual([[{ queryKey: projectKeys.archived(project.id) }]]);
   });
 
   it('applies mutation answers ahead of the stream', () => {

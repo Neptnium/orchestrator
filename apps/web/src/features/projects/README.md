@@ -3,8 +3,8 @@
 ## Sidebar, pages and dialogs
 
 - The sidebar has two groups (`features/projects`): "Sessions", the sessions
-  of no project plus the "Archived sessions" entry, and "Projects", each
-  project that is not archived with its sessions nested under it.
+  of no project, and "Projects", each active project with its sessions
+  nested under it. A shortcut in each header opens its archive.
 - A tab holds at most one SSE connection (browsers allow six per origin over
   HTTP/1.1, and API requests queue behind open streams): the sidebar opens
   no stream of its own. On a project's pages (its sessions, its board) it
@@ -27,7 +27,10 @@
   something newer for that session (`isStaleAnswer`: another client archived
   it meanwhile), or a snapshot newer than the request left the session out
   (`hub.mark()` when the request starts); the stream's own frame follows.
-  Archived sessions are listed at `/archived`.
+  The personal archive is at `/archived` and each project menu opens
+  `/projects/:projectId/archived`. Both query their own scope and refresh
+  when that scope reports an archive change. The Projects header opens
+  `/projects/archived`, where archived projects can be unarchived.
 - "New project" and a project's "+ Task" are mounted once next to "New task"
   (`project-dialogs.tsx`, contributed by `register.ts`) and opened with
   `openCreateProject()` and `openProjectTask(projectId)`, so a creation

@@ -205,25 +205,18 @@ export function setProjectArchived(projectId: string, archived: boolean): Promis
 /**
  * `GET /api/sessions?projectId=&archived=`: the sessions of a scope.
  *
- * @param scope - A project id, `none` for the project-less sessions, or
- *   null for every session.
- * @param archived - True lists the archived sessions only; false (the
- *   default) the others.
- * @param organizationId - Explicit organization for an unscoped list.
+ * @param scope - A project id, or `none` for project-less sessions.
+ * @param archived - True lists archived sessions only. False lists active sessions.
  * @returns Session summaries, newest first (at most 500).
  * @throws ApiRequestError when the request fails (404 for an unknown project).
  */
 export function fetchScopeSessions(
-  scope: ProjectScope | null,
+  scope: ProjectScope,
   archived = false,
-  organizationId?: string,
 ): Promise<SessionSummary[]> {
-  const query = new URLSearchParams();
-  if (scope !== null) query.set('projectId', scope);
-  if (scope === null && organizationId !== undefined) query.set('organizationId', organizationId);
+  const query = new URLSearchParams({ projectId: scope });
   if (archived) query.set('archived', 'true');
-  const search = query.toString();
-  return apiJson('GET', `/api/sessions${search === '' ? '' : `?${search}`}`, SessionListSchema);
+  return apiJson('GET', `/api/sessions?${query}`, SessionListSchema);
 }
 
 /**

@@ -17,6 +17,7 @@ import { TextField } from '../../../ui/TextField';
 import { Toggle } from '../../../ui/Toggle';
 import { PolicyResourceFields, readResourceFields } from '../../organizations/PolicyResourceFields';
 import { ProjectAvatar } from '../../projects/ProjectAvatar';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { InlineEditor, PencilButton, SettingRow } from '../controls';
 import { FieldMessage, SectionTitle, TabScroll } from '../layout';
 import { useProjectPatch } from '../project-patch';
@@ -624,6 +625,72 @@ function AgentExecutionRow({ project }: RowProps) {
 }
 
 /**
+ * Confirms archiving and keeps the project's sidebar and settings in sync.
+ *
+ * @param props - The project.
+ * @returns The danger zone.
+ */
+function ArchiveProjectSection({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  const [confirm, setConfirm] = useState(false);
+  const statusRef = useRef<HTMLSpanElement>(null);
+  const archived = project.archivedAt !== null;
+
+  return (
+    <section aria-label="Danger zone" className="mt-4 border-t border-line">
+      <SectionTitle>Danger zone</SectionTitle>
+      <SettingRow
+        label="Archive project"
+        description="Hide this project from the sidebar and prevent new tasks. You can unarchive it from Archived projects."
+      >
+        {archived ? (
+          <span ref={statusRef} role="status" tabIndex={-1} className="text-secondary text-ink-3">
+            Project archived
+          </span>
+        ) : (
+          <Button
+            variant="primary"
+            touchTarget
+            aria-haspopup="dialog"
+            className="border-transparent! bg-red! shadow-none! enabled:hover:brightness-110"
+            onClick={() => {
+              patch.reset();
+              setConfirm(true);
+            }}
+          >
+            Archive project
+          </Button>
+        )}
+      </SettingRow>
+      <ConfirmDialog
+        open={confirm}
+        title="Archive project?"
+        description={`${project.name} will be hidden from the sidebar and stop accepting new tasks.`}
+        confirmLabel="Archive project"
+        pendingLabel="Archiving…"
+        destructive
+        pending={patch.isPending}
+        error={patch.error}
+        onClose={() => {
+          setConfirm(false);
+        }}
+        onConfirm={() => {
+          patch.mutate(
+            { archived: true },
+            {
+              onSuccess: () => {
+                setConfirm(false);
+                requestAnimationFrame(() => statusRef.current?.focus());
+              },
+            },
+          );
+        }}
+      />
+    </section>
+  );
+}
+
+/**
  * The General tab.
  *
  * @param props - The project.
@@ -652,6 +719,7 @@ export function GeneralTab({ project }: RowProps) {
         <SectionTitle>Pull requests</SectionTitle>
         <AutoReviewRow project={project} />
       </section>
+      <ArchiveProjectSection project={project} />
     </TabScroll>
   );
 }

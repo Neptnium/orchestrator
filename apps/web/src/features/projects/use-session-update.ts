@@ -40,23 +40,23 @@ export function useSessionUpdate(sessionId: string) {
     },
     onSuccess: ({ detail, since }, request) => {
       const summary = summaryOf(detail);
+      const scope = sessionScope(summary);
       hub.applySession(summary, since);
-      queryClient.setQueryData<readonly SessionSummary[]>(
-        projectKeys.sessions(sessionScope(summary)),
-        (list) =>
-          list === undefined || isStaleAnswer(list, NOTHING_GONE, summary)
-            ? list
-            : upsertActiveSession(list, summary),
+      queryClient.setQueryData<readonly SessionSummary[]>(projectKeys.sessions(scope), (list) =>
+        list === undefined || isStaleAnswer(list, NOTHING_GONE, summary)
+          ? list
+          : upsertActiveSession(list, summary),
       );
       if (request.archived !== undefined) {
-        queryClient.setQueriesData<readonly SessionSummary[]>(
-          { queryKey: projectKeys.archived },
-          (list) =>
-            list === undefined || request.archived === true
-              ? list
-              : list.filter((entry) => entry.id !== summary.id),
-        );
-        void queryClient.invalidateQueries({ queryKey: projectKeys.archived });
+        const queryKey = projectKeys.archived(scope);
+        if (!request.archived) {
+          queryClient.setQueryData<readonly SessionSummary[]>(queryKey, (list) =>
+            list?.filter(
+              (entry) => entry.id !== summary.id || isStaleAnswer([entry], NOTHING_GONE, summary),
+            ),
+          );
+        }
+        void queryClient.invalidateQueries({ queryKey });
       }
     },
   });

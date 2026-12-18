@@ -135,7 +135,7 @@ export function SessionList() {
     );
   }
   if (data.length === 0) {
-    return <p className="m-0 px-2.5 py-1.5 text-secondary text-ink-3">No sessions yet.</p>;
+    return null;
   }
   const sessions = [...data].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return (

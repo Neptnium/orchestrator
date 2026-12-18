@@ -1,5 +1,6 @@
 import { SessionSummarySchema, type EventsPage } from '@app/protocol';
 import type { FixtureContribution } from '../contracts.ts';
+import { archivedPersonalSession } from '../projects/archive-data.ts';
 import { error, json, noContent, noRoute } from '../responses.ts';
 import { archivedWorkers, sessionDetail, sessionEvents, workers } from '../shared/sessions.ts';
 import { createdSession, patchedSession } from './mutations.ts';
@@ -8,8 +9,22 @@ import { sessionEndpoint } from './route.ts';
 /** All workers and the archived session, in fixture order. */
 const sampleWorkers = [...workers, ...archivedWorkers];
 
+declare module '../contracts.ts' {
+  interface MockApiOptions {
+    /** Include a personal archived session alongside the project archive fixture. */
+    personalArchive?: boolean;
+    /** Return an empty list for active project-less sessions. */
+    emptyPersonalSessions?: boolean;
+  }
+}
+
 export default {
   samples: [
+    {
+      name: 'personal archived session',
+      schema: SessionSummarySchema,
+      value: archivedPersonalSession,
+    },
     {
       name: 'worker summaries',
       schema: SessionSummarySchema.array(),
@@ -32,15 +47,17 @@ export default {
     {
       method: 'GET',
       path: '/api/sessions',
-      respond: ({ searchParams }) => {
+      respond: ({ searchParams }, { personalArchive, emptyPersonalSessions }) => {
         // `projectId` is a project id or `none` (project-less sessions); newest first.
         const scope = searchParams.get('projectId');
         const archived = searchParams.get('archived') === 'true';
-        const summaries = (archived ? archivedWorkers : workers)
-          .map((fixture) => fixture.summary)
+        const summaries = (archived ? archivedWorkers : workers).map(({ summary }) => summary);
+        if (archived && personalArchive === true) summaries.push(archivedPersonalSession);
+        if (!archived && scope === 'none' && emptyPersonalSessions === true) return json(200, []);
+        const scoped = summaries
           .filter((summary) => scope === null || (summary.projectId ?? 'none') === scope)
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-        return json(200, summaries);
+        return json(200, scoped);
       },
     },
     sessionEndpoint('GET', '', ({ status }) => json(200, status)),

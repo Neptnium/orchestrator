@@ -123,12 +123,7 @@ export function MobileBoard({ columns, searching, selected, onSelect, project }:
         tabIndex={column?.cards.length === 0 ? 0 : undefined}
         className="min-h-0 flex-1 overflow-y-auto p-3 pb-[calc(24px+env(safe-area-inset-bottom))]"
       >
-        <ColumnCards
-          stage={selected}
-          cards={column?.cards ?? null}
-          searching={searching}
-          project={project}
-        />
+        <ColumnCards cards={column?.cards ?? null} project={project} />
       </div>
     </div>
   );

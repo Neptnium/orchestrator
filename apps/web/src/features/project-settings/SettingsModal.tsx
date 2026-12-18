@@ -1,7 +1,9 @@
 import type { AuthorizationAction, Project } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from 'react';
+import { useLocation } from '@tanstack/react-router';
+import { useEffect, useId, useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react';
 import { ApiRequestError, errorMessage } from '../../lib/http';
+import { MAIN_CONTENT_ID } from '../../shell/focus-targets';
 import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
 import { focusFirst, trapTab } from '../../ui/focus';
@@ -81,8 +83,8 @@ function opensElsewhere(event: MouseEvent): boolean {
 
 /**
  * The project settings modal of SPEC.md ("Modal (project settings)"): over
- * the page, the veil, then the frosted dialog with the navigation on the
- * left (230px) and the tab on the right (title, close button, scrolling
+ * the content pane, with the navigation on the
+ * left and the tab on the right (title, close button, scrolling
  * content). On phones it is a full-screen page whose first screen is the
  * navigation. Focus is trapped inside, Escape and the close button close it,
  * and focus goes back to the element that opened it.
@@ -103,6 +105,7 @@ export function SettingsModal({
   const navLinks = useRef(new Map<SettingsTab, HTMLAnchorElement>());
   const shownTab = useRef(tab);
   const descriptionId = useId();
+  const pathname = useLocation({ select: (location) => location.pathname });
   const projectState = useQuery(projectQuery(projectId));
   const project = projectState.data;
   const access = useProjectAccess(projectId);
@@ -118,6 +121,31 @@ export function SettingsModal({
   // Declared first: it records where focus was before the modal takes it.
   useFocusReturn(true, surfaceRef);
   useDismiss({ open: true, onDismiss: onClose, floatingRef: surfaceRef, outsidePress: false });
+
+  useLayoutEffect(() => {
+    const pane = document.getElementById(MAIN_CONTENT_ID);
+    const surface = surfaceRef.current;
+    if (mobile || pane === null || surface === null) return;
+    // The settings host is outside the shell, so size its portal to the live pane.
+    const align = () => {
+      const { top, right, bottom, left } = pane.getBoundingClientRect();
+      Object.assign(surface.style, {
+        top: `${top}px`,
+        right: `${window.innerWidth - right}px`,
+        bottom: `${window.innerHeight - bottom}px`,
+        left: `${left}px`,
+      });
+    };
+    align();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(align);
+    observer?.observe(pane);
+    window.addEventListener('resize', align);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', align);
+      surface.removeAttribute('style');
+    };
+  }, [mobile, pathname]);
 
   useEffect(() => {
     const surface = surfaceRef.current;
@@ -149,6 +177,12 @@ export function SettingsModal({
       document.removeEventListener('focusin', onFocusIn);
       surface.removeEventListener('keydown', onKeyDown);
       document.body.style.overflow = overflow;
+      // Archiving can remove the project menu that opened this dialog.
+      requestAnimationFrame(() => {
+        if (!surface.isConnected && document.activeElement === document.body) {
+          document.getElementById(MAIN_CONTENT_ID)?.focus();
+        }
+      });
     };
   }, []);
 
@@ -167,7 +201,7 @@ export function SettingsModal({
 
   return (
     <Portal>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-6 mobile:p-0">
+      <div className="fixed inset-0 z-50">
         <div aria-hidden="true" className="veil absolute inset-0 bg-veil" onClick={onClose} />
         <ModalSurface
           ref={surfaceRef}
@@ -176,7 +210,7 @@ export function SettingsModal({
           aria-label="Project settings"
           aria-describedby={descriptionId}
           tabIndex={-1}
-          className="relative flex h-[620px] max-h-full w-[min(1000px,100%)] overflow-hidden outline-none mobile:h-full mobile:w-full mobile:rounded-none mobile:border-0"
+          className="absolute inset-0 flex overflow-hidden rounded-panel! border-line! bg-panel! shadow-panel! outline-none mobile:rounded-none! mobile:border-0"
         >
           <p id={descriptionId} className="v2-sr-only">
             {project?.name ?? 'Loading project'}
@@ -249,7 +283,7 @@ export function SettingsModal({
                 <h2
                   ref={titleRef}
                   tabIndex={-1}
-                  className="m-0 min-w-0 flex-1 text-[20px]/7 font-semibold outline-none"
+                  className="m-0 min-w-0 flex-1 text-title outline-none"
                 >
                   {SETTINGS_TAB_LABELS[tab]}
                 </h2>

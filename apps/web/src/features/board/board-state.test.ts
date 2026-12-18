@@ -11,7 +11,6 @@ import { STATUS_TONES, TONE_TEXT_CLASS } from '../../ui/tone';
 import {
   BOARD_STATE_GLYPHS,
   BOARD_TONE_HUES,
-  STAGE_EMPTY_TEXT,
   STAGE_HUES,
   boardStatePresentation,
   sessionCount,
@@ -86,9 +85,8 @@ describe('board state presentation', () => {
     }
   });
 
-  it('names stages, empty columns and counts', () => {
+  it('names stages and counts', () => {
     expect(BOARD_STAGES.map(stageLabel)).toEqual(['Building', 'Validating', 'In review', 'Ready']);
-    expect(STAGE_EMPTY_TEXT.in_review).toBe('No sessions in review');
     expect(sessionCount(1)).toBe('1 session');
     expect(sessionCount(0)).toBe('0 sessions');
     expect(sessionCount(4)).toBe('4 sessions');

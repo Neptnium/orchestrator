@@ -1,5 +1,6 @@
 import type { ShotGroup } from '../../../scripts/shots';
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions.ts';
+import { archivedProject } from '../../../test/fixtures/v2/projects/archive-data.ts';
 import { project } from '../../../test/fixtures/v2/shared/project.ts';
 
 /**
@@ -54,7 +55,53 @@ export default [
         storage: { 'shell.sidebarOpen': 'false' },
       },
       { name: 'project-page', route: `/projects/${project.id}`, fullPage: false },
-      { name: 'archived-sessions', route: '/archived', fullPage: false },
+      {
+        name: 'archived-sessions',
+        route: '/archived',
+        mock: { personalArchive: true },
+        fullPage: false,
+      },
+      {
+        name: 'archived-project-sessions',
+        route: `/projects/${project.id}/archived`,
+        fullPage: false,
+      },
+      {
+        name: 'archived-projects',
+        route: '/projects/archived',
+        mock: { sampleProject: archivedProject },
+        fullPage: false,
+      },
+      {
+        name: 'sessions-sidebar-empty',
+        route: `/projects/${project.id}`,
+        mock: { emptyPersonalSessions: true },
+        viewports: ['desktop'],
+        hover: 'nav section:has(a[href="/archived"]) h2',
+        fullPage: false,
+      },
+      {
+        name: 'sessions-sidebar-empty-touch',
+        route: `/projects/${project.id}`,
+        mock: { emptyPersonalSessions: true },
+        viewports: ['mobile'],
+        clicks: ['button[aria-label="Open navigation"]'],
+        fullPage: false,
+      },
+      {
+        name: 'project-archive-menu',
+        route: `/projects/${project.id}`,
+        viewports: ['desktop'],
+        clicks: ['button[aria-label="cctf-2 actions"]'],
+        fullPage: false,
+      },
+      {
+        name: 'project-archive-menu-touch',
+        route: `/projects/${project.id}`,
+        viewports: ['mobile'],
+        clicks: ['button[aria-label="Open navigation"]', 'button[aria-label="cctf-2 actions"]'],
+        fullPage: false,
+      },
       {
         name: 'create-project',
         route: '/',

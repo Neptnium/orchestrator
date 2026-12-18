@@ -27,6 +27,10 @@ import {
   type MockRequest,
   type MockResponse,
 } from '../../../test/fixtures/v2';
+import {
+  archivedPersonalSession,
+  archivedProject,
+} from '../../../test/fixtures/v2/projects/archive-data';
 import { shellRoutes } from '../../app/registry';
 import { shellRoute } from '../../app/shell-route';
 import { PROJECT_BOARD_PATH } from './paths';
@@ -137,9 +141,10 @@ describe('projects in the sidebar', () => {
     const [sessions, projects] = groups;
     expect(hasText('Liste des challenges', sessions)).toBe(true);
     expect(hasText('(sleigh-bus)', sessions)).toBe(false);
-    // "Archived sessions" with the count of every archived session.
-    const archived = await waitFor(() => sessions?.querySelector('a[href="/archived"]'));
-    await waitFor(() => archived.textContent === 'Archived sessions1 archived');
+    const sessionArchive = sessions?.querySelector('h2 + div a[aria-label="Archived sessions"]');
+    expect(sessionArchive?.getAttribute('href')).toBe('/archived');
+    const projectArchive = projects?.querySelector('h2 + div a[aria-label="Archived projects"]');
+    expect(projectArchive?.getAttribute('href')).toBe('/projects/archived');
 
     // The project row: selected on its page, avatar as disclosure, menu.
     const projectLink = named<HTMLAnchorElement>('nav a', 'cctf-2')!;
@@ -314,13 +319,6 @@ describe('projects in the sidebar', () => {
       body: { archived: true },
     });
     await waitFor(() => focused() === nextLink);
-    // The archived list is refetched for the count.
-    await waitFor(
-      () =>
-        app.requests.filter(
-          (request) => request.path === '/api/sessions' && request.method === 'GET',
-        ).length > 1,
-    );
   });
 
   it('shows the hover card at once on keyboard focus, with branch, pull request and state', async () => {
@@ -376,34 +374,13 @@ describe('projects in the sidebar', () => {
     expect(projectRowIds()).toHaveLength(7);
   });
 
-  it('archives a project from its menu', async () => {
-    // The mock keeps no state: answer the refetched list as the server would.
-    let archived = false;
-    const app = await renderApp({
-      route: '/',
-      respond: (request) => {
-        if (request.method === 'PATCH') archived = true;
-        if (archived && request.method === 'GET' && request.pathname === '/api/projects') {
-          return json([{ ...projectRecord(), archivedAt: FIXTURE_NOW }]);
-        }
-        return undefined;
-      },
-    });
-    await waitFor(() => row('sleigh-bus'));
-    click(named<HTMLButtonElement>('nav button', 'cctf-2 actions')!);
-    const item = await waitFor(() =>
-      Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-        (entry) => entry.textContent === 'Archive project',
-      ),
-    );
-    click(item);
-    await waitFor(() => named('nav a', 'cctf-2') === null);
-    expect(app.requests.find((request) => request.method === 'PATCH')).toEqual({
-      method: 'PATCH',
-      path: `/api/projects/${project.id}`,
-      body: { archived: true },
-    });
-    await waitFor(() => focused()?.getAttribute('aria-label') === 'Add project');
+  it('shows only its header when there are no personal sessions', async () => {
+    await renderApp({ route: '/', mock: { emptyPersonalSessions: true } });
+    const archive = await waitFor(() => named<HTMLAnchorElement>('nav a', 'Archived sessions'));
+    const section = archive.closest('section')!;
+    await waitFor(() => !hasText('Loading sessions…', section));
+    expect(section.textContent.trim()).toBe('Sessions');
+    expect(section.querySelector('ul')).toBeNull();
   });
 
   it('moves the row actions into a menu on phones', async () => {
@@ -428,11 +405,57 @@ describe('projects in the sidebar', () => {
 });
 
 describe('archived sessions page', () => {
-  it('lists archived sessions with their project and unarchives them', async () => {
+  it('keeps a newly archived project session out of the global archive', async () => {
+    const toy = workerBySlug('toy-debug-port').summary;
+    const archiveScopes = new Set<string | null>();
+    let archived = false;
+    const app = await renderApp({
+      route: PROJECT_ROUTE,
+      respond: (request) => {
+        if (request.method === 'PATCH') archived = true;
+        if (request.searchParams.get('archived') === 'true') {
+          const scope = request.searchParams.get('projectId');
+          archiveScopes.add(scope);
+          return json(
+            archived && (scope === null || scope === toy.projectId)
+              ? [{ ...toy, archivedAt: FIXTURE_NOW, updatedAt: FIXTURE_NOW }]
+              : [],
+          );
+        }
+        return undefined;
+      },
+    });
+    const archive = await waitFor(() =>
+      named<HTMLButtonElement>('nav button', `Archive ${titleOf('toy-debug-port')}`),
+    );
+    click(archive);
+    await waitFor(() => row('toy-debug-port') === null);
+
+    click(named<HTMLAnchorElement>('nav a', 'Archived sessions')!);
+    await waitFor(() => app.router.state.location.pathname === '/archived');
+    await waitFor(() => hasText('No archived sessions.', document.querySelector('main')!));
+    expect(named('main button', `Unarchive ${titleOf('toy-debug-port')}`)).toBeNull();
+
+    click(named<HTMLButtonElement>('nav button', 'cctf-2 actions')!);
+    const entries = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    const settingsIndex = entries.findIndex((entry) => entry.textContent === 'Project settings');
+    expect(settingsIndex).toBeGreaterThanOrEqual(0);
+    const archiveEntry = entries[settingsIndex + 1]!;
+    expect(archiveEntry.textContent).toBe('Archived sessions');
+    expect(entries.some((entry) => entry.textContent === 'Archive project')).toBe(false);
+    click(archiveEntry);
+
+    await waitFor(() => app.router.state.location.pathname === `${PROJECT_ROUTE}/archived`);
+    await waitFor(() => named('main button', `Unarchive ${titleOf('toy-debug-port')}`));
+    expect(archiveScopes).toEqual(new Set(['none', project.id]));
+  });
+
+  it('lists only the project archive and unarchives a session', async () => {
     freezeDate();
     let restored = false;
     const app = await renderApp({
-      route: '/archived',
+      route: `${PROJECT_ROUTE}/archived`,
+      mock: { personalArchive: true },
       respond: (request) => {
         if (request.method === 'PATCH') restored = true;
         return restored && request.searchParams.get('archived') === 'true' ? json([]) : undefined;
@@ -440,12 +463,12 @@ describe('archived sessions page', () => {
     });
     const gift = workerBySlug('gift-wrap');
     const unarchive = await waitFor(() =>
-      named<HTMLButtonElement>('main button', `Unarchive ${gift.title}`),
+      named<HTMLButtonElement>('main button:not([disabled])', `Unarchive ${gift.title}`),
     );
     const main = document.querySelector('main')!;
     expect(hasText('cctf-2', main)).toBe(true);
-    expect(hasText('archived 45m ago', main)).toBe(true);
-    expect(nav().querySelector('a[href="/archived"]')?.getAttribute('aria-current')).toBe('page');
+    expect(hasText('45m ago', main)).toBe(true);
+    expect(hasText(archivedPersonalSession.title!, main)).toBe(false);
     unarchive.focus();
     click(unarchive);
     await waitFor(() => hasText('No archived sessions.', main));
@@ -456,6 +479,50 @@ describe('archived sessions page', () => {
       path: `/api/sessions/${gift.summary.id}`,
       body: { archived: false },
     });
+  });
+
+  it('filters a legacy server response to personal archived sessions', async () => {
+    const gift = workerBySlug('gift-wrap');
+    await renderApp({
+      route: '/archived',
+      respond: (request) =>
+        request.searchParams.get('archived') === 'true'
+          ? json([gift.summary, archivedPersonalSession, workerBySlug('toy-debug-port').summary])
+          : undefined,
+    });
+    await waitFor(() => hasText(archivedPersonalSession.title!, document.querySelector('main')!));
+    expect(hasText(gift.title, document.querySelector('main')!)).toBe(false);
+    expect(hasText(titleOf('toy-debug-port'), document.querySelector('main')!)).toBe(false);
+  });
+
+  it('opens the project archive from the sidebar and unarchives a project', async () => {
+    let restored = false;
+    const app = await renderApp({
+      route: '/',
+      mock: { sampleProject: archivedProject },
+      respond: (request) => {
+        if (request.method === 'PATCH') restored = true;
+        if (restored && request.method === 'GET' && request.pathname === '/api/projects') {
+          return json([{ ...projectRecord(), updatedAt: archivedProject.updatedAt }]);
+        }
+        return undefined;
+      },
+    });
+    const open = await waitFor(() => named<HTMLAnchorElement>('nav a', 'Archived projects'));
+    click(open);
+    const unarchive = await waitFor(() =>
+      named<HTMLButtonElement>('main button:not([disabled])', 'Unarchive cctf-2'),
+    );
+    unarchive.focus();
+    click(unarchive);
+    await waitFor(() => hasText('No archived projects.', document.querySelector('main')!));
+    expect(app.requests.find((request) => request.method === 'PATCH')).toEqual({
+      method: 'PATCH',
+      path: `/api/projects/${project.id}`,
+      body: { archived: false },
+    });
+    expect(named('nav a', 'cctf-2')).not.toBeNull();
+    await waitFor(() => focused()?.id === 'archived-heading');
   });
 
   it('shows an error when the list cannot load', async () => {

@@ -48,6 +48,7 @@ function applyPatch(project: Project, body: unknown, version: number): Project |
   if (!parsed.success) return null;
   const request = parsed.data;
   const next: Project = { ...project, updatedAt: fixtureTime(121 + version) };
+  if (request.archived !== undefined) next.archivedAt = request.archived ? next.updatedAt : null;
   if (request.name !== undefined) next.name = request.name;
   if (request.branchPrefix !== undefined) next.branchPrefix = request.branchPrefix;
   if (request.defaultBranch !== undefined) {

@@ -14,7 +14,7 @@ import { subscribeSessionEvents } from '../../lib/session-event-signal';
 import { Button } from '../../ui/Button';
 import { Icon } from '../../ui/Icon';
 import { SearchField } from '../../ui/SearchField';
-import { useArchivedSessions, scopeSessionsQuery } from '../projects/queries';
+import { archivedSessionsQuery, scopeSessionsQuery } from '../projects/queries';
 import { formatBytes } from '../session/panels/files/file-kinds';
 import { artifactDownloadPath, fetchArtifacts } from './api';
 import { artifactIcon } from './format';
@@ -191,12 +191,12 @@ function ProjectArtifacts({ project }: { project: Project }) {
   const [session, setSession] = useState('all');
   const [name, setName] = useState('');
   const active = useQuery(scopeSessionsQuery(project.id));
-  const archived = useArchivedSessions();
+  const archived = useQuery(archivedSessionsQuery(project.id));
   const sessions = new Map(
-    [
-      ...(active.data ?? []),
-      ...(archived.data ?? []).filter(({ projectId }) => projectId === project.id),
-    ].map((item) => [item.id, sessionDisplayTitle(item)]),
+    [...(active.data ?? []), ...(archived.data ?? [])].map((item) => [
+      item.id,
+      sessionDisplayTitle(item),
+    ]),
   );
   const items = [...sessions]
     .map(([value, label]) => ({ value, label }))

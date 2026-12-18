@@ -47,8 +47,8 @@ export function projectStreamHub(
         // cache's error handler, which opens the login page.
         void queryClient.query({ ...meQuery(), staleTime: 0 }).catch(() => undefined);
       },
-      onArchivedCount: () => {
-        void queryClient.invalidateQueries({ queryKey: projectKeys.archived });
+      onArchivedCount: (scope) => {
+        void queryClient.invalidateQueries({ queryKey: projectKeys.archived(scope) });
       },
       onProject: (project) => {
         // One project, one truth: the page's banner, the sidebar's list and
