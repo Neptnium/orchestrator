@@ -13,7 +13,7 @@ import { useSettingsSections } from '../instance-settings/sections';
 import { useCurrentOrganization, useOrganizationAccess } from '../organizations/access';
 import { PROJECT_BOARD_PATH, PROJECT_ORCHESTRATOR_PATH, projectPageHref } from '../projects/paths';
 import { openProjectTask } from '../projects/project-dialogs';
-import { archivedSessionsQuery, projectsQuery, useProjectAccess } from '../projects/queries';
+import { projectsQuery, useProjectAccess } from '../projects/queries';
 import { openNewTask } from '../session/new-task-store';
 import { sessionQuery, sessionsQuery } from '../session/queries';
 import { SessionActivityIcon } from '../session/SessionActivityIcon';
@@ -68,7 +68,7 @@ function sidebarToggle(): HTMLElement | null {
  */
 function sessionItem(
   session: SessionSummary,
-  group: 'recent' | 'sessions' | 'archived',
+  group: 'recent' | 'sessions',
   projects: ReadonlyMap<string, Project>,
   open: (sessionId: string) => void,
 ): PaletteItem {
@@ -96,10 +96,9 @@ function sessionItem(
  * same permission check as the settings navigation, and "New chat" and "New
  * task" need `session.create`.
  *
- * @param searching - Whether the user typed a query (archived sessions load only then).
  * @returns The items and whether any list is loading.
  */
-export function usePaletteItems(searching: boolean): PaletteItems {
+export function usePaletteItems(): PaletteItems {
   const navigate = useNavigate();
   const router = useRouter();
   const { mutate: signOut } = useLogout();
@@ -108,7 +107,6 @@ export function usePaletteItems(searching: boolean): PaletteItems {
   const orgKey = org === null ? null : org?.id;
   const projects = useQuery(projectsQuery(orgKey));
   const sessions = useQuery(sessionsQuery(orgKey));
-  const archived = useQuery({ ...archivedSessionsQuery(orgKey), enabled: searching });
   const sections = useSettingsSections();
   const canCreate = useOrganizationAccess(undefined)('session.create') === null;
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -219,10 +217,21 @@ export function usePaletteItems(searching: boolean): PaletteItems {
       id: 'nav:archived',
       group: 'navigation',
       title: 'Archived sessions',
-      keywords: ['archive', 'old'],
+      subtitle: 'No project',
+      keywords: ['archive', 'old', 'chats'],
       icon: 'archive',
       run: () => {
         void navigate({ to: '/archived' });
+      },
+    });
+    list.push({
+      id: 'nav:archived-projects',
+      group: 'navigation',
+      title: 'Archived projects',
+      keywords: ['archive', 'unarchive', 'old'],
+      icon: 'archive',
+      run: () => {
+        void navigate({ to: '/projects/archived' });
       },
     });
     for (const project of projects.data ?? []) {
@@ -239,6 +248,17 @@ export function usePaletteItems(searching: boolean): PaletteItems {
         icon: 'folder',
         run: () => {
           void navigate({ to: '/projects/$projectId', params: { projectId: project.id } });
+        },
+      });
+      list.push({
+        id: `nav:project:${project.id}:archived`,
+        group: 'navigation',
+        title: `${project.name} archive`,
+        subtitle: 'Archived sessions',
+        keywords: ['archived', 'old'],
+        icon: 'archive',
+        run: () => {
+          void navigate({ to: '/projects/$projectId/archived', params: { projectId: project.id } });
         },
       });
       if (Object.hasOwn(routes, PROJECT_BOARD_PATH)) {
@@ -305,12 +325,8 @@ export function usePaletteItems(searching: boolean): PaletteItems {
       list.push(sessionItem(session, 'recent', byId, openSession));
     }
     for (const session of active) list.push(sessionItem(session, 'sessions', byId, openSession));
-    for (const session of archived.data ?? []) {
-      list.push(sessionItem(session, 'archived', byId, openSession));
-    }
     return list;
   }, [
-    archived.data,
     canCreate,
     canCreateInProject,
     currentProject,
@@ -327,6 +343,6 @@ export function usePaletteItems(searching: boolean): PaletteItems {
 
   return {
     items,
-    loading: projects.isPending || sessions.isPending || (searching && archived.isPending),
+    loading: projects.isPending || sessions.isPending,
   };
 }

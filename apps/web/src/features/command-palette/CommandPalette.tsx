@@ -172,7 +172,7 @@ export function usePaletteResults({ query, items, onChoose }: PaletteResultsOpti
 
 /**
  * The command palette: a search field over grouped results (recent sessions,
- * actions, navigation, sessions, settings, archived sessions). Mounted only
+ * actions, navigation, sessions, settings). Mounted only
  * while open, so the lists it reads are only polled then.
  *
  * @returns The palette.
@@ -180,8 +180,7 @@ export function usePaletteResults({ query, items, onChoose }: PaletteResultsOpti
 export function CommandPalette() {
   const listId = useId();
   const [query, setQuery] = useState('');
-  const searching = query.trim() !== '';
-  const { items, loading } = usePaletteItems(searching);
+  const { items, loading } = usePaletteItems();
   const choose = (item: PaletteItem): void => {
     closeOverlay();
     item.run();

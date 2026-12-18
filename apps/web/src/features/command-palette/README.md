@@ -19,14 +19,13 @@ design is in `docs/design/v2/SPEC.md`, "Command palette".
 `use-palette-items.tsx` builds the list from data other features already
 load (it only imports their queries and open functions):
 
-| Group           | Source                                                                                                                                    |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Recent sessions | The five latest of `sessionsQuery`, shown for an empty query                                                                              |
-| Actions         | New chat, New task in the current project, Toggle sidebar, Keyboard shortcuts, Sign out                                                   |
-| Navigation      | Home, the `navItems` of the shell, Archived sessions, each project, its board, orchestrator and the `projectMenuItems` (project settings) |
-| Sessions        | `sessionsQuery`, by title, project name and branch                                                                                        |
-| Settings        | `useSettingsSections()`: the same permission check as the settings navigation                                                             |
-| Archived        | `archivedSessionsQuery`, fetched only once the user types                                                                                 |
+| Group           | Source                                                                                                                                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Recent sessions | The five latest of `sessionsQuery`, shown for an empty query                                                                                                                                             |
+| Actions         | New chat, New task in the current project, Toggle sidebar, Keyboard shortcuts, Sign out                                                                                                                  |
+| Navigation      | Home, the `navItems` of the shell, the archive pages (archived sessions, archived projects, each project's archive), each project, its board, orchestrator and the `projectMenuItems` (project settings) |
+| Sessions        | `sessionsQuery`, by title, project name and branch                                                                                                                                                       |
+| Settings        | `useSettingsSections()`: the same permission check as the settings navigation                                                                                                                            |
 
 Nothing the user may not use is listed: settings sections an administrator
 alone can open do not appear for others, and New chat and New task need

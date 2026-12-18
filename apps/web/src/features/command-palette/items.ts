@@ -8,8 +8,7 @@ import { rankItems, type MatchSpan, type Searchable } from './search';
  */
 
 /** Groups of the palette, in display order. */
-export type PaletteGroupId =
-  'recent' | 'actions' | 'navigation' | 'sessions' | 'settings' | 'archived';
+export type PaletteGroupId = 'recent' | 'actions' | 'navigation' | 'sessions' | 'settings';
 
 /** One row of the palette. */
 export interface PaletteItem extends Searchable {
@@ -44,7 +43,6 @@ export const PALETTE_GROUPS: Readonly<Record<PaletteGroupId, GroupSpec>> = {
   navigation: { label: 'Navigation', emptyLimit: 8, searchLimit: 8 },
   sessions: { label: 'Sessions', emptyLimit: 0, searchLimit: 8 },
   settings: { label: 'Settings', emptyLimit: 0, searchLimit: 8 },
-  archived: { label: 'Archived sessions', emptyLimit: 0, searchLimit: 5 },
 };
 
 /** The order of {@link PALETTE_GROUPS}. */

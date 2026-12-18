@@ -27,7 +27,6 @@ const items: PaletteItem[] = [
   item('sessions', 'Fix the login'),
   item('sessions', 'Login form'),
   item('settings', 'Account', { subtitle: 'Settings' }),
-  item('archived', 'Old login experiment'),
 ];
 
 describe('arrangeResults', () => {
@@ -37,9 +36,9 @@ describe('arrangeResults', () => {
     expect(groups[1]?.entries.map((entry) => entry.item.title)).toEqual(['New chat', 'Sign out']);
   });
 
-  it('searches sessions, settings and archived sessions, and drops recents', () => {
+  it('searches sessions and settings, and drops recents', () => {
     const groups = arrangeResults(items, 'login');
-    expect(groups.map((group) => group.id)).toEqual(['sessions', 'archived']);
+    expect(groups.map((group) => group.id)).toEqual(['sessions']);
     // The title match of the shorter title comes first within the group.
     expect(groups[0]?.entries.map((entry) => entry.item.title)).toEqual([
       'Login form',
@@ -66,11 +65,7 @@ describe('arrangeResults', () => {
 
   it('flattens groups in keyboard order', () => {
     const titles = flattenGroups(arrangeResults(items, 'login')).map((entry) => entry.item.id);
-    expect(titles).toEqual([
-      'sessions:Login form',
-      'sessions:Fix the login',
-      'archived:Old login experiment',
-    ]);
+    expect(titles).toEqual(['sessions:Login form', 'sessions:Fix the login']);
   });
 });
 
