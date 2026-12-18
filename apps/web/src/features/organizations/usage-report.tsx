@@ -190,7 +190,9 @@ export function UsageReport({ state, onChange, query, exportHref }: UsageReportP
         />
       )}
       <div id={PANEL_ID} role="tabpanel" aria-label="Usage breakdown" className="min-w-0">
-        {report === undefined ? (
+        {/* Placeholder data is the previous query's: drawn under the new period or
+            grouping it would mislabel its rows, so wait for the matching report. */}
+        {report === undefined || query.isPlaceholderData ? (
           query.isError ? (
             <UsageError error={query.error} onRetry={query.refetch} retrying={query.isFetching} />
           ) : (
@@ -201,24 +203,17 @@ export function UsageReport({ state, onChange, query, exportHref }: UsageReportP
             {query.isError && (
               <UsageError error={query.error} onRetry={query.refetch} retrying={query.isFetching} />
             )}
-            <div
-              className={cx(
-                'transition-opacity motion-reduce:transition-none',
-                query.isPlaceholderData && 'opacity-60',
-              )}
-            >
-              <UsageBody
-                report={report}
-                state={state}
-                onClear={
-                  filtered
-                    ? () => {
-                        set({ filters: {} });
-                      }
-                    : null
-                }
-              />
-            </div>
+            <UsageBody
+              report={report}
+              state={state}
+              onClear={
+                filtered
+                  ? () => {
+                      set({ filters: {} });
+                    }
+                  : null
+              }
+            />
           </>
         )}
       </div>

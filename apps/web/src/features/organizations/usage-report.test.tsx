@@ -115,6 +115,33 @@ describe('organization usage report', () => {
       expect(last()?.has(key)).toBe(false);
   });
 
+  it('shows the loading state, not the previous rows, until the new grouping or period arrives', async () => {
+    let release = () => {};
+    const held = new Promise<undefined>((resolve) => {
+      release = () => {
+        resolve(undefined);
+      };
+    });
+    await renderApp({
+      route: BUDGETS_SETTINGS_PAGE_PATH,
+      mock: { organizationAccount: organizationAccount('admin') },
+      respond: ({ pathname, searchParams }) =>
+        pathname === path && searchParams.get('period') === 'day' ? held : undefined,
+    });
+    await waitFor(() => hasText('Checkout service', table()));
+
+    choose('Monthly', 'Daily totals');
+    await waitFor(() => named('[role="status"]', 'Loading usage') !== null);
+    // The monthly totals are not drawn as usage on the first day of the month.
+    expect(document.querySelector('[aria-labelledby="usage-heading"] tbody')).toBeNull();
+    expect(hasText('Day')).toBe(false);
+
+    release();
+    await waitFor(() => named('[role="status"]', 'Loading usage') === null);
+    expect(hasText('Checkout service', table())).toBe(true);
+    expect(hasText('Day')).toBe(true);
+  });
+
   it('moves between months and day rows, and shows the empty month', async () => {
     const { last } = await renderUsage();
     await waitFor(() => hasText('Checkout service'));
@@ -123,7 +150,7 @@ describe('organization usage report', () => {
 
     choose('Monthly', 'Daily totals');
     await waitFor(() => last()?.get('period') === 'day');
-    expect(hasText('Day')).toBe(true);
+    await waitFor(() => hasText('Day'));
 
     click(button('Previous month'));
     await waitFor(() => hasText('No usage in'));
