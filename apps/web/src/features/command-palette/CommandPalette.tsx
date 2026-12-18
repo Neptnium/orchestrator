@@ -121,6 +121,9 @@ export function usePaletteResults({ query, items, onChoose }: PaletteResultsOpti
     id: null,
     index: 0,
   });
+  // A new query forgets the old selection for good: going back to an earlier
+  // string must not bring it back.
+  if (selection.query !== query) setSelection({ query, id: null, index: 0 });
   const index = ((): number => {
     // A new query, or no move yet, starts at the best match.
     if (selection.query !== query || selection.id === null) return 0;

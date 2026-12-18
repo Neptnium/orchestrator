@@ -21,11 +21,13 @@ function item(group: PaletteGroupId, title: string): PaletteItem {
 function Harness({
   items,
   onChoose,
+  query = '',
 }: {
   items: readonly PaletteItem[];
   onChoose: (item: PaletteItem) => void;
+  query?: string;
 }) {
-  const { rows, index, onKeyDown } = usePaletteResults({ query: '', items, onChoose });
+  const { rows, index, onKeyDown } = usePaletteResults({ query, items, onChoose });
   return (
     <input aria-label="field" data-selected={rows[index]?.item.id ?? ''} onKeyDown={onKeyDown} />
   );
@@ -78,5 +80,15 @@ describe('usePaletteResults selection', () => {
     );
     // The chosen row is gone: the row now at its place (clamped) is selected.
     expect(selected()).toBe('actions:Keyboard shortcuts');
+  });
+
+  it('starts at the first row again when the query returns to an earlier string', () => {
+    const view = render(<Harness items={actions} onChoose={vi.fn()} />);
+    const field = document.querySelector('input') as HTMLInputElement;
+    press(field, 'End');
+    expect(selected()).toBe('actions:Sign out');
+    view.rerender(<Harness items={actions} query="s" onChoose={vi.fn()} />);
+    view.rerender(<Harness items={actions} onChoose={vi.fn()} />);
+    expect(selected()).toBe('actions:New chat');
   });
 });
