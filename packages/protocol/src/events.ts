@@ -191,6 +191,8 @@ export const EventPayloadSchemas = {
    */
   'user.message': z.object({
     commandId: IdSchema,
+    /** Account that sent the prompt, when it was sent on behalf of a user. */
+    authorId: IdSchema.optional(),
     text: z.string(),
     /** Files attached to the prompt; absent: none. */
     attachments: AttachmentListSchema.optional(),

@@ -45,6 +45,8 @@ export interface NoteItem extends ItemBase {
 /** A prompt whose turn started, with metadata from its acceptance event. */
 export interface UserMessageItem extends ItemBase {
   kind: 'user-message';
+  /** Account that sent this prompt. */
+  authorId?: string;
   text: string;
   commandId: string;
   /** Where the prompt comes from when the user did not type it; absent: the user typed it. */

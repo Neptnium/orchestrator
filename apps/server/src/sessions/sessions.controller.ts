@@ -1,3 +1,8 @@
+import {
+  InviteSessionCollaboratorSchema,
+  type SessionPeople,
+  type SessionPerson,
+} from '@app/protocol';
 import { StreamLimits } from '../streams/stream-limits.service.js';
 import {
   Body,
@@ -35,7 +40,8 @@ import {
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { userActor } from '../audit/audit-record.js';
+import { auditFailureOf, userActor } from '../audit/audit-record.js';
+import { collaboratorMetadata } from '../audit/collaborator-metadata.js';
 import { AuditService } from '../audit/audit.service.js';
 import { auditPermissionAnswer } from '../audit/permission-answer.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
@@ -146,6 +152,110 @@ export class SessionsController {
       parseInput(IdSchema, id),
       parseInput(UpdateSessionRequestSchema, body),
     );
+  }
+
+  /**
+   * Lists the session owner and invited people.
+   * @param user - Authenticated session reader.
+   * @param id - Session id.
+   * @returns The owner and collaborators.
+   */
+  @Get(':id/collaborators')
+  collaborators(@CurrentUser() user: Me, @Param('id') id: string): Promise<SessionPeople> {
+    return this.sessions.collaborators(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Searches project readers eligible for invitation.
+   * @param user - Authenticated invitation manager.
+   * @param id - Session id.
+   * @param search - Name to search for.
+   * @returns Matching candidates.
+   */
+  @Get(':id/collaborators/candidates')
+  collaboratorCandidates(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('q') search: unknown,
+  ): Promise<SessionPerson[]> {
+    return this.sessions.collaboratorCandidates(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(z.string().trim().max(120).default(''), search),
+    );
+  }
+
+  /**
+   * Invites a project reader to drive the session.
+   * @param user - Authenticated invitation manager.
+   * @param id - Session id.
+   * @param body - Account id of the invitee.
+   * @param request - HTTP request supplying audit origin.
+   * @returns Once the invitation has been stored.
+   */
+  @Post(':id/collaborators')
+  @HttpCode(204)
+  async inviteCollaborator(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<void> {
+    const sessionId = parseInput(IdSchema, id);
+    const origin = this.audit.origin(request);
+    let userId: string | undefined;
+    try {
+      userId = parseInput(InviteSessionCollaboratorSchema, body).userId;
+      await this.sessions.changeCollaborator(user, sessionId, userId, true, origin);
+    } catch (error) {
+      const failure = auditFailureOf(error);
+      await this.audit.record({
+        action: 'session.collaborator_add',
+        actor: userActor(user),
+        target: { kind: 'session', id: sessionId },
+        origin,
+        outcome: failure.outcome,
+        metadata: { ...collaboratorMetadata(userId), ...failure.metadata },
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Removes a collaborator or lets that collaborator leave.
+   * @param user - Authenticated caller.
+   * @param id - Session id.
+   * @param userId - Collaborator id.
+   * @param request - HTTP request supplying audit origin.
+   * @returns Once the invitation has been removed.
+   */
+  @BodylessMutation()
+  @Delete(':id/collaborators/:userId')
+  @HttpCode(204)
+  async removeCollaborator(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('userId') userId: string,
+    @Req() request: Request,
+  ): Promise<void> {
+    const sessionId = parseInput(IdSchema, id);
+    const origin = this.audit.origin(request);
+    let collaboratorId: string | undefined;
+    try {
+      collaboratorId = parseInput(IdSchema, userId);
+      await this.sessions.changeCollaborator(user, sessionId, collaboratorId, false, origin);
+    } catch (error) {
+      const failure = auditFailureOf(error);
+      await this.audit.record({
+        action: 'session.collaborator_remove',
+        actor: userActor(user),
+        target: { kind: 'session', id: sessionId },
+        origin,
+        outcome: failure.outcome,
+        metadata: { ...collaboratorMetadata(collaboratorId), ...failure.metadata },
+      });
+      throw error;
+    }
   }
 
   /**

@@ -30,6 +30,9 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'project.unarchive': 'Project restored',
   'project.settings_update': 'Project settings changed',
   'session.config_update': 'Session settings changed',
+  'session.prompt': 'Prompt sent',
+  'session.collaborator_add': 'Session collaborator added',
+  'session.collaborator_remove': 'Session collaborator removed',
   'session.transfer': 'Session transferred',
   'session.continuation_request': 'Handoff note requested',
   'session.continuation_start': 'Session continuation started',
@@ -194,6 +197,8 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
     label: 'Sessions and permissions',
     actions: [
       'session.config_update',
+      'session.collaborator_add',
+      'session.collaborator_remove',
       'permission.approve',
       'permission.deny',
       'session.create',

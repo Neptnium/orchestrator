@@ -1,7 +1,6 @@
 import { AuditService } from '../audit/audit.service.js';
 import {
   ConflictException,
-  ForbiddenException,
   HttpException,
   Inject,
   Injectable,
@@ -44,7 +43,7 @@ import {
 } from '../organizations/policy-checks.js';
 import {
   projectReferenceMembership,
-  sessionMembership,
+  requireSessionWriteAccess,
 } from '../organizations/resource-membership.js';
 import {
   SANDBOX_PROVIDER,
@@ -404,32 +403,23 @@ export class ResourceRequestsService {
         .selectFrom('sessions')
         .select(['owner_id', 'status', 'sandbox_id'])
         .where('id', '=', sessionId)
-        .where(sessionMembership(user.id))
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (session === undefined || sandbox === undefined || session.sandbox_id !== sandbox.id) {
         throw new NotFoundException();
       }
-      if (session.owner_id !== user.id)
-        throw new ForbiddenException('Only the session owner can decide.');
+      await requireSessionWriteAccess(tx, sessionId, user.id);
       const current = await this.find(tx, sessionId, requestId);
       if (current === undefined) throw new NotFoundException();
       if (current.state !== 'pending') return current;
       if (await this.expired(tx, current.id)) return this.expire(tx, sandbox, current);
       if (answer.decision === 'deny') {
-        return this.settle(
-          tx,
-          sandbox,
-          current,
-          'denied',
-          'The session owner denied this request.',
-          {
-            action: 'sandbox.resources.decide',
-            outcome: 'denied',
-            actor: userActor(user),
-            origin,
-          },
-        );
+        return this.settle(tx, sandbox, current, 'denied', 'The request was denied.', {
+          action: 'sandbox.resources.decide',
+          outcome: 'denied',
+          actor: userActor(user),
+          origin,
+        });
       }
       const active =
         sandbox.status === 'running' &&

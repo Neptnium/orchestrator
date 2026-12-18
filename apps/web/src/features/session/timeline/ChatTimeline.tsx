@@ -1,3 +1,5 @@
+import type { PromptSender } from './UserBubble';
+import type { SessionPerson } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { ResourceRequestCard } from './ResourceRequestCard';
 import type { ResourceRequest, SessionStatus } from '@app/protocol';
@@ -126,6 +128,13 @@ export interface ChatTimelineProps {
   timeline: Timeline;
   /** Prompts sent but not echoed yet. */
   queued: readonly QueuedPrompt[];
+  /** Display identities for the owner and other prompt senders. */
+  promptPeople?: {
+    viewerId?: string;
+    owner?: SessionPerson;
+    authors?: readonly SessionPerson[];
+    multipleWriters?: boolean;
+  };
   /** Current session status. */
   status: SessionStatus;
   /** Persisted resource requests, anchored to the event timeline. */
@@ -158,6 +167,7 @@ export function ChatTimeline({
   sessionId,
   timeline,
   queued,
+  promptPeople,
   status,
   live,
   onReview = null,
@@ -171,6 +181,20 @@ export function ChatTimeline({
     enabled: false,
     select: (session) => session.projectId,
   });
+  function sender(item: TimelineItem): PromptSender | undefined {
+    if (item.kind !== 'user-message') return undefined;
+    const owner = promptPeople?.owner;
+    const authorId = item.authorId ?? (item.source === undefined ? owner?.id : undefined);
+    if (authorId === undefined) return undefined;
+    const isViewer = authorId === promptPeople?.viewerId;
+    if (isViewer && !promptPeople.multipleWriters) return undefined;
+    const person =
+      authorId === owner?.id
+        ? owner
+        : promptPeople?.authors?.find((author) => author.id === authorId);
+    return { name: person?.name ?? 'Unknown sender', isViewer };
+  }
+
   const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(() => new Set());
   const toggleTurn = useCallback((turnId: string) => {
     setOpenTurns((current) => {
@@ -215,6 +239,7 @@ export function ChatTimeline({
                 <TimelineRow
                   sessionId={sessionId}
                   item={item}
+                  sender={sender(item)}
                   steps={head?.steps}
                   expanded={head === undefined ? undefined : openTurns.has(head.turnId)}
                   onToggleTurn={head === undefined ? undefined : toggleTurn}

@@ -1158,3 +1158,33 @@ describe('events, commands and bodies of the project settings, automations and a
     expect(after.scripts.setup).toEqual(project.settings.scripts.setup);
   });
 });
+
+it('preserves prompt author IDs through command parsing, event parsing, and redaction', () => {
+  const authorId = 'c0d0a11d-fa51-4300-8bd1-cde56f388feb';
+  const sessionId = 'c0d0a11d-fa51-4300-8bd1-cde56f388fea';
+  const commandId = 'c0d0a11d-fa51-4300-8bd1-cde56f388fec';
+  const text = 'sample secret text';
+  const command = { kind: 'session.prompt', commandId, sessionId, text };
+  expect(
+    parseServerMessage(JSON.stringify({ type: 'command', command: { ...command, authorId } })),
+  ).toEqual({
+    type: 'command',
+    command: { ...command, authorId },
+  });
+  expect(parseServerMessage(JSON.stringify({ type: 'command', command }))).toEqual({
+    type: 'command',
+    command,
+  });
+  const event = { seq: 1, ts: '2026-12-18T19:00:00.000Z', type: 'user.message' };
+  const payload = { commandId, text };
+  expect(parseSessionEvent({ ...event, payload })).toEqual({ ...event, payload });
+  const redactor = new SecretRedactor();
+  redactor.add(authorId);
+  redactor.add(text);
+  expect(
+    parseSessionEvent({
+      ...event,
+      payload: redactor.redactEventPayload('user.message', { ...payload, authorId }),
+    }),
+  ).toEqual({ ...event, payload: { commandId, authorId, text: REDACTED } });
+});

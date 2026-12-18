@@ -7,6 +7,12 @@ import { nextSessionStatus, trackSessionPermissions, type SessionStatus } from '
  * activity state and display title.
  */
 
+/** Reasons a viewer cannot currently drive a session. */
+export const SessionWriteDeniedReasonSchema = z.enum(['not_collaborator']);
+
+/** Machine-readable reason why a viewer cannot drive a session. */
+export type SessionWriteDeniedReason = z.infer<typeof SessionWriteDeniedReasonSchema>;
+
 /**
  * Roles a session can play in a project.
  *

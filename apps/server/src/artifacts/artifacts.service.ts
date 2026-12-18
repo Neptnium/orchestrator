@@ -1,4 +1,9 @@
-import { projectMembership, sessionMembership } from '../organizations/resource-membership.js';
+import {
+  projectMembership,
+  requireSessionWriteAccess,
+  sessionMembership,
+  sessionWriteAccess,
+} from '../organizations/resource-membership.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -290,11 +295,21 @@ export class ArtifactsService {
         .where(
           'session_id',
           'in',
-          tx.selectFrom('sessions').select('id').where(sessionMembership(ownerId)),
+          tx.selectFrom('sessions').select('id').where(sessionWriteAccess(ownerId)),
         )
         .returning('session_id')
         .executeTakeFirst();
-      if (row === undefined) throw new NotFoundException('Artifact not found');
+      if (row === undefined) {
+        const artifact = await tx
+          .selectFrom('artifacts')
+          .select('session_id')
+          .where('id', '=', id)
+          .where('deleted_at', 'is', null)
+          .executeTakeFirst();
+        if (artifact !== undefined)
+          await requireSessionWriteAccess(tx, artifact.session_id, ownerId);
+        throw new NotFoundException('Artifact not found');
+      }
       await this.cleanup.enqueue(tx, artifactBlobKey(row.session_id, id));
     });
   }

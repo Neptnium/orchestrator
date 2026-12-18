@@ -9,6 +9,8 @@ import {
   type TransferSessionRequest,
   DriverInfoSchema,
   SessionDetailSchema,
+  SessionPersonSchema,
+  type SessionPerson,
   SessionSummarySchema,
   type CommandAccepted,
   type CreateSessionRequest,
@@ -223,4 +225,40 @@ export function answerResourceRequest(
     ResourceRequestSchema,
     { decision },
   );
+}
+
+/**
+ * Searches project readers eligible for a session invitation.
+ * @param sessionId - Session id.
+ * @param search - Text to match.
+ * @param signal - Request cancellation signal.
+ * @returns Matching people.
+ */
+export function fetchCollaboratorCandidates(
+  sessionId: string,
+  search: string,
+  signal?: AbortSignal,
+): Promise<SessionPerson[]> {
+  const query = new URLSearchParams({ q: search });
+  return apiJson(
+    'GET',
+    sessionPath(sessionId, `/collaborators/candidates?${query}`),
+    SessionPersonSchema.array(),
+    undefined,
+    signal,
+  );
+}
+
+/**
+ * Changes an invitation on a session.
+ * @param sessionId - Session id.
+ * @param userId - Collaborator account id.
+ * @param add - Whether to add the invitation.
+ * @returns Once the invitation changes.
+ */
+export function changeCollaborator(sessionId: string, userId: string, add: boolean): Promise<void> {
+  const path = sessionPath(sessionId, '/collaborators');
+  return add
+    ? apiVoid('POST', path, { userId })
+    : apiVoid('DELETE', `${path}/${encodeURIComponent(userId)}`);
 }

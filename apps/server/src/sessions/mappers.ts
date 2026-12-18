@@ -55,6 +55,8 @@ export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
   return {
     id: row.id,
     ownerId: row.owner_id,
+    canWrite: row.can_write ?? undefined,
+    writeDeniedReason: row.can_write === false ? 'not_collaborator' : undefined,
     name: row.name,
     accountOrganizationId: row.agent_account_organization_id,
     accountSelectionSeq: row.agent_account_selection_seq,

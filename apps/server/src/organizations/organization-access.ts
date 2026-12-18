@@ -16,7 +16,11 @@ import {
 import type { Request } from 'express';
 import { apiError } from '../common/api-error.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
-import { projectMembership } from './resource-membership.js';
+import {
+  projectMembership,
+  requireSessionWriteAccess,
+  sessionMembership,
+} from './resource-membership.js';
 
 const messages: Record<OrganizationErrorCode, string> = {
   not_found: 'Resource not found',
@@ -298,9 +302,19 @@ export class OrganizationAccess {
           return this.checkProject(user, resourceId(projectFilter), action);
         return this.checkOrganization(user, selectedOrganization(user, organization), action);
       }
-      case 'session':
-        await this.checkSession(user, resourceId(id ?? sessionId), action);
+      case 'session': {
+        // Invitation mutations check ownership or self-removal in the service.
+        const invitationMutation =
+          rule.method === 'POST'
+            ? rule.path === '/api/sessions/:id/collaborators'
+            : rule.path === '/api/sessions/:id/collaborators/:userId';
+        await this.checkSession(
+          user,
+          resourceId(id ?? sessionId),
+          invitationMutation ? 'session.read' : action,
+        );
         return;
+      }
       case 'cue':
       case 'automation': {
         const row = await this.db
@@ -367,6 +381,13 @@ export class OrganizationAccess {
     project_id: string | null;
     organization_id: string | null;
   }> {
+    const write =
+      action === 'session.prompt' ||
+      action === 'session.manage' ||
+      action === 'session.approve_permission' ||
+      action === 'session.browser.control' ||
+      action === 'session.preview';
+    if (write) await requireSessionWriteAccess(this.db, resourceId(sessionId), user.id);
     const row = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
@@ -376,10 +397,12 @@ export class OrganizationAccess {
         'sessions.role',
         'projects.organization_id',
       ])
+      .select(sessionMembership(user.id).as('can_read'))
       .where('sessions.id', '=', resourceId(sessionId))
       .executeTakeFirst();
     if (row === undefined) throw organizationError('not_found');
-    if ((row.project_id === null || row.role === 'orchestrator') && row.owner_id !== user.id)
+    if (write) return row;
+    if ((row.project_id === null || row.role === 'orchestrator') && !row.can_read)
       throw organizationError('not_found');
     if (row.project_id !== null) {
       await this.checkProject(user, row.project_id, action);

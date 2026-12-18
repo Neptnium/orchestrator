@@ -291,6 +291,8 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
   z.object({
     ...commandBase,
     kind: z.literal('session.prompt'),
+    /** Account that sent the prompt, when it was sent on behalf of a user. */
+    authorId: IdSchema.optional(),
     text: z.string().min(1).max(MAX_PROMPT_LENGTH),
     /** Files attached to the prompt, copied into `user.message`; absent: none. */
     attachments: AttachmentListSchema.optional(),

@@ -17,7 +17,7 @@ import type { StreamState } from '../../lib/use-session-stream';
 import { useStickToBottom } from '../../lib/use-stick-to-bottom';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { useShellLayout } from '../../shell/layout';
-import { SessionAccessContext } from '../../lib/session-access';
+import { sessionAccess, SessionAccessContext } from '../../lib/session-access';
 import { meQuery } from '../auth/queries';
 import { useProjectAccess } from '../projects/queries';
 import { SidePanel, SidePanelSheet, SidePanelSwitches } from '../../shell/SidePanel';
@@ -247,7 +247,8 @@ export interface SessionPageProps {
 export function SessionPage({ sessionId, headerActions, notice }: SessionPageProps) {
   const { session, error, events, replayThrough, timeline, status, activity, streamState } =
     useLiveSession(sessionId);
-  const access = useProjectAccess(session?.projectId);
+  const projectAccess = useProjectAccess(session?.projectId);
+  const access = sessionAccess(session, projectAccess);
   const { data: user } = useQuery(meQuery());
   const promptReason = access('session.prompt');
   useWorkspaceAutoRefresh(sessionId);
@@ -400,11 +401,19 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
                   live={{ events, replayThrough }}
                   onReview={onReview}
                   onOpenFile={onOpenFile}
+                  promptPeople={{
+                    viewerId: user?.id,
+                    owner: session?.people?.owner,
+                    authors: [
+                      ...(session?.people?.collaborators ?? []),
+                      ...(session?.promptAuthors ?? []),
+                    ],
+                    multipleWriters: session?.multipleWriters,
+                  }}
                   resourceRequests={session?.resourceRequests}
                   canAnswerResourceRequests={
-                    user?.id !== undefined &&
-                    user.id === session?.ownerId &&
-                    access('session.approve_permission') === null
+                    access('session.approve_permission') === null &&
+                    (session?.canWrite ?? (user?.id !== undefined && user.id === session?.ownerId))
                   }
                 />
               </div>

@@ -26,6 +26,8 @@ import { GIT_TOKEN_AUDIT_ACTIONS } from './git-token-audit.js';
  *   closest action.
  * - `session.config_update`: the model, effort or approval mode of a live
  *   session.
+ * - `session.collaborator_add` and `session.collaborator_remove`: changes
+ *   to an account's collaborator access to a session.
  * - `environment.*`: project and organization environment variables and deliveries, by name.
  * - `agent_credential.issue`: a runner asked a session's agent credential.
  * - `source_control.*`: connections created (a GitHub App stored, a GitLab
@@ -64,6 +66,9 @@ export const AUDIT_ACTIONS = [
   'project.unarchive',
   'project.settings_update',
   'session.config_update',
+  'session.prompt',
+  'session.collaborator_add',
+  'session.collaborator_remove',
   'session.transfer',
   'session.continuation_request',
   'session.continuation_start',

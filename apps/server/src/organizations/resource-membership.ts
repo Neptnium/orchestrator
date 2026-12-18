@@ -1,3 +1,5 @@
+import { apiError } from '../common/api-error.js';
+import type { DbOrTx } from '../db/database.js';
 import { type Expression, sql } from 'kysely';
 
 /**
@@ -55,11 +57,87 @@ export function sessionMembership(userId: string, organizationId?: string | null
   const scope =
     organizationId === undefined ? sql`true` : sql`projects.organization_id = ${organizationId}`;
   return sql<boolean>`(
-    (sessions.project_id is null and sessions.owner_id = ${userId})
+    (sessions.project_id is null and (sessions.owner_id = ${userId} or ${sessionInvitation(userId)}))
     or exists (
       select 1 from projects where projects.id = sessions.project_id
         and (sessions.role <> 'orchestrator' or sessions.owner_id = ${userId})
         and ${scope} and ${projectMembership(userId)}
     )
   )`;
+}
+
+function sessionInvitation(userId: string | Expression<string>) {
+  return sql<boolean>`exists (
+    select 1 from session_collaborators
+    join users on users.id = session_collaborators.user_id
+    where session_collaborators.session_id = sessions.id
+      and session_collaborators.user_id = ${userId}
+      and users.disabled_at is null
+  )`;
+}
+
+/**
+ * Allows the session owner and active organization owners to manage invitations for sessions they can read.
+ * @param userId - Authenticated account id.
+ * @returns SQL predicate for a query over sessions.
+ */
+export function sessionManageCollaborators(userId: string) {
+  return sql<boolean>`(${sessionMembership(userId)} and ${sessionOwnerOrOrganizationOwner(userId)})`;
+}
+
+function sessionOwnerOrOrganizationOwner(userId: string) {
+  return sql<boolean>`(
+    (sessions.owner_id = ${userId} and exists (
+      select 1 from users where users.id = ${userId} and users.disabled_at is null
+    )) or exists (
+      select 1 from projects
+      join organization_members on organization_members.organization_id = projects.organization_id
+      join users on users.id = organization_members.user_id
+      where projects.id = sessions.project_id
+        and organization_members.user_id = ${userId}
+        and organization_members.role = 'owner'
+        and users.disabled_at is null
+    )
+  )`;
+}
+
+/**
+ * Allows the owner, active organization owners and invited collaborators to drive a session they can read.
+ * @param userId - Authenticated account id.
+ * @returns SQL predicate for a query over sessions.
+ */
+export function sessionWriteAccess(userId: string) {
+  return sql<boolean>`(
+    ${sessionMembership(userId)}
+    and (${sessionOwnerOrOrganizationOwner(userId)} or ${sessionInvitation(userId)})
+  )`;
+}
+
+/**
+ * Builds the refusal for an unauthorized session mutation.
+ * @returns The HTTP 403 exception.
+ */
+export function sessionWriteForbidden() {
+  return apiError(403, 'Only the owner and invited people can write in this session', {
+    code: 'session_write_forbidden',
+  });
+}
+
+/**
+ * Checks the session write predicate, keeping inaccessible sessions private.
+ * @param db - Connection or transaction.
+ * @param sessionId - Session to mutate.
+ * @param userId - Account initiating the mutation.
+ * @throws HttpException when the viewer cannot drive the session.
+ */
+export async function requireSessionWriteAccess(db: DbOrTx, sessionId: string, userId: string) {
+  const write = sessionWriteAccess(userId);
+  const row = await db
+    .selectFrom('sessions')
+    .select(write.as('allowed'))
+    .where('sessions.id', '=', sessionId)
+    .where(sessionMembership(userId))
+    .executeTakeFirst();
+  if (row === undefined) throw apiError(404, 'Session not found', { code: 'not_found' });
+  if (!row.allowed) throw sessionWriteForbidden();
 }

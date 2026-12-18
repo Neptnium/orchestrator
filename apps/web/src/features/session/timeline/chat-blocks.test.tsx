@@ -129,7 +129,7 @@ describe('prompts with a source', () => {
     expect(promptBlockFor([block], 'ci_failure')).toBeUndefined();
   });
 
-  it("draws a claimed prompt with its block, any other as the user's bubble", () => {
+  it('uses a source block when registered and gives fallback bubbles the right accessible labels', () => {
     const unclaimed: UserMessageItem = {
       ...prompt,
       key: 'e6',
@@ -150,13 +150,19 @@ describe('prompts with a source', () => {
       </ShellExtensionsContext>,
     );
     expect(container.textContent).toContain('orchestrator: Corrige la PR #95.');
-    expect(container.textContent).toContain('You: CI rouge.');
-    expect(container.textContent).toContain('You: Corrige la PR #95.');
+    expect(container.querySelector('article[aria-label="System prompt"]')?.textContent).toContain(
+      'CI rouge.',
+    );
+    expect(container.querySelector('article[aria-label="Your message"]')?.textContent).toContain(
+      'Corrige la PR #95.',
+    );
   });
 
-  it("falls back on the user's bubble when no block is registered", () => {
+  it('uses an attributed system bubble when no source block is registered', () => {
     const { container } = render(<TimelineRow sessionId="s" item={prompt} />);
-    expect(container.textContent).toContain('You: Corrige la PR #95.');
+    const message = container.querySelector('article[aria-label="System prompt"]');
+    expect(message?.textContent).toContain('Corrige la PR #95.');
+    expect(message?.textContent).not.toContain('You:');
   });
 
   it("draws a block's row, and nothing once the block is gone", () => {

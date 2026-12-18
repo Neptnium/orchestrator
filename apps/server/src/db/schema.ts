@@ -75,6 +75,14 @@ export type GeneratedTimestamp = ColumnType<Date, Date | string | undefined, Dat
 /** A nullable `timestamptz` column. */
 export type NullableTimestamp = ColumnType<Date | null, Date | string | null, Date | string | null>;
 
+/** Table `session_collaborators`. */
+export interface SessionCollaboratorsTable {
+  session_id: string;
+  user_id: string;
+  added_by: string;
+  added_at: GeneratedTimestamp;
+}
+
 /** Table `users`. */
 export interface UsersTable {
   id: string;
@@ -1278,6 +1286,7 @@ export interface Database extends NotificationTables {
   runner_tokens: RunnerTokensTable;
   agent_host_turns: AgentHostTurnsTable;
   sessions: SessionsTable;
+  session_collaborators: SessionCollaboratorsTable;
   session_continuations: SessionContinuationsTable;
   session_events: SessionEventsTable;
   runner_commands: RunnerCommandsTable;

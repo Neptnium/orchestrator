@@ -538,6 +538,7 @@ export class AutomationRunsService {
             kind: 'session.prompt',
             sessionId,
             text,
+            authorId: run.run_as ?? run.created_by,
             source: { kind: 'automation', automationId: run.automation_id, runId, name: run.name },
           });
           const updated = await tx

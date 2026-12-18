@@ -1,3 +1,4 @@
+import { requireSessionWriteAccess } from '../organizations/resource-membership.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -83,6 +84,7 @@ export class PreviewGrants {
     port: number,
     appOrigin: string,
   ): Promise<PreviewGrant> {
+    await requireSessionWriteAccess(this.db, sessionId, userId);
     const address = this.origins.address(sessionId, port);
     if (!this.origins.permits(appOrigin, address)) {
       throw new HttpException('Configure a separate HTTPS preview site for this app origin', 503);

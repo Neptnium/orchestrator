@@ -134,6 +134,24 @@ async function latest(
 const adminActor = () => ({ kind: 'user', userId: adminId, label: ADMIN_EMAIL });
 
 describe('recorded actions', () => {
+  it('audits collaborator changes refused before reaching a session controller', async () => {
+    const session = await createSession(test.api, { name: 'Private session audit' });
+    const path = `/api/sessions/${session.id}/collaborators`;
+    const attempts = [
+      ['POST', path, { userId: otherId }, 'session.collaborator_add'],
+      ['DELETE', `${path}/${otherId}`, undefined, 'session.collaborator_remove'],
+    ] as const;
+    for (const [method, target, body, action] of attempts) {
+      expect((await test.other.request(method, target, body)).status).toBe(404);
+      expect(await latest(action, { targetKind: 'session', targetId: session.id })).toMatchObject({
+        actor: { kind: 'user', userId: otherId },
+        target: { kind: 'session', id: session.id },
+        outcome: 'failure',
+        metadata: { userId: otherId, role: 'collaborator', status: 404 },
+      });
+    }
+  });
+
   it('records logins, refused logins and logouts, with the address and user agent', async () => {
     const client = new ApiClient(test.server.url);
     const refused = await client.request(

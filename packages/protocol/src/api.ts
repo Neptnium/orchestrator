@@ -51,7 +51,11 @@ import { PullRequestErrorCodeSchema } from './pull-requests.js';
 import { ReviewErrorCodeSchema } from './reviews.js';
 import { RunnerAuthErrorCodeSchema } from './runner-tokens.js';
 import { AutomationErrorCodeSchema } from './scheduled-automations.js';
-import { SessionActivitySchema, SessionRoleSchema } from './session-meta.js';
+import {
+  SessionActivitySchema,
+  SessionRoleSchema,
+  SessionWriteDeniedReasonSchema,
+} from './session-meta.js';
 import { SourceControlErrorCodeSchema } from './source-control.js';
 import { SandboxSharingSchema, ShareSandboxWithSessionSchema } from './shared-sandboxes.js';
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
@@ -278,6 +282,10 @@ export const SessionSummarySchema = z.object({
   id: IdSchema,
   /** Owner of the session, absent from older servers. */
   ownerId: IdSchema.optional(),
+  /** Whether the authenticated viewer can drive this session. */
+  canWrite: z.boolean().optional(),
+  /** Reason the authenticated viewer cannot currently drive the session. */
+  writeDeniedReason: SessionWriteDeniedReasonSchema.optional(),
   accountId: IdSchema.nullable().optional(),
   accountOrganizationId: IdSchema.nullable().optional(),
   /** Event boundary of the last in-place credential change. */
@@ -322,9 +330,34 @@ export const SessionSummarySchema = z.object({
 /** A session as returned by the API. */
 export type SessionSummary = z.infer<typeof SessionSummarySchema>;
 
+/** Public identity of a person associated with a session. */
+export const SessionPersonSchema = z.object({
+  id: IdSchema,
+  name: z.string(),
+});
+
+/** Public identity of a person associated with a session. */
+export type SessionPerson = z.infer<typeof SessionPersonSchema>;
+
+/** People and invitation privileges visible to a session reader. */
+export const SessionPeopleSchema = z.object({
+  owner: SessionPersonSchema,
+  collaborators: z.array(SessionPersonSchema),
+  canManage: z.boolean(),
+});
+
+/** People and invitation privileges visible to a session reader. */
+export type SessionPeople = z.infer<typeof SessionPeopleSchema>;
+
+/** Body for inviting a project member into a session. */
+export const InviteSessionCollaboratorSchema = z.object({ userId: IdSchema });
+
 /** Schema of `GET /api/sessions/:id`: a session with its sandbox. */
 export const SessionDetailSchema = SessionSummarySchema.extend({
   accountSwitchable: z.boolean().optional(),
+  people: SessionPeopleSchema.optional(),
+  promptAuthors: z.array(SessionPersonSchema).optional(),
+  multipleWriters: z.boolean().optional(),
   /** The gateway API chosen for the session, including when it uses the default model. */
   modelGatewayApi: ModelGatewayApiSchema.nullable().optional(),
   sandbox: SandboxSummarySchema.nullable(),

@@ -1,3 +1,5 @@
+import { sql } from 'kysely';
+import { sessionWriteAccess } from '../organizations/resource-membership.js';
 import type { DbOrTx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import type { PullRequestSummaryColumns } from '../pull-requests/pull-request-mapping.js';
@@ -9,7 +11,8 @@ import type { PullRequestSummaryColumns } from '../pull-requests/pull-request-ma
  * The `sessions` columns, and the columns of the session's pull request
  * that the summary and the board read (`pr_*`, null when it has none).
  */
-export type SessionSummaryRow = SessionRow & PullRequestSummaryColumns;
+export type SessionSummaryRow = SessionRow &
+  PullRequestSummaryColumns & { can_write?: boolean | null };
 
 /**
  * Starts a read of sessions that become `SessionSummary` or `SessionDetail`
@@ -23,10 +26,11 @@ export type SessionSummaryRow = SessionRow & PullRequestSummaryColumns;
  * (`sessions.owner_id`), which stay unambiguous after the join.
  *
  * @param db - Connection or transaction.
+ * @param viewerId - Account to project write access for, when known.
  * @returns A select query over `sessions` with its pull request columns,
  *   without conditions; each row is a {@link SessionSummaryRow}.
  */
-export function selectSessions(db: DbOrTx) {
+export function selectSessions(db: DbOrTx, viewerId?: string) {
   return db
     .selectFrom('sessions')
     .leftJoin('pull_requests as pr', 'pr.session_id', 'sessions.id')
@@ -39,5 +43,10 @@ export function selectSessions(db: DbOrTx) {
       'pr.review_state as pr_review_state',
       'pr.mergeability as pr_mergeability',
       'pr.auto_fix_in_progress as pr_auto_fix_in_progress',
-    ]);
+    ])
+    .select(
+      (viewerId === undefined ? sql<boolean | null>`null` : sessionWriteAccess(viewerId)).as(
+        'can_write',
+      ),
+    );
 }

@@ -1,3 +1,4 @@
+import { PersonAvatar } from './PromptPerson';
 import { Link } from '@tanstack/react-router';
 import { memo, useId, useState } from 'react';
 import { describeTerminal, formatDuration } from '../../../lib/format';
@@ -22,7 +23,7 @@ import { PermissionCard } from './PermissionCard';
 import { PlanCard } from './PlanCard';
 import { ToolCallLine } from './ToolCallLine';
 import { ToolGroup } from './ToolGroup';
-import { UserBubble } from './UserBubble';
+import { UserBubble, type PromptSender } from './UserBubble';
 
 /** Token counts with thousands separators ("18,420"). */
 const TOKENS = new Intl.NumberFormat('en');
@@ -251,19 +252,47 @@ function TerminalRow({ item }: { item: TerminalItem }) {
  * @param props - Session id and the prompt.
  * @returns The block.
  */
-function PromptRow({ sessionId, item }: { sessionId: string; item: UserMessageItem }) {
+function PromptRow({
+  sessionId,
+  item,
+  sender,
+}: {
+  sessionId: string;
+  item: UserMessageItem;
+  sender: PromptSender | undefined;
+}) {
   const blocks = useChatBlocks();
   const { source } = item;
   const Prompt = source === undefined ? undefined : promptBlockFor(blocks, source.kind)?.Prompt;
-  if (source === undefined || Prompt === undefined) return <UserBubble text={item.text} />;
+  if (source === undefined || Prompt === undefined)
+    return (
+      <UserBubble
+        text={item.text}
+        sender={sender}
+        system={source !== undefined && item.authorId === undefined}
+      />
+    );
   return (
-    <Prompt
-      sessionId={sessionId}
-      text={item.text}
-      source={source}
-      ts={item.ts}
-      MessageText={AgentText}
-    />
+    <article aria-label={sender?.name}>
+      {sender !== undefined && (
+        <div
+          aria-hidden="true"
+          className="mb-1 flex min-w-0 items-center gap-1.5 text-meta text-ink-3"
+        >
+          <PersonAvatar name={sender.name} small />
+          <span className="truncate" title={sender.name}>
+            {sender.name}
+          </span>
+        </div>
+      )}
+      <Prompt
+        sessionId={sessionId}
+        text={item.text}
+        source={source}
+        ts={item.ts}
+        MessageText={AgentText}
+      />
+    </article>
   );
 }
 
@@ -284,6 +313,8 @@ export interface TimelineRowProps {
   sessionId: string;
   /** The item. */
   item: TimelineItem;
+  /** Display identity of the sender on a prompt row. */
+  sender?: PromptSender;
   /** For a turn head: how many items its fold hides. */
   steps?: number;
   /** For a turn head: whether its steps are shown. */
@@ -303,6 +334,7 @@ export interface TimelineRowProps {
 function TimelineRowView({
   sessionId,
   item,
+  sender,
   steps = 0,
   expanded = false,
   onToggleTurn,
@@ -312,7 +344,7 @@ function TimelineRowView({
     case 'note':
       return <NoteLine item={item} />;
     case 'user-message':
-      return <PromptRow sessionId={sessionId} item={item} />;
+      return <PromptRow sessionId={sessionId} item={item} sender={sender} />;
     case 'block':
       return <BlockRow sessionId={sessionId} item={item} />;
     case 'assistant-message':

@@ -82,7 +82,9 @@ export class BrowserController {
     @Body() body: unknown,
     @Req() request: Request,
   ): Promise<void> {
-    const session = await this.sessions.get(user, parseInput(IdSchema, id));
+    const sessionId = parseInput(IdSchema, id);
+    const writable = await this.sessions.requireWritable(user, sessionId);
+    const session = { id: writable.id, status: writable.status, sandboxId: writable.sandbox_id };
     const command = BrowserCommandSchema.safeParse(body);
     if (!command.success) {
       throw browserError({
