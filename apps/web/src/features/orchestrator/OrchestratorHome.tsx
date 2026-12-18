@@ -226,7 +226,14 @@ export function OrchestratorHome({
   const [chosenMode, setApprovalMode] = useState<ApprovalMode | null>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const preferred = chosen ?? catalogRoleAgent(agent, drivers.data ?? []);
-  const choices = agentChoices({ catalog: { drivers: drivers.data, failed: drivers.isError } });
+  const choices = agentChoices({
+    catalog: {
+      drivers: drivers.data?.filter(
+        ({ explicitModelRequired, models }) => !explicitModelRequired || models.length > 0,
+      ),
+      failed: drivers.isError,
+    },
+  });
   const preferredAvailable = choices.some(
     (choice) => choice.id === preferred?.driver && choice.available === true,
   );

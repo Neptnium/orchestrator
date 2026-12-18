@@ -4,6 +4,7 @@ import {
   AGENT_DRIVER_DEFINITIONS,
   AGENT_DRIVER_IDS,
   AGENT_DRIVER_LABELS,
+  DriverInfoSchema,
 } from '@app/protocol';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -119,8 +120,25 @@ describe('chat provider availability', () => {
     expect(button('Effort: Low').disabled).toBe(false);
   });
 
-  it('starts a new chat with the same connected fallback shown in the picker', async () => {
-    const app = await renderApp({ route: projectChat, mock: { driverCatalog: catalog.drivers } });
+  it.each([
+    {
+      name: 'the connected fallback shown in the picker',
+      driverCatalog: catalog.drivers,
+      model: null,
+    },
+    {
+      name: 'the first allowed model when an earlier provider has none',
+      driverCatalog: DriverInfoSchema.array().parse(
+        catalog.drivers.map((driver) =>
+          driver.id === 'claude-code'
+            ? { ...driver, available: true, reason: null, explicitModelRequired: true, models: [] }
+            : { ...driver, explicitModelRequired: true },
+        ),
+      ),
+      model: 'gpt-6.2-astra',
+    },
+  ])('starts a new chat with $name', async ({ driverCatalog, model }) => {
+    const app = await renderApp({ route: projectChat, mock: { driverCatalog } });
     await waitFor(() => document.querySelector('button[aria-label^="Model: Codex"]'));
     typeInto(
       await waitFor(() => document.querySelector<HTMLTextAreaElement>('main textarea')),
@@ -132,7 +150,7 @@ describe('chat provider availability', () => {
     const started = await waitFor(() =>
       app.requests.find(({ method, path }) => method === 'POST' && path === `/api${projectChat}`),
     );
-    expect(started.body).toMatchObject({ driver: 'codex', model: null, effort: null });
+    expect(started.body).toMatchObject({ driver: 'codex', model, effort: null });
   });
 
   it('keeps new chat from starting and offers Agent accounts when every provider is unavailable', async () => {
