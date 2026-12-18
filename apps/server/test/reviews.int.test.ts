@@ -1032,7 +1032,9 @@ it('notifies the worker owner and queues one push in the review submission trans
     const replay = await server.app
       .get(EventLogService)
       .ingestRunnerEvents(runner.sandboxId, reviewerId, submission);
-    expect(replay).toMatchObject({ upToSeq: 4, conflictSeq: null });
+    // Reviewer cleanup can append a forced-stop warning and session.stopped before replay.
+    expect(replay.upToSeq).toBeGreaterThanOrEqual(4);
+    expect(replay).toMatchObject({ stored: 0, conflictSeq: null });
     expect(await notificationsFor(api, worker.id)).toEqual([notice]);
     await push.expectOne(db(), notice!);
 
