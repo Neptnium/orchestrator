@@ -121,7 +121,10 @@ describe('chat provider availability', () => {
   it('starts a new chat with the same connected fallback shown in the picker', async () => {
     const app = await renderApp({ route: projectChat, mock: { driverCatalog: catalog.drivers } });
     await waitFor(() => document.querySelector('button[aria-label^="Model: Codex"]'));
-    typeInto(await waitFor(() => document.querySelector('main textarea')), 'Review this project');
+    typeInto(
+      await waitFor(() => document.querySelector<HTMLTextAreaElement>('main textarea')),
+      'Review this project',
+    );
     const send = document.querySelector<HTMLButtonElement>('main button[aria-label="Send"]')!;
     expect(send.disabled).toBe(false);
     click(send);
@@ -136,7 +139,10 @@ describe('chat provider availability', () => {
       route: projectChat,
       mock: { driverCatalog: disconnectedDrivers },
     });
-    typeInto(await waitFor(() => document.querySelector('main textarea')), 'Review this project');
+    typeInto(
+      await waitFor(() => document.querySelector<HTMLTextAreaElement>('main textarea')),
+      'Review this project',
+    );
     const link = await waitFor(() =>
       Array.from(
         document.querySelectorAll<HTMLAnchorElement>(
