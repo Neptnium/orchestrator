@@ -158,6 +158,8 @@ import { RepositoryGrantsController } from './organizations/repository-grants.co
 import { RepositoryGrantsService } from './organizations/repository-grants.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
+import { PinsController } from './pins/pins.controller.js';
+import { PinsService } from './pins/pins.service.js';
 import { REVIEW_PULL_REQUESTS, type ReviewInputs } from './reviews/review-inputs.js';
 import { ReviewProjection } from './reviews/review-projection.js';
 import { ReviewReconciler } from './reviews/review-reconciler.js';
@@ -250,6 +252,7 @@ export class AppModule {
         SessionHandoffController,
         WorkspaceController,
         ProjectsController,
+        PinsController,
         OrchestratorController,
         BrowserController,
         PreviewController,
@@ -408,6 +411,7 @@ export class AppModule {
         SessionStreamService,
         DefaultBranchResolver,
         ProjectsService,
+        PinsService,
         ProjectStreamService,
         {
           provide: REVIEW_PULL_REQUESTS,

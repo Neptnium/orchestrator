@@ -1,9 +1,18 @@
-import type { ProjectScope, SessionSummary } from '@app/protocol';
-import { useQuery } from '@tanstack/react-query';
+import type { DragEvent } from 'react';
+import { reorderPins, setPin } from './api';
+import type {
+  Pin,
+  Project,
+  ProjectScope,
+  ReorderPins,
+  SessionSummary,
+  SidebarPins,
+} from '@app/protocol';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMatchRoute, useParams, useRouter } from '@tanstack/react-router';
 import { ApiRequestError } from '../../lib/http';
 import { PROJECT_ORCHESTRATOR_PATH } from './paths';
-import { useProjects, scopeSessionsQuery } from './queries';
+import { useProjects, scopeSessionsQuery, useSidebarPins } from './queries';
 import { useProjectStream } from './use-project-stream';
 
 /*
@@ -126,5 +135,176 @@ export function useScopeSessions(
     sessions: poll.data,
     error: poll.data === undefined ? poll.error : null,
     archivedCount: null,
+  };
+}
+
+/**
+ * Orders pinned projects ahead of other projects, preserving the original order
+ * until the caller manually moves pinned rows.
+ *
+ * @param projects - Active projects in the sidebar's original order.
+ * @param pins - Personal pins.
+ * @returns Ordered projects.
+ */
+export function orderSidebarProjects(
+  projects: readonly Project[],
+  pins: readonly Pin[],
+): Project[] {
+  const byId = new Map(pins.filter(({ kind }) => kind === 'project').map((pin) => [pin.id, pin]));
+  return [...projects].sort((a, b) => pinOrder(byId.get(a.id), byId.get(b.id)));
+}
+
+/**
+ * Compares two rows by their pin state and explicit pin position.
+ *
+ * @param a - First row's personal pin.
+ * @param b - Second row's personal pin.
+ * @returns Sort order, zero when fallback ordering should be kept.
+ */
+export function pinOrder(a: Pin | undefined, b: Pin | undefined): number {
+  if (a === undefined) return b === undefined ? 0 : 1;
+  if (b === undefined) return -1;
+  return (a.position ?? -1) - (b.position ?? -1);
+}
+
+type PinTarget = { kind: 'project'; id: string } | { kind: 'session'; session: SessionSummary };
+type PinRequest = { pinned: boolean } | { order: ReorderPins };
+
+const PIN_DRAG_TYPE = 'application/x-sidebar-pin';
+
+/**
+ * Pin state and accessible actions shared by sidebar project and session rows.
+ *
+ * @param target - The row identified by its project id or session summary.
+ * @returns Pin state, available moves, drag handlers and any update error.
+ */
+export function usePinRow(target: PinTarget) {
+  const cache = useQueryClient();
+  const { data, key, organizationId, updating } = useSidebarPins();
+  const { data: projects } = useProjects();
+  const id = target.kind === 'project' ? target.id : target.session.id;
+  const kind = target.kind;
+  const projectId = target.kind === 'session' ? target.session.projectId : null;
+  const pin = data?.pins.find((entry) => entry.kind === kind && entry.id === id);
+  const scopeSessions = new Map(data?.sessions.map((session) => [session.id, session]));
+  const projectIds = new Set(
+    projects?.filter((project) => project.archivedAt === null).map((project) => project.id),
+  );
+  const groupPins =
+    data?.pins.filter(
+      (entry) =>
+        entry.kind === kind &&
+        (kind === 'project'
+          ? projectIds.has(entry.id)
+          : scopeSessions.get(entry.id)?.projectId === projectId),
+    ) ?? [];
+  const group =
+    kind === 'project'
+      ? orderSidebarProjects(
+          projects?.filter(({ id }) => groupPins.some((entry) => entry.id === id)) ?? [],
+          groupPins,
+        ).map((project) => project.id)
+      : groupPins
+          .sort(
+            (a, b) =>
+              pinOrder(a, b) ||
+              Date.parse(b.pinnedAt) - Date.parse(a.pinnedAt) ||
+              Date.parse(scopeSessions.get(b.id)?.createdAt ?? '') -
+                Date.parse(scopeSessions.get(a.id)?.createdAt ?? '') ||
+              b.id.localeCompare(a.id),
+          )
+          .map((entry) => entry.id);
+  const index = group.indexOf(id);
+  const change = useMutation({
+    mutationKey: key,
+    mutationFn: (request: PinRequest) =>
+      'order' in request
+        ? reorderPins(organizationId, request.order)
+        : setPin(organizationId, kind, id, request.pinned),
+    onMutate: async (request) => {
+      await cache.cancelQueries({ queryKey: key, exact: true });
+      const previous = cache.getQueryData<SidebarPins>(key);
+      if (previous === undefined) return previous;
+      if ('order' in request) {
+        const positions = new Map(
+          request.order.ids.map((resource, position) => [resource, position]),
+        );
+        cache.setQueryData<SidebarPins>(key, {
+          ...previous,
+          pins: previous.pins.map((entry) => {
+            const position = positions.get(entry.id);
+            return entry.kind === kind && position !== undefined ? { ...entry, position } : entry;
+          }),
+        });
+      } else {
+        const pins = previous.pins.filter((entry) => entry.id !== id || entry.kind !== kind);
+        const sessions =
+          kind === 'session'
+            ? previous.sessions.filter((session) => session.id !== id)
+            : previous.sessions;
+        if (request.pinned) {
+          const pinnedAt = new Date().toISOString();
+          pins.push({ kind, id, pinnedAt, position: null });
+          if (target.kind === 'session') sessions.push({ ...target.session, pinnedAt });
+        }
+        cache.setQueryData<SidebarPins>(key, { pins, sessions });
+      }
+      return previous;
+    },
+    onError: (_error, _request, previous) => {
+      if (previous !== undefined) cache.setQueryData(key, previous);
+    },
+    onSettled: async () => {
+      await cache.invalidateQueries({ queryKey: key, exact: true });
+    },
+  });
+  const submit = (request: PinRequest): void => {
+    if (data !== undefined && cache.isMutating({ mutationKey: key, exact: true }) === 0) {
+      change.mutate(request);
+    }
+  };
+  const move = (from: number, to: number): void => {
+    const moved = group[from];
+    if (moved === undefined || to < 0 || to >= group.length || from === to) return;
+    const ids = [...group];
+    ids.splice(from, 1);
+    ids.splice(to, 0, moved);
+    submit({ order: kind === 'project' ? { kind, ids } : { kind, projectId, ids } });
+  };
+  const canDrag = index >= 0 && group.length > 1 && !updating;
+  return {
+    pinned: pin !== undefined,
+    available: data !== undefined,
+    updating,
+    error: change.error,
+    toggle: () => {
+      submit({ pinned: pin === undefined });
+    },
+    canMoveUp: index > 0,
+    canMoveDown: index >= 0 && index < group.length - 1,
+    moveUp: () => {
+      move(index, index - 1);
+    },
+    moveDown: () => {
+      move(index, index + 1);
+    },
+    drag: {
+      draggable: canDrag,
+      onDragStart: (event: DragEvent) => {
+        if (!canDrag) return;
+        event.dataTransfer.setData(PIN_DRAG_TYPE, id);
+        event.dataTransfer.effectAllowed = 'move';
+        event.stopPropagation();
+      },
+      onDragOver: (event: DragEvent) => {
+        if (canDrag && event.dataTransfer.types.includes(PIN_DRAG_TYPE)) event.preventDefault();
+      },
+      onDrop: (event: DragEvent) => {
+        if (!canDrag || !event.dataTransfer.types.includes(PIN_DRAG_TYPE)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        move(group.indexOf(event.dataTransfer.getData(PIN_DRAG_TYPE)), index);
+      },
+    },
   };
 }

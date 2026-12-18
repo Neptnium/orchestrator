@@ -1,4 +1,5 @@
 import type { Project } from '@app/protocol';
+import { errorMessage } from '../../lib/http';
 import { Link, useRouter } from '@tanstack/react-router';
 import { useId, type CSSProperties } from 'react';
 import { useOrganizationAccess } from '../organizations/access';
@@ -14,7 +15,7 @@ import { openProjectTask } from './project-dialogs';
 import { ProjectAvatar } from './ProjectAvatar';
 import { PrivateProjectMark } from './PrivateProjectMark';
 import { ScopeSessionList } from './ScopeSessionList';
-import { useRouteExists, useScopeSessions } from './use-sidebar';
+import { usePinRow, useRouteExists, useScopeSessions } from './use-sidebar';
 
 /** "New task", the first entry of the project menu. */
 const TASK_ACTION: MenuItem<string> = {
@@ -62,6 +63,7 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
   const { sessions, error } = useScopeSessions(project.id, live, open);
   const hasOrchestratorPage = useRouteExists(PROJECT_ORCHESTRATOR_PATH);
   const { projectMenuItems = [] } = useShellExtensions();
+  const pin = usePinRow({ kind: 'project', id: project.id });
   const access = useOrganizationAccess(project.organizationId);
   const actions: MenuItem<string>[] = access('session.create') === null ? [TASK_ACTION] : [];
   for (const { id, label, icon } of projectMenuItems) {
@@ -70,6 +72,30 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
   }
   if (!projectMenuItems.some((item) => item.id === 'project-settings')) {
     actions.push(ARCHIVE_ACTION);
+  }
+  if (pin.available) {
+    actions.push({
+      value: 'pin',
+      label: pin.pinned ? 'Unpin project' : 'Pin project',
+      leading: <Icon name="pin" />,
+      disabled: pin.updating,
+    });
+    if (pin.canMoveUp || pin.canMoveDown) {
+      actions.push(
+        {
+          value: 'move-up',
+          label: 'Move up',
+          leading: <Icon name="arrow-up" />,
+          disabled: pin.updating || !pin.canMoveUp,
+        },
+        {
+          value: 'move-down',
+          label: 'Move down',
+          leading: <Icon name="arrow-down" />,
+          disabled: pin.updating || !pin.canMoveDown,
+        },
+      );
+    }
   }
   const listId = useId();
   const orchestratorActive = useOrchestratorActive(hasOrchestratorPage ? project.id : null);
@@ -109,6 +135,7 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
           )}
         </button>
         <Link
+          {...pin.drag}
           to="/projects/$projectId"
           params={{ projectId: project.id }}
           className="flex h-full min-w-0 flex-1 items-center pl-1.5 text-ui font-medium text-ink mobile:pl-0"
@@ -116,6 +143,24 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
           <span className="clip">{project.name}</span>
           <PrivateProjectMark project={project} />
         </Link>
+        {pin.pinned && (
+          <IconButton
+            icon="pin"
+            label="Unpin project"
+            size={24}
+            iconSize={12}
+            muted
+            aria-disabled={pin.updating || undefined}
+            onClick={(event) => {
+              const button = event.currentTarget;
+              if (document.activeElement === button) {
+                button.parentElement?.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.focus();
+              }
+              pin.toggle();
+            }}
+            className="mobile:size-10!"
+          />
+        )}
         {hasOrchestratorPage && (
           <IconButton
             icon="orchestrator"
@@ -137,7 +182,10 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
           placement="bottom-end"
           className="min-w-[200px]"
           onSelect={(action) => {
-            if (action === TASK_ACTION.value) openProjectTask(project.id);
+            if (action === 'pin') pin.toggle();
+            else if (action === 'move-up') pin.moveUp();
+            else if (action === 'move-down') pin.moveDown();
+            else if (action === TASK_ACTION.value) openProjectTask(project.id);
             else if (action === ARCHIVE_ACTION.value) {
               void router.navigate({
                 to: '/projects/$projectId/archived',
@@ -156,6 +204,11 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
           )}
         />
       </div>
+      {pin.error !== null && (
+        <p role="alert" className="m-0 px-2.5 py-1 text-meta text-red">
+          Could not update pin: {errorMessage(pin.error)}
+        </p>
+      )}
       {open && (
         <ScopeSessionList
           id={project.id}

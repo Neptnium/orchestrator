@@ -20,6 +20,7 @@ through the socket proxy.
 | `src/sessions/`          | Sessions API, collaborator access, SSE stream, commands                                                                                                                                     |
 | `src/teams/`             | Organization teams, resource grants, effective access and removal impact                                                                                                                    |
 | `src/projects/`          | Projects API, board, project stream, default branch lookup                                                                                                                                  |
+| `src/pins/`              | Personal sidebar pins, visibility filtering and pin ordering                                                                                                                                |
 | `src/reviews/`           | Built-in review runs, review history, runner prompts and recovery                                                                                                                           |
 | `src/orchestrator/`      | Orchestrator session of a project, its agent's tools, waiting workers                                                                                                                       |
 | `src/worker-reports/`    | Worker reports, delivery scheduling, and sandbox-aware activity                                                                                                                             |

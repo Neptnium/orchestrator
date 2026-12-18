@@ -1,3 +1,4 @@
+import { exampleSidebarPins } from '../../../test/fixtures/v2/pins/fixtures.ts';
 import type { ShotGroup } from '../../../scripts/shots';
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions.ts';
 import { archivedProject } from '../../../test/fixtures/v2/projects/archive-data.ts';
@@ -20,6 +21,32 @@ export default [
   {
     order: 50,
     shots: [
+      {
+        name: 'sidebar-pins',
+        route: fixtureSessionPath('star-trails'),
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: ALL_CCTF_SESSIONS,
+        mock: { sidebarPins: exampleSidebarPins },
+        waitFor: 'button[aria-label="Unpin project"]',
+      },
+      {
+        name: 'sidebar-pins-touch',
+        route: `/projects/${project.id}`,
+        viewports: ['mobile'],
+        fullPage: false,
+        mock: { sidebarPins: exampleSidebarPins },
+        clicks: ['button[aria-label="Open navigation"]', 'button[aria-label="cctf-2 actions"]'],
+      },
+      {
+        name: 'sidebar-pins-rail',
+        route: `/projects/${project.id}`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { 'shell.sidebarOpen': 'false' },
+        mock: { sidebarPins: exampleSidebarPins },
+        waitFor: 'nav a[aria-label="cctf-2"] [data-project-pin]',
+      },
       // Projects in the sidebar: SPEC's ten sessions (one selected, one hovered with its card).
       {
         name: 'projects-sidebar',

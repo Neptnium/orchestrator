@@ -283,24 +283,27 @@ describe('projects in the sidebar', () => {
     expect(hasText('Forensics easy : boule à neige (snow-globe)', nav())).toBe(true);
   });
 
-  it('pins a session: it moves first and keeps focus on its pin button', async () => {
+  it('pins a session: it moves first and keeps focus on its actions menu', async () => {
     const app = await renderApp({ route: PROJECT_ROUTE });
-    await waitFor(() => row('santa-badge'));
     const santa = workerBySlug('santa-badge').summary;
-    const pin = named<HTMLButtonElement>('nav button', `Pin ${titleOf('santa-badge')}`)!;
-    pin.focus();
-    click(pin);
-    await waitFor(() => projectRowIds()[0] === santa.id);
-    const patch = app.requests.find((request) => request.method === 'PATCH');
-    expect(patch).toEqual({
-      method: 'PATCH',
-      path: `/api/sessions/${santa.id}`,
-      body: { pinned: true },
-    });
-    const unpin = await waitFor(() =>
-      named<HTMLButtonElement>('nav button', `Unpin ${titleOf('santa-badge')}`),
+    const trigger = await waitFor(() =>
+      named<HTMLButtonElement>('nav button', `${titleOf('santa-badge')} actions`),
     );
-    await waitFor(() => focused() === unpin);
+    trigger.focus();
+    press(trigger, 'ArrowDown');
+    const pin = await waitFor(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (entry) => entry.textContent === 'Pin session',
+      ),
+    );
+    press(pin, 'Enter');
+    await waitFor(() => projectRowIds()[0] === santa.id);
+    expect(app.requests.find((request) => request.method === 'PUT')).toEqual({
+      method: 'PUT',
+      path: `/api/pins/session/${santa.id}`,
+      body: {},
+    });
+    await waitFor(() => focused() === trigger);
     expect(row('santa-badge')?.textContent).toContain('pinned');
   });
 
@@ -339,7 +342,7 @@ describe('projects in the sidebar', () => {
     // The hover buttons follow the link in tab order.
     const buttons = Array.from(row('star-trails')!.querySelectorAll('button'));
     expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
-      `Pin ${titleOf('star-trails')}`,
+      `${titleOf('star-trails')} actions`,
       `Archive ${titleOf('star-trails')}`,
     ]);
     press(link, 'Escape');

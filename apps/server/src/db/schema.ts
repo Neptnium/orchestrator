@@ -525,7 +525,12 @@ export interface SessionsTable {
   orchestrator_initial_prompt_id: Generated<string | null>;
   /** Whether every runner connection guaranteed stream redaction, or null before hello. */
   runner_stream_redacted: Generated<boolean | null>;
-  pinned_at: NullableTimestamp;
+  /**
+   * Original shared pin, retained for migration rollback.
+   *
+   * @deprecated Personal pins are stored in `user_pins`.
+   */
+  pinned_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
   archived_at: NullableTimestamp;
   /** Projection of the status and the events (`nextSessionActivity`), written with the status. */
   activity: ColumnType<SessionActivity, SessionActivity | undefined, SessionActivity>;
@@ -1314,8 +1319,21 @@ export interface WorkerReportsTable {
   delivery_id: string | null;
 }
 
+/** Personal sidebar pins with one cascading resource reference. */
+export interface UserPinsTable {
+  user_id: string;
+  organization_id: string;
+  project_id: string | null;
+  session_id: string | null;
+  kind: ColumnType<'project' | 'session', never, never>;
+  resource_id: ColumnType<string, never, never>;
+  pinned_at: GeneratedTimestamp;
+  position: number | null;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
+  user_pins: UserPinsTable;
   runner_ca: {
     singleton: boolean;
     certificate: string;

@@ -1809,6 +1809,11 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/push/unsubscribe', 'personal', null),
   route('POST', '/api/automations/preview', 'personal', null),
   // Projects.
+  route('GET', '/api/pins', 'organization_filter', 'project.read'),
+  // Personal preferences are writable by viewers of the underlying resources.
+  route('PUT', '/api/pins/:kind/:id', 'personal', null),
+  route('DELETE', '/api/pins/:kind/:id', 'personal', null),
+  route('PATCH', '/api/pins/order', 'personal', null),
   route('GET', '/api/projects', 'organization_filter', 'project.read'),
   route('POST', '/api/projects', 'organization_body', 'project.create'),
   route('GET', '/api/projects/repository-options', 'organization_filter', 'project.read'),

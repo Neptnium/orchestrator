@@ -1,6 +1,7 @@
+import { meQuery } from '../auth/queries';
 import type { AuthorizationAction, Project, ProjectScope } from '@app/protocol';
-import { queryOptions, replaceEqualDeep, useQuery } from '@tanstack/react-query';
-import { fetchDrivers, fetchProject, fetchProjects, fetchScopeSessions } from './api';
+import { queryOptions, replaceEqualDeep, useIsMutating, useQuery } from '@tanstack/react-query';
+import { fetchDrivers, fetchPins, fetchProject, fetchProjects, fetchScopeSessions } from './api';
 import { useCurrentOrganization, useOrganizationAccess } from '../organizations/access';
 import { sessionScope } from './project-stream';
 
@@ -179,4 +180,26 @@ export function useProjectAccess(projectId: string | null | undefined) {
     org !== undefined && projectId !== null && project.data?.organizationId === undefined
       ? 'Project access is unavailable.'
       : reason(action);
+}
+
+/**
+ * Reads sidebar pins under a key scoped to the current account and organization.
+ *
+ * @returns The query, its cache key and mutation status.
+ */
+export function useSidebarPins() {
+  const { data: me } = useQuery(meQuery());
+  const organizationId = me?.currentOrganization?.id;
+  const key = ['sidebar-pins', me?.id, organizationId] as const;
+  const updating = useIsMutating({ mutationKey: key }) > 0;
+  const query = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) => fetchPins(organizationId, signal),
+    enabled: me !== undefined && me.currentOrganization !== null,
+    staleTime: SCOPE_SESSIONS_REFRESH_MS,
+    refetchInterval: updating ? false : SCOPE_SESSIONS_REFRESH_MS,
+    refetchOnWindowFocus: !updating,
+    retry: false,
+  });
+  return { ...query, key, organizationId, updating };
 }

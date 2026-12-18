@@ -7,8 +7,8 @@ import { Tooltip } from '../../ui/Tooltip';
 import { openCreateProject } from './project-dialogs';
 import { ProjectItem } from './ProjectItem';
 import { ArchiveShortcut } from './ArchiveShortcut';
-import { useProjects } from './queries';
-import { useSidebarSelection } from './use-sidebar';
+import { useProjects, useSidebarPins } from './queries';
+import { orderSidebarProjects, useSidebarSelection } from './use-sidebar';
 
 /** Accessible name of the group's `+`. */
 const ADD_PROJECT_LABEL = 'Add project';
@@ -25,9 +25,13 @@ const ADD_PROJECT_LABEL = 'Add project';
 export function ProjectsSection() {
   const { data, error, isPending } = useProjects();
   const reason = useOrganizationAccess(undefined)('project.create');
+  const pins = useSidebarPins();
   const { routeProjectId, liveProjectId, sessionId } = useSidebarSelection();
   const show = openCreateProject;
-  const projects = data?.filter((project) => project.archivedAt === null) ?? [];
+  const projects = orderSidebarProjects(
+    data?.filter((project) => project.archivedAt === null) ?? [],
+    pins.data?.pins ?? [],
+  );
   // A server without the projects API (404): no group at all, as before projects.
   if (data === undefined && error instanceof ApiRequestError && error.status === 404) return null;
 
@@ -95,6 +99,11 @@ export function ProjectsSection() {
         </Tooltip>
       }
     >
+      {pins.isError && !(pins.error instanceof ApiRequestError && pins.error.status === 404) && (
+        <p role="alert" className="m-0 px-2.5 py-1.5 text-secondary text-red">
+          Could not load pins: {errorMessage(pins.error)}
+        </p>
+      )}
       {body}
     </SidebarGroup>
   );
