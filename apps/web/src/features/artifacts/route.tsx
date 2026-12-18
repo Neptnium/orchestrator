@@ -1,4 +1,4 @@
-import { ArtifactCatalogQuerySchema } from '@app/protocol';
+import { ArtifactCatalogQuerySchema, type ProjectScope } from '@app/protocol';
 import { createRoute } from '@tanstack/react-router';
 import { shellRoute } from '../../app/shell-route';
 import { CatalogPage } from './CatalogPage';
@@ -9,9 +9,13 @@ const scopeSchema = ArtifactCatalogQuerySchema.pick({ projectId: true, sessionId
 export const catalogRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/artifact-catalog',
-  validateSearch: (search) => {
-    const scope = scopeSchema.safeParse(search);
-    return scope.success ? scope.data : {};
+  validateSearch: (search): { projectId?: ProjectScope; sessionId?: string } => {
+    const project = scopeSchema.shape.projectId.safeParse(search['projectId']);
+    const session = scopeSchema.shape.sessionId.safeParse(search['sessionId']);
+    return {
+      projectId: project.success ? project.data : undefined,
+      sessionId: session.success ? session.data : undefined,
+    };
   },
   component: CatalogRoute,
 });

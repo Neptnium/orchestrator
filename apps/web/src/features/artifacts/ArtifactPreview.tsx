@@ -11,6 +11,7 @@ import { Loading } from '../automations/PageLayout';
 import { formatBytes } from '../session/panels/files/file-kinds';
 
 const EXCERPT_BYTES = 16 * 1024;
+const MAX_GALLERY_THUMBNAIL_BYTES = 4 * 1024 * 1024;
 
 async function readExcerpt(path: string, signal: AbortSignal) {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
@@ -80,6 +81,11 @@ export function ArtifactImage({
   thumbnail?: boolean;
 }) {
   const [unavailable, setUnavailable] = useState(false);
+  const canLoadImage =
+    canDownload &&
+    !unavailable &&
+    artifact.mediaType.startsWith('image/') &&
+    (!thumbnail || artifact.size <= MAX_GALLERY_THUMBNAIL_BYTES);
   return (
     <span className="relative grid h-full w-full place-items-center overflow-hidden">
       <span className="flex flex-col items-center gap-1 text-meta text-ink-3">
@@ -87,7 +93,7 @@ export function ArtifactImage({
         {!thumbnail && formatBytes(artifact.size)}
         {unavailable && !thumbnail && <span role="status">Image preview unavailable.</span>}
       </span>
-      {canDownload && !unavailable && artifact.mediaType.startsWith('image/') && (
+      {canLoadImage && (
         <img
           alt={thumbnail ? '' : artifact.name}
           src={artifactDownloadPath(artifact.id)}

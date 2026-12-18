@@ -8,7 +8,7 @@ import {
   type ProjectScope,
 } from '@app/protocol';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatDateTime } from '../../lib/format';
 import { apiJson, errorMessage } from '../../lib/http';
 import { ContentPanel } from '../../shell/ContentPanel';
@@ -23,6 +23,8 @@ import { useCurrentOrganization, useOrganizationAccess } from '../organizations/
 import { useProjects } from '../projects/queries';
 import { formatBytes } from '../session/panels/files/file-kinds';
 import { ArtifactImage, ArtifactPreview } from './ArtifactPreview';
+
+const SEARCH_DEBOUNCE_MS = 250;
 
 const formats = [
   { value: '', label: 'All types' },
@@ -114,6 +116,15 @@ export function CatalogPage({
   const [session, setSession] = useState(initialSession ?? '');
   const [type, setType] = useState('');
   const [name, setName] = useState('');
+  const [searchName, setSearchName] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchName(name.trim());
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [name]);
   const [gallery, setGallery] = useState(true);
   const [selected, setSelected] = useState<string>();
   const organizationId = useCurrentOrganization()?.id;
@@ -142,9 +153,10 @@ export function CatalogPage({
   if (project) params.set('projectId', project);
   if (session) params.set('sessionId', session);
   if (type) params.set('mediaType', type);
-  if (name.trim()) params.set('name', name.trim());
+  const scopeKey = params.toString();
+  if (searchName) params.set('name', searchName);
   const query = useInfiniteQuery({
-    queryKey: ['artifact-catalog', organizationId, params.toString()],
+    queryKey: ['artifact-catalog', organizationId, scopeKey, searchName],
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
       const search = new URLSearchParams(params);
@@ -158,6 +170,10 @@ export function CatalogPage({
       );
     },
     getNextPageParam: (page) => page.nextCursor,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === organizationId && previousQuery?.queryKey[2] === scopeKey
+        ? previous
+        : undefined,
   });
   const loadError = query.isError && !query.isFetchNextPageError;
   const artifacts = loadError ? [] : (query.data?.pages.flatMap((page) => page.artifacts) ?? []);
@@ -178,6 +194,7 @@ export function CatalogPage({
     setSession('');
     setType('');
     setName('');
+    setSearchName('');
     setSelected(undefined);
   };
 
@@ -261,7 +278,7 @@ export function CatalogPage({
                   setSelected(undefined);
                 }}
               />
-              {filtered && (
+              {(filtered || name.trim() !== '') && (
                 <Button onClick={clear} touchTarget>
                   Clear filters
                 </Button>
@@ -284,7 +301,7 @@ export function CatalogPage({
           {loadError && (
             <CatalogError message={errorMessage(query.error)} retry={() => void query.refetch()} />
           )}
-          {query.isSuccess && artifacts.length === 0 && (
+          {query.isSuccess && !query.isPlaceholderData && artifacts.length === 0 && (
             <div
               role="status"
               className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-16 text-center"

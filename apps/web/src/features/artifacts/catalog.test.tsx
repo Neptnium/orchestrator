@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { ARTIFACT_CATALOG_PATH } from '@app/protocol';
+import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, focused, press, queryByRole } from '../../../test/dom';
@@ -14,6 +15,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 async function select(label: string, option: string) {
@@ -38,7 +40,7 @@ it('filters by project, session, name and media type and clears an empty result'
   await select('Type: All types', 'Markdown');
   const search = await waitFor(() => named<HTMLInputElement>('input', 'Search artifacts'));
   typeInto(search, 'TRIAGE');
-  await waitFor(() => button('Preview triage.md'));
+  await waitFor(() => calls.at(-1)?.get('name') === 'TRIAGE');
   expect(Object.fromEntries(calls.at(-1) ?? [])).toEqual({
     projectId: project.id,
     sessionId: elf.id,
@@ -50,6 +52,72 @@ it('filters by project, session, name and media type and clears an empty result'
   await waitFor(() => hasText('No matches'));
   click(button('Clear filters'));
   await waitFor(() => button('Preview radar-crop.webp'));
+});
+
+it('debounces filename edits and retains the gallery while the search is pending', async () => {
+  const [triage, other] = catalogArtifacts;
+  if (!triage || !other) throw new Error('Two artifacts are required');
+  let release: (response: ReturnType<typeof json>) => void = () => undefined;
+  const pending = new Promise<ReturnType<typeof json>>((resolve) => {
+    release = resolve;
+  });
+  const searches: string[] = [];
+  await renderApp({
+    route,
+    respond: ({ pathname, searchParams }) => {
+      const name = searchParams.get('name');
+      if (pathname !== ARTIFACT_CATALOG_PATH || name === null) return undefined;
+      searches.push(name);
+      return pending;
+    },
+  });
+  await waitFor(() => button(`Preview ${other.name}`));
+  const search = await waitFor(() => named<HTMLInputElement>('input', 'Search artifacts'));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  typeInto(search, 't');
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(200);
+  });
+  typeInto(search, 'triage');
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(249);
+  });
+  expect(searches).toEqual([]);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  vi.useRealTimers();
+
+  await waitFor(() => searches.length === 1);
+  expect(searches).toEqual(['triage']);
+  expect(button(`Preview ${other.name}`)).toBeTruthy();
+  expect(hasText('Loading artifacts')).toBe(false);
+  release(json(200, { artifacts: [triage], nextCursor: null }));
+  await waitFor(() => named('button', `Preview ${other.name}`) === null);
+  expect(button(`Preview ${triage.name}`)).toBeTruthy();
+});
+
+it('uses an icon for large image tiles and loads the image in the opened preview', async () => {
+  const image = catalogArtifacts.find(({ mediaType }) => mediaType.startsWith('image/'));
+  if (!image) throw new Error('An image artifact is required');
+  const small = { ...image, size: 4 * 1024 * 1024 };
+  const large = {
+    ...small,
+    id: '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f',
+    name: 'large-image.webp',
+    size: small.size + 1,
+  };
+  await renderApp({ route, mock: { catalogArtifacts: [small, large] } });
+
+  const card = await waitFor(() => button(`Preview ${large.name}`));
+  expect(card.querySelector('img')).toBeNull();
+  expect(card.querySelector('svg')).toBeTruthy();
+  expect(button(`Preview ${small.name}`).querySelector('img')?.getAttribute('src')).toBe(
+    `/api/artifacts/${small.id}/content`,
+  );
+  click(card);
+  const imagePreview = await waitFor(() => document.querySelector('[role="dialog"] img'));
+  expect(imagePreview.getAttribute('src')).toBe(`/api/artifacts/${large.id}/content`);
 });
 
 it('previews HTML as text and returns focus to the card after closing', async () => {
@@ -121,6 +189,27 @@ it('opens the catalog from the project Artifacts page with that project selected
   await waitFor(() => button('Preview triage.md'));
   expect(named('button', 'Preview radar-crop.webp')).toBeNull();
 });
+
+it.each([
+  ['invalid', workerBySlug('elf-run').summary.id, 'sessionId'],
+  [project.id, 'invalid', 'projectId'],
+])(
+  'keeps the valid scope in a link with project %s and session %s',
+  async (projectId, sessionId, key) => {
+    const calls: URLSearchParams[] = [];
+    await renderApp({
+      route: `${route}?projectId=${projectId}&sessionId=${sessionId}`,
+      respond: ({ pathname, searchParams }) => {
+        if (pathname === ARTIFACT_CATALOG_PATH) calls.push(searchParams);
+        return undefined;
+      },
+    });
+    await waitFor(() => calls[0]);
+    expect(Object.fromEntries(calls[0] ?? [])).toEqual({
+      [key]: key === 'projectId' ? projectId : sessionId,
+    });
+  },
+);
 
 it('opens the unfiltered catalog from the command palette', async () => {
   await renderApp({ route: '/artifacts' });
