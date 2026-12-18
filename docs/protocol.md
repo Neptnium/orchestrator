@@ -1608,7 +1608,8 @@ prompts with reason `handoff`, closes the agent, and records the matching
 instructions from starting automatically when the handoff ends.
 
 Acceptance requires that pause confirmation. The server selects a
-recipient-owned connected agent account, updates session and sandbox
+recipient-owned connected agent account for personal-account routes or keeps
+the configured operator credential for server-credentialed routes. It updates session and sandbox
 ownership and queues the accepted transition. The recipient can select
 another connected agent and model if the current agent has no account.
 When the credential mount or agent driver changes, the server recreates

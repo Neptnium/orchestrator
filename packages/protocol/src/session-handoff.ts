@@ -79,6 +79,7 @@ export const HandoffPeopleSchema = SessionTransferredPayloadSchema.omit({ comman
 export const HandoffRequestSchema = HandoffPeopleSchema.extend({
   state: HandoffStateSchema,
   driver: AgentDriverIdSchema,
+  usesServerCredentials: z.boolean().default(false),
   expiresAt: z.iso.datetime(),
   paused: z.boolean(),
   ready: z.boolean(),

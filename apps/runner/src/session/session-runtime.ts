@@ -2126,13 +2126,15 @@ export class SessionRuntime {
         this.lastModelReport = null;
       }
       this.agentFailure = null;
-      this.projectEnvironment ??= await this.loadProjectEnvironment(this.attachAbort.signal);
       const workdir = state.session.workdir ?? workspaceRoot(this.deps.dataDir);
-      if (!(await this.prepareAgentCredential()) || !(await this.startAgent(workdir))) {
+      const started = await this.resumeHandoffAgent(workdir);
+      if (!started && transition.action === 'accepted') {
         reply.reject('Could not start the agent with the selected account');
         return;
       }
-      if (state.session.recoveredWorkspace === true) {
+      // Returning to the sender completes the invitation even when the driver
+      // fails to start. The agent error and the handoff fence are independent.
+      if (started && state.session.recoveredWorkspace === true) {
         await this.emit({
           type: 'session.ready',
           payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
@@ -2150,6 +2152,30 @@ export class SessionRuntime {
       reply,
     );
     if (transition.action !== 'requested') await this.enableModelReports();
+  }
+
+  private async resumeHandoffAgent(workdir: string): Promise<boolean> {
+    if (this.projectEnvironment === null) {
+      try {
+        this.projectEnvironment = await this.loadProjectEnvironment(this.attachAbort.signal);
+      } catch (error) {
+        this.agentFailure = truncate(secrets.redact(errorMessage(error)));
+      }
+      if (this.projectEnvironment === null) {
+        this.agentFailure ??= 'Could not fetch the project environment';
+        await this.emit({
+          type: 'agent.error',
+          payload: {
+            turnId: null,
+            code: 'environment_unavailable',
+            fatal: false,
+            message: this.agentFailure,
+          },
+        });
+        return false;
+      }
+    }
+    return (await this.prepareAgentCredential()) && (await this.startAgent(workdir));
   }
 
   private canRunTurns(): boolean {

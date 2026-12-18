@@ -89,6 +89,36 @@ it('shows the received invitation and gives the recipient a way to connect an ac
   expect(document.activeElement).toBe(named('button', 'Accept'));
 });
 
+it('allows acceptance without a connected account on a server-credentialed route', async () => {
+  const { requests } = await renderApp({
+    route: source,
+    mock: { agentAccounts: { ...agentAccountsSample, accounts: [] } },
+    streams: { [session.id]: { status: session, events: [] } },
+    respond: ({ method, pathname }) => {
+      if (pathname === `/api${source}`) return json(200, session);
+      if (pathname === `${api}/request`)
+        return json(200, { request: { ...receivedHandoff, usesServerCredentials: true } });
+      if (method === 'POST' && pathname === `${api}/accept`)
+        return json(202, { ...receivedHandoff, state: 'accepted' });
+      return undefined;
+    },
+  });
+  click(await waitFor(() => named<HTMLButtonElement>('button', 'Accept')));
+  const submit = await waitFor(() => named<HTMLButtonElement>('button', 'Accept handoff'));
+  expect(submit.disabled).toBe(false);
+  expect(submit.closest('[role="dialog"]')?.textContent).toContain(
+    'organization’s model connection',
+  );
+  click(submit);
+  const call = await waitFor(() =>
+    requests.find(({ method, path }) => method === 'POST' && path === `${api}/accept`),
+  );
+  expect(call.body).toEqual({
+    handoffId: receivedHandoff.handoffId,
+    driver: receivedHandoff.driver,
+  });
+});
+
 it('accepts a handoff with another connected agent and keeps showing the credential barrier', async () => {
   const { requests } = await renderApp({
     route: source,

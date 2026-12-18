@@ -14,7 +14,15 @@ import { sessionDetail, sessionEvents, workerBySlug } from '../../shared/session
 declare module '../../contracts.ts' {
   interface MockApiOptions {
     /** Invitation scenario for handoff screenshots and component tests. */
-    handoff?: 'sender' | 'recipient' | 'pausing' | 'switching' | 'long' | 'empty' | 'error';
+    handoff?:
+      | 'sender'
+      | 'recipient'
+      | 'server-credential'
+      | 'pausing'
+      | 'switching'
+      | 'long'
+      | 'empty'
+      | 'error';
   }
 }
 
@@ -105,6 +113,7 @@ export default {
         const request = {
           sender: sentHandoff,
           recipient: receivedHandoff,
+          'server-credential': { ...receivedHandoff, usesServerCredentials: true },
           pausing: { ...receivedHandoff, paused: false },
           switching: { ...receivedHandoff, state: 'accepted' },
           long: {

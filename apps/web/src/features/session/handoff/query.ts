@@ -19,7 +19,7 @@ export function handoffQuery(sessionId: string) {
   return queryOptions({
     queryKey: handoffKey(sessionId),
     queryFn: () => sessionHandoffApi.request(sessionId),
-    refetchInterval: (query) => (query.state.data == null ? 10_000 : 1_500),
+    refetchInterval: (query) => (query.state.data == null ? 60_000 : 1_500),
     retry: false,
   });
 }

@@ -118,6 +118,60 @@ it('keeps the driver closed after restarting during a pending handoff', async ()
   }
 });
 
+it.each(['declined', 'cancelled', 'expired'] as const)(
+  'records the %s transition even if the sender’s driver cannot restart',
+  async (action) => {
+    const h = await Harness.create();
+    const runTurn = vi.fn(() => Promise.resolve({ stopReason: 'end_turn' as const, usage: null }));
+    const startSession = vi
+      .fn<AgentDriver['startSession']>()
+      .mockResolvedValueOnce({ runTurn, close: () => Promise.resolve() })
+      .mockRejectedValue(new Error('The sender’s driver could not start'));
+    try {
+      await h.startRunner({ driverFactory: () => ({ id: 'fake', startSession }) });
+      const sessionId = randomUUID();
+      await h.attach(sessionId);
+      const sender = randomUUID();
+      const transition = {
+        handoffId: randomUUID(),
+        fromUserId: sender,
+        toUserId: randomUUID(),
+        actorId: sender,
+        fromEmail: 'sender@example.test',
+        toEmail: 'recipient@example.test',
+        actorEmail: 'sender@example.test',
+        note: null,
+      };
+      h.server.sendCommand({
+        kind: 'session.handoff',
+        sessionId,
+        commandId: randomUUID(),
+        transition: { ...transition, action: 'requested' },
+      });
+      await h.nth(sessionId, 'session.handoff');
+      const commandId = randomUUID();
+      h.server.sendCommand({
+        kind: 'session.handoff',
+        sessionId,
+        commandId,
+        transition: { ...transition, action },
+      });
+      await h.nth(sessionId, 'agent.error');
+      await waitFor(
+        () => h.storage.commands.get(commandId)?.status !== 'pending',
+        'resolution receipt',
+      );
+      expect(h.storage.commands.get(commandId)?.status).toBe('acked');
+      expect((await h.nth(sessionId, 'session.handoff', 2)).payload.action).toBe(action);
+      h.server.sendCommand(promptCommand(sessionId, 'A prompt after the handoff'));
+      await h.nth(sessionId, 'user.message');
+      expect(runTurn).not.toHaveBeenCalled();
+    } finally {
+      await h.cleanup();
+    }
+  },
+);
+
 it('interrupts a turn and swaps the actual agent, CLI files and cached git credential', async () => {
   const h = await Harness.create();
   const host = await GitHost.start();

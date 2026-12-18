@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   AgentCredentialResponseSchema,
+  IdSchema,
   runnerAgentCredentialPath,
   SANDBOX_WAKE_ATTEMPT_ENV,
 } from '@app/protocol';
@@ -56,6 +57,7 @@ const SETTINGS_OVERRIDES = {
   ORCH_SANDBOX_IDLE_STOP_MINUTES: '1',
   ORCH_MONITOR_INTERVAL_MS: '60000',
   ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: 'none',
+  ORCH_MODEL_GATEWAY_ANTHROPIC_API_KEY_HANDOFF: `fixture-${randomUUID()}`,
 };
 let test: SettingsTestServer;
 let owner: Me;
@@ -685,6 +687,52 @@ it('leaves the source running when the successor fails to check out its branch',
   expect(await test.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
     status: 'ready',
   });
+});
+
+it('accepts a handoff without a personal account when its route has a server credential alias', async () => {
+  const project = await createProject(test.api);
+  const organizationId = IdSchema.parse(project.organizationId);
+  const receiver = await member(project, 'member');
+  await test.db
+    .insertInto('model_routing_settings')
+    .values({
+      organization_id: organizationId,
+      settings: {
+        anthropic: {
+          provider: 'anthropic',
+          baseUrl: 'https://anthropic.example.test',
+          credentialAlias: 'HANDOFF',
+          regions: ['eu'],
+          modelMap: {},
+        },
+        openai: null,
+        allowedRegions: null,
+      },
+    })
+    .execute();
+  try {
+    const { session, runner, seq } = await readyWorker(project, 'claude-code');
+    const { handoffId } = await requestHandoff(session.id, receiver.me.id);
+    await confirmHandoff(runner, session.id, seq, 'requested');
+    expect(await receiver.api.json('GET', handoff(session.id, 'request'))).toMatchObject({
+      request: { paused: true, usesServerCredentials: true },
+    });
+    await receiver.api.json('POST', handoff(session.id, 'accept'), { handoffId });
+    expect(await receiver.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
+      ownerId: receiver.me.id,
+      accountId: null,
+    });
+    expect((await fetchCredential(session)).sealed).not.toBeNull();
+    await confirmHandoff(runner, session.id, seq + 1, 'accepted');
+    expect(await receiver.api.json('GET', handoff(session.id, 'request'))).toEqual({
+      request: null,
+    });
+  } finally {
+    await test.db
+      .deleteFrom('model_routing_settings')
+      .where('organization_id', '=', organizationId)
+      .execute();
+  }
 });
 
 it('records the accepted handoff and its note for both participants after a server restart', async () => {

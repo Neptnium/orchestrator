@@ -49,7 +49,7 @@ import {
 } from '../source-control/sandbox-token-revocations.js';
 import { sandboxImageForDriver } from './drivers.js';
 import { openHandoff } from './handoff/fence.js';
-import { handoffSelection } from './handoff/selection.js';
+import { handoffSelection, handoffUsesServerCredentials } from './handoff/selection.js';
 import { HANDOFF_LIFETIME_MS, handoffPeople, handoffView } from './handoff/view.js';
 import { SessionsService } from './sessions.service.js';
 
@@ -260,6 +260,12 @@ export class SessionHandoffService {
           ...people,
           state: 'pending',
           driver: source.driver,
+          usesServerCredentials: await handoffUsesServerCredentials(
+            tx,
+            this.config,
+            source.organization_id,
+            source,
+          ),
           expiresAt: expiresAt.toISOString(),
           paused: false,
           ready: false,
@@ -281,11 +287,23 @@ export class SessionHandoffService {
     if (row === undefined) return null;
     const source = await this.db
       .selectFrom('sessions')
-      .select(['driver', 'status'])
-      .where('id', '=', sessionId)
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select([
+        'sessions.driver',
+        'sessions.status',
+        'sessions.model_gateway_api',
+        'projects.organization_id',
+      ])
+      .where('sessions.id', '=', sessionId)
       .executeTakeFirstOrThrow();
     if (isTerminalSessionStatus(source.status)) return null;
-    return handoffView(this.db, row, source.driver);
+    const usesServerCredentials = await handoffUsesServerCredentials(
+      this.db,
+      this.config,
+      source.organization_id,
+      source,
+    );
+    return handoffView(this.db, row, source.driver, usesServerCredentials);
   }
 
   /**

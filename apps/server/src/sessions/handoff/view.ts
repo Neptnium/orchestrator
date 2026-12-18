@@ -43,12 +43,14 @@ export async function handoffPeople(
  * @param db - Connection or transaction.
  * @param row - Durable request.
  * @param driver - Session's current agent driver.
+ * @param usesServerCredentials - Whether the current model uses an operator credential.
  * @returns Wire view of the invitation.
  */
 export async function handoffView(
   db: DbOrTx,
   row: Selectable<SessionHandoffRequestsTable>,
   driver: string,
+  usesServerCredentials = false,
 ) {
   const commandId = row.resolution_command_id ?? row.pause_command_id;
   const command = await db
@@ -60,6 +62,7 @@ export async function handoffView(
     ...(await handoffPeople(db, row, row.requested_by)),
     state: row.state,
     driver,
+    usesServerCredentials,
     expiresAt: row.expires_at.toISOString(),
     paused: row.paused_at !== null,
     ready: row.ready_at !== null,

@@ -31,6 +31,12 @@ export default [
       { ...accept, name: 'handoff-accept', mock: { handoff: 'recipient' } },
       {
         ...accept,
+        name: 'handoff-server-credential',
+        mock: { handoff: 'server-credential' },
+        waitForAfter: 'p:has-text("organization’s model connection")',
+      },
+      {
+        ...accept,
         name: 'handoff-no-account',
         mock: { handoff: 'recipient', agentAccounts: { ...agentAccountsSample, accounts: [] } },
         waitForAfter: 'a:has-text("connect one in Settings")',

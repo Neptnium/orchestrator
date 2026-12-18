@@ -38,8 +38,11 @@ export function AcceptHandoffDialog({
 }) {
   const [picked, setPicked] = useState<string>();
   const [model, setModel] = useState<string>();
-  const accounts = useQuery(agentAccountsQuery());
-  const ready = accounts.data?.accounts.filter(({ status }) => status === 'ready') ?? [];
+  const { usesServerCredentials } = handoff;
+  const accounts = useQuery({ ...agentAccountsQuery(), enabled: !usesServerCredentials });
+  const ready = usesServerCredentials
+    ? []
+    : (accounts.data?.accounts.filter(({ status }) => status === 'ready') ?? []);
   const same = ready.filter(({ agent }) => agent === handoff.driver);
   const account =
     picked === undefined
@@ -53,10 +56,14 @@ export function AcceptHandoffDialog({
   const models =
     account === undefined ? [] : (drivers.data?.find(({ id }) => id === driver)?.models ?? []);
   const available =
+    usesServerCredentials ||
     driver === 'fake' ||
     (account !== undefined &&
       drivers.data?.some(({ id, available }) => id === driver && available) === true);
-  const failure = error ?? accounts.error ?? (account === undefined ? null : drivers.error);
+  const failure =
+    error ??
+    (usesServerCredentials ? null : accounts.error) ??
+    (account === undefined ? null : drivers.error);
   return (
     <Modal
       open
@@ -79,19 +86,25 @@ export function AcceptHandoffDialog({
         }}
       >
         <p className="m-0 text-ui text-ink-2">
-          You’ll take ownership and the agent will resume on your account.
+          {usesServerCredentials
+            ? 'You’ll take ownership and the agent will resume using the organization’s model connection.'
+            : 'You’ll take ownership and the agent will resume on your account.'}
         </p>
-        {accounts.isPending && (
+        {!usesServerCredentials && accounts.isPending && (
           <p role="status" className="m-0 text-secondary text-ink-3">
             Loading your accounts…
           </p>
         )}
-        {accounts.isSuccess && same.length === 0 && handoff.driver !== 'fake' && (
-          <p className="m-0 text-secondary text-ink-2">
-            You don’t have a connected {AGENT_DRIVER_LABELS[handoff.driver]} account. Choose another
-            account or <Link to={AGENT_ACCOUNTS_SETTINGS_PAGE_PATH}>connect one in Settings</Link>.
-          </p>
-        )}
+        {!usesServerCredentials &&
+          accounts.isSuccess &&
+          same.length === 0 &&
+          handoff.driver !== 'fake' && (
+            <p className="m-0 text-secondary text-ink-2">
+              You don’t have a connected {AGENT_DRIVER_LABELS[handoff.driver]} account. Choose
+              another account or{' '}
+              <Link to={AGENT_ACCOUNTS_SETTINGS_PAGE_PATH}>connect one in Settings</Link>.
+            </p>
+          )}
         {ready.length > 0 && (
           <label className="flex flex-col gap-1.5 text-secondary text-ink-2">
             Agent account
