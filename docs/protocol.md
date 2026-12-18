@@ -6590,7 +6590,8 @@ The same frame carries `worker.activity`, with state `active`, `idle`,
 turns and permissions, preserving a pending permission until it resolves.
 The session projection distinguishes a permission decision from a request
 for instructions. A disconnected runner, or one last heard from 45 seconds
-ago, no longer presents its last activity as live. The server enables these
+ago, no longer presents its last activity as live. A normally sleeping sandbox
+shows idle activity and keeps its pull request state on the board. The server enables these
 frames with `welcome.workerUpdates` for runners advertising `worker.updates`.
 
 The parent receives pending reports together in a `worker_report` prompt,
@@ -6598,7 +6599,9 @@ identified by a durable batch delivery ID. Blockers are eligible immediately.
 Done reports wait up to five minutes. If other workers have settled, the batch
 can flush 15 seconds after the last completion or worker activity change.
 Checkpoints and waiting reports join a batch as it becomes due and have a
-one-hour fallback. The prompt and delivery receipts commit together.
+one-hour fallback. An idle turn with only informational reports still sends
+the ordinary worker-waiting notice. The prompt and delivery receipts commit
+together, and a pending prompt can wake a sleeping orchestrator sandbox.
 
 `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES=auto` is the default in the server,
 Compose and Helm. It allows the configured default sandbox and agents images.

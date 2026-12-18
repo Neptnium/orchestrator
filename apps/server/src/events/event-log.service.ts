@@ -440,7 +440,7 @@ export class EventLogService {
           }
           historyBytes += BigInt(bytes);
           if (stored.event.type === 'worker.report') {
-            await insertWorkerReport(tx, sessionId, stored.event);
+            await insertWorkerReport(tx, session, stored.event);
           }
           if (event.type === 'usage.updated') usageEvents.push(event);
           if (stored.event.type === 'turn.completed') completedTurns.push(stored.event);

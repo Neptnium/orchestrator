@@ -2138,6 +2138,160 @@ describe('in the timelines', () => {
 describe('explicit worker reports', () => {
   const updates = [...CAPABILITIES, 'worker.updates'];
 
+  it('queues an urgent report and wakes a sleeping orchestrator', async () => {
+    const { lead } = await startOrchestrator({}, updates);
+    const worker = await startWorker(await spawn(lead), updates);
+    const first = await worker.nextPrompt();
+    const parent = await detailOf(lead.sessionId);
+    const sandboxId = parent.sandboxId!;
+    await lead.runner.close();
+    await db
+      .updateTable('sandboxes')
+      .set({
+        status: 'sleeping',
+        runner_connected: false,
+        runner_last_seen_at: null,
+        runner_server_id: null,
+      })
+      .where('id', '=', sandboxId)
+      .execute();
+    const sleeping = await detailOf(lead.sessionId);
+    await worker.emit(
+      userMessage(first),
+      turnStarted('blocked', first.commandId),
+      {
+        type: 'worker.report',
+        payload: { id: randomUUID(), state: 'blocked', note: 'Need a decision' },
+      },
+      turnCompleted('blocked'),
+      { type: 'worker.activity', payload: { state: 'waiting_input' } },
+    );
+    await server.app.get(WorkerReportsService).sweep();
+    expect(
+      (await promptCommands(lead.sessionId)).filter(
+        ({ source }) => source?.kind === 'worker_report',
+      ),
+    ).toHaveLength(1);
+    await waitFor(async () => {
+      await server.app.get(SandboxesService).monitorTick();
+      const { sandbox } = await detailOf(lead.sessionId);
+      return sandbox?.status === 'waking' || sandbox?.status === 'starting' ? true : undefined;
+    }, 'the queued report wakes the orchestrator');
+    expect(sleeping.activity).toBe('idle');
+  });
+
+  it('preserves the permission alert while a parallel request is still blocked', async () => {
+    const worker = await start(await createSession(), updates);
+    await worker.emit(
+      turnStarted('parallel'),
+      permissionRequested('parallel', 'first'),
+      { type: 'worker.activity', payload: { state: 'blocked' } },
+      permissionRequested('parallel', 'second'),
+      permissionResolved('parallel', 'first'),
+    );
+    const unread = async () =>
+      (await notificationsFor(api, worker.sessionId)).filter(
+        ({ type, readAt }) => type === 'needs_input' && readAt === null,
+      );
+    expect((await detailOf(worker.sessionId)).activity).toBe('blocked');
+    const activeAlerts = await unread();
+    expect(activeAlerts).toHaveLength(1);
+    expect(
+      (await api.request('POST', '/api/notifications/read', { ids: [activeAlerts[0]!.id] })).status,
+    ).toBe(200);
+    await worker.emit(permissionRequested('parallel', 'third'));
+    const newAlerts = await unread();
+    expect(newAlerts).toHaveLength(1);
+    expect(newAlerts[0]?.id).not.toBe(activeAlerts[0]?.id);
+    await worker.emit(
+      permissionResolved('parallel', 'second'),
+      permissionResolved('parallel', 'third'),
+    );
+    expect(await unread()).toHaveLength(0);
+  });
+
+  it.each(['checkpoint', 'waiting'] as const)(
+    'sends an idle notice after a %s report',
+    async (state) => {
+      const { lead } = await startOrchestrator({}, updates);
+      const worker = await startWorker(await spawn(lead), updates);
+      const first = await worker.nextPrompt();
+      await worker.emit(
+        userMessage(first),
+        turnStarted('milestone', first.commandId),
+        { type: 'worker.report', payload: { id: randomUUID(), state, note: 'Milestone reached' } },
+        turnCompleted('milestone'),
+      );
+      await server.app.get(WorkerWaitingService).sweep();
+      await settled();
+      expect(await notices(lead.sessionId)).toEqual([
+        expect.objectContaining({ kind: 'worker_waiting', reason: 'idle' }),
+      ]);
+    },
+  );
+
+  it('skips a parent lock before a batch is due and retires reports without a live parent', async () => {
+    const { lead } = await startOrchestrator({}, updates);
+    const worker = await startWorker(await spawn(lead), updates);
+    const standalone = await start(await createSession(), updates);
+    const checkpoint = {
+      type: 'worker.report',
+      payload: { state: 'checkpoint', id: randomUUID() },
+    } as const;
+    await worker.emit(checkpoint);
+    await standalone.emit({ ...checkpoint, payload: { ...checkpoint.payload, id: randomUUID() } });
+    const reports = () =>
+      db
+        .selectFrom('worker_reports')
+        .selectAll()
+        .where('session_id', 'in', [worker.sessionId, standalone.sessionId])
+        .execute();
+
+    const delivery = server.app.get(WorkerReportsService);
+    let sweep: Promise<void> | undefined;
+    try {
+      await db.transaction().execute(async (tx) => {
+        await tx
+          .selectFrom('sessions')
+          .select('id')
+          .where('id', '=', lead.sessionId)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        let finished = false;
+        sweep = delivery.sweep().then(() => {
+          finished = true;
+        });
+        await waitFor(() => finished || undefined, 'an early sweep without a parent lock', 1_000);
+      });
+    } finally {
+      await sweep;
+    }
+    expect(await reports()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          session_id: worker.sessionId,
+          delivery_target_id: lead.sessionId,
+        }),
+        expect.objectContaining({ session_id: standalone.sessionId, delivery_target_id: null }),
+      ]),
+    );
+    await db
+      .updateTable('sessions')
+      .set({ archived_at: new Date() })
+      .where('id', '=', lead.sessionId)
+      .execute();
+    await delivery.sweep();
+    expect(await reports()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          session_id: worker.sessionId,
+          delivery_target_id: null,
+          delivery_id: null,
+        }),
+      ]),
+    );
+  });
+
   it('stores the frame and timeline event once and queues one settled batch on concurrent sweeps', async () => {
     const { lead } = await startOrchestrator({}, updates);
     const first = await spawn(lead, { title: 'First reporter' });

@@ -1,7 +1,7 @@
 import type { SessionActivity, SessionEvent, SandboxStatus, WorkerReport } from '@app/protocol';
 import type { Selectable } from 'kysely';
 import type { Tx } from '../db/database.js';
-import type { WorkerReportsTable } from '../db/schema.js';
+import type { SessionRow, WorkerReportsTable } from '../db/schema.js';
 
 /** Database fields used to render a report. */
 export type WorkerReportRow = Pick<
@@ -12,25 +12,38 @@ export type WorkerReportRow = Pick<
 /**
  * Persists the report in the transaction that appends its runner event.
  * @param tx - The event ingest transaction.
- * @param sessionId - Authenticated worker session owning the event.
+ * @param session - Authenticated worker session owning the event.
  * @param event - The newly appended report event.
  */
 export async function insertWorkerReport(
   tx: Tx,
-  sessionId: string,
+  session: Pick<SessionRow, 'id' | 'owner_id' | 'project_id' | 'parent_session_id'>,
   event: Extract<SessionEvent, { type: 'worker.report' }>,
 ): Promise<void> {
   const { id, state, note, prUrl, waitingForMs } = event.payload;
+  const parent =
+    session.parent_session_id === null || session.project_id === null
+      ? undefined
+      : await tx
+          .selectFrom('sessions')
+          .select('id')
+          .where('id', '=', session.parent_session_id)
+          .where('role', '=', 'orchestrator')
+          .where('owner_id', '=', session.owner_id)
+          .where('project_id', '=', session.project_id)
+          .where('archived_at', 'is', null)
+          .executeTakeFirst();
   await tx
     .insertInto('worker_reports')
     .values({
-      session_id: sessionId,
+      session_id: session.id,
       id,
       seq: event.seq,
       state,
       note: note ?? null,
       pr_url: prUrl ?? null,
       waiting_for_ms: waitingForMs ?? null,
+      delivery_target_id: parent?.id ?? null,
       delivered_at: null,
       delivery_id: null,
     })
@@ -89,7 +102,7 @@ export function activityWithSandbox(
     case 'waking':
       return activity === 'failed' ? 'failed' : 'starting';
     case 'sleeping':
-      return 'disconnected';
+      return 'idle';
     case 'running':
       return connected && lastSeen !== null && now - lastSeen.getTime() < RUNNER_STALE_MS
         ? activity

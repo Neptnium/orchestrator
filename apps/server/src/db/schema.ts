@@ -1271,6 +1271,8 @@ export interface WorkerReportsTable {
   pr_url: string | null;
   waiting_for_ms: number | null;
   created_at: GeneratedTimestamp;
+  /** Parent session indexed for delivery, or null once no delivery is possible. */
+  delivery_target_id: string | null;
   delivered_at: NullableTimestamp;
   delivery_id: string | null;
 }

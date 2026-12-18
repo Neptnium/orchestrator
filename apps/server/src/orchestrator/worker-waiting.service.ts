@@ -328,6 +328,7 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
         .selectFrom('worker_reports')
         .select('id')
         .where('session_id', '=', worker.id)
+        .where('state', 'in', ['done', 'blocked', 'needs_input', 'stuck'])
         .where(
           'seq',
           '>',

@@ -17,6 +17,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         waiting_for_ms is null or (state = 'waiting' and waiting_for_ms between 60000 and 86400000)
       ),
       created_at timestamptz not null default clock_timestamp(),
+      delivery_target_id uuid,
       delivered_at timestamptz,
       delivery_id uuid,
       primary key (session_id, id),
@@ -24,7 +25,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       check ((delivered_at is null) = (delivery_id is null))
     );
     create index worker_reports_pending
-      on worker_reports (created_at, session_id) where delivered_at is null;
+      on worker_reports (delivery_target_id, created_at)
+      where delivery_target_id is not null and delivered_at is null;
   `.execute(db);
 }
 
