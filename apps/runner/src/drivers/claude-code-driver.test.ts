@@ -48,6 +48,7 @@ interface AgentOptions {
   failSessionNew?: boolean;
   allowLoad?: boolean;
   waitForCancel?: boolean;
+  promptUsage?: unknown;
   /**
    * Mode catalog returned by session/new (default: Auto current, Manual
    * available; `adapter`: the five modes adapter 0.117.0 offers, Auto current).
@@ -452,7 +453,10 @@ function scriptedAgent(options: AgentOptions = {}) {
         await new Promise<void>((resolve) => {
           cancelled = resolve;
         });
-        return { stopReason: 'cancelled' as const };
+        return { stopReason: 'cancelled' as const, usage: options.promptUsage as acp.Usage };
+      }
+      if (options.promptUsage !== undefined) {
+        return { stopReason: 'end_turn' as const, usage: options.promptUsage as acp.Usage };
       }
       await update({
         sessionUpdate: 'agent_thought_chunk',
@@ -1045,13 +1049,53 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     await run.session.close();
   });
 
-  it('sends session/cancel when the turn is aborted', async () => {
-    const agent = scriptedAgent({ waitForCancel: true });
+  it.each([
+    {
+      name: 'includes cached input',
+      usage: {
+        inputTokens: 200,
+        outputTokens: 31,
+        cachedReadTokens: 40,
+        cachedWriteTokens: 60,
+        totalTokens: 331,
+      },
+      expected: { inputTokens: 300, outputTokens: 31 },
+    },
+    {
+      name: 'accepts usage with no cache counters',
+      usage: { inputTokens: 200, outputTokens: 31, totalTokens: 231 },
+      expected: { inputTokens: 200, outputTokens: 31 },
+    },
+    {
+      name: 'ignores malformed output usage',
+      usage: { inputTokens: 200, outputTokens: '31', totalTokens: 231 },
+      expected: null,
+    },
+    {
+      name: 'ignores malformed cache usage',
+      usage: { inputTokens: 200, outputTokens: 31, cachedReadTokens: '40', totalTokens: 271 },
+      expected: null,
+    },
+  ])('$name in a prompt response', async ({ usage, expected }) => {
+    const agent = scriptedAgent({ promptUsage: usage });
+    const run = await runTurn(agent, () => Promise.reject(new Error('unused')));
+    try {
+      await expect(run.result).resolves.toEqual({ stopReason: 'end_turn', usage: expected });
+    } finally {
+      await run.session.close();
+    }
+  });
+
+  it('sends session/cancel when the turn is aborted and discards cancelled usage', async () => {
+    const agent = scriptedAgent({
+      waitForCancel: true,
+      promptUsage: { inputTokens: 200, outputTokens: 31, totalTokens: 231 },
+    });
     const controller = new AbortController();
     const run = await runTurn(agent, () => Promise.reject(new Error('unused')), controller);
     await expect.poll(() => run.events.length).toBe(1);
     controller.abort();
-    await expect(run.result).resolves.toMatchObject({ stopReason: 'cancelled' });
+    await expect(run.result).resolves.toEqual({ stopReason: 'cancelled', usage: null });
     expect(agent.seen.cancels).toBe(1);
     await run.session.close();
   });

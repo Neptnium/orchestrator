@@ -34,6 +34,22 @@ const DEVICE_CODE = {
   userCode: 'ABCD-1234',
 };
 
+function tokenUsage(inputTokens: number, outputTokens: number) {
+  const breakdown = (inputTokens: number, outputTokens: number) => ({
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    cachedInputTokens: 0,
+    cacheWriteInputTokens: 0,
+    reasoningOutputTokens: 0,
+  });
+  return {
+    last: breakdown(inputTokens, outputTokens),
+    total: breakdown(inputTokens + 2_000, outputTokens + 300),
+    modelContextWindow: 256_000,
+  };
+}
+
 /**
  * Scripted `codex app-server` speaking the v2 protocol over in-memory
  * streams (no `jsonrpc` field, like the real one).
@@ -889,13 +905,44 @@ describe('CodexDriver (app-server, scripted)', () => {
     await run.session.close();
   });
 
-  it('interrupts the turn on cancel', async () => {
+  it('ignores malformed turn usage even when the thread total is available', async () => {
+    const server = new FakeAppServer();
+    server.turnScript = (reply) => {
+      const threadId = 'thr-1';
+      const turnId = 'turn-1';
+      reply({ turn: { id: turnId, status: 'inProgress', items: [] } });
+      server.notify('thread/tokenUsage/updated', {
+        threadId,
+        turnId,
+        tokenUsage: tokenUsage(5, 2),
+      });
+      server.notify('thread/tokenUsage/updated', {
+        threadId,
+        turnId,
+        tokenUsage: { ...tokenUsage(14, 3), last: { inputTokens: '14', outputTokens: 3 } },
+      });
+      server.notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } });
+    };
+    const run = await runTurn(server, () => Promise.reject(new Error('unused')));
+    try {
+      await expect(run.result).resolves.toEqual({ stopReason: 'end_turn', usage: null });
+    } finally {
+      await run.session.close();
+    }
+  });
+
+  it('interrupts the turn on cancel and discards its usage', async () => {
     const server = new FakeAppServer('slow');
     const controller = new AbortController();
     const run = await runTurn(server, () => Promise.reject(new Error('unused')), controller);
     await expect.poll(() => run.events.length).toBe(1);
+    server.notify('thread/tokenUsage/updated', {
+      threadId: 'thr-1',
+      turnId: 'turn-1',
+      tokenUsage: tokenUsage(14, 3),
+    });
     controller.abort();
-    await expect(run.result).resolves.toMatchObject({ stopReason: 'cancelled' });
+    await expect(run.result).resolves.toEqual({ stopReason: 'cancelled', usage: null });
     expect(server.received.find((m) => m.method === 'turn/interrupt')?.params).toEqual({
       threadId: 'thr-1',
       turnId: 'turn-1',
@@ -1004,6 +1051,7 @@ describe('CodexDriver (app-server, scripted)', () => {
     server.turnScript = (reply) => {
       complete(stale.threadId, stale.turnId, 'failed');
       delta(current, 'early current turn');
+      server.notify('thread/tokenUsage/updated', { ...current, tokenUsage: tokenUsage(5, 2) });
       reply({ turn: { id: current.turnId, status: 'inProgress', items: [], error: null } });
       delta(stale, 'stale turn');
       delta({ ...current, threadId: 'unrelated' }, 'wrong thread');
@@ -1018,11 +1066,21 @@ describe('CodexDriver (app-server, scripted)', () => {
         itemId: false,
       });
       delta(current, 'current turn');
+      server.notify('thread/tokenUsage/updated', { ...current, tokenUsage: tokenUsage(14, 3) });
+      server.notify('thread/tokenUsage/updated', { ...stale, tokenUsage: tokenUsage(60, 10) });
+      server.notify('thread/tokenUsage/updated', {
+        ...current,
+        threadId: 'unrelated',
+        tokenUsage: tokenUsage(75, 12),
+      });
       complete(current.threadId, current.turnId);
     };
     const run = await runTurn(server, () => Promise.resolve({ decision: 'allow', optionId: null }));
     try {
-      await expect(run.result).resolves.toMatchObject({ stopReason: 'end_turn' });
+      await expect(run.result).resolves.toEqual({
+        stopReason: 'end_turn',
+        usage: { inputTokens: 14, outputTokens: 3 },
+      });
       await expect(staleApproval).resolves.toEqual({ decision: 'cancel' });
       await expect(malformedApproval).resolves.toMatchObject({ code: -32602 });
       expect(run.requests).toEqual([]);

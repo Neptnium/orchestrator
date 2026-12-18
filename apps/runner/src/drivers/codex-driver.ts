@@ -312,6 +312,9 @@ const CompletedTurn = z.object({
   status: z.enum(['completed', 'interrupted', 'failed']),
   error: TurnError.nullish(),
 });
+const CodexTokenUsage = z.object({
+  last: z.object({ inputTokens: z.int().nonnegative(), outputTokens: z.int().nonnegative() }),
+});
 const TurnNotification = z.discriminatedUnion('method', [
   z.object({
     method: z.enum([
@@ -345,6 +348,10 @@ const TurnNotification = z.discriminatedUnion('method', [
   z.object({
     method: z.literal('error'),
     params: TurnScope.extend({ error: TurnError, willRetry: z.boolean() }),
+  }),
+  z.object({
+    method: z.literal('thread/tokenUsage/updated'),
+    params: TurnScope.extend({ tokenUsage: z.unknown() }),
   }),
   z.object({
     method: z.literal('turn/completed'),
@@ -999,7 +1006,7 @@ class CodexSession implements AgentSession {
       state.finishOpenTools();
       switch (finished.status) {
         case 'completed':
-          return { stopReason: 'end_turn', usage: null };
+          return { stopReason: 'end_turn', usage: state.usage };
         case 'interrupted':
           return { stopReason: 'cancelled', usage: null };
         default:
@@ -1227,6 +1234,12 @@ class CodexSession implements AgentSession {
 /** Translates the notifications of one Codex turn into protocol events. */
 class CodexTurn {
   codexTurnId: string | null = null;
+  /**
+   * Latest app-server `tokenUsage.last` snapshot scoped to this turn. The
+   * pinned app server supplies this alongside the cumulative thread total.
+   * Interrupted turns discard the snapshot.
+   */
+  usage: TurnResult['usage'] = null;
   private finished = false;
   private resolveCompleted: (result: TurnInfo | RpcError) => void = () => undefined;
   /** Resolves with the final turn or with a connection failure. */
@@ -1372,6 +1385,9 @@ class CodexTurn {
         });
         return;
       }
+      case 'thread/tokenUsage/updated':
+        this.usage = CodexTokenUsage.safeParse(params.tokenUsage).data?.last ?? null;
+        return;
       case 'turn/completed':
         this.finish(params.turn);
         return;
