@@ -1,3 +1,4 @@
+import type { PromptSender } from './UserBubble';
 import type { SessionPerson } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { ResourceRequestCard } from './ResourceRequestCard';
@@ -180,19 +181,18 @@ export function ChatTimeline({
     enabled: false,
     select: (session) => session.projectId,
   });
-  function sender(item: TimelineItem): string | undefined {
-    if (item.kind !== 'user-message' || promptPeople === undefined) return undefined;
-    const owner = promptPeople.owner;
+  function sender(item: TimelineItem): PromptSender | undefined {
+    if (item.kind !== 'user-message') return undefined;
+    const owner = promptPeople?.owner;
     const authorId = item.authorId ?? (item.source === undefined ? owner?.id : undefined);
-    if (
-      authorId === undefined ||
-      (!promptPeople.multipleWriters && authorId === promptPeople.viewerId)
-    ) {
-      return undefined;
-    }
-    return authorId === owner?.id
-      ? owner.name
-      : (promptPeople.authors?.find((person) => person.id === authorId)?.name ?? 'Unknown sender');
+    if (authorId === undefined) return undefined;
+    const isViewer = authorId === promptPeople?.viewerId;
+    if (isViewer && !promptPeople.multipleWriters) return undefined;
+    const person =
+      authorId === owner?.id
+        ? owner
+        : promptPeople?.authors?.find((author) => author.id === authorId);
+    return { name: person?.name ?? 'Unknown sender', isViewer };
   }
 
   const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(() => new Set());

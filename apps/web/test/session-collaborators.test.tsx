@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { named, renderApp, waitFor } from './app';
 import { cleanup, click } from './dom';
-import { sharedSessionPath } from './fixtures/v2/session/people';
+import { makeEvent } from './fixtures';
+import { fixtureId } from './fixtures/v2/shared/ids';
+import { sharedSessionPath, sharedSessionStreams } from './fixtures/v2/session/people';
 
 afterEach(() => {
   cleanup();
@@ -28,10 +31,31 @@ it('shows a read-only reason with no prompt, stop, or invitation controls', asyn
 it('identifies authored prompts and offers project readers in the invite picker', async () => {
   localStorage.setItem('shell.sidePanelOpen', 'true');
   localStorage.setItem('shell.sidePanelTab', '"info"');
-  await renderApp({ route: sharedSessionPath('owner') });
-  await waitFor(() => document.querySelector('main [title="Sam Rivera"]') !== null);
-  const sender = document.querySelector('main [title="Sam Rivera"]');
-  expect(sender?.closest('li')?.querySelector('[aria-hidden="true"]')).not.toBeNull();
+  const streams = sharedSessionStreams();
+  const session = Object.values(streams).find(({ status }) => status.canWrite)?.status;
+  if (session?.people === undefined) throw new Error('Missing shared session fixture');
+  const app = await renderApp({ route: sharedSessionPath('owner'), streams });
+  const collaboratorMessage = await waitFor(() => named('main article', 'Sam Rivera'));
+  expect(collaboratorMessage.classList.contains('items-start')).toBe(true);
+  expect(collaboratorMessage.querySelector('[title="Sam Rivera"]')).not.toBeNull();
+  expect(collaboratorMessage.textContent).not.toContain('You:');
+
+  const commandId = fixtureId(92, 40);
+  act(() => {
+    app.streams[0]?.emit(
+      makeEvent(session.lastSeq + 1, 'user.message', {
+        commandId,
+        authorId: session.people?.owner.id,
+        text: 'My next prompt',
+      }),
+    );
+    app.streams[0]?.emit(
+      makeEvent(session.lastSeq + 2, 'turn.started', { commandId, turnId: 'owner-next' }),
+    );
+  });
+  const ownerMessage = await waitFor(() => named('main article', 'Jamie Chen'));
+  expect(ownerMessage.classList.contains('items-end')).toBe(true);
+  expect(ownerMessage.textContent).toContain('My next prompt');
   const invite = await waitFor(() => named('button', 'Invite'));
   click(invite);
   await waitFor(() => named('button', 'Invite Alex Morgan') !== null);

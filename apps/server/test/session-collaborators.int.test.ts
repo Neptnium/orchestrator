@@ -90,6 +90,22 @@ it('keeps project reads and authorizes session mutations only for the owner, inv
     })
     .execute();
 
+  const artifacts = [randomUUID(), randomUUID(), randomUUID()];
+  await test.db
+    .insertInto('artifacts')
+    .values(
+      artifacts.map((id) => ({
+        id,
+        session_id: session.id,
+        request_id: randomUUID(),
+        name: 'result.txt',
+        media_type: 'text/plain',
+        size: 1,
+        sha256: 'a'.repeat(64),
+      })),
+    )
+    .execute();
+
   const mutations = [
     ['PATCH', path, { title: 'Forbidden' }],
     ['PATCH', path, { automation: { fixCiFailures: true } }],
@@ -111,6 +127,7 @@ it('keeps project reads and authorizes session mutations only for the owner, inv
     ['POST', `/api/reviews/${review}/deliver`, undefined],
     ['POST', `/api/reviews/${review}/cancel`, undefined],
     ['PATCH', `/api/reviews/${review}`, { archived: true }],
+    ['DELETE', `/api/artifacts/${artifacts[0]}`, undefined],
     ['POST', `${path}/stop`, undefined],
     ['DELETE', path, undefined],
   ] as const;
@@ -125,6 +142,16 @@ it('keeps project reads and authorizes session mutations only for the owner, inv
       expect(await response.json()).toMatchObject({ code: 'session_write_forbidden' });
     }
   }
+
+  await owner.api.json<SessionDetail>('PATCH', path, { archived: true });
+  const deniedRestore = await member.api.request('PATCH', path, { archived: false });
+  expect(deniedRestore.status).toBe(403);
+  expect(await deniedRestore.json()).toMatchObject({ code: 'session_write_forbidden' });
+  expect((await member.api.json<SessionDetail>('GET', path)).archivedAt).not.toBeNull();
+  expect((await member.api.request('GET', `/api/artifacts/${artifacts[0]}`)).status).toBe(200);
+  expect(
+    (await owner.api.json<SessionDetail>('PATCH', path, { archived: false })).archivedAt,
+  ).toBeNull();
 
   expect(
     (await admin.api.request('POST', `${path}/collaborators`, { userId: collaborator.id })).status,
@@ -144,7 +171,18 @@ it('keeps project reads and authorizes session mutations only for the owner, inv
   });
   expect(await collaborator.api.json<SessionDetail>('GET', path)).toMatchObject({ canWrite: true });
 
-  for (const actor of [owner, collaborator, { id: organizationOwner.id, api: test.api }]) {
+  for (const [index, actor] of [
+    owner,
+    collaborator,
+    { id: organizationOwner.id, api: test.api },
+  ].entries()) {
+    await owner.api.json<SessionDetail>('PATCH', path, { archived: true });
+    expect(
+      (await actor.api.json<SessionDetail>('PATCH', path, { archived: false })).archivedAt,
+    ).toBeNull();
+    expect((await actor.api.request('DELETE', `/api/artifacts/${artifacts[index]}`)).status).toBe(
+      204,
+    );
     expect((await actor.api.request('PATCH', path, { title: 'New title' })).status).toBe(200);
     const { commandId } = await actor.api.json<CommandAccepted>('POST', `${path}/prompts`, {
       text: 'A private draft',

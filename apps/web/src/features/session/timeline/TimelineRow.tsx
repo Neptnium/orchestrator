@@ -23,7 +23,7 @@ import { PermissionCard } from './PermissionCard';
 import { PlanCard } from './PlanCard';
 import { ToolCallLine } from './ToolCallLine';
 import { ToolGroup } from './ToolGroup';
-import { UserBubble } from './UserBubble';
+import { UserBubble, type PromptSender } from './UserBubble';
 
 /** Token counts with thousands separators ("18,420"). */
 const TOKENS = new Intl.NumberFormat('en');
@@ -259,20 +259,29 @@ function PromptRow({
 }: {
   sessionId: string;
   item: UserMessageItem;
-  sender: string | undefined;
+  sender: PromptSender | undefined;
 }) {
   const blocks = useChatBlocks();
   const { source } = item;
   const Prompt = source === undefined ? undefined : promptBlockFor(blocks, source.kind)?.Prompt;
   if (source === undefined || Prompt === undefined)
-    return <UserBubble text={item.text} sender={sender} />;
+    return (
+      <UserBubble
+        text={item.text}
+        sender={sender}
+        system={source !== undefined && item.authorId === undefined}
+      />
+    );
   return (
-    <>
+    <article aria-label={sender?.name}>
       {sender !== undefined && (
-        <div className="mb-1 flex min-w-0 items-center gap-1.5 text-meta text-ink-3">
-          <PersonAvatar name={sender} small />
-          <span className="truncate" title={sender}>
-            {sender}
+        <div
+          aria-hidden="true"
+          className="mb-1 flex min-w-0 items-center gap-1.5 text-meta text-ink-3"
+        >
+          <PersonAvatar name={sender.name} small />
+          <span className="truncate" title={sender.name}>
+            {sender.name}
           </span>
         </div>
       )}
@@ -283,7 +292,7 @@ function PromptRow({
         ts={item.ts}
         MessageText={AgentText}
       />
-    </>
+    </article>
   );
 }
 
@@ -304,8 +313,8 @@ export interface TimelineRowProps {
   sessionId: string;
   /** The item. */
   item: TimelineItem;
-  /** Visible display name of the sender on a prompt row. */
-  sender?: string;
+  /** Display identity of the sender on a prompt row. */
+  sender?: PromptSender;
   /** For a turn head: how many items its fold hides. */
   steps?: number;
   /** For a turn head: whether its steps are shown. */

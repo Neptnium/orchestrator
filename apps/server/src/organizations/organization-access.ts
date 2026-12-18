@@ -344,7 +344,7 @@ export class OrganizationAccess {
           .where('id', '=', resourceId(id))
           .executeTakeFirst();
         if (row === undefined) throw organizationError('not_found');
-        await this.checkSession(user, row.session_id, action, resolver === 'review');
+        await this.checkSession(user, row.session_id, action);
         return;
       }
       default:
@@ -370,7 +370,6 @@ export class OrganizationAccess {
    * @param user - Authenticated caller.
    * @param sessionId - Session in scope.
    * @param action - Action to authorize.
-   * @param drivesSession - Whether the action mutates the session itself.
    * @returns The project and organization selectors for the authorized session.
    * @throws HttpException if the session is missing or the action is refused.
    */
@@ -378,18 +377,16 @@ export class OrganizationAccess {
     user: Me,
     sessionId: string,
     action: AuthorizationAction,
-    drivesSession = true,
   ): Promise<{
     project_id: string | null;
     organization_id: string | null;
   }> {
     const write =
-      drivesSession &&
-      (action === 'session.prompt' ||
-        action === 'session.manage' ||
-        action === 'session.approve_permission' ||
-        action === 'session.browser.control' ||
-        action === 'session.preview');
+      action === 'session.prompt' ||
+      action === 'session.manage' ||
+      action === 'session.approve_permission' ||
+      action === 'session.browser.control' ||
+      action === 'session.preview';
     if (write) await requireSessionWriteAccess(this.db, resourceId(sessionId), user.id);
     const row = await this.db
       .selectFrom('sessions')

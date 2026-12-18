@@ -1071,7 +1071,11 @@ it('keeps denied cue, session creation, review and artifact writes in the organi
     403,
     'session_write_forbidden',
   );
-  await error(viewer.request('DELETE', `/api/artifacts/${artifact}`), 403, 'role_required');
+  await error(
+    viewer.request('DELETE', `/api/artifacts/${artifact}`),
+    403,
+    'session_write_forbidden',
+  );
 
   const { events } = await admin.json<AuditEventPage>(
     'GET',
@@ -1086,7 +1090,8 @@ it('keeps denied cue, session creation, review and artifact writes in the organi
       metadata: {
         route,
         status: 403,
-        code: kind === 'review' ? 'session_write_forbidden' : 'role_required',
+        code:
+          kind === 'review' || kind === 'artifact' ? 'session_write_forbidden' : 'role_required',
       },
     });
   expect(events).toHaveLength(4);
@@ -1222,5 +1227,5 @@ it('scopes artifacts to the deployment organization or session and hides content
   ).toBe(400);
   expect(await api.json('GET', `/api/artifacts/${id}`)).toMatchObject({ id });
   await error(api.request('GET', `/api/artifacts/${id}/content`), 403, 'role_required');
-  await error(api.request('DELETE', `/api/artifacts/${id}`), 403, 'role_required');
+  await error(api.request('DELETE', `/api/artifacts/${id}`), 403, 'session_write_forbidden');
 });

@@ -342,7 +342,7 @@ Claude Code models: Fable 5.2, Opus 5.5, Opus 5.5 (1M context), Sonnet 5.5. Code
 Approval menu items: "Approve for me" (asks before risky tools), "Auto" (runs safe tools, asks for the rest), "Auto-approve" (never asks), each with a one-line ink-3 description.
 
 ### Chat blocks (column max 760px, 15px/24px)
-- User message: right-aligned bubble `max-width: 80%; background: #26272c; border-radius: 14px; padding: 10px 16px; color: #ececef`; actions under it on hover (copy, undo) 28px icon buttons ink-3.
+- User message: right-aligned for the viewer and left-aligned for other senders. Use a bubble with `max-width: 80%; background: #26272c; border-radius: 14px; padding: 10px 16px; color: #ececef`; actions under it on hover (copy, undo) 28px icon buttons ink-3.
 - Agent text: unboxed paragraphs, ink, 15/24, gap 12px between blocks. Inline code chip: `class="mono"` `font-size: 13px; color: #8fb8ff; background: rgba(110,160,255,.10); padding: 1px 6px; border-radius: 6px`. File chip: same plus a 12px file icon before the path.
 - Collapsed line (tool calls, worked for, claimed PR): `display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: #8d919a` with a leading 15px icon when it is a single action ("Listed sessions", "Wrote r5.md", "Ran sp", "Created branch …") and a trailing chevron-right 12px (chevron-down when expanded). Grouped: "Ran 2 tool calls". Turn fold: "Worked for 52s".
 - Expanded command block: `background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden`; command part `padding: 12px 16px; class mono; font-size: 12.5px; line-height: 20px; color: #ececef; white-space: pre; overflow-x: auto`; output part under a hairline, same but `color: #b9bcc4`.
@@ -354,7 +354,7 @@ Approval menu items: "Approve for me" (asks before risky tools), "Auto" (runs sa
 - Background task strip (just above the composer): `display: flex; align-items: center; gap: 10px; margin: 0 14px; padding: 10px 14px; background: #1b1c20; border: 1px solid rgba(255,255,255,.07); border-bottom: 0; border-radius: 12px 12px 0 0`; terminal icon, text 14px ink, duration ink-3 `num`, stop button (14px rounded square icon, ink-2, aria-label "Stop task").
 - Jump to latest: 36px circle, popover style, arrow-down, centred above the composer.
 
-User messages show a compact initials avatar and sender name when another person can write in the session or the sender differs from the viewer.
+User messages show a compact initials avatar and sender name when another person can write in the session or the sender differs from the viewer. Use the sender name as the accessible message label when shown.
 
 ### Side panel sections (400px, padding 18px 20px, sections separated by 28px)
 
