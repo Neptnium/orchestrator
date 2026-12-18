@@ -310,6 +310,30 @@ const ICONS = {
   },
 } satisfies Record<string, IconShape>;
 
+/**
+ * The icon scale (docs/design/v2/DESIGN-LANGUAGE.md, "Icons"): 12, 14, 16 and
+ * 18px in chrome, 10px for a mark inside a control or badge, 24px for the one
+ * icon heading an empty state.
+ */
+export const ICON_SIZES = [10, 12, 14, 16, 18, 24] as const;
+
+/**
+ * Snaps a requested size onto {@link ICON_SIZES}, so an in-between size (13,
+ * 15, 20) drawn by older code still lands on the scale: 13 to 15 give 14, 17
+ * to 21 give 18, anything larger gives 24.
+ *
+ * @param size - Requested width and height in pixels.
+ * @returns The nearest step of the icon scale.
+ */
+export function snapIconSize(size: number): (typeof ICON_SIZES)[number] {
+  if (size < 11) return 10;
+  if (size < 13) return 12;
+  if (size < 16) return 14;
+  if (size < 17) return 16;
+  if (size < 22) return 18;
+  return 24;
+}
+
 /** Name of an icon of SPEC.md "Icons". */
 export type IconName = keyof typeof ICONS;
 
@@ -320,9 +344,9 @@ export const ICON_NAMES = Object.keys(ICONS) as IconName[];
 export interface IconProps extends Omit<SVGAttributes<SVGSVGElement>, 'name'> {
   /** Which icon to draw. */
   name: IconName;
-  /** Width and height in pixels; 16 by default. */
+  /** Width and height in pixels, snapped onto {@link ICON_SIZES}; 16 by default. */
   size?: number;
-  /** Stroke width; SPEC's 1.75 by default (3 for more-vertical). */
+  /** Stroke width; 1.5 by default (3 for more-vertical). */
   strokeWidth?: number;
   /**
    * Accessible name. Without it the icon is decorative (`aria-hidden`), which
@@ -332,7 +356,8 @@ export interface IconProps extends Omit<SVGAttributes<SVGSVGElement>, 'name'> {
 }
 
 /**
- * Inline stroke icon in the current text colour.
+ * Inline monoline icon in the current text colour: round caps and joins, a
+ * 1.5 stroke, sizes from the icon scale.
  *
  * @param props - Icon name, size, stroke width and optional accessible name.
  * @returns The SVG element.
@@ -340,14 +365,15 @@ export interface IconProps extends Omit<SVGAttributes<SVGSVGElement>, 'name'> {
 export function Icon({ name, size = 16, strokeWidth, title, ...rest }: IconProps) {
   const shape: IconShape = ICONS[name];
   const labelled = title !== undefined;
+  const px = snapIconSize(size);
   return (
     <svg
-      width={size}
-      height={size}
+      width={px}
+      height={px}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={strokeWidth ?? shape.strokeWidth ?? 1.75}
+      strokeWidth={strokeWidth ?? shape.strokeWidth ?? 1.5}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden={labelled ? undefined : true}

@@ -14,7 +14,7 @@ const VARIANT_CLASSES: Record<ChipVariant, string> = {
   code: 'mono inline-block rounded-chip bg-code-bg px-1.5 py-px text-mono text-code-ink',
   file: 'mono inline-flex max-w-full min-w-0 items-center gap-[5px] overflow-hidden rounded-chip bg-code-bg px-1.5 py-px text-mono text-code-ink',
   neutral:
-    'inline-flex items-center gap-1.5 rounded-chip bg-surface-2 px-2 py-0.5 text-secondary whitespace-nowrap text-ink-2',
+    'inline-flex items-center gap-1.5 rounded-chip bg-badge px-2 py-0.5 text-secondary whitespace-nowrap text-ink-2',
 };
 
 /** Props of {@link Chip}. */

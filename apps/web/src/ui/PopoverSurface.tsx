@@ -5,9 +5,11 @@ import { cx } from './cx';
 export type PopoverSurfaceProps = ComponentPropsWithRef<'div'>;
 
 /**
- * The frosted popover look of SPEC.md "Tokens" (80% tint, 28px blur, hairline
- * border, 18/50 shadow, radius 12), shared by menus, popovers, hover cards and
- * tooltips. Purely visual: behaviour lives in those components.
+ * The transient-layer look (docs/design/v2/DESIGN-LANGUAGE.md, "Overlays"):
+ * one opaque elevated surface with a faint edge, a soft shadow and the overlay
+ * radius (its rows' corner plus 4px of padding), opening with a short fade
+ * and scale from 0.98. Shared by menus, popovers and hover cards. Purely
+ * visual: behaviour lives in those components.
  *
  * @param props - Native div props; size and padding come from `className`.
  * @returns The surface.
@@ -16,7 +18,7 @@ export function PopoverSurface({ className, ...rest }: PopoverSurfaceProps) {
   return (
     <div
       className={cx(
-        'frost rounded-popover border border-line-raised bg-popover text-ink shadow-popover',
+        'animate-popover-in rounded-popover border border-line-raised bg-popover text-ink shadow-popover',
         className,
       )}
       {...rest}

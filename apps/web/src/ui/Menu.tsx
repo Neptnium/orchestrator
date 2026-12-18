@@ -240,7 +240,7 @@ export function Menu<T extends string>({
             aria-orientation="vertical"
             onKeyDown={onMenuKeyDown}
             className={cx(
-              'absolute z-50 flex w-max max-w-[calc(100vw-16px)] flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5 [&:not([data-placed])]:invisible',
+              'absolute z-50 flex w-max max-w-[calc(100vw-16px)] flex-col gap-px overflow-y-auto overscroll-contain p-1 [&:not([data-placed])]:invisible',
               className,
             )}
           >
@@ -266,7 +266,7 @@ export function Menu<T extends string>({
                     }
                   }}
                   className={cx(
-                    'block w-full rounded-control border-0 bg-transparent p-0 focus-visible:outline-offset-[-2px]',
+                    'group block w-full rounded-row border-0 bg-transparent p-0 focus-visible:bg-hover focus-visible:outline-offset-[-2px]',
                     item.disabled === true ? 'cursor-default' : 'hov',
                   )}
                 >

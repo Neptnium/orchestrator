@@ -5,9 +5,9 @@ import { cx } from './cx';
 export type TooltipChipProps = ComponentPropsWithRef<'div'>;
 
 /**
- * The small popover chip of SPEC.md's model picker ("Codex" under a hovered
- * tile): popover tint, frost and border, radius 8, 4 × 8 padding, 12/16 ink
- * (sizes derived; SPEC names the chip but not its metrics). Purely visual.
+ * The tooltip chip: a short phrase on the elevated surface with a faint edge
+ * and a soft shadow, radius 6, 4 × 8 padding, 12/16 ink. No arrow, no
+ * dramatic lift. Purely visual.
  *
  * @param props - Native div props.
  * @returns The chip.
@@ -16,7 +16,7 @@ export function TooltipChip({ className, ...rest }: TooltipChipProps) {
   return (
     <div
       className={cx(
-        'frost w-max max-w-[240px] rounded-control border border-line-raised bg-popover px-2 py-1 text-meta text-ink shadow-popover',
+        'w-max max-w-[240px] rounded-sm border border-line-raised bg-popover px-2 py-1 text-label text-ink shadow-popover',
         className,
       )}
       {...rest}

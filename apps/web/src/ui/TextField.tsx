@@ -47,7 +47,7 @@ export function TextField({
         aria-invalid={error === null ? undefined : true}
         aria-describedby={describedBy === '' ? undefined : describedBy}
         className={cx(
-          'h-[34px] w-full min-w-0 rounded-control border bg-surface px-2.5 text-ui text-ink placeholder:text-ink-3 disabled:text-ink-4 disabled:opacity-60',
+          'h-control w-full min-w-0 rounded-control border bg-field px-2.5 text-ui text-ink transition-colors duration-fast ease-out placeholder:text-ink-3 hover:not-disabled:bg-hover disabled:text-ink-4 disabled:opacity-50 motion-reduce:transition-none',
           error === null ? 'border-input-stroke' : 'border-red',
         )}
         {...input}

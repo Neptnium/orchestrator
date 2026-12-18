@@ -10,9 +10,8 @@
  */
 @custom-variant mobile (@media (max-width: 640px));
 
-/* Every screen is a V2 screen: dark, on the window ground. */
+/* Every screen sits on the window ground; theme.css sets the colour scheme. */
 :root {
-  color-scheme: dark;
   background-color: var(--color-ground);
   -webkit-text-size-adjust: 100%;
 }

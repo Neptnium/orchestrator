@@ -81,7 +81,7 @@ export function SegmentedControl<T extends string>({
       role="tablist"
       aria-label={label}
       className={cx(
-        'inline-flex gap-0.5 rounded-[10px] border border-line bg-surface p-[3px]',
+        'inline-flex gap-0.5 rounded-lg border border-line bg-field p-[3px]',
         className,
       )}
     >
@@ -107,10 +107,10 @@ export function SegmentedControl<T extends string>({
               onKeyDown(event, index);
             }}
             className={cx(
-              'h-[30px] rounded-[7px] border-0 px-3.5 text-ui whitespace-nowrap transition-colors motion-reduce:transition-none',
+              'h-control-sm rounded-[calc(var(--radius-lg)-3px)] border-0 px-3 text-control whitespace-nowrap transition-colors duration-fast ease-out motion-reduce:transition-none',
               selected
-                ? 'bg-surface-3 text-ink shadow-raised'
-                : 'bg-transparent text-ink-3 hover:text-ink-2',
+                ? 'bg-surface-3 font-medium text-ink shadow-raised'
+                : 'bg-transparent text-ink-2 hover:bg-hover hover:text-ink',
             )}
           >
             {option.label}

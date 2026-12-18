@@ -5,25 +5,45 @@ import { StatusDot } from './StatusDot';
 import type { StatusTone } from './tone';
 
 /**
- * Look of a {@link Button}: `primary` is the light button of SPEC.md ("+ Task"),
- * `ghost` the text ghost button of the top bar ("Orchestrator").
+ * Look of a {@link Button}, chosen by what the action means: `primary` the one
+ * main action of a region (accent fill), `secondary` a quiet filled surface
+ * (Cancel and other secondary actions), `ghost` a text button whose hover is a
+ * surface (top bar, toolbars), `destructive` a danger fill for an action that
+ * is hard to undo.
  */
-export type ButtonVariant = 'primary' | 'ghost';
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'destructive';
 
-/** Classes of each variant, including the derived disabled looks. */
+/** Height of a {@link Button}: `xs` 24px, `sm` 28px, `md` 32px (the default). */
+export type ButtonSize = 'xs' | 'sm' | 'md';
+
+/**
+ * Classes of each variant. Filled variants share `v2-raised` (theme.css): an
+ * inset bevel over an edge 13% darker than the fill; hover and press deepen
+ * the fill and never move the button.
+ */
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
-  primary:
-    'gap-1.5 px-3 border border-black/25 bg-ink text-on-light font-semibold shadow-primary enabled:hover:bg-white disabled:border-transparent disabled:bg-control-off disabled:text-ink-3 disabled:shadow-none',
-  ghost: 'hov gap-2 px-2.5 border-0 bg-transparent text-ink-2 disabled:text-ink-4',
+  primary: 'v2-raised border font-medium [--raised:var(--color-accent)] text-on-light',
+  secondary: 'v2-raised border font-medium [--raised:var(--color-surface-2)] text-ink',
+  destructive: 'v2-raised border font-medium [--raised:var(--color-red)] text-on-destructive',
+  ghost: 'hov border-0 bg-transparent text-ink-2 disabled:text-ink-4',
+};
+
+/** Classes of each size. */
+const SIZE_CLASSES: Record<ButtonSize, string> = {
+  xs: 'h-control-xs gap-1 px-2 text-label',
+  sm: 'h-control-sm gap-1.5 px-2.5 text-label',
+  md: 'h-control gap-1.5 px-3 text-ui',
 };
 
 /** Props of {@link Button}. */
 export interface ButtonProps extends ComponentPropsWithRef<'button'> {
   /** Look; `ghost` by default. */
   variant?: ButtonVariant;
+  /** Height; `md` (32px) by default. */
+  size?: ButtonSize;
   /** Give a form action a minimum 40px target on phones. */
   touchTarget?: boolean;
-  /** Leading 16px icon. */
+  /** Leading icon: 16px at `md`, 14px at `sm` and `xs`. */
   icon?: IconName;
   /**
    * Small activity dot at the icon's top right (the orchestrator's violet dot).
@@ -34,14 +54,16 @@ export interface ButtonProps extends ComponentPropsWithRef<'button'> {
 }
 
 /**
- * Button of SPEC.md: 34px tall, radius 8, 14px text, optional leading icon.
+ * The app's action button (docs/design/v2/DESIGN-LANGUAGE.md, "Buttons"):
+ * 32px tall by default, control radius, optional leading icon.
  *
- * @param props - Native button props, variant, icon and icon dot. `type`
+ * @param props - Native button props, variant, size, icon and icon dot. `type`
  *   defaults to `button`.
  * @returns The button.
  */
 export function Button({
   variant = 'ghost',
+  size = 'md',
   touchTarget = false,
   icon,
   iconDot,
@@ -54,7 +76,8 @@ export function Button({
     <button
       type={type}
       className={cx(
-        'inline-flex h-[34px] flex-none items-center rounded-control text-ui whitespace-nowrap',
+        'inline-flex flex-none items-center justify-center rounded-control whitespace-nowrap select-none',
+        SIZE_CLASSES[size],
         VARIANT_CLASSES[variant],
         touchTarget && 'mobile:min-h-10 mobile:min-w-10',
         className,
@@ -63,7 +86,7 @@ export function Button({
     >
       {icon !== undefined && (
         <span className="relative inline-flex">
-          <Icon name={icon} />
+          <Icon name={icon} size={size === 'md' ? 16 : 14} />
           {iconDot !== undefined && (
             <StatusDot
               tone={iconDot}

@@ -29,7 +29,7 @@ export interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, '
   muted?: boolean;
   /**
    * Toggle state (panel switches): sets `aria-pressed` and the active look
-   * (surface-2 fill, ink). Leave undefined for a plain action button.
+   * (selected fill, ink). Leave undefined for a plain action button.
    */
   pressed?: boolean;
   /** Count in a light circle at the top right (Files 48); added to the accessible name. */
@@ -71,7 +71,7 @@ export function IconButton({
       className={cx(
         'hov relative inline-flex flex-none items-center justify-center rounded-control border-0 disabled:text-ink-4',
         SIZE_CLASSES[size],
-        pressed === true ? 'bg-surface-2 text-ink' : 'bg-transparent',
+        pressed === true ? 'bg-selected text-ink' : 'bg-transparent',
         pressed !== true && (muted ? 'text-ink-3' : 'text-ink-2'),
         className,
       )}

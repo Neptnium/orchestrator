@@ -3,13 +3,13 @@ import { cx } from './cx';
 
 /** Props of {@link MenuItemView}. */
 export interface MenuItemViewProps {
-  /** Item text, 14px ink. */
+  /** Item text, 14px: muted at rest, ink when pointed at, focused or selected. */
   label: string;
   /** One-line explanation under the label, 12px (ink-3, ink-2 when selected). */
   description?: string;
   /** Badge or icon before the label. */
   leading?: ReactNode;
-  /** Selected look: surface-3 fill. */
+  /** Selected look: the selected fill and ink. */
   selected?: boolean;
   /** Dimmed look (ink-4). */
   disabled?: boolean;
@@ -18,7 +18,7 @@ export interface MenuItemViewProps {
 }
 
 /**
- * The look of one menu row (radius 8, padding 8 × 10), without behaviour:
+ * The look of one menu row (radius 6, padding 6 × 8), without behaviour:
  * `Menu` wraps it in a focusable `menuitemradio`, and static previews (the
  * gallery) can draw it alone.
  *
@@ -36,14 +36,25 @@ export function MenuItemView({
   return (
     <span
       className={cx(
-        'flex w-full items-center gap-2.5 rounded-control px-2.5 py-2 text-left',
-        selected && 'bg-surface-3',
+        'flex w-full items-center gap-2.5 rounded-row px-2 py-1.5 text-left',
+        selected && 'bg-selected',
         className,
       )}
     >
       {leading}
       <span className="flex min-w-0 flex-col">
-        <span className={cx('text-ui', disabled ? 'text-ink-4' : 'text-ink')}>{label}</span>
+        <span
+          className={cx(
+            'text-ui',
+            disabled
+              ? 'text-ink-4'
+              : selected
+                ? 'text-ink'
+                : 'text-ink-2 group-hover:text-ink group-focus-visible:text-ink',
+          )}
+        >
+          {label}
+        </span>
         {description !== undefined && (
           <span
             className={cx(
