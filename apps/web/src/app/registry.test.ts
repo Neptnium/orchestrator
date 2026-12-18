@@ -8,7 +8,7 @@ import { shellRoute } from './shell-route';
 
 // Captured from the handwritten route tree and signed-in layout before discovery.
 const legacy = {
-  dialogs: ['NewTaskDialog', 'ProjectDialogs'],
+  dialogs: ['ProjectDialogs'],
   navItems: [],
   rootRoutes: [
     ['/login', '/login'],

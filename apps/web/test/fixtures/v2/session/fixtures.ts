@@ -15,6 +15,8 @@ declare module '../contracts.ts' {
     personalArchive?: boolean;
     /** Return an empty list for active project-less sessions. */
     emptyPersonalSessions?: boolean;
+    /** Refuse a session creation request to show an error on the chat page. */
+    chatCreateError?: boolean;
   }
 }
 
@@ -42,7 +44,10 @@ export default {
     {
       method: 'POST',
       path: '/api/sessions',
-      respond: ({ body }) => json(201, createdSession(body)),
+      respond: ({ body }, { chatCreateError }) =>
+        chatCreateError
+          ? error(503, 'Unavailable', 'The sandbox could not be started.')
+          : json(201, createdSession(body)),
     },
     {
       method: 'GET',

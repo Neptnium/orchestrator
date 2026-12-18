@@ -1,13 +1,16 @@
 import {
   AttachmentRefSchema,
   DriverInfoSchema,
+  PromptRequestSchema,
   queuedPrompts,
   type CommandAccepted,
   type DriverInfo,
 } from '@app/protocol';
+import { longChatPrompt, unconfiguredChatDrivers } from '../../chat/data.ts';
 import type { FixtureContribution } from '../../contracts.ts';
 import { error, json, noContent } from '../../responses.ts';
 import { fixtureId } from '../../shared/ids.ts';
+import { CREATED_SESSION_ID } from '../mutations.ts';
 import { sessionEndpoint } from '../route.ts';
 import { drivers, uploadedAttachment } from './catalog.ts';
 import { composerSessions, queuedAttachment } from './data.ts';
@@ -16,11 +19,23 @@ declare module '../../contracts.ts' {
   interface MockApiOptions {
     /** Scoped driver catalog returned to chat and task pickers. */
     driverCatalog?: readonly DriverInfo[];
+    /** Whether the chat catalog is empty or fails to load. */
+    chatCatalog?: 'unconfigured' | 'error';
   }
 }
 
 export default {
   samples: [
+    {
+      name: 'unconfigured chat drivers',
+      schema: DriverInfoSchema.array(),
+      value: unconfiguredChatDrivers,
+    },
+    {
+      name: 'long chat prompt',
+      schema: PromptRequestSchema,
+      value: { text: longChatPrompt, attachmentIds: [] },
+    },
     { name: 'drivers', schema: DriverInfoSchema.array(), value: drivers },
     { name: 'queued attachment', schema: AttachmentRefSchema, value: queuedAttachment },
     { name: 'uploaded attachment', schema: AttachmentRefSchema, value: uploadedAttachment },
@@ -36,11 +51,25 @@ export default {
     {
       method: 'GET',
       path: /^\/api\/(?:projects\/[^/]+\/)?drivers$/,
-      respond: (_request, options) => json(200, options.driverCatalog ?? drivers),
+      respond: (_request, { chatCatalog, driverCatalog }) => {
+        if (chatCatalog === 'error') return error(503, 'Unavailable', 'Could not load agents');
+        return json(200, chatCatalog === 'unconfigured' ? unconfiguredChatDrivers : (driverCatalog ?? drivers));
+      },
     },
     { method: 'POST', path: '/api/attachments', respond: () => json(201, uploadedAttachment) },
     // The mock keeps no uploads: any unsent attachment can be deleted.
     { method: 'DELETE', path: /^\/api\/attachments\/([^/]+)$/, respond: () => noContent() },
+    {
+      method: 'POST',
+      path: `/api/sessions/${CREATED_SESSION_ID}/prompts`,
+      respond: ({ body }) =>
+        PromptRequestSchema.safeParse(body).success
+          ? json(202, {
+              commandId: fixtureId(4, 99),
+              mayBeCancelledOnStop: true,
+            } satisfies CommandAccepted)
+          : error(400, 'Bad Request', 'Invalid first prompt'),
+    },
     sessionEndpoint('POST', /\/(?:prompts|cancel)/, () =>
       json(202, {
         commandId: fixtureId(4, 99),

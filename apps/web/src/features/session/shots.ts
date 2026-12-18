@@ -43,13 +43,6 @@ export default [
         fullPage: false,
         storage: { 'shell.sidebarOpen': 'false' },
       },
-      {
-        name: 'create-session',
-        mockup: 'V2Settings-General.html',
-        route: '/',
-        fullPage: false,
-        clicks: ['button[aria-label="New task"]'],
-      },
     ],
   },
   {

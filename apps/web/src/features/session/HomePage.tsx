@@ -1,18 +1,19 @@
+/*
+ * Landing layout adapted from HomePage, Copyright 2026 Untrivial.
+ * Licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+ */
 import { APP_DISPLAY_NAME } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
 import { useEffect } from 'react';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { useShellLayout } from '../../shell/layout';
 import { TopBar } from '../../shell/TopBar';
+import { Icon } from '../../ui/Icon';
 import { Wordmark } from '../../ui/Wordmark';
-import { NewTaskButton } from './NewTaskButton';
 import { SessionList } from './SessionList';
 
 /**
- * The home page (`/`). On desktop the sessions are in the sidebar, so the
- * panel holds the empty-state question and the "+ Task" button. On phones,
- * where the sidebar is a drawer, it lists the sessions.
- *
+ * The landing page (`/`), with a new session action and the session list on phones.
  * @returns The page.
  */
 export function HomePage() {
@@ -26,31 +27,32 @@ export function HomePage() {
     <>
       <TopBar page={{ kind: 'page' }}>
         {isMobile && (
-          <Link to="/" className="rounded-control px-1 text-ink">
+          <Link to="/" className="flex min-h-10 items-center rounded-control px-1 text-ink">
             <Wordmark />
           </Link>
         )}
       </TopBar>
       <ContentPanel>
-        {isMobile ? (
-          <div className="flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pt-4 pb-6">
-            <h1 className="m-0 px-2.5 text-section">Sessions</h1>
-            <SessionList />
+        <div className="flex min-w-0 flex-1 flex-col overflow-y-auto px-6 py-10 mobile:px-3 mobile:py-4">
+          <div className="m-auto w-full max-w-[640px] mobile:mt-0 mobile:mb-5">
+            <h1 className="m-0 mb-3 px-3 text-base font-medium tracking-tight">Get started</h1>
+            <Link
+              to="/chat/new"
+              className="flex items-center gap-3 rounded-control bg-surface px-4 py-3 text-ui font-medium text-ink hover:bg-hover"
+            >
+              <span className="grid size-8 shrink-0 place-items-center text-ink-3">
+                <Icon name="message" size={16} />
+              </span>
+              New session
+            </Link>
           </div>
-        ) : (
-          <div className="flex min-w-0 flex-1 overflow-y-auto">
-            <div className="m-auto flex max-w-chat flex-col items-center gap-3 px-8 py-10 text-center">
-              <h1 className="m-0 text-display">What should an agent work on?</h1>
-              <p className="m-0 max-w-[480px] text-chat text-ink-3">
-                Each task runs an agent in a sandbox. Follow it live, answer its questions, and stop
-                it when you are done.
-              </p>
-              <div className="pt-3">
-                <NewTaskButton variant="primary" />
-              </div>
-            </div>
-          </div>
-        )}
+          {isMobile && (
+            <section aria-label="Sessions" className="flex min-w-0 flex-col gap-2">
+              <h2 className="m-0 px-2.5 text-section">Sessions</h2>
+              <SessionList />
+            </section>
+          )}
+        </div>
       </ContentPanel>
     </>
   );

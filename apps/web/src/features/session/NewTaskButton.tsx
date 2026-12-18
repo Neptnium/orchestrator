@@ -1,20 +1,11 @@
-import { useEffect } from 'react';
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import type { TopBarActionProps } from '../../shell/extensions';
 import { Button } from '../../ui/Button';
 import { IconButton } from '../../ui/IconButton';
 import { Tooltip } from '../../ui/Tooltip';
-import { CreateSessionModal } from './CreateSessionModal';
-import { closeNewTask, openNewTask, useNewTaskOpen } from './new-task-store';
 
-/**
- * Look of a {@link NewTaskButton}: `primary` is the light "+ Task" button of
- * the top bar, `group` the 28px `+` of the sidebar's Sessions header, `tab`
- * the 34px `+` after the session tab.
- */
+/** Look of the new session control in the top bar, sidebar group or session tabs. */
 export type NewTaskButtonVariant = 'primary' | 'group' | 'tab';
-
-/** Accessible name of every "new task" control. */
-const NEW_TASK_LABEL = 'New task';
 
 /** Props of {@link NewTaskButton}. */
 export interface NewTaskButtonProps {
@@ -23,40 +14,33 @@ export interface NewTaskButtonProps {
 }
 
 /**
- * A control opening the "New task" dialog, which creates a session. Every
- * entry point opens the same dialog ({@link NewTaskDialog}); focus comes back
- * to the control that opened it.
- *
+ * Opens the prompt page for a session outside a project.
  * @param props - Look.
- * @returns The button.
+ * @returns The new session button.
  */
 export function NewTaskButton({ variant }: NewTaskButtonProps) {
+  const navigate = useNavigate();
+  const openChat = () => void navigate({ to: '/chat/new' });
+  const label = 'New session';
+
   if (variant === 'primary') {
     return (
-      <Button
-        variant="primary"
-        icon="plus"
-        aria-label={NEW_TASK_LABEL}
-        aria-haspopup="dialog"
-        onClick={openNewTask}
-        className="mobile:h-10"
-      >
-        Task
+      <Button variant="primary" icon="plus" onClick={openChat} touchTarget>
+        {label}
       </Button>
     );
   }
   return (
-    <Tooltip content={NEW_TASK_LABEL}>
+    <Tooltip content={label}>
       {(tooltip) => (
         <IconButton
           {...tooltip}
           icon="plus"
-          label={NEW_TASK_LABEL}
-          aria-haspopup="dialog"
+          label={label}
           size={variant === 'group' ? 28 : 34}
           iconSize={variant === 'group' ? 14 : 16}
           muted={variant === 'group'}
-          onClick={openNewTask}
+          onClick={openChat}
           className="mobile:size-10!"
         />
       )}
@@ -65,28 +49,12 @@ export function NewTaskButton({ variant }: NewTaskButtonProps) {
 }
 
 /**
- * The one "New task" dialog, mounted once by the signed-in layout route
- * (`app/shell-route.tsx`), so a creation in progress outlives the button that
- * opened it (a drawer closed by a rotation) and no second form can start
- * another sandbox meanwhile.
- *
- * @returns The dialog.
- */
-export function NewTaskDialog() {
-  const open = useNewTaskOpen();
-  // Leaving the shell (logging out) forgets the open state.
-  useEffect(() => closeNewTask, []);
-  return <CreateSessionModal open={open} onClose={closeNewTask} />;
-}
-
-/**
- * Top-bar action: the "+ Task" button on pages of their own (on session pages
- * the `+` sits after the session tab instead).
- *
+ * Adds the new session button to standalone pages that do not already host its composer.
  * @param props - The page the top bar belongs to.
- * @returns The button, or nothing on session pages.
+ * @returns The button when applicable.
  */
 export function NewTaskAction({ page }: TopBarActionProps) {
-  if (page.kind !== 'page') return null;
+  const pathname = useLocation({ select: (location) => location.pathname });
+  if (page.kind !== 'page' || pathname === '/chat/new') return null;
   return <NewTaskButton variant="primary" />;
 }

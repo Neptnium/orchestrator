@@ -1,4 +1,5 @@
 import {
+  CreateSessionRequestSchema,
   SessionDetailSchema,
   sessionSlug,
   workerBranchName,
@@ -23,6 +24,7 @@ export const CREATED_SESSION_ID = fixtureId(2, 100);
  */
 export function createdSession(body: unknown): SessionDetail {
   const input = fields(body);
+  const settings = CreateSessionRequestSchema.safeParse(body);
   const driver: AgentDriverId =
     input.driver === 'claude-code' || input.driver === 'codex' ? input.driver : 'fake';
   const name = typeof input.name === 'string' ? input.name.trim() : 'New session';
@@ -33,6 +35,8 @@ export function createdSession(body: unknown): SessionDetail {
     name,
     status: 'provisioning',
     driver,
+    model: settings.data?.model,
+    effort: settings.data?.effort,
     repoUrl: inProject ? project.repoUrl : typeof input.repoUrl === 'string' ? input.repoUrl : null,
     projectId: inProject ? project.id : null,
     role,
