@@ -354,3 +354,21 @@ describe('phone', () => {
     expect(dialog?.className).toContain('mobile:top-0');
   });
 });
+
+describe('the current project', () => {
+  it("offers New task for the open session's project when the session list does not hold it", async () => {
+    // A teammate's worker: the member's own session list leaves it out.
+    const worker = workerBySlug('elf-run').summary;
+    await renderApp({
+      route: `/sessions/${worker.id}`,
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === '/api/sessions'
+          ? { status: 200, contentType: 'application/json', body: '[]' }
+          : undefined,
+    });
+    await waitFor(() => document.getElementById('main'));
+    press(document.body, 'k', { ctrlKey: true });
+    await waitFor(() => palette());
+    await waitFor(() => rowTitles().includes(`New task in ${project.name}`));
+  });
+});

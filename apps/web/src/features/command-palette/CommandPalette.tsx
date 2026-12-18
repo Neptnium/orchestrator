@@ -114,12 +114,22 @@ function PaletteRow({
 export function usePaletteResults({ query, items, onChoose }: PaletteResultsOptions) {
   const groups = useMemo(() => arrangeResults(items, query), [items, query]);
   const rows = useMemo(() => flattenGroups(groups), [groups]);
-  const [selection, setSelection] = useState({ query, index: 0 });
-  // A new query starts at the best match.
-  const index =
-    selection.query === query ? Math.max(Math.min(selection.index, rows.length - 1), 0) : 0;
+  // Once the user moves, the selection is the row's id, not its position: lists
+  // that finish loading insert rows above it, and Enter must run what was chosen.
+  const [selection, setSelection] = useState<{ query: string; id: string | null; index: number }>({
+    query,
+    id: null,
+    index: 0,
+  });
+  const index = ((): number => {
+    // A new query, or no move yet, starts at the best match.
+    if (selection.query !== query || selection.id === null) return 0;
+    const at = rows.findIndex((row) => row.item.id === selection.id);
+    // The chosen row is gone: stay near where it was.
+    return at === -1 ? Math.max(Math.min(selection.index, rows.length - 1), 0) : at;
+  })();
   const select = (next: number): void => {
-    setSelection({ query, index: next });
+    setSelection({ query, id: rows[next]?.item.id ?? null, index: next });
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     if (composing(event)) return;

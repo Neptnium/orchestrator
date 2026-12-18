@@ -15,7 +15,7 @@ import { PROJECT_BOARD_PATH, PROJECT_ORCHESTRATOR_PATH, projectPageHref } from '
 import { openProjectTask } from '../projects/project-dialogs';
 import { archivedSessionsQuery, projectsQuery, useProjectAccess } from '../projects/queries';
 import { openNewTask } from '../session/new-task-store';
-import { sessionsQuery } from '../session/queries';
+import { sessionQuery, sessionsQuery } from '../session/queries';
 import { SessionActivityIcon } from '../session/SessionActivityIcon';
 import type { PaletteItem } from './items';
 import { openShortcuts } from './overlay-state';
@@ -113,9 +113,15 @@ export function usePaletteItems(searching: boolean): PaletteItems {
   const canCreate = useOrganizationAccess(undefined)('session.create') === null;
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const sessionId = /^\/sessions\/([^/]+)/.exec(pathname)?.[1];
+  // The open session's own record: the list holds only the user's sessions, and
+  // a teammate's worker opened from the board is not in it.
+  const routeSession = useQuery({
+    ...sessionQuery(sessionId ?? ''),
+    enabled: sessionId !== undefined,
+  });
   const currentProjectId =
     /^\/projects\/([^/]+)/.exec(pathname)?.[1] ??
-    sessions.data?.find((session) => session.id === sessionId)?.projectId;
+    (sessionId === undefined ? undefined : routeSession.data?.projectId);
   const currentProject = projects.data?.find((project) => project.id === currentProjectId);
   const projectAccess = useProjectAccess(currentProject?.id ?? null);
   const canCreateInProject = projectAccess('session.create') === null;
