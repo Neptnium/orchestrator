@@ -1,7 +1,8 @@
 import { NotFoundException } from '@nestjs/common';
-import type { SessionPeople, SessionPerson } from '@app/protocol';
+import type { Me, SessionPeople, SessionPerson } from '@app/protocol';
 import { sql } from 'kysely';
-import { insertAuditEvent } from '../../audit/audit-record.js';
+import { insertAuditEvent, userActor, type AuditOrigin } from '../../audit/audit-record.js';
+import { collaboratorMetadata } from '../../audit/collaborator-metadata.js';
 import { apiError } from '../../common/api-error.js';
 import type { Db, DbOrTx } from '../../db/database.js';
 import {
@@ -151,19 +152,22 @@ export async function searchSessionPeople(
  * Adds or removes an invitation and records the change in the same transaction.
  * @param db - Connection.
  * @param sessionId - Session id.
- * @param actorId - Account changing the invitation.
+ * @param actor - Account changing the invitation.
  * @param userId - Account invited or removed.
  * @param add - Whether to add the invitation.
+ * @param origin - Request audit origin.
  * @returns Whether an invitation was changed.
  */
 export function changeSessionCollaborator(
   db: Db,
   sessionId: string,
-  actorId: string,
+  actor: Me,
   userId: string,
   add: boolean,
+  origin: AuditOrigin,
 ): Promise<boolean> {
   return db.transaction().execute(async (tx) => {
+    const actorId = actor.id;
     const canManage = sessionManageCollaborators(actorId);
     const session = await tx
       .selectFrom('sessions')
@@ -217,11 +221,12 @@ export function changeSessionCollaborator(
 
     await insertAuditEvent(tx, {
       action: add ? 'session.collaborator_add' : 'session.collaborator_remove',
-      actor: { kind: 'user', userId: actorId },
+      actor: userActor(actor),
       target: { kind: 'session', id: sessionId },
       organizationId: manager.organization_id,
       outcome: 'success',
-      metadata: { userId },
+      origin,
+      metadata: collaboratorMetadata(userId),
     });
     return true;
   });

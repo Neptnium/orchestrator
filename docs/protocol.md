@@ -1532,7 +1532,8 @@ Bodies extended with the projects, board and composer contracts:
   `GET /api/sessions/:id/collaborators/candidates?q=`, invite an account by
   `POST /api/sessions/:id/collaborators` with `{ userId }`, and remove one with
   `DELETE /api/sessions/:id/collaborators/:userId`. A collaborator may remove
-  their own invitation. Each add and remove is audited.
+  their own invitation. Successful grants and revocations and refused attempts
+  are audited as `session.collaborator_add` or `session.collaborator_remove`.
 - `GET /api/drivers` (`DriverInfo`) also returns `models` and
   `modelsSource` (see "Driver catalog"): a catalog for the selected or
   default account, or the user's last driver report when no account is
@@ -7691,6 +7692,8 @@ read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
 | `project.settings_update`               | user               | project                     | `sections` (`agents.worker`, `scripts.setup`…, never their content)                                                                                          |
 | `project.update`                        | user               | project                     | `fields`, and the default branch, branch prefix, colour, initial                                                                                             |
 | `session.config_update`                 | user               | session                     | `fields`, and the model, effort, approval mode                                                                                                               |
+| `session.collaborator_add`              | user               | session                     | `userId`, `role` (`collaborator`), and the status and code when refused                                                                                      |
+| `session.collaborator_remove`           | user               | session                     | `userId`, `role` (`collaborator`), and the status and code when refused                                                                                      |
 | `permission.approve`, `permission.deny` | user               | session                     | `requestId`, queued `optionId`, `submitted`, `channel` (`web` or `slack`), and Slack's `channelId`. The action is the decision queued.                       |
 | `environment.variable_set`              | user               | project or organization     | `name`, `created` for project writes                                                                                                                         |
 | `environment.variable_delete`           | user or system     | project or organization     | `name`, or `names` in legacy organization erasure records                                                                                                    |

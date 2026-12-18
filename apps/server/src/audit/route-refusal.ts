@@ -3,6 +3,7 @@ import {
   CreateProjectRequestSchema,
   ImportEnvironmentRequestSchema,
   IdSchema,
+  InviteSessionCollaboratorSchema,
   type Me,
   PermissionAnswerRequestSchema,
   type RouteAccess,
@@ -17,6 +18,7 @@ import {
   type PendingAuditEntry,
   userActor,
 } from './audit-record.js';
+import { collaboratorMetadata } from './collaborator-metadata.js';
 import type { AuditService } from './audit.service.js';
 import { projectChanges, repositoryAddress } from './project-changes.js';
 
@@ -45,6 +47,8 @@ const routes: Partial<Record<string, readonly [AuditAction, AuditEntry['target']
   'POST /api/sessions/:id/handoff/continuation': ['session.continuation_request', 'session'],
   'POST /api/sessions/:id/handoff/continuation/start': ['session.continuation_start', 'session'],
   'POST /api/sessions/:id/config': ['session.config_update', 'session'],
+  'POST /api/sessions/:id/collaborators': ['session.collaborator_add', 'session'],
+  'DELETE /api/sessions/:id/collaborators/:userId': ['session.collaborator_remove', 'session'],
   'DELETE /api/source-control/connections/:id': [
     'source_control.connection_remove',
     'source_control_connection',
@@ -237,6 +241,12 @@ function refusalMetadata(
       const { data } = UpdateAutomationRequestSchema.safeParse(request.body);
       return data === undefined ? {} : { fields: Object.keys(data) };
     }
+    case 'session.collaborator_add':
+      return collaboratorMetadata(
+        InviteSessionCollaboratorSchema.safeParse(request.body).data?.userId,
+      );
+    case 'session.collaborator_remove':
+      return collaboratorMetadata(IdSchema.safeParse(request.params['userId']).data);
     case 'session.config_update': {
       const { data } = SessionConfigRequestSchema.safeParse(request.body);
       return data === undefined ? {} : { fields: Object.keys(data), ...data };

@@ -98,7 +98,7 @@ import {
   usableAgentAccounts,
 } from '../agent-accounts/agent-account-access.js';
 import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
-import { insertAuditEvent } from '../audit/audit-record.js';
+import { insertAuditEvent, type AuditOrigin } from '../audit/audit-record.js';
 import { AutomationEventsService } from '../automations/automation-events.service.js';
 import { followAutomationRun } from '../automations/automation-outcome.js';
 import {
@@ -1410,14 +1410,16 @@ export class SessionsService {
    * @param sessionId - Session id.
    * @param userId - Collaborator account id.
    * @param add - Whether to add the invitation.
+   * @param origin - Request audit origin.
    */
   async changeCollaborator(
-    actor: Actor,
+    actor: Me,
     sessionId: string,
     userId: string,
     add: boolean,
+    origin: AuditOrigin,
   ): Promise<void> {
-    if (await changeSessionCollaborator(this.db, sessionId, actor.id, userId, add)) {
+    if (await changeSessionCollaborator(this.db, sessionId, actor, userId, add, origin)) {
       this.bus.publish('session.changed', { sessionId });
     }
   }

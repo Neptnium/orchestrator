@@ -197,6 +197,8 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
     label: 'Sessions and permissions',
     actions: [
       'session.config_update',
+      'session.collaborator_add',
+      'session.collaborator_remove',
       'permission.approve',
       'permission.deny',
       'session.create',

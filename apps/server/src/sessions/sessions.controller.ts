@@ -40,7 +40,8 @@ import {
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { userActor } from '../audit/audit-record.js';
+import { auditFailureOf, userActor } from '../audit/audit-record.js';
+import { collaboratorMetadata } from '../audit/collaborator-metadata.js';
 import { AuditService } from '../audit/audit.service.js';
 import { auditPermissionAnswer } from '../audit/permission-answer.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
@@ -189,21 +190,35 @@ export class SessionsController {
    * @param user - Authenticated invitation manager.
    * @param id - Session id.
    * @param body - Account id of the invitee.
+   * @param request - HTTP request supplying audit origin.
    * @returns Once the invitation has been stored.
    */
   @Post(':id/collaborators')
   @HttpCode(204)
-  inviteCollaborator(
+  async inviteCollaborator(
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Body() body: unknown,
+    @Req() request: Request,
   ): Promise<void> {
-    return this.sessions.changeCollaborator(
-      user,
-      parseInput(IdSchema, id),
-      parseInput(InviteSessionCollaboratorSchema, body).userId,
-      true,
-    );
+    const sessionId = parseInput(IdSchema, id);
+    const origin = this.audit.origin(request);
+    let userId: string | undefined;
+    try {
+      userId = parseInput(InviteSessionCollaboratorSchema, body).userId;
+      await this.sessions.changeCollaborator(user, sessionId, userId, true, origin);
+    } catch (error) {
+      const failure = auditFailureOf(error);
+      await this.audit.record({
+        action: 'session.collaborator_add',
+        actor: userActor(user),
+        target: { kind: 'session', id: sessionId },
+        origin,
+        outcome: failure.outcome,
+        metadata: { ...collaboratorMetadata(userId), ...failure.metadata },
+      });
+      throw error;
+    }
   }
 
   /**
@@ -211,22 +226,36 @@ export class SessionsController {
    * @param user - Authenticated caller.
    * @param id - Session id.
    * @param userId - Collaborator id.
+   * @param request - HTTP request supplying audit origin.
    * @returns Once the invitation has been removed.
    */
   @BodylessMutation()
   @Delete(':id/collaborators/:userId')
   @HttpCode(204)
-  removeCollaborator(
+  async removeCollaborator(
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Param('userId') userId: string,
+    @Req() request: Request,
   ): Promise<void> {
-    return this.sessions.changeCollaborator(
-      user,
-      parseInput(IdSchema, id),
-      parseInput(IdSchema, userId),
-      false,
-    );
+    const sessionId = parseInput(IdSchema, id);
+    const origin = this.audit.origin(request);
+    let collaboratorId: string | undefined;
+    try {
+      collaboratorId = parseInput(IdSchema, userId);
+      await this.sessions.changeCollaborator(user, sessionId, collaboratorId, false, origin);
+    } catch (error) {
+      const failure = auditFailureOf(error);
+      await this.audit.record({
+        action: 'session.collaborator_remove',
+        actor: userActor(user),
+        target: { kind: 'session', id: sessionId },
+        origin,
+        outcome: failure.outcome,
+        metadata: { ...collaboratorMetadata(collaboratorId), ...failure.metadata },
+      });
+      throw error;
+    }
   }
 
   /**

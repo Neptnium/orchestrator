@@ -164,6 +164,9 @@ it('keeps project reads and authorizes session mutations only for the owner, inv
   expect(
     (await test.api.request('POST', `${path}/collaborators`, { userId: collaborator.id })).status,
   ).toBe(204);
+  expect(
+    (await admin.api.request('DELETE', `${path}/collaborators/${collaborator.id}`)).status,
+  ).toBe(403);
   expect(await collaborator.api.json<SessionPeople>('GET', `${path}/collaborators`)).toMatchObject({
     owner: { id: owner.id },
     collaborators: [{ id: collaborator.id }],
@@ -238,8 +241,24 @@ it('keeps project reads and authorizes session mutations only for the owner, inv
     ])
     .execute();
   expect(audit.filter(({ action }) => action === 'session.prompt')).toHaveLength(4);
-  expect(audit.map(({ action }) => action)).toEqual(
-    expect.arrayContaining(['session.collaborator_add', 'session.collaborator_remove']),
-  );
+  const invitations = audit.filter(({ action }) => action !== 'session.prompt');
+  expect(invitations).toHaveLength(4);
+  const denied = { status: 403, code: 'session_collaborator_manage_forbidden' };
+  const expectedInvitations = [
+    ['session.collaborator_add', 'success', organizationOwner.id, {}],
+    ['session.collaborator_remove', 'success', collaborator.id, {}],
+    ['session.collaborator_add', 'denied', admin.id, denied],
+    ['session.collaborator_remove', 'denied', admin.id, denied],
+  ] as const;
+  for (const [action, outcome, actorId, details] of expectedInvitations) {
+    const event = invitations.find((row) => row.action === action && row.outcome === outcome);
+    expect(event).toMatchObject({
+      actor_user_id: actorId,
+      target_kind: 'session',
+      target_id: session.id,
+      organization_id: organizationId,
+      metadata: { userId: collaborator.id, role: 'collaborator', ...details },
+    });
+  }
   expect(JSON.stringify(audit)).not.toContain('A private draft');
 });
