@@ -24,7 +24,8 @@ export type ButtonSize = 'xs' | 'sm' | 'md';
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary: 'v2-raised border font-medium [--raised:var(--color-accent)] text-on-light',
   secondary: 'v2-raised border font-medium [--raised:var(--color-surface-2)] text-ink',
-  destructive: 'v2-raised border font-medium [--raised:var(--color-red)] text-on-destructive',
+  destructive:
+    'v2-raised border font-medium [--raised:var(--color-destructive-fill)] text-on-destructive',
   ghost: 'hov border-0 bg-transparent text-ink-2 disabled:text-ink-4',
 };
 

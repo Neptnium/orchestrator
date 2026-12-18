@@ -153,7 +153,7 @@ on every root. Mono (Geist Mono) via `class="mono"`. Tabular figures via
 | surface-2 | `#2f2e2d` | secondary button fill, chips |
 | surface-3 | `#3b3a39` | the selected segment |
 | hover / selected | `rgba(246,245,244,.07)` / `.11` | hover fill, pressed or selected row |
-| field | `rgba(255,255,255,.04)` | input fill (with the `#787775` input stroke, 3:1) |
+| field | `rgba(255,255,255,.04)` | input fill (with the `#888785` input stroke, 3:1 on any surface) |
 | line | `rgba(255,255,255,.07)` | hairlines, dividers |
 | line-strong | `rgba(255,255,255,.12)` | card borders on hover |
 | ink | `#f6f5f4` | primary text (foreground) |
@@ -174,7 +174,7 @@ Status colours (dot, label text and spinner use the same hue):
 | Validating, Fixing CI failures | pink `#e58bb5` |
 | In review, Awaiting review, Needs your input | orange `#f59e0b` |
 | Ready, Approved, Checks passing | green `#4ade80` |
-| Failed, Not mergeable, deletions | red `#fb4934` |
+| Failed, Not mergeable, deletions | red `#ff6f5c` (danger button fill `#fb4934`) |
 | Idle | ink-3 `#939290` (hollow circle) |
 | Orchestrator (its own identity) | violet `#c084fc` |
 | additions | green `#4ade80` |

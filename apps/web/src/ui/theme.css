@@ -36,8 +36,9 @@
   --color-surface-3: #3b3a39;
   /* Hairlines separate, they do not decorate. */
   --color-line: rgba(255, 255, 255, 0.07);
-  /* A resting form control boundary needs at least 3:1 against its fill. */
-  --color-input-stroke: #787775;
+  /* A resting form control boundary needs at least 3:1 against its fill,
+     composited over every surface a field sits on, dialogs included. */
+  --color-input-stroke: #888785;
   --color-line-strong: rgba(255, 255, 255, 0.12);
   /* The faint edge of transient layers: popovers, menus, dialogs, tooltips. */
   --color-line-raised: rgba(255, 255, 255, 0.05);
@@ -69,14 +70,18 @@
   --color-pink: #e58bb5;
   --color-orange: #f59e0b;
   --color-green: #4ade80;
-  --color-red: #fb4934;
+  /* Upstream's #fb4934, lightened to hold 4.5:1 as text on dialogs. */
+  --color-red: #ff6f5c;
   --color-violet: #c084fc;
 
   /* Semantic tones (aliases of the hues, by meaning). */
   --color-success: var(--color-green);
-  --color-warning: #f06445;
+  /* Upstream's #f06445, lightened to hold 4.5:1 as text on dialogs. */
+  --color-warning: #f57455;
   --color-caution: var(--color-orange);
   --color-destructive: var(--color-red);
+  /* The danger button's fill (upstream's Gruvbox red); text uses `red`. */
+  --color-destructive-fill: #fb4934;
   --color-status-working: var(--color-blue);
   --color-status-needs-you: var(--color-warning);
   --color-status-validating: var(--color-pink);
@@ -250,7 +255,7 @@
     --color-surface-2: #f1f0ef;
     --color-surface-3: #e5e4e3;
     --color-line: rgba(0, 0, 0, 0.08);
-    --color-input-stroke: #8d8c8a;
+    --color-input-stroke: #82817f;
     --color-line-strong: rgba(0, 0, 0, 0.14);
     --color-line-raised: rgba(0, 0, 0, 0.06);
 
@@ -265,11 +270,12 @@
 
     --color-blue: #2563eb;
     --color-pink: #9b4871;
-    --color-orange: #b45309;
-    --color-green: #15803d;
+    --color-orange: #ad4f09;
+    --color-green: #137a3a;
     --color-red: #9d0006;
     --color-violet: #9333ea;
-    --color-warning: #c2412d;
+    --color-warning: #b33e2b;
+    --color-destructive-fill: #9d0006;
 
     --color-popover: #ffffff;
     --color-modal: #ffffff;

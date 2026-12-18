@@ -24,6 +24,7 @@ section lists the current values. The code is `apps/web/src/ui/theme.css`
 | No gradients | `bg-linear-*`, `bg-[radial-gradient(…)]`, a `background: …gradient()` | The surface stack and hairlines; a fade that clips content is a `mask-*` |
 | No hover or press motion | `hover:scale-105`, `active:scale-95`, `hover:-translate-y-0.5` | Show hover and press with the surface (`hov`, `v2-raised`); controls never move |
 | Tokens only (primitives) | `text-white`, `bg-zinc-800`, `border-black/25` | A theme colour: `text-ink`, `bg-surface-2`, `text-red`, `text-on-destructive` |
+| Contrast (`theme-contrast.test.ts`) | a field stroke under 3:1 on its fill, a status hue under 4.5:1 as text | Values that pass on every surface, in both themes |
 | Scales only (primitives) | `text-[15px]`, `rounded-[7px]` | `text-caption` … `text-heading`, `rounded-xs` … `rounded-lg` or a named radius |
 
 The guard covers the whole of `apps/web/src` for the first three rules and
@@ -83,7 +84,7 @@ manifest reads `--color-ground`).
 | `line` | white 7% | white 7% | black 8% | `--border` |
 | `line-strong` | white 12% | white 12% | black 14% | |
 | `line-raised` | white 9% | white 5% | black 6% | overlay edge |
-| `input-stroke` | `#72757d` | `#787775` | `#8d8c8a` | ours: 3:1 field boundary |
+| `input-stroke` | `#72757d` | `#888785` | `#82817f` | ours: 3:1 field boundary on the field fill over any surface, dialogs included |
 | `ink` | `#ececef` | `#f6f5f4` | `#121111` | `--foreground` |
 | `ink-2` | `#b9bcc4` | `#a9a7a6` | `#5f5d5c` | `--muted-foreground` |
 | `ink-3` | `#8d919a` | `#939290` | `#6a6967` | `--color-text-passive`, raised to 4.5:1 on cards |
@@ -108,14 +109,19 @@ manifest reads `--color-ground`).
 | --- | --- | --- | --- | --- |
 | `blue` = `status-working` | `#6aa5ff` | `#60a5fa` | `#2563eb` | working |
 | `pink` = `status-validating` | `#f07ab8` | `#e58bb5` | `#9b4871` | validating, fixing CI |
-| `orange` = `caution` = `status-in-review` | `#f2a43a` | `#f59e0b` | `#b45309` | review, waiting on the user |
-| `green` = `success` = `status-ready` | `#45d08f` | `#4ade80` | `#15803d` | ready, approved |
-| `red` = `destructive` | `#f26d6d` | `#fb4934` | `#9d0006` | failure, danger |
+| `orange` = `caution` = `status-in-review` | `#f2a43a` | `#f59e0b` | `#ad4f09` | review, waiting on the user |
+| `green` = `success` = `status-ready` | `#45d08f` | `#4ade80` | `#137a3a` | ready, approved |
+| `red` = `destructive` | `#f26d6d` | `#ff6f5c` | `#9d0006` | failure, danger, error text |
+| `destructive-fill` (new) | — | `#fb4934` | `#9d0006` | the danger button's fill |
 | `violet` = `status-merged` | `#a58bff` | `#c084fc` | `#9333ea` | the orchestrator's identity, merged |
-| `warning` = `status-needs-you` (new) | — | `#f06445` | `#c2412d` | needs a human |
+| `warning` = `status-needs-you` (new) | — | `#f57455` | `#b33e2b` | needs a human |
 
-Light orange and green are one step deeper than the reference (`#d97706`,
-`#16a34a` read at about 3:1 as text on the light canvas).
+Every hue holds 4.5:1 as text on the panel, cards, `surface-2`, menus and
+dialogs in both themes (`apps/web/test/theme-contrast.test.ts`), so some
+differ from the reference: dark red and warning are lighter than its
+`#fb4934` / `#f06445` (3.8:1 on a dialog), and light orange and green are
+deeper than its `#d97706` / `#16a34a` (about 3:1 on the light canvas). The
+danger button keeps the reference red as its fill (`destructive-fill`).
 
 ### Elevation
 
