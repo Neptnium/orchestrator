@@ -24,6 +24,13 @@ export default [
       { name: 'new-chat', route: '/chat/new', waitFor: 'button[aria-label^="Model:"]' },
       { name: 'new-chat-no-account', route: '/chat/new', mock: { chatCatalog: 'unconfigured' } },
       { name: 'new-chat-catalog-error', route: '/chat/new', mock: { chatCatalog: 'error' } },
+      {
+        name: 'new-chat-model-required',
+        route: '/chat/new',
+        mock: { chatCatalog: 'requires-model' },
+        fills: [['textarea', 'Help me plan the spring trail survey.']],
+        waitForAfter: 'text=Choose a model to send your message.',
+      },
       { name: 'new-chat-long-prompt', route: '/chat/new', fills: [['textarea', longChatPrompt]] },
       {
         name: 'new-chat-create-error',

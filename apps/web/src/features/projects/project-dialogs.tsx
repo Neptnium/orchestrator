@@ -6,7 +6,7 @@ import { ProjectTaskDialog } from './ProjectTaskDialog';
 
 /*
  * The projects feature's dialogs, mounted once by the signed-in layout
- * (`app/shell-route.tsx`) like the "New task" dialog: a creation in progress
+ * (`app/shell-route.tsx`). A creation in progress
  * outlives the button that opened it (a project row in the phone drawer,
  * which a rotation removes), and one form at a time can run.
  */

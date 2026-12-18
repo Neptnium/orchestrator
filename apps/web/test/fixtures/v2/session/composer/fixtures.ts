@@ -6,7 +6,11 @@ import {
   type CommandAccepted,
   type DriverInfo,
 } from '@app/protocol';
-import { longChatPrompt, unconfiguredChatDrivers } from '../../chat/data.ts';
+import {
+  chatDriversRequiringModel,
+  longChatPrompt,
+  unconfiguredChatDrivers,
+} from '../../chat/data.ts';
 import type { FixtureContribution } from '../../contracts.ts';
 import { error, json, noContent } from '../../responses.ts';
 import { fixtureId } from '../../shared/ids.ts';
@@ -19,8 +23,8 @@ declare module '../../contracts.ts' {
   interface MockApiOptions {
     /** Scoped driver catalog returned to chat and task pickers. */
     driverCatalog?: readonly DriverInfo[];
-    /** Whether the chat catalog is empty or fails to load. */
-    chatCatalog?: 'unconfigured' | 'error';
+    /** Chat catalog scenario for the new session page. */
+    chatCatalog?: 'unconfigured' | 'error' | 'requires-model';
   }
 }
 
@@ -30,6 +34,11 @@ export default {
       name: 'unconfigured chat drivers',
       schema: DriverInfoSchema.array(),
       value: unconfiguredChatDrivers,
+    },
+    {
+      name: 'chat drivers requiring model selection',
+      schema: DriverInfoSchema.array(),
+      value: chatDriversRequiringModel,
     },
     {
       name: 'long chat prompt',
@@ -53,7 +62,9 @@ export default {
       path: /^\/api\/(?:projects\/[^/]+\/)?drivers$/,
       respond: (_request, { chatCatalog, driverCatalog }) => {
         if (chatCatalog === 'error') return error(503, 'Unavailable', 'Could not load agents');
-        return json(200, chatCatalog === 'unconfigured' ? unconfiguredChatDrivers : (driverCatalog ?? drivers));
+        if (chatCatalog === 'unconfigured') return json(200, unconfiguredChatDrivers);
+        if (chatCatalog === 'requires-model') return json(200, chatDriversRequiringModel);
+        return json(200, driverCatalog ?? drivers);
       },
     },
     { method: 'POST', path: '/api/attachments', respond: () => json(201, uploadedAttachment) },

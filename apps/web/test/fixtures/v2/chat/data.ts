@@ -8,6 +8,13 @@ export const unconfiguredChatDrivers = DriverInfoSchema.array().parse(
     .map((driver) => ({ ...driver, available: false, reason: 'Connect an agent account' })),
 );
 
+/** Chat catalog whose available driver requires a specific model. */
+export const chatDriversRequiringModel = DriverInfoSchema.array().parse(
+  drivers
+    .filter(({ id }) => id === 'codex')
+    .map((driver) => ({ ...driver, explicitModelRequired: true })),
+);
+
 /** A long first message with a first line longer than the session name limit. */
 export const longChatPrompt = PromptRequestSchema.parse({
   text: [

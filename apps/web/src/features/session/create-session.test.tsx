@@ -105,6 +105,20 @@ describe('new session', () => {
     await waitFor(() => router.state.location.pathname === AGENT_ACCOUNTS_SETTINGS_PAGE_PATH);
   });
 
+  it('explains why sending requires a model and clears the hint when one is selected', async () => {
+    const hint = 'Choose a model to send your message.';
+    await renderApp({ route: '/chat/new', mock: { chatCatalog: 'requires-model' } });
+    await waitFor(picker);
+    typeInto(message(), 'Help me plan the spring trail survey.');
+    expect(hasText(hint)).toBe(true);
+    expect(button('Send').disabled).toBe(true);
+
+    click(picker()!);
+    click(await waitFor(() => named('[role="option"]', 'GPT-6.2-Sol')));
+    expect(hasText(hint)).toBe(false);
+    expect(button('Send').disabled).toBe(false);
+  });
+
   it('reloads the agent catalog after an error', async () => {
     let fail = true;
     await renderApp({

@@ -31,7 +31,8 @@
   `/projects/:projectId/archived`. Both query their own scope and refresh
   when that scope reports an archive change. The Projects header opens
   `/projects/archived`, where archived projects can be unarchived.
-- "New project" and a project's "+ Task" are mounted once next to "New task"
+- "New project" and a project's New task dialog are mounted once in the
+  signed-in layout
   (`project-dialogs.tsx`, contributed by `register.ts`) and opened with
   `openCreateProject()` and `openProjectTask(projectId)`, so a creation
   outlives the row or button that opened it; neither closes while its

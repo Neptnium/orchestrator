@@ -73,9 +73,11 @@ export function NewChatPage() {
         : choice?.driver === selectedDriver.id
           ? choice
           : { driver: selectedDriver.id, model: null, effort: null };
-  const canStart =
-    selection !== undefined &&
-    (created !== undefined || !selectedDriver?.explicitModelRequired || selection.model !== null);
+  const needsModel =
+    created === undefined &&
+    selectedDriver?.explicitModelRequired === true &&
+    selection?.model === null;
+  const canStart = selection !== undefined && !needsModel;
   const prompt = PromptRequestSchema.safeParse({
     text,
     attachmentIds: drafts.drafts.flatMap(({ ref }) => (ref === null ? [] : [ref.id])),
@@ -190,6 +192,11 @@ export function NewChatPage() {
                 send.error === null ? drafts.notices : [...drafts.notices, errorMessage(send.error)]
               }
             />
+            {needsModel && (
+              <p role="status" className="mt-3 mb-0 text-center text-secondary text-ink-3">
+                Choose a model to send your message.
+              </p>
+            )}
             {selection === undefined && (
               <div className="mt-3 flex flex-wrap items-center justify-center gap-x-2 text-secondary text-ink-3">
                 {drivers.isPending ? (
