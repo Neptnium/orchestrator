@@ -104,6 +104,18 @@ describe('project pages of other features', () => {
     expect(link?.getAttribute('aria-current')).toBe('page');
   });
 
+  it('keeps project settings open when redirecting to the board', async () => {
+    const path = `/projects/${project.id}`;
+    const { router } = await renderApp({
+      route: `${path}?settings=${project.id}&settingsTab=general`,
+    });
+    await waitFor(() => router.state.location.pathname === `${path}/board`);
+    expect(router.state.location.search).toEqual({ settings: project.id, settingsTab: 'general' });
+    await waitFor(
+      () => document.querySelector('[aria-label="Project settings"] h2')?.textContent === 'General',
+    );
+  });
+
   it("opens the project's task dialog from a board with only the project id", async () => {
     const { router, requests } = await renderApp({ route: `/projects/${project.id}/board` });
     click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));

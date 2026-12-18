@@ -3,7 +3,7 @@ import { createRoute, notFound, useRouter } from '@tanstack/react-router';
 import { useEffect } from 'react';
 import { shellRoute } from '../../app/shell-route';
 import { ArchivedPage, ArchivedProjectsPage } from './ArchivedPage';
-import { PROJECT_BOARD_PATH, projectPageHref } from './paths';
+import { PROJECT_BOARD_PATH } from './paths';
 import { ProjectPage } from './ProjectPage';
 import { useRouteExists } from './use-sidebar';
 
@@ -19,7 +19,12 @@ function ProjectRouteView() {
   const hasBoard = useRouteExists(PROJECT_BOARD_PATH);
   useEffect(() => {
     if (!hasBoard) return;
-    void router.navigate({ href: projectPageHref(PROJECT_BOARD_PATH, projectId), replace: true });
+    void router.navigate({
+      to: PROJECT_BOARD_PATH,
+      params: { projectId },
+      search: true,
+      replace: true,
+    });
   }, [hasBoard, projectId, router]);
   if (hasBoard) return null;
   return <ProjectPage key={projectId} projectId={projectId} />;
