@@ -26,7 +26,10 @@ export default [
       {
         name: 'automation-editor',
         route: '/automations',
-        clicks: ['button:has-text("New automation")'],
+        clicks: [
+          'button:has-text("New automation")',
+          '[role="menuitem"]:has-text("Blank automation")',
+        ],
         hover: 'ol[aria-label="Next runs"]',
       },
       {
@@ -38,7 +41,10 @@ export default [
       {
         name: 'automation-invalid-schedule',
         route: '/automations',
-        clicks: ['button:has-text("New automation")'],
+        clicks: [
+          'button:has-text("New automation")',
+          '[role="menuitem"]:has-text("Blank automation")',
+        ],
         fills: [['input[aria-describedby$="-hint"]', '*/5 * * * *']],
       },
       {
@@ -82,6 +88,30 @@ export default [
         clicks: ['button[aria-label="Delete Nightly triage"]'],
       },
       { name: 'automations-empty', route: '/automations', mock: { scheduledAutomationData: [] } },
+      {
+        name: 'mobile-automations-empty',
+        route: '/automations',
+        viewports: ['mobile'],
+        mock: { scheduledAutomationData: [] },
+      },
+      {
+        name: 'automation-new-menu',
+        route: '/automations',
+        clicks: ['button:has-text("New automation")'],
+      },
+      {
+        name: 'automation-starter-editor',
+        route: '/automations',
+        mock: { scheduledAutomationData: [] },
+        clicks: ['button[aria-label="Daily pull request summary"]'],
+        hover: 'ol[aria-label="Next runs"]',
+      },
+      {
+        name: 'automation-starter-event-editor',
+        route: '/automations',
+        mock: { scheduledAutomationData: [] },
+        clicks: ['button[aria-label="Investigate failing CI"]'],
+      },
       {
         name: 'automations-error',
         route: '/automations',

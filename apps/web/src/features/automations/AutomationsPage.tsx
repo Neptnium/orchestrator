@@ -17,9 +17,13 @@ import {
   runAutomation,
   updateAutomation,
 } from './api';
+import { NewAutomationMenu, StarterGrid } from './StarterPicker';
+import type { AutomationStarter } from './starters';
 import { describeEventTrigger, describeSchedule, scheduleTime } from './format';
 
-type Dialog = { kind: 'new' } | { kind: 'edit' | 'history' | 'delete'; automation: Automation };
+type Dialog =
+  | { kind: 'new'; starter?: AutomationStarter }
+  | { kind: 'edit' | 'history' | 'delete'; automation: Automation };
 
 function DeleteDialog({
   automation,
@@ -291,18 +295,16 @@ function ProjectAutomations({ project }: { project: Project }) {
             >
               {rows.length} / {MAX_AUTOMATIONS_PER_PROJECT}
             </span>
-            <Button
-              icon="plus"
-              variant="primary"
+            <NewAutomationMenu
               disabled={atLimit || !canEdit}
-              title={reason ?? undefined}
-              className="mobile:min-h-10"
-              onClick={() => {
+              reason={reason ?? undefined}
+              onBlank={() => {
                 open({ kind: 'new' });
               }}
-            >
-              New automation
-            </Button>
+              onPick={(starter) => {
+                open({ kind: 'new', starter });
+              }}
+            />
           </>
         )}
         {atLimit && (
@@ -316,10 +318,19 @@ function ProjectAutomations({ project }: { project: Project }) {
         <LoadError error={query.error} feature="Automations" retry={() => void query.refetch()} />
       )}
       {query.isSuccess && rows.length === 0 && (
-        <p className="py-4 text-secondary text-ink-3">
-          Automations run prompts in this project on a schedule, or when a pull request, a session
-          or another automation does something.
-        </p>
+        <>
+          <p className="py-4 text-secondary text-ink-3">
+            Automations run prompts in this project on a schedule, or when a pull request, a session
+            or another automation does something.
+          </p>
+          {canEdit && (
+            <StarterGrid
+              onPick={(starter) => {
+                open({ kind: 'new', starter });
+              }}
+            />
+          )}
+        </>
       )}
       {rows.length > 0 && (
         <ul aria-label="Schedules" className="mobile:mt-3 mobile:grid mobile:gap-2">
@@ -339,6 +350,7 @@ function ProjectAutomations({ project }: { project: Project }) {
         <AutomationEditor
           project={project}
           automation={dialog.kind === 'edit' ? dialog.automation : undefined}
+          starter={dialog.kind === 'new' ? dialog.starter : undefined}
           onClose={close}
           client={client}
         />

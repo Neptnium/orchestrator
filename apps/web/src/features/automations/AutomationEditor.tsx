@@ -34,10 +34,12 @@ import { SectionHeader } from '../../ui/SectionHeader';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { SettingsRow } from '../../ui/SettingsRow';
 import { Textarea } from '../../ui/Textarea';
+import { Toggle } from '../../ui/Toggle';
 import { TextField } from '../../ui/TextField';
 import { ChoiceMenu, LoadError, Loading } from './PageLayout';
 import { automationError, createAutomation, previewSchedule, updateAutomation } from './api';
 import { eventGroups, eventLabels, scheduleTime } from './format';
+import type { AutomationStarter } from './starters';
 
 type TriggerKind = 'schedule' | 'event';
 
@@ -230,37 +232,61 @@ function AgentChoice({
 /**
  * Creates or edits an automation: a prompt run on a schedule (with live
  * validation and scheduler preview) or when events happen (with their filters).
- * @param props - Project, optional existing automation, query client, and close handler.
+ * A starter prefills a new automation and saves it paused; nothing exists until
+ * the user saves.
+ * @param props - Project, optional existing automation or starter, query client, and close handler.
  * @returns The automation editor dialog.
  */
 export function AutomationEditor({
   project,
   automation,
+  starter,
   client,
   onClose,
 }: {
   project: Project;
   automation?: Automation;
+  starter?: AutomationStarter;
   client: QueryClient;
   onClose: () => void;
 }) {
-  const [name, setName] = useState(automation?.name ?? '');
-  const [prompt, setPrompt] = useState(automation?.prompt ?? '');
+  // An existing automation wins over a starter, which only prefills a new one.
+  const start = automation === undefined ? starter : undefined;
+  const startEvent = start?.trigger.kind === 'event' ? start.trigger.event : undefined;
+  const [name, setName] = useState(automation?.name ?? start?.title ?? '');
+  const [prompt, setPrompt] = useState(automation?.prompt ?? start?.prompt ?? '');
   const [trigger, setTrigger] = useState<TriggerKind>(
-    automation?.event == null ? 'schedule' : 'event',
+    automation === undefined
+      ? (start?.trigger.kind ?? 'schedule')
+      : automation.event === null
+        ? 'schedule'
+        : 'event',
   );
-  const [cron, setCron] = useState(automation?.schedule?.cron ?? '0 6 * * *');
+  const [cron, setCron] = useState(
+    automation?.schedule?.cron ??
+      (start?.trigger.kind === 'schedule' ? start.trigger.cron : '0 6 * * *'),
+  );
   const [timeZone, setTimeZone] = useState(
     automation?.schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
-  const [events, setEvents] = useState<AutomationEventKind[]>(automation?.event?.events ?? []);
-  const [branchPattern, setBranchPattern] = useState(automation?.event?.branchPattern ?? '');
+  const [events, setEvents] = useState<AutomationEventKind[]>(
+    automation?.event?.events ?? startEvent?.events ?? [],
+  );
+  const [branchPattern, setBranchPattern] = useState(
+    automation?.event?.branchPattern ?? startEvent?.branchPattern ?? '',
+  );
   const [providers, setProviders] = useState<SourceControlProviderKind[]>(
-    automation?.event?.providers ?? [],
+    automation?.event?.providers ?? startEvent?.providers ?? [],
   );
   const [maxRunsPerHour, setMaxRunsPerHour] = useState(
-    String(automation?.event?.maxRunsPerHour ?? DEFAULT_AUTOMATION_EVENT_RUNS_PER_HOUR),
+    String(
+      automation?.event?.maxRunsPerHour ??
+        startEvent?.maxRunsPerHour ??
+        DEFAULT_AUTOMATION_EVENT_RUNS_PER_HOUR,
+    ),
   );
+  // A blank automation runs as soon as it is saved, as before; a starter is read first.
+  const [enabled, setEnabled] = useState(start === undefined);
   const [agent, setAgent] = useState<SessionAgentChoice>(automation?.agent ?? {});
   const nameInput = useRef<HTMLInputElement>(null);
 
@@ -284,6 +310,7 @@ export function AutomationEditor({
         prompt,
         ...(trigger === 'schedule' ? { schedule: schedule.data } : { event: eventTrigger.data }),
         agent,
+        ...(automation === undefined ? { enabled } : {}),
       });
       if (automation === undefined) return createAutomation(project.id, request);
       // The list switch owns enabled state. An edit does not write a stale copy back.
@@ -316,6 +343,12 @@ export function AutomationEditor({
       className="max-w-[560px] mobile:[&_button[aria-label=Close]]:min-h-10"
     >
       <form className="grid grid-cols-[minmax(0,1fr)] gap-3" onSubmit={submit}>
+        {start !== undefined && (
+          <p className="text-secondary text-ink-3">
+            Started from the “{start.title}” template. Read the prompt and the trigger, change what
+            you need, then save.
+          </p>
+        )}
         <TextField
           ref={nameInput}
           label="Name"
@@ -334,6 +367,8 @@ export function AutomationEditor({
             setPrompt(event.target.value);
           }}
           maxLength={MAX_PROMPT_LENGTH}
+          // A starter's prompt is meant to be read before it is saved.
+          rows={start === undefined ? undefined : 9}
           required
         />
         <div className="grid gap-1.5">
@@ -443,6 +478,25 @@ export function AutomationEditor({
           </>
         )}
         <AgentChoice project={project} agent={agent} onChange={setAgent} />
+        {automation === undefined && (
+          <SettingsRow
+            label="Enabled"
+            description={
+              enabled
+                ? 'Runs from the moment you save it.'
+                : 'Saved paused. Turn it on here or from the list when you are ready.'
+            }
+            control={({ labelId, descriptionId }) => (
+              <Toggle
+                aria-labelledby={labelId}
+                aria-describedby={descriptionId}
+                checked={enabled}
+                onCheckedChange={setEnabled}
+                disabled={save.isPending}
+              />
+            )}
+          />
+        )}
         {save.isError && (
           <p role="alert" className="text-secondary text-red">
             {automationError(save.error)}
