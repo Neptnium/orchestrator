@@ -2,6 +2,7 @@ import { SessionSummarySchema, type EventsPage } from '@app/protocol';
 import type { FixtureContribution } from '../contracts.ts';
 import { error, json, noContent, noRoute } from '../responses.ts';
 import { archivedWorkers, sessionDetail, sessionEvents, workers } from '../shared/sessions.ts';
+import { collaboratorCandidate, sharedSessionStreams } from './people.ts';
 import { createdSession, patchedSession } from './mutations.ts';
 import { sessionEndpoint } from './route.ts';
 
@@ -16,13 +17,15 @@ export default {
       value: sampleWorkers.map(({ summary }) => summary),
     },
   ],
-  sessionStreams: () =>
-    Object.fromEntries(
+  sessionStreams: () => ({
+    ...sharedSessionStreams(),
+    ...Object.fromEntries(
       sampleWorkers.map((fixture) => [
         fixture.summary.id,
         { status: sessionDetail(fixture), events: sessionEvents(fixture) },
       ]),
     ),
+  }),
   routes: [
     {
       method: 'POST',
@@ -44,6 +47,7 @@ export default {
       },
     },
     sessionEndpoint('GET', '', ({ status }) => json(200, status)),
+    sessionEndpoint('GET', /\/collaborators\/candidates/, () => json(200, [collaboratorCandidate])),
     sessionEndpoint('PATCH', '', ({ status }, { body }) => json(200, patchedSession(status, body))),
     sessionEndpoint('GET', /\/events/, (session, { searchParams }) => {
       const after = Number(searchParams.get('after') ?? '0');

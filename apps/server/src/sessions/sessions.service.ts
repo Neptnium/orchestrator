@@ -1,4 +1,11 @@
 import {
+  changeSessionCollaborator,
+  searchSessionPeople,
+  sessionPeople,
+  sessionPromptPeople,
+} from './session-collaborators/session-people.js';
+import type { SessionPeople, SessionPerson } from '@app/protocol';
+import {
   SANDBOX_TOKEN_REVOCATIONS,
   type SandboxTokenRevocations,
 } from '../source-control/sandbox-token-revocations.js';
@@ -17,7 +24,13 @@ import {
   requireAction,
   selectedOrganization,
 } from '../organizations/organization-access.js';
-import { projectMembership, sessionMembership } from '../organizations/resource-membership.js';
+import {
+  projectMembership,
+  requireSessionWriteAccess,
+  sessionMembership,
+  sessionWriteAccess,
+  sessionWriteForbidden,
+} from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
@@ -1333,8 +1346,8 @@ export class SessionsService {
     sessionId: string,
     request: z.output<typeof UpdateSessionRequestSchema>,
   ): Promise<SessionDetail> {
+    const session = await this.requireWritable(actor, sessionId);
     if (request.archived !== undefined || request.pinned !== undefined) {
-      const session = await this.requireOwned(actor, sessionId);
       if (session.role === 'orchestrator' && session.project_id !== null) {
         throw new ConflictException('Manage this conversation from the project orchestrator');
       }
@@ -1354,15 +1367,59 @@ export class SessionsService {
       .updateTable('sessions')
       .set(changes)
       .where('id', '=', sessionId)
-      .where(sessionMembership(actor.id))
+      .where(sessionWriteAccess(actor.id))
       .returning('project_id')
       .executeTakeFirst()
       // Unarchiving an older orchestrator session while the project has another.
       .catch(rethrowOrchestratorConflict);
-    if (row === undefined) throw new NotFoundException('Session not found');
+    if (row === undefined) throw sessionWriteForbidden();
     this.bus.publish('session.changed', { sessionId });
     this.bus.publish('project.changed', { projectId: row.project_id });
-    return this.get(actor, sessionId);
+    return this.detailOf(await this.requireWritable(actor, sessionId), actor.id);
+  }
+
+  /**
+   * Lists the owner and invited collaborators for a session reader.
+   * @param actor - Account reading the people list.
+   * @param sessionId - Session id.
+   * @returns The people list.
+   */
+  async collaborators(actor: Actor, sessionId: string): Promise<SessionPeople> {
+    await this.requireOwned(actor, sessionId);
+    return sessionPeople(this.db, sessionId, actor.id);
+  }
+
+  /**
+   * Finds eligible collaborators by name.
+   * @param actor - Account searching for collaborators.
+   * @param sessionId - Session id.
+   * @param search - Name to match.
+   * @returns Eligible readers.
+   */
+  collaboratorCandidates(
+    actor: Actor,
+    sessionId: string,
+    search: string,
+  ): Promise<SessionPerson[]> {
+    return searchSessionPeople(this.db, sessionId, actor.id, search);
+  }
+
+  /**
+   * Adds or removes a collaborator and signals session viewers.
+   * @param actor - Account changing the invitation.
+   * @param sessionId - Session id.
+   * @param userId - Collaborator account id.
+   * @param add - Whether to add the invitation.
+   */
+  async changeCollaborator(
+    actor: Actor,
+    sessionId: string,
+    userId: string,
+    add: boolean,
+  ): Promise<void> {
+    if (await changeSessionCollaborator(this.db, sessionId, actor.id, userId, add)) {
+      this.bus.publish('session.changed', { sessionId });
+    }
   }
 
   /**
@@ -1386,7 +1443,7 @@ export class SessionsService {
    * @returns The session, or null.
    */
   async detailById(sessionId: string, viewerId?: string): Promise<SessionDetail | null> {
-    const session = await selectSessions(this.db)
+    const session = await selectSessions(this.db, viewerId)
       .where('sessions.id', '=', sessionId)
       .executeTakeFirst();
     return session === undefined ? null : this.detailOf(session, viewerId);
@@ -1450,7 +1507,12 @@ export class SessionsService {
   ): Promise<CommandAccepted> {
     const session = await this.requireAcceptingInput(actor, sessionId);
     if (attachmentIds.length === 0)
-      return this.send(session, { kind: 'session.prompt', sessionId, text });
+      return this.send(actor, session, {
+        kind: 'session.prompt',
+        sessionId,
+        text,
+        authorId: actor.id,
+      });
     const rows = await this.db
       .selectFrom('attachments')
       .selectAll()
@@ -1476,8 +1538,9 @@ export class SessionsService {
     await this.requireCapability(session, 'prompt.attachments');
     // Keep the attachment use marks and the prompt in the same transaction.
     return this.send(
+      actor,
       session,
-      { kind: 'session.prompt', sessionId, text, attachments },
+      { kind: 'session.prompt', sessionId, text, attachments, authorId: actor.id },
       async (tx) => {
         const used = await tx
           .updateTable('attachments')
@@ -1504,13 +1567,13 @@ export class SessionsService {
     sessionId: string,
     accountId: string | null,
   ): Promise<SessionDetail> {
-    await this.requireOwned(actor, sessionId);
+    await this.requireWritable(actor, sessionId);
     await this.db.transaction().execute(async (tx) => {
       const session = await tx
         .selectFrom('sessions')
         .selectAll()
         .where('id', '=', sessionId)
-        .where('owner_id', '=', actor.id)
+        .where(sessionWriteAccess(actor.id))
         .forUpdate()
         .executeTakeFirst();
       if (session === undefined) throw new NotFoundException('Session not found');
@@ -1582,7 +1645,7 @@ export class SessionsService {
         metadata: { sessionId },
       });
     });
-    const detail = await this.get(actor, sessionId);
+    const detail = await this.detailOf(await this.requireWritable(actor, sessionId), actor.id);
     this.bus.publish('project.changed', { projectId: detail.projectId });
     return detail;
   }
@@ -1619,23 +1682,28 @@ export class SessionsService {
     }
     if (settings.approvalMode !== undefined)
       await this.requireCapability(session, 'approval_modes');
-    return this.send(session, { kind: 'session.configure', sessionId, ...settings }, async (tx) => {
-      const project =
-        session.project_id === null
-          ? undefined
-          : await tx
-              .selectFrom('projects')
-              .select('organization_id')
-              .where('id', '=', session.project_id)
-              .executeTakeFirst();
-      const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
-      requirePolicy(
-        agentPolicyViolations(layers, {
-          driver: AgentDriverIdSchema.parse(session.driver),
-          ...settings,
-        }),
-      );
-    });
+    return this.send(
+      actor,
+      session,
+      { kind: 'session.configure', sessionId, ...settings },
+      async (tx) => {
+        const project =
+          session.project_id === null
+            ? undefined
+            : await tx
+                .selectFrom('projects')
+                .select('organization_id')
+                .where('id', '=', session.project_id)
+                .executeTakeFirst();
+        const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
+        requirePolicy(
+          agentPolicyViolations(layers, {
+            driver: AgentDriverIdSchema.parse(session.driver),
+            ...settings,
+          }),
+        );
+      },
+    );
   }
 
   /**
@@ -1681,7 +1749,7 @@ export class SessionsService {
     );
     if (!queue.some((prompt) => prompt.commandId === promptCommandId))
       throw new ConflictException('Prompt is not queued');
-    return this.send(session, { kind: 'session.cancel_prompt', sessionId, promptCommandId });
+    return this.send(actor, session, { kind: 'session.cancel_prompt', sessionId, promptCommandId });
   }
 
   /**
@@ -1729,7 +1797,7 @@ export class SessionsService {
     if (!tasks.some((task) => task.taskId === taskId && task.canStop)) {
       throw new ConflictException('Task is not running or cannot be stopped');
     }
-    return this.send(session, { kind: 'session.stop_task', sessionId, taskId });
+    return this.send(actor, session, { kind: 'session.stop_task', sessionId, taskId });
   }
 
   /**
@@ -1754,7 +1822,7 @@ export class SessionsService {
   ): Promise<PermissionAnswerQueued> {
     const session = await this.requireAcceptingInput(actor, sessionId);
     let queued: Omit<PermissionAnswerQueued, 'accepted'> | undefined;
-    const accepted = await this.send(session, async (tx, lastSeq) => {
+    const accepted = await this.send(actor, session, async (tx, lastSeq) => {
       await external?.authorize(tx);
       let requests = tx
         .selectFrom('session_events')
@@ -1821,11 +1889,11 @@ export class SessionsService {
    * @throws ConflictException when no turn is running.
    */
   async cancel(actor: Actor, sessionId: string): Promise<CommandAccepted> {
-    const session = await this.requireOwned(actor, sessionId);
+    const session = await this.requireWritable(actor, sessionId);
     if (session.status !== 'running' && session.status !== 'waiting_permission') {
       throw new ConflictException('No turn is running');
     }
-    return this.send(session, { kind: 'session.cancel', sessionId });
+    return this.send(actor, session, { kind: 'session.cancel', sessionId });
   }
 
   /**
@@ -1838,7 +1906,7 @@ export class SessionsService {
    * @throws NotFoundException when absent or not owned.
    */
   async stop(actor: Actor, sessionId: string): Promise<SessionDetail> {
-    const session = await this.requireOwned(actor, sessionId);
+    const session = await this.requireWritable(actor, sessionId);
     if (
       isTerminalSessionStatus(session.status) ||
       session.status === 'stopping' ||
@@ -1846,18 +1914,21 @@ export class SessionsService {
     ) {
       return this.detailOf(session, actor.id);
     }
-    const sandboxId = await this.db.transaction().execute((tx) => this.stopIn(tx, session.id));
+    const sandboxId = await this.db
+      .transaction()
+      .execute((tx) => this.stopIn(tx, session.id, actor.id));
     if (sandboxId !== null) this.notifyStopping(sessionId, sandboxId);
-    return this.get(actor, sessionId);
+    return this.detailOf(await this.requireWritable(actor, sessionId), actor.id);
   }
 
   /**
    * Stops a session and enqueues its detach and cleanup in the caller's transaction.
    * @param tx - Lifecycle transaction.
    * @param sessionId - Session to stop.
+   * @param actorId - Account initiating a user-facing stop, if applicable.
    * @returns Sandbox to signal after commit, or null if nothing changed.
    */
-  async stopIn(tx: Tx, sessionId: string): Promise<string | null> {
+  async stopIn(tx: Tx, sessionId: string, actorId?: string): Promise<string | null> {
     const target = await tx
       .selectFrom('sessions')
       .select('sandbox_id')
@@ -1884,6 +1955,7 @@ export class SessionsService {
       locked.status === 'stopping'
     )
       return null;
+    if (actorId !== undefined) await requireSessionWriteAccess(tx, sessionId, actorId);
     if (!(await this.commands.requestStop(tx, sandboxId, sessionId, 'user'))) return null;
     await this.notifications.clearSessionPermissions(tx, sessionId);
     return sandboxId;
@@ -1909,7 +1981,7 @@ export class SessionsService {
    * @throws ConflictException when the session is not terminal.
    */
   async delete(actor: Actor, sessionId: string): Promise<void> {
-    const session = await this.requireOwned(actor, sessionId);
+    const session = await this.requireWritable(actor, sessionId);
     if (session.role === 'orchestrator' && session.project_id !== null) {
       throw new ConflictException('Manage this conversation from the project orchestrator');
     }
@@ -1937,6 +2009,13 @@ export class SessionsService {
             .executeTakeFirst();
           lastUser = other === undefined;
           if (lastUser) {
+            await tx
+              .selectFrom('sessions')
+              .select('id')
+              .where('id', '=', sessionId)
+              .forUpdate()
+              .executeTakeFirstOrThrow();
+            await requireSessionWriteAccess(tx, sessionId, actor.id);
             await lockRunnerTokens(tx, sandboxId);
             await this.provider.remove(sandboxId, { removeVolume: true });
           }
@@ -1978,6 +2057,7 @@ export class SessionsService {
       if (activeRun !== undefined) {
         await followAutomationRun(tx, activeRun, this.automationClock, this.automationEvents);
       }
+      await requireSessionWriteAccess(tx, sessionId, actor.id);
       await tx.deleteFrom('sessions').where('id', '=', sessionId).execute();
       await this.gitTokens.revokeOutstanding(tx, { sessionId, reason: 'session_deleted' });
       await this.blobCleanup.enqueue(tx, `sessions/${sessionId}`);
@@ -2029,7 +2109,7 @@ export class SessionsService {
     organizationId?: string | null,
     mine = false,
   ): Promise<SessionSummary[]> {
-    let select = selectSessions(db)
+    let select = selectSessions(db, actor.id)
       .where(sessionMembership(actor.id, scope === undefined ? organizationId : undefined))
       .where((eb) =>
         eb.or([eb('sessions.role', '!=', 'orchestrator'), eb('sessions.project_id', 'is', null)]),
@@ -2053,7 +2133,7 @@ export class SessionsService {
     ids: readonly string[],
   ): Promise<SessionSummary[]> {
     if (ids.length === 0) return [];
-    const rows = await selectSessions(db)
+    const rows = await selectSessions(db, actor.id)
       .where(sessionMembership(actor.id))
       .where(
         'sessions.project_id',
@@ -2107,6 +2187,7 @@ export class SessionsService {
   }
 
   private async send(
+    actor: Actor,
     session: SessionSummaryRow,
     input:
       | NewRunnerCommand
@@ -2130,6 +2211,7 @@ export class SessionsService {
         .forUpdate()
         .executeTakeFirst();
       if (current === undefined) throw new NotFoundException('Session not found');
+      await requireSessionWriteAccess(tx, session.id, actor.id);
       if (current.sandbox_id !== sandboxId) throw new ConflictException('Session sandbox changed');
       const allowed =
         typeof input !== 'function' && input.kind === 'session.cancel'
@@ -2160,7 +2242,7 @@ export class SessionsService {
   }
 
   private async requireAcceptingInput(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
-    const session = await this.requireOwned(actor, sessionId);
+    const session = await this.requireWritable(actor, sessionId);
     if (!(ACCEPTS_INPUT as readonly string[]).includes(session.status)) {
       throw new ConflictException(`Session is ${session.status}`);
     }
@@ -2170,8 +2252,24 @@ export class SessionsService {
     return session;
   }
 
+  /**
+   * Loads a session that the actor is allowed to drive.
+   * @param actor - Account initiating the write.
+   * @param sessionId - Session to mutate.
+   * @returns Session with its current write access.
+   */
+  async requireWritable(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
+    const session = await selectSessions(this.db, actor.id)
+      .where('sessions.id', '=', sessionId)
+      .where((eb) => eb.or([sessionMembership(actor.id), sessionWriteAccess(actor.id)]))
+      .executeTakeFirst();
+    if (session === undefined) throw new NotFoundException('Session not found');
+    if (!session.can_write) throw sessionWriteForbidden();
+    return session;
+  }
+
   private async requireOwned(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
-    const session = await selectSessions(this.db)
+    const session = await selectSessions(this.db, actor.id)
       .where('sessions.id', '=', sessionId)
       .where(sessionMembership(actor.id))
       .executeTakeFirst();
@@ -2261,6 +2359,15 @@ export class SessionsService {
       ...toSessionDetail(session, sandbox),
       ...(resourceRequests.length === 0 ? {} : { resourceRequests }),
     };
+    if (viewerId !== undefined) {
+      const [people, { promptAuthors, hasOtherOrganizationOwner }] = await Promise.all([
+        sessionPeople(this.db, session.id, viewerId),
+        sessionPromptPeople(this.db, session.id),
+      ]);
+      detail.people = people;
+      detail.promptAuthors = promptAuthors;
+      detail.multipleWriters = people.collaborators.length > 0 || hasOtherOrganizationOwner;
+    }
     if (sandbox?.has_shared_sessions && viewerId !== undefined) {
       const sessions = await this.db
         .selectFrom('sessions')

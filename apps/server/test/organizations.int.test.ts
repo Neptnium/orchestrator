@@ -110,7 +110,10 @@ async function member(role: OrganizationRole, id: string): Promise<{ api: ApiCli
 async function error(response: Promise<Response>, status: number, code: string): Promise<void> {
   const result = await response;
   expect(result.status).toBe(status);
-  expect(OrganizationApiErrorSchema.parse(await result.json())).toMatchObject({
+  const body: unknown = await result.json();
+  expect(
+    code === 'session_write_forbidden' ? body : OrganizationApiErrorSchema.parse(body),
+  ).toMatchObject({
     statusCode: status,
     code,
   });
@@ -365,7 +368,11 @@ it('shares project work with members, blocks viewer writes and raw reads, and cl
     ['GET', `${projectPath}/environment`, undefined],
     ['POST', `${sessionPath}/browser/commands`, {}],
   ] as const) {
-    await error(api.request(method, path, body), 403, 'role_required');
+    const code =
+      method !== 'GET' && path.startsWith(sessionPath)
+        ? 'session_write_forbidden'
+        : 'role_required';
+    await error(api.request(method, path, body), 403, code);
   }
   const sandboxId = session.sandboxId ?? '';
   await waitForSandboxStart(owner, session.id);
@@ -378,9 +385,11 @@ it('shares project work with members, blocks viewer writes and raw reads, and cl
     await projectStream.open(`${server.url}${projectPath}/stream`, api.cookieHeader);
     const change = `/api/organizations/${defaultOrg}/members/${me.id}`;
     await owner.json('PATCH', change, { role: 'member' });
-    expect(await api.json('PATCH', sessionPath, { title: 'Member edit' })).toMatchObject({
-      title: 'Member edit',
-    });
+    await error(
+      api.request('PATCH', sessionPath, { title: 'Member edit' }),
+      403,
+      'session_write_forbidden',
+    );
     const ws = new WebSocket(server.url.replace(/^http/, 'ws') + `${sessionPath}/browser/stream`, {
       headers: { cookie: api.cookieHeader, origin: server.url },
     });
@@ -419,7 +428,7 @@ it('shares project work with members, blocks viewer writes and raw reads, and cl
 });
 
 it('serves attachments from another project member only after the session prompt references them', async () => {
-  const { api } = await member('member', defaultOrg);
+  const { api, me } = await member('member', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Shared attachments',
     repoUrl: 'https://example.test/team/repo',
@@ -429,6 +438,10 @@ it('serves attachments from another project member only after the session prompt
     name: 'Shared session',
     projectId: project.id,
   });
+  expect(
+    (await owner.request('POST', `/api/sessions/${session.id}/collaborators`, { userId: me.id }))
+      .status,
+  ).toBe(204);
   const sandboxId = session.sandboxId ?? '';
   await waitForSandboxStart(owner, session.id);
   const runnerToken = sandboxes.tokenOf(sandboxId);
@@ -865,7 +878,12 @@ it('keeps admins and the creator in control, revokes selected members, and prese
     expect(admission.status).toBe(404);
     expect(await admission.json()).toMatchObject({ message: 'Session not available' });
     expect(await admin.api.json('GET', sessionPath)).toMatchObject({ id: session.id });
-    expect(await admin.api.json('POST', `${sessionPath}/stop`, {})).toMatchObject({
+    await error(
+      admin.api.request('POST', `${sessionPath}/stop`, {}),
+      403,
+      'session_write_forbidden',
+    );
+    expect(await owner.json('POST', `${sessionPath}/stop`, {})).toMatchObject({
       id: session.id,
     });
     const audit = await admin.api.json<AuditEventPage>(
@@ -971,19 +989,23 @@ it('audits a viewer’s environment, automation and session writes refused by th
     ['POST', `${sessionPath}/permissions/viewer-test`, { decision: 'deny' }, 'permission.deny'],
   ] as const;
   for (const [method, path, body] of cases) {
-    await error(api.request(method, path, body), 403, 'role_required');
+    const code = path.startsWith(sessionPath) ? 'session_write_forbidden' : 'role_required';
+    await error(api.request(method, path, body), 403, code);
   }
   const { events } = await owner.json<AuditEventPage>(
     'GET',
     `/api/audit/events?organizationId=${defaultOrg}&actorKind=user&actorId=${me.id}`,
   );
-  for (const [, , , action] of cases) {
+  for (const [, path, , action] of cases) {
     expect(
       events.find((event) => event.action === action),
       action,
     ).toMatchObject({
       outcome: 'denied',
-      metadata: { status: 403, code: 'role_required' },
+      metadata: {
+        status: 403,
+        code: path.startsWith(sessionPath) ? 'session_write_forbidden' : 'role_required',
+      },
     });
   }
   expect(JSON.stringify(events)).not.toContain('sample value');
@@ -1044,7 +1066,11 @@ it('keeps denied cue, session creation, review and artifact writes in the organi
     403,
     'role_required',
   );
-  await error(viewer.request('POST', `/api/reviews/${review}/cancel`), 403, 'role_required');
+  await error(
+    viewer.request('POST', `/api/reviews/${review}/cancel`),
+    403,
+    'session_write_forbidden',
+  );
   await error(viewer.request('DELETE', `/api/artifacts/${artifact}`), 403, 'role_required');
 
   const { events } = await admin.json<AuditEventPage>(
@@ -1057,7 +1083,11 @@ it('keeps denied cue, session creation, review and artifact writes in the organi
       organizationId: defaultOrg,
       target: { kind, id },
       outcome: 'denied',
-      metadata: { route, status: 403, code: 'role_required' },
+      metadata: {
+        route,
+        status: 403,
+        code: kind === 'review' ? 'session_write_forbidden' : 'role_required',
+      },
     });
   expect(events).toHaveLength(4);
   expect(events).toEqual(

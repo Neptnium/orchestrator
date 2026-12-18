@@ -622,6 +622,7 @@ export class SessionRuntime {
         const prompt = {
           commandId: command.commandId,
           text: command.text,
+          ...(command.authorId === undefined ? {} : { authorId: command.authorId }),
           ...(command.attachments === undefined ? {} : { attachments: command.attachments }),
           ...(command.source === undefined ? {} : { source: command.source }),
         };

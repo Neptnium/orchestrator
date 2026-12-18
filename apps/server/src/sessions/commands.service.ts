@@ -1,3 +1,5 @@
+import { insertAuditEvent, SYSTEM_ACTOR } from '../audit/audit-record.js';
+import { requireSessionWriteAccess } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import { AGENT_ACCOUNT_REVOKED, type RunnerCommand } from '@app/protocol';
@@ -170,12 +172,23 @@ export class CommandsService {
       .where('id', '=', body.sessionId)
       .forShare()
       .executeTakeFirst();
+    if (body.authorId !== undefined)
+      await requireSessionWriteAccess(tx, body.sessionId, body.authorId);
     if (await this.isContinuing(tx, body.sessionId))
       throw new ConflictException('This session is continuing in a new session');
     const subject = await budgetSubject(tx, body.sessionId);
     const refusal = subject === undefined ? null : await findBudgetRefusal(tx, subject);
     if (refusal !== null) return refusal;
-    return this.insertCommand(tx, sandboxId, body);
+    const command = await this.insertCommand(tx, sandboxId, body);
+    await insertAuditEvent(tx, {
+      action: 'session.prompt',
+      actor: body.authorId === undefined ? SYSTEM_ACTOR : { kind: 'user', userId: body.authorId },
+      target: { kind: 'session', id: body.sessionId },
+      organizationId: subject?.organizationId ?? null,
+      outcome: 'success',
+      metadata: { commandId: command.commandId },
+    });
+    return command;
   }
 
   private async insertCommand(

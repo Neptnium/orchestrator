@@ -1,7 +1,37 @@
-import type { AuthorizationAction } from '@app/protocol';
+import type { AuthorizationAction, SessionSummary, SessionWriteDeniedReason } from '@app/protocol';
 import { createContext, useContext } from 'react';
 
-/** Session controls use the access rules of the session's project. */
+const writeActions: ReadonlySet<AuthorizationAction> = new Set([
+  'session.prompt',
+  'session.manage',
+  'session.approve_permission',
+  'session.browser.control',
+  'session.preview',
+]);
+
+const writeDeniedMessages: Record<SessionWriteDeniedReason, string> = {
+  not_collaborator: 'Only the owner and invited people can write in this session',
+};
+
+/**
+ * Applies the server-projected write access to session controls.
+ * @param session - Current session snapshot, when loaded.
+ * @param projectAccess - Access check for reads and older session snapshots.
+ * @returns The action check used by the session page.
+ */
+export function sessionAccess(
+  session: SessionSummary | undefined,
+  projectAccess: (action: AuthorizationAction) => string | null,
+) {
+  return (action: AuthorizationAction): string | null => {
+    if (!writeActions.has(action) || session?.canWrite === undefined) return projectAccess(action);
+    return session.canWrite
+      ? null
+      : writeDeniedMessages[session.writeDeniedReason ?? 'not_collaborator'];
+  };
+}
+
+/** Session controls use the server-projected access of the current session. */
 export const SessionAccessContext = createContext<(action: AuthorizationAction) => string | null>(
   () => null,
 );

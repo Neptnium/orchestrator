@@ -1,6 +1,6 @@
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { workerReviewRefusal } from '../organizations/review-policy.js';
-import { sessionMembership } from '../organizations/resource-membership.js';
+import { requireSessionWriteAccess } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
@@ -673,11 +673,11 @@ export class PullRequestsService {
     sessionId: string,
     input: PullRequestInput,
   ): Promise<{ created: boolean; pullRequest: PullRequestDetail }> {
+    await requireSessionWriteAccess(this.db, sessionId, actor.id);
     const session = await this.db
       .selectFrom('sessions')
       .selectAll()
       .where('id', '=', sessionId)
-      .where(sessionMembership(actor.id))
       .executeTakeFirst();
     if (session === undefined) throw new NotFoundException('Session not found');
     let opened: Opened;

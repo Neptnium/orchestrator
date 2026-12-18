@@ -1910,6 +1910,11 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/sessions/:id/events', 'session', 'session.read'),
   route('GET', '/api/sessions/:id/events/:seq/output', 'session', 'session.read'),
   route('GET', '/api/sessions/:id/stream', 'session', 'session.read'),
+  // Session collaborators. Invitation management is checked in the session service.
+  route('GET', '/api/sessions/:id/collaborators', 'session', 'session.read', 'new'),
+  route('GET', '/api/sessions/:id/collaborators/candidates', 'session', 'session.read', 'new'),
+  route('POST', '/api/sessions/:id/collaborators', 'session', 'session.manage', 'new'),
+  route('DELETE', '/api/sessions/:id/collaborators/:userId', 'session', 'session.manage', 'new'),
   route('GET', '/api/sessions/:id/activity', 'session', 'session.read'),
   route('POST', '/api/sessions/:id/prompts', 'session', 'session.prompt'),
   route('DELETE', '/api/sessions/:id/prompts/:commandId', 'session', 'session.prompt'),

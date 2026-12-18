@@ -354,8 +354,12 @@ Approval menu items: "Approve for me" (asks before risky tools), "Auto" (runs sa
 - Background task strip (just above the composer): `display: flex; align-items: center; gap: 10px; margin: 0 14px; padding: 10px 14px; background: #1b1c20; border: 1px solid rgba(255,255,255,.07); border-bottom: 0; border-radius: 12px 12px 0 0`; terminal icon, text 14px ink, duration ink-3 `num`, stop button (14px rounded square icon, ink-2, aria-label "Stop task").
 - Jump to latest: 36px circle, popover style, arrow-down, centred above the composer.
 
+User messages show a compact initials avatar and sender name when another person can write in the session or the sender differs from the viewer.
+
 ### Side panel sections (400px, padding 18px 20px, sections separated by 28px)
+
 Section header: 15px 500 ink-2 + chevron-down 14px ink-3 right.
+- People lists the owner and invited collaborators with initials avatars and compact access labels. Invitation managers can search project members and remove collaborators.
 - Pull request: branch line (branch icon + mono 13px `ao/speed-trap/root → main`, arrow and `main` ink-3). PR card (surface, radius 12, padding 16): title 15/22 600; "PR #95 ↗" 14px + "open" pill (`font-size: 12px; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,.07); color: #b9bcc4`); head → base mono 13px ink-2; author line; "50 files · +862" mono 13px with the number green. Hairline. Status rows: dot 8px + label 14px 500 in colour (+ ↗) and an ink-3 13px explanation under it; "View review details ↗" link underlined ink-2.
 - Commits row: commit icon + "3 commits" ink + "pushed" ink-3 13px, right "+862 −0" mono green/red + chevron-right.
 - Session controls: rows 44px, label 14px ink + info icon 14px ink-3, toggle right.

@@ -1,4 +1,7 @@
-import { sessionMembership } from '../organizations/resource-membership.js';
+import {
+  requireSessionWriteAccess,
+  sessionMembership,
+} from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
@@ -121,6 +124,7 @@ export class ReviewsService {
       await this.sessions.lockCreation(tx);
       const worker = await this.lockSession(tx, sessionId, actor.id);
       if (worker === undefined) throw new NotFoundException('Session not found');
+      await requireSessionWriteAccess(tx, sessionId, actor.id);
       return this.requestIn(
         tx,
         worker,
@@ -696,6 +700,7 @@ export class ReviewsService {
       .forUpdate('review_runs')
       .executeTakeFirst();
     if (row === undefined) throw new NotFoundException('Review not found');
+    await requireSessionWriteAccess(tx, row.session_id, actor.id);
     return row;
   }
 }

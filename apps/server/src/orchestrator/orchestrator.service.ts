@@ -142,7 +142,7 @@ export class OrchestratorService {
         );
       }
       await this.sandboxes.requestWorkspaceRetirement(tx, current.sandbox_id);
-      const stopping = await this.sessions.stopIn(tx, current.id);
+      const stopping = await this.sessions.stopIn(tx, current.id, actor.id);
       await tx
         .updateTable('sessions')
         .set({ archived_at: new Date(), updated_at: new Date() })

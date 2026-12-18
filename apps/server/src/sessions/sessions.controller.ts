@@ -1,3 +1,8 @@
+import {
+  InviteSessionCollaboratorSchema,
+  type SessionPeople,
+  type SessionPerson,
+} from '@app/protocol';
 import { StreamLimits } from '../streams/stream-limits.service.js';
 import {
   Body,
@@ -145,6 +150,82 @@ export class SessionsController {
       user,
       parseInput(IdSchema, id),
       parseInput(UpdateSessionRequestSchema, body),
+    );
+  }
+
+  /**
+   * Lists the session owner and invited people.
+   * @param user - Authenticated session reader.
+   * @param id - Session id.
+   * @returns The owner and collaborators.
+   */
+  @Get(':id/collaborators')
+  collaborators(@CurrentUser() user: Me, @Param('id') id: string): Promise<SessionPeople> {
+    return this.sessions.collaborators(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Searches project readers eligible for invitation.
+   * @param user - Authenticated invitation manager.
+   * @param id - Session id.
+   * @param search - Name to search for.
+   * @returns Matching candidates.
+   */
+  @Get(':id/collaborators/candidates')
+  collaboratorCandidates(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('q') search: unknown,
+  ): Promise<SessionPerson[]> {
+    return this.sessions.collaboratorCandidates(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(z.string().trim().max(120).default(''), search),
+    );
+  }
+
+  /**
+   * Invites a project reader to drive the session.
+   * @param user - Authenticated invitation manager.
+   * @param id - Session id.
+   * @param body - Account id of the invitee.
+   * @returns Once the invitation has been stored.
+   */
+  @Post(':id/collaborators')
+  @HttpCode(204)
+  inviteCollaborator(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<void> {
+    return this.sessions.changeCollaborator(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(InviteSessionCollaboratorSchema, body).userId,
+      true,
+    );
+  }
+
+  /**
+   * Removes a collaborator or lets that collaborator leave.
+   * @param user - Authenticated caller.
+   * @param id - Session id.
+   * @param userId - Collaborator id.
+   * @returns Once the invitation has been removed.
+   */
+  @BodylessMutation()
+  @Delete(':id/collaborators/:userId')
+  @HttpCode(204)
+  removeCollaborator(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('userId') userId: string,
+  ): Promise<void> {
+    return this.sessions.changeCollaborator(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(IdSchema, userId),
+      false,
     );
   }
 

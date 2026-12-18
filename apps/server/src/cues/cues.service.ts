@@ -1,4 +1,7 @@
-import { projectMembership, sessionMembership } from '../organizations/resource-membership.js';
+import {
+  projectMembership,
+  requireSessionWriteAccess,
+} from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import {
   ConflictException,
@@ -269,6 +272,7 @@ export class CuesService {
         .where('id', '=', sessionId)
         .forUpdate()
         .executeTakeFirstOrThrow();
+      await requireSessionWriteAccess(tx, sessionId, actor.id);
       if (await this.isClosing(tx, sessionId, locked.status)) throw cueError('session_closed');
       if (await this.cueScriptRuns(tx, sessionId)) throw cueError('script_running');
       const command = await this.commands.enqueue(tx, sandboxId, {
@@ -399,14 +403,7 @@ export class CuesService {
     actor: Actor,
     sessionId: string,
   ): Promise<{ project_id: string | null; status: SessionStatus; sandbox_id: string | null }> {
-    const session = await this.db
-      .selectFrom('sessions')
-      .select(['project_id', 'status', 'sandbox_id'])
-      .where('id', '=', sessionId)
-      .where(sessionMembership(actor.id))
-      .executeTakeFirst();
-    if (session === undefined) throw new NotFoundException('Session not found');
-    return session;
+    return this.sessions.requireWritable(actor, sessionId);
   }
 
   private async ownedProject(

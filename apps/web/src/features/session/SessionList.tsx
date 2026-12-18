@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { formatAge, formatDateTime, formatRelativeTime } from '../../lib/format';
+import { sessionAccess } from '../../lib/session-access';
 import { errorMessage } from '../../lib/http';
 import { SESSION_ACTIVITY_LABELS } from '../../lib/status';
 import { useNow } from '../../lib/use-now';
@@ -77,7 +78,8 @@ function DeleteRowAction({ session }: { session: SessionSummary }) {
  * @returns The row.
  */
 function SessionRow({ session, now }: { session: SessionSummary; now: number }) {
-  const canDelete = useProjectAccess(session.projectId)('session.manage') === null;
+  const projectAccess = useProjectAccess(session.projectId);
+  const canDelete = sessionAccess(session, projectAccess)('session.manage') === null;
   const ended = canDelete && isTerminalSessionStatus(session.status);
   const title = sessionDisplayTitle(session);
   const lastActivity = session.lastActivityAt ?? session.updatedAt;

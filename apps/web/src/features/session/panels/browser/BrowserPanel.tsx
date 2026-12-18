@@ -1,3 +1,4 @@
+import { useSessionAccess } from '../../../../lib/session-access';
 import { browserUrlHost, browserUrlLabel, type BrowserCommand } from '@app/protocol';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -101,7 +102,9 @@ export function BrowserPanel({ sessionId }: SidePanelTabProps) {
   } else if (runnerDisconnected && !viewerReady) {
     blocked = DISCONNECTED;
   }
-  const controlReason = blocked ?? (pending ? 'A browser command is running.' : null);
+  const accessReason = useSessionAccess()('session.browser.control');
+  const controlReason =
+    accessReason ?? blocked ?? (pending ? 'A browser command is running.' : null);
 
   let notice: string;
   if (sessionEnded) notice = ENDED;
@@ -122,7 +125,7 @@ export function BrowserPanel({ sessionId }: SidePanelTabProps) {
     viewerError.code !== 'unsupported';
 
   async function send(command: BrowserCommand): Promise<void> {
-    if (blocked !== null || commandInFlight.current) return;
+    if (accessReason !== null || blocked !== null || commandInFlight.current) return;
     commandInFlight.current = true;
     setPending(true);
     setCommandError(null);
@@ -175,7 +178,7 @@ export function BrowserPanel({ sessionId }: SidePanelTabProps) {
           placeholder="Search or enter a URL"
           title={blocked ?? (currentUrl || undefined)}
           value={draft ?? (addressFocused ? currentUrl : browserUrlLabel(currentUrl))}
-          disabled={blocked !== null}
+          disabled={accessReason !== null || blocked !== null}
           readOnly={pending}
           onFocus={() => {
             setAddressFocused(true);

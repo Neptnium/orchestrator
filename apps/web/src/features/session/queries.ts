@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
-import { fetchDrivers, fetchSession, fetchSessions } from './api';
+import { fetchCollaboratorCandidates, fetchDrivers, fetchSession, fetchSessions } from './api';
 
 /** Interval of the session list refresh, in milliseconds. */
 const SESSION_LIST_REFRESH_MS = 5000;
@@ -9,6 +9,7 @@ export const sessionKeys = {
   drivers: ['drivers'] as const,
   sessions: ['sessions'] as const,
   session: (sessionId: string) => ['session', sessionId] as const,
+  collaboratorCandidates: (sessionId: string) => ['collaborator-candidates', sessionId] as const,
 };
 
 /**
@@ -63,5 +64,18 @@ export function driversQuery(
         : [...key, organizationId, accountId],
     queryFn: () => fetchDrivers(projectId, accountId, organizationId),
     staleTime: 60_000,
+  });
+}
+
+/**
+ * Invite picker suggestions scoped to the current session.
+ * @param sessionId - Session id.
+ * @param search - Text to match.
+ * @returns The project reader search query.
+ */
+export function collaboratorCandidatesQuery(sessionId: string, search: string) {
+  return queryOptions({
+    queryKey: [...sessionKeys.collaboratorCandidates(sessionId), search],
+    queryFn: ({ signal }) => fetchCollaboratorCandidates(sessionId, search, signal),
   });
 }

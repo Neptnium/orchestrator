@@ -529,6 +529,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
             kind: 'session.prompt',
             sessionId: created.sessionId,
             text: request.prompt,
+            authorId: caller.owner_id,
             source: { kind: 'orchestrator', sessionId: caller.id },
           });
           await tx
@@ -618,6 +619,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
         kind: 'session.prompt',
         sessionId: worker.id,
         text: request.text,
+        authorId: caller.owner_id,
         source: { kind: 'orchestrator', sessionId: caller.id },
       });
       const result = ok({

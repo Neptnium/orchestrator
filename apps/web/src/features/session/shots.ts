@@ -1,3 +1,4 @@
+import { sharedSessionPath } from '../../../test/fixtures/v2/session/people.ts';
 import type { ShotGroup } from '../../../scripts/shots';
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions.ts';
 
@@ -6,6 +7,21 @@ export default [
     order: 30,
     shots: [
       { name: 'home', route: '/', fullPage: false },
+      { name: 'shared-session-viewer', route: sharedSessionPath('viewer'), fullPage: false },
+      {
+        name: 'shared-session-people',
+        route: sharedSessionPath('owner'),
+        viewports: ['desktop'],
+        fullPage: false,
+        clicks: ['button:has-text("Invite")'],
+      },
+      {
+        name: 'shared-session-people-mobile',
+        route: sharedSessionPath('owner'),
+        viewports: ['mobile'],
+        fullPage: false,
+        clicks: ['button[aria-label="Show the session panel"]', 'button:has-text("Invite")'],
+      },
       // Session page, desktop: working, waiting for a permission answer, idle.
       {
         name: 'worker-info-working',

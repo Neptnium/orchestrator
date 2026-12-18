@@ -105,6 +105,7 @@ export const SessionStateSchema = z.object({
     z.object({
       commandId: IdSchema,
       text: z.string(),
+      authorId: IdSchema.optional(),
       attachments: AttachmentListSchema.optional(),
       /** Where the prompt comes from when the user did not type it. */
       source: PromptSourceSchema.optional(),

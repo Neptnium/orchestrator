@@ -244,6 +244,11 @@ or session ready.
 the `POST /api/sessions/:id/prompts` response. The prompt is now **queued**
 (see "Prompt queue"). `attachments` (optional, added with the composer) are
 the files attached to the prompt, copied from the command; absent: none.
+`authorId` is the optional account id copied from the prompt command. The
+server takes it from the signed-in account, personal token owner, automation
+run account, or originating orchestrator session owner. Review requests and
+system prompts keep their `source` and omit `authorId`. For older typed
+prompts without an author, the conversation displays the session owner.
 `source` (optional, added with session automation) says where the prompt
 comes from when the user did not type it, copied from the command; absent:
 the user typed it (see "Prompt sources"). A message of an orchestrator to a
@@ -1138,7 +1143,7 @@ Every command has `commandId`, `sessionId` and `kind`.
 | Kind                        | Extra fields                                                                                               | Effect                                                                                                                                                                                       |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `session.attach`            | `name`, `driver`, `repoUrl`, `nextSeq`; optional `model`, `effort`, `approvalMode`, `branch`, `baseBranch` | Prepare workspace, check out the session's branch, start driver with these settings, emit `session.ready`. Use `nextSeq` as the first seq.                                                   |
-| `session.prompt`            | `text`; optional `attachments`, `source`                                                                   | Emit `user.message` (the prompt is queued), run its turn when the previous ones ended.                                                                                                       |
+| `session.prompt`            | `text`; optional `attachments`, `source`, `authorId`                                                       | Emit `user.message` (the prompt is queued), run its turn when the previous ones ended.                                                                                                       |
 | `session.permission`        | `requestId`, `decision`, `optionId`                                                                        | Resolve a pending permission request (see `choosePermissionOption`).                                                                                                                         |
 | `session.cancel`            | (none)                                                                                                     | Cancel the running turn only. Queued prompts stay queued and the next one starts after the turn ends.                                                                                        |
 | `session.cancel_prompt`     | `promptCommandId`                                                                                          | Drop a queued prompt (`prompt.cancelled`, reason `user`). Rejected when its turn started or it is unknown.                                                                                   |
@@ -1512,7 +1517,21 @@ Bodies extended with the projects, board and composer contracts:
   model and effort, plus the approval mode when chosen or inherited from a
   project.
 - `POST /api/sessions/:id/prompts` (`PromptRequest`) also takes
-  `attachmentIds` (default `[]`, at most 10, no duplicates).
+  `attachmentIds` (default `[]`, at most 10, no duplicates). Prompt admission
+  records a `session.prompt` audit event with the actor, session id, and command
+  id. The audit event omits the prompt text.
+- A session's snapshots expose `canWrite` and, when refused, a machine-readable
+  `writeDeniedReason` (`not_collaborator`). Session writes are permitted for the
+  session owner, invited collaborators who retain read access, and owners of
+  the session's organization. A personal session has no organization-owner
+  override. Project read access is unchanged. Readable sessions return HTTP
+  403 with code `session_write_forbidden` for unauthorized writes.
+- `GET /api/sessions/:id/collaborators` returns the owner and collaborators.
+  Owners and organization owners can search eligible project readers with
+  `GET /api/sessions/:id/collaborators/candidates?q=`, invite an account by
+  `POST /api/sessions/:id/collaborators` with `{ userId }`, and remove one with
+  `DELETE /api/sessions/:id/collaborators/:userId`. A collaborator may remove
+  their own invitation. Each add and remove is audited.
 - `GET /api/drivers` (`DriverInfo`) also returns `models` and
   `modelsSource` (see "Driver catalog"): a catalog for the selected or
   default account, or the user's last driver report when no account is

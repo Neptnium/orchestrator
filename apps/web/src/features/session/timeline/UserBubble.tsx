@@ -1,3 +1,4 @@
+import { PersonAvatar } from './PromptPerson';
 import { useEffect, useState } from 'react';
 import { IconButton } from '../../../ui/IconButton';
 import { AgentText } from './AgentText';
@@ -61,11 +62,19 @@ function CopyButton({ text }: { text: string }) {
  * @param props - The text.
  * @returns The bubble.
  */
-export function UserBubble({ text }: { text: string }) {
+export function UserBubble({ text, sender }: { text: string; sender?: string }) {
   return (
     <div className="group flex flex-col items-end gap-1">
+      {sender !== undefined && (
+        <div className="flex max-w-full items-center gap-1.5 text-meta text-ink-3">
+          <PersonAvatar name={sender} small />
+          <span className="truncate" title={sender}>
+            {sender}
+          </span>
+        </div>
+      )}
       <div className="min-w-0 max-w-[80%] rounded-panel bg-surface-2 px-4 py-2.5 text-chat text-ink mobile:max-w-[88%]">
-        <span className="sr-only">You: </span>
+        {sender === undefined && <span className="sr-only">You: </span>}
         <AgentText text={text} />
       </div>
       <div className="flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none mobile:hidden">

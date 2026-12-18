@@ -1,3 +1,4 @@
+import { useSessionAccess } from '../../../../lib/session-access';
 import { useQuery } from '@tanstack/react-query';
 import { PREVIEW_GRANT_PATH, PreviewGrantSchema, PreviewPortsSchema } from '@app/protocol';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -16,13 +17,16 @@ interface Navigation {
  * @returns The port picker, preview controls and isolated frame.
  */
 export function PreviewPanel({ sessionId }: SidePanelTabProps) {
+  const reason = useSessionAccess()('session.preview');
   const base = `/api/sessions/${encodeURIComponent(sessionId)}/preview`;
   const ports = useQuery({
     queryKey: ['preview-ports', sessionId],
     queryFn: ({ signal }) => apiJson('GET', `${base}/ports`, PreviewPortsSchema, undefined, signal),
     refetchInterval: 3000,
+    enabled: reason === null,
   });
 
+  if (reason !== null) return <p className="p-5 text-sm text-ink-3">{reason}</p>;
   if (ports.isPending)
     return <p className="p-5 text-sm text-ink-3">Looking for listening ports…</p>;
   if (ports.isError)
