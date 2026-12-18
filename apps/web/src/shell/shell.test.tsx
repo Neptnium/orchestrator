@@ -105,7 +105,7 @@ describe('screen shell', () => {
       [`${main} a`, 'Home'],
       [`${main} a`, 'Automations'],
       [`${main} a`, 'cctf-2'],
-      [`${main} button`, 'New task'],
+      [`${main} button`, 'New session'],
       [`${main} button`, 'Settings'],
     ] as const) {
       const control = await waitFor(() => named(selector, label));
