@@ -739,7 +739,8 @@ describe('creating', () => {
     await waitFor(() => hasText('Creating…'));
     press(document.querySelector('[role="dialog"]')!, 'Escape');
     expect(named<HTMLButtonElement>('[role="dialog"] button', 'Cancel')?.disabled).toBe(true);
-    expect(named<HTMLButtonElement>('[role="dialog"] button', 'Close')?.disabled).toBe(true);
+    // One way out: the footer Cancel, no corner close beside it.
+    expect(named('[role="dialog"] button', 'Close')).toBeNull();
     await settle();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
 
