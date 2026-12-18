@@ -121,6 +121,8 @@ export interface AgentChoice {
   label: string;
   /** Why it cannot be chosen, or null when it can. */
   disabledReason: string | null;
+  /** Whether the catalog offers this driver, when loaded. */
+  available?: boolean;
   /** Its models. */
   models: ModelList;
   /** Whether the driver needs an explicit model under policy. */
@@ -181,10 +183,31 @@ export function agentChoices({
       id,
       label: AGENT_DRIVER_LABELS[id],
       disabledReason,
+      available: catalog.drivers === undefined ? undefined : (info?.available ?? false),
       models: modelListFor(id, catalog, id === lockedDriver ? report : null),
       explicitModelRequired: info?.explicitModelRequired,
     };
   });
+}
+
+/**
+ * Hides unavailable drivers from a chat's provider row and model search.
+ * @param agents - Catalog choices, including the current driver while the catalog loads.
+ * @returns Choices the catalog offers, in their original order.
+ */
+export function connectedAgentChoices(agents: readonly AgentChoice[]): AgentChoice[] {
+  return agents.filter((agent) => agent.available !== false);
+}
+
+/**
+ * Starts a provider on its default model, or its first allowed explicit model.
+ * @param agent - The selected provider.
+ * @returns The provider's initial model id, if a policy requires one.
+ */
+export function initialModelId(agent: AgentChoice): string | null {
+  return agent.explicitModelRequired === true && agent.models.state === 'known'
+    ? (agent.models.models[0]?.id ?? null)
+    : null;
 }
 
 /**

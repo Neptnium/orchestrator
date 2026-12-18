@@ -6,24 +6,11 @@ import { Icon } from './Icon';
 /** Badge size of SPEC.md: 18 in lists and pills, 22 in card titles, 28 in the model picker. */
 export type AgentBadgeSize = 18 | 22 | 28;
 
-/** Box, monogram font sizes and orchestrator icon size for each badge size. */
-const SIZES: Record<AgentBadgeSize, { box: string; letter: string; icon: number }> = {
-  18: {
-    box: 'size-[18px] rounded-[5px]',
-    letter: 'text-[11px]',
-    icon: 12,
-  },
-  22: {
-    box: 'size-[22px] rounded-[6px]',
-    letter: 'text-[13px]',
-    icon: 14,
-  },
-  28: {
-    box: 'size-[28px] rounded-[7px]',
-    letter: 'text-[16px]',
-    icon: 17,
-  },
-};
+const SIZES = {
+  18: { box: 'size-[18px]', icon: 14 },
+  22: { box: 'size-[22px]', icon: 16 },
+  28: { box: 'size-[28px]', icon: 18 },
+} as const;
 
 /** Props of {@link AgentBadge}. */
 export interface AgentBadgeProps {
@@ -41,58 +28,30 @@ export interface AgentBadgeProps {
 }
 
 /**
- * A compact agent tile with the product mark, the role icon or a monogram.
+ * A compact monochrome glyph for an agent driver or role.
  *
  * @param props - Agent, size and whether it is decorative.
  * @returns The badge.
  */
 export function AgentBadge({ agent, size = 18, decorative = false, className }: AgentBadgeProps) {
   const dims = SIZES[size];
-  const a11y = decorative
-    ? ({ 'aria-hidden': true } as const)
-    : ({ role: 'img', 'aria-label': AGENT_LABELS[agent] } as const);
-  const base = cx(
-    'inline-flex flex-none items-center justify-center leading-none font-bold select-none',
-    dims.box,
-    className,
-  );
-  switch (agent) {
-    case 'claude-code':
-    case 'codex':
-      return (
-        <span
-          className={cx(
-            base,
-            agent === 'claude-code'
-              ? 'bg-agent-claude text-agent-claude-ink'
-              : 'bg-agent-codex text-agent-codex-ink',
-          )}
-        >
-          <AgentLogo agent={agent} size={dims.icon} decorative={decorative} />
-        </span>
-      );
-    case 'orchestrator':
-      return (
-        <span {...a11y} className={cx(base, 'bg-agent-orchestrator text-violet')}>
-          <Icon name="orchestrator" size={dims.icon} strokeWidth={2} />
-        </span>
-      );
-    default:
-      return (
-        <span
-          {...a11y}
-          className={cx(
-            base,
-            dims.letter,
-            'bg-surface-3 font-ui text-ink-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]',
-          )}
-        >
-          {agent === 'fake' ? (
-            <Icon name="flask" size={dims.icon} strokeWidth={2} />
-          ) : (
-            AGENT_LABELS[agent][0]
-          )}
-        </span>
-      );
+  const classes = cx('inline-flex flex-none items-center justify-center', dims.box, className);
+
+  if (agent !== 'orchestrator') {
+    return (
+      <span className={classes}>
+        <AgentLogo agent={agent} size={dims.icon} decorative={decorative} />
+      </span>
+    );
   }
+  return (
+    <span
+      className={classes}
+      role={decorative ? undefined : 'img'}
+      aria-label={decorative ? undefined : AGENT_LABELS[agent]}
+      aria-hidden={decorative || undefined}
+    >
+      <Icon name="orchestrator" size={dims.icon} strokeWidth={2} />
+    </span>
+  );
 }

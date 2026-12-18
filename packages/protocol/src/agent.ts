@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { AgentDriverId } from './common.js';
+import { AGENT_DRIVER_IDS, type AgentDriverId } from './common.js';
+import { AGENT_ICONS, type AgentIcon } from './agent-icons.js';
 
 /*
  * Agent settings a session runs with and the composer's pickers offer:
@@ -126,17 +127,25 @@ export const APPROVAL_MODE_INFO: Readonly<
   auto_approve: { label: 'Auto-approve', description: 'Never asks' },
 };
 
-/**
- * Labels of the agent drivers, as the pickers and badges show them.
- *
- * @remarks
- * Agent names, not the product name: they never change with a rename.
- */
-export const AGENT_DRIVER_LABELS: Readonly<Record<AgentDriverId, string>> = {
-  fake: 'Fake agent',
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  'gemini-cli': 'Gemini CLI',
-  opencode: 'OpenCode',
-  aider: 'Aider',
+/** Display metadata shared by a runner driver and its UI. */
+export interface AgentDriverDefinition {
+  /** Driver name shown in pickers and badges. */
+  readonly label: string;
+  /** Driver glyph shown next to its name or model. */
+  readonly icon: AgentIcon;
+}
+
+/** Display definition of each driver, keyed by its protocol id. */
+export const AGENT_DRIVER_DEFINITIONS: Readonly<Record<AgentDriverId, AgentDriverDefinition>> = {
+  fake: { label: 'Fake agent', icon: AGENT_ICONS.fake },
+  'claude-code': { label: 'Claude Code', icon: AGENT_ICONS.claudeCode },
+  codex: { label: 'Codex', icon: AGENT_ICONS.codex },
+  'gemini-cli': { label: 'Gemini CLI', icon: AGENT_ICONS.gemini },
+  opencode: { label: 'OpenCode', icon: AGENT_ICONS.opencode },
+  aider: { label: 'Aider', icon: AGENT_ICONS.aider },
 };
+
+/** Driver labels for consumers that only need names. */
+export const AGENT_DRIVER_LABELS: Readonly<Record<AgentDriverId, string>> = Object.fromEntries(
+  AGENT_DRIVER_IDS.map((id) => [id, AGENT_DRIVER_DEFINITIONS[id].label]),
+) as Record<AgentDriverId, string>;

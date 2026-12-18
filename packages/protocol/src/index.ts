@@ -21,6 +21,7 @@ export * from './agent-host.js';
 export * from './model-gateway.js';
 export * from './model-routing.js';
 export * from './agent.js';
+export type { AgentIcon } from './agent-icons.js';
 export * from './agent-support.js';
 export * from './api.js';
 export * from './approval.js';

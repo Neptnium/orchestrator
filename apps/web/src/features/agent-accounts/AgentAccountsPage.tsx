@@ -40,6 +40,7 @@ import {
   accountOptionsQuery,
   accountPolicyQuery,
   agentAccountsKeys,
+  refreshAgentAccounts,
   agentAccountsQuery,
   organizationAccountsQuery,
 } from './queries';
@@ -116,7 +117,7 @@ export function OrganizationAgentAccounts({ organizationId }: { organizationId: 
   const changePolicy = useMutation({
     mutationFn: (allowSandboxSharing: boolean) =>
       organizationAccountsApi.setPolicy(organizationId, { allowSandboxSharing }),
-    onSuccess: () => client.invalidateQueries({ queryKey: agentAccountsKeys.all }),
+    onSuccess: () => refreshAgentAccounts(client),
   });
   const error = accounts.error ?? policy.error ?? changePolicy.error;
   return (
@@ -193,7 +194,7 @@ function AgentSection({
         : organizationAccountsApi.remove(orgManagementId, account.id),
     onSuccess: async () => {
       setRemoving(null);
-      await queryClient.invalidateQueries({ queryKey: agentAccountsKeys.all });
+      await refreshAgentAccounts(queryClient);
     },
   });
   const makeDefault = useMutation({
@@ -203,7 +204,7 @@ function AgentSection({
         : organizationAccountsApi.default(organizationId, { agent, accountId }),
     onSuccess: (next) => {
       queryClient.setQueryData(agentAccountsKeys.list, next);
-      void queryClient.invalidateQueries({ queryKey: agentAccountsKeys.all });
+      void refreshAgentAccounts(queryClient);
     },
   });
 

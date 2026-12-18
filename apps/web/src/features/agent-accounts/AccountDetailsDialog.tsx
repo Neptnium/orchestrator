@@ -15,7 +15,7 @@ import { organizationsApi } from '../organizations/api';
 import { Notice } from '../source-control/parts';
 import { agentAccountErrorText } from './api';
 import { organizationAccountsApi } from './organization-api';
-import { accountPolicyQuery, agentAccountsKeys } from './queries';
+import { accountPolicyQuery, agentAccountsKeys, refreshAgentAccounts } from './queries';
 
 interface DetailsProps {
   account: AgentAccount;
@@ -103,7 +103,7 @@ function ShareForm({ account, organizationId, organizationOwned, onClose }: Deta
     mutationFn: (access: AgentAccountSharing) =>
       organizationAccountsApi.setSharing(organizationId, account.id, organizationOwned, access),
     onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: agentAccountsKeys.all });
+      await refreshAgentAccounts(client);
       onClose();
     },
   });

@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import {
+  AGENT_DRIVER_DEFINITIONS,
   AGENT_EFFORTS,
   AgentModelSchema,
   choosePermissionOption,
@@ -292,6 +293,8 @@ export function claudeGatewayEnvironment(
  */
 export class ClaudeCodeDriver implements AgentDriver {
   readonly id = 'claude-code' as const;
+  /** Display metadata of this driver. */
+  readonly definition = AGENT_DRIVER_DEFINITIONS[this.id];
 
   /**
    * Creates the driver.
