@@ -711,17 +711,12 @@ it('records the accepted handoff and its note for both participants after a serv
   await confirmHandoff(runner, session.id, seq + 1, 'accepted');
 
   for (const api of [test.api, receiver]) {
-    expect(await history(api, session.id)).toContainEqual(
-      expect.objectContaining({
-        type: 'session.handoff',
-        payload: expect.objectContaining({
-          action: 'accepted',
-          handoffId,
-          note,
-          fromUserId: owner.id,
-          toUserId: recipient.id,
-        }),
-      }),
+    const accepted = (await history(api, session.id)).find(
+      (event) => event.type === 'session.handoff' && event.payload.action === 'accepted',
     );
+    expect(accepted).toMatchObject({
+      type: 'session.handoff',
+      payload: { handoffId, note, fromUserId: owner.id, toUserId: recipient.id },
+    });
   }
 });
