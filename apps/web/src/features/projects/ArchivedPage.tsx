@@ -1,13 +1,15 @@
 import { useOrganizationAccess } from '../organizations/access';
 import {
   APP_DISPLAY_NAME,
+  NO_PROJECT,
   sessionDisplayTitle,
   type Project,
+  type ProjectScope,
   type SessionSummary,
 } from '@app/protocol';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { formatAge, formatDateTime } from '../../lib/format';
 import { errorMessage } from '../../lib/http';
 import { useNow } from '../../lib/use-now';
@@ -17,9 +19,10 @@ import { Button } from '../../ui/Button';
 import { setProjectArchived } from './api';
 import { ProjectAvatar } from './ProjectAvatar';
 import { PrivateProjectMark } from './PrivateProjectMark';
-import { useArchivedSessions, projectKeys, useProjects } from './queries';
+import { archivedSessionsQuery, projectKeys, projectQuery, useProjects } from './queries';
 import { agoLabel, sessionDisplayState } from './session-state';
 import { SessionStatusIcon } from './SessionStatusIcon';
+import { useProjectStream } from './use-project-stream';
 import { useSessionUpdate } from './use-session-update';
 
 /** Refresh step of the ages, in milliseconds. */
@@ -50,52 +53,43 @@ function focusAfterRemoval(row: HTMLElement | null): () => void {
 interface ArchivedSessionRowProps {
   /** The archived session. */
   session: SessionSummary;
-  /** Its project, or undefined for a project-less or unknown one. */
-  project: Project | undefined;
+  /** Permission denial or null when the user can unarchive the session. */
+  reason: string | null;
   /** Current time, for "archived 2h ago". */
   now: number;
 }
 
 /**
- * A row of the archived list: state, title (opens the session), project and
- * archive time, and "Unarchive", which puts it back in the sidebar.
+ * A row with the session's status, title, archive time and unarchive action.
  *
- * @param props - Session, project, current time.
+ * @param props - Session, permission and current time.
  * @returns The list item.
  */
-function ArchivedSessionRow({ session, project, now }: ArchivedSessionRowProps) {
-  const reason = useOrganizationAccess(session.projectId === null ? null : project?.organizationId)(
-    'session.manage',
-  );
+function ArchivedSessionRow({ session, reason, now }: ArchivedSessionRowProps) {
   const update = useSessionUpdate(session.id);
   const rowRef = useRef<HTMLLIElement>(null);
   const title = sessionDisplayTitle(session);
   const archivedAt = session.archivedAt ?? session.updatedAt;
   return (
     <li ref={rowRef} className="flex flex-col border-b border-line last:border-b-0">
-      <div className="flex min-h-14 items-center gap-3 py-2.5 mobile:flex-wrap">
+      <div className="flex min-h-12 items-center gap-3 px-2 py-1.5">
         <SessionStatusIcon state={sessionDisplayState(session)} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <Link
-            to="/sessions/$sessionId"
-            params={{ sessionId: session.id }}
-            className="clip text-ui text-ink"
-          >
+        <Link
+          to="/sessions/$sessionId"
+          params={{ sessionId: session.id }}
+          className="flex min-w-0 flex-1 items-baseline gap-2 text-ui text-ink mobile:min-h-10 mobile:flex-col mobile:items-start mobile:justify-center mobile:gap-0"
+        >
+          <span className="clip max-w-full" title={title}>
             {title}
-          </Link>
-          <span className="flex min-w-0 items-center gap-1.5 text-secondary text-ink-3">
-            {project !== undefined && <ProjectAvatar project={project} />}
-            <span className="clip">{project?.name ?? 'No project'}</span>
-            <span aria-hidden="true">·</span>
-            <time
-              dateTime={archivedAt}
-              title={formatDateTime(archivedAt)}
-              className="num flex-none"
-            >
-              archived {agoLabel(formatAge(archivedAt, now))}
-            </time>
           </span>
-        </div>
+          <time
+            dateTime={archivedAt}
+            title={formatDateTime(archivedAt)}
+            className="num flex-none text-meta text-ink-3"
+          >
+            {agoLabel(formatAge(archivedAt, now))}
+          </time>
+        </Link>
         <Button
           icon="undo"
           aria-label={`Unarchive ${title}`}
@@ -122,7 +116,7 @@ function ArchivedSessionRow({ session, project, now }: ArchivedSessionRowProps) 
 }
 
 /**
- * A row of the archived projects: avatar, name, repository, and "Restore",
+ * A row of the archived projects: avatar, name, repository, and "Unarchive",
  * which puts it back in the sidebar.
  *
  * @param props - The project.
@@ -152,7 +146,7 @@ function ArchivedProjectRow({ project }: { project: Project }) {
           <Link
             to="/projects/$projectId"
             params={{ projectId: project.id }}
-            className="flex min-w-0 items-center gap-2 text-ui text-ink"
+            className="flex min-w-0 items-center gap-2 text-ui text-ink mobile:min-h-10"
           >
             <span className="clip">{project.name}</span>
             <PrivateProjectMark project={project} />
@@ -161,7 +155,7 @@ function ArchivedProjectRow({ project }: { project: Project }) {
         </div>
         <Button
           icon="undo"
-          aria-label={`Restore ${project.name}`}
+          aria-label={`Unarchive ${project.name}`}
           disabled={restore.isPending || reason !== null}
           title={reason ?? undefined}
           onClick={() => {
@@ -169,12 +163,12 @@ function ArchivedProjectRow({ project }: { project: Project }) {
           }}
           className="mobile:h-10"
         >
-          Restore
+          Unarchive
         </Button>
       </div>
       {restore.isError && (
         <p role="alert" className="m-0 pb-2.5 text-secondary text-red">
-          Could not restore: {errorMessage(restore.error)}
+          Could not unarchive: {errorMessage(restore.error)}
         </p>
       )}
     </li>
@@ -182,88 +176,129 @@ function ArchivedProjectRow({ project }: { project: Project }) {
 }
 
 /**
- * The "Archived sessions" page (`/archived`): every archived session, newest
- * archive first, with its project and "Unarchive"; then the archived
- * projects with "Restore". Archiving hides a session from the sidebar and
- * the board without stopping it.
+ * A scoped archive page with a focus target for an emptied list.
  *
- * @returns The top bar and the content panel.
+ * @param props - Archive title, optional context and list content.
+ * @returns The page.
  */
-export function ArchivedPage() {
-  const sessions = useArchivedSessions();
-  const projects = useProjects();
-  const now = useNow(AGE_RESOLUTION_MS);
-
+function ArchiveLayout({
+  title,
+  context,
+  children,
+}: {
+  title: string;
+  context?: ReactNode;
+  children: ReactNode;
+}) {
   useEffect(() => {
-    document.title = `Archived sessions · ${APP_DISPLAY_NAME}`;
-  }, []);
-
-  const byId = new Map((projects.data ?? []).map((project) => [project.id, project]));
-  const archivedProjects = (projects.data ?? []).filter((project) => project.archivedAt !== null);
-  const ordered = [...(sessions.data ?? [])].sort(
-    (a, b) => Date.parse(b.archivedAt ?? b.updatedAt) - Date.parse(a.archivedAt ?? a.updatedAt),
-  );
-
-  let list;
-  if (sessions.data === undefined) {
-    list =
-      sessions.error === null ? (
-        <p className="m-0 text-ui text-ink-3">Loading archived sessions…</p>
-      ) : (
-        <p role="alert" className="m-0 text-ui text-red">
-          Could not load archived sessions: {errorMessage(sessions.error)}
-        </p>
-      );
-  } else if (ordered.length === 0) {
-    list = (
-      <p className="m-0 rounded-card border border-dashed border-line-strong px-5 py-6 text-ui text-ink-3">
-        No archived sessions. Archive a session from its row in the sidebar to hide it without
-        stopping it.
-      </p>
-    );
-  } else {
-    list = (
-      <ul className="m-0 flex list-none flex-col p-0">
-        {ordered.map((session) => (
-          <ArchivedSessionRow
-            key={session.id}
-            session={session}
-            project={session.projectId === null ? undefined : byId.get(session.projectId)}
-            now={now}
-          />
-        ))}
-      </ul>
-    );
-  }
+    document.title = `${title} · ${APP_DISPLAY_NAME}`;
+  }, [title]);
 
   return (
     <>
       <TopBar page={{ kind: 'page' }}>
-        <h1 id={HEADING_ID} tabIndex={-1} className="m-0 clip px-2 text-title outline-none">
-          Archived sessions
+        <h1 id={HEADING_ID} tabIndex={-1} className="m-0 clip px-2 text-title">
+          {title}
         </h1>
       </TopBar>
       <ContentPanel>
-        <div className="flex min-w-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-chat flex-col gap-7 px-8 py-7 mobile:px-4 mobile:py-4">
-            <section aria-label="Archived sessions" className="flex flex-col gap-2">
-              {list}
-            </section>
-            {archivedProjects.length > 0 && (
-              <section aria-labelledby="archived-projects" className="flex flex-col gap-2">
-                <h2 id="archived-projects" className="m-0 text-section">
-                  Archived projects
-                </h2>
-                <ul className="m-0 flex list-none flex-col p-0">
-                  {archivedProjects.map((project) => (
-                    <ArchivedProjectRow key={project.id} project={project} />
-                  ))}
-                </ul>
-              </section>
-            )}
-          </div>
-        </div>
+        <section
+          aria-labelledby={HEADING_ID}
+          className="mx-auto w-full max-w-chat overflow-y-auto px-6 py-6 mobile:px-4 mobile:py-4"
+        >
+          {context}
+          {children}
+        </section>
       </ContentPanel>
     </>
+  );
+}
+
+/**
+ * Lists archived sessions from exactly one project or from the personal scope.
+ *
+ * @param props - The archive's session scope.
+ * @returns The archive page with unarchive actions.
+ */
+export function ArchivedPage({ scope }: { scope: ProjectScope }) {
+  const personal = scope === NO_PROJECT;
+  const project = useQuery({ ...projectQuery(scope), enabled: !personal });
+  const sessions = useQuery(archivedSessionsQuery(scope));
+  useProjectStream(scope);
+  const access = useOrganizationAccess(personal ? null : project.data?.organizationId);
+  const reason =
+    !personal && project.data === undefined
+      ? 'Project access is unavailable.'
+      : access('session.manage');
+  const now = useNow(AGE_RESOLUTION_MS);
+  const ordered = [...(sessions.data ?? [])].sort(
+    (a, b) => Date.parse(b.archivedAt ?? b.updatedAt) - Date.parse(a.archivedAt ?? a.updatedAt),
+  );
+
+  return (
+    <ArchiveLayout
+      title="Archived sessions"
+      context={
+        project.data !== undefined && (
+          <Link
+            to="/projects/$projectId"
+            params={{ projectId: scope }}
+            className="mb-3 inline-flex max-w-full items-center gap-2 px-2 text-ui text-ink-2 mobile:min-h-10"
+          >
+            <ProjectAvatar project={project.data} />
+            <span className="clip">{project.data.name}</span>
+          </Link>
+        )
+      }
+    >
+      {sessions.data === undefined ? (
+        sessions.error === null ? (
+          <p className="m-0 px-2 text-ui text-ink-3">Loading archived sessions…</p>
+        ) : (
+          <p role="alert" className="m-0 px-2 text-ui text-red">
+            Could not load archived sessions: {errorMessage(sessions.error)}
+          </p>
+        )
+      ) : ordered.length === 0 ? (
+        <p className="m-0 px-2 text-ui text-ink-3">No archived sessions.</p>
+      ) : (
+        <ul className="m-0 flex list-none flex-col p-0">
+          {ordered.map((session) => (
+            <ArchivedSessionRow key={session.id} session={session} reason={reason} now={now} />
+          ))}
+        </ul>
+      )}
+    </ArchiveLayout>
+  );
+}
+
+/**
+ * Lists the archived projects of the current organization.
+ *
+ * @returns The archive page with unarchive actions.
+ */
+export function ArchivedProjectsPage() {
+  const projects = useProjects();
+  const archived = projects.data?.filter((project) => project.archivedAt !== null);
+  return (
+    <ArchiveLayout title="Archived projects">
+      {archived === undefined ? (
+        projects.error === null ? (
+          <p className="m-0 px-2 text-ui text-ink-3">Loading archived projects…</p>
+        ) : (
+          <p role="alert" className="m-0 px-2 text-ui text-red">
+            Could not load archived projects: {errorMessage(projects.error)}
+          </p>
+        )
+      ) : archived.length === 0 ? (
+        <p className="m-0 px-2 text-ui text-ink-3">No archived projects.</p>
+      ) : (
+        <ul className="m-0 flex list-none flex-col p-0">
+          {archived.map((project) => (
+            <ArchivedProjectRow key={project.id} project={project} />
+          ))}
+        </ul>
+      )}
+    </ArchiveLayout>
   );
 }

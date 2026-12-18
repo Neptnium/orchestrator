@@ -30,7 +30,7 @@ export const projectKeys = {
   project: (projectId: string) => ['projects', 'detail', projectId] as const,
   repositories: (projectId: string) => ['projects', 'repositories', projectId] as const,
   sessions: (scope: ProjectScope) => ['projects', 'sessions', scope] as const,
-  archived: ['projects', 'archived'] as const,
+  archived: (scope: ProjectScope) => ['projects', 'archived', scope] as const,
   drivers: ['projects', 'drivers'] as const,
 };
 
@@ -127,28 +127,18 @@ export function scopeSessionsQuery(scope: ProjectScope) {
 }
 
 /**
- * Query of every archived session (all scopes), for the "Archived sessions"
- * entry and page. Archiving, unarchiving and the streams' archived counts
- * invalidate it.
+ * Query of one scope's archive, refreshed by writes and project stream updates.
  *
- * @param organizationId - The selected organization, null when only personal sessions are available.
- * @returns Query options for `GET /api/sessions?archived=true`.
+ * @param scope - Project id, or `none` for personal sessions.
+ * @returns Query options for the scoped archived session list.
  */
-export function archivedSessionsQuery(organizationId?: string | null) {
+export function archivedSessionsQuery(scope: ProjectScope) {
   return queryOptions({
-    queryKey:
-      organizationId === undefined
-        ? projectKeys.archived
-        : [...projectKeys.archived, organizationId],
-    // A server without the projects API ignores `archived`: keep archived ones only.
+    queryKey: projectKeys.archived(scope),
     queryFn: async () =>
-      (
-        await fetchScopeSessions(
-          organizationId === null ? 'none' : null,
-          true,
-          organizationId ?? undefined,
-        )
-      ).filter((session) => session.archivedAt !== null),
+      (await fetchScopeSessions(scope, true)).filter(
+        (session) => session.archivedAt !== null && sessionScope(session) === scope,
+      ),
     refetchInterval: ARCHIVED_SESSIONS_REFRESH_MS,
   });
 }
@@ -170,16 +160,6 @@ export function projectDriversQuery() {
 export function useProjects() {
   const org = useCurrentOrganization();
   return useQuery(projectsQuery(org === null ? null : org?.id));
-}
-
-/**
- * Reads the current tab's archived project and personal sessions.
- *
- * @returns The archived sessions query result.
- */
-export function useArchivedSessions() {
-  const org = useCurrentOrganization();
-  return useQuery(archivedSessionsQuery(org === null ? null : org?.id));
 }
 
 /**

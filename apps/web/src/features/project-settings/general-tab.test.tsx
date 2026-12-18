@@ -99,6 +99,45 @@ function settingSwitch(label: string): HTMLButtonElement {
 }
 
 describe('General tab', () => {
+  it('confirms archiving, handles a refusal, and removes the archived project from the sidebar', async () => {
+    const { requests, server } = await openGeneral();
+    const archive = buttonNamed('Archive project');
+    const dialog = () =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).find(
+        (element) => element.querySelector('h2')?.textContent === 'Archive project?',
+      );
+    const action = (label: string) =>
+      Array.from(dialog()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+        (button) => button.textContent === label,
+      )!;
+
+    await waitFor(() => sidebarName() === server.project().name);
+    archive.focus();
+    click(archive);
+    await waitFor(dialog);
+    expect(focused()).toBe(action('Cancel'));
+    click(action('Cancel'));
+    await waitFor(() => dialog() === undefined);
+    expect(focused()).toBe(archive);
+    expect(patches(requests)).toEqual([]);
+
+    server.refuseNext(error(500, 'Internal Server Error', 'Archive unavailable'));
+    click(archive);
+    click(action('Archive project'));
+    await waitFor(() =>
+      dialog()?.querySelector('[role="alert"]')?.textContent.includes('Archive unavailable'),
+    );
+    expect(sidebarName()).toBe(server.project().name);
+
+    click(action('Archive project'));
+    await waitFor(() => dialog() === undefined && sidebarName() === '');
+    await waitFor(() => focused()?.textContent === 'Project archived');
+    expect(server.project().archivedAt).not.toBeNull();
+    expect(patches(requests)).toEqual([{ archived: true }, { archived: true }]);
+    click(buttonNamed('Close settings'));
+    await waitFor(() => settingsDialog() === null && focused()?.id === 'main');
+  });
+
   it('shows the owner avatar, falls back on image error, and saves the avatar toggle', async () => {
     const label = "Use the repository owner's avatar";
     const url = `/api/projects/${project.id}/avatar?v=abc`;

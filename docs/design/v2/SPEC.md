@@ -295,7 +295,10 @@ Row: `display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 
 Width 248px, transparent on the ambient ground, `padding: 10px 12px`, column, gap 18px.
 - Header row: sidebar-toggle icon button, our glyph + "Orchestrator".
 - Nav item: `display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px; font-size: 14px; color: #b9bcc4` (+ class `hov`); icon 16px. Selected: `background: rgba(255,255,255,.07); color: #ececef`.
-- Group header ("Sessions", "Projects"): 13px 500 ink-3, chevron-down 12px after the word, a `+` icon button (28px) on the right.
+- Group headers fill the sidebar width: 13px 500 ink-3 with a 12px chevron, and right-aligned 28px icon actions.
+- Sessions and Projects put their archive shortcut to the left of the `+`, visible on section hover or focus within and always visible on touch.
+- The Sessions shortcut opens the archive for project-less sessions, and an empty Sessions section shows only its header.
+- The Projects shortcut opens archived projects with an Unarchive action, and each project's menu lists Archived sessions directly below Project settings to open that project's archive.
 - Project row: 32px, avatar 18px (rounded 5px tile, project colour `#7b61ff` with a white initial "c"), name 14px 500 ink, on the right the orchestrator tree icon button (with a 6px violet activity dot at its top right when the orchestrator is active) and a more-vertical button. Selected project row: `background: rgba(255,255,255,.07)`.
 - Session row (indented 14px under the project): 32px, status icon 14px (spinner / idle circle / orange message icon for needs input / green check for ready), title 14px ink-2 with class `clip`, time 12px ink-3 right. Working title: wrap the title text in `<span class="shimmer">`. Selected: `background: rgba(255,255,255,.07); color: #ececef`. Hover state (draw it on one row in comps): fill + the time replaced by pin and archive icon buttons (24px, ink-3).
 - Footer: the avatar and account name open a popover with profile details above a divider and red "Log out" below it; the gear opens Settings, whose navigation lists personal and permitted instance sections.
@@ -324,6 +327,9 @@ In session pages the panel holds the chat column and, separated by a vertical ha
 At phone width the nav stacks above (flex-wrap); that is acceptable for a comp.
 
 ### Board card (kanban)
+
+Empty columns keep their headers with no placeholder, including during a search.
+
 `background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden` (+ hover: border `rgba(255,255,255,.14)`).
 Body `padding: 14px 16px; display: flex; flex-direction: column; gap: 10px`: title row (agent badge 22px + title 14px/20px 600 ink, 2 lines max), branch row (branch icon 14px + mono 12.5px ink-3), optional PR row (pull-request icon in green `#45d08f` + "#94" 14px 500 ink).
 Footer `border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px`: status (spinner or nothing + label in the state colour, 500) and time on the right (ink-3, `num`).
@@ -381,5 +387,8 @@ Fill colour: blue `#6aa5ff` when used% ≤ elapsed%, orange `#f2a43a` when used%
 ### Notifications popover
 Popover anchored under the bell, `width: 440px`, max-height with scroll. Header `padding: 14px 18px; border-bottom: hairline`: bell icon, "Notifications" 15px 600, count badge (`font: 500 12px/18px 'JetBrains Mono'; padding: 0 7px; border-radius: 6px; background: rgba(255,255,255,.08); color: #b9bcc4`), "Clear all" ghost ink-2 right. Items `padding: 14px 18px; display: grid; grid-template-columns: 22px minmax(0,1fr) auto; column-gap: 12px; border-bottom: hairline`: type icon (orange message for needs input, green double-check for review complete, pink for CI failed, blue for PR opened), title 15px 500 ink (+ external icon when it links a PR), description 14px ink-3, context line 13px ink-3 `clip` ("cctf-2 · Forensics medium : reflet…"), time right ink-3 13px. Unread item: `background: rgba(255,255,255,.04)`. Empty state: centred 44px rounded tile (`background: #26272c`) with a double-check icon, "No notifications yet." 14px ink-3; "Clear all" greyed (ink-4).
 
-### Modal (project settings)
-Over the full screen: a rendering of the app behind, then the veil (`position: absolute; inset: 0; background: rgba(8,9,11,.45)` + class `veil`), then the modal centred (`width: min(1000px, 100% - 48px); height: 620px`), two columns: left nav 230px (`background: rgba(255,255,255,.02); border-right: hairline; padding: 14px 10px`): "Project settings" 12px ink-3 label, nav items like the sidebar's; right content `padding: 22px 28px`: title 20px 600 + close icon button right; content scrolls; Scripts has a sticky footer with "Save changes" (primary button).
+### Project settings
+
+- Project settings fill the content pane on desktop and the screen on phones, with tab navigation on the left on desktop and as a separate screen on phones.
+- The active tab scrolls below its title, with a sticky Save changes footer in Scripts.
+- General ends with a Danger zone row and a red Archive project button that opens a confirmation with a secondary Cancel.

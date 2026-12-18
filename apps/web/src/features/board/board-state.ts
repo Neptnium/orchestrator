@@ -33,17 +33,6 @@ export const STAGE_HUES: Readonly<Record<BoardStage, StatusTone>> = {
 };
 
 /**
- * What an empty column says (the Building one also offers "+ Task", new
- * tasks start there).
- */
-export const STAGE_EMPTY_TEXT: Readonly<Record<BoardStage, string>> = {
-  building: 'No sessions building',
-  validating: 'No sessions validating',
-  in_review: 'No sessions in review',
-  ready: 'No sessions ready',
-};
-
-/**
  * Glyph before a card's state label: the dotted spinner while something
  * runs, the message icon when the user must answer, a check once it is
  * good, a crossed circle when it failed, the idle circle, the stopped

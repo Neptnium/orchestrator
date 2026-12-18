@@ -99,6 +99,8 @@ export function changeApplied(
   answer: Project,
 ): boolean {
   const checks: boolean[] = [];
+  if (request.archived !== undefined)
+    checks.push((answer.archivedAt !== null) === request.archived);
   if (request.name !== undefined) checks.push(answer.name === expected.name);
   if (request.branchPrefix !== undefined)
     checks.push(answer.branchPrefix === expected.branchPrefix);

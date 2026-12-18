@@ -1,28 +1,20 @@
 import type { Project } from '@app/protocol';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { useId, type CSSProperties } from 'react';
 import { useOrganizationAccess } from '../organizations/access';
-import { errorMessage } from '../../lib/http';
 import { useShellExtensions } from '../../shell/extensions';
-import { focusWhenRendered } from '../../shell/focus-targets';
 import { isBoolean, usePersistentState } from '../../shell/use-persistent-state';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
 import { Menu, type MenuItem } from '../../ui/Menu';
 import { useOrchestratorActive } from '../orchestrator/use-orchestrator-activity';
-import { setProjectArchived } from './api';
 import { PROJECT_ORCHESTRATOR_PATH, projectPageHref } from './paths';
 import { openProjectTask } from './project-dialogs';
 import { ProjectAvatar } from './ProjectAvatar';
 import { PrivateProjectMark } from './PrivateProjectMark';
-import { projectKeys } from './queries';
 import { ScopeSessionList } from './ScopeSessionList';
 import { useRouteExists, useScopeSessions } from './use-sidebar';
-
-/** Id of the "Add project" button, where focus goes after a project is archived. */
-export const ADD_PROJECT_BUTTON_ID = 'projects-add';
 
 /** "New task", the first entry of the project menu. */
 const TASK_ACTION: MenuItem<string> = {
@@ -31,10 +23,10 @@ const TASK_ACTION: MenuItem<string> = {
   leading: <Icon name="plus" />,
 };
 
-/** "Archive project", the last entry of the project menu (other features' entries come between). */
+/** Opens the archive of the project represented by the row. */
 const ARCHIVE_ACTION: MenuItem<string> = {
-  value: 'archive',
-  label: 'Archive project',
+  value: 'archived-sessions',
+  label: 'Archived sessions',
   leading: <Icon name="archive" />,
 };
 
@@ -59,41 +51,27 @@ export interface ProjectItemProps {
  * hover and while collapsed; the state is remembered), the name links to the
  * project, the orchestrator button appears once its page exists (violet dot
  * while the orchestrator works), and the more-vertical menu starts a task or
- * archives the project.
+ * opens the project settings or its archived sessions.
  *
  * @param props - Project, selection and live state.
  * @returns The row and its session list.
  */
 export function ProjectItem({ project, selected, live, selectedSessionId }: ProjectItemProps) {
-  const queryClient = useQueryClient();
   const router = useRouter();
   const [open, setOpen] = usePersistentState(`project.${project.id}.open`, true, isBoolean);
   const { sessions, error } = useScopeSessions(project.id, live, open);
   const hasOrchestratorPage = useRouteExists(PROJECT_ORCHESTRATOR_PATH);
   const { projectMenuItems = [] } = useShellExtensions();
   const access = useOrganizationAccess(project.organizationId);
-  const canEdit = access('project.settings.edit') === null;
-  const actions: MenuItem<string>[] = [
-    ...(access('session.create') === null ? [TASK_ACTION] : []),
-    ...projectMenuItems.map(({ id, label, icon }) => ({
-      value: id,
-      label,
-      leading: <Icon name={icon} />,
-    })),
-    ...(canEdit ? [ARCHIVE_ACTION] : []),
-  ];
+  const actions: MenuItem<string>[] = access('session.create') === null ? [TASK_ACTION] : [];
+  for (const { id, label, icon } of projectMenuItems) {
+    actions.push({ value: id, label, leading: <Icon name={icon} /> });
+    if (id === 'project-settings') actions.push(ARCHIVE_ACTION);
+  }
+  if (!projectMenuItems.some((item) => item.id === 'project-settings')) {
+    actions.push(ARCHIVE_ACTION);
+  }
   const listId = useId();
-  const archive = useMutation({
-    mutationFn: () => setProjectArchived(project.id, true),
-    onSuccess: (archived) => {
-      queryClient.setQueriesData<Project[]>({ queryKey: projectKeys.list }, (list) =>
-        list?.map((entry) => (entry.id === archived.id ? archived : entry)),
-      );
-      queryClient.setQueryData(projectKeys.project(archived.id), archived);
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
-      focusWhenRendered(ADD_PROJECT_BUTTON_ID);
-    },
-  });
   const orchestratorActive = useOrchestratorActive(hasOrchestratorPage ? project.id : null);
 
   return (
@@ -153,34 +131,31 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
             className="mobile:size-10!"
           />
         )}
-        {actions.length > 0 && (
-          <Menu
-            label={`${project.name} actions`}
-            items={actions}
-            placement="bottom-end"
-            className="min-w-[200px]"
-            onSelect={(action) => {
-              if (action === TASK_ACTION.value) openProjectTask(project.id);
-              else if (action === ARCHIVE_ACTION.value) archive.mutate();
-              else projectMenuItems.find((item) => item.id === action)?.onSelect(project.id);
-            }}
-            renderTrigger={(props) => (
-              <IconButton
-                {...props}
-                icon="more-vertical"
-                label={`${project.name} actions`}
-                size={28}
-                className="mobile:size-10!"
-              />
-            )}
-          />
-        )}
+        <Menu
+          label={`${project.name} actions`}
+          items={actions}
+          placement="bottom-end"
+          className="min-w-[200px]"
+          onSelect={(action) => {
+            if (action === TASK_ACTION.value) openProjectTask(project.id);
+            else if (action === ARCHIVE_ACTION.value) {
+              void router.navigate({
+                to: '/projects/$projectId/archived',
+                params: { projectId: project.id },
+              });
+            } else projectMenuItems.find((item) => item.id === action)?.onSelect(project.id);
+          }}
+          renderTrigger={(props) => (
+            <IconButton
+              {...props}
+              icon="more-vertical"
+              label={`${project.name} actions`}
+              size={28}
+              className="mobile:size-10!"
+            />
+          )}
+        />
       </div>
-      {archive.isError && (
-        <p role="alert" className="m-0 py-1 pl-6 text-meta text-red">
-          Could not archive {project.name}: {errorMessage(archive.error)}
-        </p>
-      )}
       {open && (
         <ScopeSessionList
           id={project.id}

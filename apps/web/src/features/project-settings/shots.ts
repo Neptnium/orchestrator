@@ -170,6 +170,23 @@ export default [
       // Phones: a full-screen page whose first screen is the navigation.
       mobileScreen(),
       mobileScreen('general'),
+      {
+        name: 'settings-danger-zone',
+        route: settingsUrl('general'),
+        mock: SETTINGS_MOCK,
+        fullPage: false,
+        hover: '[role="dialog"] button:text-is("Archive project")',
+        waitFor: READY,
+      },
+      {
+        name: 'settings-archive-project',
+        route: settingsUrl('general'),
+        mock: SETTINGS_MOCK,
+        fullPage: false,
+        clicks: ['[role="dialog"] button:text-is("Archive project")'],
+        waitFor: READY,
+        waitForAfter: 'h2:text-is("Archive project?")',
+      },
       mobileScreen('agents'),
       mobileScreen('scripts'),
       mobileScreen('environment'),

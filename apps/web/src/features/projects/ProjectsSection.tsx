@@ -5,7 +5,8 @@ import { Button } from '../../ui/Button';
 import { IconButton } from '../../ui/IconButton';
 import { Tooltip } from '../../ui/Tooltip';
 import { openCreateProject } from './project-dialogs';
-import { ADD_PROJECT_BUTTON_ID, ProjectItem } from './ProjectItem';
+import { ProjectItem } from './ProjectItem';
+import { ArchiveShortcut } from './ArchiveShortcut';
 import { useProjects } from './queries';
 import { useSidebarSelection } from './use-sidebar';
 
@@ -73,6 +74,7 @@ export function ProjectsSection() {
     <SidebarGroup
       id="projects"
       title="Projects"
+      hoverAction={<ArchiveShortcut to="/projects/archived" label="Archived projects" />}
       action={
         <Tooltip content={ADD_PROJECT_LABEL}>
           {(tooltip) => (
@@ -80,7 +82,6 @@ export function ProjectsSection() {
               disabled={reason !== null}
               title={reason ?? undefined}
               {...tooltip}
-              id={ADD_PROJECT_BUTTON_ID}
               icon="plus"
               label={ADD_PROJECT_LABEL}
               aria-haspopup="dialog"

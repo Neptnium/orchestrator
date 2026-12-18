@@ -3,8 +3,7 @@ import { cx } from '../../ui/cx';
 import { StatusDot } from '../../ui/StatusDot';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
 import { BoardCard } from './BoardCard';
-import { sessionCount, STAGE_EMPTY_TEXT, STAGE_HUES, stageLabel } from './board-state';
-import { EmptyColumn } from './EmptyColumn';
+import { sessionCount, STAGE_HUES, stageLabel } from './board-state';
 
 /** Placeholder cards per column while the board loads. */
 const LOADING_CARDS = 2;
@@ -38,24 +37,19 @@ export function columnCount(
 
 /** Props of {@link ColumnCards}. */
 export interface ColumnCardsProps {
-  /** The column's stage. */
-  stage: BoardStage;
   /** Cards to draw, or null while the board loads. */
   cards: readonly BoardCardData[] | null;
-  /** Whether a query filters the cards (an empty column then says "No matches"). */
-  searching: boolean;
-  /** The project (branch prefix, "+ Task"), or null until it loads. */
+  /** The project with its branch prefix, or null until it loads. */
   project: Project | null;
 }
 
 /**
- * The cards of a column, stacked 10px apart: placeholders while loading,
- * the empty state when there are none.
+ * The cards of a column, stacked 10px apart, with placeholders while loading.
  *
- * @param props - Stage, cards, search state, project.
- * @returns The list, the placeholders or the empty state.
+ * @param props - Cards and project.
+ * @returns The list, placeholders while loading, or null when empty.
  */
-export function ColumnCards({ stage, cards, searching, project }: ColumnCardsProps) {
+export function ColumnCards({ cards, project }: ColumnCardsProps) {
   if (cards === null) {
     return (
       <div aria-hidden className="flex flex-col gap-2.5">
@@ -65,15 +59,7 @@ export function ColumnCards({ stage, cards, searching, project }: ColumnCardsPro
       </div>
     );
   }
-  if (cards.length === 0) {
-    return (
-      <EmptyColumn
-        text={searching ? 'No matches' : STAGE_EMPTY_TEXT[stage]}
-        newTask={!searching && stage === 'building'}
-        project={project}
-      />
-    );
-  }
+  if (cards.length === 0) return null;
   return (
     <ul role="list" className="m-0 flex list-none flex-col gap-2.5 p-0">
       {cards.map((card) => (
@@ -87,6 +73,10 @@ export function ColumnCards({ stage, cards, searching, project }: ColumnCardsPro
 
 /** Props of {@link BoardColumn}. */
 export interface BoardColumnProps extends ColumnCardsProps {
+  /** The column's stage. */
+  stage: BoardStage;
+  /** Whether the count reflects an active search. */
+  searching: boolean;
   /** Cards in the column before the search. */
   total: number;
   /** Draw the hairline on its left (every column but the first). */
@@ -127,7 +117,7 @@ export function BoardColumn({
         </span>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        <ColumnCards stage={stage} cards={cards} searching={searching} project={project} />
+        <ColumnCards cards={cards} project={project} />
       </div>
     </section>
   );

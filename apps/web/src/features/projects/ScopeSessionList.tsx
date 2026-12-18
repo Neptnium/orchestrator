@@ -26,7 +26,7 @@ export interface ScopeSessionListProps {
   /** Rows indented under a project row. */
   nested?: boolean;
   /** Text when there is no session. */
-  emptyLabel: string;
+  emptyLabel?: string;
   /** Id of the list element (the project row's disclosure controls it). */
   listId?: string;
   /** Rows have pin and archive; false when the server cannot change sessions yet. */
@@ -71,6 +71,7 @@ export function ScopeSessionList({
     );
   }
   if (sessions.length === 0) {
+    if (emptyLabel === undefined) return null;
     return (
       <p id={listId} className={cx('m-0 py-1.5 pr-2.5 text-secondary text-ink-3', indent)}>
         {emptyLabel}

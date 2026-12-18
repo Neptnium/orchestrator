@@ -58,18 +58,18 @@ export function ConfirmDialog({
       onClose={onClose}
       title={title}
       initialFocusRef={cancelRef}
-      className="max-w-[440px]"
+      className="max-w-[440px] [&_button[aria-label=Close]]:hidden"
       dismissible={!pending}
     >
       <div className="flex flex-col gap-5">
-        <p className="m-0 text-ink-2">{description}</p>
+        <p className="m-0 text-ink-2 [overflow-wrap:anywhere]">{description}</p>
         {error !== null && (
           <p role="alert" className="m-0 text-secondary text-red">
             {errorMessage(error)}
           </p>
         )}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button ref={cancelRef} onClick={onClose} disabled={pending} className="h-10 px-3.5">
+          <Button ref={cancelRef} onClick={onClose} disabled={pending} className="min-h-10 px-3.5">
             {cancelLabel}
           </Button>
           <Button
@@ -78,8 +78,8 @@ export function ConfirmDialog({
             disabled={pending}
             className={
               destructive
-                ? 'h-10 border-transparent! bg-red! shadow-none! enabled:hover:brightness-110'
-                : 'h-10'
+                ? 'min-h-10 border-transparent! bg-red! shadow-none! enabled:hover:brightness-110'
+                : 'min-h-10'
             }
           >
             {pending ? pendingLabel : confirmLabel}

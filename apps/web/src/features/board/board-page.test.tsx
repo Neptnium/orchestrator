@@ -177,7 +177,7 @@ describe('board page', () => {
     typeInto(searchInput(), 'no matching session');
     const panel = document.querySelector('[role="tabpanel"]');
     expect(panel?.getAttribute('data-board-stage')).toBe('ready');
-    expect(panel?.textContent).toContain('No matches');
+    expect(panel?.textContent.trim()).toBe('');
 
     width = 960;
     act(() => reportWidth?.());
@@ -260,7 +260,7 @@ describe('board page', () => {
     ]);
     expect(cards()).toHaveLength(4);
     expect(column('Building').textContent).toContain('2 of 4');
-    expect(column('Ready').textContent).toContain('No matches');
+    expect(column('Ready').lastElementChild?.childElementCount).toBe(0);
     expect(statusText()).toContain('4 of 9 sessions match');
 
     click(button('Clear search'));
@@ -360,24 +360,22 @@ describe('board page', () => {
     expect(focused()).toBe(workerCard('elf-run'));
   });
 
-  it('shows the empty columns of a new project, with "+ Task" in Building', async () => {
+  it('leaves new project columns empty and starts tasks from the top bar', async () => {
     await renderApp({ route: boardPath(emptyProject.id) });
-    await waitFor(() => hasText('No sessions building'));
+    await waitFor(() => columnNames().includes('Building, 0 sessions'));
     expect(columnNames()).toEqual([
       'Building, 0 sessions',
       'Validating, 0 sessions',
       'In review, 0 sessions',
       'Ready, 0 sessions',
     ]);
-    expect(hasText('No sessions validating')).toBe(true);
-    expect(hasText('No sessions in review')).toBe(true);
-    expect(hasText('No sessions ready')).toBe(true);
-    const newTask = column('Building').querySelector<HTMLButtonElement>(
-      'button[aria-label="New task"]',
+    for (const stage of ['Building', 'Validating', 'In review', 'Ready']) {
+      expect(column(stage).lastElementChild?.childElementCount).toBe(0);
+    }
+    const newTask = await waitFor(() =>
+      document.querySelector<HTMLButtonElement>('header button[aria-label="New task"]:enabled'),
     );
-    expect(newTask).not.toBeNull();
-    expect(column('Ready').querySelector('button')).toBeNull();
-    click(newTask!);
+    click(newTask);
     // The project's "+ Task" dialog, for this project.
     const dialog = await waitFor(() =>
       document.querySelector('[role="dialog"][aria-modal="true"]'),
