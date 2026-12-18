@@ -5,6 +5,7 @@ import {
   AGENT_DRIVER_IDS,
   AGENT_DRIVER_LABELS,
 } from '@app/protocol';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentLogo } from '../src/components/AgentLogo';
 import { ModelPicker } from '../src/features/session/composer/ModelPicker';
@@ -13,9 +14,10 @@ import {
   connectedAgentChoices,
   searchModels,
 } from '../src/features/session/composer/catalog';
+import { sessionKeys } from '../src/features/session/queries';
 import { AgentBadge } from '../src/ui/AgentBadge';
 import { renderApp, typeInto, waitFor } from './app';
-import { allByRole, cleanup, click, focused, press, queryByRole, render } from './dom';
+import { allByRole, button, cleanup, click, press, queryByRole, render } from './dom';
 import { composerSessionBySlug } from './fixtures/v2/session/composer/data';
 import { disconnectedDrivers, drivers } from './fixtures/v2/session/composer/catalog';
 import { project } from './fixtures/v2/shared/project';
@@ -91,31 +93,30 @@ describe('chat provider availability', () => {
     ).toBe(false);
   });
 
-  it('offers one focused settings link with no connected providers', async () => {
+  it('keeps the running driver and its controls after the catalog stops offering it', async () => {
     const { detail } = composerSessionBySlug('composer-codex');
-    const app = await renderApp({
-      route: `/sessions/${detail.id}`,
-      mock: { driverCatalog: disconnectedDrivers },
-    });
-    const trigger = await waitFor(() =>
-      document.querySelector<HTMLButtonElement>('button[aria-label="Model: Connect an agent"]'),
-    );
+    const app = await renderApp({ route: `/sessions/${detail.id}` });
+    const triggerName = 'Model: Codex, GPT-6.2-Sol, effort Low';
+    const trigger = await waitFor(() => button(triggerName));
     press(trigger, 'ArrowDown');
-    const dialog = queryByRole('dialog');
-    const links = dialog?.querySelectorAll<HTMLAnchorElement>('a');
-    expect(links).toHaveLength(1);
-    const link = links![0]!;
-    expect(focused()).toBe(link);
-    expect(link.getAttribute('href')).toBe(AGENT_ACCOUNTS_SETTINGS_PAGE_PATH);
-    expect(dialog?.querySelector('[role="listbox"]')).toBeNull();
+    await waitFor(() => button('Claude Code'));
 
-    press(link, 'Escape');
-    expect(queryByRole('dialog')).toBeNull();
-    expect(focused()).toBe(trigger);
+    act(() => {
+      app.router.options.context.queryClient.setQueriesData(
+        { queryKey: sessionKeys.drivers },
+        disconnectedDrivers,
+      );
+    });
 
-    click(trigger);
-    click(queryByRole('dialog')!.querySelector('a')!);
-    await waitFor(() => app.router.state.location.pathname === AGENT_ACCOUNTS_SETTINGS_PAGE_PATH);
+    await waitFor(
+      () => queryByRole('dialog')?.querySelector('button[aria-label="Claude Code"]') === null,
+    );
+    expect(button(triggerName)).toBe(trigger);
+    expect(button('Codex').getAttribute('aria-pressed')).toBe('true');
+    expect(queryByRole('listbox')?.querySelector('[aria-selected="true"]')?.textContent).toBe(
+      'GPT-6.2-Sol',
+    );
+    expect(button('Effort: Low').disabled).toBe(false);
   });
 
   it('starts a new chat with the same connected fallback shown in the picker', async () => {
@@ -143,13 +144,10 @@ describe('chat provider availability', () => {
       await waitFor(() => document.querySelector<HTMLTextAreaElement>('main textarea')),
       'Review this project',
     );
-    const link = await waitFor(() =>
-      Array.from(
-        document.querySelectorAll<HTMLAnchorElement>(
-          `main a[href="${AGENT_ACCOUNTS_SETTINGS_PAGE_PATH}"]`,
-        ),
-      ).find((anchor) => anchor.textContent.trim() === 'Connect an agent'),
-    );
+    const selector = `main a[href="${AGENT_ACCOUNTS_SETTINGS_PAGE_PATH}"]`;
+    const link = await waitFor(() => document.querySelector<HTMLAnchorElement>(selector));
+    expect(document.querySelectorAll(selector)).toHaveLength(1);
+    expect(link.textContent.trim()).toBe('Connect an agent');
     expect(
       document.querySelector<HTMLButtonElement>('main button[aria-label="Send"]')?.disabled,
     ).toBe(true);

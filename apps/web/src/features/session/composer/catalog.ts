@@ -123,6 +123,8 @@ export interface AgentChoice {
   disabledReason: string | null;
   /** Whether the catalog offers this driver, when loaded. */
   available?: boolean;
+  /** Whether this is the driver fixed to the running session. */
+  lockedToSession?: boolean;
   /** Its models. */
   models: ModelList;
   /** Whether the driver needs an explicit model under policy. */
@@ -184,6 +186,7 @@ export function agentChoices({
       label: AGENT_DRIVER_LABELS[id],
       disabledReason,
       available: catalog.drivers === undefined ? undefined : (info?.available ?? false),
+      lockedToSession: id === lockedDriver,
       models: modelListFor(id, catalog, id === lockedDriver ? report : null),
       explicitModelRequired: info?.explicitModelRequired,
     };
@@ -192,11 +195,12 @@ export function agentChoices({
 
 /**
  * Hides unavailable drivers from a chat's provider row and model search.
+ * The running session's fixed driver can still use its reported models.
  * @param agents - Catalog choices, including the current driver while the catalog loads.
- * @returns Choices the catalog offers, in their original order.
+ * @returns Offered choices and the fixed driver, in their original order.
  */
 export function connectedAgentChoices(agents: readonly AgentChoice[]): AgentChoice[] {
-  return agents.filter((agent) => agent.available !== false);
+  return agents.filter((agent) => agent.lockedToSession === true || agent.available !== false);
 }
 
 /**

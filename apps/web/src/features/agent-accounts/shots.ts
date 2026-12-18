@@ -14,12 +14,12 @@ export default [
         waitFor: 'text=Anthropic API key',
       },
       {
-        name: 'composer-connect-agent',
+        name: 'composer-locked-driver',
         route: `/sessions/${composerSessionBySlug('composer-codex').detail.id}`,
         fullPage: false,
         mock: { driverCatalog: disconnectedDrivers },
-        clicks: ['button[aria-label="Model: Connect an agent"]'],
-        waitForAfter: `a[href="${AGENT_ACCOUNTS_SETTINGS_PAGE_PATH}"]`,
+        clicks: ['button[aria-label="Model: Codex, GPT-6.2-Sol, effort Low"]'],
+        waitForAfter: '[role="listbox"][aria-label="Models"]',
       },
       {
         name: 'new-chat-connect-agent',
