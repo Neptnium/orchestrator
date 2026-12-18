@@ -74,10 +74,10 @@ export function SetupPage() {
       >
         <div className="flex flex-col gap-1">
           <h1 id="setup-heading" className="m-0 text-title">
-            Create the admin account
+            Create the instance administrator account
           </h1>
           <p className="m-0 text-secondary text-ink-3">
-            This server has no account yet. The first one is its admin.
+            The first account on this server becomes the instance administrator.
           </p>
         </div>
         <form onSubmit={onSubmit} className="flex flex-col gap-4" aria-describedby="setup-error">

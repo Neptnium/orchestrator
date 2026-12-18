@@ -71,7 +71,10 @@ describe('first-run setup', () => {
     });
     expect(router.state.location.pathname).toBe('/setup');
     expect(document.title).toContain('Set up');
-    expect(hasText('Create the admin account')).toBe(true);
+    expect(hasText('Create the instance administrator account')).toBe(true);
+    expect(hasText('The first account on this server becomes the instance administrator.')).toBe(
+      true,
+    );
 
     submitSetup({ token: ` ${FIXTURE_SETUP_TOKEN}\n`, email: ' you@example.com ' });
     await waitFor(() => router.state.location.pathname === '/');
