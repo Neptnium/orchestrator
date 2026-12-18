@@ -95,12 +95,12 @@ export function activityWithSandbox(
     case 'wake_failed':
       return 'failed';
     case 'stopping':
-    case 'idle_stopping':
       return 'stopping';
     case 'provisioning':
     case 'starting':
     case 'waking':
       return activity === 'failed' ? 'failed' : 'starting';
+    case 'idle_stopping':
     case 'sleeping':
       return 'idle';
     case 'running':

@@ -323,11 +323,12 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
     }
     // Idle with a prompt queued: the worker goes on by itself.
     if (wait.reason === 'idle' && (await this.queuedSources(tx, worker.id)).length > 0) return null;
-    if (wait.reason === 'idle') {
+    if (wait.reason === 'idle' && sandbox.runner_capabilities.includes('worker.updates')) {
       const report = await tx
         .selectFrom('worker_reports')
         .select('id')
         .where('session_id', '=', worker.id)
+        .where('delivery_target_id', '=', parent.id)
         .where('state', 'in', ['done', 'blocked', 'needs_input', 'stuck'])
         .where(
           'seq',

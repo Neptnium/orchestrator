@@ -2138,6 +2138,32 @@ describe('in the timelines', () => {
 describe('explicit worker reports', () => {
   const updates = [...CAPABILITIES, 'worker.updates'];
 
+  it.each(['done', 'stuck', 'blocked', 'needs_input'] as const)(
+    'sends an idle notice after a %s report when the parent runner is older',
+    async (state) => {
+      const { lead } = await startOrchestrator();
+      const worker = await startWorker(await spawn(lead), updates);
+      const first = await worker.nextPrompt();
+      await worker.emit(
+        userMessage(first),
+        turnStarted('reported', first.commandId),
+        { type: 'worker.report', payload: { id: randomUUID(), state } },
+        turnCompleted('reported'),
+        {
+          type: 'worker.activity',
+          payload: {
+            state: state === 'blocked' || state === 'needs_input' ? 'waiting_input' : 'idle',
+          },
+        },
+      );
+      await server.app.get(WorkerWaitingService).sweep();
+      await settled();
+      expect(await notices(lead.sessionId)).toEqual([
+        expect.objectContaining({ kind: 'worker_waiting', reason: 'idle' }),
+      ]);
+    },
+  );
+
   it('queues an urgent report and wakes a sleeping orchestrator', async () => {
     const { lead } = await startOrchestrator({}, updates);
     const worker = await startWorker(await spawn(lead), updates);
@@ -2172,6 +2198,9 @@ describe('explicit worker reports', () => {
         ({ source }) => source?.kind === 'worker_report',
       ),
     ).toHaveLength(1);
+    await server.app.get(WorkerWaitingService).sweep();
+    await settled();
+    expect(await notices(lead.sessionId)).toEqual([]);
     await waitFor(async () => {
       await server.app.get(SandboxesService).monitorTick();
       const { sandbox } = await detailOf(lead.sessionId);

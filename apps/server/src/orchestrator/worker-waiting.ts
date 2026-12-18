@@ -111,14 +111,16 @@ export function foldWorkerWait(
     trackSessionPermissions(pendingPermissionIds, event);
     const status = nextSessionStatus(current.status, event.type, pendingPermissionIds.size > 0);
     const activity = nextSessionActivity(current.activity, status, event);
-    if (activity !== current.activity) {
+    const samePermissionWait = current.activity === 'needs_input' && activity === 'blocked';
+    // Keep the turn's idle fallback so delivery can check the parent's report capability.
+    const waitingAfterTurn =
+      current.activity === 'idle' && activity === 'needs_input' && event.type === 'worker.activity';
+    if (activity !== current.activity && !samePermissionWait && !waitingAfterTurn) {
       const reason =
         current.recovering && event.type === 'session.ready' && activity === 'idle'
           ? 'failed'
           : waitingReasonOf(activity, event);
-      if (activity !== 'blocked' || current.activity !== 'needs_input') {
-        entered = reason === null ? null : { reason, event };
-      }
+      entered = reason === null ? null : { reason, event };
     }
     const recovering =
       status === 'provisioning' && (current.recovering || event.type === 'session.recovering');
