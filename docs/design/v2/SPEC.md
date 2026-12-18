@@ -3,6 +3,7 @@
 This is the contract every V2 artboard follows. Copy the snippets; do not invent
 new colours, radii or font sizes. If something you need is missing, derive it
 from these tokens and say so in your report.
+See [Web design language](DESIGN-LANGUAGE.md) for the web token and primitive migration target.
 
 ## What we are designing
 
