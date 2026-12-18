@@ -155,14 +155,25 @@ function countersOf(row: CountedRow): UsageCounters {
   };
 }
 
+function compareTokens(a: UsageCounters, b: UsageCounters): number {
+  const difference = a.inputTokens + a.outputTokens - (b.inputTokens + b.outputTokens);
+  return difference > 0n ? 1 : difference < 0n ? -1 : 0;
+}
+
 /** Provider names of API key accounts. */
 const PROVIDER_LABELS = { anthropic: 'Anthropic API', openai: 'OpenAI API' } as const;
 
 /**
  * Builds the table rows of a tab from a report.
+ *
+ * @remarks
+ * Rows are ranked like the server's model and account rows: by date, then
+ * by tokens (input plus output), largest first. The API orders scope rows by
+ * label, which would hide a large consumer behind "Show all".
+ *
  * @param report - The report, already grouped for the tab.
  * @param tab - Selected tab.
- * @returns The rows, in the report's order.
+ * @returns The rows, by date then tokens.
  */
 export function usageItems(report: BudgetUsage, tab: UsageTab): UsageItem[] {
   if (tab === 'project' || tab === 'member') {
@@ -178,7 +189,8 @@ export function usageItems(report: BudgetUsage, tab: UsageTab): UsageItem[] {
         mono: false,
         counters: countersOf(row),
         plan: null,
-      }));
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date) || compareTokens(b.counters, a.counters));
   }
   const planned = new Set<string>();
   return report.breakdown.map((row) => {
