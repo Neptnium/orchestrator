@@ -34,7 +34,11 @@ const DEVICE_CODE = {
   userCode: 'ABCD-1234',
 };
 
-function tokenUsage(inputTokens: number, outputTokens: number) {
+function tokenUsage(
+  inputTokens: number,
+  outputTokens: number,
+  previous = { inputTokens: 0, outputTokens: 0 },
+) {
   const breakdown = (inputTokens: number, outputTokens: number) => ({
     inputTokens,
     outputTokens,
@@ -45,7 +49,7 @@ function tokenUsage(inputTokens: number, outputTokens: number) {
   });
   return {
     last: breakdown(inputTokens, outputTokens),
-    total: breakdown(inputTokens + 2_000, outputTokens + 300),
+    total: breakdown(inputTokens + previous.inputTokens, outputTokens + previous.outputTokens),
     modelContextWindow: 256_000,
   };
 }
@@ -287,6 +291,7 @@ async function runTurn(
     onFatal?: DriverSessionContext['onFatal'];
     emit?: DriverSessionContext['emit'];
     browserInstructions?: string;
+    conversation?: DriverSessionContext['conversation'];
     mcp?: DriverSessionContext['mcp'];
     attachments?: readonly DriverAttachment[];
   } = {},
@@ -303,6 +308,7 @@ async function runTurn(
     workdir: '/w',
     log: createLogger('silent'),
     browserInstructions: options.browserInstructions,
+    conversation: options.conversation,
     mcp: options.mcp,
     onFatal: options.onFatal,
     emit: options.emit,
@@ -914,11 +920,6 @@ describe('CodexDriver (app-server, scripted)', () => {
       server.notify('thread/tokenUsage/updated', {
         threadId,
         turnId,
-        tokenUsage: tokenUsage(5, 2),
-      });
-      server.notify('thread/tokenUsage/updated', {
-        threadId,
-        turnId,
         tokenUsage: { ...tokenUsage(14, 3), last: { inputTokens: '14', outputTokens: 3 } },
       });
       server.notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } });
@@ -930,6 +931,47 @@ describe('CodexDriver (app-server, scripted)', () => {
       await run.session.close();
     }
   });
+
+  it.each([
+    { thread: 'new', method: 'thread/start', inputTokens: 0, outputTokens: 0 },
+    { thread: 'resumed', method: 'thread/resume', inputTokens: 2_000, outputTokens: 300 },
+  ])(
+    'counts both responses once on a $thread thread',
+    async ({ method, inputTokens, outputTokens }) => {
+      const server = new FakeAppServer();
+      const first = tokenUsage(5, 2, { inputTokens, outputTokens });
+      const second = tokenUsage(14, 3, first.total);
+      server.turnScript = (reply) => {
+        const threadId = 'thr-1';
+        const turnId = 'turn-1';
+        reply({ turn: { id: turnId, status: 'inProgress', items: [] } });
+        for (const tokenUsage of [first, second, second, first]) {
+          server.notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage });
+        }
+        server.notify('thread/tokenUsage/updated', {
+          threadId,
+          turnId,
+          tokenUsage: { ...second, total: { inputTokens: -1, outputTokens: 5 } },
+        });
+        server.notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } });
+      };
+      const run = await runTurn(server, () => Promise.reject(new Error('unused')), undefined, {
+        conversation:
+          method === 'thread/resume'
+            ? { id: 'thr-1', directory: dataDir, saveId: () => Promise.resolve() }
+            : undefined,
+      });
+      try {
+        expect(server.received.some((message) => message.method === method)).toBe(true);
+        await expect(run.result).resolves.toEqual({
+          stopReason: 'end_turn',
+          usage: { inputTokens: 19, outputTokens: 5 },
+        });
+      } finally {
+        await run.session.close();
+      }
+    },
+  );
 
   it('interrupts the turn on cancel and discards its usage', async () => {
     const server = new FakeAppServer('slow');
@@ -1066,7 +1108,10 @@ describe('CodexDriver (app-server, scripted)', () => {
         itemId: false,
       });
       delta(current, 'current turn');
-      server.notify('thread/tokenUsage/updated', { ...current, tokenUsage: tokenUsage(14, 3) });
+      server.notify('thread/tokenUsage/updated', {
+        ...current,
+        tokenUsage: tokenUsage(14, 3, { inputTokens: 5, outputTokens: 2 }),
+      });
       server.notify('thread/tokenUsage/updated', { ...stale, tokenUsage: tokenUsage(60, 10) });
       server.notify('thread/tokenUsage/updated', {
         ...current,
@@ -1079,7 +1124,7 @@ describe('CodexDriver (app-server, scripted)', () => {
     try {
       await expect(run.result).resolves.toEqual({
         stopReason: 'end_turn',
-        usage: { inputTokens: 14, outputTokens: 3 },
+        usage: { inputTokens: 19, outputTokens: 5 },
       });
       await expect(staleApproval).resolves.toEqual({ decision: 'cancel' });
       await expect(malformedApproval).resolves.toMatchObject({ code: -32602 });

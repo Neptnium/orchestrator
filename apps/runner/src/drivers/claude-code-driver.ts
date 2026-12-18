@@ -1293,13 +1293,14 @@ const ClaudePromptUsage = z.object({
   outputTokens: TokenCount,
   cachedReadTokens: TokenCount.nullish(),
   cachedWriteTokens: TokenCount.nullish(),
-  totalTokens: TokenCount,
 });
 
 /**
- * Reads the adapter's per-prompt usage. Cache reads and cache creation count
- * as input because Claude bills them as input and reports them separately
- * from uncached input. Cancelled turns skip this tally.
+ * Reads the explicit per-prompt counters. Adapter 0.117.0 computes
+ * `totalTokens` by summing uncached input, output, cache reads and cache
+ * creation. The individual counters are authoritative for this projection.
+ * Cache reads and creation count as input because Claude bills both as
+ * input. Cancelled turns skip this tally.
  * @param usage - Usage from the ACP prompt response.
  * @returns The token counts, or null when the tally is missing or invalid.
  */
@@ -1309,9 +1310,7 @@ function parseClaudeUsage(usage: unknown): TurnResult['usage'] {
   const { outputTokens } = tally;
   const inputTokens =
     tally.inputTokens + (tally.cachedReadTokens ?? 0) + (tally.cachedWriteTokens ?? 0);
-  // The SDK drops invalid optional counters. Check the adapter's sum as well.
-  if (inputTokens + outputTokens !== tally.totalTokens) return null;
-  return { inputTokens, outputTokens };
+  return Number.isSafeInteger(inputTokens) ? { inputTokens, outputTokens } : null;
 }
 
 function errorText(error: unknown): string {

@@ -1072,9 +1072,9 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       expected: null,
     },
     {
-      name: 'ignores malformed cache usage',
-      usage: { inputTokens: 200, outputTokens: 31, cachedReadTokens: '40', totalTokens: 271 },
-      expected: null,
+      name: 'keeps the explicit counts when the total differs',
+      usage: { inputTokens: 200, outputTokens: 31, cachedReadTokens: 40, totalTokens: 231 },
+      expected: { inputTokens: 240, outputTokens: 31 },
     },
   ])('$name in a prompt response', async ({ usage, expected }) => {
     const agent = scriptedAgent({ promptUsage: usage });
