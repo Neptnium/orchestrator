@@ -37,7 +37,7 @@ dim a label (opacity is for state: disabled, pending, dragged).
 Further rules from the reference that we follow by review:
 
 - Text has three strengths: `ink` (foreground), `ink-2` (muted), `ink-3`
-  (passive, at least 4.5:1 on the canvas and on cards). `ink-4` is for
+  (passive, at least 4.5:1 on every surface, dialogs included). `ink-4` is for
   disabled and decorative marks only. Never dim text with opacity.
 - Colour is semantic and rare: status hues mark state, the accent marks the
   primary action, a selected state or progress. Never colour as the only
@@ -87,7 +87,7 @@ manifest reads `--color-ground`).
 | `input-stroke` | `#72757d` | `#888785` | `#82817f` | ours: 3:1 field boundary on the field fill over any surface, dialogs included |
 | `ink` | `#ececef` | `#f6f5f4` | `#121111` | `--foreground` |
 | `ink-2` | `#b9bcc4` | `#a9a7a6` | `#5f5d5c` | `--muted-foreground` |
-| `ink-3` | `#8d919a` | `#939290` | `#6a6967` | `--color-text-passive`, raised to 4.5:1 on cards |
+| `ink-3` | `#8d919a` | `#9c9b99` | `#6a6967` | `--color-text-passive`, raised to 4.5:1 on cards, menus and dialogs |
 | `ink-4` | `#6c7079` | `#646361` | `#a6a4a2` | disabled only |
 | `accent` (new) | — (`ink` was the fill) | `#e0dfde` | `#201f1e` | `--primary` |
 | `on-light` | `#111214` | `#1c1b1a` | `#fbfaf9` | `--primary-foreground` (ink on the accent) |
@@ -112,7 +112,7 @@ manifest reads `--color-ground`).
 | `orange` = `caution` = `status-in-review` | `#f2a43a` | `#f59e0b` | `#ad4f09` | review, waiting on the user |
 | `green` = `success` = `status-ready` | `#45d08f` | `#4ade80` | `#137a3a` | ready, approved |
 | `red` = `destructive` | `#f26d6d` | `#ff6f5c` | `#9d0006` | failure, danger, error text |
-| `destructive-fill` (new) | — | `#fb4934` | `#9d0006` | the danger button's fill |
+| `destructive-fill` (new) | — | `#cc241d` | `#9d0006` | the danger button's fill (white label 4.5:1 at rest, hover, press) |
 | `violet` = `status-merged` | `#a58bff` | `#c084fc` | `#9333ea` | the orchestrator's identity, merged |
 | `warning` = `status-needs-you` (new) | — | `#f57455` | `#b33e2b` | needs a human |
 
@@ -121,7 +121,8 @@ dialogs in both themes (`apps/web/test/theme-contrast.test.ts`), so some
 differ from the reference: dark red and warning are lighter than its
 `#fb4934` / `#f06445` (3.8:1 on a dialog), and light orange and green are
 deeper than its `#d97706` / `#16a34a` (about 3:1 on the light canvas). The
-danger button keeps the reference red as its fill (`destructive-fill`).
+danger button's fill is Gruvbox's neutral red `#cc241d`, one step deeper than
+the reference's `#fb4934`, which gives its white label only 3.4:1.
 
 ### Elevation
 

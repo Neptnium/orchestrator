@@ -158,7 +158,7 @@ on every root. Mono (Geist Mono) via `class="mono"`. Tabular figures via
 | line-strong | `rgba(255,255,255,.12)` | card borders on hover |
 | ink | `#f6f5f4` | primary text (foreground) |
 | ink-2 | `#a9a7a6` | secondary text (muted) |
-| ink-3 | `#939290` | passive: counts, times, labels (4.5:1 on cards) |
+| ink-3 | `#9c9b99` | passive: counts, times, labels (4.5:1 on every surface, dialogs included) |
 | ink-4 | `#646361` | disabled and decoration only, never needed text |
 | accent | `#e0dfde` with `on-light` `#1c1b1a` | the primary button, on switches, count badges |
 | code ink | `#66a4de` on `rgba(51,138,211,.16)` | inline code chips |
@@ -174,8 +174,8 @@ Status colours (dot, label text and spinner use the same hue):
 | Validating, Fixing CI failures | pink `#e58bb5` |
 | In review, Awaiting review, Needs your input | orange `#f59e0b` |
 | Ready, Approved, Checks passing | green `#4ade80` |
-| Failed, Not mergeable, deletions | red `#ff6f5c` (danger button fill `#fb4934`) |
-| Idle | ink-3 `#939290` (hollow circle) |
+| Failed, Not mergeable, deletions | red `#ff6f5c` (danger button fill `#cc241d`) |
+| Idle | ink-3 `#9c9b99` (hollow circle) |
 | Orchestrator (its own identity) | violet `#c084fc` |
 | additions | green `#4ade80` |
 

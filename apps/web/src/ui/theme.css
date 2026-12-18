@@ -46,7 +46,7 @@
   /* Ink: three reading strengths (foreground, muted, passive) and disabled. */
   --color-ink: #f6f5f4;
   --color-ink-2: #a9a7a6;
-  --color-ink-3: #939290;
+  --color-ink-3: #9c9b99;
   /* Disabled and decorative marks only: never text a person has to read. */
   --color-ink-4: #646361;
   --color-code-ink: #66a4de;
@@ -80,8 +80,10 @@
   --color-warning: #f57455;
   --color-caution: var(--color-orange);
   --color-destructive: var(--color-red);
-  /* The danger button's fill (upstream's Gruvbox red); text uses `red`. */
-  --color-destructive-fill: #fb4934;
+  /* The danger button's fill: Gruvbox's neutral red, one step deeper than
+     upstream's #fb4934 so its white label holds 4.5:1 at rest, hovered and
+     pressed. Text uses `red`. */
+  --color-destructive-fill: #cc241d;
   --color-status-working: var(--color-blue);
   --color-status-needs-you: var(--color-warning);
   --color-status-validating: var(--color-pink);

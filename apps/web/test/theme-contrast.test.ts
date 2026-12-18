@@ -2,8 +2,10 @@
  * Contrast of the theme tokens (apps/web/src/ui/theme.css), in both themes:
  * a form field's resting stroke holds 3:1 against the field's translucent
  * fill composited over every surface a field sits on (WCAG 1.4.11), and
- * passive text and status-hue text (labels, error messages) hold 4.5:1 on
- * every surface they are written on, dialogs included (WCAG 1.4.3).
+ * secondary and passive text and status-hue text (labels, error messages)
+ * hold 4.5:1 on every surface they are written on, dialogs included, and the
+ * danger button's label holds 4.5:1 on its fill at rest, hovered and pressed
+ * (WCAG 1.4.3).
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -58,6 +60,41 @@ function over(top: Rgba, bottom: Rgba): Rgba {
 }
 
 /**
+ * sRGB channel (0–1) to linear light.
+ *
+ * @param x - Gamma-encoded channel.
+ * @returns Linear channel.
+ */
+function linear(x: number): number {
+  return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+}
+
+/**
+ * `color-mix(in oklab, colour, #000 share)`: how `v2-raised` deepens a fill
+ * on hover (7%) and press (14%). Mixing with black in Oklab scales L, a and b.
+ *
+ * @param c - Opaque colour.
+ * @param share - Share of black, 0–1.
+ * @returns The mixed colour.
+ */
+function darken(c: Rgba, share: number): Rgba {
+  const [r, g, b] = c.slice(0, 3).map((v) => linear(v / 255)) as [number, number, number];
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) * (1 - share);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) * (1 - share);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) * (1 - share);
+  const [l3, m3, s3] = [l ** 3, m ** 3, s ** 3];
+  const rgb = [
+    4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+    -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+    -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3,
+  ].map((x) => {
+    const v = Math.min(1, Math.max(0, x));
+    return 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+  });
+  return [rgb[0]!, rgb[1]!, rgb[2]!, 1];
+}
+
+/**
  * WCAG contrast ratio of two opaque colours.
  *
  * @param a - First colour.
@@ -66,10 +103,7 @@ function over(top: Rgba, bottom: Rgba): Rgba {
  */
 function contrast(a: Rgba, b: Rgba): number {
   const luminance = (c: Rgba): number => {
-    const [r, g, bl] = c.slice(0, 3).map((v) => {
-      const x = v / 255;
-      return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
-    }) as [number, number, number];
+    const [r, g, bl] = c.slice(0, 3).map((v) => linear(v / 255)) as [number, number, number];
     return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
   };
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
@@ -110,8 +144,20 @@ describe.each(Object.entries(THEMES))('%s theme', (_name, theme) => {
     expect(contrast(token(theme, 'input-stroke'), fill)).toBeGreaterThanOrEqual(3);
   });
 
-  it.each(['panel', 'surface'])('keeps passive text at 4.5:1 on %s', (ground) => {
-    expect(contrast(token(theme, 'ink-3'), token(theme, ground))).toBeGreaterThanOrEqual(4.5);
+  it.each(['ink-2', 'ink-3'].flatMap((ink) => TEXT_GROUNDS.map((ground) => [ink, ground])))(
+    'keeps %s text at 4.5:1 on %s',
+    (ink, ground) => {
+      expect(contrast(token(theme, ink), token(theme, ground))).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  it.each([
+    ['at rest', 0],
+    ['hovered', 0.07],
+    ['pressed', 0.14],
+  ])('keeps the danger button label at 4.5:1 %s', (_state, share) => {
+    const fill = darken(token(theme, 'destructive-fill'), share);
+    expect(contrast(token(theme, 'on-destructive'), fill)).toBeGreaterThanOrEqual(4.5);
   });
 
   it.each(TEXT_HUES.flatMap((hue) => TEXT_GROUNDS.map((ground) => [hue, ground])))(
