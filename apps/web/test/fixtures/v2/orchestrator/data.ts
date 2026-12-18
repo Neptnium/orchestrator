@@ -16,6 +16,7 @@ import {
 import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from '../shared/ids.ts';
 import { project } from '../shared/project.ts';
 import { workerBySlug, type V2WorkerFixture } from '../shared/sessions.ts';
+import { reportFixtures } from '../shared/worker-reports.ts';
 
 /*
  * The cctf-2 orchestrator (V2OrchestratorHome.html, V2OrchestratorChat.html)
@@ -498,6 +499,7 @@ export const messagedWorkerSession: OrchestratorSessionFixture = fixtureSession(
   createdMinutes: FIXTURE_NOW_MINUTES - 45,
   summary: {
     parentSessionId: ORCHESTRATOR_SESSION_ID,
+    latestWorkerReport: reportFixtures.find(({ state }) => state === 'waiting'),
     branch: workerBySlug('speed-trap').summary.branch,
     pullRequest: workerBySlug('speed-trap').summary.pullRequest,
   },

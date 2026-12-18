@@ -55,6 +55,7 @@ import { WorkerWaitingService } from '../src/orchestrator/worker-waiting.service
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
 import { SessionsService } from '../src/sessions/sessions.service.js';
+import { WorkerReportsService } from '../src/worker-reports/worker-reports.service.js';
 import type { RunningServer } from '../src/server.js';
 import { exhaustProjectBudget } from './budget-fixtures.js';
 import {
@@ -885,7 +886,9 @@ describe('orchestrator tools', () => {
     // What the agent needs to follow a worker, and nothing about the
     // sandbox, the repository's address or the owner.
     expect(Object.keys(listed.workers[0] ?? {}).sort()).toEqual(
-      Object.keys(OrchestratorWorkerSchema.shape).sort(),
+      Object.keys(OrchestratorWorkerSchema.shape)
+        .filter((key) => key !== 'latestWorkerReport')
+        .sort(),
     );
 
     const all = okOf(await lead.ask({ op: 'list_workers', includeArchived: true }), 'list_workers');
@@ -2129,6 +2132,123 @@ describe('in the timelines', () => {
     expect((await api.request('DELETE', `/api/sessions/${ids[2] ?? ''}`)).status).toBe(204);
     expect((await api.request('GET', `/api/sessions/${ids[2] ?? ''}`)).status).toBe(404);
     expect(spawnedWorkerStatus(null).label).toBe('Removed');
+  });
+});
+
+describe('explicit worker reports', () => {
+  const updates = [...CAPABILITIES, 'worker.updates'];
+
+  it('stores the frame and timeline event once and queues one settled batch on concurrent sweeps', async () => {
+    const { lead } = await startOrchestrator({}, updates);
+    const first = await spawn(lead, { title: 'First reporter' });
+    const second = await spawn(lead, { title: 'Second reporter' });
+    const reporter = await startWorker(first, updates);
+    const sibling = await startWorker(second, updates);
+    const firstPrompt = await reporter.nextPrompt();
+    const secondPrompt = await sibling.nextPrompt();
+    await reporter.emit(userMessage(firstPrompt), turnStarted('first', firstPrompt.commandId));
+    await sibling.emit(userMessage(secondPrompt), turnStarted('second', secondPrompt.commandId));
+
+    const event = {
+      seq: reporter.lastSeq + 1,
+      ts: new Date().toISOString(),
+      type: 'worker.report',
+      payload: { id: randomUUID(), state: 'done', note: 'Verified the first task' },
+    } as const;
+    const frame = { type: 'worker.update', sessionId: first.sessionId, event } as const;
+    reporter.runner.send(frame);
+    reporter.runner.send(frame);
+    await waitFor(
+      async () => ((await detailOf(first.sessionId)).lastSeq >= event.seq ? true : undefined),
+      'report stored',
+    );
+    const details = await detailOf(first.sessionId);
+    expect(details.latestWorkerReport).toMatchObject(event.payload);
+    const listed = okOf(
+      await lead.ask({ op: 'list_workers', includeArchived: false }),
+      'list_workers',
+    );
+    expect(
+      listed.workers.find(({ sessionId }) => sessionId === first.sessionId)?.latestWorkerReport,
+    ).toMatchObject(event.payload);
+    const rows = await db
+      .selectFrom('session_events')
+      .select('seq')
+      .where('session_id', '=', first.sessionId)
+      .where('type', '=', 'worker.report')
+      .execute();
+    expect(rows).toEqual([{ seq: event.seq }]);
+    await db
+      .updateTable('worker_reports')
+      .set({ created_at: new Date(Date.now() - 20_000) })
+      .where('session_id', '=', first.sessionId)
+      .execute();
+    const delivery = server.app.get(WorkerReportsService);
+    await delivery.sweep();
+    expect(
+      (await promptCommands(lead.sessionId)).filter(
+        ({ source }) => source?.kind === 'worker_report',
+      ),
+    ).toEqual([]);
+
+    const secondReport = {
+      id: randomUUID(),
+      state: 'done',
+      note: 'Verified the second task',
+    } as const;
+    await sibling.emit({ type: 'worker.report', payload: secondReport });
+    await db
+      .updateTable('worker_reports')
+      .set({ created_at: new Date(Date.now() - 20_000) })
+      .where('session_id', 'in', [first.sessionId, second.sessionId])
+      .execute();
+    await Promise.all([delivery.sweep(), delivery.sweep()]);
+    const batch = (await promptCommands(lead.sessionId)).filter(
+      ({ source }) => source?.kind === 'worker_report',
+    );
+    expect(batch).toHaveLength(1);
+    expect(batch[0]?.text).toContain(event.payload.note);
+    expect(batch[0]?.text).toContain(secondReport.note);
+    const delivered = await db
+      .selectFrom('worker_reports')
+      .select(['delivery_id', 'delivered_at'])
+      .where('session_id', 'in', [first.sessionId, second.sessionId])
+      .execute();
+    expect(delivered).toHaveLength(2);
+    expect(new Set(delivered.map(({ delivery_id }) => delivery_id))).toEqual(
+      new Set([
+        batch[0]?.source?.kind === 'worker_report' ? batch[0].source.deliveryId : undefined,
+      ]),
+    );
+    expect(delivered.every(({ delivered_at }) => delivered_at !== null)).toBe(true);
+  });
+
+  it('overrides a sticky approval block when the runner is stale or disconnected', async () => {
+    const { lead } = await startOrchestrator({}, updates);
+    const worker = await spawn(lead);
+    const attached = await startWorker(worker, updates);
+    const first = await attached.nextPrompt();
+    await attached.emit(
+      userMessage(first),
+      turnStarted('run', first.commandId),
+      permissionRequested('run', 'approval'),
+      { type: 'worker.activity', payload: { state: 'blocked' } },
+    );
+    const detail = await detailOf(worker.sessionId);
+    expect(detail.activity).toBe('blocked');
+    await db
+      .updateTable('sandboxes')
+      .set({ runner_last_seen_at: new Date(Date.now() - 60_000) })
+      .where('id', '=', detail.sandboxId!)
+      .execute();
+    expect((await detailOf(worker.sessionId)).activity).toBe('disconnected');
+    await attached.runner.close();
+    await waitFor(
+      async () =>
+        (await detailOf(worker.sessionId)).sandbox?.runnerConnected === false ? true : undefined,
+      'runner disconnected',
+    );
+    expect((await detailOf(worker.sessionId)).activity).toBe('disconnected');
   });
 });
 

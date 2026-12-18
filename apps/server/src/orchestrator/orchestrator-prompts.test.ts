@@ -30,12 +30,12 @@ import {
 const id = '01900000-0000-7000-8000-000000002e71';
 
 describe('orchestrator prompt sources', () => {
-  it('needs the capability for the two orchestrator sources only', () => {
+  it('needs the capability for orchestrator sources only', () => {
     expect(RUNNER_CAPABILITIES).toContain(ORCHESTRATOR_PROMPTS_CAPABILITY);
     const needing = PROMPT_SOURCE_KINDS.filter((kind) =>
       isOrchestratorPromptSource({ kind } as PromptSource),
     );
-    expect(needing).toEqual(['orchestrator', 'worker_waiting']);
+    expect(needing).toEqual(['orchestrator', 'worker_waiting', 'worker_report']);
     // A prompt the user typed has no source.
     expect(isOrchestratorPromptSource(undefined)).toBe(false);
   });

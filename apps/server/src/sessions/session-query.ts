@@ -2,8 +2,10 @@ import { sql } from 'kysely';
 import { sessionWriteAccess } from '../organizations/resource-membership.js';
 import type { DbOrTx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
+import type { SandboxStatus } from '@app/protocol';
 import type { PullRequestSummaryColumns } from '../pull-requests/pull-request-mapping.js';
 import { handoffBarrier } from './handoff/fence.js';
+import type { WorkerReportRow } from '../worker-reports/worker-report-store.js';
 
 /**
  * A row read by {@link selectSessions}: everything `toSessionSummary` needs.
@@ -13,7 +15,20 @@ import { handoffBarrier } from './handoff/fence.js';
  * that the summary and the board read (`pr_*`, null when it has none).
  */
 export type SessionSummaryRow = SessionRow &
-  PullRequestSummaryColumns & { can_write?: boolean | null; handoff_pending?: boolean };
+  PullRequestSummaryColumns & {
+    can_write?: boolean | null;
+    handoff_pending?: boolean;
+    activity_sandbox_status: SandboxStatus | null;
+    activity_runner_connected: boolean | null;
+    activity_runner_seen_at: Date | null;
+    activity_sandbox_updated_at: Date | null;
+    report_id: WorkerReportRow['id'] | null;
+    report_state: WorkerReportRow['state'] | null;
+    report_note: WorkerReportRow['note'];
+    report_pr_url: WorkerReportRow['pr_url'];
+    report_waiting_for_ms: WorkerReportRow['waiting_for_ms'];
+    report_created_at: WorkerReportRow['created_at'] | null;
+  };
 
 /**
  * Starts a read of sessions that become `SessionSummary` or `SessionDetail`
@@ -35,6 +50,18 @@ export function selectSessions(db: DbOrTx, viewerId?: string) {
   return db
     .selectFrom('sessions')
     .leftJoin('pull_requests as pr', 'pr.session_id', 'sessions.id')
+    .leftJoin('sandboxes as activity_sandbox', 'activity_sandbox.id', 'sessions.sandbox_id')
+    .leftJoinLateral(
+      (eb) =>
+        eb
+          .selectFrom('worker_reports')
+          .selectAll()
+          .whereRef('worker_reports.session_id', '=', 'sessions.id')
+          .orderBy('worker_reports.seq', 'desc')
+          .limit(1)
+          .as('worker_report'),
+      (join) => join.onTrue(),
+    )
     .selectAll('sessions')
     .select([
       'pr.number as pr_number',
@@ -44,6 +71,15 @@ export function selectSessions(db: DbOrTx, viewerId?: string) {
       'pr.review_state as pr_review_state',
       'pr.mergeability as pr_mergeability',
       'pr.auto_fix_in_progress as pr_auto_fix_in_progress',
+      'activity_sandbox.status as activity_sandbox_status',
+      'activity_sandbox.runner_connected as activity_runner_connected',
+      'activity_sandbox.runner_last_seen_at as activity_runner_seen_at',
+      'activity_sandbox.updated_at as activity_sandbox_updated_at',
+      'worker_report.id as report_id',
+      'worker_report.note as report_note',
+      'worker_report.pr_url as report_pr_url',
+      'worker_report.waiting_for_ms as report_waiting_for_ms',
+      'worker_report.created_at as report_created_at',
     ])
     .select((eb) => [
       (viewerId === undefined ? sql<boolean | null>`null` : sessionWriteAccess(viewerId)).as(
@@ -53,5 +89,6 @@ export function selectSessions(db: DbOrTx, viewerId?: string) {
         .exists(handoffBarrier(db, eb.ref('sessions.id')).select('id'))
         .$castTo<boolean>()
         .as('handoff_pending'),
+      sql<WorkerReportRow['state'] | null>`worker_report.state`.as('report_state'),
     ]);
 }

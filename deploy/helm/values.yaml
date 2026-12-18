@@ -44,6 +44,9 @@ sandbox:
   # Override the release's sandbox images. Set image when using the source chart.
   image: ''
   agentsImage: ''
+  # "auto" uses the configured agents and default sandbox images. Set a
+  # comma-separated allowlist when using an older or custom runner image.
+  orchestratorPromptRunnerImages: auto
   # Defaults to the release namespace. Create a separate namespace before installing.
   namespace: ''
   # Defaults to a stable id derived from the release name and namespace.

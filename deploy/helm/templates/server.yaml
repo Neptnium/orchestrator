@@ -151,6 +151,8 @@ spec:
             - name: ORCH_SANDBOX_AGENTS_IMAGE
               value: {{ . | quote }}
             {{- end }}
+            - name: ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES
+              value: {{ .Values.sandbox.orchestratorPromptRunnerImages | quote }}
             - name: ORCH_SANDBOX_CPUS
               value: {{ .Values.sandbox.cpus | toString | quote }}
             - name: ORCH_SANDBOX_MEMORY_MB

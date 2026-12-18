@@ -189,6 +189,9 @@
         "image": {
           "type": "string"
         },
+        "orchestratorPromptRunnerImages": {
+          "type": "string"
+        },
         "agentsImage": {
           "type": "string"
         },

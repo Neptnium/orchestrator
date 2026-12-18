@@ -8,6 +8,7 @@ import { AGENT_LABELS } from '../../ui/agents';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
+import { WorkerReportDetails } from '../session/panels/info/WorkerReport';
 import { formatCardAge, shortBranchName } from './board-format';
 import { boardStatePresentation } from './board-state';
 import { BoardStateIcon } from './BoardStateIcon';
@@ -55,15 +56,15 @@ export interface BoardCardProps {
 /**
  * A session on the board (SPEC.md "Board card"): agent badge and title (two
  * lines at most), branch, pull request number, then the state in its hue
- * and the last activity. The whole card links to the session.
+ * and the last activity. The main card links to the session and its report
+ * footer can link to the pull request.
  *
  * @remarks
  * The link's accessible name is the title; the state, pull request, branch,
- * agent and time are its description. The pull request number is text, not
- * a link: a link cannot hold another.
+ * agent and time are its description.
  *
  * @param props - Card and branch prefix.
- * @returns The card link.
+ * @returns The card and any latest report.
  */
 export function BoardCard({ card, branchPrefix }: BoardCardProps) {
   const id = useId();
@@ -84,57 +85,64 @@ export function BoardCard({ card, branchPrefix }: BoardCardProps) {
     ids.time,
   ];
   return (
-    <Link
-      to="/sessions/$sessionId"
-      params={{ sessionId: card.sessionId }}
-      // CARD_ATTRIBUTE and CARD_SESSION_ATTRIBUTE (board-focus.ts).
-      data-board-card=""
-      data-session-id={card.sessionId}
-      aria-labelledby={ids.title}
-      aria-describedby={described.filter((part) => part !== null).join(' ')}
-      className="block overflow-hidden rounded-card border border-line bg-surface text-ink transition-colors hover:border-line-strong motion-reduce:transition-none"
-    >
-      <div className="flex flex-col gap-2.5 px-4 py-3.5">
-        <div className="flex items-start gap-2.5">
-          <AgentBadge agent={card.driver} size={22} decorative />
-          <span id={ids.agent} className="sr-only">
-            {AGENT_LABELS[card.driver]}
-          </span>
-          <span
-            id={ids.title}
-            className="line-clamp-2 min-w-0 flex-1 text-ui font-semibold [overflow-wrap:anywhere]"
-          >
-            {card.title}
-          </span>
+    <div className="rounded-card border border-line bg-surface transition-colors hover:border-line-strong motion-reduce:transition-none">
+      <Link
+        to="/sessions/$sessionId"
+        params={{ sessionId: card.sessionId }}
+        // CARD_ATTRIBUTE and CARD_SESSION_ATTRIBUTE (board-focus.ts).
+        data-board-card=""
+        data-session-id={card.sessionId}
+        aria-labelledby={ids.title}
+        aria-describedby={described.filter((part) => part !== null).join(' ')}
+        className="block rounded-card text-ink"
+      >
+        <div className="flex flex-col gap-2.5 px-4 py-3.5">
+          <div className="flex items-start gap-2.5">
+            <AgentBadge agent={card.driver} size={22} decorative />
+            <span id={ids.agent} className="sr-only">
+              {AGENT_LABELS[card.driver]}
+            </span>
+            <span
+              id={ids.title}
+              className="line-clamp-2 min-w-0 flex-1 text-ui font-semibold [overflow-wrap:anywhere]"
+            >
+              {card.title}
+            </span>
+          </div>
+          {card.branch !== null && (
+            <div className="flex min-w-0 items-center gap-2 text-ink-3">
+              <Icon name="branch" size={14} className="flex-none" />
+              <span id={ids.branch} title={card.branch} className="mono clip text-code">
+                <span className="sr-only">Branch </span>
+                {shortBranchName(card.branch, branchPrefix)}
+              </span>
+            </div>
+          )}
+          {card.pullRequest !== null && (
+            <div className="flex h-5 items-center gap-2">
+              <Icon name="pull-request" className="flex-none text-green" />
+              <span id={ids.pr} className="num text-ui font-medium">
+                <span className="sr-only">Pull request </span>#{card.pullRequest.number}
+              </span>
+            </div>
+          )}
         </div>
-        {card.branch !== null && (
-          <div className="flex min-w-0 items-center gap-2 text-ink-3">
-            <Icon name="branch" size={14} className="flex-none" />
-            <span id={ids.branch} title={card.branch} className="mono clip text-code">
-              <span className="sr-only">Branch </span>
-              {shortBranchName(card.branch, branchPrefix)}
-            </span>
-          </div>
-        )}
-        {card.pullRequest !== null && (
-          <div className="flex h-5 items-center gap-2">
-            <Icon name="pull-request" className="flex-none text-green" />
-            <span id={ids.pr} className="num text-ui font-medium">
-              <span className="sr-only">Pull request </span>#{card.pullRequest.number}
-            </span>
-          </div>
-        )}
-      </div>
-      <div className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-secondary leading-5">
-        <BoardStateIcon glyph={state.glyph} hue={state.hue} />
-        <span
-          id={ids.state}
-          className={cx('min-w-0 truncate font-medium', TONE_TEXT_CLASS[state.hue])}
-        >
-          {state.label}
-        </span>
-        <CardAge id={ids.time} at={card.updatedAt} />
-      </div>
-    </Link>
+        <div className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-secondary leading-5">
+          <BoardStateIcon glyph={state.glyph} hue={state.hue} />
+          <span
+            id={ids.state}
+            className={cx('min-w-0 truncate font-medium', TONE_TEXT_CLASS[state.hue])}
+          >
+            {state.label}
+          </span>
+          <CardAge id={ids.time} at={card.updatedAt} />
+        </div>
+      </Link>
+      {card.latestWorkerReport !== undefined && (
+        <div className="border-t border-line px-4 py-2.5">
+          <WorkerReportDetails report={card.latestWorkerReport} />
+        </div>
+      )}
+    </div>
   );
 }

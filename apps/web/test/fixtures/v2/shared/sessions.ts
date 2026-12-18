@@ -20,6 +20,7 @@ import {
 import type { StatusTone } from '../../../../src/ui/tone.ts';
 import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from './ids.ts';
 import { project } from './project.ts';
+import { reportFixtures } from './worker-reports.ts';
 import { RICH_HISTORIES } from '../session/timeline/data.ts';
 
 /*
@@ -333,6 +334,7 @@ function worker(index: number, input: WorkerInput): V2WorkerFixture {
     createdAt,
     index,
   });
+  const latestWorkerReport = input.slug === 'elf-run' ? reportFixtures[0] : undefined;
   const { status, activity } = foldSessionActivity(events);
   if (status !== expected) {
     throw new Error(`V2 fixture ${input.slug}: events fold to ${status}, expected ${expected}`);
@@ -348,10 +350,12 @@ function worker(index: number, input: WorkerInput): V2WorkerFixture {
     createdAt,
     updatedAt,
     projectId: projectless ? null : project.id,
+    parentSessionId: input.slug === 'elf-run' ? fixtureId(2, 700) : null,
     title: input.branch === null ? null : input.title,
     branch:
       input.branch === null ? null : workerBranchName(project.branchPrefix, sessionSlug(name)),
     activity,
+    latestWorkerReport,
     lastActivityAt: updatedAt,
     archivedAt: archivedMinutes === undefined ? null : fixtureTime(archivedMinutes),
     pullRequest:

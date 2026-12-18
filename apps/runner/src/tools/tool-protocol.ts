@@ -1,4 +1,4 @@
-import type { ResourceRequestInput } from '@app/protocol';
+import type { ResourceRequestInput, WorkerReportPayload } from '@app/protocol';
 
 /*
  * The line protocol between the runner's tools and the runner over a Unix socket.
@@ -142,6 +142,16 @@ export type ToolRequest =
       sessionId: string;
       /** The review, a JSON document as the agent wrote it; the runner parses and checks it. */
       document: string;
+    }
+  | {
+      /** Protocol version. */
+      v: typeof TOOL_PROTOCOL_VERSION;
+      /** Records a worker's coordination state. */
+      tool: 'report';
+      /** Worker session making the report. */
+      sessionId: string;
+      /** Report and its idempotency key. */
+      report: WorkerReportPayload;
     }
   | {
       /** Protocol version. */

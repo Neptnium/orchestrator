@@ -42,6 +42,7 @@ export function SessionActivityIcon({
     case 'idle':
       return <IdleCircle size={size} label={label} className={className} />;
     case 'needs_input':
+    case 'blocked':
       return (
         <Icon
           name="message"
@@ -51,6 +52,7 @@ export function SessionActivityIcon({
         />
       );
     case 'stopped':
+    case 'disconnected':
       return (
         <span
           role={label === undefined ? undefined : 'img'}

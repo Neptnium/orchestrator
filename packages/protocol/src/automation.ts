@@ -260,6 +260,11 @@ export const PromptSourceSchema = z.discriminatedUnion('kind', [
     notificationId: IdSchema.nullable(),
   }),
   z.object({
+    kind: z.literal('worker_report'),
+    /** Stable receipt for the batch of reports carried by this prompt. */
+    deliveryId: IdSchema,
+  }),
+  z.object({
     kind: z.literal('automation'),
     /** The scheduled automation. */
     automationId: IdSchema,
@@ -284,6 +289,7 @@ export const PROMPT_SOURCE_KINDS = [
   'review_request',
   'orchestrator',
   'worker_waiting',
+  'worker_report',
   'automation',
 ] as const satisfies readonly PromptSourceKind[];
 
@@ -294,6 +300,7 @@ export const PROMPT_SOURCE_KINDS = [
 export const ORCHESTRATOR_PROMPT_SOURCE_KINDS = [
   'orchestrator',
   'worker_waiting',
+  'worker_report',
 ] as const satisfies readonly PromptSourceKind[];
 
 /**
@@ -357,6 +364,8 @@ export function promptSourceLabel(source: PromptSource): string {
       return SESSION_ROLE_LABELS.orchestrator;
     case 'automation':
       return `Scheduled run: ${source.name}`;
+    case 'worker_report':
+      return 'Worker reports';
     case 'worker_waiting':
       switch (source.reason) {
         case 'needs_input':

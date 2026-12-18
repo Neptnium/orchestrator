@@ -3,6 +3,7 @@ import {
   type SandboxTokenRevocations,
 } from '../source-control/sandbox-token-revocations.js';
 import { createHash } from 'node:crypto';
+import { insertWorkerReport } from '../worker-reports/worker-report-store.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   type EventBody,
@@ -411,6 +412,10 @@ export class EventLogService {
             rejected = 'Invalid handoff event';
             break;
           }
+          if (event.type === 'worker.report' && session.role !== 'worker') {
+            rejected = 'Only workers can file reports';
+            break;
+          }
           // Offloaded only now: the sandbox owns the session, the session is
           // live and this seq is new, so no rejected or duplicate event can
           // replace the bytes of a committed one.
@@ -434,6 +439,9 @@ export class EventLogService {
             break;
           }
           historyBytes += BigInt(bytes);
+          if (stored.event.type === 'worker.report') {
+            await insertWorkerReport(tx, sessionId, stored.event);
+          }
           if (event.type === 'usage.updated') usageEvents.push(event);
           if (stored.event.type === 'turn.completed') completedTurns.push(stored.event);
           await projectHandoffEvent(tx, this.jobs, this.commands, sessionId, stored.event);

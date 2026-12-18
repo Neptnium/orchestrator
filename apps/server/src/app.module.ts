@@ -140,6 +140,7 @@ import { OrchestratorService } from './orchestrator/orchestrator.service.js';
 import { OrchestratorToolsService } from './orchestrator/orchestrator-tools.service.js';
 import { WORKER_WAIT_NOTIFICATIONS } from './orchestrator/worker-notifications.js';
 import { WorkerWaitingService } from './orchestrator/worker-waiting.service.js';
+import { WorkerReportsService } from './worker-reports/worker-reports.service.js';
 import { ProjectSettingsService } from './project-settings/project-settings.service.js';
 import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
@@ -415,6 +416,7 @@ export class AppModule {
         OrchestratorToolsService,
         { provide: WORKER_WAIT_NOTIFICATIONS, useExisting: NotificationsService },
         WorkerWaitingService,
+        WorkerReportsService,
         PullRequestsService,
         SessionActivityService,
         PullRequestSyncService,

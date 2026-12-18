@@ -56,6 +56,7 @@ import {
   SessionRoleSchema,
   SessionWriteDeniedReasonSchema,
 } from './session-meta.js';
+import { WorkerReportSchema } from './worker-reports.js';
 import { SourceControlErrorCodeSchema } from './source-control.js';
 import { SandboxSharingSchema, ShareSandboxWithSessionSchema } from './shared-sandboxes.js';
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
@@ -319,6 +320,8 @@ export const SessionSummarySchema = z.object({
   approvalMode: ApprovalModeSchema.default(DEFAULT_APPROVAL_MODE),
   /** Sidebar state, see `nextSessionActivity`. */
   activity: SessionActivitySchema.default('idle'),
+  /** Latest coordination report, when this worker has filed one. */
+  latestWorkerReport: WorkerReportSchema.optional(),
   /** Time of the session's last event or status change; null from older servers. */
   lastActivityAt: TimestampSchema.nullable().default(null),
   /** The session's pull request, or null. */

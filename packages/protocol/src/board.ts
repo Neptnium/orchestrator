@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { SessionSummary } from './api.js';
 import { AgentDriverIdSchema, IdSchema, TimestampSchema } from './common.js';
 import { sessionDisplayTitle, type SessionActivity, type SessionRole } from './session-meta.js';
+import { WorkerReportSchema } from './worker-reports.js';
 
 /*
  * The project board: worker sessions as cards in four stages, and the
@@ -130,6 +131,8 @@ export const BOARD_STATES = [
   'starting',
   'working',
   'needs_input',
+  'blocked',
+  'disconnected',
   'idle',
   'stopped',
   'failed',
@@ -190,6 +193,8 @@ export const BOARD_STATE_INFO: Readonly<Record<BoardState, BoardStateInfo>> = {
   starting: { label: 'Starting', tone: 'progress', inProgress: true },
   working: { label: 'Working', tone: 'progress', inProgress: true },
   needs_input: { label: 'Needs your input', tone: 'attention', inProgress: false },
+  blocked: { label: 'Permission needed', tone: 'attention', inProgress: false },
+  disconnected: { label: 'Sandbox offline', tone: 'neutral', inProgress: false },
   idle: { label: 'Idle', tone: 'neutral', inProgress: false },
   stopped: { label: 'Stopped', tone: 'neutral', inProgress: false },
   failed: { label: 'Failed', tone: 'danger', inProgress: false },
@@ -341,7 +346,9 @@ export function deriveBoardPlacement(input: BoardSessionInput): BoardPlacement |
   const state: BoardState = ((): BoardState => {
     switch (input.activity) {
       case 'needs_input':
-        return 'needs_input';
+      case 'blocked':
+      case 'disconnected':
+        return input.activity;
       case 'failed':
         return 'failed';
       default:
@@ -376,6 +383,7 @@ export const BoardCardSchema = z.object({
   pullRequest: z.object({ number: z.int().min(1), url: z.string() }).nullable(),
   stage: BoardStageSchema,
   state: BoardStateSchema,
+  latestWorkerReport: WorkerReportSchema.optional(),
   /** Last activity of the session ("4m ago"). */
   updatedAt: TimestampSchema,
 });
@@ -421,6 +429,7 @@ export type BoardSessionSource = Pick<
   | 'role'
   | 'archivedAt'
   | 'activity'
+  | 'latestWorkerReport'
   | 'pullRequest'
   | 'lastActivityAt'
   | 'updatedAt'
@@ -465,6 +474,9 @@ export function buildBoard(projectId: string, sessions: readonly BoardSessionSou
           : { number: session.pullRequest.number, url: session.pullRequest.url },
       stage: placement.stage,
       state: placement.state,
+      ...(session.latestWorkerReport === undefined
+        ? {}
+        : { latestWorkerReport: session.latestWorkerReport }),
       updatedAt: session.lastActivityAt ?? session.updatedAt,
     });
   }

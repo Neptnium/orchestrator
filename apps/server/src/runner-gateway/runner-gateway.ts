@@ -732,6 +732,9 @@ export class RunnerGateway {
       case 'events':
         await this.ingest(connection, message.sessionId, message.events as SessionEvent[]);
         return;
+      case 'worker.update':
+        await this.ingest(connection, message.sessionId, [message.event]);
+        return;
       case 'event.chunk': {
         let event: SessionEvent | null;
         try {
@@ -1029,6 +1032,7 @@ export class RunnerGateway {
       ...(live.some((session) => session.project_id !== null) ? { turnAdmission: true } : {}),
       ...(connection.capabilities.has('preview') ? { preview: true } : {}),
       ...(connection.capabilities.has('command.receipts') ? { commandReceipts: true } : {}),
+      ...(connection.capabilities.has('worker.updates') ? { workerUpdates: true } : {}),
     });
     connection.ready = true;
     connection.shared = sandbox?.has_shared_sessions === true;
@@ -1154,6 +1158,7 @@ export class RunnerGateway {
           }
           break;
         case 'session.prompt':
+          if (command.source?.kind === 'worker_report' && !supports('worker.updates')) continue;
           if (command.source?.kind === 'automation' && !supports('automation.prompts')) {
             delete command.source;
           }

@@ -71,7 +71,7 @@ function waitingReasonOf(
 ): WorkerWaitingReason | null {
   switch (activity) {
     case 'needs_input':
-      return 'needs_input';
+      return event.type === 'permission.requested' ? 'needs_input' : null;
     case 'failed':
       return 'failed';
     case 'idle':
@@ -116,7 +116,9 @@ export function foldWorkerWait(
         current.recovering && event.type === 'session.ready' && activity === 'idle'
           ? 'failed'
           : waitingReasonOf(activity, event);
-      entered = reason === null ? null : { reason, event };
+      if (activity !== 'blocked' || current.activity !== 'needs_input') {
+        entered = reason === null ? null : { reason, event };
+      }
     }
     const recovering =
       status === 'provisioning' && (current.recovering || event.type === 'session.recovering');

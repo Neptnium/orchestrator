@@ -354,6 +354,7 @@ Approval menu items: "Approve for me" (asks before risky tools), "Auto" (runs sa
 - Message actions row: copy, undo, fork icon buttons (28px, ink-3) + time 12px ink-3.
 - Plan card: `border: 1px solid rgba(255,255,255,.09); border-radius: 12px; padding: 14px 18px`; header: plan icon, "Plan" 15px 600, right "2/5" ink-3 `num` + chevron-up. Step row 36px: icon 16px + text 15px. Pending: dashed circle (`<circle cx="12" cy="12" r="8" stroke-dasharray="3 3">` ink-3), text ink-2. In progress: blue spinner, text ink. Done: green filled circle with a check (`fill: rgba(69,208,143,.15)`, stroke `#45d08f`), text ink-3 with `text-decoration: line-through; text-decoration-color: rgba(255,255,255,.25)`.
 - Spawned agents: header line "Spawned 4 agents" collapsed line; expanded: fork icon + "Spawned 1 agent" then child rows 36px: spinner/status icon, session title 15px ink, status text right in its colour (14px).
+- Worker reports: show a sentence-case state chip, note and optional pull request below the board or worker-list row. The orchestrator header opens the Workers list.
 - Files changed card: surface card radius 12: header row "3 files changed" 14px ink-2 + "Review" ghost link right; file rows 40px: file icon ink-3, folder part ink-3 + name ink (14px), `+3` green `−1` red (mono 13px) right.
 - Background task strip (just above the composer): `display: flex; align-items: center; gap: 10px; margin: 0 14px; padding: 10px 14px; background: #1b1c20; border: 1px solid rgba(255,255,255,.07); border-bottom: 0; border-radius: 12px 12px 0 0`; terminal icon, text 14px ink, duration ink-3 `num`, stop button (14px rounded square icon, ink-2, aria-label "Stop task").
 - Jump to latest: 36px circle, popover style, arrow-down, centred above the composer.
@@ -367,6 +368,7 @@ Section header: 15px 500 ink-2 + chevron-down 14px ink-3 right.
 - Pull request: branch line (branch icon + mono 13px `ao/speed-trap/root → main`, arrow and `main` ink-3). PR card (surface, radius 12, padding 16): title 15/22 600; "PR #95 ↗" 14px + "open" pill (`font-size: 12px; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,.07); color: #b9bcc4`); head → base mono 13px ink-2; author line; "50 files · +862" mono 13px with the number green. Hairline. Status rows: dot 8px + label 14px 500 in colour (+ ↗) and an ink-3 13px explanation under it; "View review details ↗" link underlined ink-2.
 - Commits row: commit icon + "3 commits" ink + "pushed" ink-3 13px, right "+862 −0" mono green/red + chevron-right.
 - Session controls: rows 44px, label 14px ink + info icon 14px ink-3, toggle right.
+- Worker reports: collapsible section with newest report first, showing its state, note, time and optional pull request.
 - Activity: timeline rows 40px: 6px dot (blue for current "Working", ink-3 otherwise), label 14px ink (verb) + detail ink-3 `clip`, time right mono 12px ink-3 ("8m ago"). Current state first.
 - Account / usage: "Account" 13px ink-3 + `you@example.com` right ink-2. Then usage meters (below).
 

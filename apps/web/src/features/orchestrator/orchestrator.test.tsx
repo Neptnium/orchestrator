@@ -878,6 +878,17 @@ describe('entry points', () => {
 });
 
 describe('orchestrator chat', () => {
+  it('lists its workers and their latest reports on demand', async () => {
+    await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    await waitFor(() => named('button', 'Workers') !== null);
+    click(named('button', 'Workers')!);
+    const dialog = () => document.querySelector('[role="dialog"]');
+    await waitFor(() => dialog()?.textContent.includes('Workspace prepared') === true);
+    expect(dialog()?.querySelector('a')?.getAttribute('href')).toBe(
+      `/sessions/${workerBySlug('elf-run').summary.id}`,
+    );
+    expect(dialog()?.textContent).toContain('Checkpoint');
+  });
   it('keeps one event stream open with the sidebar, spawned workers and tool labels visible', async () => {
     const app = await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
     await waitFor(() => hasText('Awaiting review'));
@@ -1084,7 +1095,7 @@ describe('orchestrator chat', () => {
     expect(rowTexts(latest)).toEqual([
       "OSINT multi : traînées d'étoiles, durée et latitude (star-trails)Awaiting review",
       'Forensics medium : reflet dans la boule de Noël (christmas-bauble)Approved',
-      "OSINT easy : footing de l'elfe en GPX (elf-run)Working",
+      "OSINT easy : footing de l'elfe en GPX (elf-run)WorkingCheckpointWorkspace prepared and the focused checks pass.",
     ]);
     const links = Array.from(latest?.querySelectorAll('a') ?? [], (a) => a.getAttribute('href'));
     expect(links.at(-1)).toBe(`/sessions/${elfRun.id}`);
@@ -1093,7 +1104,7 @@ describe('orchestrator chat', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(SCOPE_SESSIONS_REFRESH_MS);
     });
-    await waitFor(() => rowTexts(spawnLists()[1]).at(-1)?.endsWith('Needs your input'));
+    await waitFor(() => rowTexts(spawnLists()[1]).at(-1)?.includes('Needs your input'));
   });
 
   it('shows the workers missing from the scoped list, asking the server once', async () => {

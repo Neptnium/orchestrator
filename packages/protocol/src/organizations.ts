@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { IdSchema, TimestampSchema } from './common.js';
 import { APP_DISPLAY_NAME, APP_SLUG } from './naming.js';
 import type { SessionRole } from './session-meta.js';
+import { WORKER_REPORT_COMMAND } from './worker-reports.js';
 import type {
   SourceControlCandidate,
   SourceControlMatch,
@@ -84,6 +85,17 @@ export function builtInAgentInstructions(role: SessionRole, workerToolAvailable 
     AGENT_ROLE_INSTRUCTIONS[role],
     'Use `orch-browser --help` for the live browser, `orch-resources --help` for sandbox resources, and `orch-pr --help` to open a pull request from your branch.',
   ];
+  if (role === 'worker') {
+    sections.push(
+      [
+        'Use worker reports for meaningful milestones, blockers, expected waits and completion.',
+        `- After a milestone, run \`${WORKER_REPORT_COMMAND} checkpoint --note <summary>\`.`,
+        `- When you need a decision or cannot proceed, run \`${WORKER_REPORT_COMMAND} blocked --note <what you need>\`.`,
+        `- When you are waiting on a build, CI, or a deploy, run \`${WORKER_REPORT_COMMAND} waiting --note <what you are waiting for>\`. Add \`--for 30m\` or another duration if known.`,
+        `- When the assigned work is complete, run \`${WORKER_REPORT_COMMAND} done --note <validation and outcome>\`. Include \`--pr <url>\` when you have a pull request. Reporting done keeps the session open.`,
+      ].join('\n'),
+    );
+  }
   if (role === 'orchestrator' && workerToolAvailable) {
     sections.push(
       [

@@ -347,6 +347,7 @@ describe('user.message source', () => {
       reason: 'idle',
       notificationId: null,
     },
+    { kind: 'worker_report', deliveryId: REVIEW },
     { kind: 'automation', automationId: REVIEW, runId: REVIEW, name: 'Nightly triage' },
   ];
 

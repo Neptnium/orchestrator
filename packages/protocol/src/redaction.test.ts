@@ -150,6 +150,13 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
   const REPLACED = `0a1b2c3${'0'.repeat(33)}`;
   // One valid payload per event type, using the longest enum values.
   const samples: Record<SessionEventType, unknown> = {
+    'worker.report': {
+      id: UUID,
+      state: 'waiting',
+      note: 'Checks are running',
+      waitingForMs: 60_000,
+    },
+    'worker.activity': { state: 'waiting_input' },
     'session.created': { name: 'n', repoUrl: null, driver: 'claude-code', sandboxId: UUID },
     'session.transferred': {
       commandId: UUID,
