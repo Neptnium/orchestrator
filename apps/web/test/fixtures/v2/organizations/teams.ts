@@ -163,12 +163,13 @@ export default {
       respond: (_request, options) =>
         json(
           200,
-          ProjectAccessSchema.parse({
-            visibility: 'private',
-            creatorId: options.organizationAccount?.id ?? fixtureId(1, 1),
-            canManage: true,
-            members: [],
-          }),
+          options.projectAccess ??
+            ProjectAccessSchema.parse({
+              visibility: 'private',
+              creatorId: options.organizationAccount?.id ?? fixtureId(1, 1),
+              canManage: true,
+              members: [],
+            }),
         ),
     },
   ],

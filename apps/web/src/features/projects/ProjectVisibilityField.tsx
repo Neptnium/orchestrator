@@ -2,7 +2,7 @@ import type { ProjectVisibility } from '@app/protocol';
 import { useId } from 'react';
 
 const descriptions = {
-  public: 'Everyone in the organization can access this project.',
+  public: 'All organization members can access this project.',
   private: 'Selected members and organization owners and admins can access this project.',
 };
 
@@ -26,7 +26,7 @@ export function ProjectVisibilityField({ value, onChange, disabled }: ProjectVis
       {(['public', 'private'] as const).map((visibility) => (
         <label
           key={visibility}
-          className="flex items-start gap-2 rounded-control border border-line px-3 py-2"
+          className="flex min-h-10 items-start gap-2 rounded-control border border-line px-3 py-2"
         >
           <input
             type="radio"
@@ -37,13 +37,14 @@ export function ProjectVisibilityField({ value, onChange, disabled }: ProjectVis
             onChange={() => {
               onChange(visibility);
             }}
-            aria-describedby={`${name}-${visibility}`}
+            aria-labelledby={`${name}-${visibility}-label`}
+            aria-describedby={`${name}-${visibility}-help`}
           />
           <span>
-            <span className="block text-ui font-medium">
-              {visibility === 'public' ? 'Public' : 'Private'}
+            <span id={`${name}-${visibility}-label`} className="block text-ui font-medium">
+              {visibility === 'public' ? 'Everyone in the organization' : 'Private'}
             </span>
-            <span id={`${name}-${visibility}`} className="block text-secondary text-ink-3">
+            <span id={`${name}-${visibility}-help`} className="block text-secondary text-ink-3">
               {descriptions[visibility]}
             </span>
           </span>

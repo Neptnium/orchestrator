@@ -418,6 +418,7 @@ Popover anchored under the bell, `width: 440px`, max-height with scroll. Header 
 
 ### Project settings
 
+- Access labels organization-wide visibility “Everyone in the organization” and limited visibility “Private”.
 - Project settings fill the content pane on desktop and the screen on phones, with tab navigation on the left on desktop and as a separate screen on phones.
 - The active tab scrolls below its title, with a sticky Save changes footer in Scripts.
 - General ends with a Danger zone row and a red Archive project button that opens a confirmation with a secondary Cancel.
@@ -431,6 +432,13 @@ Keys: Up and Down move the selection and wrap, Home and End jump, Enter runs the
 
 ### Automation starters (Automations page)
 Starters are templates that prefill the editor: when the project has no automation, a "Start from a template" section lists them as tiles under the intro (18px icon, title 14px 500, description 13px ink-3, a 12px trigger line; one column on phones, two from 700px, three from 1000px), and the "New automation" button is a menu button (chevron) whose first item is "Blank automation", followed by the starters with their trigger as description. Picking one opens the editor prefilled and creates nothing until the user saves; a starter saves paused (the editor's "Enabled" switch starts off, a blank automation's starts on), and its prompt box shows nine lines.
+
+### New project
+
+- Start with a connected repository or a repository URL, suggest the name from the selected repository, and leave the default branch editable with automatic detection.
+- Place workspace folder, additional repositories, branch prefix, visibility and colour in the collapsed More options disclosure.
+- Open More options when an invalid field is inside it and focus the first invalid field.
+- Keep Cancel and Create project visible at 390 × 844 after repository entry, with a scrollable form above the actions.
 
 ## Artifact catalog
 
