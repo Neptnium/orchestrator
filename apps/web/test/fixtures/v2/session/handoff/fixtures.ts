@@ -3,6 +3,7 @@ import {
   HandoffReceiverSchema,
   HandoffRequestSchema,
   SessionDetailSchema,
+  parseSessionEvent,
 } from '@app/protocol';
 import { account } from '../../auth/account.ts';
 import type { FixtureContribution } from '../../contracts.ts';
@@ -53,7 +54,21 @@ export const sentHandoff = HandoffRequestSchema.parse({
 
 /** Ready worker with explicit ownership for screenshots. */
 export const handoffSessionId = fixtureId(92, 40);
+/** Worker whose handoff was accepted and appears in the timeline. */
+export const acceptedHandoffSessionId = fixtureId(92, 41);
 const source = workerBySlug('star-trails');
+const accepted = parseSessionEvent({
+  seq: source.summary.lastSeq + 1,
+  ts: source.summary.updatedAt,
+  type: 'session.handoff',
+  payload: {
+    ...receivedHandoff,
+    action: 'accepted',
+    commandId: fixtureId(92, 42),
+    actorId: account.id,
+    actorEmail: account.email,
+  },
+});
 
 export default {
   sessionStreams: () => ({
@@ -64,6 +79,15 @@ export default {
         ownerId: account.id,
       }),
       events: sessionEvents(source),
+    },
+    [acceptedHandoffSessionId]: {
+      status: SessionDetailSchema.parse({
+        ...sessionDetail(source),
+        id: acceptedHandoffSessionId,
+        ownerId: account.id,
+        lastSeq: accepted.seq,
+      }),
+      events: [...sessionEvents(source), accepted],
     },
   }),
   samples: [

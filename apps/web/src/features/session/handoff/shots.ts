@@ -1,5 +1,8 @@
 import type { ShotGroup } from '../../../../scripts/shots';
-import { handoffSessionId } from '../../../../test/fixtures/v2/session/handoff/fixtures';
+import {
+  acceptedHandoffSessionId,
+  handoffSessionId,
+} from '../../../../test/fixtures/v2/session/handoff/fixtures';
 import { agentAccountsSample } from '../../agent-accounts/fixtures';
 
 const route = `/sessions/${handoffSessionId}`;
@@ -19,6 +22,12 @@ export default [
       { ...ready, name: 'handoff-pausing', mock: { handoff: 'pausing' } },
       { ...ready, name: 'handoff-switching', mock: { handoff: 'switching' } },
       { ...ready, name: 'handoff-long', mock: { handoff: 'long' } },
+      {
+        route: `/sessions/${acceptedHandoffSessionId}`,
+        fullPage: false,
+        name: 'handoff-accepted',
+        waitFor: 'p:has-text("The branch is ready for one more pass through the checks.")',
+      },
       { ...accept, name: 'handoff-accept', mock: { handoff: 'recipient' } },
       {
         ...accept,

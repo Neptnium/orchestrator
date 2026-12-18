@@ -227,6 +227,8 @@ export function ChatTimeline({
               );
             }
             const { item, head } = row;
+            const hasHandoffNote =
+              item.kind === 'note' && item.noteKind === 'handoff' && item.detail !== null;
             return (
               <li
                 key={item.key}
@@ -238,13 +240,18 @@ export function ChatTimeline({
               >
                 <TimelineRow
                   sessionId={sessionId}
-                  item={item}
+                  item={hasHandoffNote ? { ...item, detail: null } : item}
                   sender={sender(item)}
                   steps={head?.steps}
                   expanded={head === undefined ? undefined : openTurns.has(head.turnId)}
                   onToggleTurn={head === undefined ? undefined : toggleTurn}
                   onReview={item.kind === 'files-changed' ? onReview : undefined}
                 />
+                {hasHandoffNote && (
+                  <p className="m-0 pb-2 pl-6 text-ui break-words whitespace-pre-wrap text-ink-2">
+                    {item.detail}
+                  </p>
+                )}
               </li>
             );
           })}

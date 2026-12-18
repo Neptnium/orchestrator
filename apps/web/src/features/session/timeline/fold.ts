@@ -740,7 +740,7 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
         kind: 'note',
         noteKind: 'handoff',
         text,
-        detail: action === 'requested' ? note : null,
+        detail: action === 'accepted' ? note : null,
       });
       return;
     }

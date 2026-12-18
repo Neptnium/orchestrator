@@ -126,13 +126,7 @@ it('accepts a handoff with another connected agent and keeps showing the credent
     driver: 'claude-code',
     model: null,
   });
-  await waitFor(
-    () =>
-      document.querySelector('[role="status"]')?.textContent?.includes('Switching') ||
-      Array.from(document.querySelectorAll('[role="status"]')).find(
-        (el) => el.textContent === 'Switching session accounts',
-      ),
-  );
+  await waitFor(() => named('[role="status"]', 'Switching session accounts'));
 });
 
 it('can decline before the runner confirms its pause', async () => {
@@ -156,6 +150,31 @@ it('can decline before the runner confirms its pause', async () => {
       requests.find(({ method, path }) => method === 'POST' && path === `${api}/decline`),
     ),
   ).toMatchObject({ body: { handoffId: receivedHandoff.handoffId } });
+});
+
+it('shows the note on an accepted handoff in the conversation', async () => {
+  const { fromUserId, fromEmail, toUserId, toEmail, handoffId, note } = receivedHandoff;
+  const event = makeEvent(1, 'session.handoff', {
+    action: 'accepted',
+    commandId: fixtureId(92, 12),
+    handoffId,
+    actorId: toUserId,
+    actorEmail: toEmail,
+    fromUserId,
+    fromEmail,
+    toUserId,
+    toEmail,
+    note,
+  });
+  await renderApp({
+    route: source,
+    streams: { [session.id]: { status: { ...session, lastSeq: 1 }, events: [event] } },
+    respond: ({ pathname }) => (pathname === `/api${source}` ? json(200, session) : undefined),
+  });
+  await waitFor(() =>
+    document.body.textContent.includes(`${toEmail} accepted the handoff from ${fromEmail}`),
+  );
+  expect(document.body.textContent).toContain(note);
 });
 
 it('requests a draft, submits the edited handoff note, and links to the successor', async () => {

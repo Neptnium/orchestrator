@@ -1630,17 +1630,14 @@ export class SessionRuntime {
     cli?: 'github' | 'gitlab',
   ): Promise<ToolResponse> {
     const none: ToolResponse = { exitCode: 0, stdout: '', stderr: '' };
-    if (
-      this.stopped() ||
-      this.store.state.handoffPauseId !== undefined ||
-      (cli !== undefined && action !== 'get')
-    )
-      return none;
+    if (this.credentialHelperPaused() || (cli !== undefined && action !== 'get')) return none;
     const stdout = (await this.broker(repositoryId, cli)?.answer(action, input)) ?? '';
     // The session may have stopped while the server answered.
-    return this.stopped() || this.store.state.handoffPauseId !== undefined
-      ? none
-      : { ...none, stdout };
+    return this.credentialHelperPaused() ? none : { ...none, stdout };
+  }
+
+  private credentialHelperPaused(): boolean {
+    return this.stopped() || this.store.state.handoffPauseId !== undefined;
   }
 
   /**

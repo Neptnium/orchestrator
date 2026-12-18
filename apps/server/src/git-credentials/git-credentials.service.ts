@@ -715,7 +715,7 @@ export class GitCredentialsService {
         throw new GitCredentialRefusal('forbidden');
       // Serve the repository snapshotted by the session through a connection on that host.
       if (
-        session.project_id !== known?.project_id ||
+        session.project_id !== known.project_id ||
         current?.url !== checkout?.url ||
         current?.connectionId !== checkout?.connectionId ||
         session.organization_id !== known.organization_id ||

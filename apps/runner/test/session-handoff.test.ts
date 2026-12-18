@@ -144,7 +144,9 @@ it('interrupts a turn and swaps the actual agent, CLI files and cached git crede
       new Promise((resolve) => {
         turn.signal.addEventListener(
           'abort',
-          () => resolve({ stopReason: 'cancelled', usage: null }),
+          () => {
+            resolve({ stopReason: 'cancelled', usage: null });
+          },
           { once: true },
         );
       }),

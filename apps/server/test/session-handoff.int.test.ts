@@ -50,16 +50,18 @@ const CAPABILITIES = [
   'model_gateway',
   'sandbox.sleep',
 ];
+const SETTINGS_OVERRIDES = {
+  ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+  ORCH_SANDBOX_AGENTS_IMAGE: 'test-agents-image',
+  ORCH_SANDBOX_IDLE_STOP_MINUTES: '1',
+  ORCH_MONITOR_INTERVAL_MS: '60000',
+  ORCH_SANDBOX_SUSPEND_ON_SHUTDOWN: 'none',
+};
 let test: SettingsTestServer;
 let owner: Me;
 
 beforeAll(async () => {
-  test = await startSettingsServer({
-    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
-    ORCH_SANDBOX_AGENTS_IMAGE: 'test-agents-image',
-    ORCH_SANDBOX_IDLE_STOP_MINUTES: '1',
-    ORCH_MONITOR_INTERVAL_MS: '60000',
-  });
+  test = await startSettingsServer(SETTINGS_OVERRIDES);
   owner = await test.api.json('GET', '/api/auth/me');
 });
 
@@ -530,7 +532,7 @@ it('keeps the workspace and replaces the sender’s CLI mount before the accepte
     await tickSandboxes();
     const replacement = await resumeWorker(session, receiver.api, seq + 2);
     expect(test.provider.specs.get(sandboxId)).toMatchObject({
-      existingVolumeRef: expect.any(String),
+      existingVolumeRef: `stub-${sandboxId}-data`,
       agentHome: { accountId: destinationId },
     });
     await confirmHandoff(replacement, session.id, seq + 3, 'accepted');
@@ -683,4 +685,43 @@ it('leaves the source running when the successor fails to check out its branch',
   expect(await test.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
     status: 'ready',
   });
+});
+
+it('records the accepted handoff and its note for both participants after a server restart', async () => {
+  const project = await createProject(test.api);
+  const { me: recipient } = await member(project, 'member');
+  const { session, seq } = await readyWorker(project);
+  const { database, provider } = test;
+  await stopSettingsServer(test, true);
+  test = await startSettingsServer(SETTINGS_OVERRIDES, { database, provider });
+
+  const runner = new FakeRunner(
+    test.server.url,
+    session.sandboxId!,
+    provider.tokenOf(session.sandboxId!),
+  );
+  test.cleanups.push(() => runner.close());
+  await runner.connect([{ sessionId: session.id, lastSeq: seq - 1 }], CAPABILITIES);
+  const receiver = new ApiClient(test.server.url);
+  expect((await receiver.login(recipient.email, PASSWORD)).status).toBe(200);
+  const note = 'Resume with the work saved before the restart.';
+  const { handoffId } = await requestHandoff(session.id, recipient.id, note);
+  await confirmHandoff(runner, session.id, seq, 'requested');
+  await receiver.json('POST', handoff(session.id, 'accept'), { handoffId });
+  await confirmHandoff(runner, session.id, seq + 1, 'accepted');
+
+  for (const api of [test.api, receiver]) {
+    expect(await history(api, session.id)).toContainEqual(
+      expect.objectContaining({
+        type: 'session.handoff',
+        payload: expect.objectContaining({
+          action: 'accepted',
+          handoffId,
+          note,
+          fromUserId: owner.id,
+          toUserId: recipient.id,
+        }),
+      }),
+    );
+  }
 });
