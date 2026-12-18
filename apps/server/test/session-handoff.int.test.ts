@@ -262,6 +262,10 @@ it('fences running and queued work, invites a reader, and changes ownership only
     toUserId: receiver.me.id,
   });
   const args = { handoffId: request.handoffId };
+  expect(await test.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
+    canWrite: false,
+    writeDeniedReason: 'handoff_pending',
+  });
   expect((await test.api.request('POST', prompts, { text: 'Fenced' })).status).toBe(409);
   expect((await receiver.api.request('POST', handoff(session.id, 'accept'), args)).status).toBe(
     409,
@@ -292,9 +296,16 @@ it('fences running and queued work, invites a reader, and changes ownership only
     state: 'accepted',
     ready: false,
   });
+  expect(await receiver.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
+    canWrite: false,
+    writeDeniedReason: 'handoff_pending',
+  });
   expect((await receiver.api.request('POST', prompts, { text: 'Still fenced' })).status).toBe(409);
   await confirmHandoff(runner, session.id, seq + 6, 'accepted');
   expect(await receiver.api.json('GET', handoff(session.id, 'request'))).toEqual({ request: null });
+  const resumed = await receiver.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+  expect(resumed.canWrite).toBe(true);
+  expect(resumed.writeDeniedReason).toBeUndefined();
   expect(
     await receiver.api.json<SessionSummary[]>(
       'GET',

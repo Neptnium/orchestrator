@@ -64,6 +64,29 @@ it('shows only server-eligible teammates and submits the selected receiver with 
   expect(await waitFor(() => named('button', 'Cancel handoff'))).toBeTruthy();
 });
 
+it('replaces the composer while the handoff is pending and restores it when the runner confirms', async () => {
+  const writable = { ...session, canWrite: true };
+  const paused = { ...session, canWrite: false, writeDeniedReason: 'handoff_pending' as const };
+  const { streams } = await renderApp({
+    route: source,
+    streams: { [session.id]: { status: writable, events: [] } },
+    respond: ({ pathname }) => (pathname === `/api${source}` ? json(200, writable) : undefined),
+  });
+  const composer = () => document.querySelector('textarea[placeholder="Message the agent"]');
+  await waitFor(composer);
+  const stream = await waitFor(() => streams.find(({ url }) => url.includes(`${source}/stream`)));
+  act(() => {
+    stream.send('status', paused);
+  });
+  await waitFor(() => named('p', 'Read-only session. Prompts are paused during the handoff.'));
+  expect(composer()).toBeNull();
+  act(() => {
+    stream.send('status', writable);
+  });
+  await waitFor(composer);
+  expect(named('p', 'Read-only session. Prompts are paused during the handoff.')).toBeNull();
+});
+
 it('shows the received invitation and gives the recipient a way to connect an account', async () => {
   await renderApp({
     route: source,

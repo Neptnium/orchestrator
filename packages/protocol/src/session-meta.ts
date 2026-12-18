@@ -8,7 +8,7 @@ import { nextSessionStatus, trackSessionPermissions, type SessionStatus } from '
  */
 
 /** Reasons a viewer cannot currently drive a session. */
-export const SessionWriteDeniedReasonSchema = z.enum(['not_collaborator']);
+export const SessionWriteDeniedReasonSchema = z.enum(['not_collaborator', 'handoff_pending']);
 
 /** Machine-readable reason why a viewer cannot drive a session. */
 export type SessionWriteDeniedReason = z.infer<typeof SessionWriteDeniedReasonSchema>;

@@ -64,6 +64,8 @@ export const sentHandoff = HandoffRequestSchema.parse({
 export const handoffSessionId = fixtureId(92, 40);
 /** Worker whose handoff was accepted and appears in the timeline. */
 export const acceptedHandoffSessionId = fixtureId(92, 41);
+/** Worker whose composer is paused by an open handoff. */
+export const pausedHandoffSessionId = fixtureId(92, 43);
 const source = workerBySlug('star-trails');
 const accepted = parseSessionEvent({
   seq: source.summary.lastSeq + 1,
@@ -97,6 +99,16 @@ export default {
       }),
       events: [...sessionEvents(source), accepted],
     },
+    [pausedHandoffSessionId]: {
+      status: SessionDetailSchema.parse({
+        ...sessionDetail(source),
+        id: pausedHandoffSessionId,
+        ownerId: account.id,
+        canWrite: false,
+        writeDeniedReason: 'handoff_pending',
+      }),
+      events: sessionEvents(source),
+    },
   }),
   samples: [
     { name: 'received handoff', schema: HandoffRequestSchema, value: receivedHandoff },
@@ -108,7 +120,11 @@ export default {
       method: 'GET',
       path: /^\/api\/sessions\/([^/]+)\/handoff\/request$/,
       respond: (_request, options, match) => {
-        if (match[1] !== handoffSessionId && match[1] !== source.summary.id)
+        if (
+          match[1] !== handoffSessionId &&
+          match[1] !== pausedHandoffSessionId &&
+          match[1] !== source.summary.id
+        )
           return json(200, { request: null });
         const request = {
           sender: sentHandoff,

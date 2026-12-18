@@ -1528,6 +1528,9 @@ Bodies extended with the projects, board and composer contracts:
   A personal session has no organization-owner override. A project
   orchestrator conversation is private to its owner. Readable sessions return HTTP
   403 with code `session_write_forbidden` for unauthorized writes.
+- A handoff pauses prompt admission for eligible writers and sets `canWrite`
+  to false with `writeDeniedReason: handoff_pending` until the runner confirms
+  resolution. The caller retains permission to manage the session.
 - `GET /api/sessions/:id/collaborators` returns the owner and collaborators.
   Owners and organization owners can search eligible project readers with
   `GET /api/sessions/:id/collaborators/candidates?q=`, invite an account by

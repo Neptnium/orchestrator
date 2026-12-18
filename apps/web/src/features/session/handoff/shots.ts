@@ -2,6 +2,7 @@ import type { ShotGroup } from '../../../../scripts/shots';
 import {
   acceptedHandoffSessionId,
   handoffSessionId,
+  pausedHandoffSessionId,
 } from '../../../../test/fixtures/v2/session/handoff/fixtures';
 import { agentAccountsSample } from '../../agent-accounts/fixtures';
 
@@ -17,7 +18,13 @@ export default [
   {
     order: 44,
     shots: [
-      { ...ready, name: 'handoff-sender', mock: { handoff: 'sender' } },
+      {
+        ...ready,
+        route: `/sessions/${pausedHandoffSessionId}`,
+        name: 'handoff-sender',
+        mock: { handoff: 'sender' },
+        waitFor: 'p:has-text("Read-only session. Prompts are paused during the handoff.")',
+      },
       { ...ready, name: 'handoff-recipient', mock: { handoff: 'recipient' } },
       { ...ready, name: 'handoff-pausing', mock: { handoff: 'pausing' } },
       { ...ready, name: 'handoff-switching', mock: { handoff: 'switching' } },

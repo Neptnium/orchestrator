@@ -273,6 +273,7 @@ export class SessionHandoffService {
       };
     });
     this.commands.notify(result.sandboxId);
+    this.bus.publish('session.changed', { sessionId });
     this.notifications.signal(input.receiverId);
     return result.request;
   }
