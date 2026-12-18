@@ -1,3 +1,4 @@
+import { openHandoff } from '../sessions/handoff/fence.js';
 import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import {
@@ -160,6 +161,12 @@ export class AgentCredentialsService {
     ) {
       throw this.refuse(new AgentCredentialRefusal('session_closed'), fields);
     }
+    const handoff = await openHandoff(this.db, sessionId);
+    if (
+      (handoff?.state === 'pending' && handoff.paused_at !== null) ||
+      handoff?.rotation_generation === runner.generation
+    )
+      throw this.refuse(new AgentCredentialRefusal('session_closed'), fields);
     const driver = AgentDriverIdSchema.safeParse(session.driver);
     if (!driver.success) throw this.refuse(new AgentCredentialRefusal('internal'), fields);
 
@@ -204,6 +211,7 @@ export class AgentCredentialsService {
         const token = await this.gatewayTokens.issue({
           sessionId,
           api,
+          ownerId: session.owner_id,
           sandboxId: sandbox.id,
           generation: runner.generation,
           peerAddress: runner.peerAddress,
@@ -264,7 +272,12 @@ export class AgentCredentialsService {
     // Before anything else can see them. A gateway token was registered,
     // for a bounded time, when it was issued.
     if (modelGateway === undefined) for (const { value } of variables) secrets.add(value);
-    if ((await accessible.select('id').executeTakeFirst()) === undefined)
+    if (
+      (await accessible
+        .where('sessions.owner_id', '=', session.owner_id)
+        .select('id')
+        .executeTakeFirst()) === undefined
+    )
       throw this.refuse(new AgentCredentialRefusal('not_found'), fields);
     const served = {
       ...fields,

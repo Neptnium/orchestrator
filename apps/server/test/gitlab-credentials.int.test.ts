@@ -262,20 +262,47 @@ describe('GitLab credentials through the credential route', () => {
     await setUp();
     const from = await worker();
     const receiver = await projectMember(from.project.organizationId ?? '');
+    // The repository grant lets the sender use the recipient's connection before handoff.
+    await test.db
+      .updateTable('source_control_connections')
+      .set({ created_by: receiver.me.id })
+      .where('id', '=', connected.connection.id)
+      .execute();
     const { runner, command } = await attach(test, from.session, [
-      'session.transfer',
+      'session.handoff',
       'git.branches',
     ]);
-    await runner.emit(from.session.id, command.nextSeq, READY);
+    const id = from.session.id;
+    const path = `/api/sessions/${id}/handoff`;
+    await runner.emit(id, command.nextSeq, READY);
     const pushed = await credential(from, 'push');
     expect(pushed.status).toBe(200);
-    await test.api.json('POST', `/api/sessions/${from.session.id}/handoff/transfer`, {
+    const previous = project.accessTokens.at(-1);
+    expect(previous).toMatchObject({ token: pushed.body.token });
+    const { handoffId } = await test.api.json<{ handoffId: string }>('POST', `${path}/transfer`, {
       receiverId: receiver.me.id,
     });
-    await expectRevoked(from.session.id, pushed.body.token, 'session_transferred');
+    await expectRevoked(id, pushed.body.token, 'session_transferred');
+    expect((await credential(from, 'push')).body).toMatchObject({ code: 'forbidden' });
+
+    const pause = await runner.nextCommand('session.handoff');
+    await runner.emit(id, command.nextSeq + READY.length, [
+      { type: 'session.handoff', payload: { ...pause.transition, commandId: pause.commandId } },
+    ]);
+    await receiver.api.json('POST', `${path}/accept`, { handoffId });
+    const accept = await runner.nextCommand('session.handoff');
+    await runner.emit(id, command.nextSeq + READY.length + 1, [
+      { type: 'session.handoff', payload: { ...accept.transition, commandId: accept.commandId } },
+    ]);
+
     const after = await credential(from, 'push');
     expect(after.status).toBe(200);
-    expect(project.accessTokens.at(-1)?.userId).not.toBe(project.accessTokens.at(-2)?.userId);
+    const next = project.accessTokens.at(-1);
+    expect(next).toMatchObject({ token: after.body.token });
+    expect(next?.userId).not.toBe(previous?.userId);
+    expect(next?.familyId).not.toBe(previous?.familyId);
+    expect(fake.requestsTo('POST', /\/access_tokens\/\d+\/rotate$/)).toHaveLength(0);
+    expect(fake.tokenWorks(String(pushed.body.token))).toBe(false);
   });
 
   it('revokes after project access loss and retries a failed attempt with two servers', async () => {

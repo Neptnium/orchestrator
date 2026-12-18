@@ -1,15 +1,66 @@
 import {
+  RunnerCommandSchema,
   MAX_PROMPT_LENGTH,
   SessionTransferredPayloadSchema,
   type EventBody,
   type SessionEvent,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { isDeepStrictEqual } from 'node:util';
+import { secrets } from '../common/secrets.js';
 import type { Tx } from '../db/database.js';
 import type { JobsService } from '../jobs/jobs.service.js';
 import type { CommandsService } from './commands.service.js';
 
 type Transfer = Extract<EventBody, { type: 'session.transferred' }>;
+
+/**
+ * Verifies that a runner's transition confirms the current invitation and its command.
+ * @param tx - Session event transaction.
+ * @param sessionId - Session that owns the invitation.
+ * @param payload - Runner's sequenced confirmation.
+ * @returns Whether this is the expected confirmation.
+ */
+export async function expectedHandoff(
+  tx: Tx,
+  sessionId: string,
+  payload: Extract<SessionEvent, { type: 'session.handoff' }>['payload'],
+): Promise<boolean> {
+  const row = await tx
+    .selectFrom('session_handoff_requests')
+    .select(['pause_command_id', 'resolution_command_id', 'paused_at', 'ready_at', 'state'])
+    .where('session_id', '=', sessionId)
+    .where('id', '=', payload.handoffId)
+    .executeTakeFirst();
+  if (row === undefined || row.ready_at !== null) return false;
+  const commandId =
+    payload.action === 'requested' ? row.pause_command_id : row.resolution_command_id;
+  if (
+    commandId !== payload.commandId ||
+    (payload.action === 'requested'
+      ? row.paused_at !== null
+      : row.paused_at === null || row.state !== payload.action)
+  )
+    return false;
+  const stored = await tx
+    .selectFrom('runner_commands')
+    .select('command')
+    .where('id', '=', commandId)
+    .where('session_id', '=', sessionId)
+    .executeTakeFirst();
+  const parsed = RunnerCommandSchema.safeParse(stored?.command);
+  return (
+    parsed.success &&
+    parsed.data.kind === 'session.handoff' &&
+    isDeepStrictEqual(
+      secrets.redactEventPayload('session.handoff', {
+        ...parsed.data.transition,
+        commandId,
+      }),
+      payload,
+    )
+  );
+}
 
 /**
  * Reads transfers committed by the API but not yet recorded in the timeline.
@@ -82,6 +133,31 @@ export async function projectHandoffEvent(
         { successorId: sessionId },
         { db: tx, singletonKey: sessionId },
       );
+    }
+  } else if (event.type === 'session.handoff') {
+    const { handoffId, action, fromUserId } = event.payload;
+    await tx
+      .updateTable('session_handoff_requests')
+      .set(
+        action === 'requested' ? { paused_at: sql<Date>`now()` } : { ready_at: sql<Date>`now()` },
+      )
+      .where('session_id', '=', sessionId)
+      .where('id', '=', handoffId)
+      .execute();
+    if (action === 'requested') {
+      await tx
+        .updateTable('model_gateway_tokens')
+        .set({ revoked_at: sql<Date>`now()` })
+        .where('session_id', '=', sessionId)
+        .where('revoked_at', 'is', null)
+        .execute();
+    }
+    if (action === 'accepted') {
+      await tx
+        .deleteFrom('agent_account_deliveries')
+        .where('session_id', '=', sessionId)
+        .where('user_id', '=', fromUserId)
+        .execute();
     }
   } else if (event.type === 'session.transferred') {
     // The runner closed the previous agent before reporting the transfer.

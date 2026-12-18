@@ -34,6 +34,7 @@ import { NewTaskButton } from './NewTaskButton';
 import { useOpenInFiles } from './panels/files/use-open-in-files';
 import { useWorkspaceAutoRefresh } from './panels/files/use-workspace-refresh';
 import { SessionHandoffMenu } from './SessionHandoffMenu';
+import { HandoffBanner } from './handoff/HandoffBanner';
 import { SessionActivityIcon } from './SessionActivityIcon';
 import { useBlockItems, withBlockItems } from './timeline/chat-blocks';
 import { ChatTimeline, type QueuedPrompt } from './timeline/ChatTimeline';
@@ -308,7 +309,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
     session.projectId !== null &&
     session.ownerId !== undefined &&
     access('session.handoff') === null &&
-    (session.ownerId === user?.id || access('project.settings.edit') === null) ? (
+    (session.ownerId === user?.id || user?.currentOrganization?.role === 'owner') ? (
       <SessionHandoffMenu session={session} status={controlStatus} />
     ) : null;
   const topBar = isMobile ? (
@@ -381,6 +382,14 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
               Session status: {SESSION_STATUS_LABELS[status]}
             </p>
             <StreamIndicator state={streamState} />
+            {session?.role === 'worker' && session.projectId !== null && (
+              <HandoffBanner
+                sessionId={sessionId}
+                projectId={session.projectId}
+                viewer={user}
+                transitionSeq={events.findLast(({ type }) => type === 'session.handoff')?.seq}
+              />
+            )}
             <SandboxWakeStatus sandbox={session?.sandbox} sessionStatus={status} />
             {notice !== undefined && (
               <p role="alert" className="px-7 text-red">

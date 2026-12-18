@@ -30,6 +30,7 @@ export const NOTIFICATION_TYPES = [
   'budget_threshold',
   'resource_requested',
   'session_transferred',
+  'session_handoff_requested',
 ] as const;
 
 /** Schema of a notification type. */
@@ -50,6 +51,7 @@ export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTon
   budget_threshold: 'attention',
   resource_requested: 'attention',
   session_transferred: 'progress',
+  session_handoff_requested: 'attention',
 };
 
 /** Longest notification title, in characters. */
@@ -140,6 +142,7 @@ export function notificationTarget(
 /** What a notification is about, for {@link notificationText}. */
 export type NotificationSubject =
   | { type: 'session_transferred' }
+  | { type: 'session_handoff_requested'; sender: string }
   | {
       /** A session waits for the user. */
       type: 'needs_input';
@@ -201,6 +204,11 @@ export function notificationText(subject: NotificationSubject): {
   switch (subject.type) {
     case 'session_transferred':
       return text('Session handed off to you', 'You are now the owner of this session.');
+    case 'session_handoff_requested':
+      return text(
+        'Session handoff requested',
+        `${subject.sender} invited you to take over this session.`,
+      );
     case 'needs_input':
       return text(
         `${subject.sessionName} needs your input`,

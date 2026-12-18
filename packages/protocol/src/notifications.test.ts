@@ -73,6 +73,7 @@ describe('notifications', () => {
       'budget_threshold',
       'resource_requested',
       'session_transferred',
+      'session_handoff_requested',
     ]);
     expect(NOTIFICATION_TYPE_TONES).toEqual({
       needs_input: 'attention',
@@ -82,6 +83,7 @@ describe('notifications', () => {
       budget_threshold: 'attention',
       resource_requested: 'attention',
       session_transferred: 'progress',
+      session_handoff_requested: 'attention',
     });
   });
 

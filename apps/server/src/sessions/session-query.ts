@@ -3,6 +3,7 @@ import { sessionWriteAccess } from '../organizations/resource-membership.js';
 import type { DbOrTx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import type { PullRequestSummaryColumns } from '../pull-requests/pull-request-mapping.js';
+import { handoffBarrier } from './handoff/fence.js';
 
 /**
  * A row read by {@link selectSessions}: everything `toSessionSummary` needs.
@@ -12,7 +13,7 @@ import type { PullRequestSummaryColumns } from '../pull-requests/pull-request-ma
  * that the summary and the board read (`pr_*`, null when it has none).
  */
 export type SessionSummaryRow = SessionRow &
-  PullRequestSummaryColumns & { can_write?: boolean | null };
+  PullRequestSummaryColumns & { can_write?: boolean | null; handoff_pending?: boolean };
 
 /**
  * Starts a read of sessions that become `SessionSummary` or `SessionDetail`
@@ -44,9 +45,13 @@ export function selectSessions(db: DbOrTx, viewerId?: string) {
       'pr.mergeability as pr_mergeability',
       'pr.auto_fix_in_progress as pr_auto_fix_in_progress',
     ])
-    .select(
+    .select((eb) => [
       (viewerId === undefined ? sql<boolean | null>`null` : sessionWriteAccess(viewerId)).as(
         'can_write',
       ),
-    );
+      eb
+        .exists(handoffBarrier(db, eb.ref('sessions.id')).select('id'))
+        .$castTo<boolean>()
+        .as('handoff_pending'),
+    ]);
 }

@@ -20,6 +20,7 @@ import { projectReferenceMembership } from '../organizations/resource-membership
 import { checkRunnerGrant } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import { openHandoff } from '../sessions/handoff/fence.js';
 import { budgetSubject, checkBudget } from './budget-accounting.js';
 
 /** Rechecks admission before a runner starts a prompt already in its durable queue. */
@@ -83,6 +84,11 @@ export class TurnAdmissionController {
         .where('error', 'is', null)
         .executeTakeFirst();
       if (command === undefined) throw new NotFoundException('Prompt not found');
+      if (await openHandoff(tx, sessionId)) {
+        throw apiError(409, 'Prompts are paused during the session handoff', {
+          code: 'handoff_pending',
+        });
+      }
       if (session.last_seq < throughSeq) {
         throw apiError(409, 'The preceding session events are still being saved', {
           code: 'events_pending',

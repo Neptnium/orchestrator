@@ -1,3 +1,4 @@
+import { openHandoff } from '../sessions/handoff/fence.js';
 import { BlockList, isIP } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
@@ -31,6 +32,8 @@ export interface ModelGatewayTokenSubject {
   peerAddress: string;
   /** Present for a model token issued to an authenticated host's active turn. */
   hostLease?: { turnId: string; hostId: string };
+  /** Owner observed before credential selection, to fence ownership changes. */
+  ownerId?: string;
 }
 
 /** What a valid gateway token allows: one session's requests to one API, on its owner's key. */
@@ -114,7 +117,7 @@ export class ModelGatewayTokensService {
       // revokes, the token of the one before.
       const session = await tx
         .selectFrom('sessions')
-        .select(['sandbox_id', 'status', 'agent_execution_mode'])
+        .select(['sandbox_id', 'status', 'agent_execution_mode', 'owner_id'])
         .where('id', '=', subject.sessionId)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -123,11 +126,18 @@ export class ModelGatewayTokensService {
         sandbox?.generation !== subject.generation ||
         !(RUNNER_STATUSES as readonly SandboxStatus[]).includes(sandbox.status) ||
         session?.sandbox_id !== subject.sandboxId ||
+        (subject.ownerId !== undefined && session.owner_id !== subject.ownerId) ||
         session.status === 'stopping' ||
         TERMINAL_SESSION_STATUSES.includes(session.status)
       ) {
         return false;
       }
+      const handoff = await openHandoff(tx, subject.sessionId);
+      if (
+        (handoff?.state === 'pending' && handoff.paused_at !== null) ||
+        handoff?.rotation_generation === subject.generation
+      )
+        return false;
       if (subject.hostLease !== undefined) {
         const lease = await tx
           .selectFrom('agent_host_turns')

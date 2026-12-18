@@ -7,6 +7,7 @@ import { expect } from 'vitest';
 import { AgentAccountsService } from '../src/agent-accounts/agent-accounts.service.js';
 import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
 import { SessionsService } from '../src/sessions/sessions.service.js';
+import { SessionHandoffController } from '../src/sessions/session-handoff.controller.js';
 import { auditPermissionAnswer } from '../src/audit/permission-answer.js';
 import { BudgetsService } from '../src/budgets/budgets.service.js';
 import { DataDeletion } from '../src/data-lifecycle/data-deletion.js';
@@ -146,6 +147,10 @@ const resourceAudit = {
 };
 
 const delegated = new Map<string, AuditDelegate>([
+  ...(['accept', 'cancel', 'decline'] as const).map((action): [string, AuditDelegate] => [
+    `POST /api/sessions/:id/handoff/${action}`,
+    { call: 'this.resolve(', target: SessionHandoffController.prototype, method: 'resolve' },
+  ]),
   [
     'POST /api/runner/sessions/:sessionId/resources',
     {

@@ -96,6 +96,8 @@ export const SessionStateSchema = z.object({
   attached: z.boolean(),
   /** Native conversation id written before the first turn. */
   driverConversationId: z.string().min(1).optional(),
+  /** Request whose agent and queued prompts are fenced on restart. */
+  handoffPauseId: IdSchema.optional(),
   /** Set by a `session.detach` command; the session accepts no more prompts. */
   detached: z.object({ reason: z.string() }).nullable(),
   /** Durable command receipts retained until the server confirms settlement. */
@@ -121,6 +123,10 @@ export const SessionStateSchema = z.object({
       z.object({
         type: z.literal('session.transferred'),
         payload: EventPayloadSchemas['session.transferred'],
+      }),
+      z.object({
+        type: z.literal('session.handoff'),
+        payload: EventPayloadSchemas['session.handoff'],
       }),
       z.object({
         type: z.literal('session.configured'),
@@ -156,6 +162,7 @@ export const SessionStateSchema = z.object({
       cancelledPromptIds: z.array(z.string()).optional(),
       configuredCommandIds: z.array(z.string()).optional(),
       transferredCommandId: IdSchema.optional(),
+      handoffCommandId: IdSchema.optional(),
       lastModelReport: EventPayloadSchemas['agent.models'].nullable().optional(),
       openTaskIds: z.array(z.string()).optional(),
       browserOpen: z.boolean().optional(),
@@ -243,6 +250,8 @@ export interface LogSummary {
   /** Command ids of the `pull_request.linked` and `pull_request.failed` events. */
   pullRequestCommandIds: Set<string>;
   transferredCommandId: string | undefined;
+  /** Most recent recorded handoff command, for crash recovery. */
+  handoffCommandId: string | undefined;
   /**
    * Turns that have a `review.submitted`. Not in the compaction checkpoint:
    * a turn never outlives its process (a restart closes it).
@@ -329,6 +338,7 @@ export class SessionStore {
       nextSeq: number;
       session: SessionMetadata;
       commandId: string;
+      handoffPauseId?: string;
       recoveryBranch?: RecoveryBranchState;
       maxLogBytes?: number;
       log?: Logger;
@@ -343,7 +353,8 @@ export class SessionStore {
       nextSeq: init.nextSeq,
       ackedSeq: init.nextSeq - 1,
       session: init.session,
-      attached: false,
+      attached: init.handoffPauseId !== undefined,
+      ...(init.handoffPauseId === undefined ? {} : { handoffPauseId: init.handoffPauseId }),
       detached: null,
       processedCommandIds: [init.commandId],
       queuedPrompts: [],
@@ -656,6 +667,10 @@ export class SessionStore {
         ...(pending?.type === 'session.transferred' &&
         pending.payload.commandId === summary.transferredCommandId
           ? { transferredCommandId: pending.payload.commandId }
+          : {}),
+        ...(pending?.type === 'session.handoff' &&
+        pending.payload.commandId === summary.handoffCommandId
+          ? { handoffCommandId: pending.payload.commandId }
           : {}),
         lastModelReport: summary.lastModelReport,
         openTaskIds: [...summary.openTaskIds],
@@ -1118,6 +1133,7 @@ function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary 
     lastPushedHead: checkpoint?.lastPushedHead ?? null,
     pullRequestCommandIds: new Set(checkpoint?.pullRequestCommandIds),
     transferredCommandId: checkpoint?.transferredCommandId,
+    handoffCommandId: checkpoint?.handoffCommandId,
     reviewSubmittedTurnIds: new Set(),
   };
 }
@@ -1193,6 +1209,9 @@ function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
       break;
     case 'session.transferred':
       summary.transferredCommandId = event.payload.commandId;
+      break;
+    case 'session.handoff':
+      summary.handoffCommandId = event.payload.commandId;
       break;
     case 'pull_request.linked':
     case 'pull_request.failed':

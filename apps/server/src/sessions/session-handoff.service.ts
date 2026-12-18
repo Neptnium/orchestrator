@@ -1,7 +1,3 @@
-import {
-  SANDBOX_TOKEN_REVOCATIONS,
-  type SandboxTokenRevocations,
-} from '../source-control/sandbox-token-revocations.js';
 import { randomUUID } from 'node:crypto';
 import {
   ConflictException,
@@ -17,37 +13,44 @@ import {
   cutToLength,
   MAX_PROMPT_LENGTH,
   MAX_TRANSFER_NOTE_LENGTH,
-  MODEL_GATEWAY_API_OF_DRIVER,
-  modelProvider,
-  AgentDriverIdSchema,
+  HandoffRequestSchema,
+  type AcceptHandoff,
+  type HandoffRequest,
+  type RunnerCommand,
   isTerminalSessionStatus,
   type Me,
-  SessionTransferredPayloadSchema,
   type TransferSessionRequest,
-  type CommandAccepted,
 } from '@app/protocol';
-import { sql } from 'kysely';
-import { lockAccountPolicy, resolveAgentAccount } from '../agent-accounts/agent-account-access.js';
-import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
+import { sql, type Selectable } from 'kysely';
+import { lockAccountPolicy } from '../agent-accounts/agent-account-access.js';
+import { SYSTEM_ACTOR } from '../audit/audit-record.js';
+import { AuditService } from '../audit/audit.service.js';
 import { checkQuotas, INACTIVE_SANDBOX_STATUSES } from '../budgets/budget-accounting.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
-import type { SessionContinuationsTable, SessionRow } from '../db/schema.js';
+import type {
+  SessionContinuationsTable,
+  SessionHandoffRequestsTable,
+  SessionRow,
+} from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
-import {
-  readModelRouting,
-  residencyAllows,
-  usesAgentApiKey,
-} from '../model-gateway/model-routing-settings.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { readRestartContext } from '../orchestrator/restart-context.js';
 import { projectMembership } from '../organizations/resource-membership.js';
 import { CommandsService } from './commands.service.js';
-import { driverAvailabilityFor, requireAvailableDriver } from './drivers.js';
+import { SandboxesService } from '../sandboxes/sandboxes.service.js';
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
+import { sandboxImageForDriver } from './drivers.js';
+import { openHandoff } from './handoff/fence.js';
+import { handoffSelection, handoffUsesServerCredentials } from './handoff/selection.js';
+import { HANDOFF_LIFETIME_MS, handoffPeople, handoffView } from './handoff/view.js';
 import { SessionsService } from './sessions.service.js';
 
 const NOTE_PROMPT = [
@@ -70,6 +73,8 @@ export class SessionHandoffService {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(EventLogService) private readonly events: EventLogService,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
@@ -78,6 +83,9 @@ export class SessionHandoffService {
 
   /** Registers the durable job that finishes a continuation as soon as its successor is ready. */
   async start(): Promise<void> {
+    await this.jobs.work('session.handoff_expire', ({ sessionId, handoffId }) =>
+      this.expire(sessionId, handoffId),
+    );
     await this.jobs.work('session.continue', async ({ successorId }, job) => {
       const result = await this.db.transaction().execute(async (tx) => {
         const signal = await this.jobs.attemptSignal(tx, job);
@@ -120,179 +128,406 @@ export class SessionHandoffService {
   }
 
   /**
-   * Lists organization members who can operate this project session.
-   * @param user - Current owner or an organization admin.
+   * Lists teammates who can read the project session.
+   * @param user - Current owner or an organization owner.
    * @param sessionId - Source worker.
-   * @returns Eligible receivers, excluding the current owner.
+   * @returns Eligible teammates other than the session owner.
    */
   async receivers(user: Me, sessionId: string): Promise<HandoffReceiver[]> {
     const source = await this.authorize(this.db, user, sessionId);
-    const candidates = await this.eligible(this.db, source).orderBy('users.email').execute();
-    const checked = await Promise.all(
-      candidates.map(async (candidate) => {
-        const drivers = await this.receiverDrivers(this.db, source, candidate.id);
-        const driver = drivers.find(({ id }) => id === source.driver);
-        return driver?.available === true ? candidate : null;
-      }),
-    );
-    return checked.filter((candidate) => candidate !== null);
+    await this.requireSender(this.db, user, source);
+    return this.eligible(this.db, source).orderBy('users.email').execute();
   }
 
   /**
-   * Changes the owner of the idle session and schedules credential refresh.
-   * @param user - Current owner or an organization admin.
+   * Opens a durable invitation and fences the session before dispatching its pause.
+   * @param user - Current owner or an organization owner.
    * @param sessionId - Source worker.
-   * @param input - Receiver and optional timeline note.
-   * @returns The id of the runner's durable transfer command.
+   * @param input - Recipient and optional note.
+   * @returns The invitation.
    */
   async transfer(
     user: Me,
     sessionId: string,
     input: TransferSessionRequest,
-  ): Promise<CommandAccepted> {
+  ): Promise<HandoffRequest> {
     const result = await this.db.transaction().execute(async (tx) => {
-      await this.sessions.lockCreation(tx);
-      const source = await this.idle(tx, user, sessionId);
+      const locked = await this.lockSession(tx, sessionId);
+      if (locked === undefined) throw new NotFoundException('Session not found');
+      const source = await this.authorize(tx, user, sessionId, locked);
+      await this.requireSender(tx, user, source);
+      if (await openHandoff(tx, sessionId))
+        throw new ConflictException('This session already has a handoff in progress');
+      const draft = await this.read(tx, sessionId);
+      if (draft?.status === 'starting' || draft?.status === 'writing')
+        throw new ConflictException('This session already has a continuation in progress');
+      if (
+        source.sandbox_id === null ||
+        source.archived_at !== null ||
+        !['ready', 'running', 'waiting_permission'].includes(source.status) ||
+        source.agent_execution_mode === 'agent_host' ||
+        (await this.commands.findDetach(tx, sessionId)) !== undefined
+      ) {
+        throw new ConflictException('This session cannot be handed off in its current state');
+      }
+      const sandbox = await tx
+        .selectFrom('sandboxes')
+        .selectAll()
+        .where('id', '=', source.sandbox_id)
+        .executeTakeFirstOrThrow();
+      if (
+        sandbox.has_shared_sessions ||
+        !['running', 'sleeping'].includes(sandbox.status) ||
+        !sandbox.runner_capabilities.includes('session.handoff')
+      ) {
+        throw new ConflictException('This sandbox is unavailable for handoff');
+      }
       const receiver = await this.eligible(tx, source)
         .where('users.id', '=', input.receiverId)
         .forShare('organization_members')
         .executeTakeFirst();
-      if (receiver === undefined) {
-        throw new ForbiddenException(
-          'Choose another member who can operate sessions in this project',
-        );
-      }
-      const sandbox = await tx
-        .selectFrom('sandboxes')
-        .select(['agent_home_account_id', 'runner_capabilities', 'status'])
-        .where('id', '=', source.sandbox_id)
-        .executeTakeFirstOrThrow();
-      const scope = { userId: receiver.id, organizationId: source.organization_id };
-      await lockAccountPolicy(tx, scope.organizationId);
-      const api =
-        source.model_gateway_api ??
-        MODEL_GATEWAY_API_OF_DRIVER[AgentDriverIdSchema.parse(source.driver)];
-      const routing =
-        api == null ? null : (await readModelRouting(tx, source.organization_id)).select(api);
-      const receiverAccount =
-        api != null && routing !== null && !usesAgentApiKey(this.config, api, routing.upstream)
-          ? undefined
-          : await resolveAgentAccount(
-              tx,
-              scope,
-              source.driver,
-              undefined,
-              source.model_gateway_api,
-            );
-      if (
-        receiverAccount !== undefined &&
-        accountStatus(receiverAccount, this.config.environmentKeys) !== 'ready'
-      ) {
-        throw new ConflictException('The receiver’s default agent account is not ready');
-      }
-      const needsMount = routing !== null && routing.upstream === null && residencyAllows(routing);
-      if (
-        sandbox.agent_home_account_id !== null ||
-        (receiverAccount?.kind === 'cli_login' && needsMount)
-      ) {
-        throw new ConflictException(
-          'This transfer requires a different agent credential mount. Choose Continue in a new session instead.',
-        );
-      }
-      if (source.driver === 'codex' && source.codex_gateway_only !== true) {
-        throw new ConflictException(
-          'This Codex session may use a ChatGPT login stored in its sandbox. Choose Continue in a new session instead.',
-        );
-      }
-      if (!sandbox.runner_capabilities.includes('session.transfer')) {
-        throw new ConflictException(
-          'This runner cannot refresh ownership credentials. Choose Continue in a new session instead.',
-        );
-      }
-      requireAvailableDriver(
-        await this.receiverDrivers(tx, source, receiver.id),
-        source.driver,
-        '. Add a usable agent account for the teammate or choose Continue in a new session.',
-      );
-      await checkQuotas(
+      if (receiver === undefined)
+        throw new ForbiddenException('Choose a teammate who can read this session');
+      const handoffId = randomUUID();
+      const note =
+        input.note === undefined
+          ? null
+          : cutToLength(secrets.redact(input.note), MAX_TRANSFER_NOTE_LENGTH);
+      const people = await handoffPeople(
         tx,
         {
-          organizationId: source.organization_id,
-          projectId: source.project_id,
-          userId: receiver.id,
+          id: handoffId,
+          from_user_id: source.owner_id,
+          to_user_id: receiver.id,
+          note,
         },
-        await this.policies.layers(tx, source.organization_id, true),
-        this.config.sandbox.maxActive,
-        'transfer',
-        !INACTIVE_SANDBOX_STATUSES.includes(sandbox.status),
+        user.id,
       );
-      const previous = await tx
-        .selectFrom('users')
-        .select('email')
-        .where('id', '=', source.owner_id)
-        .executeTakeFirstOrThrow();
-      const conversationContext = await readRestartContext(tx, sessionId);
-      const payload = SessionTransferredPayloadSchema.omit({ commandId: true }).parse({
-        actorId: user.id,
-        actorEmail: secrets.redact(user.email),
-        fromUserId: source.owner_id,
-        fromEmail: secrets.redact(previous.email),
-        toUserId: receiver.id,
-        toEmail: secrets.redact(receiver.email),
-        note:
-          input.note === undefined
-            ? null
-            : cutToLength(secrets.redact(input.note), MAX_TRANSFER_NOTE_LENGTH),
-      });
-      const command = await this.commands.enqueue(tx, source.sandbox_id, {
-        kind: 'session.transfer',
+      const pause = await this.commands.enqueue(tx, sandbox.id, {
+        kind: 'session.handoff',
         sessionId,
-        ...payload,
-        ...(conversationContext === undefined ? {} : { conversationContext }),
+        transition: { ...people, action: 'requested' },
       });
+      const expiresAt = new Date(Date.now() + HANDOFF_LIFETIME_MS);
       await tx
-        .updateTable('sessions')
-        .set({
-          owner_id: receiver.id,
-          agent_account_id: receiverAccount?.id ?? null,
-          agent_account_organization_id: scope.organizationId,
-          agent_account_selected_by: receiver.id,
-          agent_account_selection_seq: source.last_seq,
-          updated_at: sql<Date>`now()`,
+        .insertInto('session_handoff_requests')
+        .values({
+          id: handoffId,
+          session_id: sessionId,
+          from_user_id: source.owner_id,
+          to_user_id: receiver.id,
+          requested_by: user.id,
+          note,
+          state: 'pending',
+          pause_command_id: pause.commandId,
+          resolution_command_id: null,
+          rotation_generation: null,
+          expires_at: expiresAt,
+          paused_at: null,
+          resolved_at: null,
+          ready_at: null,
+          closed_at: null,
         })
-        .where('id', '=', sessionId)
-        .execute();
-      await tx
-        .updateTable('sandboxes')
-        .set({ owner_id: receiver.id })
-        .where('id', '=', source.sandbox_id)
         .execute();
       await this.gitTokens.revokeOutstanding(tx, { sessionId, reason: 'session_transferred' });
-      // A draft belongs to the source conversation. Invalidate an unused
-      // draft so a new owner can request a current note.
       await tx
-        .deleteFrom('session_continuations')
-        .where('source_id', '=', sessionId)
-        .where('status', 'in', ['draft', 'failed'])
+        .updateTable('model_gateway_tokens')
+        .set({ revoked_at: sql<Date>`now()` })
+        .where('session_id', '=', sessionId)
+        .where('revoked_at', 'is', null)
         .execute();
+      await this.jobs.send(
+        'session.handoff_expire',
+        { sessionId, handoffId },
+        {
+          db: tx,
+          startAfter: expiresAt,
+          singletonKey: handoffId,
+        },
+      );
       await this.notifications.raise(
         {
           sessionId,
-          dedupeKey: command.commandId,
-          subject: { type: 'session_transferred' },
+          recipientId: receiver.id,
+          dedupeKey: handoffId,
+          subject: { type: 'session_handoff_requested', sender: people.actorEmail },
         },
         tx,
       );
       return {
-        commandId: command.commandId,
-        sandboxId: source.sandbox_id,
-        projectId: source.project_id,
+        sandboxId: sandbox.id,
+        request: HandoffRequestSchema.parse({
+          ...people,
+          state: 'pending',
+          driver: source.driver,
+          usesServerCredentials: await handoffUsesServerCredentials(
+            tx,
+            this.config,
+            source.organization_id,
+            source,
+          ),
+          expiresAt: expiresAt.toISOString(),
+          paused: false,
+          ready: false,
+        }),
       };
     });
     this.commands.notify(result.sandboxId);
+    this.bus.publish('session.changed', { sessionId });
     this.notifications.signal(input.receiverId);
-    this.bus.publish('project.changed', { projectId: result.projectId });
-    return { commandId: result.commandId, mayBeCancelledOnStop: true };
+    return result.request;
+  }
+
+  /**
+   * Reads the latest handoff while its pause or credential barrier is open.
+   * @param sessionId - Session already authorized for read access.
+   * @returns The current invitation or null.
+   */
+  async request(sessionId: string): Promise<HandoffRequest | null> {
+    const row = await openHandoff(this.db, sessionId);
+    if (row === undefined) return null;
+    const source = await this.db
+      .selectFrom('sessions')
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select([
+        'sessions.driver',
+        'sessions.status',
+        'sessions.model_gateway_api',
+        'projects.organization_id',
+      ])
+      .where('sessions.id', '=', sessionId)
+      .executeTakeFirstOrThrow();
+    if (isTerminalSessionStatus(source.status)) return null;
+    const usesServerCredentials = await handoffUsesServerCredentials(
+      this.db,
+      this.config,
+      source.organization_id,
+      source,
+    );
+    return handoffView(this.db, row, source.driver, usesServerCredentials);
+  }
+
+  /**
+   * Accepts, declines or cancels an invitation with the session locked.
+   * @param user - User acting on the invitation.
+   * @param sessionId - Invited session.
+   * @param action - Requested resolution.
+   * @param input - Current invitation id and optional recipient selection.
+   * @returns The resolved invitation and current runner readiness.
+   */
+  async resolve(
+    user: Me,
+    sessionId: string,
+    action: 'accepted' | 'declined' | 'cancelled',
+    input: AcceptHandoff,
+  ): Promise<HandoffRequest> {
+    const result = await this.db.transaction().execute(async (tx) => {
+      if (action === 'accepted') await this.sessions.lockCreation(tx);
+      const locked = await this.lockSession(tx, sessionId);
+      if (locked === undefined) throw new NotFoundException('Session not found');
+      const row = await openHandoff(tx, sessionId);
+      if (row?.id !== input.handoffId)
+        throw new ConflictException('This handoff request is no longer pending');
+      if (action === 'cancelled') {
+        const source = await this.authorize(tx, user, sessionId, locked);
+        await this.requireSender(tx, user, source);
+      } else if (row.to_user_id !== user.id) {
+        throw new ForbiddenException('Only the recipient can answer this handoff request');
+      }
+      const retrying =
+        action === 'accepted' &&
+        row.state === 'accepted' &&
+        (await handoffView(tx, row, locked.driver)).error !== null;
+      if (row.state !== 'pending' && !retrying)
+        throw new ConflictException('This handoff request is no longer pending');
+      if (!retrying && row.expires_at.getTime() <= Date.now())
+        throw new ConflictException('This handoff request has expired');
+      if (
+        locked.sandbox_id === null ||
+        isTerminalSessionStatus(locked.status) ||
+        (await this.commands.findDetach(tx, sessionId)) !== undefined
+      )
+        throw new ConflictException('This session is closing');
+      const selection =
+        action === 'accepted'
+          ? await this.accept(tx, locked, locked.sandbox_id, row, input)
+          : undefined;
+      const next = await this.resolveIn(tx, row, locked.sandbox_id, action, user.id, selection);
+      return {
+        request: await handoffView(tx, next, selection?.driver ?? locked.driver),
+        sandboxId: locked.sandbox_id,
+        projectId: locked.project_id,
+      };
+    });
+    this.commands.notify(result.sandboxId);
+    if (result.projectId !== null)
+      this.bus.publish('project.changed', { projectId: result.projectId });
+    return result.request;
+  }
+
+  private async accept(
+    tx: Tx,
+    source: SessionRow,
+    sandboxId: string,
+    row: Selectable<SessionHandoffRequestsTable>,
+    input: AcceptHandoff,
+  ) {
+    if (row.paused_at === null)
+      throw new ConflictException('Wait for the runner to pause the session');
+    const project = await tx
+      .selectFrom('projects')
+      .select('organization_id')
+      .where('id', '=', source.project_id)
+      .where(projectMembership(row.to_user_id))
+      .forShare()
+      .executeTakeFirst();
+    if (project === undefined || source.project_id === null)
+      throw new ForbiddenException('The recipient cannot access this project');
+    const sandbox = await tx
+      .selectFrom('sandboxes')
+      .selectAll()
+      .where('id', '=', sandboxId)
+      .executeTakeFirstOrThrow();
+    if (sandbox.status !== 'running' && sandbox.status !== 'sleeping')
+      throw new ConflictException('Wait for the sandbox to finish its current transition');
+    const scope = { userId: row.to_user_id, organizationId: project.organization_id };
+    await lockAccountPolicy(tx, scope.organizationId);
+    const selection = await handoffSelection(tx, this.config, scope, source, input);
+    if (source.owner_id !== scope.userId)
+      await checkQuotas(
+        tx,
+        {
+          organizationId: scope.organizationId,
+          projectId: source.project_id,
+          userId: scope.userId,
+        },
+        await this.policies.layers(tx, scope.organizationId, true),
+        this.config.sandbox.maxActive,
+        'transfer',
+        !INACTIVE_SANDBOX_STATUSES.includes(sandbox.status),
+      );
+    const updated = {
+      owner_id: scope.userId,
+      driver: selection.driver,
+      model: selection.model,
+      effort: null,
+      model_gateway_api: selection.api,
+      agent_account_id: selection.account?.id ?? null,
+      agent_account_organization_id: scope.organizationId,
+      agent_account_selected_by: scope.userId,
+      agent_account_selection_seq: source.last_seq,
+      codex_gateway_only: null,
+    };
+    const nextHome = await this.sandboxes.requiredAgentHome(tx, { ...source, ...updated });
+    const rotate =
+      (nextHome?.accountId ?? null) !== sandbox.agent_home_account_id ||
+      selection.driver !== source.driver;
+    if (rotate && sandbox.status === 'running') {
+      await this.sandboxes.sleepForHandoff(tx, sandboxId, source.id);
+    }
+    await tx
+      .updateTable('sessions')
+      .set({ ...updated, updated_at: sql<Date>`now()` })
+      .where('id', '=', source.id)
+      .execute();
+    await tx
+      .updateTable('sandboxes')
+      .set({
+        owner_id: scope.userId,
+        ...(sandbox.image_source === null && selection.driver !== source.driver
+          ? { image: sandboxImageForDriver(this.config, selection.driver) }
+          : {}),
+      })
+      .where('id', '=', sandboxId)
+      .execute();
+    await tx
+      .deleteFrom('session_continuations')
+      .where('source_id', '=', source.id)
+      .where('status', 'in', ['draft', 'failed'])
+      .execute();
+    return {
+      driver: selection.driver,
+      model: selection.model,
+      rotationGeneration: rotate && sandbox.status === 'running' ? sandbox.generation : null,
+    };
+  }
+
+  private async resolveIn(
+    tx: Tx,
+    row: Selectable<SessionHandoffRequestsTable>,
+    sandboxId: string,
+    action: Exclude<HandoffRequest['state'], 'pending'>,
+    actorId: string,
+    selection?: NonNullable<Extract<RunnerCommand, { kind: 'session.handoff' }>['selection']> & {
+      rotationGeneration: number | null;
+    },
+  ) {
+    const { session_id: sessionId } = row;
+    const people = await handoffPeople(tx, row, actorId);
+    const conversationContext =
+      action === 'accepted' ? await readRestartContext(tx, sessionId) : undefined;
+    const command = await this.commands.enqueue(tx, sandboxId, {
+      kind: 'session.handoff',
+      sessionId,
+      transition: { ...people, action },
+      ...(selection === undefined
+        ? {}
+        : { selection: { driver: selection.driver, model: selection.model } }),
+      ...(conversationContext === undefined ? {} : { conversationContext }),
+    });
+    return tx
+      .updateTable('session_handoff_requests')
+      .set({
+        state: action,
+        resolved_at: sql<Date>`now()`,
+        resolution_command_id: command.commandId,
+        rotation_generation: selection?.rotationGeneration ?? null,
+      })
+      .where('id', '=', row.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+  }
+
+  private async expire(sessionId: string, handoffId: string): Promise<void> {
+    const sandboxId = await this.db.transaction().execute(async (tx) => {
+      const session = await this.lockSession(tx, sessionId);
+      const row = await openHandoff(tx, sessionId);
+      if (row?.id !== handoffId || row.state !== 'pending' || row.expires_at.getTime() > Date.now())
+        return null;
+      if (session?.sandbox_id == null || isTerminalSessionStatus(session.status)) {
+        await tx
+          .updateTable('session_handoff_requests')
+          .set({ state: 'expired', ready_at: sql<Date>`now()`, resolved_at: sql<Date>`now()` })
+          .where('id', '=', handoffId)
+          .execute();
+      } else {
+        await this.resolveIn(tx, row, session.sandbox_id, 'expired', row.requested_by);
+      }
+      await this.audit.recordIn(tx, {
+        action: 'session.handoff_expire',
+        actor: SYSTEM_ACTOR,
+        outcome: 'success',
+        target: { kind: 'session', id: sessionId },
+        metadata: { handoffId },
+      });
+      return session?.sandbox_id ?? null;
+    });
+    if (sandboxId !== null) this.commands.notify(sandboxId);
+  }
+
+  private async requireSender(db: DbOrTx, user: Me, source: Source): Promise<void> {
+    if (user.id === source.owner_id) return;
+    const owner = await db
+      .selectFrom('organization_members')
+      .select('user_id')
+      .where('organization_id', '=', source.organization_id)
+      .where('user_id', '=', user.id)
+      .where('role', '=', 'owner')
+      .executeTakeFirst();
+    if (owner === undefined)
+      throw new ForbiddenException(
+        'Only the session owner or an organization owner can request or cancel handoff',
+      );
   }
 
   /**
@@ -436,31 +671,7 @@ export class SessionHandoffService {
       .select(['users.id', 'users.email'])
       .where('projects.id', '=', source.project_id)
       .where((eb) => projectMembership(eb.ref('users.id')))
-      .where('organization_members.role', 'in', ['owner', 'admin', 'member'])
       .where('users.id', '<>', source.owner_id);
-  }
-
-  private async receiverDrivers(db: DbOrTx, source: Source, receiverId: string) {
-    const drivers = await driverAvailabilityFor(db, this.config, receiverId, {
-      userId: receiverId,
-      organizationId: source.organization_id,
-    });
-    const api = source.model_gateway_api;
-    if (api === null) return drivers;
-    return drivers.map((driver) => {
-      if (
-        driver.id !== source.driver ||
-        !driver.available ||
-        driver.models.some(({ id }) => modelProvider(id) === api)
-      ) {
-        return driver;
-      }
-      return {
-        ...driver,
-        available: false,
-        reason: 'The selected model provider has no gateway route or API key',
-      };
-    });
   }
 
   private async authorize(
@@ -491,7 +702,7 @@ export class SessionHandoffService {
     if (locked !== undefined) membership = membership.forShare();
     const member = await membership.executeTakeFirst();
     if (member === undefined) throw new NotFoundException('Project worker session not found');
-    if (member.role === 'viewer' || (source.owner_id !== user.id && member.role === 'member')) {
+    if (source.owner_id !== user.id && member.role !== 'owner' && member.role !== 'admin') {
       throw new ForbiddenException(
         'Only the session owner or an organization admin can hand it off',
       );
@@ -524,23 +735,9 @@ export class SessionHandoffService {
       .executeTakeFirst();
   }
 
-  private async idle(tx: Tx, user: Me, sessionId: string): Promise<IdleSource> {
-    const locked = await this.lockSession(tx, sessionId);
-    if (locked === undefined) throw new NotFoundException('Project worker session not found');
-    const session = await this.authorize(tx, user, sessionId, locked);
-    const draft = await this.read(tx, sessionId);
-    if (
-      draft?.status === 'starting' ||
-      draft?.status === 'continued' ||
-      draft?.status === 'writing'
-    ) {
-      throw new ConflictException('This session already has a handoff in progress');
-    }
-    return this.requireIdle(tx, session);
-  }
-
   private async requireIdle(tx: Tx, source: Source): Promise<IdleSource> {
     if (
+      (await openHandoff(tx, source.id)) !== undefined ||
       source.sandbox_id === null ||
       source.status !== 'ready' ||
       (await this.commands.findDetach(tx, source.id)) !== undefined

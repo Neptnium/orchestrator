@@ -18,6 +18,7 @@ import { sessionHandoffApi } from './api';
 import { agentChoices } from './composer/catalog';
 import { ModelPicker, type ModelSelection } from './composer/ModelPicker';
 import { driversQuery, sessionKeys } from './queries';
+import { handoffKey } from './handoff/query';
 
 type Mode = 'teammate' | 'continuation';
 const FIELD =
@@ -47,7 +48,8 @@ function TransferForm({
         receiverId,
         ...(note.trim() === '' ? {} : { note: note.trim() }),
       }),
-    onSuccess: () => {
+    onSuccess: (request) => {
+      client.setQueryData(handoffKey(sessionId), request);
       void client.invalidateQueries({ queryKey: sessionKeys.session(sessionId) });
       void client.invalidateQueries({ queryKey: sessionKeys.sessions });
       onClose();
@@ -64,7 +66,7 @@ function TransferForm({
       <label className="flex flex-col gap-1.5 text-secondary text-ink-2">
         Teammate
         <select
-          className={FIELD}
+          className={`${FIELD} mobile:min-h-10`}
           value={receiverId}
           onChange={(event) => {
             setReceiver(event.target.value);
@@ -96,7 +98,9 @@ function TransferForm({
           }}
         />
       </label>
-      {!ready && <p className="m-0 text-secondary text-ink-3">Wait for the session to be idle.</p>}
+      <p className="m-0 text-secondary text-ink-3">
+        The agent pauses and queued prompts are cancelled while your teammate decides.
+      </p>
       {receivers.error !== null && (
         <p role="alert" className="m-0 text-secondary text-red">
           {errorMessage(receivers.error)}
@@ -108,13 +112,16 @@ function TransferForm({
         </p>
       )}
       <div className="flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
+        <Button className="mobile:min-h-10" onClick={onClose}>
+          Cancel
+        </Button>
         <Button
           type="submit"
           variant="primary"
+          className="mobile:min-h-10"
           disabled={!ready || receiverId === '' || transfer.isPending}
         >
-          {transfer.isPending ? 'Transferring…' : 'Transfer session'}
+          {transfer.isPending ? 'Sending…' : 'Request handoff'}
         </Button>
       </div>
     </form>
@@ -316,6 +323,7 @@ export function SessionHandoffMenu({
     setMode(null);
   };
   const ready = status === 'ready';
+  const canRequest = ready || status === 'running' || status === 'waiting_permission';
   if (session.sandboxSharing !== undefined) return null;
   return (
     <>
@@ -334,9 +342,11 @@ export function SessionHandoffMenu({
         open={mode !== null}
         onClose={close}
         title="Hand off session"
-        className="max-w-[520px]"
+        className={
+          mode === 'teammate' ? 'max-w-[420px] [&_[aria-label=Close]]:hidden' : 'max-w-[520px]'
+        }
       >
-        {mode !== 'choose' && mode !== null && (
+        {mode === 'continuation' && (
           <Button
             onClick={() => {
               setMode('choose');
@@ -353,7 +363,7 @@ export function SessionHandoffMenu({
                 setMode('teammate');
               }}
             >
-              Transfer to a teammate
+              Hand off to a teammate
             </Button>
             <Button
               onClick={() => {
@@ -365,7 +375,7 @@ export function SessionHandoffMenu({
           </div>
         )}
         {mode === 'teammate' && (
-          <TransferForm sessionId={session.id} ready={ready} onClose={close} />
+          <TransferForm sessionId={session.id} ready={canRequest} onClose={close} />
         )}
         {mode === 'continuation' && (
           <ContinuationForm session={session} ready={ready} onClose={close} />

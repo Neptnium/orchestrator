@@ -1,3 +1,4 @@
+import { hasAcceptedHandoff, openHandoff } from '../sessions/handoff/fence.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { workerReviewRefusal } from '../organizations/review-policy.js';
 import { projectReferenceMembership } from '../organizations/resource-membership.js';
@@ -625,6 +626,7 @@ export class GitCredentialsService {
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
       .select([
+        'sessions.owner_id',
         'sessions.repo_url',
         'sessions.repository_snapshot',
         'projects.organization_id',
@@ -636,20 +638,23 @@ export class GitCredentialsService {
         projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
       )
       .executeTakeFirst();
+    const handedOff = await hasAcceptedHandoff(this.db, sessionId);
     const checkout = known === undefined ? null : requestedRepository(known, request.repositoryId);
     const servings =
       known === undefined ||
       checkout?.url == null ||
-      (request.repositoryId !== undefined &&
+      (!handedOff &&
+        request.repositoryId !== undefined &&
         checkout.connectionId === null &&
         (known.repository_snapshot?.length ?? 0) > 1) ||
       !sameRepository(checkout.url, request.repoUrl)
         ? []
         : (
             await this.registry.forRepository(checkout.url, known.organization_id, request.cli)
-          ).filter(
-            ({ provider }) =>
-              checkout.connectionId === null || provider.connectionId === checkout.connectionId,
+          ).filter(({ provider }) =>
+            handedOff
+              ? provider.connection.createdBy === known.owner_id
+              : checkout.connectionId === null || provider.connectionId === checkout.connectionId,
           );
     return this.db.transaction().execute(async (tx) => {
       if (known?.organization_id != null) {
@@ -688,6 +693,12 @@ export class GitCredentialsService {
         .executeTakeFirst();
       // One answer for "no such session" and "another sandbox's session".
       if (session === undefined) throw new GitCredentialRefusal('not_found');
+      if (await openHandoff(tx, sessionId)) throw new GitCredentialRefusal('forbidden');
+      if (
+        session.owner_id !== known?.owner_id ||
+        handedOff !== (await hasAcceptedHandoff(tx, sessionId))
+      )
+        throw new GitCredentialRefusal('forbidden');
       if (session.project_id === null) throw new GitCredentialRefusal('not_configured');
       const current = requestedRepository(session, request.repositoryId);
       const decision = decideGitCredential(
@@ -704,7 +715,7 @@ export class GitCredentialsService {
         throw new GitCredentialRefusal('forbidden');
       // Serve the repository snapshotted by the session through a connection on that host.
       if (
-        session.project_id !== known?.project_id ||
+        session.project_id !== known.project_id ||
         current?.url !== checkout?.url ||
         current?.connectionId !== checkout?.connectionId ||
         session.organization_id !== known.organization_id ||

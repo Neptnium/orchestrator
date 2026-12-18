@@ -11,6 +11,7 @@ const writeActions: ReadonlySet<AuthorizationAction> = new Set([
 
 const writeDeniedMessages: Record<SessionWriteDeniedReason, string> = {
   not_collaborator: 'Only the owner and invited people can write in this session',
+  handoff_pending: 'Prompts are paused during the handoff.',
 };
 
 /**
@@ -25,6 +26,7 @@ export function sessionAccess(
 ) {
   return (action: AuthorizationAction): string | null => {
     if (!writeActions.has(action) || session?.canWrite === undefined) return projectAccess(action);
+    if (session.writeDeniedReason === 'handoff_pending' && action !== 'session.prompt') return null;
     return session.canWrite
       ? null
       : writeDeniedMessages[session.writeDeniedReason ?? 'not_collaborator'];

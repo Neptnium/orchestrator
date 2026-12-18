@@ -1013,7 +1013,7 @@ export class SessionsService {
         .selectFrom('runner_commands')
         .select('id')
         .where('sandbox_id', '=', sandbox.id)
-        .where('kind', '=', 'session.transfer')
+        .where('kind', 'in', ['session.transfer', 'session.handoff'])
         .executeTakeFirst()) !== undefined
     ) {
       throw new ConflictException('This sandbox is unavailable for new sessions');

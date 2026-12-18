@@ -94,6 +94,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'orchestrator.prompts',
   'automation.prompts',
   'session.transfer',
+  'session.handoff',
   'scripts',
   'sandbox.sleep',
   SHARED_SANDBOX_CAPABILITY,
@@ -1159,6 +1160,7 @@ export class Runner {
       const store = await SessionStore.create(this.root, {
         sessionId,
         nextSeq: command.nextSeq,
+        ...(command.handoffPauseId === undefined ? {} : { handoffPauseId: command.handoffPauseId }),
         session: {
           name: command.name,
           driver: command.driver,

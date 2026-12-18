@@ -19,6 +19,7 @@ import type {
   HostedStep,
   HostedToolAnswer,
   Continuation,
+  HandoffRequest,
   AgentAccountKind,
   AgentKeyProvider,
   ModelGatewayApi,
@@ -1239,6 +1240,26 @@ export interface SessionContinuationsTable {
   error: string | null;
 }
 
+/** Durable invitation and runner barriers for one ownership handoff. */
+export interface SessionHandoffRequestsTable {
+  id: string;
+  session_id: string;
+  requested_by: string;
+  from_user_id: string;
+  to_user_id: string;
+  note: string | null;
+  state: HandoffRequest['state'];
+  pause_command_id: string;
+  resolution_command_id: string | null;
+  rotation_generation: number | null;
+  created_at: GeneratedTimestamp;
+  expires_at: Date;
+  resolved_at: Date | null;
+  paused_at: Date | null;
+  ready_at: Date | null;
+  closed_at: NullableTimestamp;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
   runner_ca: {
@@ -1288,6 +1309,7 @@ export interface Database extends NotificationTables {
   sessions: SessionsTable;
   session_collaborators: SessionCollaboratorsTable;
   session_continuations: SessionContinuationsTable;
+  session_handoff_requests: SessionHandoffRequestsTable;
   session_events: SessionEventsTable;
   runner_commands: RunnerCommandsTable;
   driver_model_catalogs: DriverModelCatalogsTable;

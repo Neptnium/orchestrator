@@ -39,6 +39,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'orchestrator.prompts',
     'automation.prompts',
     'session.transfer',
+    'session.handoff',
     'scripts',
     'sandbox.sleep',
     'sandbox.shared',

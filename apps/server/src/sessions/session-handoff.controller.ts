@@ -1,11 +1,13 @@
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
 import {
-  type CommandAccepted,
+  AcceptHandoffSchema,
   ContinueSessionRequestSchema,
   type Continuation,
   type HandoffReceiver,
+  type HandoffRequest,
   IdSchema,
   type Me,
+  ResolveHandoffSchema,
   TransferSessionRequestSchema,
 } from '@app/protocol';
 import type { Request } from 'express';
@@ -35,12 +37,12 @@ export class SessionHandoffController {
   }
 
   /**
-   * Transfers the session to a teammate.
+   * Invites a teammate to take over the session.
    * @param user - Authenticated user.
    * @param id - Source session id.
    * @param body - Receiver and optional timeline note.
    * @param request - HTTP request for the audit origin.
-   * @returns The runner transfer command.
+   * @returns The pending invitation.
    */
   @Post('transfer')
   @HttpCode(202)
@@ -49,19 +51,113 @@ export class SessionHandoffController {
     @Param('id') id: string,
     @Body() body: unknown,
     @Req() request: Request,
-  ): Promise<CommandAccepted> {
+  ): Promise<HandoffRequest> {
     const sessionId = parseInput(IdSchema, id);
     const input = TransferSessionRequestSchema.safeParse(body);
     return this.audit.audited(
       {
-        action: 'session.transfer',
+        action: 'session.handoff_request',
         actor: userActor(user),
         target: { kind: 'session', id: sessionId },
         origin: this.audit.origin(request),
         ...(input.success ? { metadata: { receiverId: input.data.receiverId } } : {}),
       },
       () => this.handoff.transfer(user, sessionId, parseInput(TransferSessionRequestSchema, body)),
-      ({ commandId }) => ({ metadata: { commandId } }),
+      ({ handoffId }) => ({ metadata: { handoffId } }),
+    );
+  }
+
+  /**
+   * Reads the current handoff for a session reader.
+   * @param id - Session id.
+   * @returns The invitation or null.
+   */
+  @Get('request')
+  async request(@Param('id') id: string): Promise<{ request: HandoffRequest | null }> {
+    return { request: await this.handoff.request(parseInput(IdSchema, id)) };
+  }
+
+  /**
+   * Accepts the invitation using the recipient's account.
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param body - Invitation id and optional agent selection.
+   * @param request - HTTP request for audit origin.
+   * @returns The accepted invitation.
+   */
+  @Post('accept')
+  @HttpCode(202)
+  accept(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ) {
+    return this.resolve(user, id, body, request, 'accepted', 'session.handoff_accept');
+  }
+
+  /**
+   * Declines the invitation as its recipient.
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param body - Invitation id.
+   * @param request - HTTP request for audit origin.
+   * @returns The declined invitation.
+   */
+  @Post('decline')
+  @HttpCode(202)
+  decline(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ) {
+    return this.resolve(user, id, body, request, 'declined', 'session.handoff_decline');
+  }
+
+  /**
+   * Cancels the invitation as the sender or an organization owner.
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param body - Invitation id.
+   * @param request - HTTP request for audit origin.
+   * @returns The cancelled invitation.
+   */
+  @Post('cancel')
+  @HttpCode(202)
+  cancel(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ) {
+    return this.resolve(user, id, body, request, 'cancelled', 'session.handoff_cancel');
+  }
+
+  private resolve(
+    user: Me,
+    id: string,
+    body: unknown,
+    request: Request,
+    state: 'accepted' | 'declined' | 'cancelled',
+    action: 'session.handoff_accept' | 'session.handoff_decline' | 'session.handoff_cancel',
+  ) {
+    const sessionId = parseInput(IdSchema, id);
+    return this.audit.audited(
+      {
+        action,
+        actor: userActor(user),
+        target: { kind: 'session', id: sessionId },
+        origin: this.audit.origin(request),
+      },
+      () =>
+        this.handoff.resolve(
+          user,
+          sessionId,
+          state,
+          parseInput(state === 'accepted' ? AcceptHandoffSchema : ResolveHandoffSchema, body),
+        ),
+      ({ handoffId }) => ({ metadata: { handoffId } }),
     );
   }
 

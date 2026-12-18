@@ -154,17 +154,19 @@ describe('authorization matrix', () => {
     }
   });
 
-  it('never lets a viewer write', () => {
+  it('limits viewers to reads and personally authorized handoff decisions', () => {
     for (const action of AUTHORIZATION_ACTIONS) {
       const rule = AUTHORIZATION_MATRIX[action];
-      if (rule.writes) {
+      if (rule.writes && action !== 'session.handoff.decide') {
         expect(rule.minimumRole, action).not.toBe('viewer');
         expect(isAllowed(actor('viewer'), action), action).toBe(false);
       }
     }
     const viewerMay = AUTHORIZATION_ACTIONS.filter((action) => isAllowed(actor('viewer'), action));
     expect(viewerMay.length).toBeGreaterThan(0);
-    for (const action of viewerMay) expect(AUTHORIZATION_MATRIX[action].writes, action).toBe(false);
+    expect(viewerMay.filter((action) => AUTHORIZATION_MATRIX[action].writes)).toEqual([
+      'session.handoff.decide',
+    ]);
   });
 
   it('limits raw sandbox content and preview access to members', () => {
@@ -380,11 +382,19 @@ describe('route access', () => {
     }
   });
 
-  it('never lets a viewer through a mutating route that checks an action', () => {
+  it('allows viewers through the handoff guard before the service checks their identity', () => {
+    const viewerMutations: string[] = [];
     for (const route of ROUTE_ACCESS) {
       if ((route.method === 'GET' && !route.callback) || route.action === null) continue;
-      expect(isAllowed(actor('viewer'), route.action), `${route.method} ${route.path}`).toBe(false);
+      if (isAllowed(actor('viewer'), route.action))
+        viewerMutations.push(`${route.method} ${route.path}`);
     }
+    expect(viewerMutations).toEqual([
+      'POST /api/sessions/:id/handoff/transfer',
+      'POST /api/sessions/:id/handoff/accept',
+      'POST /api/sessions/:id/handoff/decline',
+      'POST /api/sessions/:id/handoff/cancel',
+    ]);
   });
 
   it('covers the actions the routes need, and keeps project-scoped paths unchanged', () => {

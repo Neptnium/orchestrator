@@ -1249,6 +1249,49 @@ export class SandboxesService {
   }
 
   private async reconcileIdle(): Promise<void> {
+    const rotation = await this.db
+      .selectFrom('session_handoff_requests as handoff')
+      .innerJoin('sessions', 'sessions.id', 'handoff.session_id')
+      .innerJoin('sandboxes', 'sandboxes.id', 'sessions.sandbox_id')
+      .select(['sandboxes.id as sandboxId', 'handoff.session_id as sessionId'])
+      .where('handoff.state', '=', 'accepted')
+      .where('handoff.ready_at', 'is', null)
+      .where('handoff.closed_at', 'is', null)
+      .whereRef('handoff.rotation_generation', '=', 'sandboxes.generation')
+      .where('sandboxes.status', '=', 'running')
+      .execute();
+    for (const { sandboxId, sessionId } of rotation) {
+      const requested = await this.db.transaction().execute(async (tx) => {
+        const sandbox = await this.lock(tx, sandboxId, true);
+        const session = await tx
+          .selectFrom('sessions')
+          .select('status')
+          .where('id', '=', sessionId)
+          .where('sandbox_id', '=', sandboxId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (
+          sandbox?.status !== 'running' ||
+          session === undefined ||
+          isTerminalSessionStatus(session.status) ||
+          (await this.commands.findDetach(tx, sessionId)) !== undefined
+        )
+          return false;
+        const barrier = await tx
+          .selectFrom('session_handoff_requests')
+          .select('id')
+          .where('session_id', '=', sessionId)
+          .where('state', '=', 'accepted')
+          .where('ready_at', 'is', null)
+          .where('closed_at', 'is', null)
+          .where('rotation_generation', '=', sandbox.generation)
+          .executeTakeFirst();
+        if (barrier === undefined) return false;
+        await this.sleepForHandoff(tx, sandboxId, sessionId);
+        return true;
+      });
+      if (requested) this.commands.notify(sandboxId);
+    }
     const minutes = this.config.sandbox.idleStopMinutes;
     for (const { sandboxId } of await idleCandidates(this.db, minutes)) {
       const requested = await this.db.transaction().execute(async (tx) => {
@@ -1318,6 +1361,25 @@ export class SandboxesService {
     }
   }
 
+  /**
+   * Cycles a paused session's compute to remount the recipient's account.
+   * The accepted handoff command itself wakes the retained workspace.
+   * @param tx - Transaction holding sandbox and session locks.
+   * @param sandboxId - Sandbox with the sender's agent mount.
+   * @param sessionId - Its single paused session.
+   */
+  async sleepForHandoff(tx: Tx, sandboxId: string, sessionId: string): Promise<void> {
+    const command = await this.commands.enqueue(tx, sandboxId, {
+      kind: 'sandbox.sleep',
+      sessionId,
+    });
+    await tx
+      .updateTable('sandboxes')
+      .set({ status: 'idle_stopping', idle_command_id: command.commandId })
+      .where('id', '=', sandboxId)
+      .execute();
+  }
+
   private async reconcileSleep(tx: Tx, sandbox: SandboxRow): Promise<boolean> {
     const commandId = sandbox.idle_command_id;
     if (commandId === null) return false;
@@ -1376,7 +1438,25 @@ export class SandboxesService {
       await this.jobs.complete(tx, job, signal);
       return true;
     });
-    if (slept) await this.notifySleeping(sandboxId);
+    if (!slept) return;
+    await this.notifySleeping(sandboxId);
+    const rotating = await this.db
+      .selectFrom('session_handoff_requests')
+      .select('id')
+      .where('session_id', '=', data.sessionId)
+      .where('state', '=', 'accepted')
+      .where('rotation_generation', 'is not', null)
+      .where('ready_at', 'is', null)
+      .where('closed_at', 'is', null)
+      .executeTakeFirst();
+    if (rotating !== undefined) {
+      const waking = await this.db.transaction().execute(async (tx) => {
+        await lockSandboxCapacity(tx);
+        const sandbox = await this.lock(tx, sandboxId);
+        return sandbox?.status === 'sleeping' && (await this.queueWake(tx, sandbox));
+      });
+      if (waking) await this.notifySessions(sandboxId);
+    }
   }
 
   private async markSleeping(

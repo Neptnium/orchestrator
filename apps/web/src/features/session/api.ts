@@ -5,6 +5,9 @@ import {
   type ResourceDecision,
   ContinuationSchema,
   HandoffReceiverSchema,
+  HandoffRequestSchema,
+  CurrentHandoffSchema,
+  type AcceptHandoff,
   type ContinueSessionRequest,
   type TransferSessionRequest,
   DriverInfoSchema,
@@ -181,7 +184,12 @@ export const sessionHandoffApi = {
   receivers: (sessionId: string) =>
     apiJson('GET', sessionPath(sessionId, '/handoff/receivers'), HandoffReceiverSchema.array()),
   transfer: (sessionId: string, input: TransferSessionRequest) =>
-    apiJson('POST', sessionPath(sessionId, '/handoff/transfer'), CommandAcceptedSchema, input),
+    apiJson('POST', sessionPath(sessionId, '/handoff/transfer'), HandoffRequestSchema, input),
+  request: async (sessionId: string) =>
+    (await apiJson('GET', sessionPath(sessionId, '/handoff/request'), CurrentHandoffSchema))
+      .request,
+  resolve: (sessionId: string, action: 'accept' | 'decline' | 'cancel', input: AcceptHandoff) =>
+    apiJson('POST', sessionPath(sessionId, `/handoff/${action}`), HandoffRequestSchema, input),
   continuation: (sessionId: string) =>
     apiJson('GET', sessionPath(sessionId, '/handoff/continuation'), ContinuationSchema.nullable()),
   requestNote: (sessionId: string) =>

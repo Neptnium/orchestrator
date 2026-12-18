@@ -65,6 +65,7 @@ import {
   ToolPathSchema,
 } from './timeline.js';
 import {
+  HandoffEventPayloadSchema,
   SessionContinuationLinkPayloadSchema,
   SessionTransferredPayloadSchema,
 } from './session-handoff.js';
@@ -138,6 +139,7 @@ export const EventPayloadSchemas = {
   }),
   /** A committed ownership change, sequenced by the runner or during termination. */
   'session.transferred': SessionTransferredPayloadSchema,
+  'session.handoff': HandoffEventPayloadSchema,
   'session.continued_from': SessionContinuationLinkPayloadSchema,
   'session.continued_in': SessionContinuationLinkPayloadSchema,
   /** Written by the server before attaching the conversation to a new sandbox. */
@@ -211,7 +213,7 @@ export const EventPayloadSchemas = {
   'prompt.cancelled': z.object({
     /** Command id of the prompt (as in its `user.message`). */
     commandId: IdSchema,
-    reason: z.enum(['user', 'detached', 'budget_exhausted', 'admission_unavailable']),
+    reason: z.enum(['user', 'detached', 'handoff', 'budget_exhausted', 'admission_unavailable']),
   }),
   /** Written by the runner when the driver starts processing a prompt (the prompt leaves the queue). */
   'turn.started': z.object({
