@@ -258,6 +258,12 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
     .where('organization_id', '=', organizationId)
     .where('user_id', '=', id)
     .execute();
+  const uninvited = await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders);
+  expect(uninvited.status).toBe(403);
+  expect(await uninvited.json()).toMatchObject({ code: 'session_write_forbidden' });
+  const collaborators = path.replace(/preview$/, 'collaborators');
+  expect((await api.request('POST', collaborators, { userId: id })).status).toBe(204);
+
   const memberGrant = await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders);
   expect(memberGrant.status).toBe(201);
   const memberAddress = new URL(((await memberGrant.json()) as PreviewGrant).url);
@@ -273,6 +279,8 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
     .where('organization_id', '=', organizationId)
     .where('user_id', '=', id)
     .execute();
+  expect((await previewRequest(b, memberAddress, '/', { cookie: memberCookie })).status).toBe(200);
+  expect((await api.request('DELETE', `${collaborators}/${id}`)).status).toBe(204);
   expect(
     (await previewRequest(a, pendingAddress, pendingAddress.pathname + pendingAddress.search))
       .status,
@@ -352,10 +360,11 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
   expect((await previewRequest(a, expired, expired.pathname + expired.search)).status).toBe(401);
 });
 
-it('requires private project access for discovery, issuance, redemption and cookie use', async () => {
+it('requires private project access and a session invitation to issue, redeem and use a grant', async () => {
   const { id, headers } = await previewLogin('private-preview@example.com');
   const member = new ApiClient(b.url);
   const projectAccess = `/api/projects/${projectId}/access`;
+  const collaborators = path.replace(/preview$/, 'collaborators');
   await api.json('PATCH', projectAccess, { visibility: 'private' });
   try {
     expect((await member.request('GET', `${path}/ports`)).status).toBe(401);
@@ -367,6 +376,10 @@ it('requires private project access for discovery, issuance, redemption and cook
 
     await api.json('PATCH', projectAccess, { memberIds: [id] });
     expect(await (await ports()).json()).toEqual({ ports: [PORT] });
+    const uninvited = await grant();
+    expect(uninvited.status).toBe(403);
+    expect(await uninvited.json()).toMatchObject({ code: 'session_write_forbidden' });
+    expect((await api.request('POST', collaborators, { userId: id })).status).toBe(204);
     const issued = await grant();
     expect(issued.status).toBe(201);
     const address = new URL(((await issued.json()) as PreviewGrant).url);
@@ -383,6 +396,7 @@ it('requires private project access for discovery, issuance, redemption and cook
     expect((await previewRequest(b, address, '/', { cookie })).status).toBe(401);
     expect((await previewRequest(b, address, '/')).status).toBe(401);
   } finally {
+    expect((await api.request('DELETE', `${collaborators}/${id}`)).status).toBe(204);
     await api.json('PATCH', projectAccess, { visibility: 'public', memberIds: [] });
   }
 });

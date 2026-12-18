@@ -192,6 +192,7 @@ describe('running a cue', () => {
       kind: 'session.prompt',
       commandId: answer.commandId,
       sessionId: target.id,
+      authorId: target.ownerId,
       text: body,
     });
   });
