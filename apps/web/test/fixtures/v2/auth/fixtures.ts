@@ -2,7 +2,7 @@ import { MeSchema } from '@app/protocol';
 import { setupStatusSchema } from '../../../../src/features/auth/api.ts';
 import type { FixtureContribution } from '../contracts.ts';
 import { json, noContent } from '../responses.ts';
-import { account } from './account.ts';
+import { account, footerAccount } from './account.ts';
 import { setupAnswer } from './setup.ts';
 
 declare module '../contracts.ts' {
@@ -15,6 +15,7 @@ declare module '../contracts.ts' {
 export default {
   samples: [
     { name: 'account', schema: MeSchema, value: account },
+    { name: 'footer account', schema: MeSchema, value: footerAccount },
     { name: 'setup status', schema: setupStatusSchema, value: { needed: true } },
   ],
   routes: [

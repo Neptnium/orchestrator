@@ -1,7 +1,7 @@
 import { Outlet } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { focusWhenRendered, MAIN_CONTENT_ID, SIDEBAR_SHOW_BUTTON_ID } from './focus-targets';
-import { ShellLayoutProvider, useShellLayout } from './layout';
+import { SIDEBAR_RAIL_WIDTH, ShellLayoutProvider, useShellLayout } from './layout';
 import { MobileDrawer } from './MobileDrawer';
 import { Sidebar } from './Sidebar';
 import { SidebarSeparator } from './SidebarSeparator';
@@ -19,6 +19,7 @@ const SIDEBAR_ID = 'shell-sidebar';
  */
 function ShellFrame({ navigation }: { navigation?: ReactNode }) {
   const { isMobile, sidebarOpen, setSidebarOpen, sidebarWidth } = useShellLayout();
+  const collapsed = !sidebarOpen && navigation == null;
   return (
     <div className="flex h-dvh min-h-0 overflow-hidden">
       <a
@@ -27,23 +28,23 @@ function ShellFrame({ navigation }: { navigation?: ReactNode }) {
       >
         Skip to content
       </a>
-      {!isMobile && (sidebarOpen || navigation != null) && (
+      {!isMobile && (
         <div
           id={navigation == null ? undefined : SIDEBAR_ID}
           className="relative min-h-0 flex-none"
-          style={{ width: sidebarWidth }}
+          style={{ width: collapsed ? SIDEBAR_RAIL_WIDTH : sidebarWidth }}
         >
           {navigation ?? (
             <Sidebar
               id={SIDEBAR_ID}
-              variant="rail"
+              variant={collapsed ? 'rail' : 'desktop'}
               onToggle={() => {
                 setSidebarOpen(false);
                 focusWhenRendered(SIDEBAR_SHOW_BUTTON_ID);
               }}
             />
           )}
-          <SidebarSeparator sidebarId={SIDEBAR_ID} />
+          {!collapsed && <SidebarSeparator sidebarId={SIDEBAR_ID} />}
         </div>
       )}
       <div className="flex min-w-0 flex-1 flex-col">

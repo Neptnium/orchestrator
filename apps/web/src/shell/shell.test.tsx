@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { APP_DISPLAY_NAME } from '@app/protocol';
+import { PROJECT_BOARD_PATH, projectPageHref } from '../features/projects/paths';
+import { project as sampleProject } from '../../test/fixtures/v2/shared/project';
 import { act } from 'react';
 import { linkOptions } from '@tanstack/react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -77,20 +79,53 @@ describe('screen shell', () => {
     expect(hasText(APP_DISPLAY_NAME, document.querySelector('nav')!)).toBe(true);
   });
 
-  it('hides and shows the sidebar, remembers it, and keeps focus on the toggle', async () => {
+  it('collapses the sidebar to the rail, persists it, and keeps focus on the toggle', async () => {
     await renderApp({ route: ELF_RUN });
     click(named<HTMLButtonElement>('button', 'Hide sidebar')!);
-    expect(document.querySelector('nav')).toBeNull();
+    const rail = document.querySelector('nav[aria-label="Main"]')!;
+    expect(rail.parentElement?.style.width).toBe('48px');
+    expect(named('[role="separator"]', 'Resize sidebar')).toBeNull();
     expect(localStorage.getItem('shell.sidebarOpen')).toBe('false');
     const show = await waitFor(() => (focused()?.id === 'shell-sidebar-show' ? focused() : null));
     expect(show.getAttribute('aria-label')).toBe('Show sidebar');
 
     cleanup();
     await renderApp({ route: ELF_RUN });
-    expect(document.querySelector('nav')).toBeNull();
+    expect(document.querySelector('nav')?.parentElement?.style.width).toBe('48px');
     click(named<HTMLButtonElement>('button', 'Show sidebar')!);
-    expect(document.querySelector('nav')).not.toBeNull();
+    expect(document.querySelector('nav')?.parentElement?.style.width).toBe('248px');
     await waitFor(() => focused()?.getAttribute('aria-label') === 'Hide sidebar');
+  });
+
+  it('keeps named nav, project, task and settings controls in the desktop rail', async () => {
+    localStorage.setItem('shell.sidebarOpen', 'false');
+    const { router } = await renderApp({ route: '/' });
+    const main = 'nav[aria-label="Main"]';
+    for (const [selector, label] of [
+      [`${main} a`, 'Home'],
+      [`${main} a`, 'Automations'],
+      [`${main} a`, 'cctf-2'],
+      [`${main} button`, 'New task'],
+      [`${main} button`, 'Settings'],
+    ] as const) {
+      const control = await waitFor(() => named(selector, label));
+      act(() => {
+        control.focus();
+      });
+      expect(focused()).toBe(control);
+      const tooltip = await waitFor(() => named('[role="tooltip"]', label));
+      expect(control.getAttribute('aria-describedby')).toBe(tooltip.id);
+    }
+    const project = named<HTMLAnchorElement>(`${main} a`, 'cctf-2')!;
+    click(project);
+    await waitFor(
+      () =>
+        router.state.location.pathname === projectPageHref(PROJECT_BOARD_PATH, sampleProject.id),
+    );
+    expect(project.getAttribute('aria-current')).toBe('page');
+    click(named(`${main} button`, 'Settings')!);
+    await waitFor(() => router.state.location.pathname === '/settings');
+    expect(document.querySelector(main)).toBeNull();
   });
 
   it('resizes the sidebar with the keyboard and restores the width on reload', async () => {
@@ -273,6 +308,7 @@ describe('phone layout', () => {
   });
 
   it('turns the sidebar into a drawer that traps focus, closes on Escape and on navigation', async () => {
+    localStorage.setItem('shell.sidebarOpen', 'false');
     const { router } = await renderApp({ route: '/', mobile: true });
     expect(document.querySelector('nav')).toBeNull();
     // The home page lists the sessions instead.

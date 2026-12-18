@@ -170,8 +170,8 @@ describe('the entry point', () => {
       route: '/',
       respond: (request) => (request.pathname === '/api/auth/me' ? json(200, me) : undefined),
     });
-    click(named<HTMLButtonElement>('button', 'Account actions')!);
-    click(named('[role="menuitem"]', 'Agent accounts')!);
+    click(named<HTMLButtonElement>('nav button', 'Settings')!);
+    click(await waitFor(() => named('nav[aria-label="Settings sections"] a', 'Agent accounts')));
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => document.querySelector('main h2')?.textContent === 'Agent accounts');
     expect(document.querySelector('h1')?.textContent).toBe('Settings');

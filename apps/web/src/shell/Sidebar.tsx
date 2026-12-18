@@ -1,16 +1,17 @@
 import { Link } from '@tanstack/react-router';
+import { BrandGlyph } from '../ui/BrandGlyph';
 import { cx } from '../ui/cx';
 import { IconButton } from '../ui/IconButton';
 import { Tooltip } from '../ui/Tooltip';
 import { Wordmark } from '../ui/Wordmark';
 import { useShellExtensions } from './extensions';
 import { SIDEBAR_HIDE_BUTTON_ID } from './focus-targets';
-import { NavItem } from './NavItem';
+import { NavItem, RAIL_ITEM_CLASSES } from './NavItem';
 
 /** Props of {@link Sidebar}. */
 export interface SidebarProps {
-  /** `rail`: the desktop column on the ground; `drawer`: inside the phone drawer. */
-  variant: 'rail' | 'drawer';
+  /** Desktop column, compact desktop rail, or phone drawer. */
+  variant: 'desktop' | 'rail' | 'drawer';
   /** Associates the desktop navigation with its resize separator. */
   id?: string;
   /** Called by the header's sidebar button (hide the rail, close the drawer). */
@@ -27,58 +28,78 @@ export interface SidebarProps {
  */
 export function Sidebar({ variant, id, onToggle }: SidebarProps) {
   const { navItems, sidebarSections, sidebarFooter } = useShellExtensions();
-  const toggleLabel = variant === 'rail' ? 'Hide sidebar' : 'Close navigation';
+  const collapsed = variant === 'rail';
+  const toggleLabel = variant === 'drawer' ? 'Close navigation' : 'Hide sidebar';
   return (
     <nav
       id={id}
       aria-label="Main"
-      className="flex h-full min-h-0 w-full flex-col gap-[18px] px-3 py-2.5"
+      className={cx(
+        'flex h-full min-h-0 w-full flex-col py-2.5',
+        collapsed ? 'items-center gap-2' : 'gap-[18px] px-3',
+      )}
     >
-      <div className="flex h-8 flex-none items-center gap-2 mobile:h-11">
-        {variant === 'rail' ? (
-          <Tooltip content={toggleLabel} placement="bottom-start">
-            {(tooltip) => (
-              <IconButton
-                {...tooltip}
-                id={SIDEBAR_HIDE_BUTTON_ID}
-                icon="sidebar"
-                label={toggleLabel}
-                onClick={onToggle}
-                className="size-8!"
-              />
-            )}
-          </Tooltip>
-        ) : (
-          // No tooltip in the drawer: it opens with focus on this button, on touch screens.
-          <IconButton
-            icon="sidebar"
-            label={toggleLabel}
-            iconSize={18}
-            onClick={onToggle}
-            className="size-11! rounded-[10px]"
-          />
-        )}
-        <Link
-          to="/"
-          className={cx(
-            'rounded-control text-ink',
-            variant === 'drawer' && 'inline-flex h-full items-center',
+      {collapsed ? (
+        <Tooltip content="Home" placement="right-start">
+          {(tooltip) => (
+            <Link {...tooltip} to="/" aria-label="Home" className={RAIL_ITEM_CLASSES}>
+              <BrandGlyph size={18} />
+            </Link>
           )}
-        >
-          <Wordmark />
-        </Link>
-      </div>
+        </Tooltip>
+      ) : (
+        <div className="flex h-8 flex-none items-center gap-2 mobile:h-11">
+          {variant === 'desktop' ? (
+            <Tooltip content={toggleLabel} placement="bottom-start">
+              {(tooltip) => (
+                <IconButton
+                  {...tooltip}
+                  id={SIDEBAR_HIDE_BUTTON_ID}
+                  icon="sidebar"
+                  label={toggleLabel}
+                  onClick={onToggle}
+                  className="size-8!"
+                />
+              )}
+            </Tooltip>
+          ) : (
+            // No tooltip in the drawer: it opens with focus on this button, on touch screens.
+            <IconButton
+              icon="sidebar"
+              label={toggleLabel}
+              iconSize={18}
+              onClick={onToggle}
+              className="size-11! rounded-[10px]"
+            />
+          )}
+          <Link
+            to="/"
+            className={cx(
+              'rounded-control text-ink',
+              variant === 'drawer' && 'inline-flex h-full items-center',
+            )}
+          >
+            <Wordmark />
+          </Link>
+        </div>
+      )}
       {navItems.length > 0 && (
         <div className="flex flex-none flex-col gap-0.5">
           {navItems.map((item) => (
-            <NavItem key={item.id} item={item} />
+            <NavItem key={item.id} item={item} collapsed={collapsed} />
           ))}
         </div>
       )}
-      <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-[18px] overflow-y-auto px-3">
-        {sidebarSections.map(({ id, Component }) => (
-          <Component key={id} />
-        ))}
+      <div
+        className={cx(
+          'flex min-h-0 flex-1 flex-col overflow-y-auto',
+          collapsed ? 'w-full items-center gap-1' : '-mx-3 gap-[18px] px-3',
+        )}
+      >
+        {sidebarSections.map(({ id, Component, RailComponent }) => {
+          const Section = collapsed ? RailComponent : Component;
+          return Section && <Section key={id} />;
+        })}
       </div>
       {sidebarFooter.length > 0 && (
         <div className="flex flex-none items-center gap-0.5 [&>:first-child]:min-w-0 [&>:first-child]:flex-1">

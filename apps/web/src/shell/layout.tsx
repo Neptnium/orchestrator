@@ -7,9 +7,9 @@ import { isBoolean, isString, usePersistentState } from './use-persistent-state'
 export interface ShellLayout {
   /** True at 640px wide and below: drawer, compact top bar, panel sheet. */
   isMobile: boolean;
-  /** Desktop: whether the sidebar is shown (kept across reloads). */
+  /** Desktop: whether the sidebar is expanded (kept across reloads). */
   sidebarOpen: boolean;
-  /** Shows or hides the desktop sidebar. */
+  /** Expands or collapses the desktop sidebar. */
   setSidebarOpen: (open: boolean) => void;
   /** Desktop sidebar width in pixels (kept across reloads). */
   sidebarWidth: number;
@@ -68,11 +68,11 @@ function isSidebarWidth(value: unknown): value is number {
   );
 }
 
-/** Window width taken by the frame without the sidebar: 10px margins and borders. */
-const FRAME_WITHOUT_SIDEBAR = 10 + 10 + 2;
+/** Width of the collapsed desktop sidebar. */
+export const SIDEBAR_RAIL_WIDTH = 48;
 
-/** Media query of a window wide enough for the chat and the side panel, sidebar hidden. */
-const PANEL_FITS_WITHOUT_SIDEBAR = `(min-width: ${FRAME_WITHOUT_SIDEBAR + CHAT_MIN_WIDTH + SIDE_PANEL_WIDTH}px)`;
+/** Media query of a window wide enough for the chat and the side panel, sidebar collapsed. */
+const PANEL_FITS_WITH_RAIL = `(min-width: ${SIDEBAR_RAIL_WIDTH + FRAME_WITH_SIDEBAR + 10 + CHAT_MIN_WIDTH + SIDE_PANEL_WIDTH}px)`;
 
 /** Context of {@link ShellLayout}; null outside the shell. */
 const ShellLayoutContext = createContext<ShellLayout | null>(null);
@@ -103,7 +103,7 @@ export function ShellLayoutProvider({ children }: ShellLayoutProviderProps) {
   const fitsWithSidebar = useMediaQuery(
     `(min-width: ${sidebarWidth + FRAME_WITH_SIDEBAR + CHAT_MIN_WIDTH + SIDE_PANEL_WIDTH}px)`,
   );
-  const fitsWithoutSidebar = useMediaQuery(PANEL_FITS_WITHOUT_SIDEBAR);
+  const fitsWithRail = useMediaQuery(PANEL_FITS_WITH_RAIL);
   const [sidebarOpen, setSidebarOpen] = usePersistentState('sidebarOpen', true, isBoolean);
   const [panelOpen, setPanelOpen] = usePersistentState(
     'sidePanelOpen',
@@ -113,7 +113,7 @@ export function ShellLayoutProvider({ children }: ShellLayoutProviderProps) {
   const [panelTab, setPanelTab] = usePersistentState('sidePanelTab', '', isString);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const panelInline = !isMobile && (sidebarOpen ? fitsWithSidebar : fitsWithoutSidebar);
+  const panelInline = !isMobile && (sidebarOpen ? fitsWithSidebar : fitsWithRail);
   // The drawer and the sheet are transient: once the layout no longer has
   // them (wider window, panel inline) they are gone for good, so narrowing the
   // window again does not reopen a modal that takes focus.

@@ -35,8 +35,7 @@ it('opens Tokens from user settings and shows the value only until dismissed', a
       return json(200, created ? [metadata] : []);
     },
   });
-  click(named<HTMLButtonElement>('button', 'Account actions')!);
-  click(named('[role="menuitem"]', 'Settings')!);
+  click(named<HTMLButtonElement>('nav button', 'Settings')!);
   click(await waitFor(() => named<HTMLAnchorElement>('nav a', 'Tokens')));
   await waitFor(() => router.state.location.pathname === PERSONAL_TOKENS_SETTINGS_PAGE_PATH);
   expect(

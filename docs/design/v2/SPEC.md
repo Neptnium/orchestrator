@@ -298,7 +298,9 @@ Width 248px, transparent on the ambient ground, `padding: 10px 12px`, column, ga
 - Group header ("Sessions", "Projects"): 13px 500 ink-3, chevron-down 12px after the word, a `+` icon button (28px) on the right.
 - Project row: 32px, avatar 18px (rounded 5px tile, project colour `#7b61ff` with a white initial "c"), name 14px 500 ink, on the right the orchestrator tree icon button (with a 6px violet activity dot at its top right when the orchestrator is active) and a more-vertical button. Selected project row: `background: rgba(255,255,255,.07)`.
 - Session row (indented 14px under the project): 32px, status icon 14px (spinner / idle circle / orange message icon for needs input / green check for ready), title 14px ink-2 with class `clip`, time 12px ink-3 right. Working title: wrap the title text in `<span class="shimmer">`. Selected: `background: rgba(255,255,255,.07); color: #ececef`. Hover state (draw it on one row in comps): fill + the time replaced by pin and archive icon buttons (24px, ink-3).
-- Footer: "Sign in" nav item left; phone icon button and gear icon button right.
+- Footer: the avatar and account name open a popover with profile details above a divider and red "Log out" below it; the gear opens Settings, whose navigation lists personal and permitted instance sections.
+- Collapsed desktop sidebar: a persistent 48px rail with Home, main navigation, New task, project avatar tiles, the account avatar and settings gear, with names on hover and keyboard focus; phones keep the full navigation drawer.
+- Instance settings: section navigation on the left and rows filling the available content pane, with 28px desktop and 16px phone padding and a prose-width limit for descriptions.
 
 ### Top bar (52px, on the ground, not inside the panel)
 `display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 12px 0 8px`.

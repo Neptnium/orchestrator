@@ -16,8 +16,7 @@ afterEach(() => {
 
 it('replaces the project sidebar with settings navigation and keeps a settings Back target', async () => {
   const { router } = await renderApp({ route: '/archived' });
-  click(named<HTMLButtonElement>('button', 'Account actions')!);
-  click(named('[role="menuitem"]', 'Settings')!);
+  click(named<HTMLButtonElement>('nav button', 'Settings')!);
   await waitFor(() => router.state.location.pathname === ACCOUNT_SETTINGS_PATH);
   expect(document.querySelector('nav[aria-label="Main"]')).toBeNull();
   expect(named(`${NAV} a`, 'Account')?.getAttribute('aria-current')).toBe('page');
@@ -29,7 +28,7 @@ it('replaces the project sidebar with settings navigation and keeps a settings B
   await waitFor(() => named('main h2', 'Tokens'));
   click(named(`${NAV} button`, 'Back')!);
   await waitFor(() => router.state.location.pathname === '/archived');
-  expect(named('nav button', 'Account actions')).not.toBeNull();
+  expect(named('nav button', 'Settings')).not.toBeNull();
 });
 
 it('shows only personal sections to an organization member without admin access', async () => {
