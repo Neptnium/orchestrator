@@ -10,8 +10,8 @@ const {
   ORCH_ADMIN_EMAIL: email,
   ORCH_ADMIN_PASSWORD: password,
 } = process.env;
-const desktopTask = 'Desktop browser smoke task';
-const mobileTask = 'Mobile browser smoke task';
+const desktopPrompt = 'Inspect the workspace';
+const mobilePrompt = 'Send a message from mobile';
 const summary = /^Summary: I listed the files.*nothing in the repository was changed\.$/;
 const consoleLines = [];
 let currentStep = 'launch Chromium';
@@ -56,13 +56,14 @@ async function login(page, suppliedPassword) {
   await button(page, 'Log in').click();
 }
 
-async function createTask(page, entryPoint, name) {
-  await button(entryPoint, 'New task').click();
-  const dialog = page.getByRole('dialog', { name: 'New task' });
-  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-  await expect(dialog.getByRole('button', { name: /^Agent\b/ })).toContainText('Fake agent');
-  await button(dialog, 'Start task').click();
-  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+async function startChat(page, entryPoint, message) {
+  await entryPoint.click();
+  await expect(page).toHaveURL(new URL('/chat/new', baseUrl).href);
+  const main = page.getByRole('main');
+  await expect(main.getByRole('button', { name: /^Model: Fake agent,/ })).toBeVisible();
+  await prompt(main, message);
+  await expect(page).toHaveURL(/\/sessions\/[^/]+$/);
+  await expect(main.getByRole('heading', { name: message, exact: true })).toBeVisible();
 }
 
 async function prompt(main, message, control = 'Send') {
@@ -95,9 +96,13 @@ async function desktop() {
   const sessions = nav.locator('section').filter({
     has: page.getByRole('heading', { name: 'Sessions', exact: true }),
   });
-  const emptySessions = sessions.getByText(/^No sessions\b/);
-  await expect(button(main, 'New task')).toBeVisible();
-  await expect(emptySessions).toBeVisible();
+  const newSession = main.getByRole('link', { name: 'New session', exact: true });
+  const sessionRows = sessions.getByRole('listitem');
+  await expect(newSession).toBeVisible();
+  await expect(button(sessions, 'New session')).toBeVisible();
+  await expect(text(sessions, 'Loading sessions…')).toBeHidden();
+  await expect(sessions.getByRole('alert')).toHaveCount(0);
+  await expect(sessionRows).toHaveCount(0);
 
   step('register and activate the production push worker');
   await page.evaluate(async () => {
@@ -112,27 +117,21 @@ async function desktop() {
     )
     .toBe(new URL('/push-worker.js', baseUrl).href);
 
-  step('create a fake task and see startup and readiness');
-  await createTask(page, main, desktopTask);
+  step('send the first prompt and see the new session start');
+  await startChat(page, newSession, desktopPrompt);
   const sessionUrl = page.url();
-  const row = sessionLink(sessions, desktopTask);
+  const row = sessionLink(sessions, desktopPrompt);
   await expect(row).toBeVisible();
   const lifecycle = main.getByRole('listitem').filter({ hasText: /Session created|Agent ready/ });
   await expect(lifecycle).toHaveText(['Session created (driver fake)', /^Agent ready/], {
     timeout: 180_000,
   });
-  await expect(row).toHaveAccessibleName(/\bIdle\b/);
 
-  step('send a prompt, see streaming text and expand tool output');
-  const first = 'Inspect the workspace';
-  // The sidebar polls independently of the timeline stream.
-  await Promise.all([
-    expect(row).toHaveAccessibleName(/\bWorking\b/),
-    expect(main.getByText(/^You asked:(?!.*workspace first\.$)/)).toBeVisible(),
-    prompt(main, first),
-  ]);
-  await expect(userBubble(main, first)).toBeVisible();
-  await expect(text(main, `You asked: ${first}. I'll look at the workspace first.`)).toBeVisible();
+  step('see the first prompt and its reply, and expand tool output');
+  await expect(userBubble(main, desktopPrompt)).toHaveCount(1);
+  await expect(
+    text(main, `You asked: ${desktopPrompt}. I'll look at the workspace first.`),
+  ).toBeVisible();
   const listing = main.getByRole('button', { name: /List files in the workspace/ });
   await expect(listing).toHaveAttribute('aria-expanded', 'false');
   await listing.click();
@@ -145,8 +144,13 @@ async function desktop() {
   await expect(main.getByText(summary)).toHaveCount(1);
   await expect(row).toHaveAccessibleName(/\bIdle\b/);
 
-  step('queue a prompt during the second turn and deny its permission');
-  await prompt(main, 'Try the denied path');
+  step('see streaming text, queue a prompt during the second turn and deny its permission');
+  // The sidebar polls independently of the timeline stream.
+  await Promise.all([
+    expect(row).toHaveAccessibleName(/\bWorking\b/),
+    expect(main.getByText(/^You asked: Try the denied path(?!.*workspace first\.$)/)).toBeVisible(),
+    prompt(main, 'Try the denied path'),
+  ]);
   await expect(button(permission(main), 'Deny')).toBeEnabled();
   const queued = 'Run this after the second turn';
   await prompt(main, queued, 'Queue message');
@@ -191,7 +195,7 @@ async function desktop() {
   await prompt(main, reloadPrompt);
   await expect(button(permission(main), 'Allow')).toBeEnabled();
   await page.reload();
-  await expect(userBubble(main, first)).toHaveCount(1);
+  await expect(userBubble(main, desktopPrompt)).toHaveCount(1);
   await expect(userBubble(main, reloadPrompt)).toHaveCount(1);
   await expect(main.getByText(summary)).toHaveCount(3);
   await button(permission(main), 'Allow').click();
@@ -225,7 +229,7 @@ async function desktop() {
     'Delete session',
   ).click();
   await expect(row).toHaveCount(0);
-  await expect(emptySessions).toBeVisible();
+  await expect(sessionRows).toHaveCount(0);
   await expect(page).toHaveURL(new URL('/', baseUrl).href);
   if (documents.length !== 0) throw new Error('Stopping or deleting reloaded the page');
 
@@ -245,11 +249,9 @@ async function desktop() {
   await expect(newProject).toBeHidden();
 
   step('open the source control settings page');
-  // Admins get a footer link (Me.admin); a server from before source control
-  // has none, and the page answers at its URL with what the server supports.
-  const instanceSettings = nav.getByRole('link', { name: 'Instance settings', exact: true });
-  if ((await instanceSettings.count()) > 0) await instanceSettings.click();
-  else await page.goto(new URL('/settings/source-control', baseUrl).href);
+  await button(nav, 'Settings').click();
+  const settingsNav = page.getByRole('navigation', { name: 'Settings sections' });
+  await settingsNav.getByRole('link', { name: 'Source control', exact: true }).click();
   await expect(page).toHaveURL(new URL('/settings/source-control', baseUrl).href);
   const settingsMain = page.getByRole('main');
   await expect(
@@ -262,10 +264,7 @@ async function desktop() {
   ).toBeVisible();
 
   step('open the audit log beside it and find this login');
-  await settingsMain
-    .getByRole('navigation', { name: 'Settings sections' })
-    .getByRole('link', { name: 'Audit log', exact: true })
-    .click();
+  await settingsNav.getByRole('link', { name: 'Audit log', exact: true }).click();
   await expect(page).toHaveURL(new URL('/settings/audit-log', baseUrl).href);
   await expect(settingsMain.getByRole('heading', { name: 'Audit log', exact: true })).toBeVisible();
   await expect(
@@ -273,7 +272,9 @@ async function desktop() {
   ).toBeVisible();
 
   step('log out and visit a protected URL');
-  await button(nav, 'Log out').click();
+  await button(settingsNav, 'Back').click();
+  await nav.getByRole('button', { name: /^Account: / }).click();
+  await button(page.getByRole('dialog', { name: 'Account', exact: true }), 'Log out').click();
   const loginHeading = page.getByRole('heading', { name: 'Log in', exact: true });
   await expect(loginHeading).toBeVisible();
   await page.goto(sessionUrl);
@@ -283,23 +284,28 @@ async function desktop() {
 }
 
 async function mobile() {
-  step('mobile login and create a fresh session');
+  step('mobile login and start a chat with the first prompt');
   const page = await openPage({ width: 390, height: 844 }, true);
   await login(page, password);
   await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible();
-  await createTask(page, page.getByRole('banner'), mobileTask);
+  await startChat(page, button(page.getByRole('banner'), 'New session'), mobilePrompt);
   const main = page.getByRole('main');
   await expect(main.getByText(/^Agent ready/)).toBeVisible({ timeout: 180_000 });
+  await expect(userBubble(main, mobilePrompt)).toHaveCount(1);
   await page.getByRole('link', { name: 'Back to sessions' }).click();
 
   step('open the mobile drawer and select the session');
   await button(page, 'Open navigation').click();
   const drawer = page.getByRole('dialog', { name: 'Navigation' });
-  await sessionLink(drawer, mobileTask).click();
+  await sessionLink(drawer, mobilePrompt).click();
   await expect(drawer).toBeHidden();
-  await expect(main.getByRole('heading', { name: mobileTask })).toBeVisible();
+  await expect(main.getByRole('heading', { name: mobilePrompt, exact: true })).toBeVisible();
+  await expect(userBubble(main, mobilePrompt)).toHaveCount(1);
 
-  step('open the mobile Info sheet and send a prompt');
+  step('finish the first turn and open the mobile Info sheet');
+  await button(permission(main), 'Allow').click();
+  await expect(main.getByText(summary)).toHaveCount(1);
+  await expect(button(main, 'Stop')).toBeHidden();
   await button(page, 'Show the session panel').click();
   const sheet = page.getByRole('dialog', { name: 'Session panel' });
   await sheet.getByRole('tab', { name: 'Info', exact: true }).click();
@@ -310,12 +316,6 @@ async function mobile() {
   await expect(text(sheetFacts, 'Idle')).toBeVisible();
   await button(sheet, 'Close').click();
   await expect(sheet).toBeHidden();
-  const message = 'Send a message from mobile';
-  await prompt(main, message);
-  await expect(userBubble(main, message)).toBeVisible();
-  await button(permission(main), 'Allow').click();
-  await expect(main.getByText(summary)).toHaveCount(1);
-  await expect(button(main, 'Stop')).toBeHidden();
 }
 
 try {
