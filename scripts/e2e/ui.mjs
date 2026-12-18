@@ -71,8 +71,8 @@ async function prompt(main, message, control = 'Send') {
   await button(main, control).click();
 }
 
-function userBubble(main, message) {
-  return text(main, `You: ${message}`);
+function userBubble(scope, message) {
+  return text(scope.getByRole('article', { name: 'Your message', exact: true }), message);
 }
 
 function permission(main) {
@@ -172,10 +172,11 @@ async function desktop() {
   await expect(userBubble(main, queued)).toBeVisible();
   await expect(queuedBubble).toHaveCount(0);
   const reply = `You asked: ${queued}. I'll look at the workspace first.`;
-  const turnOrder = main.getByRole('listitem').filter({
-    hasText: new RegExp(`^Worked for|^(You: |You asked: )${queued}`),
-  });
-  await expect(turnOrder).toHaveText([/^Worked for/, /^Worked for/, `You: ${queued}`, reply]);
+  const turnOrder = main
+    .getByRole('button', { name: /^Worked for/ })
+    .or(userBubble(main, queued))
+    .or(text(main, reply));
+  await expect(turnOrder).toHaveText([/^Worked for/, /^Worked for/, queued, reply]);
   await button(permission(main), 'Allow').click();
   await expect(main.getByText(summary)).toHaveCount(3);
   await expect(row).toHaveAccessibleName(/\bIdle\b/);
