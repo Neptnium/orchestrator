@@ -89,7 +89,7 @@ async function desktop() {
   await login(page, 'incorrect-browser-smoke-password');
   await expect(page.getByRole('alert')).toHaveText('Invalid email or password');
 
-  step('desktop login and empty state');
+  step('desktop login and home page');
   await login(page, password);
   const main = page.getByRole('main');
   const nav = page.getByRole('navigation', { name: 'Main', exact: true });
@@ -97,12 +97,13 @@ async function desktop() {
     has: page.getByRole('heading', { name: 'Sessions', exact: true }),
   });
   const newSession = main.getByRole('link', { name: 'New session', exact: true });
-  const sessionRows = sessions.getByRole('listitem');
+  const row = sessionLink(sessions, desktopPrompt);
+  await expect(main.getByRole('heading', { name: 'Get started', exact: true })).toBeVisible();
   await expect(newSession).toBeVisible();
   await expect(button(sessions, 'New session')).toBeVisible();
   await expect(text(sessions, 'Loading sessions…')).toBeHidden();
   await expect(sessions.getByRole('alert')).toHaveCount(0);
-  await expect(sessionRows).toHaveCount(0);
+  await expect(row).toHaveCount(0);
 
   step('register and activate the production push worker');
   await page.evaluate(async () => {
@@ -120,7 +121,6 @@ async function desktop() {
   step('send the first prompt and see the new session start');
   await startChat(page, newSession, desktopPrompt);
   const sessionUrl = page.url();
-  const row = sessionLink(sessions, desktopPrompt);
   await expect(row).toBeVisible();
   const lifecycle = main.getByRole('listitem').filter({ hasText: /Session created|Agent ready/ });
   await expect(lifecycle).toHaveText(['Session created (driver fake)', /^Agent ready/], {
@@ -229,15 +229,14 @@ async function desktop() {
     'Delete session',
   ).click();
   await expect(row).toHaveCount(0);
-  await expect(sessionRows).toHaveCount(0);
   await expect(page).toHaveURL(new URL('/', baseUrl).href);
+  await expect(newSession).toBeVisible();
   if (documents.length !== 0) throw new Error('Stopping or deleting reloaded the page');
 
-  step('create a project from the empty Projects sidebar');
+  step('create a project from the Projects sidebar');
   const projectName = 'Browser smoke project';
-  const newProject = button(nav, 'New project');
   await expect(button(nav, 'Projects')).toHaveAttribute('aria-expanded', 'true');
-  await newProject.click();
+  await button(nav, 'Add project').click();
   const projectDialog = page.getByRole('dialog', { name: 'New project', exact: true });
   await projectDialog.getByRole('textbox', { name: 'Name', exact: true }).fill(projectName);
   await projectDialog
@@ -246,7 +245,7 @@ async function desktop() {
   await projectDialog.getByRole('textbox', { name: /^Default branch/ }).fill('master');
   await button(projectDialog, 'Create project').click();
   await expect(nav.getByRole('link', { name: projectName, exact: true })).toBeVisible();
-  await expect(newProject).toBeHidden();
+  await expect(projectDialog).toBeHidden();
 
   step('open the source control settings page');
   await button(nav, 'Settings').click();
