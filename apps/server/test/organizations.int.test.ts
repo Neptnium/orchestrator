@@ -496,6 +496,13 @@ it('keeps permanent orchestrator conversations and archives private within a sha
   expect(second.session).not.toBeNull();
   expect(first.session?.id).not.toBe(second.session?.id);
   await error(api.request('GET', `/api/sessions/${first.session?.id ?? ''}`), 404, 'not_found');
+  const memberConversation = `/api/sessions/${second.session?.id ?? ''}`;
+  await error(owner.request('GET', memberConversation), 404, 'not_found');
+  await error(
+    owner.request('POST', `${memberConversation}/prompts`, { text: 'Private prompt' }),
+    404,
+    'not_found',
+  );
   const replacement = await api.json<OrchestratorHome>('POST', `${path}/clear`, {
     sessionId: second.session?.id,
   });
@@ -840,6 +847,16 @@ it('keeps admins and the creator in control, revokes selected members, and prese
     );
     await error(selected.api.request('GET', path, undefined, headers), 404, 'not_found');
     await error(selected.api.request('GET', sessionPath), 404, 'not_found');
+    await error(
+      selected.api.request('PATCH', sessionPath, { title: 'After project revocation' }),
+      404,
+      'not_found',
+    );
+    await error(
+      selected.api.request('POST', `${sessionPath}/collaborators`, { userId: creator.me.id }),
+      404,
+      'not_found',
+    );
     expect(await selected.api.json('GET', '/api/notifications')).toEqual({
       notifications: [],
       unreadCount: 0,

@@ -77,11 +77,15 @@ function sessionInvitation(userId: string | Expression<string>) {
 }
 
 /**
- * Allows the session owner and active owners of its organization to manage invitations.
+ * Allows the session owner and active organization owners to manage invitations for sessions they can read.
  * @param userId - Authenticated account id.
  * @returns SQL predicate for a query over sessions.
  */
 export function sessionManageCollaborators(userId: string) {
+  return sql<boolean>`(${sessionMembership(userId)} and ${sessionOwnerOrOrganizationOwner(userId)})`;
+}
+
+function sessionOwnerOrOrganizationOwner(userId: string) {
   return sql<boolean>`(
     (sessions.owner_id = ${userId} and exists (
       select 1 from users where users.id = ${userId} and users.disabled_at is null
@@ -98,19 +102,14 @@ export function sessionManageCollaborators(userId: string) {
 }
 
 /**
- * Allows the owner, active organization owners and eligible invited collaborators to drive a session.
+ * Allows the owner, active organization owners and invited collaborators to drive a session they can read.
  * @param userId - Authenticated account id.
  * @returns SQL predicate for a query over sessions.
  */
 export function sessionWriteAccess(userId: string) {
   return sql<boolean>`(
-    ${sessionManageCollaborators(userId)}
-    or (
-      ${sessionInvitation(userId)}
-      and (sessions.project_id is null or exists (
-        select 1 from projects where projects.id = sessions.project_id and ${projectMembership(userId)}
-      ))
-    )
+    ${sessionMembership(userId)}
+    and (${sessionOwnerOrOrganizationOwner(userId)} or ${sessionInvitation(userId)})
   )`;
 }
 
@@ -137,7 +136,7 @@ export async function requireSessionWriteAccess(db: DbOrTx, sessionId: string, u
     .selectFrom('sessions')
     .select(write.as('allowed'))
     .where('sessions.id', '=', sessionId)
-    .where((eb) => eb.or([sessionMembership(userId), write]))
+    .where(sessionMembership(userId))
     .executeTakeFirst();
   if (row === undefined) throw apiError(404, 'Session not found', { code: 'not_found' });
   if (!row.allowed) throw sessionWriteForbidden();

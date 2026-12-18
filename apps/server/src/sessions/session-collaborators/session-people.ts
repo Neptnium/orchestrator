@@ -132,7 +132,7 @@ export async function searchSessionPeople(
     .selectFrom('sessions')
     .select(canManage.as('allowed'))
     .where('sessions.id', '=', sessionId)
-    .where((eb) => eb.or([sessionMembership(actorId), canManage]))
+    .where(sessionMembership(actorId))
     .executeTakeFirst();
   if (session === undefined) throw new NotFoundException('Session not found');
   if (!session.allowed) throw inviteForbidden();
@@ -169,7 +169,7 @@ export function changeSessionCollaborator(
       .selectFrom('sessions')
       .select('sessions.id')
       .where('sessions.id', '=', sessionId)
-      .where((eb) => eb.or([sessionMembership(actorId), canManage]))
+      .where(sessionMembership(actorId))
       .forUpdate()
       .executeTakeFirst();
     if (session === undefined) throw new NotFoundException('Session not found');

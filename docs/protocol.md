@@ -1523,8 +1523,9 @@ Bodies extended with the projects, board and composer contracts:
 - A session's snapshots expose `canWrite` and, when refused, a machine-readable
   `writeDeniedReason` (`not_collaborator`). Session writes are permitted for the
   session owner, invited collaborators who retain read access, and owners of
-  the session's organization. A personal session has no organization-owner
-  override. Project read access is unchanged. Readable sessions return HTTP
+  the session's organization, provided the actor can read that session.
+  A personal session has no organization-owner override. A project
+  orchestrator conversation is private to its owner. Readable sessions return HTTP
   403 with code `session_write_forbidden` for unauthorized writes.
 - `GET /api/sessions/:id/collaborators` returns the owner and collaborators.
   Owners and organization owners can search eligible project readers with

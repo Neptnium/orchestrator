@@ -1,9 +1,9 @@
 # Session collaborators
 
 The session owner, invited collaborators with current project access, and
-owners of the session's organization can drive the session. A personal
-session has no organization-owner override. Other project readers keep
-their existing read access. Readable sessions return HTTP 403 with code
+owners of the session's organization can drive a session they can read. A
+personal session has no organization-owner override. A project orchestrator
+conversation is private to its owner. Readable sessions return HTTP 403 with code
 `session_write_forbidden` for unauthorized mutations.
 
 The session owner and organization owners manage invitations. A

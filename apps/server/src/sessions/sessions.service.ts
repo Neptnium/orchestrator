@@ -2259,11 +2259,7 @@ export class SessionsService {
    * @returns Session with its current write access.
    */
   async requireWritable(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
-    const session = await selectSessions(this.db, actor.id)
-      .where('sessions.id', '=', sessionId)
-      .where((eb) => eb.or([sessionMembership(actor.id), sessionWriteAccess(actor.id)]))
-      .executeTakeFirst();
-    if (session === undefined) throw new NotFoundException('Session not found');
+    const session = await this.requireOwned(actor, sessionId);
     if (!session.can_write) throw sessionWriteForbidden();
     return session;
   }
