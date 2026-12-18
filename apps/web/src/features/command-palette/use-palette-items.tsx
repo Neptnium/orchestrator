@@ -14,7 +14,6 @@ import { useCurrentOrganization, useOrganizationAccess } from '../organizations/
 import { PROJECT_BOARD_PATH, PROJECT_ORCHESTRATOR_PATH, projectPageHref } from '../projects/paths';
 import { openProjectTask } from '../projects/project-dialogs';
 import { projectsQuery, useProjectAccess } from '../projects/queries';
-import { openNewTask } from '../session/new-task-store';
 import { sessionQuery, sessionsQuery } from '../session/queries';
 import { SessionActivityIcon } from '../session/SessionActivityIcon';
 import type { PaletteItem } from './items';
@@ -140,7 +139,9 @@ export function usePaletteItems(): PaletteItems {
         title: 'New chat',
         keywords: ['task', 'session', 'start', 'create'],
         icon: 'plus',
-        run: openNewTask,
+        run: () => {
+          void navigate({ to: '/chat/new' });
+        },
       });
     }
     if (currentProject !== undefined && canCreateInProject && currentProject.archivedAt === null) {
