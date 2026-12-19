@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
+  SHARE_LINK_REDEEM_PATH,
+  shareLinksPath,
+  type CreatedShareLink,
   agentJobsPath,
   agentJobsSummaryPath,
   AgentJobsSchema,
@@ -13,7 +16,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { AgentJobsService } from '../src/jobs/agent-jobs.service.js';
+import { AgentJobsService, liveSessionsQuery } from '../src/jobs/agent-jobs.service.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -313,4 +316,95 @@ it('reads the queue in the snapshot of the session read', async () => {
   } finally {
     spy.mockRestore();
   }
+});
+
+async function appendEvent(sessionId: string, type: string, payload: unknown) {
+  await sql`
+    insert into session_events (session_id, seq, type, payload, created_at)
+    select ${sessionId}, max(seq) + 1, ${type}, ${JSON.stringify(payload)}::jsonb, now()
+    from session_events where session_id = ${sessionId}
+  `.execute(db);
+}
+
+it('offers Stop and Cancel only to session writers, not to Write link holders', async () => {
+  const me = await owner.json<Me>('GET', '/api/auth/me');
+  const session = await attach(owner, 'Linked work');
+  const { queued } = await runTurn(session, me.id);
+  const reader = await join('jobs-link@example.test', 'member');
+  const link = await owner.json<CreatedShareLink>(
+    'POST',
+    shareLinksPath({ kind: 'session', resourceId: session.id }),
+    { role: 'write', scope: 'instance', expiresInHours: null },
+  );
+  await reader.client.json('POST', SHARE_LINK_REDEEM_PATH, { token: link.token });
+  const list = await jobs(reader.client);
+  expect(find(list, `turn:${session.id}`)?.actions.stopTurn).toBe(false);
+  expect(find(list, `prompt:${queued}`)?.actions.cancelPrompt).toBe(false);
+  expect(find(await jobs(owner), `prompt:${queued}`)?.actions.cancelPrompt).toBe(true);
+});
+
+it('drops prompts lost in a recovery and names the prompt author consistently', async () => {
+  const me = await owner.json<Me>('GET', '/api/auth/me');
+  await db
+    .updateTable('users')
+    .set({ display_name: 'Owner Name' })
+    .where('id', '=', me.id)
+    .execute();
+  const author = await join('jobs-author@example.test', 'member');
+  const session = await attach(owner, 'Recovered work');
+  const { queued } = await runTurn(session, author.id);
+  const row = find(await jobs(owner), `turn:${session.id}`);
+  expect(row).toMatchObject({ personId: author.id, personName: 'jobs-author@example.test' });
+  expect(find(await jobs(owner), `prompt:${queued}`)).toMatchObject({
+    personId: author.id,
+    personName: 'jobs-author@example.test',
+  });
+
+  // The runner lost its buffer: the queue is empty after recovery, even once a new turn starts.
+  await appendEvent(session.id, 'session.recovering', { lastStoredSeq: 6, message: 'recovering' });
+  const next = randomUUID();
+  await appendEvent(session.id, 'user.message', { commandId: next, text: 'Retry' });
+  await appendEvent(session.id, 'turn.started', { turnId: 't9', commandId: next });
+  expect(find(await jobs(owner), `prompt:${queued}`)).toBeUndefined();
+});
+
+it('shows the newest open permission request and limits running and waiting rows separately', async () => {
+  const me = await owner.json<Me>('GET', '/api/auth/me');
+  const session = await attach(owner, 'Two requests');
+  await runTurn(session, me.id);
+  const request = (requestId: string, title: string) => ({
+    type: 'permission.requested' as const,
+    payload: {
+      turnId: 't1',
+      requestId,
+      toolCallId: null,
+      title,
+      description: null,
+      options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' as const }],
+    },
+  });
+  await session.runner.emit(session.id, 7, [
+    request('p1', 'Delete the build cache'),
+    request('p2', 'Push to main'),
+    {
+      type: 'permission.resolved',
+      payload: { turnId: 't1', requestId: 'p2', decision: 'deny', optionId: null, source: 'user' },
+    },
+  ]);
+  await waitFor(
+    async () => (find(await jobs(owner), `permission:${session.id}`) ? true : undefined),
+    'still waiting for p1',
+  );
+  expect(find(await jobs(owner), `permission:${session.id}`)?.detail).toBe(
+    'Delete the build cache',
+  );
+
+  // Running turns are newer than this waiting session; each group still gets its own rows.
+  const newer = await attach(owner, 'Newer turn');
+  await runTurn(newer, me.id);
+  const running = await liveSessionsQuery(me.id, organizationId, 'running', 1).execute(db);
+  const waiting = await liveSessionsQuery(me.id, organizationId, 'waiting', 1).execute(db);
+  expect(running.rows.map(({ status }) => status)).toEqual(['running']);
+  expect(waiting.rows).toHaveLength(1);
+  expect(waiting.rows[0]?.status).toBe('waiting_permission');
 });

@@ -19,13 +19,20 @@ import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import {
   projectMembership,
   sessionMembership,
-  sessionPromptWriteAccess,
+  sessionWriteAccess,
 } from '../organizations/resource-membership.js';
 
 /** Statuses of a session whose turn runs or waits for a permission answer. */
 const LIVE = sql`('running', 'waiting_permission')`;
 /** Events after which a runner's queue is empty. */
-const QUEUE_RESETS = sql`('session.detached', 'session.stopped', 'session.crashed', 'session.failed')`;
+const QUEUE_RESETS = sql`(
+  'session.recovering', 'session.detached', 'session.stopped', 'session.crashed', 'session.failed'
+)`;
+/** Events that close every permission request before them (`openSessionPermissions`). */
+const PERMISSION_BOUNDARIES = sql`(
+  'session.created', 'session.ready', 'turn.started', 'turn.completed', 'session.recovering',
+  'session.detached', 'session.stopped', 'session.crashed', 'session.failed'
+)`;
 /** Recent prompts per session scanned for the queue (the queue has no hard cap). */
 const QUEUE_SCAN = 50;
 const SCHEDULE_WINDOW_MS = 60 * 60_000;
@@ -88,12 +95,23 @@ const SESSION_COLUMNS = sql`
  * Running and waiting sessions with their turn, current tool, permission
  * prompt and turn author. Reads the partial index `sessions_jobs_live_idx`;
  * each lateral walks one session's events backwards through its primary key.
- * Exported for the query plan check.
- * @param userId - Caller, for the session read and prompt-write predicates.
+ * Each group has its own row limit. Exported for the query plan check.
+ * @param userId - Caller, for the session read and write predicates.
  * @param organizationId - Organization of the page.
+ * @param group - Running turns, or sessions waiting for a human.
+ * @param limit - Most rows read: the group cap plus one, to detect truncation.
  * @returns The query.
  */
-export function liveSessionsQuery(userId: string, organizationId: string) {
+export function liveSessionsQuery(
+  userId: string,
+  organizationId: string,
+  group: 'running' | 'waiting',
+  limit = AGENT_JOBS_GROUP_LIMIT + 1,
+) {
+  const inGroup =
+    group === 'running'
+      ? sql`sessions.status = 'running' and sessions.activity <> 'needs_input'`
+      : sql`(sessions.status = 'waiting_permission' or sessions.activity = 'needs_input')`;
   return sql<
     SessionColumns & {
       status: string;
@@ -108,10 +126,11 @@ export function liveSessionsQuery(userId: string, organizationId: string) {
       select ${SESSION_COLUMNS}, sessions.status, sessions.activity, sessions.last_activity_at,
         turn.ts as turn_ts, tool.title as tool_title,
         permission.ts as permission_ts, permission.title as permission_title,
-        coalesce(author.id, owner.id) as person_id,
-        coalesce(author.display_name, owner.display_name) as person_name,
-        coalesce(author.email, owner.email) as person_email,
-        ${sessionPromptWriteAccess(userId)} as can_prompt
+        case when author.id is null then owner.id else author.id end as person_id,
+        case when author.id is null then owner.display_name else author.display_name end
+          as person_name,
+        case when author.id is null then owner.email else author.email end as person_email,
+        ${sessionWriteAccess(userId)} as can_prompt
       from sessions
       left join projects on projects.id = sessions.project_id
       join users as owner on owner.id = sessions.owner_id
@@ -128,9 +147,27 @@ export function liveSessionsQuery(userId: string, organizationId: string) {
         order by event.seq desc limit 1
       ) as tool on true
       left join lateral (
-        select event.created_at as ts, event.payload->>'title' as title from session_events as event
+        select event.seq from session_events as event
         where sessions.status = 'waiting_permission' and event.session_id = sessions.id
-          and event.type = 'permission.requested' and event.seq > coalesce(turn.seq, 0)
+          and event.type in ${PERMISSION_BOUNDARIES}
+        order by event.seq desc limit 1
+      ) as boundary on true
+      -- The newest request still open since the last boundary, as in
+      -- openSessionPermissions: no later resolution of the same request.
+      left join lateral (
+        select event.created_at as ts, event.payload->>'title' as title
+        from session_events as event
+        left join lateral (
+          select true as hit from session_events as answer
+          where answer.session_id = event.session_id and answer.seq > event.seq
+            and answer.type = 'permission.resolved'
+            and answer.payload->>'turnId' = event.payload->>'turnId'
+            and answer.payload->>'requestId' = event.payload->>'requestId'
+          limit 1
+        ) as answer on true
+        where sessions.status = 'waiting_permission' and event.session_id = sessions.id
+          and event.seq > coalesce(boundary.seq, 0) and event.type = 'permission.requested'
+          and answer.hit is null
         order by event.seq desc limit 1
       ) as permission on true
       left join lateral (
@@ -140,10 +177,10 @@ export function liveSessionsQuery(userId: string, organizationId: string) {
         order by event.seq desc limit 1
       ) as prompt on true
       left join users as author on author.id::text = prompt.author_id
-      where (sessions.status in ${LIVE} or sessions.activity = 'needs_input')
+      where (sessions.status in ${LIVE} or sessions.activity = 'needs_input') and ${inGroup}
         and ${sessionMembership(userId, organizationId)}
       order by sessions.last_activity_at desc
-      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
+      limit ${limit}
   `;
 }
 
@@ -162,10 +199,11 @@ export function queuedPromptsQuery(userId: string, sessionIds: readonly string[]
     SessionColumns & { ts: Date; command_id: string; text: string; edited: string | null }
   >`
     select ${SESSION_COLUMNS}, queued.ts, queued.command_id, queued.text, edit.text as edited,
-      coalesce(author.id, owner.id) as person_id,
-      coalesce(author.display_name, owner.display_name) as person_name,
-      coalesce(author.email, owner.email) as person_email,
-      ${sessionPromptWriteAccess(userId)} as can_prompt
+      case when author.id is null then owner.id else author.id end as person_id,
+      case when author.id is null then owner.display_name else author.display_name end
+        as person_name,
+      case when author.id is null then owner.email else author.email end as person_email,
+      ${sessionWriteAccess(userId)} as can_prompt
     from sessions
     left join projects on projects.id = sessions.project_id
     join users as owner on owner.id = sessions.owner_id
@@ -299,7 +337,10 @@ export class AgentJobsService {
     user: Me,
     organizationId: string,
   ): Promise<{ jobs: AgentJob[]; queueSessions: string[] }> {
-    const { rows } = await liveSessionsQuery(user.id, organizationId).execute(db);
+    // Each group has its own limit, so a busy running group cannot hide waiting rows.
+    const running = await liveSessionsQuery(user.id, organizationId, 'running').execute(db);
+    const waiting = await liveSessionsQuery(user.id, organizationId, 'waiting').execute(db);
+    const rows = [...running.rows, ...waiting.rows];
     const queueSessions = rows
       .filter((row) => row.status === 'running' || row.status === 'waiting_permission')
       .map((row) => row.session_id);
