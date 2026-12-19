@@ -329,6 +329,9 @@ export class OrganizationAccess {
           user,
           resourceId(id ?? sessionId),
           invitationMutation ||
+            // ResourceRequestsService.decide requires a session writer or an organization admin.
+            (rule.method === 'POST' &&
+              rule.path === '/api/sessions/:id/resource-requests/:requestId') ||
             (rule.method !== 'GET' &&
               (rule.path.startsWith('/api/sessions/:id/teams') ||
                 rule.path.startsWith('/api/sessions/:id/share-links')))

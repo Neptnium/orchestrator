@@ -488,7 +488,7 @@ export class ResourceRequestsService {
    * @param sessionId - Session of the request.
    * @param user - Signed-in user.
    * @returns The role the user decides with, recorded in the audit entry.
-   * @throws The session write refusal when the user is neither.
+   * @throws HttpException 404 when the user cannot see the session, 403 when they are neither.
    */
   private async approverRole(
     tx: Tx,
@@ -499,6 +499,7 @@ export class ResourceRequestsService {
       await requireSessionWriteAccess(tx, sessionId, user.id);
       return 'session_writer';
     } catch (error) {
+      // 404 (the session is not visible to the user) stays a 404.
       if (!(error instanceof HttpException) || error.getStatus() !== 403) throw error;
       const project = await tx
         .selectFrom('sessions')

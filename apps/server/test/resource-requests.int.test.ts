@@ -3,6 +3,10 @@ import { rm } from 'node:fs/promises';
 import {
   RunnerResourceStatusSchema,
   runnerResourcesPath,
+  SHARE_LINK_REDEEM_PATH,
+  shareLinksPath,
+  type CreatedShareLink,
+  type OrganizationRole,
   type Me,
   type NotificationList,
   type Project,
@@ -10,7 +14,8 @@ import {
   type SessionDetail,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { AuthService } from '../src/auth/auth.service.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
@@ -52,6 +57,7 @@ let api: ApiClient;
 let replica: ApiClient;
 let project: Project;
 let organizationPolicyPath: string;
+const outsiders = new Map<string, Me>();
 
 beforeAll(async () => {
   database = await createTestDatabase();
@@ -69,6 +75,16 @@ beforeAll(async () => {
   replica = new ApiClient(servers[1]!.url);
   await api.login();
   await replica.login();
+  // The deployment enrolls every user as a member. Emulate signed-in accounts
+  // outside the organization in this disposable database (as share-links does).
+  await sql`alter table users drop constraint users_organization_membership_fkey`.execute(db);
+  for (const server of servers) {
+    const auth = server.app.get(AuthService);
+    const authenticate = auth.userForToken.bind(auth);
+    vi.spyOn(auth, 'userForToken').mockImplementation(
+      async (token) => outsiders.get(token) ?? authenticate(token),
+    );
+  }
   const me = await api.json<Me>('GET', '/api/auth/me');
   // The tiers the 0999 migration writes for the former single values.
   await api.json('PUT', '/api/settings/policy-defaults', {
@@ -87,6 +103,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  vi.restoreAllMocks();
   await Promise.all(runners.map((runner) => runner.close()));
   for (const server of servers) await server.close();
   await database.drop();
@@ -507,13 +524,14 @@ it('denies over the approval maximum, records owner denials, and expires unatten
   expect(provider.resizes.some(({ sandboxId }) => sandboxId === session.sandboxId)).toBe(false);
 });
 
-async function joinOrganization(email: string, role: 'member' | 'admin') {
+async function joinOrganization(email: string, role: OrganizationRole | 'outsider') {
   const me = await api.json<Me>('GET', '/api/auth/me');
   const invite = await api.json<{ token: string }>(
     'POST',
     `/api/organizations/${me.currentOrganization!.id}/invitations`,
-    { email, role },
+    { email, role: role === 'admin' ? 'admin' : 'member' },
   );
+  await db.deleteFrom('login_attempts').execute();
   const client = new ApiClient(servers[1]!.url);
   const testPassword = 'resize-test-password';
   await client.json('POST', '/api/invitations/register', {
@@ -521,8 +539,89 @@ async function joinOrganization(email: string, role: 'member' | 'admin') {
     password: testPassword,
   });
   await client.login(email, testPassword);
+  const { id } = await client.json<Me>('GET', '/api/auth/me');
+  if (role === 'outsider') {
+    await db.deleteFrom('organization_members').where('user_id', '=', id).execute();
+    outsiders.set(client.cookieHeader.slice(client.cookieHeader.indexOf('=') + 1), {
+      id,
+      email,
+      admin: false,
+    });
+  } else if (role !== 'admin' && role !== 'member') {
+    await db.updateTable('organization_members').set({ role }).where('user_id', '=', id).execute();
+  }
   return client;
 }
+
+async function decisionAudit(requestId: string) {
+  return db
+    .selectFrom('audit_events')
+    .select(['actor_user_id', 'outcome', 'metadata'])
+    .where('action', '=', 'sandbox.resources.decide')
+    .where(sql<boolean>`metadata ->> 'requestId' = ${requestId}`)
+    .executeTakeFirstOrThrow();
+}
+
+it('refuses approve and deny to viewers, link visitors, outsiders and plain members', async () => {
+  const session = await attach('Approver checks');
+  const input = { id: randomUUID(), cpus: 4, memoryBytes: 5 * GIB };
+  expect((await submit(session, input)).request?.state).toBe('pending');
+  const path = answerPath(session.sessionId, input.id);
+
+  const viewer = await joinOrganization('resize-viewer@example.test', 'viewer');
+  const member = await joinOrganization('resize-plain@example.test', 'member');
+  const outsider = await joinOrganization('resize-outsider@example.test', 'outsider');
+  const visitor = await joinOrganization('resize-visitor@example.test', 'outsider');
+  const link = await api.json<CreatedShareLink>(
+    'POST',
+    shareLinksPath({ kind: 'session', resourceId: session.sessionId }),
+    { role: 'watch', scope: 'instance', expiresInHours: null },
+  );
+  expect(
+    (await visitor.request('POST', SHARE_LINK_REDEEM_PATH, { token: link.token })).status,
+  ).toBe(200);
+  expect((await visitor.request('GET', `/api/sessions/${session.sessionId}`)).status).toBe(200);
+
+  for (const decision of ['approve', 'deny'] as const) {
+    for (const [name, client, status] of [
+      ['viewer', viewer, 403],
+      ['member', member, 403],
+      // Mutations ignore share links, and other organizations cannot see the
+      // session: both are refused as not found, like every session mutation.
+      ['link visitor', visitor, 404],
+      ['outsider', outsider, 404],
+    ] as const) {
+      const response = await client.request('POST', path, { decision });
+      expect(response.status, `${decision} by ${name}`).toBe(status);
+    }
+  }
+  expect(await api.json('GET', `/api/sessions/${session.sessionId}`)).toMatchObject({
+    resourceRequests: [{ id: input.id, state: 'pending' }],
+  });
+
+  const owner = await joinOrganization('resize-owner@example.test', 'owner');
+  const ownerId = (await owner.json<Me>('GET', '/api/auth/me')).id;
+  expect(await owner.json('POST', path, { decision: 'approve' })).toMatchObject({
+    state: 'applying',
+  });
+  expect(await decisionAudit(input.id)).toMatchObject({
+    actor_user_id: ownerId,
+    outcome: 'success',
+    metadata: { decidedAs: 'session_writer' },
+  });
+  expect((await settled(session, input.id)).request?.state).toBe('approved');
+
+  const denied = { id: randomUUID(), cpus: 3.5, memoryBytes: 5 * GIB };
+  expect((await submit(session, denied)).request?.state).toBe('pending');
+  expect(
+    await replica.json('POST', answerPath(session.sessionId, denied.id), { decision: 'deny' }),
+  ).toMatchObject({ state: 'denied' });
+  expect(await decisionAudit(denied.id)).toMatchObject({
+    actor_user_id: (await api.json<Me>('GET', '/api/auth/me')).id,
+    outcome: 'denied',
+    metadata: { decidedAs: 'session_writer' },
+  });
+});
 
 it('rejects runner access across sandboxes and lets organization admins, not members, decide', async () => {
   const session = await attach('Private request');
@@ -550,12 +649,7 @@ it('rejects runner access across sandboxes and lets organization admins, not mem
     await admin.json('POST', answerPath(session.sessionId, input.id), { decision: 'approve' }),
   ).toMatchObject({ state: 'applying' });
   expect((await settled(session, input.id)).request?.state).toBe('approved');
-  const decision = await db
-    .selectFrom('audit_events')
-    .select(['actor_user_id', 'metadata'])
-    .where('action', '=', 'sandbox.resources.decide')
-    .where(sql<boolean>`metadata ->> 'requestId' = ${input.id}`)
-    .executeTakeFirstOrThrow();
+  const decision = await decisionAudit(input.id);
   expect(decision.actor_user_id).toBe(adminId);
   expect(decision.metadata).toMatchObject({ decidedAs: 'organization_admin', state: 'applying' });
 });
