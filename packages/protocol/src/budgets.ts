@@ -151,6 +151,15 @@ const UsageRowSchema = z.object({
   estimatedUsd: z.string().nullable(),
 });
 
+/** Full days before today whose average drives the month-end forecast. */
+export const USAGE_FORECAST_TRAILING_DAYS = 7;
+
+/** A day is a spike above this many times the trailing daily average. */
+export const USAGE_SPIKE_FACTOR = 3;
+
+/** Fewest tokens in a day for it to count as a spike, so tiny scopes stay quiet. */
+export const USAGE_SPIKE_MIN_TOKENS = 50_000;
+
 /**
  * Usage counted against a scope's limits in the current enforcement windows
  * (the UTC day and the UTC month), as exact decimal strings. USD is null
@@ -165,6 +174,17 @@ export const BudgetWindowUsageSchema = z.object({
   dayResetsAt: TimestampSchema,
   /** When the current UTC month ends, the reset of monthly limits. */
   monthResetsAt: TimestampSchema,
+  /**
+   * Month-end tokens at the current pace: month to date plus the average of
+   * the last {@link USAGE_FORECAST_TRAILING_DAYS} full days for each day left.
+   */
+  forecastTokens: CountSchema.default('0'),
+  /** The same in estimated USD, or null without rates. */
+  forecastUsd: z.string().nullable().default(null),
+  /** Average tokens a day over the last {@link USAGE_FORECAST_TRAILING_DAYS} full days. */
+  dailyAverageTokens: CountSchema.default('0'),
+  /** Whether today is a spike: above {@link USAGE_SPIKE_FACTOR} times that average. */
+  spike: z.boolean().default(false),
 });
 
 /** Usage counted against a scope's limits in the current windows. */
@@ -567,6 +587,29 @@ export const UsageInsightsFacetsSchema = z.object({
 export type UsageInsightsFacets = z.infer<typeof UsageInsightsFacetsSchema>;
 
 /**
+ * Month-end forecast of the filtered usage in the report's time zone, for
+ * the tiles.
+ *
+ * @remarks
+ * Independent of the selected period: the current month of the report's
+ * time zone. `forecastTokens` is `monthTokens` plus `dailyAverageTokens`
+ * (the last {@link USAGE_FORECAST_TRAILING_DAYS} full days) times
+ * `daysLeft` (full days after today).
+ */
+export const UsageForecastSchema = z.object({
+  /** The month, `YYYY-MM`. */
+  month: z.string(),
+  monthTokens: CountSchema,
+  forecastTokens: CountSchema,
+  forecastUsd: z.string().nullable(),
+  dailyAverageTokens: CountSchema,
+  daysLeft: z.int().nonnegative(),
+});
+
+/** Month-end forecast of the filtered usage. */
+export type UsageForecast = z.infer<typeof UsageForecastSchema>;
+
+/**
  * The organization usage insights: totals, chart, breakdowns and limits.
  *
  * @remarks
@@ -596,6 +639,8 @@ export const UsageInsightsSchema = z.object({
   models: z.array(UsageModelRowSchema),
   sessions: z.array(UsageSessionRowSchema),
   facets: UsageInsightsFacetsSchema,
+  /** Month-end forecast of the filtered usage, in the report's time zone. */
+  forecast: UsageForecastSchema,
   targets: z.array(BudgetTargetSchema),
 });
 

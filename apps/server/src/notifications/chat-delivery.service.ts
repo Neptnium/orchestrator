@@ -1,4 +1,5 @@
 import { projectReferenceMembership } from '../organizations/resource-membership.js';
+import { usageAlertDeliverable } from '../budgets/usage-alert-delivery.js';
 import { BadGatewayException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { type ChatProvider, EventPayloadSchemas } from '@app/protocol';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -123,6 +124,8 @@ export class ChatDeliveryService {
           eb.ref('notifications.project_id'),
         ),
       )
+      // Usage alerts carry no project: recheck their recipient's role.
+      .where(usageAlertDeliverable())
       .executeTakeFirst();
     if (
       row === undefined ||
@@ -170,6 +173,7 @@ export class ChatDeliveryService {
       .select('id')
       .where('id', '=', row.id)
       .where((eb) => projectReferenceMembership(row.user_id, eb.ref('notifications.project_id')))
+      .where(usageAlertDeliverable())
       .executeTakeFirst();
     if (visible === undefined) return;
     signal.throwIfAborted();

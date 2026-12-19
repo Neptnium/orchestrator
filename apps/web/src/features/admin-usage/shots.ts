@@ -81,6 +81,13 @@ export default [
         waitFor: '[data-usage-limit-banner]',
       },
       {
+        name: 'usage-alert-notifications',
+        route: `/projects/${projectRecord().id}/board`,
+        mock: { ...owner, notifications: 'usage' },
+        clicks: ['button[aria-label^="Notifications"]'],
+        waitForAfter: 'text=Usage forecast over a monthly limit',
+      },
+      {
         name: 'admin-usage-error',
         route: BUDGETS_SETTINGS_PAGE_PATH,
         mock: { ...owner, usageInsights: 'error' },

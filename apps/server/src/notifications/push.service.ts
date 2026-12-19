@@ -1,4 +1,5 @@
 import { projectReferenceMembership } from '../organizations/resource-membership.js';
+import { usageAlertDeliverable } from '../budgets/usage-alert-delivery.js';
 import { ECDH, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -196,6 +197,8 @@ export class PushService {
       .where((eb) =>
         projectReferenceMembership(subscription.user_id, eb.ref('notifications.project_id')),
       )
+      // Usage alerts carry no project: recheck their recipient's role.
+      .where(usageAlertDeliverable())
       .executeTakeFirst();
     if (row === undefined || (row.type === 'needs_input' && row.read_at !== null)) return;
 

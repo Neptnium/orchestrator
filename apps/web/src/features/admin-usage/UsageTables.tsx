@@ -1,4 +1,11 @@
-import type { BudgetAccountPlan, BudgetScope, BudgetTarget, UsageInsights } from '@app/protocol';
+import {
+  type BudgetAccountPlan,
+  type BudgetScope,
+  type BudgetTarget,
+  USAGE_FORECAST_TRAILING_DAYS,
+  USAGE_SPIKE_FACTOR,
+  type UsageInsights,
+} from '@app/protocol';
 import { Link } from '@tanstack/react-router';
 import { type ReactNode, useMemo, useState } from 'react';
 import { useNow } from '../../lib/use-now';
@@ -22,6 +29,8 @@ import {
   totalTokens,
   type UsageFilters,
   type UsageTable,
+  forecastText,
+  forecastUse,
 } from './model';
 
 /** A row of the current table with what its cells need. */
@@ -164,7 +173,7 @@ export function UsageTableView({
       key: 'name',
       header: NAMES[table],
       sort: 'name',
-      className: 'min-w-56',
+      className: 'min-w-48',
       cell: (row) => <NameCell row={row} onDrill={onDrill} />,
     },
     {
@@ -243,7 +252,7 @@ export function UsageTableView({
           {
             key: 'plan',
             header: 'Plan limits',
-            className: 'min-w-56',
+            className: 'min-w-44',
             cell: (row: TableRow) =>
               row.plan == null ? (
                 <span className="text-ink-4">{row.extra}</span>
@@ -256,9 +265,15 @@ export function UsageTableView({
     ...(limited
       ? [
           {
+            key: 'forecast',
+            header: 'Forecast',
+            className: 'min-w-32',
+            cell: (row: TableRow) => <ForecastCell row={row} />,
+          },
+          {
             key: 'limit',
             header: 'Limit',
-            className: 'min-w-44',
+            className: 'min-w-36',
             cell: (row: TableRow) => <LimitCell row={row} onEdit={onEditLimits} />,
           },
         ]
@@ -387,12 +402,48 @@ function NameCell({ row, onDrill }: { row: TableRow; onDrill: UsageTableViewProp
     <div className="flex min-w-0 items-center gap-2">
       {row.driver != null && <AgentBadge agent={row.driver} size={18} />}
       <div className="flex min-w-0 flex-col">
-        {name}
+        <span className="flex min-w-0 items-center gap-1.5">
+          {name}
+          {row.target?.windows?.spike === true && (
+            <span
+              data-usage-spike
+              title={`Today is more than ${String(USAGE_SPIKE_FACTOR)} times the ${String(USAGE_FORECAST_TRAILING_DAYS)}-day daily average (${formatTokens(row.target.windows.dailyAverageTokens)})`}
+              className="shrink-0 rounded-pill border border-orange/40 px-1.5 text-meta leading-4 text-orange"
+            >
+              Spike
+            </span>
+          )}
+        </span>
         {row.detail !== null && (
           <span className="clip block text-meta text-ink-3">{row.detail}</span>
         )}
       </div>
     </div>
+  );
+}
+
+function ForecastCell({ row }: { row: TableRow }) {
+  const use = row.target === null ? null : forecastUse(row.target);
+  if (use === null) return <span className="text-meta text-ink-4">—</span>;
+  return (
+    <span
+      data-usage-forecast={use.over ? 'over' : 'ok'}
+      title={
+        use.over
+          ? 'At the current pace, this passes the monthly limit before the month ends (UTC).'
+          : 'Month to date plus the 7-day daily average for each day left (UTC).'
+      }
+      className={cx(
+        'clip block text-meta',
+        use.over ? 'text-orange' : use.limit === null ? 'text-ink-3' : 'text-ink-2',
+      )}
+    >
+      {use.over && (
+        <Icon name="info" size={12} className="mr-1 inline align-[-2px]" aria-hidden="true" />
+      )}
+      {forecastText(use)}
+      {use.over && <span className="v2-sr-only"> (over the limit)</span>}
+    </span>
   );
 }
 

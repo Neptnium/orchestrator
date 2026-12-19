@@ -36,6 +36,8 @@ export const NOTIFICATION_TYPES = [
   'session_handoff_requested',
   'kill_switch',
   'merge_requested',
+  'usage_forecast',
+  'usage_spike',
 ] as const;
 
 /** Schema of a notification type. */
@@ -60,6 +62,8 @@ export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTon
   session_handoff_requested: 'attention',
   kill_switch: 'fixing',
   merge_requested: 'attention',
+  usage_forecast: 'attention',
+  usage_spike: 'attention',
 };
 
 /** Longest notification title, in characters. */
@@ -77,7 +81,7 @@ export const MAX_NOTIFICATION_CONTEXT_LENGTH = 300;
  * @remarks
  * The texts are written by the server when the notification is created
  * ({@link notificationText}, {@link notificationContext}) and never change.
- * `sessionId` and `pullRequest` say where it leads
+ * `sessionId`, `pullRequest` and `link` say where it leads
  * ({@link notificationTarget}). `readAt` is the read state. Nothing here is
  * a secret, and a text never quotes a tool output or a prompt.
  */
@@ -98,6 +102,11 @@ export const NotificationSchema = z.object({
   pullRequest: z.object({ number: z.int().min(1), url: PullRequestUrlSchema }).nullable(),
   /** When the user read it, or null while unread. */
   readAt: TimestampSchema.nullable(),
+  /**
+   * Page of the app it opens when it is about no session or pull request
+   * (a usage alert opens the usage page filtered on its scope); else null or absent.
+   */
+  link: z.string().startsWith('/').nullable().optional(),
   createdAt: TimestampSchema,
 });
 
@@ -126,6 +135,12 @@ export type NotificationTarget =
       sessionId: string;
     }
   | {
+      /** Opens a page of the app (a usage alert's filtered usage page). */
+      kind: 'app';
+      /** Path of the page, with its query. */
+      path: string;
+    }
+  | {
       /** Leads nowhere. */
       kind: 'none';
     };
@@ -137,13 +152,15 @@ export type NotificationTarget =
  * @returns The pull request's page when it has one, else its session, else nothing.
  */
 export function notificationTarget(
-  notification: Pick<Notification, 'pullRequest' | 'sessionId'>,
+  notification: Pick<Notification, 'pullRequest' | 'sessionId'> &
+    Partial<Pick<Notification, 'link'>>,
 ): NotificationTarget {
   if (notification.pullRequest !== null) {
     return { kind: 'pull_request', url: notification.pullRequest.url };
   }
   if (notification.sessionId !== null)
     return { kind: 'session', sessionId: notification.sessionId };
+  if (notification.link != null) return { kind: 'app', path: notification.link };
   return { kind: 'none' };
 }
 
@@ -216,6 +233,28 @@ export type NotificationSubject =
       actor: string;
       /** Reason given when engaging it, or null. */
       reason: string | null;
+    }
+  | {
+      /** At the current pace, a scope will pass its monthly limit. */
+      type: 'usage_forecast';
+      scope: 'organization' | 'project' | 'member' | 'agent_account';
+      /** The UTC month, `YYYY-MM`. */
+      month: string;
+      /** Month-end forecast, formatted ("1.2M tokens", "$412.50"). */
+      forecast: string;
+      /** The monthly limit, formatted the same way. */
+      limit: string;
+    }
+  | {
+      /** A scope's usage today is far above its recent daily average. */
+      type: 'usage_spike';
+      scope: 'organization' | 'project' | 'member' | 'agent_account';
+      /** The UTC day, `YYYY-MM-DD`. */
+      day: string;
+      /** Tokens that day, formatted. */
+      tokens: string;
+      /** Average tokens a day over the trailing week, formatted. */
+      average: string;
     };
 
 /**
@@ -295,6 +334,16 @@ export function notificationText(subject: NotificationSubject): {
             'Agents can run again',
             `${subject.actor} lifted the kill switch. Nothing restarts on its own.`,
           );
+    case 'usage_forecast':
+      return text(
+        'Usage forecast over a monthly limit',
+        `At the current pace, the ${subject.scope.replace('_', ' ')} will reach ${subject.forecast} by the end of ${subject.month} (UTC), over its limit of ${subject.limit}.`,
+      );
+    case 'usage_spike':
+      return text(
+        'Usage spike',
+        `The ${subject.scope.replace('_', ' ')} used ${subject.tokens} tokens on ${subject.day} (UTC), more than 3 times its daily average of ${subject.average}.`,
+      );
     case 'pr_opened':
       return text(
         `PR #${String(subject.pullRequestNumber)} opened`,
@@ -600,4 +649,53 @@ export function notificationGroupCounts(
     groups.set(sessionId, counts);
   }
   return Object.fromEntries(groups);
+}
+
+/** Usage-page filter parameter of each scope an alert can be about. */
+const USAGE_ALERT_PARAMS = {
+  member: 'member',
+  agent_account: 'account',
+  project: 'project',
+} as const;
+
+/**
+ * Builds the dedupe key of a usage alert, which also names the page it opens.
+ * @param alert - Organization, scope and its id, the period and the alert kind.
+ * @returns A JSON array, unique per scope, period and kind.
+ */
+export function usageAlertKey(alert: {
+  organizationId: string;
+  scope: 'organization' | 'project' | 'member' | 'agent_account';
+  id: string;
+  period: string;
+  kind: 'forecast' | 'spike';
+}): string {
+  return JSON.stringify([alert.organizationId, alert.scope, alert.id, alert.period, alert.kind]);
+}
+
+/**
+ * Names the usage page, filtered on its scope, that a usage alert opens.
+ * @param type - Notification type.
+ * @param dedupeKey - Its key, from {@link usageAlertKey}.
+ * @param usagePath - The usage page's path.
+ * @returns The path with `?member=`, `?account=` or `?project=`, the page
+ *   alone for the organization, or null for other notifications.
+ */
+export function usageAlertLink(type: string, dedupeKey: string, usagePath: string): string | null {
+  if (type !== 'usage_forecast' && type !== 'usage_spike') return null;
+  let parts: unknown;
+  try {
+    parts = JSON.parse(dedupeKey);
+  } catch {
+    return usagePath;
+  }
+  if (!Array.isArray(parts)) return usagePath;
+  const [, scope, id] = parts as unknown[];
+  const param =
+    typeof scope === 'string' && scope in USAGE_ALERT_PARAMS
+      ? USAGE_ALERT_PARAMS[scope as keyof typeof USAGE_ALERT_PARAMS]
+      : null;
+  return param === null || typeof id !== 'string'
+    ? usagePath
+    : `${usagePath}?${param}=${encodeURIComponent(id)}`;
 }

@@ -1,5 +1,7 @@
 import {
   AgentDriverIdSchema,
+  USAGE_FORECAST_TRAILING_DAYS,
+  type UsageForecast,
   BUDGET_USAGE_NO_ACCOUNT,
   type BudgetRates,
   MAX_USAGE_SERIES,
@@ -291,6 +293,7 @@ export async function usageInsights(
       (select coalesce(json_agg(distinct f.model order by f.model), '[]'::json)
         from r f where f.bucket >= ${start} and f.model is not null) as facet_models
   `.execute(db);
+  const forecast = await monthForecast(db, organizationId, where, rates, timeZone);
   const row = rows[0] ?? {};
   const driver = (value: unknown) => AgentDriverIdSchema.safeParse(value).data ?? null;
   const fixDriver = <T extends { driver?: unknown }>(entries: unknown): T[] =>
@@ -303,6 +306,7 @@ export async function usageInsights(
     accounts.flatMap(({ accountId }) => accountId ?? []),
   );
   return ReportSchema.parse({
+    forecast,
     timeZone,
     preset: input.preset ?? null,
     from: query.from,
@@ -333,4 +337,80 @@ export async function usageInsights(
       models: row.facet_models,
     },
   });
+}
+
+/**
+ * Projects the filtered usage to the end of the report time zone's month.
+ *
+ * @remarks
+ * Month to date plus the average of the last
+ * {@link USAGE_FORECAST_TRAILING_DAYS} full local days (whatever the month)
+ * for each full day left after today.
+ *
+ * @param db - The report's transaction.
+ * @param organizationId - Tenant.
+ * @param where - The report's filters over `usage_facts f`.
+ * @param rates - Organization rates, or null.
+ * @param timeZone - Report time zone.
+ * @param now - Current time.
+ * @returns The month's forecast.
+ */
+export async function monthForecast(
+  db: DbOrTx,
+  organizationId: string,
+  where: RawBuilder<unknown>,
+  rates: BudgetRates | null,
+  timeZone: string,
+  now = new Date(),
+): Promise<UsageForecast> {
+  const { from: today } = usageRange({ preset: 'today' }, timeZone, now);
+  const month = `${today.slice(0, 7)}-01`;
+  const days = USAGE_FORECAST_TRAILING_DAYS;
+  const trailing = shiftDate(today, -days);
+  const lastDay = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0));
+  const daysLeft = lastDay.getUTCDate() - Number(today.slice(8, 10));
+  const local = sql`(f.bucket at time zone ${timeZone})::date`;
+  const { rows } = await sql<{
+    month_input: string;
+    month_output: string;
+    trailing_input: string;
+    trailing_output: string;
+  }>`
+    select
+      coalesce(sum(f.input_tokens) filter (where ${local} >= ${month}::date
+        and ${local} <= ${today}::date), 0) as month_input,
+      coalesce(sum(f.output_tokens) filter (where ${local} >= ${month}::date
+        and ${local} <= ${today}::date), 0) as month_output,
+      coalesce(sum(f.input_tokens) filter (where ${local} >= ${trailing}::date
+        and ${local} < ${today}::date), 0) as trailing_input,
+      coalesce(sum(f.output_tokens) filter (where ${local} >= ${trailing}::date
+        and ${local} < ${today}::date), 0) as trailing_output
+    from usage_facts f
+    where f.organization_id = ${organizationId}
+      and f.bucket >= (least(${month}::date, ${trailing}::date)::timestamp at time zone ${timeZone})
+      and ${where}
+  `.execute(db);
+  const sums = rows[0];
+  const value = (text: string | undefined) => Number(text ?? 0);
+  const monthIn = value(sums?.month_input);
+  const monthOut = value(sums?.month_output);
+  const dayIn = value(sums?.trailing_input) / days;
+  const dayOut = value(sums?.trailing_output) / days;
+  const forecastIn = monthIn + dayIn * daysLeft;
+  const forecastOut = monthOut + dayOut * daysLeft;
+  return {
+    month: today.slice(0, 7),
+    monthTokens: String(monthIn + monthOut),
+    forecastTokens: String(Math.round(forecastIn + forecastOut)),
+    forecastUsd:
+      rates === null
+        ? null
+        : String(
+            Math.round(
+              ((forecastIn * rates.inputUsd + forecastOut * rates.outputUsd) / 1e6) * 1e6,
+            ) / 1e6,
+          ),
+    dailyAverageTokens: String(Math.round(dayIn + dayOut)),
+    daysLeft,
+  };
 }

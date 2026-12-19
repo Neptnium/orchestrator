@@ -36,19 +36,30 @@ const none: BudgetLimits = {
   concurrentSandboxes: null,
 };
 
-const windows = (dayTokens: number, monthTokens: number) => ({
+const windows = (dayTokens: number, monthTokens: number, average = monthTokens / 10) => ({
   dayTokens: String(dayTokens),
   dayUsd: ((dayTokens * 6) / 1_000_000).toFixed(4),
   monthTokens: String(monthTokens),
   monthUsd: ((monthTokens * 6) / 1_000_000).toFixed(4),
   dayResetsAt: '2026-12-12T00:00:00Z',
   monthResetsAt: '2027-01-01T00:00:00Z',
+  // Month to date plus the daily average for the 20 days left after the 11th.
+  forecastTokens: String(monthTokens + average * USAGE_DAYS_LEFT),
+  forecastUsd: (((monthTokens + average * USAGE_DAYS_LEFT) * 6) / 1_000_000).toFixed(4),
+  dailyAverageTokens: String(average),
+  spike: dayTokens >= 50_000 && dayTokens > 3 * average,
 });
+
+/** Full days left in December after the fixtures' "today", the 11th. */
+export const USAGE_DAYS_LEFT = 20;
 
 const [me, alex] = usageMembers;
 const [codexBot, apiKey] = usageAccounts;
 
-/** Editable scopes: a member near a daily limit, a capped shared key and an exceeded account. */
+/**
+ * Editable scopes: a member near a daily limit, a shared key whose forecast
+ * passes its monthly limit, and an exceeded account that spikes today.
+ */
 export const usageTargets: readonly BudgetTarget[] = [
   {
     scope: 'organization',
@@ -89,7 +100,9 @@ export const usageTargets: readonly BudgetTarget[] = [
           : none,
     activeSessions: 0,
     activeSandboxes: 0,
-    windows: windows(id === codexBot?.id ? 104_000 : 150_000, 2_400_000),
+    // The Codex bot spikes today; the API key's pace passes its $25 a month.
+    windows:
+      id === codexBot?.id ? windows(104_000, 2_400_000, 30_000) : windows(150_000, 2_400_000),
   })),
 ];
 
@@ -233,7 +246,29 @@ export function usageInsights(
     .sort((a, b) => a.bucket.localeCompare(b.bucket) || a.key.localeCompare(b.key));
   const lastActive = (list: readonly UsageRecord[]) =>
     fixtureTime(-24 * 60 * (10 - Math.max(...list.map(({ day }) => day))));
+  const filtered = source.filter(
+    (record) =>
+      (query.projectId === undefined || record.projectId === query.projectId) &&
+      (query.memberId === undefined || record.memberId === query.memberId) &&
+      (query.provider === undefined || record.driver === query.provider) &&
+      (query.model === undefined || record.model === query.model) &&
+      (query.accountId === undefined ||
+        (query.accountId === 'none'
+          ? record.accountId === null
+          : record.accountId === query.accountId)),
+  );
+  const monthTokens = sum(filtered.filter(({ day }) => day <= 11)).tokens;
+  const average = Math.round(sum(filtered.filter(({ day }) => day >= 4 && day <= 10)).tokens / 7);
+  const forecastTokens = monthTokens + average * USAGE_DAYS_LEFT;
   return {
+    forecast: {
+      month: '2026-12',
+      monthTokens: String(monthTokens),
+      forecastTokens: String(forecastTokens),
+      forecastUsd: ((forecastTokens * 6) / 1_000_000).toFixed(2),
+      dailyAverageTokens: String(average),
+      daysLeft: USAGE_DAYS_LEFT,
+    },
     timeZone: usageTimeZone,
     preset: query.preset ?? null,
     from,

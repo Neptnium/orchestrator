@@ -73,6 +73,25 @@ key" daily token limit (1,000,000) has been reached. It resets at
   (`budget.update`, with the old field names `monthlyUnits` and the new
   `dailyUnits`, `dailyUsd` and, for the organization, `timeZone`).
 
+## Forecast and alerts
+
+- **Forecast**: month to date plus the average of the last 7 full days
+  (whatever the month) for each full day left after today. For each scope
+  (organization, project, member, agent account) it uses the windows and
+  sources of the limits (UTC days and months; the ledger, and `usage_facts`
+  for agent accounts): the tables' "Forecast" column shows it against the
+  monthly limit, in a warning tone when it passes it. The "Month forecast"
+  tile projects the filtered usage over the current month of the report time
+  zone, whatever the selected period.
+- **Spike**: a day (UTC) above 3 times the trailing 7-day daily average, once
+  it reaches 50,000 tokens and the average is not zero. The tables mark it.
+- **Alerts**: the `usage.rollup` job (every minute) notifies the
+  organization's owners and admins with `usage_forecast` (once per scope and
+  month, when the forecast passes a monthly token or USD limit) and
+  `usage_spike` (once per scope and day). Notification receipts make them
+  idempotent across runs and server instances. They open the usage page
+  filtered on their scope (`?member=`, `?account=`, `?project=`).
+
 ## API
 
 | Route                                                                   | Access           |

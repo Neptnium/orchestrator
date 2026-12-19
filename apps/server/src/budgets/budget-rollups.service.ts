@@ -1,9 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { type BudgetScope, type NotificationSubject, usageAlertKey } from '@app/protocol';
 import { sql } from 'kysely';
 import { DATABASE, type Db } from '../db/database.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { type BudgetLimitState, budgetLimitStates } from './budget-accounting.js';
+import {
+  type BudgetLimitState,
+  budgetLimitStates,
+  type StoredBudget,
+} from './budget-accounting.js';
+import { usageTrends } from './usage-forecast.js';
 
 /** Materializes reports and raises notifications for monthly budgets. */
 @Injectable()
@@ -19,6 +25,7 @@ export class BudgetRollups {
     await this.jobs.work('usage.rollup', async () => {
       await this.refresh();
       await this.warn();
+      await this.alert();
     });
   }
 
@@ -116,6 +123,8 @@ export class BudgetRollups {
           p.id as project_id
         from organization_members m
         join organizations org on org.id = m.organization_id
+        -- Deactivated users keep their membership row: never alert them.
+        join users recipient on recipient.id = m.user_id and recipient.disabled_at is null
         left join projects p on ${budget.scope}::text = 'project'
           and p.id = ${budget.scopeId} and p.organization_id = org.id
         left join organization_members billed on ${budget.scope}::text = 'member'
@@ -156,4 +165,133 @@ export class BudgetRollups {
     });
     for (const recipient of recipients) this.notifications.signal(recipient);
   }
+
+  /**
+   * Alerts organization owners and admins about forecasts and spikes.
+   *
+   * @remarks
+   * For each organization: a scope whose month-end
+   * forecast passes its monthly token or USD limit raises `usage_forecast`
+   * once per scope and month; a scope whose day is a spike raises
+   * `usage_spike` once per scope and day ({@link usageTrends}). Receipts make
+   * it idempotent across job runs and server instances.
+   *
+   * @param now - Current time; the database clock by default.
+   */
+  async alert(now?: Date): Promise<void> {
+    // Every organization: a forecast can pass a limit before the day's first
+    // usage (the trailing week at the start of a month); the trends decide.
+    const { rows: organizations } = await sql<{ organization_id: string }>`
+      select id as organization_id from organizations order by id
+    `.execute(this.db);
+    for (const { organization_id: organizationId } of organizations) {
+      const { rows: policies } = await sql<StoredBudget>`
+        select scope, scope_id, settings from budget_limits where organization_id = ${organizationId}
+      `.execute(this.db);
+      const rates = policies.find(({ scope }) => scope === 'organization')?.settings.rates ?? null;
+      const { calendar, trends } = await usageTrends(this.db, organizationId, rates, now);
+      const month = calendar.month.slice(0, 7);
+      for (const [target, trend] of trends) {
+        const [scope, id] = target.split('/') as [BudgetScope, string];
+        const limits = policies.find(
+          (policy) => policy.scope === scope && policy.scope_id === id,
+        )?.settings;
+        const over =
+          limits?.monthlyTokens != null && Number(trend.forecastTokens) > limits.monthlyTokens
+            ? {
+                forecast: `${compact.format(Number(trend.forecastTokens))} tokens`,
+                limit: `${compact.format(limits.monthlyTokens)} tokens`,
+              }
+            : limits?.monthlyUsd != null &&
+                trend.forecastUsd !== null &&
+                Number(trend.forecastUsd) > limits.monthlyUsd
+              ? { forecast: usd(Number(trend.forecastUsd)), limit: usd(limits.monthlyUsd) }
+              : null;
+        if (over !== null) {
+          await this.deliver(
+            organizationId,
+            scope,
+            id,
+            usageAlertKey({ organizationId, scope, id, period: month, kind: 'forecast' }),
+            { type: 'usage_forecast', scope, month, ...over },
+          );
+        }
+        if (trend.spike) {
+          await this.deliver(
+            organizationId,
+            scope,
+            id,
+            usageAlertKey({ organizationId, scope, id, period: calendar.day, kind: 'spike' }),
+            {
+              type: 'usage_spike',
+              scope,
+              day: calendar.day,
+              tokens: compact.format(Number(trend.dayTokens)),
+              average: compact.format(Number(trend.dailyAverageTokens)),
+            },
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Raises one usage alert for the organization's owners and admins not yet alerted.
+   * @param organizationId - Tenant.
+   * @param scope - Scope the alert is about.
+   * @param scopeId - Its project, member, account or organization id.
+   * @param key - Dedupe key, from `usageAlertKey` (also the alert's link).
+   * @param subject - Forecast or spike.
+   */
+  private async deliver(
+    organizationId: string,
+    scope: BudgetScope,
+    scopeId: string,
+    key: string,
+    subject: Extract<NotificationSubject, { type: 'usage_forecast' | 'usage_spike' }>,
+  ): Promise<void> {
+    const recipients = await this.db.transaction().execute(async (tx) => {
+      const { rows } = await sql<{ user_id: string; label: string; project_id: string | null }>`
+        select m.user_id,
+          concat_ws(' · ', org.name, coalesce(p.name, payer.email, account.label)) as label,
+          p.id as project_id
+        from organization_members m
+        join organizations org on org.id = m.organization_id
+        -- Deactivated users keep their membership row: never alert them.
+        join users recipient on recipient.id = m.user_id and recipient.disabled_at is null
+        left join projects p on ${scope}::text = 'project'
+          and p.id = ${scopeId} and p.organization_id = org.id
+        left join users payer on ${scope}::text = 'member' and payer.id = ${scopeId}
+        left join agent_accounts account on ${scope}::text = 'agent_account'
+          and account.id = ${scopeId}
+        where m.organization_id = ${organizationId} and m.role in ('owner', 'admin')
+          and not exists (
+            select 1 from notification_receipts n
+            where n.user_id = m.user_id and n.type = ${subject.type} and n.dedupe_key = ${key}
+          )
+        order by m.user_id for share of m
+      `.execute(tx);
+      const changed: string[] = [];
+      for (const row of rows) {
+        if (
+          await this.notifications.raiseBudget(tx, {
+            userId: row.user_id,
+            projectId: row.project_id,
+            label: row.label,
+            dedupeKey: key,
+            subject,
+          })
+        )
+          changed.push(row.user_id);
+      }
+      return changed;
+    });
+    for (const recipient of recipients) this.notifications.signal(recipient);
+  }
+}
+
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+
+function usd(value: number): string {
+  return `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
