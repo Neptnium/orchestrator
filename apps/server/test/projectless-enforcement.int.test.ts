@@ -358,3 +358,21 @@ it('refuses to reset a standalone chat sandbox to a clean image while the switch
   expect(outcome).toEqual({ quota: expect.stringMatching(/^Stopped by /) as unknown });
   expect((await sandbox(sandboxId)).status).toBe('sleeping');
 });
+
+it('asks the runner of a standalone chat to check admission before each turn', async () => {
+  const { session, runner } = await readyChat();
+  // The runner then asks the server before starting any queued prompt, so the
+  // kill switch and the budgets reach prompts queued behind a running turn.
+  expect(runner.welcome?.turnAdmission).toBe(true);
+  // A session that belongs to no organization is never refused: no check.
+  await test.db
+    .updateTable('sessions')
+    .set({ agent_account_organization_id: null })
+    .where('id', '=', session.id)
+    .execute();
+  const sandboxId = session.sandboxId ?? '';
+  const again = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
+  test.cleanups.push(() => again.close());
+  await again.connect([{ sessionId: session.id, lastSeq: runner.acked.get(session.id) ?? 0 }]);
+  expect(again.welcome?.turnAdmission).toBeUndefined();
+});
