@@ -180,7 +180,12 @@ export class ProjectSettingsService {
     const image = settings?.sandboxImage ?? null;
     return {
       agent,
-      fields: sessionAgentFields(agent, choice, project !== null),
+      fields: {
+        ...sessionAgentFields(agent, choice, project !== null),
+        ...(role === 'worker' && settings !== null && settings.merges.agentMerges !== 'off'
+          ? { agentMerges: settings.merges.agentMerges }
+          : {}),
+      },
       scripts: scripts !== null && hasRunnerScripts(scripts) ? scripts : null,
       automation: initialSessionAutomation(settings, role),
       sandboxImage:

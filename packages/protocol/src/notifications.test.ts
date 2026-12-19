@@ -76,6 +76,7 @@ describe('notifications', () => {
       'session_transferred',
       'session_handoff_requested',
       'kill_switch',
+      'merge_requested',
     ]);
     expect(NOTIFICATION_TYPE_TONES).toEqual({
       needs_input: 'attention',
@@ -88,6 +89,7 @@ describe('notifications', () => {
       session_transferred: 'progress',
       session_handoff_requested: 'attention',
       kill_switch: 'fixing',
+      merge_requested: 'attention',
     });
   });
 

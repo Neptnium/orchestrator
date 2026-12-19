@@ -238,6 +238,10 @@ export interface FakeProject {
   deployTokens: FakeDeployToken[];
   accessTokens: FakeProjectAccessToken[];
   accessTokenPolicy: FakeAccessTokenPolicy;
+  /** `merge` (default), `rebase_merge` or `ff`. */
+  mergeMethod?: string;
+  /** `never`, `always`, `default_on` or `default_off` (default). */
+  squashOption?: string;
 }
 
 /** One request the fake received. */
@@ -1161,6 +1165,8 @@ export class FakeGitLab {
     }
     const merge = project.mergeRequests.find((candidate) => candidate.iid === Number(iidText));
     if (merge === undefined || extra !== undefined) return notFound('404 Not found');
+    if (part === 'merge' && method === 'PUT')
+      return this.acceptMergeRequest(call, project, level, merge);
     if (method !== 'GET') return notFound('404 Not Found');
     if (part === undefined) return { status: 200, body: this.mergeJson(project, merge, true) };
     if (part === 'commits') {
@@ -1540,6 +1546,41 @@ export class FakeGitLab {
 
   // --- JSON ------------------------------------------------------------------------------
 
+  /** `PUT /projects/:id/merge_requests/:iid/merge`, with GitLab's refusals. */
+  private acceptMergeRequest(
+    call: Call,
+    project: FakeProject,
+    level: number,
+    merge: FakeMergeRequest,
+  ): Reply {
+    if (level < ACCESS.developer) return { status: 403, body: { message: '403 Forbidden' } };
+    const body = call.request.body ?? {};
+    if (merge.state !== 'opened' || merge.draft || merge.detailedMergeStatus !== 'mergeable') {
+      return { status: 405, body: { message: '405 Method Not Allowed' } };
+    }
+    if (typeof body.sha === 'string' && body.sha !== merge.sha) {
+      return { status: 409, body: { message: 'SHA does not match HEAD of source branch' } };
+    }
+    const squash = body.squash === true;
+    if (squash && project.squashOption === 'never') {
+      return { status: 422, body: { message: 'Squash is not allowed in this project' } };
+    }
+    const at = new Date(this.now()).toISOString();
+    const commit = newSha();
+    merge.state = 'merged';
+    merge.mergedAt = at;
+    merge.updatedAt = at;
+    project.branches.set(merge.targetBranch, commit);
+    return {
+      status: 200,
+      body: {
+        ...this.mergeJson(project, merge, true),
+        merge_commit_sha: project.mergeMethod === 'ff' ? null : commit,
+        squash_commit_sha: squash ? commit : null,
+      },
+    };
+  }
+
   private projectJson(project: FakeProject): Record<string, unknown> {
     const name = project.path.split('/').at(-1) ?? project.path;
     return {
@@ -1557,6 +1598,8 @@ export class FakeGitLab {
       archived: project.archived,
       http_url_to_repo: `${this.web}/${project.path}.git`,
       web_url: `${this.web}/${project.path}`,
+      merge_method: project.mergeMethod ?? 'merge',
+      squash_option: project.squashOption ?? 'default_off',
     };
   }
 

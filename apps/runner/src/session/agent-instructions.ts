@@ -9,14 +9,16 @@ import { builtInAgentInstructions, splitProjectMemory, type SessionRole } from '
  * @param custom - Organization Markdown captured on first start, then
  *   optionally the project memory block, which gets its own section last.
  * @param workerToolAvailable - Whether the sandbox has the worker command.
+ * @param agentMerges - The project's "Agent merges" when not `off`.
  * @returns The built-in instructions, any organization rules, then any project memory.
  */
 export function agentInstructionsMarkdown(
   role: SessionRole,
   custom: string,
   workerToolAvailable: boolean,
+  agentMerges?: 'ask' | 'auto',
 ): string {
-  const builtIn = builtInAgentInstructions(role, workerToolAvailable);
+  const builtIn = builtInAgentInstructions(role, workerToolAvailable, agentMerges);
   const { organization, memory } = splitProjectMemory(custom);
   const sections = [builtIn];
   if (organization !== '') sections.push(`## Organization instructions\n\n${organization}`);

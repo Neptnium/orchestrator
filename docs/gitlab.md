@@ -122,6 +122,8 @@ the server knows its numeric id (stable across renames and moves).
 | `getPullRequest`            | `GET /projects/:id/merge_requests/:iid`                                                                                                              |
 | `createPullRequest`         | `POST /projects/:id/merge_requests` (a draft: title prefixed `Draft: `)                                                                              |
 | `listPullRequestCommits`    | `GET /projects/:id/merge_requests/:iid/commits`                                                                                                      |
+| `mergePullRequest`          | `PUT /projects/:id/merge_requests/:iid/merge` with `sha` and `squash` (Developer or more), after `readMergeMethods`; see "Merging" below             |
+| `readMergeMethods`          | `GET /projects/:id`: `merge_method` and `squash_option`                                                                                              |
 | `listPullRequestChecks`     | the `checksSource` of `getPullRequest`, the head pipeline: `…/commits/:sha/statuses?pipeline_id=` (17.9+) or `…/pipelines/:id/jobs` and trigger jobs |
 | `getCombinedStatus`         | nothing to ask: GitLab's statuses all come through `listCheckRuns`; an empty `pending` list                                                          |
 | `listReviews`               | `GET /projects/:id/merge_requests/:iid/reviewers` and `…/approvals`                                                                                  |
@@ -273,6 +275,36 @@ requests, pipelines and their jobs, commit statuses (with and without the
 deploy token and project access token endpoints (date-only expiry,
 rotation, revocation), and the admin user endpoints (`is_admin`, `external`),
 with scripted faults and rate limits.
+
+## Merging
+
+The merge button, approved merge requests and the agent's `orch-merge` use
+`mergePullRequest` ([github.md](github.md), "Merging pull requests", for the
+rules both hosts share: only the expected head, never retried).
+
+- **What the owner must change.** Nothing: the connection's user merges,
+  with the `api` scope the connection already has. That user needs the
+  Developer role or more on the project, and whatever the project's merge
+  rules ask of a merger (protected branch "Allowed to merge").
+- **Methods.** GitLab merges with the project's merge method; only squashing
+  is chosen per merge. `readMergeMethods` reads both: `squash` unless the
+  squash option is `never`; `merge` for the merge methods `merge` and
+  `rebase_merge` (both make a merge commit) and `rebase` for `ff` (linear
+  history), unless the squash option is `always`. A method outside that list
+  is refused before GitLab is asked (`method_not_allowed`).
+- **Agent merges with "Require an approved review".** GitLab's approvals
+  and reviewer states name no commit, so the server cannot tell whether an
+  approval covers the head it would merge (GitLab may keep approvals across
+  pushes, depending on the project's settings). They never satisfy the
+  requirement; a built-in review that approved the head does, and the
+  refusal says so. A reviewer whose current state is "requested changes"
+  blocks the agent's merge.
+
+| GitLab answered                                                   | Refusal         |
+| ----------------------------------------------------------------- | --------------- |
+| 409, the SHA does not match the head of the source branch         | `head_moved`    |
+| 405, 406 (not mergeable: draft, closed, pipeline, approvals), 422 | `not_mergeable` |
+| 403                                                               | `forbidden`     |
 
 ## Not covered yet
 

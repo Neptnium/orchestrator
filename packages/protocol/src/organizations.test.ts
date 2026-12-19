@@ -154,11 +154,12 @@ describe('authorization matrix', () => {
     }
   });
 
-  it('limits viewer writes to artifact and workspace discussions and personally authorized handoff decisions', () => {
+  it('limits viewer writes to artifact and workspace discussions, personally authorized handoff decisions and merge requests', () => {
     const viewerWrites = [
       'session.artifacts.comment',
       'session.review.comment',
       'session.handoff.decide',
+      'session.merge.request',
     ];
     for (const action of AUTHORIZATION_ACTIONS) {
       const rule = AUTHORIZATION_MATRIX[action];
@@ -408,6 +409,7 @@ describe('route access', () => {
       'POST /api/sessions/:id/handoff/accept',
       'POST /api/sessions/:id/handoff/decline',
       'POST /api/sessions/:id/handoff/cancel',
+      'POST /api/sessions/:id/merge-requests',
       'POST /api/sessions/:id/workspace/threads',
       'PATCH /api/sessions/:id/workspace/threads/:threadId',
       'POST /api/artifacts/:id/comments',

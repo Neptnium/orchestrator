@@ -1,4 +1,5 @@
 import { useCurrentOrganization } from '../../../organizations/access';
+import { MergeControl } from '../../merge/MergeControl';
 import {
   toSessionPullRequest,
   type PullRequestDetail,
@@ -352,6 +353,7 @@ export function PullRequestSection({ session, lookup, layout }: PullRequestSecti
         <BranchLine branch={branch} base={detail?.base.ref ?? null} />
       )}
       {body}
+      {detail !== null && <MergeControl session={session} pullRequest={detail} />}
       {/* The last read failed but something is known (an earlier read, the summary): keep it, say so. */}
       {lookup.error !== null && (lookup.data !== undefined || pr !== null) && (
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">

@@ -32,6 +32,7 @@ const icons = {
   session_transferred: 'arrow-right',
   session_handoff_requested: 'arrow-right',
   kill_switch: 'circle-x',
+  merge_requested: 'pull-request',
 } satisfies Record<Notification['type'], IconName>;
 
 const tone = {

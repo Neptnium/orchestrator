@@ -1,3 +1,6 @@
+import { z } from 'zod';
+import { hasDefinedField, IdSchema, TimestampSchema } from './common.js';
+import { GitShaSchema } from './git.js';
 import type {
   HostMergeState,
   PullRequestChecksSource,
@@ -281,3 +284,350 @@ export function gitLabChecksSource(
     sha: headPipeline.sha,
   };
 }
+
+/*
+ * Merging a session's pull request from the product: the merge itself
+ * (people with write access), merge requests (people with read access, and
+ * the agent when the project asks for a human), and the project's "Agent
+ * merges" setting. See docs/protocol.md, "Merging a pull request".
+ */
+
+/**
+ * How a pull request is merged.
+ *
+ * @remarks
+ * - `squash`: one commit on the base branch.
+ * - `merge`: a merge commit keeps every commit.
+ * - `rebase`: the commits are replayed on the base branch, no merge commit.
+ *
+ * A repository allows some of them only (GitHub's `allow_*_merge`, GitLab's
+ * merge method and squash option).
+ */
+export const MERGE_METHODS = ['squash', 'merge', 'rebase'] as const;
+
+/** Schema of a merge method, see {@link MERGE_METHODS}. */
+export const MergeMethodSchema = z.enum(MERGE_METHODS);
+
+/** A merge method, see {@link MERGE_METHODS}. */
+export type MergeMethod = z.infer<typeof MergeMethodSchema>;
+
+/** Label of each merge method, as the merge button and its menu show them. */
+export const MERGE_METHOD_LABELS: Readonly<Record<MergeMethod, string>> = {
+  squash: 'Squash and merge',
+  merge: 'Create a merge commit',
+  rebase: 'Rebase and merge',
+};
+
+/**
+ * What the agent's merge command does, the project setting "Agent merges".
+ *
+ * @remarks
+ * - `off`: the agent cannot merge; its instructions do not mention the command.
+ * - `ask`: the agent's merge becomes a pending merge request a person approves.
+ * - `auto`: the server merges when the pull request can merge (and, with
+ *   `requireApprovedReview`, a review approved its head).
+ */
+export const AGENT_MERGE_MODES = ['off', 'ask', 'auto'] as const;
+
+/** Schema of an agent merge mode, see {@link AGENT_MERGE_MODES}. */
+export const AgentMergeModeSchema = z.enum(AGENT_MERGE_MODES);
+
+/** An agent merge mode, see {@link AGENT_MERGE_MODES}. */
+export type AgentMergeMode = z.infer<typeof AgentMergeModeSchema>;
+
+/**
+ * Schema of a project's merge settings, `settings.merges` of a project.
+ *
+ * @remarks
+ * Every field has a default, so a project that never saved them parses:
+ * - `agentMerges`: see {@link AGENT_MERGE_MODES}; `off` by default;
+ * - `requireApprovedReview`: in `auto`, the server also waits for a review
+ *   that approved the current head; on by default;
+ * - `defaultMethod`: the method of the merge button and of the agent's merge
+ *   when it names none; `squash` by default.
+ */
+export const ProjectMergeSettingsSchema = z.object({
+  agentMerges: AgentMergeModeSchema.default('off'),
+  requireApprovedReview: z.boolean().default(true),
+  defaultMethod: MergeMethodSchema.default('squash'),
+});
+
+/** A project's merge settings, see {@link ProjectMergeSettingsSchema}. */
+export type ProjectMergeSettings = z.infer<typeof ProjectMergeSettingsSchema>;
+
+/** Merge settings of a project that never saved any. */
+export const DEFAULT_PROJECT_MERGE_SETTINGS: Readonly<ProjectMergeSettings> = {
+  agentMerges: 'off',
+  requireApprovedReview: true,
+  defaultMethod: 'squash',
+};
+
+/** Schema of a change to a project's merge settings: the fields it names. */
+export const ProjectMergeSettingsPatchSchema = z
+  .strictObject({
+    agentMerges: AgentMergeModeSchema.optional(),
+    requireApprovedReview: z.boolean().optional(),
+    defaultMethod: MergeMethodSchema.optional(),
+  })
+  .refine(hasDefinedField, 'Nothing to change');
+
+/** A change to a project's merge settings, see {@link ProjectMergeSettingsPatchSchema}. */
+export type ProjectMergeSettingsPatch = z.infer<typeof ProjectMergeSettingsPatchSchema>;
+
+/**
+ * Why a merge, a merge request or its approval was refused.
+ *
+ * @remarks
+ * - `forbidden`: the caller may not merge (read-only access: request a merge
+ *   instead), or may not decide this request.
+ * - `no_pull_request`: the session has no pull request.
+ * - `not_configured`: no source control connection serves the repository,
+ *   or it cannot merge.
+ * - `not_mergeable`: closed, merged, draft, conflicting, behind its base,
+ *   blocked by a rule of the repository, or the host still computes it.
+ * - `checks_not_passed`: a check failed or still runs.
+ * - `review_required`: the project requires an approved review before the
+ *   agent merges, and none approved the head.
+ * - `head_moved`: the head commit is not the one the caller saw.
+ * - `pull_request_changed`: the session now follows another pull request
+ *   than the one the caller saw (or the request was made for).
+ * - `method_not_allowed`: the repository does not allow this merge method.
+ * - `host_forbidden`: the git host refused the server's identity the
+ *   permission (see docs/github.md, "Merging").
+ * - `agent_merges_off`: the project does not let the agent merge.
+ * - `request_closed`: the merge request was already decided or expired.
+ * - `merge_in_progress`: a merge of this pull request (or by this agent
+ *   command) is running; ask again in a moment.
+ * - `host_unavailable`: the git host did not answer.
+ */
+export const MERGE_ERROR_CODES = [
+  'forbidden',
+  'no_pull_request',
+  'not_configured',
+  'not_mergeable',
+  'checks_not_passed',
+  'review_required',
+  'head_moved',
+  'pull_request_changed',
+  'method_not_allowed',
+  'host_forbidden',
+  'agent_merges_off',
+  'request_closed',
+  'merge_in_progress',
+  'host_unavailable',
+] as const;
+
+/** Schema of a merge error code, see {@link MERGE_ERROR_CODES}. */
+export const MergeErrorCodeSchema = z.enum(MERGE_ERROR_CODES);
+
+/** A merge error code, see {@link MERGE_ERROR_CODES}. */
+export type MergeErrorCode = z.infer<typeof MergeErrorCodeSchema>;
+
+/** HTTP status of each merge error code. */
+export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> = {
+  forbidden: 403,
+  no_pull_request: 404,
+  not_configured: 501,
+  not_mergeable: 409,
+  checks_not_passed: 409,
+  review_required: 409,
+  head_moved: 409,
+  pull_request_changed: 409,
+  method_not_allowed: 422,
+  host_forbidden: 403,
+  agent_merges_off: 403,
+  request_closed: 409,
+  merge_in_progress: 409,
+  host_unavailable: 502,
+};
+
+/** Schema of the error body of the merge routes. */
+export const MergeApiErrorSchema = z.object({
+  statusCode: z.int(),
+  error: z.string(),
+  message: z.string(),
+  code: MergeErrorCodeSchema,
+});
+
+/** Error body of the merge routes, see {@link MergeApiErrorSchema}. */
+export type MergeApiError = z.infer<typeof MergeApiErrorSchema>;
+
+/**
+ * Schema of `POST /api/sessions/:id/pull-request/merge`: the method, and the
+ * pull request and head commit the person saw. The server merges only that
+ * pull request at that commit.
+ */
+export const MergePullRequestRequestSchema = z.strictObject({
+  method: MergeMethodSchema,
+  expectedHeadSha: GitShaSchema,
+  pullRequestNumber: z.int().min(1),
+});
+
+/** Body of a merge, see {@link MergePullRequestRequestSchema}. */
+export type MergePullRequestRequest = z.infer<typeof MergePullRequestRequestSchema>;
+
+/** Schema of the answer to a merge: the merge commit, when the host names it. */
+export const MergeResultSchema = z.object({
+  merged: z.literal(true),
+  sha: GitShaSchema.nullable(),
+});
+
+/** Answer to a merge, see {@link MergeResultSchema}. */
+export type MergeResult = z.infer<typeof MergeResultSchema>;
+
+/**
+ * Schema of `GET /api/sessions/:id/pull-request/merge`: what the merge
+ * control offers the caller.
+ *
+ * @remarks
+ * `methods` is what the repository allows, in {@link MERGE_METHODS} order;
+ * null when the host could not tell (the control then offers the project's
+ * default only). `canMerge`: the caller has write access; otherwise the
+ * control offers "Request merge".
+ */
+export const MergeOptionsSchema = z.object({
+  canMerge: z.boolean(),
+  methods: z.array(MergeMethodSchema).max(MERGE_METHODS.length).nullable(),
+  defaultMethod: MergeMethodSchema,
+});
+
+/** What the merge control offers, see {@link MergeOptionsSchema}. */
+export type MergeOptions = z.infer<typeof MergeOptionsSchema>;
+
+/**
+ * State of a merge request.
+ *
+ * @remarks
+ * `pending` until a person decides; `merged` once approved and merged;
+ * `declined` with the decider's reason; `expired` when the head moved or the
+ * pull request closed first; `failed` when the approval's merge failed (the
+ * message says why).
+ */
+export const MERGE_REQUEST_STATES = ['pending', 'merged', 'declined', 'expired', 'failed'] as const;
+
+/** Schema of a merge request state, see {@link MERGE_REQUEST_STATES}. */
+export const MergeRequestStateSchema = z.enum(MERGE_REQUEST_STATES);
+
+/** A merge request state, see {@link MERGE_REQUEST_STATES}. */
+export type MergeRequestState = z.infer<typeof MergeRequestStateSchema>;
+
+/** Who asked: a person with read access, or the agent under `ask`. */
+export const MergeRequestOriginSchema = z.enum(['person', 'agent']);
+
+/** Who asked, see {@link MergeRequestOriginSchema}. */
+export type MergeRequestOrigin = z.infer<typeof MergeRequestOriginSchema>;
+
+/** Longest note or decline reason, in characters. */
+export const MAX_MERGE_REQUEST_NOTE_LENGTH = 1000;
+
+/** Schema of a merge request card in the session timeline. */
+export const MergeRequestSchema = z.object({
+  id: IdSchema,
+  origin: MergeRequestOriginSchema,
+  /** Display name of the person who asked; null for the agent. */
+  requesterName: z.string().max(320).nullable(),
+  method: MergeMethodSchema,
+  /** Number of the pull request. */
+  pullRequestNumber: z.int().min(1),
+  /** The head commit the request is for; it expires when the head moves. */
+  headSha: GitShaSchema,
+  /** The requester's note, or null. */
+  note: z.string().max(MAX_MERGE_REQUEST_NOTE_LENGTH).nullable(),
+  state: MergeRequestStateSchema,
+  /** Display name of the person who decided, or null. */
+  deciderName: z.string().max(320).nullable(),
+  /** Decline reason, expiry or failure explanation; null otherwise. */
+  message: z.string().max(MAX_MERGE_REQUEST_NOTE_LENGTH).nullable(),
+  /** Session seq the card follows in the timeline. */
+  afterSeq: z.int().nonnegative(),
+  createdAt: TimestampSchema,
+  decidedAt: TimestampSchema.nullable(),
+});
+
+/** A merge request, see {@link MergeRequestSchema}. */
+export type MergeRequest = z.infer<typeof MergeRequestSchema>;
+
+/** Schema of `POST /api/sessions/:id/merge-requests`: a person asks for a merge. */
+export const CreateMergeRequestSchema = z.strictObject({
+  method: MergeMethodSchema,
+  expectedHeadSha: GitShaSchema,
+  /** The pull request the reader saw; the request is for it and this head only. */
+  pullRequestNumber: z.int().min(1),
+  note: z.string().trim().max(MAX_MERGE_REQUEST_NOTE_LENGTH).optional(),
+});
+
+/** Body of a merge request, see {@link CreateMergeRequestSchema}. */
+export type CreateMergeRequest = z.infer<typeof CreateMergeRequestSchema>;
+
+/**
+ * Schema of `POST /api/sessions/:id/merge-requests/:requestId`: approve (the
+ * server merges, with `method` or the request's own) or decline, with a
+ * reason.
+ */
+export const MergeRequestDecisionSchema = z.discriminatedUnion('decision', [
+  z.strictObject({ decision: z.literal('approve'), method: MergeMethodSchema.optional() }),
+  z.strictObject({
+    decision: z.literal('decline'),
+    reason: z.string().trim().min(1).max(MAX_MERGE_REQUEST_NOTE_LENGTH),
+  }),
+]);
+
+/** A decision on a merge request, see {@link MergeRequestDecisionSchema}. */
+export type MergeRequestDecision = z.infer<typeof MergeRequestDecisionSchema>;
+
+/** Runner-token route of the agent's merge command. */
+export const RUNNER_MERGE_ROUTE = '/api/runner/sessions/:sessionId/merge';
+
+/**
+ * Builds the runner route of the agent's merge command.
+ * @param sessionId - Session attached to the runner's sandbox.
+ * @returns The path relative to the server's base URL.
+ */
+export function runnerMergePath(sessionId: string): string {
+  return RUNNER_MERGE_ROUTE.replace(':sessionId', encodeURIComponent(sessionId));
+}
+
+/** Schema of the agent's merge command, sent by the runner. */
+export const RunnerMergeInputSchema = z.strictObject({
+  /** Idempotency key: a retry with the same id gets the same answer. */
+  id: IdSchema,
+  /** Method; absent: the project's default. */
+  method: MergeMethodSchema.optional(),
+  /** Head commit the agent expects; absent: the current head. */
+  expectedHeadSha: GitShaSchema.optional(),
+});
+
+/** The agent's merge command, see {@link RunnerMergeInputSchema}. */
+export type RunnerMergeInput = z.infer<typeof RunnerMergeInputSchema>;
+
+/**
+ * Schema of the server's answer to the agent's merge command.
+ *
+ * @remarks
+ * `merged`: done (`auto`). `pending`: a person must approve (`ask`);
+ * `requestId` names the card. `refused`: `code` and `message` say why.
+ */
+export const RunnerMergeOutcomeSchema = z.object({
+  outcome: z.enum(['merged', 'pending', 'refused']),
+  message: z.string(),
+  code: MergeErrorCodeSchema.nullable(),
+  requestId: IdSchema.nullable(),
+  sha: GitShaSchema.nullable(),
+});
+
+/** The answer to the agent's merge command, see {@link RunnerMergeOutcomeSchema}. */
+export type RunnerMergeOutcome = z.infer<typeof RunnerMergeOutcomeSchema>;
+
+/** Name of the merge command on the agent's `PATH`. */
+export const MERGE_TOOL_NAME = 'orch-merge';
+
+/**
+ * Audit actions of merges: a merge (by a person or the server for the
+ * agent), a merge request, and a decision on one. Refusals are recorded with
+ * the outcome `denied`, failures of the host with `failure`.
+ */
+export const MERGE_AUDIT_ACTIONS = [
+  'pull_request.merge',
+  'pull_request.merge_request',
+  'pull_request.merge_decide',
+] as const;

@@ -205,6 +205,9 @@ switch (tool) {
   case 'submit-review':
     exitCode = await submitReview(rest);
     break;
+  case 'merge':
+    exitCode = await (await import('./merge.js')).merge(rest);
+    break;
   case 'report':
     exitCode = await (await import('./report.js')).runWorkerReport(rest);
     break;
@@ -219,7 +222,7 @@ switch (tool) {
     break;
   default:
     process.stderr.write(
-      `Usage: tools.mjs git-credential|pr|submit-review|report|artifact|memory|${WORKER_COMMAND_NAME} …\n`,
+      `Usage: tools.mjs git-credential|pr|submit-review|merge|report|artifact|memory|${WORKER_COMMAND_NAME} …\n`,
     );
     exitCode = TOOL_EXIT_USAGE;
 }
