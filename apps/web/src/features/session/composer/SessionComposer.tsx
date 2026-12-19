@@ -95,6 +95,8 @@ export interface SessionComposerProps {
   sessionId: string;
   /** Its snapshot, undefined while loading. */
   session: SessionDetail | undefined;
+  /** The reader can send new prompts through a link. */
+  promptOnly?: boolean;
   /**
    * Current status (the snapshot's, or folded from the events while loading);
    * the page passes `stopping` from the user's stop request on.
@@ -123,6 +125,7 @@ export interface SessionComposerProps {
 export function SessionComposer({
   sessionId,
   session,
+  promptOnly = false,
   status,
   events,
   replayThrough,
@@ -136,12 +139,13 @@ export function SessionComposer({
   const [queueNotice, setQueueNotice] = useState<{ message: string } | null>(null);
   const viewerId = useQuery(meQuery()).data?.id;
   const enabled = canSendPrompt(status);
+  // Link writers observe the lease. Only member writers can claim it.
   const composerLease = useComposerLease(
     sessionId,
     viewerId,
     enabled,
     session?.multipleWriters === true,
-    text,
+    promptOnly ? '' : text,
   );
   const drafts = useAttachmentDrafts(upload);
   const settings = useSessionSettings(sessionId, session, events);
@@ -162,7 +166,7 @@ export function SessionComposer({
 
   const send = useMutation({
     mutationFn: async (prompt: OutgoingPrompt & { afterSeq: number }) => {
-      await composerLease.beforeSend();
+      if (!promptOnly) await composerLease.beforeSend();
       return sendComposedPrompt(
         sessionId,
         prompt.text,
@@ -294,7 +298,7 @@ export function SessionComposer({
       ? undefined
       : 'Wait for the files to finish uploading';
   const action: ComposerAction =
-    running && text.trim() === '' && drafts.drafts.length === 0
+    !promptOnly && running && text.trim() === '' && drafts.drafts.length === 0
       ? 'stop'
       : running
         ? 'queue'
@@ -385,30 +389,33 @@ export function SessionComposer({
             <SharedComposerNotice
               lease={composerLease.lease}
               viewerId={viewerId}
-              canTakeOver={composerLease.canTakeOver}
+              canTakeOver={!promptOnly && composerLease.canTakeOver}
               takingOver={composerLease.takingOver}
               error={composerLease.notice}
               onTakeOver={composerLease.takeOver}
             />
           )}
-          <QueueStrip
-            entries={queue}
-            cancelling={cancelling}
-            canCancel={enabled}
-            canManage={enabled && session?.supportsPromptQueueManagement === true}
-            updating={awaitingQueueChange}
-            viewerId={viewerId}
-            onChange={(change) => {
-              setQueueNotice(null);
-              changeQueue.mutate(change);
-            }}
-            onCancel={(commandId) => {
-              cancelPrompt.mutate(commandId);
-            }}
-          />
+          {!promptOnly && (
+            <QueueStrip
+              entries={queue}
+              cancelling={cancelling}
+              canCancel={enabled}
+              canManage={enabled && session?.supportsPromptQueueManagement === true}
+              updating={awaitingQueueChange}
+              viewerId={viewerId}
+              onChange={(change) => {
+                setQueueNotice(null);
+                changeQueue.mutate(change);
+              }}
+              onCancel={(commandId) => {
+                cancelPrompt.mutate(commandId);
+              }}
+            />
+          )}
         </div>
       }
       modelControl={
+        !promptOnly &&
         driver !== undefined && (
           <>
             <ModelPicker
@@ -452,6 +459,7 @@ export function SessionComposer({
         )
       }
       approvalControl={
+        !promptOnly &&
         session !== undefined && (
           <ApprovalMenu
             driver={session.driver}

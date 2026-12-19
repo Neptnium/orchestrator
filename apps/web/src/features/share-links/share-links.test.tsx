@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click } from '../../../test/dom';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
+import { json } from '../../../test/fixtures/v2/responses';
+import { sessionPresenceFixture } from '../../../test/fixtures/v2/session/presence/data';
 import { project } from '../../../test/fixtures/v2/shared/project';
 import { settingsHref } from '../project-settings/settings-url';
 import {
@@ -149,11 +151,58 @@ it('lets a session Write-link reader compose without member write controls', asy
   expect(named('button', 'Stop session')).toBeNull();
   expect(named('button', 'Browser')).toBeNull();
   expect(field('Search or enter a URL')).toBeNull();
+  const form = composer.closest('form')!;
+  for (const prefix of [
+    'Stop',
+    'Cancel queued message',
+    'Edit queued message',
+    'Move queued message',
+    'Model:',
+    'Effort:',
+    'Account',
+    'Approval mode:',
+  ]) {
+    expect(form.querySelector(`button[aria-label^="${prefix}"]`)).toBeNull();
+  }
+  typeInto(composer, 'Please review this session');
+  click(button('Queue message'));
+  await waitFor(() => composer.value === '');
+  expect(app.requests).toContainEqual({
+    method: 'POST',
+    path: `/api${linkWriterPath}/prompts`,
+    body: { text: 'Please review this session' },
+  });
+  expect(app.requests.some(({ path }) => path.includes('/composer-lease/'))).toBe(false);
 
   act(() => {
     app.streams[0]?.send('status', { ...linkWriterStream.status, canPrompt: false });
   });
   await waitFor(() => field('Message') === null);
+});
+
+it('keeps a Write-link reader read-only while a member holds the composer lease', async () => {
+  let leaseHeld = true;
+  const presence = `/api${linkWriterPath}/presence`;
+  const app = await renderApp({
+    route: linkWriterPath,
+    mock: { shareLinkFixture: 'link-reader' },
+    respond: ({ method, pathname }) =>
+      method === 'GET' && pathname === presence
+        ? json(200, sessionPresenceFixture(leaseHeld ? 'held' : 'available'))
+        : undefined,
+  });
+  await waitFor(() => hasText('Alex is writing…'));
+  const message = await waitFor(() => field<HTMLTextAreaElement>('Message'));
+  expect(message.readOnly).toBe(true);
+  expect(button('Queue message').disabled).toBe(true);
+  expect(named('button', 'Take over')).toBeNull();
+
+  leaseHeld = false;
+  act(() => app.eventStreams[`${presence}/stream`]?.send('refresh', {}));
+  await waitFor(() => !message.readOnly);
+  typeInto(message, 'Please continue');
+  click(button('Queue message'));
+  await waitFor(() => message.value === '');
 });
 
 it('opens a redeemed project and explains expired or revoked links', async () => {

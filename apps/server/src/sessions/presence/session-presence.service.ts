@@ -9,7 +9,10 @@ import { sql } from 'kysely';
 import { EVENT_BUS, type EventBus } from '../../bus/event-bus.js';
 import { apiError } from '../../common/api-error.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../../db/database.js';
-import { sessionWriteForbidden } from '../../organizations/resource-membership.js';
+import {
+  sessionVisibility,
+  sessionWriteForbidden,
+} from '../../organizations/resource-membership.js';
 import { effectiveAccess } from '../../teams/effective-access.js';
 
 const resource = { kind: 'session', alias: 'sessions' } as const;
@@ -46,7 +49,7 @@ export class SessionPresenceService {
         .selectFrom('sessions')
         .select('id')
         .where('id', '=', sessionId)
-        .where(effectiveAccess(userId, resource).read)
+        .where(sessionVisibility(userId))
         .executeTakeFirst()) !== undefined
     );
   }
@@ -63,7 +66,7 @@ export class SessionPresenceService {
       .transaction()
       .setIsolationLevel('repeatable read')
       .execute(async (tx) => {
-        const session = await this.scope(tx, sessionId, userId);
+        const session = await this.scope(tx, sessionId, userId, 'visibility');
         const viewers = await tx
           .selectFrom('session_viewers')
           .innerJoin('sessions', 'sessions.id', 'session_viewers.session_id')
@@ -233,7 +236,12 @@ export class SessionPresenceService {
     if (lease !== undefined && lease.userId !== userId) throw leased(lease.name);
   }
 
-  private async scope(db: DbOrTx, sessionId: string, userId: string) {
+  private async scope(
+    db: DbOrTx,
+    sessionId: string,
+    userId: string,
+    readAccess: 'read' | 'visibility' = 'read',
+  ) {
     const access = effectiveAccess(userId, resource);
     const candidate = effectiveAccess(sql.ref<string>('candidate.id'), resource);
     const row = await db
@@ -248,7 +256,7 @@ export class SessionPresenceService {
         databaseTime.as('asOf'),
       ])
       .where('id', '=', sessionId)
-      .where(access.read)
+      .where(access[readAccess])
       .executeTakeFirst();
     if (row === undefined) throw new NotFoundException('Session not found');
     return {

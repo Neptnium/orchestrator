@@ -12,6 +12,7 @@ import {
   type OrganizationRole,
   type SessionDetail,
   type SessionPeople,
+  type SessionPresence,
   type SessionSummary,
   type ShareLinkResource,
   type ShareLinks,
@@ -198,6 +199,35 @@ it('grants watch and write independently and attributes prompts to the redeemer'
         ),
       ),
   ).rejects.toMatchObject({ status: 404 });
+
+  const memberWriter = await account();
+  await test.db
+    .insertInto('project_members')
+    .values({
+      project_id: project.id,
+      organization_id: organizationId,
+      user_id: memberWriter.id,
+      added_by: session.ownerId ?? null,
+    })
+    .execute();
+  expect(
+    (await test.api.request('POST', `${path}/collaborators`, { userId: memberWriter.id })).status,
+  ).toBe(204);
+  const lease = `${path}/composer-lease/${randomUUID()}`;
+  expect((await test.api.request('PUT', lease)).status).toBe(200);
+  expect(await reader.api.json<SessionPresence>('GET', `${path}/presence`)).toMatchObject({
+    sharedComposer: true,
+    lease: { userId: session.ownerId, active: true },
+    canTakeOver: false,
+  });
+  expect((await reader.api.request('PUT', `${path}/composer-lease/${randomUUID()}`)).status).toBe(
+    404,
+  );
+  const blocked = await reader.api.request('POST', `${path}/prompts`, { text: 'Composer in use' });
+  expect(blocked.status).toBe(409);
+  expect(await blocked.json()).toMatchObject({ code: 'composer_leased' });
+  expect((await test.api.request('DELETE', lease)).status).toBe(204);
+
   const { commandId } = await reader.api.json<CommandAccepted>('POST', `${path}/prompts`, {
     text: 'Written through a link',
   });
@@ -223,6 +253,7 @@ it('grants watch and write independently and attributes prompts to the redeemer'
     expect((await test.api.request('DELETE', `${links}/${watch.id}`)).status).toBe(204);
     await waitFor(() => stream.ended || undefined, 'revocation closes the session stream');
     expect((await reader.api.request('GET', path)).status).toBe(404);
+    expect((await reader.api.request('GET', `${path}/presence`)).status).toBe(404);
   } finally {
     await stream.close();
   }

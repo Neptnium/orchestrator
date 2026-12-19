@@ -7,13 +7,16 @@ import {
   ShareLinkSchema,
   SessionDetailSchema,
   ShareLinksSchema,
+  parseSessionEvent,
   type ShareLink,
   type ShareLinkResource,
   type ShareLinks,
 } from '@app/protocol';
 import type { FixtureContribution } from '../../../test/fixtures/v2/contracts';
 import { error, json, noContent } from '../../../test/fixtures/v2/responses';
+import { account } from '../../../test/fixtures/v2/auth/account';
 import { sharedSessionPath } from '../../../test/fixtures/v2/session/people';
+import { sessionPresenceFixture } from '../../../test/fixtures/v2/session/presence/data';
 import { fixtureId } from '../../../test/fixtures/v2/shared/ids';
 import { project } from '../../../test/fixtures/v2/shared/project';
 import {
@@ -63,6 +66,8 @@ const writerStatus = SessionDetailSchema.parse({
   ownerId: writerOwner.id,
   canWrite: false,
   canPrompt: true,
+  accountSwitchable: true,
+  supportsPromptQueueManagement: true,
   writeDeniedReason: 'not_collaborator',
   people: {
     owner: writerOwner,
@@ -72,6 +77,15 @@ const writerStatus = SessionDetailSchema.parse({
     readAccess: [],
   },
 });
+const writerEvents = sessionEvents(pendingPermission);
+const queuedEvents = ['Check the input validation', 'Run the session tests'].map((text, index) =>
+  parseSessionEvent({
+    type: 'user.message',
+    seq: (writerEvents.at(-1)?.seq ?? 0) + index + 1,
+    ts: writerStatus.updatedAt,
+    payload: { text, commandId: fixtureId(95, 10 + index), authorId: account.id },
+  }),
+);
 
 /** A session visible to a Write-link reader while its agent awaits approval. */
 export const linkWriterPath = `/sessions/${writerSessionId}`;
@@ -79,8 +93,10 @@ export const linkWriterPath = `/sessions/${writerSessionId}`;
 /** The shared session and its history, including a pending permission request. */
 export const linkWriterStream = {
   status: writerStatus,
-  events: sessionEvents(pendingPermission),
+  events: [...writerEvents, ...queuedEvents],
 };
+
+const writerApi = `/api${linkWriterPath}`;
 
 const activeLink = {
   id: fixtureId(95, 2),
@@ -107,6 +123,16 @@ const emptySharing: ShareLinks = { ...activeSharing, links: [], members: [] };
 
 export default {
   routes: [
+    {
+      method: 'GET',
+      path: `${writerApi}/presence`,
+      respond: () => json(200, sessionPresenceFixture('available')),
+    },
+    {
+      method: 'POST',
+      path: `${writerApi}/prompts`,
+      respond: () => json(202, { commandId: fixtureId(95, 12), mayBeCancelledOnStop: true }),
+    },
     {
       method: 'GET',
       path: /^\/api\/(sessions|projects)\/([^/]+)\/share-links$/,
@@ -167,6 +193,10 @@ export default {
           : json(200, options.shareLinkTarget ?? sharedLinkSession),
     },
   ],
+  eventStreams: ({ shareLinkFixture }) =>
+    shareLinkFixture === 'link-reader'
+      ? { [`${writerApi}/presence/stream`]: [{ event: 'refresh', data: {} }] }
+      : {},
   sessionStreams: () => ({ [writerSessionId]: linkWriterStream }),
   samples: [
     { name: 'active share links', schema: ShareLinksSchema, value: activeSharing },
