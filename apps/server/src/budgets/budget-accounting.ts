@@ -68,7 +68,10 @@ export async function budgetSubject(
     .selectFrom('sessions as s')
     .leftJoin('projects as p', 'p.id', 's.project_id')
     .select([
-      'p.organization_id as organizationId',
+      // A standalone chat belongs to the organization it was started in.
+      sql<string | null>`coalesce(p.organization_id, s.agent_account_organization_id)`.as(
+        'organizationId',
+      ),
       's.project_id as projectId',
       's.owner_id as userId',
       's.agent_account_id',
@@ -172,10 +175,11 @@ export interface BudgetTenant {
  * Resolves the organization whose limits apply to a subject's next turn.
  *
  * @remarks
- * Project sessions use their project's organization and every scope.
- * Sessions without one that bill an organization key fall back to the key's
- * organization, for that key's limits only: organization, project and
- * member budgets keep their project-based scope.
+ * Sessions use their organization and every scope: a project session its
+ * project's, a standalone chat the one it was started in (see
+ * {@link budgetSubject}). Legacy sessions without either that bill an
+ * organization key fall back to the key's organization, for that key's
+ * limits only.
  *
  * @param db - Connection or transaction.
  * @param subject - Payer, with the account or the session to read it from.
@@ -704,6 +708,42 @@ export async function lockSandboxCapacity(tx: Tx): Promise<void> {
 }
 
 /**
+ * SQL for the organization of a sandbox without one (a standalone chat's): the
+ * organization its standalone sessions were started in.
+ * @param sandboxId - Reference to, or value of, the sandbox's id.
+ * @returns A scalar subquery, null when no session names one.
+ */
+export function standaloneSandboxOrganization(
+  sandboxId: RawBuilder<unknown>,
+): RawBuilder<string | null> {
+  return sql<string | null>`(
+    select s.agent_account_organization_id from sessions s
+    where s.sandbox_id = ${sandboxId} and s.project_id is null
+      and s.agent_account_organization_id is not null
+    order by s.created_at, s.id limit 1
+  )`;
+}
+
+/**
+ * Resolves the organization whose kill switch and limits apply to a sandbox:
+ * its own, or for a standalone chat's sandbox the organization its sessions
+ * were started in.
+ * @param db - Connection or transaction.
+ * @param sandbox - The sandbox's id and stored organization.
+ * @returns The organization, or null for a legacy sandbox without one.
+ */
+export async function sandboxOrganization(
+  db: DbOrTx,
+  sandbox: { id: string; organization_id: string | null },
+): Promise<string | null> {
+  if (sandbox.organization_id !== null) return sandbox.organization_id;
+  const { rows } = await sql<{ organization_id: string | null }>`
+    select ${standaloneSandboxOrganization(sql`${sandbox.id}::uuid`)} as organization_id
+  `.execute(db);
+  return rows[0]?.organization_id ?? null;
+}
+
+/**
  * Reads live concurrent usage by member and project, including stopping resources.
  * @param db - Connection or transaction.
  * @param organizationId - Tenant.
@@ -719,14 +759,15 @@ export async function activeBudgetUsage(db: DbOrTx, organizationId: string) {
     select user_id, project_id, sum(sessions)::int as sessions, sum(sandboxes)::int as sandboxes
     from (
       select s.owner_id as user_id, s.project_id, count(*) as sessions, 0 as sandboxes
-      from sessions s join projects p on p.id = s.project_id
-      where p.organization_id = ${organizationId}
+      from sessions s left join projects p on p.id = s.project_id
+      where coalesce(p.organization_id, s.agent_account_organization_id) = ${organizationId}
         and s.status not in (${sql.join(TERMINAL_SESSION_STATUSES)})
       group by s.owner_id, s.project_id
       union all
       select b.owner_id, b.project_id, 0, count(*)
       from sandboxes b
-      where b.organization_id = ${organizationId}
+      where coalesce(b.organization_id, ${standaloneSandboxOrganization(sql.ref('b.id'))}) =
+          ${organizationId}
         and b.status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
       group by b.owner_id, b.project_id
     ) counts group by user_id, project_id

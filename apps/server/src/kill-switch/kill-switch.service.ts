@@ -12,6 +12,7 @@ import { type Selectable, sql } from 'kysely';
 import type { z } from 'zod';
 import { type AuditOrigin, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
+import { standaloneSandboxOrganization } from '../budgets/budget-accounting.js';
 import { apiError } from '../common/api-error.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { OrganizationKillSwitchesTable } from '../db/schema.js';
@@ -144,17 +145,17 @@ export class KillSwitchService {
       // the runner reports how it ended when the sandbox wakes.
       db
         .selectFrom('sessions')
-        .innerJoin('projects', 'projects.id', 'sessions.project_id')
+        .leftJoin('projects', 'projects.id', 'sessions.project_id')
         .innerJoin('sandboxes', 'sandboxes.id', 'sessions.sandbox_id')
         .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where('projects.organization_id', '=', organizationId)
+        .where(sessionOfOrganization(organizationId))
         .where('sessions.status', 'in', RUNNING_TURN)
         .where('sandboxes.status', 'in', SUSPENDABLE)
         .executeTakeFirstOrThrow(),
       db
         .selectFrom('sandboxes')
         .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where('organization_id', '=', organizationId)
+        .where(sandboxOfOrganization(organizationId))
         // Compute may still run while a stop or a cleanup is unfinished: a
         // suspension whose provider stop is pending, a user's stop whose
         // provider call failed, a failed start or wake awaiting cleanup.
@@ -484,7 +485,7 @@ export class KillSwitchService {
         eb
           .selectFrom('sandboxes')
           .select(['id', sql<Date>`clock_timestamp()`.as('cutoff')])
-          .where('organization_id', '=', organizationId)
+          .where(sandboxOfOrganization(organizationId))
           .where('status', 'in', ['sleeping', 'wake_failed', 'idle_stopping']),
       )
       .onConflict((conflict) =>
@@ -511,10 +512,10 @@ export class KillSwitchService {
     const organizationId = killSwitch.organization_id;
     const running = await this.db
       .selectFrom('sessions')
-      .innerJoin('projects', 'projects.id', 'sessions.project_id')
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
       .innerJoin('sandboxes', 'sandboxes.id', 'sessions.sandbox_id')
       .select(['sessions.id', 'sessions.sandbox_id'])
-      .where('projects.organization_id', '=', organizationId)
+      .where(sessionOfOrganization(organizationId))
       .where('sessions.status', 'in', RUNNING_TURN)
       // A pending cancel would ask a suspended sandbox to wake.
       .where('sandboxes.status', 'in', SUSPENDABLE)
@@ -530,7 +531,7 @@ export class KillSwitchService {
     const live = await this.db
       .selectFrom('sandboxes')
       .select(['id', 'generation'])
-      .where('organization_id', '=', organizationId)
+      .where(sandboxOfOrganization(organizationId))
       .where('status', 'in', SUSPENDABLE)
       .$if(!graceOver, (qb) =>
         // Before the grace period ends, leave an interrupted turn time to end cleanly.
@@ -607,6 +608,28 @@ export class KillSwitchService {
       return true;
     });
   }
+}
+
+/**
+ * Restricts a query of `sessions` (left-joined to `projects`) to an
+ * organization's: its projects' sessions and the standalone chats started in it.
+ * @param organizationId - Organization.
+ * @returns The condition.
+ */
+function sessionOfOrganization(organizationId: string) {
+  return sql<boolean>`coalesce(projects.organization_id, sessions.agent_account_organization_id) = ${organizationId}`;
+}
+
+/**
+ * Restricts a query of `sandboxes` to an organization's: its projects'
+ * sandboxes and those of the standalone chats started in it.
+ * @param organizationId - Organization.
+ * @returns The condition.
+ */
+function sandboxOfOrganization(organizationId: string) {
+  return sql<boolean>`(sandboxes.organization_id = ${organizationId}
+    or (sandboxes.organization_id is null
+      and ${standaloneSandboxOrganization(sql.ref('sandboxes.id'))} = ${organizationId}))`;
 }
 
 /**
