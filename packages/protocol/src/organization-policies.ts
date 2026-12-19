@@ -38,6 +38,13 @@ export const SANDBOX_RESOURCE_TIER_LABELS: Record<SandboxResourceTier, string> =
 };
 
 /**
+ * Lowest approval maximum: the absolute floor of a live resize and of a
+ * resized sandbox's wake (`sandboxResizeFloor` on the server). A lower
+ * approval maximum would leave resized sandboxes unable to wake.
+ */
+export const SANDBOX_APPROVAL_MAX_MINIMUM = { cpus: 0.1, memoryBytes: 64 * 1024 ** 2 } as const;
+
+/**
  * Sandbox resource limits at instance, organization or project scope. CPU and
  * memory have three tiers; disk and processes cannot be resized live, so they
  * have one cap. Absent fields inherit their enclosing limits, and a scope can
@@ -54,6 +61,17 @@ export const SandboxResourceLimitsSchema = z
   })
   .superRefine((limits, context) => {
     for (const resource of SANDBOX_TIER_RESOURCES) {
+      const maximum = limits.approvalMax?.[resource];
+      if (maximum !== undefined && maximum < SANDBOX_APPROVAL_MAX_MINIMUM[resource]) {
+        context.addIssue({
+          code: 'custom',
+          path: ['approvalMax', resource],
+          message:
+            resource === 'cpus'
+              ? 'The approval maximum CPU must be at least 0.1 vCPU so resized sandboxes can wake.'
+              : 'The approval maximum memory must be at least 64 MiB so resized sandboxes can wake.',
+        });
+      }
       let lower: { tier: SandboxResourceTier; value: number } | undefined;
       for (const tier of SANDBOX_RESOURCE_TIERS) {
         const value = limits[tier]?.[resource];

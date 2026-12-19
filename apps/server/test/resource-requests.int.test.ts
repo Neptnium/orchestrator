@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import {
   RunnerResourceStatusSchema,
   runnerResourcesPath,
+  SANDBOX_APPROVAL_MAX_MINIMUM,
   SHARE_LINK_REDEEM_PATH,
   shareLinksPath,
   type CreatedShareLink,
@@ -18,6 +19,8 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { AuthService } from '../src/auth/auth.service.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
+import { sandboxResizeFloor } from '../src/sandbox/sandbox-resources.js';
+import { ResourceRequestsService } from '../src/sandboxes/resource-requests.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -736,4 +739,33 @@ it('applies instance tier and project tier changes to new requests without a res
       sandboxResources: { autoApproveMax: { cpus: 5, memoryBytes: 7 * GIB } },
     });
   }
+});
+
+it('records the approver role of the locked recheck, not of the first check', async () => {
+  const session = await attach('Role recheck');
+  const input = { id: randomUUID(), cpus: 4, memoryBytes: 5 * GIB };
+  expect((await submit(session, input)).request?.state).toBe('pending');
+  // Emulate an invitation removed between the first check and the locked recheck.
+  const service = ResourceRequestsService.prototype as unknown as {
+    approverRole: () => Promise<string>;
+  };
+  const role = vi
+    .spyOn(service, 'approverRole')
+    .mockResolvedValueOnce('session_writer')
+    .mockResolvedValueOnce('organization_admin');
+  try {
+    expect(
+      await api.json('POST', answerPath(session.sessionId, input.id), { decision: 'deny' }),
+    ).toMatchObject({ state: 'denied' });
+    expect(role).toHaveBeenCalledTimes(2);
+  } finally {
+    role.mockRestore();
+  }
+  expect(await decisionAudit(input.id)).toMatchObject({
+    metadata: { decidedAs: 'organization_admin' },
+  });
+});
+
+it('keeps the approval maximum minimum equal to the wake floor', () => {
+  expect(sandboxResizeFloor({ cpus: 0, memoryBytes: 0 })).toEqual(SANDBOX_APPROVAL_MAX_MINIMUM);
 });

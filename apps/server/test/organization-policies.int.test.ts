@@ -162,6 +162,23 @@ it('validates sandbox resource tiers against the ceiling, the inherited tiers an
     'The automatic approval maximum CPU must be at least the default.',
   );
 
+  await invalid(
+    DEFAULTS_PATH,
+    { approvalMax: { cpus: 0.05 } },
+    'The approval maximum CPU must be at least 0.1 vCPU so resized sandboxes can wake.',
+  );
+  await invalid(
+    policyPath(defaultOrganization),
+    { approvalMax: { memoryBytes: 32 * 1024 ** 2 } },
+    'The approval maximum memory must be at least 64 MiB so resized sandboxes can wake.',
+  );
+  const project = await createProject(test.api, { organizationId: defaultOrganization });
+  const lowered = await test.api.request('PATCH', projectPath(project), {
+    settings: { sandboxResources: { approvalMax: { cpus: 0.05 } } },
+  });
+  expect(lowered.status).toBe(400);
+  expect(JSON.stringify(await lowered.json())).toContain('at least 0.1 vCPU');
+
   const tiers = {
     default: { cpus: 0.5, memoryBytes: GIB },
     autoApproveMax: { cpus: 1, memoryBytes: GIB },

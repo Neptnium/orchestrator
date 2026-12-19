@@ -33,7 +33,8 @@ instance values use `ORCH_SANDBOX_CPUS` and `ORCH_SANDBOX_MEMORY_MB` for the
 default, the default for the automatic maximum, and the ceiling for the
 approval maximum. Organization and project values only lower a tier, and each
 tier is capped by the one above it. The server refuses instance values above
-the ceiling and organization values above the instance tiers. Changes apply
+the ceiling and organization values above the instance tiers. An approval maximum
+below 0.1 vCPU or 64 MiB is refused, since a resized sandbox could not wake. Changes apply
 to new requests at once; granted limits are kept. Disk and processes have one
 cap each, since no provider resizes them on a running sandbox.
 

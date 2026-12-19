@@ -48,6 +48,36 @@ describe('sandbox resource tiers', () => {
     expect(document.querySelector('label[for]')?.textContent).toBe('CPU (vCPU)');
   });
 
+  it('shows the value a blank tier resolves to, as the server resolves it', () => {
+    render(<PolicyResourceFields scope="instance" bounds={bounds} />);
+    expect(input('autoApproveMax.cpus').placeholder).toBe('2');
+    typeInto(input('default.cpus'), '4');
+    expect(input('autoApproveMax.cpus').placeholder).toBe('4');
+    expect(input('approvalMax.cpus').placeholder).toBe('16');
+    typeInto(input('approvalMax.memoryBytes'), '1.5');
+    expect(input('autoApproveMax.memoryBytes').placeholder).toBe('1.5');
+    expect(input('default.memoryBytes').placeholder).toBe('1.5');
+    cleanup();
+
+    render(
+      <PolicyResourceFields
+        scope="organization"
+        bounds={{
+          ...bounds,
+          inherited: {
+            default: { cpus: 2, memoryBytes: 4 * GIB },
+            autoApproveMax: { cpus: 4, memoryBytes: 8 * GIB },
+            approvalMax: { cpus: 8, memoryBytes: 16 * GIB },
+          },
+        }}
+      />,
+    );
+    expect(input('autoApproveMax.cpus').placeholder).toBe('4');
+    typeInto(input('approvalMax.cpus'), '3');
+    expect(input('autoApproveMax.cpus').placeholder).toBe('3');
+    expect(input('default.cpus').placeholder).toBe('2');
+  });
+
   it('validates inline against the ceiling, the instance tiers and the tier order', () => {
     render(
       <PolicyResourceFields

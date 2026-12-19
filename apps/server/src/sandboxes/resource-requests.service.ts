@@ -402,7 +402,8 @@ export class ResourceRequestsService {
     origin: AuditOrigin,
   ): Promise<ResourceRequest> {
     const row = await this.db.transaction().execute(async (tx) => {
-      const approvedAs = await this.approverRole(tx, sessionId, user);
+      // Refuse before any lookup; the role recorded is the one from the locked recheck.
+      await this.approverRole(tx, sessionId, user);
       const original = await this.find(tx, sessionId, requestId);
       if (original === undefined) throw new NotFoundException();
       const sandbox = await this.lockSandbox(tx, original.sandbox_id);
@@ -416,7 +417,7 @@ export class ResourceRequestsService {
         throw new NotFoundException();
       }
       // Recheck under the session lock: access may have changed while waiting.
-      await this.approverRole(tx, sessionId, user);
+      const approvedAs = await this.approverRole(tx, sessionId, user);
       const current = await this.find(tx, sessionId, requestId);
       if (current === undefined) throw new NotFoundException();
       if (current.state !== 'pending') return current;

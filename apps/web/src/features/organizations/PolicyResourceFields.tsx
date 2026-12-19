@@ -92,6 +92,41 @@ export function readResourceFields(data: FormData): SandboxResourceLimits {
 }
 
 /**
+ * What a blank field resolves to, with the server's rules
+ * (`resolveSandboxTiers`): an instance automatic maximum falls back to the
+ * instance default, an organization field to the instance tier, and each tier
+ * is capped by the one above it and by the ceiling.
+ * @param values - Current text of every tier field.
+ * @param resource - Resource to resolve.
+ * @param scope - Edited scope.
+ * @param bounds - Installation ceiling and inherited tiers.
+ * @returns The effective value of each tier for this scope.
+ */
+function effectiveTiers(
+  values: Values,
+  resource: TierResource,
+  scope: Scope,
+  bounds: SandboxResourceBounds,
+): Record<SandboxResourceTier, number> {
+  const typed = (tier: SandboxResourceTier) => {
+    const value = fromInput(resource, values[tier][resource]);
+    return value === null ? undefined : value;
+  };
+  const { inherited, ceiling } = bounds;
+  const approvalMax = Math.min(
+    ceiling[resource],
+    typed('approvalMax') ?? inherited.approvalMax[resource],
+  );
+  const startingSeed = typed('default') ?? inherited.default[resource];
+  const autoApproveMax = Math.min(
+    approvalMax,
+    typed('autoApproveMax') ??
+      (scope === 'instance' ? startingSeed : inherited.autoApproveMax[resource]),
+  );
+  return { default: Math.min(autoApproveMax, startingSeed), autoApproveMax, approvalMax };
+}
+
+/**
  * Explains why one tier field is invalid, or returns null.
  * @param values - Current text of every tier field.
  * @param tier - Field's tier.
@@ -166,7 +201,8 @@ function TierRow({
       </div>
       {SANDBOX_TIER_RESOURCES.map((resource) => {
         const error = tierError(values, tier, resource, scope, bounds);
-        const inherited = bounds?.inherited[tier][resource];
+        const inherited =
+          bounds === undefined ? undefined : effectiveTiers(values, resource, scope, bounds)[tier];
         return (
           <TextField
             key={resource}
