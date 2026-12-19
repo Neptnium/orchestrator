@@ -8458,7 +8458,7 @@ visible.
 
 ## Merging a pull request
 
-Migration `0929-merge-requests` stores merge
+Migration `0930-merge-requests` stores merge
 requests. Schemas: `packages/protocol/src/merge-requests.ts`. Server:
 `apps/server/src/pull-requests/merge.service.ts`. Host calls: github.md and
 gitlab.md, "Merging".
