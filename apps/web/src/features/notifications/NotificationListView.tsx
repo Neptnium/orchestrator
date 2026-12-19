@@ -31,6 +31,7 @@ const icons = {
   resource_requested: 'bell',
   session_transferred: 'arrow-right',
   session_handoff_requested: 'arrow-right',
+  kill_switch: 'circle-x',
 } satisfies Record<Notification['type'], IconName>;
 
 const tone = {

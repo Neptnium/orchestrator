@@ -152,6 +152,8 @@ import { ProjectSettingsService } from './project-settings/project-settings.serv
 import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { TeamsController } from './teams/teams.controller.js';
+import { KillSwitchController } from './kill-switch/kill-switch.controller.js';
+import { KillSwitchService } from './kill-switch/kill-switch.service.js';
 import { TeamsService } from './teams/teams.service.js';
 import { OrganizationAccess } from './organizations/organization-access.js';
 import { OrganizationPoliciesController } from './organizations/organization-policies.controller.js';
@@ -253,6 +255,7 @@ export class AppModule {
         SetupController,
         OrganizationsController,
         TeamsController,
+        KillSwitchController,
         ShareLinksController,
         OrganizationPoliciesController,
         DataLifecycleController,
@@ -378,6 +381,7 @@ export class AppModule {
         { provide: SSO_USER_PROVISIONING, useValue: { userCreated: () => Promise.resolve() } },
         OrganizationAccess,
         TeamsService,
+        KillSwitchService,
         OrganizationsService,
         InvitationsService,
         RepositoryGrantsService,

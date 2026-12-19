@@ -221,6 +221,23 @@ export interface ProjectMenuItem {
   onSelect: (projectId: string) => void;
 }
 
+/** Props of a {@link ShellBanner} component. */
+export interface ShellBannerProps {
+  /** True in the phone layout. */
+  compact: boolean;
+}
+
+/**
+ * A strip under the top bar of every signed-in page (the kill switch's
+ * "All agents are stopped"). It renders nothing while it has nothing to say.
+ */
+export interface ShellBanner {
+  /** Stable key. */
+  id: string;
+  /** The banner. */
+  Component: ComponentType<ShellBannerProps>;
+}
+
 /** Everything registered with the shell. */
 export interface ShellExtensions {
   /** Sidebar navigation links, in order. */
@@ -239,6 +256,8 @@ export interface ShellExtensions {
   chatBlocks?: readonly ChatBlock[];
   /** Entries of each project row's menu, in order. */
   projectMenuItems?: readonly ProjectMenuItem[];
+  /** Banners under the top bar, in order. */
+  banners?: readonly ShellBanner[];
 }
 
 /** No extensions: what the shell shows when nothing is registered. */

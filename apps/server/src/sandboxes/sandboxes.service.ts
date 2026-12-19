@@ -59,6 +59,7 @@ import {
   countActiveSandboxes,
   lockSandboxCapacity,
 } from '../budgets/budget-accounting.js';
+import { wakeHeldByKillSwitch } from '../kill-switch/kill-switch-admission.js';
 import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -263,6 +264,51 @@ export class SandboxesService {
           }),
         ),
     );
+  }
+
+  /**
+   * Suspends one live sandbox now, keeping its volume: the shutdown
+   * suspension of a single sandbox. Unlike an idle sleep it needs no runner
+   * cooperation, so it also suspends a runner with queued prompts, a live
+   * browser viewer or a turn in progress (the organization kill switch). The
+   * runner's on-disk queue stays on the volume for the next wake. A stop cut
+   * short (signal, crash) is finished by the monitor's sleeping reconciliation.
+   * @param sandboxId - Sandbox to suspend.
+   * @param generation - Generation the caller decided to suspend; a sandbox
+   *   that has since slept and woken again is left alone.
+   * @param signal - Ends the attempt.
+   * @param fence - Checked in the transaction that marks the sandbox
+   *   sleeping, after its lock: false leaves it running (the reason to
+   *   suspend it was withdrawn).
+   * @returns Whether this call suspended it (false when it was not live).
+   */
+  async suspend(
+    sandboxId: string,
+    generation: number,
+    signal: AbortSignal,
+    fence: (tx: Tx) => Promise<boolean> = () => Promise.resolve(true),
+  ): Promise<boolean> {
+    if (signal.aborted) return false;
+    const state = await this.provider.inspect(sandboxId);
+    if (state.status !== 'running' && state.status !== 'created') return false;
+    const sleeping = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockForEnd(tx, sandboxId, true);
+      if (
+        signal.aborted ||
+        sandbox === undefined ||
+        sandbox.generation !== generation ||
+        !(LIVE_STATUSES as readonly string[]).includes(sandbox.status) ||
+        sandbox.volume_ref === null ||
+        sandbox.provider_ref === null ||
+        (await this.onlyStoppingSessions(tx, sandboxId)) ||
+        !(await fence(tx))
+      )
+        return undefined;
+      return this.markSleeping(tx, sandbox, { stopPending: true });
+    });
+    if (sleeping === undefined) return false;
+    await this.stopOnShutdown(sleeping.id, sleeping.generation, signal);
+    return true;
   }
 
   private async markSleepingForShutdown(id: string, generation: number, signal: AbortSignal) {
@@ -1528,6 +1574,8 @@ export class SandboxesService {
       (await this.onlyStoppingSessions(tx, sandbox.id))
     )
       return false;
+    // A lifted kill switch: only work newer than the lift wakes a sandbox it suspended.
+    if (await wakeHeldByKillSwitch(tx, sandbox.id)) return false;
     const failed = sandbox.status === 'wake_failed';
     const sleep =
       sandbox.idle_command_id === null

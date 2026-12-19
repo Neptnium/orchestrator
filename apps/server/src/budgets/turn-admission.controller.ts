@@ -16,6 +16,7 @@ import { Public } from '../auth/auth.guard.js';
 import { apiError } from '../common/api-error.js';
 import { parseInput } from '../common/validation.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { assertTurnAllowed } from '../kill-switch/kill-switch-admission.js';
 import { projectReferenceMembership } from '../organizations/resource-membership.js';
 import { checkRunnerGrant } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
@@ -89,6 +90,7 @@ export class TurnAdmissionController {
           code: 'handoff_pending',
         });
       }
+      await assertTurnAllowed(tx, sessionId);
       if (session.last_seq < throughSeq) {
         throw apiError(409, 'The preceding session events are still being saved', {
           code: 'events_pending',

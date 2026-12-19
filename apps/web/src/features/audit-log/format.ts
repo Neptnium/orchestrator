@@ -160,6 +160,8 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'artifact.published': 'Artifact published',
   'artifact.publication_updated': 'Artifact publication updated',
   'artifact.publication_revoked': 'Artifact publication revoked',
+  'organization.kill_switch.engage': 'Kill switch engaged',
+  'organization.kill_switch.lift': 'Kill switch lifted',
 };
 
 /** The actions by group, as the action filter lists them. */
