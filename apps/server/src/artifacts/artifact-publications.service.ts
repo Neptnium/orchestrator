@@ -63,6 +63,8 @@ function publicationRecords(db: DbOrTx) {
       'artifact.media_type',
       'artifact.created_at as artifact_created_at',
       'projects.organization_id',
+      'sessions.project_id',
+      'sessions.agent_account_organization_id as personal_organization_id',
       'publisher.display_name as publisher_name',
     ])
     .select(
@@ -107,6 +109,37 @@ function managementMetadata(row: PublicationRow): ArtifactPublication {
     views: row.views,
     lastViewedAt: row.last_viewed_at?.toISOString() ?? null,
   };
+}
+
+/**
+ * Tells whether an update reaches more viewers or for longer than the saved
+ * link: a broader audience, a later or removed expiry, or another snapshot.
+ * @param row - Saved publication.
+ * @param input - Requested changes.
+ * @returns True when the change needs the publisher's download access.
+ */
+function widensAccess(
+  row: PublicationRow,
+  input: z.output<typeof UpdateArtifactPublicationSchema>,
+): boolean {
+  if (input.artifactId !== undefined) return true;
+  if (input.audience === 'anyone' && row.audience !== 'anyone') return true;
+  if (input.expiresAt === undefined || row.expires_at === null) return false;
+  return input.expiresAt === null || Date.parse(input.expiresAt) > row.expires_at.getTime();
+}
+
+/**
+ * Organization whose members an `organization` link admits: the project's
+ * organization, or for a personal session the organization it started in.
+ * @param row - Session scope columns.
+ * @returns The organization id, or null when a personal session stored none.
+ */
+function audienceOrganization(row: {
+  organization_id: string | null;
+  project_id: string | null;
+  personal_organization_id: string | null;
+}): string | null {
+  return row.project_id === null ? row.personal_organization_id : row.organization_id;
 }
 
 function futureExpiry(value: string | null) {
@@ -165,6 +198,7 @@ export class ArtifactPublicationsService {
     const scope = await this.session(tx, actor, sessionId);
     const artifact = await this.artifact(tx, sessionId, input.artifactId);
     if (input.audience === 'anyone') await this.requireAnonymous(tx, scope.organization_id);
+    else await this.requireAudienceOrganization(tx, scope);
     const token = randomToken();
     const { id } = await tx
       .insertInto('artifact_publications')
@@ -188,7 +222,12 @@ export class ArtifactPublicationsService {
    * @param sessionId - Producing session id.
    * @param id - Publication id.
    * @param input - Requested audience, expiry or replacement artifact.
+   * @param requireDownload - Throws when the publisher has lost artifact
+   *   download access (checked before the transaction, so it runs no query
+   *   while the lock is held); called before any change that widens the
+   *   audience, extends the expiry or replaces the snapshot. Narrowing skips it.
    * @returns Updated management metadata.
+   * @throws HttpException when `requireDownload` refuses a widening change.
    */
   async update(
     tx: Tx,
@@ -196,6 +235,7 @@ export class ArtifactPublicationsService {
     sessionId: string,
     id: string,
     input: z.output<typeof UpdateArtifactPublicationSchema>,
+    requireDownload: () => void,
   ): Promise<ArtifactPublication> {
     const scope = await this.session(tx, actor, sessionId);
     const next =
@@ -204,8 +244,12 @@ export class ArtifactPublicationsService {
         : await this.artifact(tx, sessionId, input.artifactId);
     const row = await this.lockPublication(tx, sessionId, id);
     this.requirePublisher(row, actor);
+    if (widensAccess(row, input)) requireDownload();
     if (input.audience === 'anyone' && row.audience !== 'anyone') {
       await this.requireAnonymous(tx, scope.organization_id);
+    }
+    if (input.audience === 'organization' && row.audience !== 'organization') {
+      await this.requireAudienceOrganization(tx, scope);
     }
     if (next !== undefined) {
       if (next.name !== row.name) {
@@ -369,15 +413,16 @@ export class ArtifactPublicationsService {
             code: ARTIFACT_PUBLICATION_SIGN_IN_REQUIRED,
           });
         }
-        if (row.organization_id !== null) {
-          const member = await tx
-            .selectFrom('organization_members')
-            .select('user_id')
-            .where('organization_id', '=', row.organization_id)
-            .where('user_id', '=', account.id)
-            .executeTakeFirst();
-          if (member === undefined) throw notFound();
-        }
+        // A personal session without a stored organization admits no one.
+        const organizationId = audienceOrganization(row);
+        if (organizationId === null) throw notFound();
+        const member = await tx
+          .selectFrom('organization_members')
+          .select('user_id')
+          .where('organization_id', '=', organizationId)
+          .where('user_id', '=', account.id)
+          .executeTakeFirst();
+        if (member === undefined) throw notFound();
       }
       if (countView) {
         await tx
@@ -394,7 +439,11 @@ export class ArtifactPublicationsService {
     const scope = await db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
-      .select('projects.organization_id')
+      .select([
+        'projects.organization_id',
+        'sessions.project_id',
+        'sessions.agent_account_organization_id as personal_organization_id',
+      ])
       .select(sessionWriteAccess(actor.id).as('can_manage'))
       .where('sessions.id', '=', sessionId)
       .where(sessionMembership(actor.id))
@@ -439,6 +488,30 @@ export class ArtifactPublicationsService {
       });
     }
     if (row.revoked_at !== null) throw notFound();
+  }
+
+  private async requireAudienceOrganization(
+    db: Tx,
+    scope: {
+      organization_id: string | null;
+      project_id: string | null;
+      personal_organization_id: string | null;
+    },
+  ) {
+    const organizationId = audienceOrganization(scope);
+    const organization =
+      organizationId === null
+        ? undefined
+        : await db
+            .selectFrom('organizations')
+            .select('id')
+            .where('id', '=', organizationId)
+            .executeTakeFirst();
+    if (organization === undefined) {
+      throw apiError(400, 'This personal session has no organization: choose another audience', {
+        code: 'publication_organization_unavailable',
+      });
+    }
   }
 
   private async requireAnonymous(db: Tx, organizationId: string | null) {

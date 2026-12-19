@@ -15,10 +15,14 @@ import {
   type Me,
   type OrganizationRole,
 } from '@app/protocol';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { pruneExpiredAuthAttempts } from '../src/auth/login-attempts.js';
 import { hashPassword } from '../src/auth/password.js';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
+import { apiError } from '../src/common/api-error.js';
 import { JsonLogger } from '../src/common/logger.js';
+import { OrganizationAccess } from '../src/organizations/organization-access.js';
 import { PreviewOrigin } from '../src/preview/preview-origin.js';
 import { ApiClient } from './harness.js';
 import {
@@ -325,7 +329,12 @@ it('publishes versioned bytes, enforces audience and policy, rotates and revokes
     }),
   );
   expect((await readPublic(anonymous, personalLink.token)).status).toBe(401);
-  expect((await readPublic(outsider, personalLink.token)).status).toBe(200);
+  // A personal session belongs to its owner's organization: another
+  // organization's signed-in account gets the same 404 as an unknown link.
+  expect((await readPublic(viewer, personalLink.token)).status).toBe(200);
+  const personalForeign = await readPublic(outsider, personalLink.token);
+  expect(personalForeign.status).toBe(404);
+  expect(await personalForeign.json()).toEqual(absent);
 
   const audit = await test.db
     .selectFrom('audit_events')
@@ -353,6 +362,164 @@ it('publishes versioned bytes, enforces audience and policy, rotates and revokes
     expect(JSON.stringify([...audit, ...logs]).includes(token)).toBe(false);
   }
   expect(JSON.stringify(await publisher.json('GET', path)).includes(rotated.token)).toBe(false);
+});
+
+it('re-checks artifact download access before a publisher widens, extends or re-issues a link', async () => {
+  const publisher = await account('member', 'Widening publisher');
+  const project = await createProject(test.api, { visibility: 'public' });
+  const session = await createSession(test.api, { projectId: project.id, driver: 'fake' });
+  const artifactId = await artifact(session.id, '<p>First</p>', 1);
+  const nextId = await artifact(session.id, '<p>Second</p>', 2);
+  const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  const created = ArtifactPublicationSecretSchema.parse(
+    await publisher.json('POST', artifactPublicationsPath(session.id), {
+      artifactId,
+      audience: 'organization',
+      expiresAt: inHours(2),
+    }),
+  );
+  const publicationPath = artifactPublicationsPath(session.id, created.publication.id);
+  const saved = () =>
+    test.db
+      .selectFrom('artifact_publications')
+      .select(['audience', 'expires_at', 'artifact_id', 'version', 'token_hash'])
+      .where('id', '=', created.publication.id)
+      .executeTakeFirstOrThrow();
+  const before = await saved();
+
+  // Today `session.artifacts.publish` and `.download` share a minimum role, so
+  // the route guard alone refuses a demoted publisher. Deny only the byte
+  // access to model a publisher who keeps publication rights without it.
+  const access = test.server.app.get(OrganizationAccess);
+  const original = access.checkSession.bind(access);
+  const spy = vi
+    .spyOn(access, 'checkSession')
+    .mockImplementation(async (user, sessionId, action, ...rest) => {
+      if (user.id === created.publication.publisherId && action === 'session.artifacts.download')
+        throw apiError(403, 'Download access lost', { code: 'role_required' });
+      return original(user, sessionId, action, ...rest);
+    });
+  try {
+    for (const change of [
+      { audience: 'anyone' },
+      { expiresAt: null },
+      { expiresAt: inHours(3) },
+      { artifactId: nextId },
+      { audience: 'anyone', expiresAt: inHours(1) },
+      { audience: 'organization', expiresAt: inHours(3) },
+    ]) {
+      const response = await publisher.request('PATCH', publicationPath, change);
+      expect({ change, status: response.status }).toEqual({ change, status: 403 });
+    }
+    expect((await publisher.request('POST', `${publicationPath}/rotate`)).status).toBe(403);
+    expect(await saved()).toEqual(before);
+
+    // Narrowing, no-op changes and revocation stay available.
+    const narrowed = ArtifactPublicationSchema.parse(
+      await publisher.json('PATCH', publicationPath, {
+        audience: 'organization',
+        expiresAt: inHours(1),
+      }),
+    );
+    expect(Date.parse(narrowed.expiresAt!)).toBeLessThan(before.expires_at!.getTime());
+    expect(narrowed).toMatchObject({ audience: 'organization', version: 1 });
+    expect((await publisher.request('DELETE', publicationPath)).status).toBe(204);
+  } finally {
+    spy.mockRestore();
+  }
+
+  // With byte access, the same publisher can widen and re-issue again.
+  const reopened = ArtifactPublicationSecretSchema.parse(
+    await publisher.json('POST', artifactPublicationsPath(session.id), {
+      artifactId,
+      audience: 'organization',
+    }),
+  );
+  const reopenedPath = artifactPublicationsPath(session.id, reopened.publication.id);
+  expect(await publisher.json('PATCH', reopenedPath, { audience: 'anyone' })).toMatchObject({
+    audience: 'anyone',
+  });
+  expect((await publisher.request('POST', `${reopenedPath}/rotate`)).status).toBe(200);
+});
+
+it('scopes organization links on personal sessions to the organization the session started in', async () => {
+  const owner = await account('member', 'Personal owner');
+  const viewer = await account('viewer', 'Organization reader');
+  const session = await createSession(owner, { driver: 'fake' });
+  const artifactId = await artifact(session.id, '<p>Personal</p>', 1);
+  const path = artifactPublicationsPath(session.id);
+  const link = ArtifactPublicationSecretSchema.parse(
+    await owner.json('POST', path, { artifactId, audience: 'organization' }),
+  );
+  expect((await readPublic(viewer, link.token)).status).toBe(200);
+  const open = ArtifactPublicationSecretSchema.parse(
+    await owner.json('POST', path, { artifactId, audience: 'anyone' }),
+  );
+
+  // A legacy personal session stored no organization: nobody is its
+  // organization, so the audience is refused and existing links admit no one.
+  await test.db
+    .updateTable('sessions')
+    .set({ agent_account_organization_id: null })
+    .where('id', '=', session.id)
+    .execute();
+  expect((await readPublic(viewer, link.token)).status).toBe(404);
+  const unavailable = {
+    statusCode: 400,
+    code: 'publication_organization_unavailable',
+    message: 'This personal session has no organization: choose another audience',
+  };
+  const refused = await owner.request('POST', path, { artifactId, audience: 'organization' });
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject(unavailable);
+  const narrowed = await owner.request(
+    'PATCH',
+    artifactPublicationsPath(session.id, open.publication.id),
+    { audience: 'organization' },
+  );
+  expect(narrowed.status).toBe(400);
+  expect(await narrowed.json()).toMatchObject(unavailable);
+  expect((await owner.request('POST', path, { artifactId, audience: 'anyone' })).status).toBe(201);
+});
+
+it('serves public publication reads without pruning the shared quota table', async () => {
+  const project = await createProject(test.api, { visibility: 'public' });
+  const session = await createSession(test.api, { projectId: project.id, driver: 'fake' });
+  const artifactId = await artifact(session.id, '<p>Quota</p>', 1);
+  const link = ArtifactPublicationSecretSchema.parse(
+    await test.api.json('POST', artifactPublicationsPath(session.id), {
+      artifactId,
+      audience: 'anyone',
+    }),
+  );
+  const anonymous = new ApiClient(test.server.url);
+  // A prune just ran: the next one is a full interval away.
+  await pruneExpiredAuthAttempts(test.db);
+  await test.db
+    .insertInto('login_attempts')
+    .values({ bucket: 'expired-quota-row', attempts: 1, expires_at: new Date(Date.now() - 1_000) })
+    .execute();
+  const ip = '192.0.2.40';
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const response = await readPublic(anonymous, link.token, attempt % 2 === 1, ip);
+    expect(response.status).toBe(200);
+    await response.body?.cancel();
+  }
+  expect((await readPublic(anonymous, link.token, false, ip)).status).toBe(429);
+  const expiredRow = () =>
+    test.db
+      .selectFrom('login_attempts')
+      .select('bucket')
+      .where('bucket', '=', 'expired-quota-row')
+      .execute();
+  expect(await expiredRow()).toHaveLength(1);
+
+  // The quota still resets when its window ends, with or without a prune.
+  await sql`update login_attempts set expires_at = now() - interval '1 second'`.execute(test.db);
+  expect((await readPublic(anonymous, link.token, false, ip)).status).toBe(200);
+  expect(await expiredRow()).toHaveLength(1);
+  expect(await pruneExpiredAuthAttempts(test.db)).toBeGreaterThan(0);
+  expect(await expiredRow()).toEqual([]);
 });
 
 it('shares the two publication quotas per viewer behind a trusted proxy', async () => {
@@ -394,3 +561,45 @@ it('ignores forwarded addresses from untrusted peers when charging publication q
     await stopSettingsServer(untrusted);
   }
 });
+
+it('widens many links at once without exhausting the connection pool', async () => {
+  const publisher = await account('member', 'Concurrent publisher');
+  const project = await createProject(test.api, { visibility: 'public' });
+  const session = await createSession(test.api, { projectId: project.id, driver: 'fake' });
+  const artifactId = await artifact(session.id, '<p>Concurrent</p>', 1);
+  const path = artifactPublicationsPath(session.id);
+  // More concurrent widening updates than the server's 10 pooled connections:
+  // none may wait for a second connection while holding its publication lock.
+  const links = await Promise.all(
+    Array.from({ length: 20 }, async () =>
+      ArtifactPublicationSecretSchema.parse(
+        await publisher.json('POST', path, { artifactId, audience: 'organization' }),
+      ),
+    ),
+  );
+  let timer: NodeJS.Timeout | undefined;
+  const stalled = new Promise<'stalled'>((resolve) => {
+    timer = setTimeout(() => {
+      resolve('stalled');
+    }, 15_000);
+  });
+  try {
+    const statuses = await Promise.race([
+      Promise.all(
+        links.map(async ({ publication }) => {
+          const response = await publisher.request(
+            'PATCH',
+            artifactPublicationsPath(session.id, publication.id),
+            { audience: 'anyone', expiresAt: null },
+          );
+          await response.body?.cancel();
+          return response.status;
+        }),
+      ),
+      stalled,
+    ]);
+    expect(statuses).toEqual(links.map(() => 200));
+  } finally {
+    clearTimeout(timer);
+  }
+}, 30_000);

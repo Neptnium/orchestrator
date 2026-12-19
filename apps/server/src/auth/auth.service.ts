@@ -18,6 +18,7 @@ import { apiError } from '../common/api-error.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { createFirstAccount, lockUsers, readMe } from '../organizations/organization-store.js';
+import { pruneExpiredAuthAttemptsWhenDue } from './login-attempts.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { type PasswordResetResult, resetUserPassword } from './password-reset.js';
 import { avatarMediaType, profileAvatarUrl } from './profile-avatar.js';
@@ -514,6 +515,10 @@ export class AuthService {
  * Login hashes the address or IPv6 prefix, with the email for the narrower quota.
  * First-run setup uses one global key (`SetupService`).
  *
+ * Expired rows are pruned at most once per
+ * `AUTH_ATTEMPT_PRUNE_INTERVAL_MS`, not on every call (public artifact
+ * publication reads charge this quota too).
+ *
  * @param db - Database.
  * @param bucket - Quota key.
  * @param options - Override the default limit of five and the 429 message.
@@ -535,8 +540,7 @@ export async function consumeAuthAttempt(
     returning bucket
   `.execute(db);
   if (result.rows.length === 0) throw new LoginThrottledException(LOGIN_WINDOW_SECONDS, message);
-  await db
-    .deleteFrom('login_attempts')
-    .where('expires_at', '<=', sql<Date>`statement_timestamp()`)
-    .execute();
+  // The upsert above restarts an expired window by itself; deleting stale
+  // rows is housekeeping, so it runs at most once per interval per server.
+  await pruneExpiredAuthAttemptsWhenDue(db);
 }
