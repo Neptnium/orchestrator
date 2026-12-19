@@ -47,9 +47,6 @@ const exceptions: Readonly<Record<string, string>> = {
   'DELETE /api/artifacts/:id': 'Deletes an output of a session the caller can manage.',
   'POST /api/notifications/read': 'Changes the caller’s inbox read markers.',
   'DELETE /api/notifications': 'Clears the caller’s inbox.',
-  'PUT /api/pins/:kind/:id': 'Pins a sidebar item for the caller.',
-  'DELETE /api/pins/:kind/:id': 'Unpins a sidebar item for the caller.',
-  'PATCH /api/pins/order': 'Changes the caller’s sidebar pin order.',
   'POST /api/automations/preview':
     'Calculates a schedule without creating or changing an automation.',
   'PATCH /api/sessions/:id': 'Changes session metadata or per-session workflow toggles.',
@@ -68,6 +65,9 @@ const exceptions: Readonly<Record<string, string>> = {
   'PATCH /api/reviews/:id': 'Changes the workflow state of a review run.',
   'POST /api/sessions/:id/pull-request':
     'Opens or adopts a pull request in the provider and session history.',
+  'PUT /api/pins/:kind/:id': 'Pins a sidebar item for the caller.',
+  'DELETE /api/pins/:kind/:id': 'Unpins a sidebar item for the caller.',
+  'PATCH /api/pins/order': 'Changes the caller’s sidebar pin order.',
 };
 
 const stateChangingGets = new Set([
