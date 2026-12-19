@@ -22,6 +22,7 @@ import { usePullRequest } from '../panels/info/use-pull-request';
 import { AgentText } from '../timeline/AgentText';
 import { issueRefOf, type DocumentRef } from './document-ref';
 import { IssueGlyph } from './DocumentTabs';
+import { MergeControl } from '../merge/MergeControl';
 import { PullRequestHeader } from './PullRequestHeader';
 import { pullRequestDocumentQuery, sessionIssueQuery } from './queries';
 
@@ -311,6 +312,7 @@ function WorkspaceChangesNote({ sessionId }: { sessionId: string }) {
  */
 export function PullRequestDocumentView({
   sessionId,
+  session,
   number,
   onOpenDocument,
   headerActions,
@@ -389,7 +391,15 @@ export function PullRequestDocumentView({
   return (
     <div className="@container min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-[1080px] min-w-0 px-6 pb-10 mobile:px-4">
-        <PullRequestHeader pr={pr} actions={headerActions} />
+        <PullRequestHeader
+          pr={pr}
+          actions={
+            headerActions ??
+            (session === undefined ? undefined : (
+              <MergeControl session={session} pullRequest={pr} />
+            ))
+          }
+        />
         <div className="flex min-w-0 flex-col gap-6 @3xl:flex-row-reverse @3xl:items-start">
           <SideColumn pr={pr} sessionId={sessionId} onOpenDocument={onOpenDocument} />
           <div className="flex min-w-0 flex-1 flex-col gap-4">
