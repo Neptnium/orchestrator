@@ -28,7 +28,10 @@ export function AgentIdentitiesCard({
   actor: AuthorizationActor;
   onShowAll: () => void;
 }) {
-  const { identities, readable } = useAgentIdentities(organizationId, actor);
+  const { identities, readable, loading, error, refetch } = useAgentIdentities(
+    organizationId,
+    actor,
+  );
   const { request, dialog } = useRevokeIdentity();
   if (!readable) return dialog;
   return (
@@ -44,7 +47,14 @@ export function AgentIdentitiesCard({
         Agent identities
         <span className="font-normal text-ink-3">organization keys and repository grants</span>
       </h3>
-      {identities.length === 0 ? (
+      {/* An empty inventory is shown only once every readable list has loaded. */}
+      {loading || error !== null ? (
+        <OrganizationListState
+          label="agent identities"
+          error={loading ? null : error}
+          retry={refetch}
+        />
+      ) : identities.length === 0 ? (
         <p className="m-0 text-ink-3">
           No organization key or repository grant yet. Organization agent accounts and Source
           control add them.

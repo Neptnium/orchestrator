@@ -146,7 +146,8 @@ function MemberDetailView({
   );
   const memberTeamIds = new Set(member.teams.map((team) => team.id));
   const otherTeams = (teams.data?.teams ?? []).filter((team) => !memberTeamIds.has(team.id));
-  const canEditTeams = teams.data?.canManage === true;
+  // A removed (deactivated) member's page is read-only: inspection, no changes.
+  const canEditTeams = teams.data?.canManage === true && !member.disabled;
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -178,7 +179,7 @@ function MemberDetailView({
 
       <div className="grid grid-cols-2 gap-4 mobile:grid-cols-1">
         <Panel title="Role">
-          {roles.length > 0 ? (
+          {roles.length > 0 && !member.disabled ? (
             <MemberSelect
               label={`Role for ${member.email}`}
               value={member.role}

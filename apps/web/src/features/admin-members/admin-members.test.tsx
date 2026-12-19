@@ -53,6 +53,44 @@ function pick(label: string, option: string) {
   click(item);
 }
 
+describe('review round 1 (QA3)', () => {
+  it("keeps a removed member's page read-only", async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me).map((person) =>
+      person.email === 'omar@example.com' ? { ...person, disabled: true } : person,
+    );
+    const omar = roster[1]!;
+    await renderApp({
+      route: `${members}/${omar.userId}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+    });
+    await waitFor(() => hasText('Retry failed webhooks'));
+    expect(document.querySelector(`button[aria-label^="Role for ${omar.email}"]`)).toBeNull();
+    expect(named('button', 'Add to team')).toBeNull();
+    expect(named('button', 'Remove from Payments')).toBeNull();
+    expect(hasText('Admin')).toBe(true);
+  });
+
+  it('shows the identities error, not an empty inventory, when a list fails', async () => {
+    const me = organizationAccount('owner', true);
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        organizationInvitations: [],
+      },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === `/api/organizations/${team.id}/repository-grants`
+          ? json(500, { statusCode: 500, error: 'Internal Server Error', message: 'boom' })
+          : undefined,
+    });
+    await waitFor(() => hasText('Could not load agent identities'));
+    expect(hasText('No organization key or repository grant yet.')).toBe(false);
+    expect(named('button', 'Try again')).not.toBeNull();
+  });
+});
+
 describe('members layout', () => {
   it('draws one toolbar over the table, the identities card and no native select', async () => {
     const me = organizationAccount();
