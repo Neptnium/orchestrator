@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import {
   budgetUsagePath,
   type BudgetLimits,
   type CommandAccepted,
   type KillSwitchImpact,
+  SANDBOX_WAKE_ATTEMPT_ENV,
   killSwitchImpactPath,
   killSwitchPath,
   type Me,
@@ -13,7 +15,7 @@ import {
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { KillSwitchService } from '../src/kill-switch/kill-switch.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
-import { waitFor } from './harness.js';
+import { FakeRunner, waitFor, waitForSandboxStart } from './harness.js';
 import {
   attach,
   createSession,
@@ -72,7 +74,11 @@ afterAll(async () => {
   await stopSettingsServer(test);
 });
 
-function limit(scope: 'member' | 'organization', id: string, input: Partial<UpdateBudget>) {
+function limit(
+  scope: 'member' | 'organization' | 'agent_account',
+  id: string,
+  input: Partial<UpdateBudget>,
+) {
   return test.api.request('PUT', `${budgetUsagePath(organization.id)}/limits/${scope}/${id}`, {
     ...NO_LIMITS,
     ...input,
@@ -158,6 +164,22 @@ it('stops, holds and refuses standalone chats while the kill switch is on', asyn
     .where('sandbox_id', '=', sandboxId)
     .executeTakeFirst();
   expect(hold).toBeDefined();
+  // After the lift: new chats start, and a fresh prompt wakes the session,
+  // whose queued prompt is admitted.
+  await createSession(test.api, { name: 'after the lift' });
+  await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Resume' }, [202]);
+  const monitor = test.server.app.get(SandboxesService);
+  await monitor.monitorTick();
+  await waitForSandboxStart(test.api, session.id);
+  const woken = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
+  test.cleanups.push(() => woken.close());
+  await woken.connect([{ sessionId: session.id, lastSeq }]);
+  const attemptId = test.provider.specs.get(sandboxId)?.env[SANDBOX_WAKE_ATTEMPT_ENV] ?? '';
+  await woken.emit(session.id, lastSeq + 1, [
+    { type: 'session.resume_result', payload: { attemptId, error: null } },
+  ]);
+  await monitor.monitorTick();
+  expect((await admit(session, queued.commandId, lastSeq + 1)).status).toBe(204);
 });
 
 it('applies member concurrency limits to standalone chats', async () => {
@@ -213,4 +235,88 @@ it('applies member token limits at the turn admission of a standalone chat', asy
   });
   expect(third.status).toBe(429);
   expect(await third.json()).toMatchObject({ code: 'budget_exhausted', scope: 'member' });
+});
+
+it('applies the limits of an organization key to a standalone chat that bills it', async () => {
+  const key = randomUUID();
+  await test.db
+    .insertInto('agent_accounts')
+    .values({
+      id: key,
+      organization_id: organization.id,
+      agent: 'claude-code',
+      kind: 'cli_login',
+      label: 'Shared key',
+      signed_in: true,
+    })
+    .execute();
+  const { session, runner, seq } = await readyChat();
+  await test.db
+    .updateTable('sessions')
+    .set({ agent_account_id: key, agent_account_selected_by: owner.id })
+    .where('id', '=', session.id)
+    .execute();
+  await runner.emit(session.id, seq, [
+    { type: 'turn.started', payload: { turnId: 'key-turn' } },
+    {
+      type: 'turn.completed',
+      payload: {
+        turnId: 'key-turn',
+        stopReason: 'end_turn',
+        usage: { inputTokens: 600, outputTokens: 400 },
+      },
+    },
+  ]);
+  expect((await limit('agent_account', key, { dailyTokens: 100 })).status).toBe(204);
+  const refused = await test.api.request('POST', `/api/sessions/${session.id}/prompts`, {
+    text: 'Over the key limit',
+  });
+  expect(refused.status).toBe(429);
+  expect(await refused.json()).toMatchObject({
+    code: 'budget_exhausted',
+    scope: 'agent_account',
+  });
+  expect((await limit('agent_account', key, {})).status).toBe(204);
+});
+
+it('never refuses a personal session that belongs to no organization', async () => {
+  const { session, runner, seq } = await readyChat();
+  const sandboxId = session.sandboxId ?? '';
+  // A legacy standalone chat: started before sessions recorded an organization.
+  await test.db
+    .updateTable('sessions')
+    .set({ agent_account_organization_id: null })
+    .where('id', '=', session.id)
+    .execute();
+  const queued = await test.api.json<CommandAccepted>(
+    'POST',
+    `/api/sessions/${session.id}/prompts`,
+    { text: 'Personal' },
+    [202],
+  );
+  await runner.nextCommand('session.prompt');
+  await runner.emit(session.id, seq, [
+    { type: 'turn.started', payload: { turnId: 'personal-turn' } },
+  ]);
+  await waitForStatus(test.api, session.id, 'running');
+  expect(
+    (await limit('member', owner.id, { concurrentSessions: 0, monthlyTokens: 1 })).status,
+  ).toBe(204);
+  const engaged = await test.api.request('POST', killSwitchPath(organization.id), {
+    confirmName: organization.name,
+  });
+  expect(engaged.status).toBe(200);
+  const killSwitch = test.server.app.get(KillSwitchService);
+  await killSwitch.sweep(new Date(Date.now() + 16_000));
+  await killSwitch.drain();
+  // Not interrupted, not suspended, and its prompts admitted.
+  expect((await sandbox(sandboxId)).status).toBe('running');
+  const cancels = await test.db
+    .selectFrom('runner_commands')
+    .select('id')
+    .where('session_id', '=', session.id)
+    .where('kind', '=', 'session.cancel')
+    .execute();
+  expect(cancels).toEqual([]);
+  expect((await admit(session, queued.commandId, seq)).status).toBe(204);
 });
