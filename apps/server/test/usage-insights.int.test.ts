@@ -5,6 +5,7 @@ import {
   type UpdateBudget,
   type UsageInsights,
   type UsageInsightsQueryInput,
+  UsageInsightsQuerySchema,
   UsageInsightsSchema,
   UsageLimitStatusSchema,
   usageInsightsPath,
@@ -15,6 +16,7 @@ import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { checkBudget } from '../src/budgets/budget-accounting.js';
 import { backfillUsageFacts } from '../src/db/migrations/0925-usage-limits.js';
+import { usageInsights } from '../src/budgets/usage-insights.js';
 import { recordModelRequest } from '../src/usage/usage-model-requests.js';
 import {
   attach,
@@ -375,7 +377,7 @@ it('warns, refuses and resets on an agent account limit at admission', async () 
   expect((await prompt()).status).toBe(202);
 });
 
-it('reads 100k turns of usage in under a second through the bucket index', async () => {
+it('reads 100k turns of usage through the bucket index, never scanning session events', async () => {
   const projects = await Promise.all(
     Array.from({ length: 4 }, () => createProject(test.api, { organizationId: organization })),
   );
@@ -400,20 +402,48 @@ it('reads 100k turns of usage in under a second through the bucket index', async
   `.execute(test.db);
   await sql`analyze usage_facts`.execute(test.db);
   const from = new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10);
-  await insights({ from }); // warm up
+  // A generous sanity bound only: the structure below is what keeps the page
+  // fast, a wall-clock limit fails on a loaded machine.
   const started = performance.now();
   const report = await insights({ from, stackBy: 'project' });
-  const elapsed = performance.now() - started;
   expect(report.totals.turns).toBe('100000');
-  expect(elapsed).toBeLessThan(1000);
-  // The whole table is the 30-day range, where a sequential scan is right;
-  // a narrower range must use the bucket index.
-  const plan = await sql<{ 'QUERY PLAN': string }>`
-    explain select sum(input_tokens) from usage_facts
+  expect(performance.now() - started).toBeLessThan(10_000);
+
+  // The page's statement reads the facts, never session events: the
+  // transaction's own counters show no sequential scan of them.
+  const scans = await test.db.transaction().execute(async (tx) => {
+    const sessionEventScans = async () =>
+      (
+        await sql<{ seq_scan: string | null }>`
+          select coalesce(sum(seq_scan), 0)::text as seq_scan from pg_stat_xact_user_tables
+          where relname = 'session_events'
+        `.execute(tx)
+      ).rows[0]?.seq_scan;
+    const before = await sessionEventScans();
+    const query = UsageInsightsQuerySchema.parse({ from, to: today(), stackBy: 'project' });
+    const direct = await usageInsights(tx, organization, query, null, 'UTC', owner.id);
+    expect(direct.totals.turns).toBe('100000');
+    return { before, after: await sessionEventScans() };
+  });
+  expect(scans.after).toBe(scans.before);
+
+  // The whole table is the 30-day range, where a sequential scan of the facts
+  // is right; a narrower range must use the bucket index.
+  const { rows } = await sql<{ 'QUERY PLAN': unknown }>`
+    explain (format json) select sum(input_tokens) from usage_facts
     where organization_id = ${organization}
       and bucket >= now() - interval '1 day' and bucket < now()
   `.execute(test.db);
-  expect(plan.rows.map((row) => row['QUERY PLAN']).join('\n')).toMatch(/usage_facts_key/);
+  const nodes: Record<string, unknown>[] = [];
+  const walk = (node: Record<string, unknown>) => {
+    nodes.push(node);
+    for (const child of (node.Plans ?? []) as Record<string, unknown>[]) walk(child);
+  };
+  const [explained] = (rows[0]?.['QUERY PLAN'] ?? []) as { Plan: Record<string, unknown> }[];
+  if (explained === undefined) throw new Error('Missing query plan');
+  walk(explained.Plan);
+  expect(nodes.some((node) => node['Index Name'] === 'usage_facts_key')).toBe(true);
+  expect(nodes.filter((node) => node['Node Type'] === 'Seq Scan')).toEqual([]);
 });
 
 it('backfills 100k turns from the retained events in one statement', async () => {
