@@ -5,6 +5,7 @@ import type { SessionDetail } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthService } from '../src/auth/auth.service.js';
+import { pruneExpiredAuthAttempts } from '../src/auth/login-attempts.js';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
@@ -133,6 +134,9 @@ describe('F17: login throttling', () => {
       expect((await loginFrom(peer, separate, ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
       await sql`update login_attempts set expires_at = now() - interval '1 second'`.execute(db);
       expect((await loginFrom(server, address, ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
+      // Expired windows restart in place; the periodic prune removes the rest.
+      expect(await db.selectFrom('login_attempts').select('bucket').execute()).toHaveLength(14);
+      expect(await pruneExpiredAuthAttempts(db)).toBe(12);
       expect(await db.selectFrom('login_attempts').select('bucket').execute()).toHaveLength(2);
     },
   );
