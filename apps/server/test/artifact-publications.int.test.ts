@@ -48,7 +48,10 @@ class RecordingLogger extends JsonLogger {
 let test: Awaited<ReturnType<typeof startSettingsServer>>;
 let organizationId: string;
 beforeAll(async () => {
-  test = await startSettingsServer({}, { logger: new RecordingLogger() });
+  test = await startSettingsServer(
+    { ORCH_TRUSTED_PROXIES: '127.0.0.1' },
+    { logger: new RecordingLogger() },
+  );
   const owner = await test.api.json<Me>('GET', '/api/auth/me');
   organizationId = owner.currentOrganization!.id;
 });
@@ -105,13 +108,14 @@ async function artifact(sessionId: string, body: string, minute: number, name = 
   return id;
 }
 
-function readPublic(api: ApiClient, token: string, content = false) {
+function readPublic(api: ApiClient, token: string, content = false, clientIp?: string) {
   return api.request(
     'GET',
     content ? PUBLISHED_ARTIFACT_CONTENT_PATH : PUBLISHED_ARTIFACT_PATH,
     undefined,
     {
       authorization: `Bearer ${token}`,
+      ...(clientIp === undefined ? {} : { 'x-real-ip': clientIp }),
     },
   );
 }
@@ -306,17 +310,20 @@ it('publishes versioned bytes, enforces audience and policy, rotates and revokes
   expect(JSON.stringify(await publisher.json('GET', path)).includes(rotated.token)).toBe(false);
 });
 
-it('rate limits both publication routes with the shared sign-in quota', async () => {
+it('shares the two publication quotas per viewer behind a trusted proxy', async () => {
   const anonymous = new ApiClient(test.server.url);
   const unknown = 'B'.repeat(43);
   for (let attempt = 0; attempt < 60; attempt += 1) {
-    const response = await readPublic(anonymous, unknown, attempt % 2 === 0);
+    const response = await readPublic(anonymous, unknown, attempt % 2 === 0, '192.0.2.10');
     expect(response.status).toBe(404);
     await response.body?.cancel();
   }
   for (const content of [true, false]) {
-    const response = await readPublic(anonymous, unknown, content);
+    const response = await readPublic(anonymous, unknown, content, '192.0.2.10');
     expect(response.status).toBe(429);
     expect(response.headers.get('retry-after')).toBe('60');
+    const otherViewer = await readPublic(anonymous, unknown, content, '192.0.2.11');
+    expect(otherViewer.status).toBe(404);
+    await otherViewer.body?.cancel();
   }
 });

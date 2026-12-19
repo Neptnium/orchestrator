@@ -26,7 +26,9 @@ import { type AuditEntry, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser, Public } from '../auth/auth.guard.js';
 import { AuthService, LoginThrottledException, SESSION_COOKIE } from '../auth/auth.service.js';
+import { clientAddress } from '../common/client-address.js';
 import { parseInput } from '../common/validation.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { OrganizationAccess } from '../organizations/organization-access.js';
 import { ArtifactPublicationsService } from './artifact-publications.service.js';
@@ -58,6 +60,7 @@ function publicationAudit(
 export class ArtifactPublicationsController {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(ArtifactPublicationsService) private readonly publications: ArtifactPublicationsService,
     @Inject(OrganizationAccess) private readonly access: OrganizationAccess,
     @Inject(AuthService) private readonly auth: AuthService,
@@ -202,8 +205,8 @@ export class ArtifactPublicationsController {
   @Get('published-artifact')
   @Public()
   view(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
-    return this.deliver(request, response, (token, peer, viewer) =>
-      this.publications.view(token, peer, viewer, request.method === 'GET'),
+    return this.deliver(request, response, (token, address, viewer) =>
+      this.publications.view(token, address, viewer, request.method === 'GET'),
     );
   }
 
@@ -219,8 +222,8 @@ export class ArtifactPublicationsController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<StreamableFile> {
-    const { metadata, stream } = await this.deliver(request, response, (token, peer, viewer) =>
-      this.publications.content(token, peer, viewer),
+    const { metadata, stream } = await this.deliver(request, response, (token, address, viewer) =>
+      this.publications.content(token, address, viewer),
     );
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Content-Security-Policy', 'sandbox');
@@ -234,7 +237,11 @@ export class ArtifactPublicationsController {
   private async deliver<T>(
     request: Request,
     response: Response,
-    read: (token: string | undefined, peer: string, viewer: () => Promise<Me | null>) => Promise<T>,
+    read: (
+      token: string | undefined,
+      address: string,
+      viewer: () => Promise<Me | null>,
+    ) => Promise<T>,
   ): Promise<T> {
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('X-Robots-Tag', 'noindex');
@@ -242,7 +249,7 @@ export class ArtifactPublicationsController {
     const token = /^Bearer ([^\s]+)$/i.exec(request.get('authorization') ?? '')?.[1];
     const cookie = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
     try {
-      return await read(token, request.socket.remoteAddress ?? '', () =>
+      return await read(token, clientAddress(request, this.config.trustedProxies), () =>
         cookie === undefined ? Promise.resolve(null) : this.auth.userForToken(cookie),
       );
     } catch (error) {

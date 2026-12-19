@@ -299,29 +299,29 @@ export class ArtifactPublicationsService {
   /**
    * Returns snapshot metadata and counts each successful metadata request once.
    * @param token - Untrusted bearer credential.
-   * @param peer - Direct peer address.
+   * @param address - Resolved client address.
    * @param viewer - Resolves the session cookie for restricted links.
    * @param countView - Counts GET requests while leaving HEAD read-only.
    * @returns Public snapshot metadata.
    */
   async view(
     token: string | undefined,
-    peer: string,
+    address: string,
     viewer: () => Promise<Me | null>,
     countView: boolean,
   ): Promise<PublishedArtifact> {
-    return publicMetadata(await this.admit(token, peer, viewer, countView));
+    return publicMetadata(await this.admit(token, address, viewer, countView));
   }
 
   /**
    * Opens snapshot content without counting a second view.
    * @param token - Untrusted bearer credential.
-   * @param peer - Direct peer address.
+   * @param address - Resolved client address.
    * @param viewer - Resolves the session cookie for restricted links.
    * @returns Public metadata and its stream.
    */
-  async content(token: string | undefined, peer: string, viewer: () => Promise<Me | null>) {
-    const row = await this.admit(token, peer, viewer, false);
+  async content(token: string | undefined, address: string, viewer: () => Promise<Me | null>) {
+    const row = await this.admit(token, address, viewer, false);
     const stream = await this.blobs.open(artifactBlobKey(row.session_id, row.artifact_id));
     if (stream === null) throw notFound();
     return { metadata: publicMetadata(row), stream };
@@ -329,14 +329,18 @@ export class ArtifactPublicationsService {
 
   private async admit(
     token: string | undefined,
-    peer: string,
+    address: string,
     viewer: () => Promise<Me | null>,
     countView: boolean,
   ) {
-    await consumeAuthAttempt(this.db, hashToken(`publication:peer:${clientAddressBucket(peer)}`), {
-      limit: PUBLICATION_REQUESTS_PER_MINUTE,
-      message: 'Too many artifact publication requests',
-    });
+    await consumeAuthAttempt(
+      this.db,
+      hashToken(`publication:peer:${clientAddressBucket(address)}`),
+      {
+        limit: PUBLICATION_REQUESTS_PER_MINUTE,
+        message: 'Too many artifact publication requests',
+      },
+    );
     const parsed = ArtifactPublicationTokenSchema.safeParse(token);
     if (!parsed.success) throw notFound();
 

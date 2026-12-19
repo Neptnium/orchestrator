@@ -8425,7 +8425,8 @@ administrators control the instance default. The policy applies to both new
 links and access to existing links.
 
 Revoked, expired, disabled and unknown links return the same `404`.
-Both endpoints share a rate limit per client address. Responses disable
+Both endpoints share a rate limit per client address, using forwarded
+addresses only from configured trusted proxies. Responses disable
 caching, indexing and referrers. Blob downloads retain the artifact attachment
 and sandbox headers. A successful metadata GET counts one view. Content
 requests do not add another view. Create, update and revoke actions are
