@@ -131,7 +131,7 @@ export const APPROVAL_MODE_INFO: Readonly<
 export interface AgentDriverDefinition {
   /** Driver name shown in pickers and badges. */
   readonly label: string;
-  /** Driver glyph shown next to its name or model. */
+  /** Driver icon shown next to its name or model: a brand mark, or the fake driver's glyph. */
   readonly icon: AgentIcon;
 }
 
