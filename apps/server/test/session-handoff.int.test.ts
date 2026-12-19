@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   AgentCredentialResponseSchema,
   IdSchema,
+  organizationTeamsPath,
+  resourceTeamsPath,
   runnerAgentCredentialPath,
   SANDBOX_WAKE_ATTEMPT_ENV,
 } from '@app/protocol';
@@ -18,7 +20,9 @@ import type {
   OrganizationRole,
   Project,
   SessionDetail,
+  SessionPerson,
   SessionSummary,
+  TeamIdentity,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -225,6 +229,37 @@ async function confirmHandoff(runner: FakeRunner, sessionId: string, seq: number
     { type: 'session.handoff', payload: { ...transition, commandId } },
   ]);
 }
+
+it('lists each invite candidate once after a handoff with overlapping project access', async () => {
+  const project = await createProject(test.api, { visibility: 'private' });
+  const receiver = await member(project, 'member');
+  const candidate = await member(project, 'member');
+  await test.api.json('PATCH', `/api/projects/${project.id}/access`, {
+    memberIds: [receiver.me.id, candidate.me.id],
+  });
+  const directory = organizationTeamsPath(IdSchema.parse(project.organizationId));
+  const team = await test.api.json<TeamIdentity>('POST', directory, { name: 'Invite candidates' });
+  expect(
+    (await test.api.request('PUT', `${directory}/${team.id}/members/${candidate.me.id}`)).status,
+  ).toBe(204);
+  expect(
+    (await test.api.request('PUT', resourceTeamsPath('project', project.id), { teamId: team.id }))
+      .status,
+  ).toBe(204);
+  const { session, runner, seq } = await readyWorker(project);
+  await createSession(test.api, { projectId: project.id, name: 'Another project session' });
+
+  const { handoffId } = await requestHandoff(session.id, receiver.me.id);
+  await confirmHandoff(runner, session.id, seq, 'requested');
+  await receiver.api.json('POST', handoff(session.id, 'accept'), { handoffId });
+  await confirmHandoff(runner, session.id, seq + 1, 'accepted');
+
+  const path = `/api/sessions/${session.id}/collaborators`;
+  const list = () => receiver.api.json<SessionPerson[]>('GET', `${path}/candidates?q=`);
+  expect((await list()).map(({ id }) => id).sort()).toEqual([owner.id, candidate.me.id].sort());
+  expect((await receiver.api.request('POST', path, { userId: candidate.me.id })).status).toBe(204);
+  expect((await list()).map(({ id }) => id)).toEqual([owner.id]);
+});
 
 it('fences running and queued work, invites a reader, and changes ownership only after acceptance', async () => {
   const project = await createProject(test.api, { visibility: 'private' });
