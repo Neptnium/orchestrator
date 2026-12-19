@@ -59,6 +59,7 @@ import {
   countActiveSandboxes,
   lockSandboxCapacity,
 } from '../budgets/budget-accounting.js';
+import { wakeHeldByKillSwitch } from '../kill-switch/kill-switch-admission.js';
 import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -1573,6 +1574,8 @@ export class SandboxesService {
       (await this.onlyStoppingSessions(tx, sandbox.id))
     )
       return false;
+    // A lifted kill switch: only work newer than the lift wakes a sandbox it suspended.
+    if (await wakeHeldByKillSwitch(tx, sandbox.id)) return false;
     const failed = sandbox.status === 'wake_failed';
     const sleep =
       sandbox.idle_command_id === null

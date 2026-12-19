@@ -1518,14 +1518,12 @@ export interface Database extends NotificationTables {
 }
 
 /**
- * Table `kill_switch_wake_holds`: the lift's wake cutoff of a sandbox whose
- * provider stop was still running at lift. A trigger on `sandboxes` applies
- * it (status `wake_failed`, `updated_at` = `cutoff`) when the stop clears
- * `provider_ref` on the sleeping row of the same generation, then deletes it.
+ * Table `kill_switch_wake_holds`: a sandbox suspended when its organization's
+ * kill switch was lifted wakes only for a command or an access newer than
+ * `cutoff` (see `wakeHeldByKillSwitch`, called by `queueWake`).
  */
 export interface KillSwitchWakeHoldsTable {
   sandbox_id: string;
-  generation: number;
   cutoff: Date;
 }
 

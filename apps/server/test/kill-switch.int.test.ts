@@ -17,10 +17,7 @@ import {
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import * as killSwitchMigration from '../src/db/migrations/0990-kill-switch.js';
-import {
-  KILL_SWITCH_LIFTED_REASON,
-  KillSwitchService,
-} from '../src/kill-switch/kill-switch.service.js';
+import { KillSwitchService } from '../src/kill-switch/kill-switch.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import { FakeRunner, waitFor, waitForSandboxStart } from './harness.js';
 import {
@@ -404,6 +401,27 @@ async function someoneWaitsOnALock(): Promise<void> {
   }
 }
 
+/**
+ * Records a sandbox-wide access, as an admin wake does: activity with no
+ * accessing session.
+ * @param sandboxId - Sandbox.
+ */
+async function touchSandbox(sandboxId: string): Promise<void> {
+  await test.db
+    .updateTable('sandboxes')
+    .set({ idle_activity_at: sql<Date>`clock_timestamp()`, idle_access_session_id: null })
+    .where('id', '=', sandboxId)
+    .execute();
+}
+
+function holdOf(sandboxId: string) {
+  return test.db
+    .selectFrom('kill_switch_wake_holds')
+    .selectAll()
+    .where('sandbox_id', '=', sandboxId)
+    .executeTakeFirst();
+}
+
 function sleeping(sandboxId: string) {
   return waitFor(
     async () => ((await sandbox(sandboxId)).status === 'sleeping' ? true : undefined),
@@ -504,18 +522,20 @@ it('does not wake a suspended sandbox for work queued before the lift', async ()
   await killSwitch().sweep(new Date(Date.now() + 16_000));
   await killSwitch().drain();
   await sleeping(sandboxId);
-  // Queued while stopped; the monitor has not run since.
+  // Queued while stopped, and a sandbox-wide access (no session, as an
+  // admin wake records it); the monitor has not run since.
   await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Later' }, [202]);
+  await touchSandbox(sandboxId);
   expect((await test.api.request('DELETE', killSwitchPath(organization.id))).status).toBe(200);
   const monitor = test.server.app.get(SandboxesService);
   await monitor.monitorTick();
-  const held = await sandbox(sandboxId);
-  expect(held.status).toBe('wake_failed');
-  expect(held.status_reason).toBe(KILL_SWITCH_LIFTED_REASON);
-  // Someone resumes the session: it wakes.
-  await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Resume' }, [202]);
+  expect((await sandbox(sandboxId)).status).toBe('sleeping');
+  expect(await holdOf(sandboxId)).toBeDefined();
+  // An access after the lift wakes it and releases the hold.
+  await touchSandbox(sandboxId);
   await monitor.monitorTick();
-  await waitForSandboxStart(test.api, session.id);
+  expect((await sandbox(sandboxId)).status).toBe('waking');
+  expect(await holdOf(sandboxId)).toBeUndefined();
 });
 
 it('keeps the lift cutoff for a sandbox whose provider stop was still running', async () => {
@@ -549,8 +569,8 @@ it('keeps the lift cutoff for a sandbox whose provider stop was still running', 
   await monitor.monitorTick();
   const held = await sandbox(sandboxId);
   expect(held.provider_ref).toBeNull();
-  expect(held.status).toBe('wake_failed');
-  expect(held.status_reason).toBe(KILL_SWITCH_LIFTED_REASON);
+  expect(held.status).toBe('sleeping');
+  expect(await holdOf(sandboxId)).toBeDefined();
   // A prompt sent after the lift wakes it.
   await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Resume' }, [202]);
   await monitor.monitorTick();
@@ -558,14 +578,20 @@ it('keeps the lift cutoff for a sandbox whose provider stop was still running', 
 });
 
 it('rolls its migration back and forward', async () => {
-  const trigger = () =>
-    sql<{ count: string }>`
-    select count(*)::text as count from pg_trigger where tgname = 'apply_kill_switch_wake_hold'
-  `.execute(test.db);
+  const tables = async () =>
+    (
+      await sql<{ holds: string | null; switches: string | null }>`
+        select to_regclass('kill_switch_wake_holds')::text as holds,
+          to_regclass('organization_kill_switches')::text as switches
+      `.execute(test.db)
+    ).rows[0];
   await killSwitchMigration.down(test.db);
-  expect((await trigger()).rows[0]?.count).toBe('0');
+  expect(await tables()).toEqual({ holds: null, switches: null });
   await killSwitchMigration.up(test.db);
-  expect((await trigger()).rows[0]?.count).toBe('1');
+  expect(await tables()).toEqual({
+    holds: 'kill_switch_wake_holds',
+    switches: 'organization_kill_switches',
+  });
 });
 
 it('lifts without deadlocking a writer that references the sandbox and the organization', async () => {
