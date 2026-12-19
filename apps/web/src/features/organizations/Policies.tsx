@@ -72,10 +72,12 @@ function RestrictList({
 function PolicyForm({
   settings,
   pending,
+  canEditAnonymousArtifacts,
   onSave,
 }: {
   settings: OrganizationPolicy;
   pending: boolean;
+  canEditAnonymousArtifacts: boolean;
   onSave: (policy: OrganizationPolicy) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -121,6 +123,7 @@ function PolicyForm({
             ? readList(data, 'registries')
             : undefined,
           allowDockerfileBuilds: data.has('blockBuilds') ? false : undefined,
+          allowAnonymousArtifactLinks: data.has('blockAnonymousArtifacts') ? false : undefined,
           requirePullRequestReview: data.has('requireReview') || undefined,
           allowedMcpServers,
         });
@@ -268,6 +271,15 @@ function PolicyForm({
           />
           Block Dockerfile builds
         </label>
+        <label className="flex min-h-10 items-center gap-2 text-ui">
+          <input
+            type="checkbox"
+            name="blockAnonymousArtifacts"
+            defaultChecked={settings.allowAnonymousArtifactLinks === false}
+            disabled={!canEditAnonymousArtifacts}
+          />
+          Block anonymous artifact links
+        </label>
         <SectionTitle>MCP servers</SectionTitle>
         <RestrictList
           name="restrictMcp"
@@ -320,6 +332,7 @@ export function Policies({
   canEdit: boolean;
 }) {
   const client = useQueryClient();
+  const { data: account } = useQuery(meQuery());
   const path =
     organizationId === null
       ? '/api/settings/policy-defaults'
@@ -378,6 +391,9 @@ export function Policies({
           key={JSON.stringify(settings.policy)}
           settings={settings.policy}
           pending={save.isPending}
+          canEditAnonymousArtifacts={
+            organizationId === null || account?.currentOrganization?.role === 'owner'
+          }
           onSave={(policy) => {
             save.mutate(policy);
           }}

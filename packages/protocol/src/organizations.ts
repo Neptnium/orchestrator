@@ -965,6 +965,7 @@ export const AUTHORIZATION_ACTIONS = [
   'session.workspace.read',
   'session.workspace.viewed',
   'session.artifacts.comment',
+  'session.artifacts.publish',
   'session.review.comment',
   'session.artifacts.download',
   'session.browser.view',
@@ -1123,6 +1124,13 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: false,
     writes: true,
     summary: 'Create or update feedback on an artifact you can read',
+  },
+  'session.artifacts.publish': {
+    scope: 'project',
+    minimumRole: 'member',
+    instanceAdmin: false,
+    writes: true,
+    summary: 'Publish an artifact you can download and manage your existing links',
   },
   'session.artifacts.download': {
     scope: 'project',
@@ -1680,6 +1688,7 @@ export const ORGANIZATION_RESOLVERS = [
   'invitation_token',
   'external_identity',
   'runner_token',
+  'artifact_publication_token',
 ] as const;
 
 /** How a route finds its organization, see {@link ORGANIZATION_RESOLVERS}. */
@@ -1694,6 +1703,7 @@ export const SELF_RESOLVERS: readonly OrganizationResolver[] = [
   'invitation_token',
   'external_identity',
   'runner_token',
+  'artifact_publication_token',
 ];
 
 /** HTTP methods of {@link ROUTE_ACCESS}. */
@@ -2315,6 +2325,23 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
     'new',
   ),
   route('POST', '/api/share-links/redeem', 'personal', null, 'new'),
+  route('GET', '/api/sessions/:id/artifact-publications', 'session', 'session.artifacts.download'),
+  route('POST', '/api/sessions/:id/artifact-publications', 'session', 'session.artifacts.publish'),
+  route(
+    'PATCH',
+    '/api/sessions/:id/artifact-publications/:publicationId',
+    'session',
+    'session.artifacts.publish',
+  ),
+  route(
+    'POST',
+    '/api/sessions/:id/artifact-publications/:publicationId/rotate',
+    'session',
+    'session.artifacts.publish',
+  ),
+  route('DELETE', '/api/sessions/:id/artifact-publications/:publicationId', 'personal', null),
+  route('GET', '/api/published-artifact', 'artifact_publication_token', null),
+  route('GET', '/api/published-artifact/content', 'artifact_publication_token', null),
 ];
 
 /*

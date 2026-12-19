@@ -193,6 +193,9 @@ export const AUDIT_ACTIONS = [
   'sandbox.resources.decide',
   'sandbox.resources.apply',
   'auth.profile_update',
+  'artifact.published',
+  'artifact.publication_updated',
+  'artifact.publication_revoked',
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */

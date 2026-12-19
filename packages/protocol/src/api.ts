@@ -773,3 +773,25 @@ export function artifactCommentsPath(artifactId: string, threadId?: string): str
   const collection = `/api/artifacts/${IdSchema.parse(artifactId)}/comments`;
   return threadId === undefined ? collection : `${collection}/${IdSchema.parse(threadId)}`;
 }
+
+/** Public artifact metadata endpoint. The credential is a Bearer header. */
+export const PUBLISHED_ARTIFACT_PATH = '/api/published-artifact';
+
+/** Public artifact bytes endpoint. The credential is a Bearer header. */
+export const PUBLISHED_ARTIFACT_CONTENT_PATH = '/api/published-artifact/content';
+
+/** Web viewer path. Share links carry the credential in the fragment. */
+export const PUBLISHED_ARTIFACT_VIEW_PATH = '/published-artifact';
+
+/**
+ * Session publication collection or a link's management resource.
+ * @param sessionId - Producing session id.
+ * @param publicationId - Optional publication id.
+ * @returns The management API path.
+ */
+export function artifactPublicationsPath(sessionId: string, publicationId?: string): string {
+  const collection = `/api/sessions/${IdSchema.parse(sessionId)}/artifact-publications`;
+  return publicationId === undefined
+    ? collection
+    : `${collection}/${IdSchema.parse(publicationId)}`;
+}

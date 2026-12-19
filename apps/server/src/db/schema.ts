@@ -1,5 +1,6 @@
 import type {
   ArtifactAnchor,
+  ArtifactPublicationAudience,
   ProjectRepository,
   ResourceRequestState,
   ShareLinkRole,
@@ -1511,6 +1512,7 @@ export interface Database extends NotificationTables {
   artifact_comments: ArtifactCommentsTable;
   share_links: ShareLinksTable;
   share_link_redemptions: ShareLinkRedemptionsTable;
+  artifact_publications: ArtifactPublicationsTable;
 }
 
 /** Table `share_links`, with exactly one target and only the digest of the token. */
@@ -1573,4 +1575,22 @@ export interface ArtifactCommentsTable {
   body: string | null;
   created_at: Generated<Date>;
   edited_at: Date | null;
+}
+
+/** Revocable link to the current immutable artifact snapshot. */
+export interface ArtifactPublicationsTable {
+  id: Generated<string>;
+  artifact_id: string;
+  session_id: string;
+  publisher_user_id: string | null;
+  audience: ArtifactPublicationAudience;
+  expires_at: NullableTimestamp;
+  revoked_at: NullableTimestamp;
+  revoked_by: string | null;
+  created_at: GeneratedTimestamp;
+  published_at: GeneratedTimestamp;
+  version: Generated<number>;
+  token_hash: string;
+  views: Generated<number>;
+  last_viewed_at: NullableTimestamp;
 }

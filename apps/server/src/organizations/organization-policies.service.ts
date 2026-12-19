@@ -8,6 +8,7 @@ import {
   type PolicySettings,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { organizationActor, organizationError, requireAction } from './organization-access.js';
@@ -92,13 +93,33 @@ export class OrganizationPoliciesService {
       } else {
         await lockPolicyScope(tx, organizationId, false);
         await lockOrganization(tx, organizationId);
-        requireAction(
-          await organizationActor(tx, organizationId, user),
-          'organization.policies.manage',
-        );
+        const actor = await organizationActor(tx, organizationId, user);
+        requireAction(actor, 'organization.policies.manage');
+        let replacement = policy;
+        if (actor.role !== 'owner') {
+          const saved = await tx
+            .selectFrom('organizations')
+            .select('policy')
+            .where('id', '=', organizationId)
+            .executeTakeFirstOrThrow();
+          const before = OrganizationPolicySchema.parse(saved.policy).allowAnonymousArtifactLinks;
+          if (
+            policy.allowAnonymousArtifactLinks !== undefined &&
+            policy.allowAnonymousArtifactLinks !== before
+          ) {
+            throw apiError(
+              403,
+              'Only organization owners can change the anonymous artifact links policy',
+              {
+                code: 'anonymous_artifact_policy_owner_required',
+              },
+            );
+          }
+          replacement = { ...policy, allowAnonymousArtifactLinks: before };
+        }
         await tx
           .updateTable('organizations')
-          .set({ policy: JSON.stringify(policy) })
+          .set({ policy: JSON.stringify(replacement) })
           .where('id', '=', organizationId)
           .execute();
       }

@@ -298,6 +298,24 @@ async function* entries(
     yield json(`artifact-comments/${comment.id}.json`, comment);
   }
 
+  for await (const publication of pages(
+    tx,
+    sql`
+      select link.id, link.artifact_id, link.session_id, link.audience, link.version,
+        link.created_at, link.published_at, link.expires_at, link.revoked_at, link.revoked_by,
+        link.views, link.last_viewed_at
+      from artifact_publications link
+      join artifacts a on a.id = link.artifact_id
+      join sessions on sessions.id = link.session_id
+      left join projects p on p.id = sessions.project_id
+      where link.publisher_user_id = ${userId} and a.deleted_at is null
+        and ${sessionMembership(userId)}
+        and (${scope}::uuid is null or p.organization_id = ${scope})
+    `,
+  )) {
+    yield json(`artifact-publications/${publication.id}.json`, publication);
+  }
+
   const owned = scope === null ? sql`owner_id = ${userId} or` : sql``;
   for await (const attachment of pages<{
     id: string;

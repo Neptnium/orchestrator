@@ -157,6 +157,9 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'share_link.created': 'Share link created',
   'share_link.revoked': 'Share link revoked',
   'share_link.redeemed': 'Share link redeemed',
+  'artifact.published': 'Artifact published',
+  'artifact.publication_updated': 'Artifact publication updated',
+  'artifact.publication_revoked': 'Artifact publication revoked',
 };
 
 /** The actions by group, as the action filter lists them. */

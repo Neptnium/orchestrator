@@ -30,6 +30,8 @@ import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { RunnerAgentCredentialController } from './agent-credentials/runner-agent-credential.controller.js';
 import { ArtifactCommentsController } from './artifacts/artifact-comments.controller.js';
 import { ArtifactCommentsService } from './artifacts/artifact-comments.service.js';
+import { ArtifactPublicationsController } from './artifacts/artifact-publications.controller.js';
+import { ArtifactPublicationsService } from './artifacts/artifact-publications.service.js';
 import { ArtifactsController } from './artifacts/artifacts.controller.js';
 import { ArtifactsService } from './artifacts/artifacts.service.js';
 import { AuthController } from './auth/auth.controller.js';
@@ -255,6 +257,7 @@ export class AppModule {
         AttachmentsController,
         RunnerAttachmentsController,
         ArtifactsController,
+        ArtifactPublicationsController,
         ArtifactCommentsController,
         AutomationsController,
         SessionsController,
@@ -394,6 +397,7 @@ export class AppModule {
         PushService,
         PushTransport,
         ArtifactsService,
+        ArtifactPublicationsService,
         ArtifactCommentsService,
         { provide: AUTOMATION_CLOCK, useValue: options.automationClock ?? (() => new Date()) },
         AutomationSchedules,
