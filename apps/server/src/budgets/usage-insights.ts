@@ -11,6 +11,7 @@ import {
 } from '@app/protocol';
 import { type RawBuilder, sql } from 'kysely';
 import type { DbOrTx } from '../db/database.js';
+import { sessionMembership } from '../organizations/resource-membership.js';
 import { accountPlans } from './usage-breakdown.js';
 
 /** Most rows of the member, project and model tables. */
@@ -171,6 +172,9 @@ export async function usageInsights(
         ? sql`(select p.name from projects p where p.id::text = k.key)`
         : sql`null::text`;
 
+  // Titles and links only for sessions the viewer may read (a member's
+  // private chat billing an organization key still counts in the totals).
+  const visible = sql<boolean>`coalesce(sessions.id is not null and ${sessionMembership(viewerId)}, false)`;
   const { rows } = await sql<Record<string, unknown>>`
     with r as materialized (
       select * from usage_facts f
@@ -252,7 +256,9 @@ export async function usageInsights(
           from f group by f.model
           order by sum(f.input_tokens + f.output_tokens) desc limit ${MAX_TABLE_ROWS}
         ) g) as models,
-      (select coalesce(json_agg(json_build_object('id', g.session_id, 'title', s.name,
+      (select coalesce(json_agg(json_build_object('id', g.session_id,
+          'title', case when ${visible} then sessions.name end,
+          'visible', ${visible},
           'projectId', g.project_id, 'projectLabel', p.name, 'memberId', g.user_id,
           'memberLabel', u.email, 'driver', g.driver, ${counters},
           'lastActiveAt', ${iso(sql`g.last_at`)}) order by g.i + g.o desc, g.session_id),
@@ -265,7 +271,7 @@ export async function usageInsights(
           order by sum(f.input_tokens + f.output_tokens) desc, f.session_id
           limit ${MAX_USAGE_TOP_SESSIONS}
         ) g
-        left join sessions s on s.id = g.session_id
+        left join sessions on sessions.id = g.session_id
         left join projects p on p.id = g.project_id
         left join users u on u.id = g.user_id) as sessions,
       (select coalesce(json_agg(json_build_object('id', g.project_id, 'label', coalesce(p.name, g.project_id::text))

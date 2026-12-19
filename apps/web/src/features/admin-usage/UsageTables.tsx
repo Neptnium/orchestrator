@@ -100,11 +100,11 @@ export function tableRows(insights: UsageInsights, table: UsageTable): TableRow[
     case 'sessions':
       return insights.sessions.map((row) => ({
         ...row,
-        name: row.title ?? 'Untitled session',
+        name: row.visible ? (row.title ?? 'Untitled session') : 'Private chat',
         detail: [row.projectLabel, row.memberLabel].filter(Boolean).join(' · ') || null,
         driver: row.driver,
         drill: null,
-        sessionId: row.id,
+        ...(row.visible ? { sessionId: row.id } : {}),
         target: null,
         sessions: undefined,
       }));

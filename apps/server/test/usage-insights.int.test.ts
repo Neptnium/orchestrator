@@ -514,7 +514,9 @@ it('counts and limits project-less sessions that bill an organization key', asyn
   });
   const report = await insights({ accountId: shared });
   expect(report.totals).toMatchObject({ inputTokens: '710', turns: '1', requests: '1' });
-  expect(report.sessions).toEqual([expect.objectContaining({ id: session.id, projectId: null })]);
+  expect(report.sessions).toEqual([
+    expect.objectContaining({ id: session.id, projectId: null, title: 'task', visible: true }),
+  ]);
 
   const prompt = () =>
     test.api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'Run the fake agent' });
@@ -593,4 +595,42 @@ it('never refuses project-less sessions on a personal account', async () => {
   expect(
     UsageLimitStatusSchema.parse(await test.api.json('GET', usageLimitStatusPath(session.id))),
   ).toEqual({ limits: [] });
+});
+
+it("keeps a member's private chat unnamed for admins while counting it", async () => {
+  const shared = await account('Org key');
+  const chat = await createSession(test.other, { name: 'My salary negotiation' });
+  await test.db
+    .updateTable('sessions')
+    .set({
+      agent_account_id: shared,
+      agent_account_selected_by: member.id,
+      agent_account_organization_id: organization,
+    })
+    .where('id', '=', chat.id)
+    .execute();
+  await recordModelRequest(test.db, {
+    userId: member.id,
+    sessionId: chat.id,
+    accountId: shared,
+    api: 'anthropic',
+    operation: 'messages',
+    model: 'model-a',
+    status: 200,
+    outcome: 'completed',
+    inputTokens: 5,
+    outputTokens: 5,
+    cacheReadInputTokens: null,
+    cacheCreationInputTokens: null,
+    startedAt: new Date(),
+    finishedAt: new Date(),
+  });
+  // The owner may not read this chat.
+  expect((await test.api.request('GET', `/api/sessions/${chat.id}`)).status).toBe(404);
+  const report = await insights({ accountId: shared });
+  expect(report.totals.requests).toBe('1');
+  expect(report.sessions).toEqual([
+    expect.objectContaining({ id: chat.id, title: null, visible: false, memberId: member.id }),
+  ]);
+  expect(JSON.stringify(report)).not.toContain('salary');
 });

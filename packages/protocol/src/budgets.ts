@@ -522,11 +522,20 @@ export const UsageModelRowSchema = z.object({
 /** Usage of one model in the period. */
 export type UsageModelRow = z.infer<typeof UsageModelRowSchema>;
 
-/** One of the period's top sessions by tokens. */
+/**
+ * One of the period's top sessions by tokens.
+ *
+ * @remarks
+ * Its usage always counts, but its title and link are only for viewers who
+ * may read the session (`visible`): a member's private chat billing an
+ * organization key shows as a private chat to admins.
+ */
 export const UsageSessionRowSchema = z.object({
   id: IdSchema,
-  /** Session title, or null (untitled or deleted). */
+  /** Session title, or null (deleted, or not visible to the viewer). */
   title: z.string().nullable(),
+  /** Whether the viewer may open the session. */
+  visible: z.boolean(),
   projectId: IdSchema.nullable(),
   projectLabel: z.string().nullable(),
   memberId: IdSchema,

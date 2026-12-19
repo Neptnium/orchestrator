@@ -120,6 +120,18 @@ describe('organization usage page', () => {
     expect(malformed.queries.every((query) => query.get('memberId') === null)).toBe(true);
   });
 
+  it('names and links only the sessions the viewer may open', async () => {
+    await renderUsage();
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    click(tab('Top sessions'));
+    await waitFor(() => rows().some((name) => name.includes('Private chat')));
+    const links = Array.from(
+      document.querySelectorAll<HTMLAnchorElement>('#usage-breakdown-table tbody a'),
+    );
+    expect(links.map((link) => link.textContent)).not.toContain('Private chat');
+    expect(links.length).toBe(rows().length - 1);
+  });
+
   it('sorts a table by a column', async () => {
     await renderUsage();
     await waitFor(() => document.querySelector('#usage-breakdown-table table'));

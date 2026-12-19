@@ -293,7 +293,9 @@ export function usageInsights(
         const first = list[0];
         return {
           id,
-          title: sessionTitles[index % sessionTitles.length] ?? null,
+          // The fourth is a teammate's private chat: counted, but not named.
+          title: index === 3 ? null : (sessionTitles[index % sessionTitles.length] ?? null),
+          visible: index !== 3,
           projectId: first?.projectId ?? null,
           projectLabel:
             usageProjects.find(({ id: project }) => project === first?.projectId)?.label ?? null,
