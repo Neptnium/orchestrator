@@ -235,6 +235,8 @@ function sum<K>(records: readonly UsageRecord[], key: (record: UsageRecord) => K
 const unlimited = {
   monthlyTokens: null,
   monthlyUsd: null,
+  dailyTokens: null,
+  dailyUsd: null,
   softPercent: 80,
   concurrentSessions: null,
   concurrentSandboxes: null,
@@ -334,6 +336,7 @@ export function usageReport(
   const listed = new Set(breakdown.map((row) => row.accountId));
   return {
     rates: usageRates,
+    timeZone: 'Europe/Paris',
     groupBy: query.groupBy,
     rows,
     breakdown,
@@ -349,6 +352,12 @@ export function usageReport(
       { scope: 'organization' as const, id: team.id, label: team.name },
       ...usageMembers.map(({ id, label }) => ({ scope: 'member' as const, id, label })),
       ...usageProjects.map(({ id, label }) => ({ scope: 'project' as const, id, label })),
-    ].map((target) => ({ ...target, limits: unlimited, activeSessions: 1, activeSandboxes: 1 })),
+    ].map((target) => ({
+      ...target,
+      limits: unlimited,
+      activeSessions: 1,
+      activeSandboxes: 1,
+      windows: null,
+    })),
   };
 }

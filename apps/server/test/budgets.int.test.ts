@@ -33,6 +33,8 @@ import {
 const limits: BudgetLimits = {
   monthlyTokens: null,
   monthlyUsd: null,
+  dailyTokens: null,
+  dailyUsd: null,
   softPercent: 80,
   concurrentSessions: null,
   concurrentSandboxes: null,

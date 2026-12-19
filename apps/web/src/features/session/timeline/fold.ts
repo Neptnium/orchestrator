@@ -840,7 +840,7 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
           fatal: false,
           message:
             event.payload.reason === 'budget_exhausted'
-              ? 'Queued message cancelled because a monthly usage budget was reached.'
+              ? 'Queued message cancelled because a usage limit was reached.'
               : 'Could not verify the usage budget. Send the message again to retry.',
         });
       }

@@ -395,6 +395,47 @@ describe('relaying', () => {
     });
   });
 
+  it('checks project-less sessions without applying project-based budgets to them', async () => {
+    const me = await test.api.json<Me>('GET', '/api/auth/me');
+    const usagePath = budgetUsagePath(me.currentOrganization?.id ?? '');
+    const configured = await test.api.request('PUT', `${usagePath}/limits/member/${me.id}`, {
+      monthlyTokens: 1,
+      monthlyUsd: null,
+      softPercent: 80,
+      concurrentSessions: null,
+      concurrentSandboxes: null,
+    });
+    expect(configured.status).toBe(204);
+    // The member is over that budget in the organization's projects.
+    await sql`
+      insert into budget_usage_daily
+        (day, organization_id, project_id, user_id, input_tokens, output_tokens, turns, requests)
+      values ((now() at time zone 'UTC')::date, ${me.currentOrganization?.id ?? null}, null,
+        ${me.id}, 10, 0, 1, 0)
+    `.execute(test.db);
+    // No project and the server's key: no organization's limits apply.
+    const { token } = await gatewaySession('claude-code');
+    const body = { model: 'solo', stream: true, max_tokens: 64, messages: [] };
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const accepted = await gateway('/anthropic/v1/messages', token, body);
+        expect(accepted.status).toBe(200);
+        await accepted.text();
+      }
+    } finally {
+      // The server is shared by the file: remove the budget and the seeded usage.
+      await test.api.request('PUT', `${usagePath}/limits/member/${me.id}`, {
+        monthlyTokens: null,
+        monthlyUsd: null,
+        softPercent: 80,
+        concurrentSessions: null,
+        concurrentSandboxes: null,
+      });
+      await sql`delete from budget_usage_daily where user_id = ${me.id} and project_id is null
+        and input_tokens = 10 and turns = 1`.execute(test.db);
+    }
+  });
+
   it('streams an Anthropic answer as it comes, with the key in place of the token', async () => {
     const { session, token } = await gatewaySession('claude-code');
     const requestBody = { model: 'hold', stream: true, max_tokens: 64, messages: [] };
@@ -1279,6 +1320,78 @@ describe('regional model routing', () => {
     expect(redirect.headers.get('location')).toBeNull();
     expect(targets).toHaveLength(2);
     expect(fake.requests[1]?.headers['x-api-key']).toBe(ANTHROPIC_ALIAS_KEY);
+  });
+
+  it('checks the limits of the credential a request bills, after a route switch', async () => {
+    await providerFakes();
+    const account = await test.api.json<AgentAccount>('POST', '/api/agent-accounts', {
+      agent: 'claude-code',
+      secret: ACCOUNT_KEY,
+    });
+    modelAccountId = account.id;
+    const originalUpstreams = test.config.modelGateway.upstreams;
+    test.config.modelGateway.upstreams = {
+      ...originalUpstreams,
+      anthropic: 'https://anthropic.example.com/relay',
+    };
+    restore.push(() => {
+      test.config.modelGateway.upstreams = originalUpstreams;
+    });
+    const route = {
+      provider: 'anthropic' as const,
+      baseUrl: 'https://anthropic.example.com/relay',
+      regions: [],
+      modelMap: {},
+    };
+    await configure({ ...defaults, anthropic: route });
+    const project = await createProject(test.api);
+    const organizationId = project.organizationId ?? '';
+    const { session, token } = await gatewaySession('claude-code', CAPABILITIES, project.id);
+    const prompt = () =>
+      test.api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'Continue' });
+    // The session's saved key is over its daily limit.
+    const limited = await test.api.request(
+      'PUT',
+      `${budgetUsagePath(organizationId)}/limits/agent_account/${account.id}`,
+      {
+        monthlyTokens: null,
+        monthlyUsd: null,
+        dailyTokens: 1,
+        dailyUsd: null,
+        softPercent: 80,
+        concurrentSessions: null,
+        concurrentSandboxes: null,
+      },
+    );
+    expect(limited.status).toBe(204);
+    await sql`
+      insert into usage_facts (bucket, source, organization_id, user_id, account_id,
+        input_tokens, requests, last_at)
+      values (now(), 'request', ${organizationId}, ${adminId}, ${account.id}, 10, 1, now())
+    `.execute(test.db);
+    const body = { model: 'requested', stream: true };
+    const refused = await gateway('/anthropic/v1/messages', token, body);
+    expect(refused.status).toBe(429);
+    const error = ModelGatewayAnthropicErrorSchema.parse(await refused.json());
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    // The limit, its window and its reset, never the billed key's name.
+    expect(error).toMatchObject({
+      code: 'budget_exhausted',
+      error: {
+        message: `The agent account daily token limit (1) has been reached. It resets at ${tomorrow} 00:00 UTC.`,
+      },
+    });
+    expect(JSON.stringify(error)).not.toContain(account.label);
+    expect((await prompt()).status).toBe(429);
+
+    // The route now bills an operator credential: the saved key's limit no longer applies.
+    await configure({ ...defaults, anthropic: { ...route, credentialAlias: 'EXAMPLE' } });
+    // Prompt admission (and the runner's, which shares it) follows the route too.
+    expect((await prompt()).status).toBe(202);
+    const accepted = await gateway('/anthropic/v1/messages', token, body);
+    expect(accepted.status).toBe(200);
+    await accepted.text();
+    await sql`delete from usage_facts where account_id = ${account.id}`.execute(test.db);
   });
 
   it('refuses to send a personal API key to an admin-configured base URL', async () => {
