@@ -14,13 +14,16 @@ import { Button } from '../../ui/Button';
 import { CountBadge } from '../../ui/CountBadge';
 import { cx } from '../../ui/cx';
 import { Icon, type IconName } from '../../ui/Icon';
+import { IconButton } from '../../ui/IconButton';
 import { Spinner } from '../../ui/Spinner';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
+import { groupNotifications, type NotificationGroup } from './fold';
 import { PushSettings } from './PushSettings';
 import { useNotifications } from './store';
 
 const icons = {
   needs_input: 'message',
+  worker_finished: 'double-check',
   review_completed: 'double-check',
   ci_failed: 'circle-x',
   pr_opened: 'pull-request',
@@ -223,6 +226,115 @@ function NotificationRow({
   );
 }
 
+function SessionGroup({
+  group,
+  now,
+  clearing,
+  onRead,
+  onReadGroup,
+  onClearGroup,
+}: {
+  group: NotificationGroup;
+  now: number;
+  clearing: boolean;
+  onRead: (notification: Notification) => void;
+  onReadGroup: () => void;
+  onClearGroup: () => void;
+}) {
+  const panel = useId();
+  const [expanded, setExpanded] = useState(false);
+  const { latest, rows, unreadCount, total } = group;
+  const age = formatAge(latest.createdAt, now);
+  const label = latest.context ?? latest.title;
+  return (
+    <li className="rounded-control bg-badge/50">
+      <div className="flex items-center gap-1 pr-1.5">
+        <button
+          type="button"
+          className="hov grid min-w-0 flex-1 grid-cols-[16px_minmax(0,1fr)_auto] items-start gap-x-2.5 rounded-control border-0 bg-transparent px-2.5 py-2 text-left text-ink focus-visible:outline-offset-[-2px]"
+          data-notification-row={latest.id}
+          aria-expanded={expanded}
+          aria-controls={panel}
+          onClick={() => {
+            setExpanded(!expanded);
+          }}
+        >
+          <Icon
+            name={icons[latest.type]}
+            size={16}
+            className={cx('mt-0.5', TONE_TEXT_CLASS[tone[NOTIFICATION_TYPE_TONES[latest.type]]])}
+          />
+          <span className="min-w-0">
+            <span
+              className={cx('block truncate text-[13px]/5', unreadCount > 0 && 'font-medium')}
+              title={latest.title}
+            >
+              {latest.title}
+            </span>
+            {latest.context !== null && (
+              <span className="block truncate text-secondary text-ink-3" title={latest.context}>
+                {latest.context}
+              </span>
+            )}
+          </span>
+          <span className="flex items-center gap-1.5">
+            <time
+              dateTime={latest.createdAt}
+              className="num whitespace-nowrap text-secondary text-ink-3"
+            >
+              {age === 'now' ? 'now' : `${age} ago`}
+            </time>
+            {unreadCount > 0 && (
+              <span aria-label={`${unreadCount} unread`} className="num text-secondary text-blue">
+                {unreadCount}
+              </span>
+            )}
+            <Icon
+              name={expanded ? 'chevron-down' : 'chevron-right'}
+              size={12}
+              className="text-ink-3"
+            />
+          </span>
+        </button>
+        <IconButton
+          icon="double-check"
+          iconSize={14}
+          label={`Mark session notifications as read for ${label}`}
+          className="size-7! mobile:size-10!"
+          disabled={unreadCount === 0 || clearing}
+          onClick={onReadGroup}
+        />
+        <IconButton
+          icon="trash"
+          iconSize={14}
+          label={`Clear session notifications for ${label}`}
+          className="size-7! mobile:size-10!"
+          disabled={clearing}
+          onClick={onClearGroup}
+        />
+      </div>
+      <ul id={panel} hidden={!expanded} className="m-0 list-none pb-1 pl-3">
+        {expanded &&
+          rows.map((notification) => (
+            <NotificationRow
+              key={notification.id}
+              notification={notification}
+              now={now}
+              onSelect={() => {
+                onRead(notification);
+              }}
+            />
+          ))}
+        {expanded && total > rows.length && (
+          <li className="px-3 py-1 text-secondary text-ink-3">
+            Showing {rows.length} of {total} notices
+          </li>
+        )}
+      </ul>
+    </li>
+  );
+}
+
 /**
  * The notifications panel shared by the desktop popover and the phone sheet.
  *
@@ -239,15 +351,30 @@ export function NotificationListView({
   const now = useNow(60_000);
   const { state, centre } = useNotifications();
   const { list, error, loading, unavailable, paging, clearing } = state;
+  const groups = list === null ? [] : groupNotifications(list);
+  const select = (notification: Notification): void => {
+    if (notification.readAt === null) void centre.read({ ids: [notification.id] });
+    close();
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-notification-panel>
-      <div className="flex shrink-0 items-center gap-2.5 border-b border-line px-[18px] py-3.5 mobile:py-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-[18px] py-3.5 mobile:px-3 mobile:py-2">
         <Icon name="bell" className="shrink-0 text-ink-2" />
         <h2 className="m-0 text-[15px]/[22px] font-semibold">Notifications</h2>
         {list !== null && <CountBadge count={list.total} variant="mono" />}
         <Button
           className="ml-auto h-7! rounded-chip! px-2! mobile:h-10!"
+          disabled={list === null || list.unreadCount === 0 || clearing}
+          onClick={() => {
+            listRef.current?.focus();
+            void centre.read({ all: true });
+          }}
+        >
+          Mark all read
+        </Button>
+        <Button
+          className="h-7! rounded-chip! px-2! mobile:h-10!"
           disabled={list === null || list.total === 0 || clearing}
           onClick={() => {
             listRef.current?.focus();
@@ -302,19 +429,37 @@ export function NotificationListView({
             No notifications yet.
           </div>
         )}
-        {list !== null && list.notifications.length > 0 && (
-          <ul className="m-0 list-none p-0">
-            {list.notifications.map((notification) => (
-              <NotificationRow
-                key={notification.id}
-                notification={notification}
-                now={now}
-                onSelect={() => {
-                  void centre.read(notification);
-                  close();
-                }}
-              />
-            ))}
+        {groups.length > 0 && (
+          <ul className="m-0 grid list-none gap-1 px-2 py-1">
+            {groups.map((group) => {
+              const { sessionId } = group;
+              return sessionId === null ? (
+                <NotificationRow
+                  key={group.key}
+                  notification={group.latest}
+                  now={now}
+                  onSelect={() => {
+                    select(group.latest);
+                  }}
+                />
+              ) : (
+                <SessionGroup
+                  key={group.key}
+                  group={group}
+                  now={now}
+                  clearing={clearing}
+                  onRead={select}
+                  onReadGroup={() => {
+                    listRef.current?.focus();
+                    void centre.read({ sessionId });
+                  }}
+                  onClearGroup={() => {
+                    listRef.current?.focus();
+                    void centre.clear(sessionId);
+                  }}
+                />
+              );
+            })}
           </ul>
         )}
         {list?.hasMore === true && (

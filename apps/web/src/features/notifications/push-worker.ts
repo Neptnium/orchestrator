@@ -12,9 +12,7 @@ import {
 import { pushOwner, withPushLock } from './push-owner';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
-const navigator = worker.navigator as WorkerNavigator & {
-  userAgentData?: { brands: readonly { brand: string }[] };
-};
+const navigator = worker.navigator;
 
 interface ClientState {
   path: string | null;
@@ -75,10 +73,7 @@ async function deliver(payload: unknown): Promise<void> {
   const foreground = isSessionVisible(message.sessionId, states);
   const badge = updateAppBadge(navigator, message.unreadCount);
 
-  // Chromium exempts visible tabs. WebKit requires a displayed notification
-  // and can revoke subscriptions after silent pushes, so request quiet display
-  // whenever the visible-tab exemption is unknown.
-  if (foreground && navigator.userAgentData?.brands.some(({ brand }) => brand === 'Chromium')) {
+  if (foreground) {
     await badge;
     return;
   }
@@ -88,7 +83,6 @@ async function deliver(payload: unknown): Promise<void> {
     worker.registration.showNotification(message.title, {
       ...notification,
       data: { owner, sessionId: message.sessionId },
-      ...(foreground ? { silent: true } : {}),
     }),
   ]);
 }

@@ -1721,6 +1721,7 @@ pull request.
 | `GET /api/notifications?limit=&before=`                   | query: `NotificationListQuery`   | `NotificationList`, see "Notifications"                                     |
 | `POST /api/notifications/read`                            | `MarkNotificationsReadRequest`   | `NotificationCounts`                                                        |
 | `DELETE /api/notifications`                               |                                  | 204: "Clear all"                                                            |
+| `DELETE /api/notifications/groups/:sessionId`             |                                  | 204: clears one session group                                               |
 | `GET /api/notifications/stream`                           |                                  | SSE, see "Notification stream"                                              |
 | `GET /api/push/public-key`                                |                                  | `WebPushPublicKey`                                                          |
 | `POST /api/push/subscriptions`                            | `PushSubscriptionRequest`        | 201 `PushSubscriptionInfo`                                                  |
@@ -2545,6 +2546,7 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `GET /api/notifications`                                   | `personal`            | (own data)                         |
 | `POST /api/notifications/read`                             | `personal`            | (own data)                         |
 | `DELETE /api/notifications`                                | `personal`            | (own data)                         |
+| `DELETE /api/notifications/groups/:sessionId`              | `personal`            | (own data)                         |
 | `GET /api/notifications/stream`                            | `personal`            | (own data)                         |
 | `GET /api/push/public-key`                                 | `personal`            | (own data)                         |
 | `POST /api/push/subscriptions`                             | `personal`            | (own data)                         |
@@ -6112,6 +6114,31 @@ proxies from closing the stream.
 | -------------- | -------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `snapshot`     | `NotificationList` (the newest page)   | first, on every connection; again after a change to many at once (mark all read, clear all) |
 | `notification` | `{ notification, unreadCount, total }` | one notification was created or read; upsert by id                                          |
+
+### Session groups
+
+The web inbox folds the newest-first rows by `sessionId`. Rows with a null
+session stay independent. The bell still counts unread notices. When a list
+request includes `groupCounts=true`, its response includes counts
+(`unreadCount` and `total`) keyed by session ID across all pages. Stream
+frames include the same counts when the inbox spans more than one page.
+
+- `POST /api/notifications/read` also accepts `{ "sessionId": "…" }` as a
+  third selection. It marks that session's notices read across all pages.
+- `DELETE /api/notifications/groups/:sessionId` returns 204 after clearing
+  that session's notices from the caller's inbox.
+- A live `notification` frame can include `arrived`, and a live `snapshot`
+  can include `arrivals`, the IDs of newly raised unread notices in the
+  page. Connection snapshots do not signal arrivals.
+- A worker's `worker.report` with state `done` raises a `worker_finished`
+  notice, deduplicated by the report ID. A newer completion replaces the
+  worker's previous unread completion. A new review or CI failure marks
+  earlier unread notices for the same kind and pull request read. Permission
+  requests continue to use the existing `needs_input` path.
+- A visible tab on the destination session skips the toast and marks its
+  new notices read. Its permission requests remain unread. The service
+  worker skips native display when a focused client is already on that
+  session's live route.
 
 ### Web Push
 

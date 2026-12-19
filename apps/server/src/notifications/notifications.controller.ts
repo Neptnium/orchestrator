@@ -7,11 +7,13 @@ import {
   HttpCode,
   Inject,
   Post,
+  Param,
   Query,
   Req,
   Res,
 } from '@nestjs/common';
 import {
+  IdSchema,
   MarkNotificationsReadRequestSchema,
   type Me,
   type NotificationCounts,
@@ -41,8 +43,8 @@ export class NotificationsController {
    */
   @Get()
   list(@CurrentUser() user: Me, @Query() query: unknown): Promise<NotificationList> {
-    const { limit, before } = parseInput(NotificationListQuerySchema, query);
-    return this.notifications.list(user.id, limit, before);
+    const { limit, before, groupCounts } = parseInput(NotificationListQuerySchema, query);
+    return this.notifications.list(user.id, limit, before, groupCounts !== undefined);
   }
 
   /**
@@ -69,6 +71,18 @@ export class NotificationsController {
   @HttpCode(204)
   async clear(@CurrentUser() user: Me): Promise<void> {
     await this.notifications.clear(user.id);
+  }
+
+  /**
+   * Clears one session group from the caller's inbox.
+   * @param user - Authenticated user.
+   * @param sessionId - Session whose notices to clear.
+   */
+  @Delete('groups/:sessionId')
+  @BodylessMutation()
+  @HttpCode(204)
+  async clearGroup(@CurrentUser() user: Me, @Param('sessionId') sessionId: string): Promise<void> {
+    await this.notifications.clear(user.id, parseInput(IdSchema, sessionId));
   }
 
   /**

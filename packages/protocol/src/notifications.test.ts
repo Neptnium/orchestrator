@@ -67,6 +67,7 @@ describe('notifications', () => {
   it('have a colour for every notification type', () => {
     expect(NOTIFICATION_TYPES).toEqual([
       'needs_input',
+      'worker_finished',
       'review_completed',
       'ci_failed',
       'pr_opened',
@@ -77,6 +78,7 @@ describe('notifications', () => {
     ]);
     expect(NOTIFICATION_TYPE_TONES).toEqual({
       needs_input: 'attention',
+      worker_finished: 'success',
       review_completed: 'success',
       ci_failed: 'fixing',
       pr_opened: 'progress',
@@ -264,6 +266,12 @@ describe('listing and reading notifications', () => {
   it('mark some or all as read, never both and never neither', () => {
     expect(MarkNotificationsReadRequestSchema.parse({ ids: [ID] })).toEqual({ ids: [ID] });
     expect(MarkNotificationsReadRequestSchema.parse({ all: true })).toEqual({ all: true });
+    expect(MarkNotificationsReadRequestSchema.parse({ sessionId: SESSION })).toEqual({
+      sessionId: SESSION,
+    });
+    expect(
+      MarkNotificationsReadRequestSchema.safeParse({ ids: [ID], sessionId: SESSION }).success,
+    ).toBe(false);
     for (const invalid of [
       {},
       { ids: [] },

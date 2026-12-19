@@ -2,6 +2,7 @@ import {
   NOTIFICATION_SSE_EVENT_NAMES,
   NotificationFrameSchema,
   NotificationListSchema,
+  type MarkNotificationsReadRequest,
   type Notification,
   type NotificationList,
 } from '@app/protocol';
@@ -50,7 +51,9 @@ function createCentre() {
   let source: EventSource | undefined;
   let fallback: ReturnType<typeof setTimeout> | undefined;
   let refreshing = false;
-  let failedRead: Notification | undefined;
+  let failedRead: MarkNotificationsReadRequest | undefined;
+  let failedClear: string | undefined;
+  let onArrival: ((notification: Notification) => void) | undefined;
 
   const patch = (update: Partial<CentreState>): void => {
     state = { ...state, ...update };
@@ -82,7 +85,13 @@ function createCentre() {
       (event: MessageEvent<string>) => {
         if (source !== stream) return;
         const parsed = NotificationListSchema.safeParse(decode(event.data));
-        if (parsed.success) publish({ kind: 'snapshot', list: parsed.data });
+        if (!parsed.success) return;
+        const arrivals = new Set(parsed.data.arrivals);
+        const known = new Set(state.list?.notifications.map((row) => row.id));
+        publish({ kind: 'snapshot', list: parsed.data });
+        for (const row of parsed.data.notifications) {
+          if (arrivals.has(row.id) && !known.has(row.id) && row.readAt === null) onArrival?.(row);
+        }
       },
     );
     stream.addEventListener(
@@ -90,7 +99,11 @@ function createCentre() {
       (event: MessageEvent<string>) => {
         if (source !== stream) return;
         const parsed = NotificationFrameSchema.safeParse(decode(event.data));
-        if (parsed.success) publish({ kind: 'notification', frame: parsed.data });
+        if (!parsed.success) return;
+        const { notification, arrived } = parsed.data;
+        const known = state.list?.notifications.some((row) => row.id === notification.id);
+        publish({ kind: 'notification', frame: parsed.data });
+        if (arrived !== false && !known && notification.readAt === null) onArrival?.(notification);
       },
     );
     stream.addEventListener('error', () => {
@@ -156,45 +169,74 @@ function createCentre() {
     }
   }
 
-  async function read(notification: Notification): Promise<void> {
+  async function read(selection: MarkNotificationsReadRequest): Promise<void> {
     const signal = lifetime?.signal;
     const previous = state.list;
-    if (signal === undefined || notification.readAt !== null || state.clearing) return;
+    if (signal === undefined) return;
     try {
-      const counts = await markNotificationsRead({ ids: [notification.id] });
+      const counts = await markNotificationsRead(selection);
       if (signal.aborted) return;
-      if (state.list === previous) {
-        publish({
-          kind: 'notification',
-          frame: { ...counts, notification: { ...notification, readAt: new Date().toISOString() } },
-        });
-      } else if (
-        state.list?.notifications.some((row) => row.id === notification.id && row.readAt === null)
-      ) {
-        // A live update raced the response. A fresh list supplies counts and read state together.
+      if (state.list !== previous || previous === null) {
         void refresh();
+        return;
       }
+      const readAt = new Date().toISOString();
+      const groupCounts =
+        previous.groupCounts === undefined ? undefined : { ...previous.groupCounts };
+      const notifications = previous.notifications.map((row) => {
+        if (
+          row.readAt !== null ||
+          !(
+            selection.all === true ||
+            selection.sessionId === row.sessionId ||
+            selection.ids?.includes(row.id)
+          )
+        )
+          return row;
+        if (groupCounts !== undefined && row.sessionId !== null) {
+          const group = groupCounts[row.sessionId];
+          if (group !== undefined)
+            groupCounts[row.sessionId] = {
+              ...group,
+              unreadCount: Math.max(0, group.unreadCount - 1),
+            };
+        }
+        return { ...row, readAt };
+      });
+      if (groupCounts !== undefined) {
+        for (const [id, group] of Object.entries(groupCounts)) {
+          if (selection.all === true || selection.sessionId === id)
+            groupCounts[id] = { ...group, unreadCount: 0 };
+        }
+      }
+      patch({ list: { ...previous, ...counts, notifications, groupCounts } });
     } catch {
       if (!signal.aborted) {
-        failedRead = notification;
-        patch({ error: 'Could not mark the notification as read.', retry: 'read' });
+        failedRead = selection;
+        patch({ error: 'Could not mark notifications as read.', retry: 'read' });
       }
     }
   }
 
-  async function clear(): Promise<void> {
+  async function clear(sessionId?: string): Promise<void> {
     const signal = lifetime?.signal;
     const previous = state.list;
     if (signal === undefined || state.clearing) return;
     patch({ clearing: true, error: null });
     try {
-      await clearNotifications();
+      await clearNotifications(sessionId);
       if (signal.aborted) return;
-      if (state.list === previous) publish({ kind: 'cleared' });
-      else if (state.list?.total !== 0) void refresh();
-      patch({ announcement: 'Notifications cleared.' });
+      if (sessionId === undefined && state.list === previous) publish({ kind: 'cleared' });
+      else if (sessionId !== undefined || state.list?.total !== 0) await refresh();
+      patch({
+        announcement:
+          sessionId === undefined ? 'Notifications cleared.' : 'Session notifications cleared.',
+      });
     } catch {
-      if (!signal.aborted) patch({ error: 'Could not clear notifications.', retry: 'clear' });
+      if (!signal.aborted) {
+        failedClear = sessionId;
+        patch({ error: 'Could not clear notifications.', retry: 'clear' });
+      }
     } finally {
       if (!signal.aborted) patch({ clearing: false });
     }
@@ -208,7 +250,8 @@ function createCentre() {
         listeners.delete(listener);
       };
     },
-    start() {
+    start(arrive: (notification: Notification) => void) {
+      onArrival = arrive;
       lifetime = new AbortController();
       void refresh();
       return () => {
@@ -219,6 +262,8 @@ function createCentre() {
         clearTimeout(fallback);
         refreshing = false;
         failedRead = undefined;
+        failedClear = undefined;
+        onArrival = undefined;
         state = INITIAL_STATE;
       };
     },
@@ -237,7 +282,7 @@ function createCentre() {
           void more();
           break;
         case 'clear':
-          void clear();
+          void clear(failedClear);
           break;
         case 'refresh':
           void refresh();

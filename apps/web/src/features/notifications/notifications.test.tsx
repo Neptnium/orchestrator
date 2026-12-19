@@ -11,7 +11,7 @@ import {
   needsInputNotification,
   reviewNotification,
 } from '../../../test/fixtures/v2/notifications/fixtures';
-import { error, json } from '../../../test/fixtures/v2/responses';
+import { error, json, noContent } from '../../../test/fixtures/v2/responses';
 import { project } from '../../../test/fixtures/v2/shared/project';
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions';
 import { NOTIFICATION_STREAM } from './api';
@@ -34,6 +34,15 @@ function bell(): HTMLButtonElement {
 /** Finds the notification overlay when open. */
 function dialog(): HTMLElement | null {
   return document.querySelector('[role="dialog"][aria-label="Notifications"]');
+}
+
+function expandGroup(id: string): HTMLButtonElement {
+  const summary = document.querySelector<HTMLButtonElement>(
+    `button[data-notification-row="${id}"]`,
+  );
+  if (summary === null) throw new Error('Missing notification group');
+  click(summary);
+  return summary;
 }
 
 describe('notification centre', () => {
@@ -69,8 +78,9 @@ describe('notification centre', () => {
     const stream = app.eventStreams[NOTIFICATION_STREAM];
     expect(stream).toBeDefined();
     click(bell());
+    expandGroup(needsInputNotification.id);
     const row = document.querySelector<HTMLAnchorElement>(
-      `[data-notification-row="${needsInputNotification.id}"]`,
+      `a[data-notification-row="${needsInputNotification.id}"]`,
     );
     expect(row?.getAttribute('href')).toBe(fixtureSessionPath('toy-debug-port'));
     if (row === null) throw new Error('The worker row is missing');
@@ -104,6 +114,7 @@ describe('notification centre', () => {
         mock: { notifications: 'long' },
       });
       click(bell());
+      expandGroup(needsInputNotification.id);
       const expand = button('Show full text');
       expect(expand.getAttribute('aria-expanded')).toBe('false');
       click(expand);
@@ -123,12 +134,154 @@ describe('notification centre', () => {
   it('uses the pull request URL in a new tab', async () => {
     await renderApp({ route });
     click(bell());
+    expandGroup(reviewNotification.id);
     const row = document.querySelector<HTMLAnchorElement>(
-      `[data-notification-row="${reviewNotification.id}"]`,
+      `a[data-notification-row="${reviewNotification.id}"]`,
     );
     expect(row?.getAttribute('href')).toBe(reviewNotification.pullRequest?.url);
     expect(row?.getAttribute('target')).toBe('_blank');
     expect(row?.getAttribute('rel')).toContain('noopener');
+  });
+
+  it('groups notices by session, expands older notices, and leaves standalone notices separate', async () => {
+    const standalone = initialNotifications.notifications.slice(3, 5).map((notification) => ({
+      ...notification,
+      sessionId: null,
+    }));
+    const rows = [
+      ...initialNotifications.notifications.slice(0, 3),
+      ...standalone,
+      ...initialNotifications.notifications.slice(5),
+    ];
+    const { eventStreams } = await renderApp({ route });
+    act(() =>
+      eventStreams[NOTIFICATION_STREAM]?.send(
+        'snapshot',
+        NotificationListSchema.parse({
+          ...initialNotifications,
+          notifications: rows,
+        }),
+      ),
+    );
+    click(bell());
+    expect(dialog()?.querySelectorAll('[data-notification-row]')).toHaveLength(8);
+    const summary = expandGroup(reviewNotification.id);
+    expect(summary.getAttribute('aria-expanded')).toBe('true');
+    const children = document.getElementById(summary.getAttribute('aria-controls')!);
+    expect(children?.querySelectorAll('a')).toHaveLength(2);
+    expect(children?.textContent).toContain('PR #94 opened');
+    click(summary);
+    expect(children?.hidden).toBe(true);
+    expect(dialog()?.querySelectorAll('a[data-notification-row]')).toHaveLength(2);
+  });
+
+  it('reads one group, marks the whole inbox read, and clears one group', async () => {
+    const sessionId = reviewNotification.sessionId;
+    const clearPath = `/api/notifications/groups/${sessionId}`;
+    const notifications = initialNotifications.notifications.filter(
+      (row) => row.sessionId !== sessionId,
+    );
+    let cleared = false;
+    const { requests } = await renderApp({
+      route,
+      respond: ({ pathname, method, body }) => {
+        if (
+          pathname === '/api/notifications/read' &&
+          method === 'POST' &&
+          'sessionId' in (body as object)
+        ) {
+          return json(200, { total: 10, unreadCount: 1 });
+        }
+        if (pathname === clearPath && method === 'DELETE') {
+          cleared = true;
+          return noContent();
+        }
+        if (pathname === '/api/notifications' && method === 'GET' && cleared) {
+          return json(200, {
+            notifications: notifications.map((row) => ({
+              ...row,
+              readAt: row.createdAt,
+            })),
+            total: notifications.length,
+            unreadCount: 0,
+            hasMore: false,
+          });
+        }
+        return undefined;
+      },
+    });
+    click(bell());
+    click(button(`Mark session notifications as read for ${reviewNotification.context}`));
+    await waitFor(() => bell().getAttribute('aria-label') === 'Notifications, 1 unread');
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/notifications/read',
+      body: { sessionId },
+    });
+    click(button('Mark all read'));
+    await waitFor(() => bell().getAttribute('aria-label') === 'Notifications');
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/notifications/read',
+      body: { all: true },
+    });
+    click(button(`Clear session notifications for ${reviewNotification.context}`));
+    await waitFor(() => !hasText(reviewNotification.title));
+    expect(requests).toContainEqual({ method: 'DELETE', path: clearPath, body: {} });
+    expect(hasText(needsInputNotification.title)).toBe(true);
+  });
+
+  it('suppresses same-session toasts, auto-reads completion and leaves permission requests unread', async () => {
+    const { eventStreams, requests } = await renderApp({
+      route: fixtureSessionPath('toy-debug-port'),
+    });
+    const stream = eventStreams[NOTIFICATION_STREAM];
+    const completion = {
+      ...incoming.notification,
+      sessionId: needsInputNotification.sessionId,
+      type: 'worker_finished',
+      title: 'Worker finished',
+    };
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      act(() => stream?.send('notification', { ...incoming, notification: completion }));
+      await waitFor(() =>
+        requests.some(
+          ({ path, body }) =>
+            path === '/api/notifications/read' &&
+            JSON.stringify(body) === JSON.stringify({ ids: [completion.id] }),
+        ),
+      );
+      expect(document.querySelector('[aria-label="New notification"]')).toBeNull();
+      await waitFor(() => bell().getAttribute('aria-label') === 'Notifications, 2 unread');
+
+      const permission = { ...needsInputNotification, id: '0000000d-0000-4000-8000-0000000000ff' };
+      act(() =>
+        stream?.send('notification', {
+          ...incoming,
+          total: incoming.total + 1,
+          notification: permission,
+        }),
+      );
+      expect(document.querySelector('[aria-label="New notification"]')).toBeNull();
+      expect(requests.filter(({ path }) => path === '/api/notifications/read')).toHaveLength(1);
+      click(bell());
+      expandGroup(completion.id);
+      expect(
+        dialog()?.querySelector(`a[data-notification-row="${permission.id}"]`)?.textContent,
+      ).toContain('Unread.');
+      expect(bell().getAttribute('aria-label')).toBe('Notifications, 3 unread');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('shows a live toast for a different session', async () => {
+    const { eventStreams } = await renderApp({ route });
+    act(() => eventStreams[NOTIFICATION_STREAM]?.send('notification', incoming));
+    expect(document.querySelector('[aria-label="New notification"]')?.textContent).toContain(
+      incoming.notification.title,
+    );
   });
 
   it('folds new and read frames, retains count during reconnect, then replaces it from a snapshot', async () => {
@@ -206,7 +359,7 @@ describe('notification centre', () => {
     click(bell());
     expect(dialog()?.querySelectorAll('[data-notification-row]')).toHaveLength(3);
     click(button('Load older notifications'));
-    await waitFor(() => dialog()?.querySelectorAll('[data-notification-row]').length === 6);
+    await waitFor(() => dialog()?.querySelectorAll('[data-notification-row]').length === 5);
     expect(cursors).toEqual([initialNotifications.notifications[2]?.id]);
     const status = document.querySelector('[role="status"][aria-label="Notification updates"]');
     expect(status?.textContent).toBe('');
