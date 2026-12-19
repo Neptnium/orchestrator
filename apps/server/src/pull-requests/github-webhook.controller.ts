@@ -27,6 +27,7 @@ import { JobsService } from '../jobs/jobs.service.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import { SourceControlSecrets } from '../source-control/source-control-secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { TaskSyncService } from '../task-sync/task-sync.service.js';
 import { PullRequestSyncService } from './pull-request-sync.service.js';
 
 /** Path of the route that receives GitHub's webhook deliveries. */
@@ -83,6 +84,7 @@ export class GitHubWebhookController {
     @Inject(SourceControlSecrets) private readonly secrets: SourceControlSecrets,
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(DATABASE) private readonly db: Db,
+    @Inject(TaskSyncService) private readonly taskSync: TaskSyncService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('github-webhook');
@@ -189,6 +191,10 @@ export class GitHubWebhookController {
     if ((GITHUB_INSTALLATION_EVENTS as readonly string[]).includes(event)) {
       // A hint: the App's installations are read again, with its own JWT.
       await this.jobs.send('source_control.check', { connectionId });
+    } else if (event === 'issues') {
+      // A hint for Task Sync: one UPDATE that makes matching rules due. The
+      // issue is read again from GitHub later, never taken from the payload.
+      await this.taskSync.githubIssueHint(payload);
     } else {
       sessions = await this.sync.handleWebhook(event, payload);
     }

@@ -107,6 +107,8 @@ import { IssueDetailController } from './issue-trackers/issue-detail.controller.
 import { IssueDetailService } from './issue-trackers/issue-detail.service.js';
 import { IssueTrackersController } from './issue-trackers/issue-trackers.controller.js';
 import { IssueTrackersService } from './issue-trackers/issue-trackers.service.js';
+import { TaskSyncController } from './task-sync/task-sync.controller.js';
+import { TaskSyncService } from './task-sync/task-sync.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { OidcClient } from './sso/oidc-client.js';
 import { ScimController, ScimSettingsController } from './scim/scim.controller.js';
@@ -281,6 +283,7 @@ export class AppModule {
         ArtifactPublicationsController,
         ArtifactCommentsController,
         AutomationsController,
+        TaskSyncController,
         SessionsController,
         SessionPresenceController,
         SessionHandoffController,
@@ -387,6 +390,7 @@ export class AppModule {
         IssueTrackersService,
         IssueDetailService,
         IssueCommentDelivery,
+        TaskSyncService,
         SourceControlRegistry,
         SourceControlService,
         { provide: APP_GUARD, useClass: AuthGuard },

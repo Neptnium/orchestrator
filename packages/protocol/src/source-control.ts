@@ -1151,7 +1151,8 @@ export const GITHUB_APP_PERMISSIONS = {
 
 /**
  * Webhook events of a GitHub App created from the app: the ones that make
- * the pull request sync read again (docs/github.md, "Webhook"). Each needs
+ * the pull request sync read again, and `issues` for Task Sync and issue
+ * automations (docs/github.md, "Webhook"). Each needs
  * only a permission of {@link GITHUB_APP_PERMISSIONS}. GitHub sends the
  * `installation` and `installation_repositories` events to every App
  * whatever it subscribes to; the server uses them to refresh a connection.
@@ -1165,6 +1166,7 @@ export const GITHUB_APP_EVENTS = [
   'check_suite',
   'status',
   'push',
+  'issues',
 ] as const;
 
 /** Longest GitHub App name GitHub accepts, in characters (names are unique across GitHub). */

@@ -99,6 +99,7 @@ export * from './artifact-comments.js';
 export * from './presence.js';
 export * from './review-threads.js';
 export * from './share-links.js';
+export * from './task-sync.js';
 export * from './artifact-publications.js';
 export * from './sandbox-admin.js';
 export * from './kill-switch.js';

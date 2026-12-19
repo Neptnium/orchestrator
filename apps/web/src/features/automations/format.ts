@@ -43,6 +43,8 @@ export const eventLabels: Record<AutomationEventKind, string> = {
   'session.finished': 'Session finished',
   'session.failed': 'Session failed',
   'automation.run_failed': 'Automation run failed',
+  'issue.opened': 'Issue opened',
+  'issue.labeled': 'Issue labelled',
 };
 
 /** The events, grouped as the editor lists them. */
@@ -60,6 +62,7 @@ export const eventGroups: readonly { title: string; kinds: readonly AutomationEv
   },
   { title: 'Sessions', kinds: ['session.finished', 'session.failed'] },
   { title: 'Automations', kinds: ['automation.run_failed'] },
+  { title: 'Issues', kinds: ['issue.opened', 'issue.labeled'] },
 ];
 
 /**

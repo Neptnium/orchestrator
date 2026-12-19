@@ -661,6 +661,7 @@ describe('the GitHub App manifest flow', () => {
       check_suite: 'checks',
       status: 'statuses',
       push: 'contents',
+      issues: 'issues',
     };
     expect([...manifest.default_events].sort()).toEqual(Object.keys(needs).sort());
     for (const event of manifest.default_events) {
@@ -681,7 +682,7 @@ describe('the GitHub App manifest flow', () => {
     expect(GitHubAppManifestSchema.safeParse(writeChecks).success).toBe(false);
     expect(GitHubAppManifestSchema.safeParse({ ...manifest, public: true }).success).toBe(false);
     expect(
-      GitHubAppManifestSchema.safeParse({ ...manifest, default_events: ['issues'] }).success,
+      GitHubAppManifestSchema.safeParse({ ...manifest, default_events: ['deployment'] }).success,
     ).toBe(false);
   });
 

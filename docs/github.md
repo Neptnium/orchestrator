@@ -82,7 +82,7 @@ to `.github/workflows` either way. Merging a pull request that changes
 `.github/workflows/*` is the one exception: GitHub then also requires
 `Workflows: write` ("Merging pull requests" below). Events: pull requests, pull request
 reviews, review comments and review threads, check runs, check suites,
-statuses and pushes (`GITHUB_APP_EVENTS`), each covered by one of these
+statuses, pushes and issues (`GITHUB_APP_EVENTS`), each covered by one of these
 permissions; GitHub adds installation events to every App.
 
 **Several Apps.** Connect one App per account or organisation, or per GitHub
@@ -666,7 +666,13 @@ the App of the environment, set it up on GitHub: webhook URL
 `https://YOUR-HOST/api/webhooks/github`, content type `application/json`, the
 secret, and the events "Pull requests", "Pull request reviews", "Pull request
 review comments", "Pull request review threads", "Check runs", "Check
-suites", "Statuses" and "Pushes".
+suites", "Statuses", "Pushes" and "Issues".
+
+The "Issues" event makes [Task Sync](task-sync.md) rules due at once and
+starts `issue.opened` automations. An App created before it was added keeps
+working without it (Task Sync polls every rule), but has no `issue.opened`:
+enable it in the App's settings under **Permissions & events → Subscribe to
+events → Issues**. The Issues permission it needs is already requested.
 
 `installation` and `installation_repositories` deliveries (GitHub sends them
 to every App) make the server read the App's installations again, with the

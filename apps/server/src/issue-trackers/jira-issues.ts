@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   issueSummary,
   type IssueTrackerProvider,
+  type LabeledTrackerIssue,
   type TrackerIssue,
   type TrackerIssueDetail,
   TrackerRequestError,
@@ -30,6 +31,28 @@ const JiraIssue = z.object({
 });
 
 const JiraUser = z.object({ displayName: z.string() }).nullish();
+
+/**
+ * A label that may go between JQL quotes: the charset of Task Sync labels
+ * (letters, digits, spaces and `_ . : / -`), so no quote, backslash or
+ * operator can reach the query.
+ */
+const JQL_LABEL = /^[\p{L}\p{N} _.:/-]{1,64}$/u;
+
+const JiraTransitions = z.object({
+  transitions: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string(),
+      to: z
+        .object({
+          name: z.string(),
+          statusCategory: z.object({ key: z.string() }).nullish(),
+        })
+        .nullish(),
+    }),
+  ),
+});
 
 /** The fields of an issue its view shows besides the summary. */
 const JiraIssueDetail = z.object({
@@ -226,6 +249,47 @@ export function jiraIssues(config: {
         comments,
         commentCount: fields.comment?.total ?? null,
       } satisfies TrackerIssueDetail;
+    },
+    async listLabeled(label, signal) {
+      if (!JQL_LABEL.test(label)) throw new Error('Invalid label');
+      const response = await trackerJson(`${base}/search/jql`, auth, signal, {
+        method: 'POST',
+        body: {
+          jql: `project = "${config.projectKey}" AND labels = "${label}" AND statusCategory != Done ORDER BY updated DESC`,
+          fields: [...ISSUE_FIELDS, 'description', 'labels', 'assignee'],
+          maxResults: 50,
+        },
+      });
+      const listed: LabeledTrackerIssue[] = [];
+      for (const raw of z.object({ issues: z.array(z.unknown()) }).parse(response).issues) {
+        const issue = normalize(JiraIssue.parse(raw));
+        if (issue === null) continue;
+        const { fields } = JiraIssueDetail.parse(raw);
+        listed.push({
+          ...issue,
+          labels: fields.labels ?? [],
+          assignees: fields.assignee == null ? [] : [fields.assignee.displayName],
+        });
+      }
+      return listed;
+    },
+    async closeIssue(issueId, doneStatus, signal) {
+      if (!/^\d+$/.test(issueId)) throw new TrackerRequestError(404);
+      const endpoint = `${base}/issue/${encodeURIComponent(issueId)}/transitions`;
+      const { transitions } = JiraTransitions.parse(await trackerJson(endpoint, auth, signal));
+      const wanted = doneStatus?.toLowerCase() ?? null;
+      const transition =
+        wanted === null
+          ? transitions.find((entry) => entry.to?.statusCategory?.key === 'done')
+          : transitions.find(
+              (entry) =>
+                entry.to?.name.toLowerCase() === wanted || entry.name.toLowerCase() === wanted,
+            );
+      if (transition === undefined) throw new TrackerRequestError(409);
+      await trackerJson(endpoint, auth, signal, {
+        method: 'POST',
+        body: { transition: { id: transition.id } },
+      });
     },
     get(id, signal) {
       if (!/^\d+$/.test(id)) return Promise.resolve(null);
