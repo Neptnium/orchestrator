@@ -8313,8 +8313,8 @@ them suspend, wake or stop selected sandboxes. Schemas:
   covers `provisioning`, `starting`, `running` and `stopping`; `paused`
   covers `idle_stopping`, `sleeping`, `waking` and `wake_failed`; ended
   sandboxes are never listed. A project-less session's sandbox is listed under the
-  organization `coalesce(project organization, the session's
-  agent_account_organization_id)`; another account's project-less or
+  organization of its session's agent account
+  (`agent_account_organization_id`); another account's project-less or
   orchestrator session shows as `Private session`. Rows (at most 1000, newest
   first) carry the oldest live session (title, branch, driver, approval
   mode, owner), the repository, the location (`<provider>:<host>`: the
