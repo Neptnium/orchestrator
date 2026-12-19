@@ -105,6 +105,58 @@ describe('orch-merge', () => {
     );
   });
 
+  it('after a lost answer, asks again with the same key until the merge it started ends', async () => {
+    const merged = {
+      outcome: 'merged',
+      message: 'The pull request was merged.',
+      code: null,
+      requestId: null,
+      sha: 'b'.repeat(40),
+    } satisfies RunnerMergeOutcome;
+    const running = {
+      outcome: 'refused',
+      message: 'A merge started by this command is still running.',
+      code: 'merge_in_progress',
+      requestId: null,
+      sha: null,
+    } satisfies RunnerMergeOutcome;
+    const fetchMock = vi
+      .fn<(url: string | URL | Request, options?: RequestInit) => Promise<Response>>()
+      // The request reached the server, the answer did not come back.
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(Response.json(running))
+      .mockResolvedValueOnce(Response.json(merged));
+    const answer = await runMergeTool(
+      endpoint,
+      sessionId,
+      {},
+      new AbortController().signal,
+      fetchMock,
+      () => Promise.resolve(),
+    );
+    expect(answer.exitCode).toBe(0);
+    expect(answer.stdout).toContain('merged: The pull request was merged.');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const bodies = new Set(fetchMock.mock.calls.map(([, options]) => options?.body as string));
+    expect(bodies.size).toBe(1);
+  });
+
+  it('says the outcome is unknown when the server cannot be reached again', async () => {
+    const fetchMock = vi
+      .fn<(url: string | URL | Request, options?: RequestInit) => Promise<Response>>()
+      .mockRejectedValue(new TypeError('fetch failed'));
+    const answer = await runMergeTool(
+      endpoint,
+      sessionId,
+      {},
+      new AbortController().signal,
+      fetchMock,
+      () => Promise.resolve(),
+    );
+    expect(answer.exitCode).toBe(1);
+    expect(answer.stderr).toContain('could not tell whether the merge happened');
+  });
+
   it('repeats only a command that never reached the server, with the same key', async () => {
     const fetchMock = vi
       .fn<(url: string | URL | Request, options?: RequestInit) => Promise<Response>>()

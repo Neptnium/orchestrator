@@ -396,6 +396,8 @@ export type ProjectMergeSettingsPatch = z.infer<typeof ProjectMergeSettingsPatch
  *   permission (see docs/github.md, "Merging").
  * - `agent_merges_off`: the project does not let the agent merge.
  * - `request_closed`: the merge request was already decided or expired.
+ * - `merge_in_progress`: a merge of this pull request (or by this agent
+ *   command) is running; ask again in a moment.
  * - `host_unavailable`: the git host did not answer.
  */
 export const MERGE_ERROR_CODES = [
@@ -411,6 +413,7 @@ export const MERGE_ERROR_CODES = [
   'host_forbidden',
   'agent_merges_off',
   'request_closed',
+  'merge_in_progress',
   'host_unavailable',
 ] as const;
 
@@ -434,6 +437,7 @@ export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> =
   host_forbidden: 403,
   agent_merges_off: 403,
   request_closed: 409,
+  merge_in_progress: 409,
   host_unavailable: 502,
 };
 
@@ -547,6 +551,8 @@ export type MergeRequest = z.infer<typeof MergeRequestSchema>;
 export const CreateMergeRequestSchema = z.strictObject({
   method: MergeMethodSchema,
   expectedHeadSha: GitShaSchema,
+  /** The pull request the reader saw; the request is for it and this head only. */
+  pullRequestNumber: z.int().min(1),
   note: z.string().trim().max(MAX_MERGE_REQUEST_NOTE_LENGTH).optional(),
 });
 

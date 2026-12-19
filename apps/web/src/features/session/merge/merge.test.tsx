@@ -148,6 +148,7 @@ describe('MergeControl', () => {
     expect(JSON.parse(post?.[1]?.body as string) as unknown).toEqual({
       method: 'squash',
       expectedHeadSha: mergeablePullRequest.head.sha,
+      pullRequestNumber: mergeablePullRequest.number,
       note: 'Ready from my side.',
     });
   });
@@ -159,6 +160,19 @@ describe('MergeControl', () => {
     );
     await waitFor(() => (container.textContent.includes('Merge requested') ? true : null));
     expect(button('Merge requested').disabled).toBe(true);
+  });
+
+  it('offers a new request when the pending one is for another pull request', async () => {
+    stubFetch(mergeOptions.reader);
+    const otherPull: SessionDetail = {
+      ...mergeSession,
+      mergeRequests: (mergeSession.mergeRequests ?? []).map((request) => ({
+        ...request,
+        pullRequestNumber: request.pullRequestNumber + 1,
+      })),
+    };
+    show(<MergeControl session={otherPull} pullRequest={mergeablePullRequest} />);
+    await waitFor(() => button('Request merge'));
   });
 
   it('draws nothing for a merged pull request', () => {

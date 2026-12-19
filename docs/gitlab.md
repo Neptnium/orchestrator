@@ -292,6 +292,13 @@ rules both hosts share: only the expected head, never retried).
   `rebase_merge` (both make a merge commit) and `rebase` for `ff` (linear
   history), unless the squash option is `always`. A method outside that list
   is refused before GitLab is asked (`method_not_allowed`).
+- **Agent merges with "Require an approved review".** GitLab's approvals
+  and reviewer states name no commit, so the server cannot tell whether an
+  approval covers the head it would merge (GitLab may keep approvals across
+  pushes, depending on the project's settings). They never satisfy the
+  requirement; a built-in review that approved the head does, and the
+  refusal says so. A reviewer whose current state is "requested changes"
+  blocks the agent's merge.
 
 | GitLab answered                                                   | Refusal         |
 | ----------------------------------------------------------------- | --------------- |

@@ -1047,6 +1047,7 @@ export class PullRequestSyncService {
         .execute();
       // A merge request is for one head of an open pull request.
       const expired = await expireMergeRequests(tx, session.id, {
+        number,
         headSha: copy.head_sha,
         state: snapshot.pull.state,
       });

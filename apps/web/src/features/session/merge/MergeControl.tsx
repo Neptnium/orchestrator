@@ -214,6 +214,7 @@ function RequestMergeButton({
       requestMerge(session.id, {
         method,
         expectedHeadSha: pullRequest.head.sha,
+        pullRequestNumber: pullRequest.number,
         ...(note.trim() === '' ? {} : { note: note.trim() }),
       }),
     onSuccess: () => {
@@ -223,7 +224,10 @@ function RequestMergeButton({
     },
   });
   const pending = (session.mergeRequests ?? []).some(
-    (candidate) => candidate.state === 'pending' && candidate.headSha === pullRequest.head.sha,
+    (candidate) =>
+      candidate.state === 'pending' &&
+      candidate.pullRequestNumber === pullRequest.number &&
+      candidate.headSha === pullRequest.head.sha,
   );
   if (pending) {
     return (

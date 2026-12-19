@@ -99,8 +99,26 @@ describe('headApproval', () => {
   it('needs an approval of the head itself', () => {
     expect(headApproval([review({})], HEAD)).toBe('approved');
     expect(headApproval([review({ commitSha: OLD })], HEAD)).toBe('missing');
-    expect(headApproval([review({ commitSha: null })], HEAD)).toBe('missing');
+    expect(headApproval([review({ commitSha: null })], HEAD)).toBe('unproven');
     expect(headApproval([], HEAD)).toBe('missing');
+  });
+
+  it("keeps a GitLab reviewer's request for changes, which has no submission time", () => {
+    const gitLabChanges = review({
+      id: 'reviewer:7',
+      state: 'changes_requested',
+      commitSha: null,
+      submittedAt: null,
+    });
+    const builtInApproval = review({ id: 'run', source: 'built_in', author: 'Fake' });
+    expect(headApproval([gitLabChanges, builtInApproval], HEAD)).toBe('changes_requested');
+  });
+
+  it('says when the host cannot prove which commit it approved (GitLab)', () => {
+    const gitLabApproval = review({ id: 'approval:7', commitSha: null });
+    expect(headApproval([gitLabApproval], HEAD)).toBe('unproven');
+    const builtInApproval = review({ id: 'run', source: 'built_in', author: 'Fake' });
+    expect(headApproval([gitLabApproval, builtInApproval], HEAD)).toBe('approved');
   });
 
   it('keeps the latest decision of each reviewer', () => {
