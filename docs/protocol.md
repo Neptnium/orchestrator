@@ -1041,6 +1041,27 @@ echoing its `requestId`: `result` is `{ status: "ok" }` or
 }
 ```
 
+`resources.usage`: the sandbox's own cgroup v2 usage, every 10 seconds
+(`RUNNER_RESOURCE_USAGE_INTERVAL_MS`), on a connection whose `welcome`
+carried `resourceUsage: true`. `cpuCores` is the average number of cores
+used since the previous sample (`usage_usec` of `cpu.stat`), `memoryBytes` is
+`memory.current`, the limits are `memory.max` and `cpu.max` (quota over
+period), null for `max`. A runner without a readable cgroup v2 hierarchy
+sends nothing; an older runner never sends it, and the admin screen then
+shows no live data. The server keeps only the latest sample per sandbox
+(table `sandbox_resource_usage`), stamped with its own clock, and drops a
+sample of a generation the sandbox has left. See "Admin sandboxes".
+
+```json
+{
+  "type": "resources.usage",
+  "cpuCores": 0.42,
+  "memoryBytes": 3328599654,
+  "memoryLimitBytes": 8589934592,
+  "cpuLimitCores": 2
+}
+```
+
 ### Server → runner
 
 `welcome`: answer to `hello`. `acked` gives the highest stored seq per session
@@ -1057,6 +1078,7 @@ is available. Pending
 commands from before recovery are rejected because
 the runner's receipts and runtime state are missing. If the reattach has
 been queued, a reconnect receives the same command until it is settled.
+`resourceUsage: true` asks the runner to send `resources.usage` samples.
 
 ```json
 {
@@ -8234,6 +8256,52 @@ existing live request is retried once the runner becomes available.
   command outbox or expose a retryable wake failure.
 
 See [Idle sandboxes](sandbox-idle.md) for the idle policy and operational behavior.
+
+## Admin sandboxes
+
+The settings page `/settings/sandboxes` lists every live sandbox of the
+organizations an administrator governs, with live CPU and memory, and lets
+them suspend, wake or stop selected sandboxes. Schemas:
+`packages/protocol/src/sandbox-admin.ts`.
+
+- `GET /api/admin/sandboxes?state=running|paused|all&location=&organizationId=`
+  (`sandboxes.read`, resolver `audit_filter`): the instance admin lists every
+  organization without `organizationId`; an organization admin lists the
+  current organization (another `organizationId` answers 404; no
+  organization or another role answers 403 `admin_required`). `running`
+  covers `provisioning`, `starting`, `running` and `stopping`; `paused`
+  covers `idle_stopping`, `sleeping`, `waking` and `wake_failed`; ended
+  sandboxes are never listed. Sandboxes of project-less sessions belong to
+  their creator alone and are never listed. Rows (at most 1000, newest
+  first) carry the oldest live session (title, branch, driver, approval
+  mode, owner), the repository, the location (`<provider>:<host>`: the
+  Docker engine or Kubernetes namespace), the granted CPU and memory, the
+  latest `resources.usage` sample while the compute runs, egress (the
+  server's mode, and in `restricted` mode the allowlist size: the
+  installation's rules, the project's allowed hosts within policy and the
+  repository host), isolation (container or pod, and the profile the current
+  policy selects), Docker access (always none) and the number of
+  environment variables served to the sandbox (never names or values). The
+  answer also has the counts per state, the locations with their running
+  count, and whether the provider answered a list call within 3 seconds.
+- `POST /api/organizations/:id/sandboxes/:sandboxId/sleep|wake|stop`
+  (`sandboxes.manage`, resolver `organization`), body `{}`, answer 204. The
+  sandbox must be a live sandbox of a project of that organization (else
+  404). `sleep` sends the idle path's `sandbox.sleep` barrier over every
+  live session at once (409 `busy` while a session is not ready or a command
+  is pending, `unsupported` without a connected runner announcing
+  `sandbox.sleep` or a workspace volume, `not_running` otherwise); the
+  runner still refuses a busy sandbox, which then returns to `running`.
+  `wake` records activity on the oldest live session, as an access would,
+  and the monitor wakes the sandbox within the usual quotas (409
+  `not_sleeping`). `stop` stops every live session as `POST
+/api/sessions/:id/stop` does (409 `not_running` when all are already
+  stopping). Each call is audited (`sandbox.sleep`, `sandbox.wake`,
+  `sandbox.stop`, target `sandbox`, metadata `via: admin`), refusals with
+  outcome `denied`.
+
+Resetting a sandbox to a clean image is not offered: the lifecycle keeps the
+workspace volume across sleep and wake and has no recreate-from-image step.
 
 ## Sandbox resource requests
 
