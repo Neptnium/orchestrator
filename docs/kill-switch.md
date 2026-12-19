@@ -51,7 +51,8 @@ Every refusal says "Stopped by <admin> at <time UTC>: <reason>" with `code`
 - Turn admission answers 409: the runner keeps the prompt in its queue and
   asks again, so nothing is lost and the prompt runs once agents resume and
   its sandbox wakes.
-- Session creation answers 429. Automation runs launch through session
+- Session creation answers 429, joins of a shared sandbox included
+  (`shareSandboxWithSessionId`). Automation runs launch through session
   creation, so scheduled, event and manual runs are recorded as failed with
   the same message; automation schedules themselves are left untouched.
 - Sandbox wakes are refused: the sandbox goes to `wake_failed` with the

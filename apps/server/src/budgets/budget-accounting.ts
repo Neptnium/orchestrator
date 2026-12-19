@@ -753,7 +753,7 @@ export async function checkQuotas(
   active = true,
 ): Promise<void> {
   if (organizationId !== null) await lockBudget(tx, organizationId);
-  if (operation === 'create' || operation === 'wake') await assertAgentsAllowed(tx, organizationId);
+  if (operation !== 'transfer') await assertAgentsAllowed(tx, organizationId);
   const transfers = operation === 'transfer';
   const allocatesSandbox = operation !== 'join' && active;
   if (!transfers && allocatesSandbox) {
