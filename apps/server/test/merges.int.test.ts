@@ -1146,4 +1146,71 @@ describe('merging pull requests', () => {
         .execute();
     }
   });
+
+  /** The requester's notifications about a request, by type. */
+  async function requesterNotifications(userId: string, requestId: string) {
+    return db
+      .selectFrom('notifications')
+      .select(['type', 'title', 'description'])
+      .where('user_id', '=', userId)
+      .where('dedupe_key', '=', requestId)
+      .where('type', 'in', ['merge_request_declined', 'merge_request_merged'])
+      .execute();
+  }
+
+  it('tells the person who asked that the merge was declined, with the reason, or merged', async () => {
+    const { session, pull } = await withPullRequest('requester hears back');
+    const ask = () =>
+      guest.api.json<MergeRequest>('POST', `/api/sessions/${session.id}/merge-requests`, {
+        method: 'squash',
+        expectedHeadSha: pull.head.sha,
+        pullRequestNumber: pull.number,
+      });
+    const declined = await ask();
+    await approver.api.json('POST', `/api/sessions/${session.id}/merge-requests/${declined.id}`, {
+      decision: 'decline',
+      reason: 'Wait for the e2e run.',
+    });
+    expect(await requesterNotifications(guest.id, declined.id)).toEqual([
+      {
+        type: 'merge_request_declined',
+        title: `Merge request declined for PR #${String(pull.number)}`,
+        description: 'Approver owner declined it: Wait for the e2e run.',
+      },
+    ]);
+
+    const approved = await ask();
+    await approver.api.json('POST', `/api/sessions/${session.id}/merge-requests/${approved.id}`, {
+      decision: 'approve',
+    });
+    expect(pull.merged).toBe(true);
+    expect(await requesterNotifications(guest.id, approved.id)).toEqual([
+      {
+        type: 'merge_request_merged',
+        title: `PR #${String(pull.number)} merged`,
+        description: 'Approver owner approved your merge request.',
+      },
+    ]);
+  });
+
+  it("does not notify anyone of a decision on the agent's request", async () => {
+    await setAgentMerges({ agentMerges: 'ask' });
+    try {
+      const { session } = await withPullRequest('agent hears nothing');
+      const asked = await runnerMerge(session);
+      await owner.json('POST', `/api/sessions/${session.id}/merge-requests/${asked.requestId}`, {
+        decision: 'decline',
+        reason: 'Not this one.',
+      });
+      const sent = await db
+        .selectFrom('notifications')
+        .select('user_id')
+        .where('dedupe_key', '=', asked.requestId ?? '')
+        .where('type', 'in', ['merge_request_declined', 'merge_request_merged'])
+        .execute();
+      expect(sent).toEqual([]);
+    } finally {
+      await setAgentMerges({ agentMerges: 'off' });
+    }
+  });
 });

@@ -1,5 +1,6 @@
 import type { Shot, ShotGroup } from '../../../../scripts/shots';
 import { organizationAccount } from '../../../../test/fixtures/v2/organizations/data.ts';
+import { project } from '../../../../test/fixtures/v2/shared/project.ts';
 import { MERGE_SESSION_ID } from '../../../../test/fixtures/v2/session/merge/data.ts';
 import {
   INFO_SESSION_ID,
@@ -88,6 +89,35 @@ export default [
         waitFor: 'section[aria-labelledby="inheritance-title"] dt',
         // The end of the card: the team layer.
         clicks: ['section[aria-labelledby="inheritance-title"] > p:last-of-type'],
+      },
+      controlShot('confirm', 'approved', {
+        clicks: ['button[aria-label="Squash and merge: PR #95"]'],
+      }),
+      {
+        name: 'mobile-merge-confirm',
+        route: `/sessions/${INFO_SESSION_ID}`,
+        viewports: ['mobile'],
+        fullPage: false,
+        storage: { 'shell.sidePanelTab': '"info"' },
+        mock: { infoPullRequest: 'approved' },
+        clicks: [
+          'button[aria-label="Show the session panel"]',
+          'button[aria-label="Squash and merge: PR #95"]',
+        ],
+      },
+      controlShot('single-method', 'approved', {
+        mock: { mergeAccess: 'squash-only' },
+        hover: 'button[aria-label="Merge method for PR #95"]',
+      }),
+      {
+        name: 'notifications-merge-decisions',
+        route: `/projects/${project.id}/board`,
+        fullPage: false,
+        mock: { notifications: 'merge-decisions' },
+        initScript: () => {
+          Object.defineProperty(Notification, 'permission', { value: 'default' });
+        },
+        clicks: ['button[aria-label^="Notifications"][aria-haspopup="dialog"]'],
       },
       {
         name: 'mobile-merge',

@@ -81,6 +81,8 @@ describe('notifications', () => {
       'merge_requested',
       'usage_forecast',
       'usage_spike',
+      'merge_request_declined',
+      'merge_request_merged',
     ]);
     expect(NOTIFICATION_TYPE_TONES).toEqual({
       needs_input: 'attention',
@@ -96,7 +98,30 @@ describe('notifications', () => {
       merge_requested: 'attention',
       usage_forecast: 'attention',
       usage_spike: 'attention',
+      merge_request_declined: 'attention',
+      merge_request_merged: 'success',
     });
+  });
+
+  it('tell the requester who declined their merge request and why, or that it merged', () => {
+    expect(
+      notificationText({
+        type: 'merge_request_declined',
+        pullRequestNumber: 95,
+        decider: 'Ada',
+        reason: 'Wait for the e2e run.',
+      }),
+    ).toEqual({
+      title: 'Merge request declined for PR #95',
+      description: 'Ada declined it: Wait for the e2e run.',
+    });
+    expect(
+      notificationText({ type: 'merge_request_merged', pullRequestNumber: 95, decider: 'Ada' }),
+    ).toEqual({ title: 'PR #95 merged', description: 'Ada approved your merge request.' });
+    expect(
+      notificationText({ type: 'merge_request_merged', pullRequestNumber: 95, decider: null })
+        .description,
+    ).toBe('Your merge request was merged.');
   });
 
   it('say who engaged or lifted the kill switch, and why', () => {

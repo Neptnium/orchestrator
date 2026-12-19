@@ -30,7 +30,16 @@ declare module '../contracts' {
   interface MockApiOptions {
     /** Notification list and stream scenario. */
     notifications?:
-      'empty' | 'error' | 'missing' | 'loading' | 'long' | 'paged' | 'live' | 'handoff' | 'usage';
+      | 'empty'
+      | 'error'
+      | 'missing'
+      | 'loading'
+      | 'long'
+      | 'paged'
+      | 'live'
+      | 'handoff'
+      | 'usage'
+      | 'merge-decisions';
     /** Public-key route availability. */
     webPush?: 'configured' | 'missing';
   }
@@ -224,6 +233,30 @@ export const usageAlerts = [
 function scenarioRows(options: Readonly<MockApiOptions>) {
   if (options.notifications === 'empty') return [];
   if (options.notifications === 'usage') return [...usageAlerts, ...rows];
+  // What the person who asked for a merge hears back.
+  if (options.notifications === 'merge-decisions')
+    return [
+      row(
+        50,
+        'speed-trap',
+        3,
+        {
+          type: 'merge_request_declined',
+          pullRequestNumber: 95,
+          decider: 'Alex Martin',
+          reason: 'Wait for the e2e run on the new image.',
+        },
+        true,
+      ),
+      row(
+        51,
+        'star-trails',
+        40,
+        { type: 'merge_request_merged', pullRequestNumber: 96, decider: 'Alex Martin' },
+        true,
+      ),
+      ...rows,
+    ];
   if (options.notifications === 'long') return [longText, ...rows.slice(1)];
   if (options.notifications === 'handoff')
     return [
