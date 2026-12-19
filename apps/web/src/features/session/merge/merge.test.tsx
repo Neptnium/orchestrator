@@ -98,6 +98,29 @@ describe('MergeControl', () => {
     await waitFor(() => (button('Squash and merge: PR #95').disabled ? null : true));
   });
 
+  it('shows "1 of 2 approvals" and why it cannot merge yet', async () => {
+    stubFetch(mergeOptions['needs-approvals']);
+    const { container } = show(
+      <MergeControl session={session} pullRequest={mergeablePullRequest} />,
+    );
+    await waitFor(() =>
+      container.textContent.includes('1 of 2 approvals · set by the team Platform') ? true : null,
+    );
+    expect(container.textContent).toContain(
+      'This merge needs 2 approvals of the latest commit; it has 1.',
+    );
+    expect(button('Squash and merge: PR #95').disabled).toBe(true);
+  });
+
+  it('merges once the head has the approvals the policy asks for', async () => {
+    stubFetch(mergeOptions['enough-approvals']);
+    const { container } = show(
+      <MergeControl session={session} pullRequest={mergeablePullRequest} />,
+    );
+    await waitFor(() => (button('Squash and merge: PR #95').disabled ? null : true));
+    expect(container.textContent).toContain('2 of 2 approvals');
+  });
+
   it('is disabled with the reason while the pull request cannot merge', async () => {
     stubFetch(mergeOptions.writer);
     const failing: PullRequestDetail = pullRequestVariants['checks-failing'];

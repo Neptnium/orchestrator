@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GitHostError, GitHostMergeRefusal } from '../git-host/git-host-provider.js';
 import type { PullRequestReview } from '@app/protocol';
-import { headApproval, mergeFailureOf, mergeRefusal } from './merge.service.js';
+import { countHeadApprovals, mergeFailureOf, mergeRefusal } from './merge.service.js';
 
 const HEAD = 'a'.repeat(40);
 
@@ -80,57 +80,88 @@ describe('mergeFailureOf', () => {
   });
 });
 
-describe('headApproval', () => {
+describe('countHeadApprovals', () => {
   const OLD = 'c'.repeat(40);
+  let next = 0;
   function review(changes: Partial<PullRequestReview>): PullRequestReview {
+    next += 1;
     return {
-      id: '1',
+      id: String(next),
       source: 'host',
-      author: 'octocat',
+      author: 'alice',
       state: 'approved',
       summary: '',
       commitSha: HEAD,
-      submittedAt: '2026-12-19T10:00:00Z',
+      submittedAt: `2026-12-19T10:${String(next).padStart(2, '0')}:00Z`,
       url: null,
       ...changes,
     };
   }
 
-  it('needs an approval of the head itself', () => {
-    expect(headApproval([review({})], HEAD)).toBe('approved');
-    expect(headApproval([review({ commitSha: OLD })], HEAD)).toBe('missing');
-    expect(headApproval([review({ commitSha: null })], HEAD)).toBe('unproven');
-    expect(headApproval([], HEAD)).toBe('missing');
+  it('counts distinct reviewers who approved the current head', () => {
+    const counted = countHeadApprovals(
+      [
+        review({ author: 'alice' }),
+        review({ author: 'alice' }),
+        review({ author: 'bob' }),
+        review({ author: 'carol', commitSha: OLD }),
+      ],
+      HEAD,
+      null,
+    );
+    expect(counted).toEqual({ approvals: 2, changesRequested: false, unproven: 0 });
   });
 
-  it("keeps a GitLab reviewer's request for changes, which has no submission time", () => {
-    const gitLabChanges = review({
-      id: 'reviewer:7',
-      state: 'changes_requested',
-      commitSha: null,
-      submittedAt: null,
-    });
-    const builtInApproval = review({ id: 'run', source: 'built_in', author: 'Fake' });
-    expect(headApproval([gitLabChanges, builtInApproval], HEAD)).toBe('changes_requested');
+  it('ignores an approval its reviewer withdrew or replaced', () => {
+    const counted = countHeadApprovals(
+      [
+        review({ author: 'alice' }),
+        review({ author: 'alice', state: 'dismissed' }),
+        review({ author: 'bob' }),
+        review({ author: 'bob', state: 'commented' }),
+      ],
+      HEAD,
+      null,
+    );
+    expect(counted.approvals).toBe(1);
   });
 
-  it('says when the host cannot prove which commit it approved (GitLab)', () => {
-    const gitLabApproval = review({ id: 'approval:7', commitSha: null });
-    expect(headApproval([gitLabApproval], HEAD)).toBe('unproven');
-    const builtInApproval = review({ id: 'run', source: 'built_in', author: 'Fake' });
-    expect(headApproval([gitLabApproval, builtInApproval], HEAD)).toBe('approved');
+  it('never counts the author of the last push, nor a bot account', () => {
+    const counted = countHeadApprovals(
+      [
+        review({ author: 'Alice' }),
+        review({ author: 'orchestrator-app[bot]' }),
+        review({ author: 'bob' }),
+      ],
+      HEAD,
+      'alice',
+    );
+    expect(counted.approvals).toBe(1);
   });
 
-  it('keeps the latest decision of each reviewer', () => {
-    const approvedThenChanges = [
-      review({ submittedAt: '2026-12-19T10:00:00Z' }),
-      review({ id: '2', state: 'changes_requested', submittedAt: '2026-12-19T11:00:00Z' }),
-    ];
-    expect(headApproval(approvedThenChanges, HEAD)).toBe('changes_requested');
-    const dismissed = [
-      review({}),
-      review({ id: '2', state: 'dismissed', submittedAt: '2026-12-19T11:00:00Z' }),
-    ];
-    expect(headApproval(dismissed, HEAD)).toBe('missing');
+  it('counts built-in approvals of the head once, whatever the runs or models', () => {
+    const counted = countHeadApprovals(
+      [
+        review({ source: 'built_in', author: 'Model A' }),
+        review({ source: 'built_in', author: 'Model B' }),
+        review({ source: 'built_in', author: 'Model C', commitSha: OLD }),
+        review({ author: 'bob' }),
+      ],
+      HEAD,
+      null,
+    );
+    expect(counted.approvals).toBe(2);
+  });
+
+  it('reports a current request for changes, and approvals that name no commit (GitLab)', () => {
+    const counted = countHeadApprovals(
+      [
+        review({ author: 'alice', commitSha: null }),
+        review({ author: 'bob', state: 'changes_requested', commitSha: null, submittedAt: null }),
+      ],
+      HEAD,
+      null,
+    );
+    expect(counted).toEqual({ approvals: 0, changesRequested: true, unproven: 1 });
   });
 });

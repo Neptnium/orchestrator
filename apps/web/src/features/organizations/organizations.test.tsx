@@ -120,6 +120,42 @@ describe('organization settings', () => {
     });
   });
 
+  it('saves approvals to merge for the organization and per team', async () => {
+    const path = `/api/organizations/${team.id}/policies`;
+    const red = { id: '00000000-0000-4000-8000-0000000000a1', name: 'Red team' };
+    const gone = '00000000-0000-4000-8000-0000000000a2';
+    const app = await renderApp({
+      route: `${general}/policies`,
+      mock: { organizationAccount: organizationAccount('admin') },
+      respond: ({ method, pathname }) => {
+        if (pathname === `/api/organizations/${team.id}/teams`) {
+          return json(200, { canManage: true, teams: [{ ...red, members: [], grants: [] }] });
+        }
+        if (pathname !== path) return undefined;
+        // The stored policy names a team deleted since.
+        return json(200, {
+          policy:
+            method === 'PUT' ? {} : { approvalsToMerge: 1, teamApprovalsToMerge: { [gone]: 3 } },
+          instanceDefaults: {},
+          affectedProjects: [],
+        });
+      },
+    });
+    const organization = await waitFor(() => input('Approvals to merge'));
+    expect(organization.value).toBe('1');
+    const teamField = await waitFor(() => input('Approvals to merge for Red team'));
+    typeInto(organization, '2');
+    typeInto(teamField, '3');
+    click(button('Save policies'));
+    await waitFor(() => hasText('Policies saved.'));
+    // The deleted team is dropped; the listed one is saved.
+    expect(app.requests).toContainEqual({
+      method: 'PUT',
+      path,
+      body: { approvalsToMerge: 2, teamApprovalsToMerge: { [red.id]: 3 } },
+    });
+  });
+
   it('renames the deployment organization without a switcher or lifecycle controls', async () => {
     const app = await renderApp({
       route: general,

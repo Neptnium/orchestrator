@@ -22,7 +22,13 @@ export const MERGE_SESSION_ID = fixtureId(2, 351);
 export const mergeablePullRequest = pullRequestVariants.approved;
 
 /** What the merge control offers, per viewer. */
-export const MERGE_ACCESS = ['writer', 'reader', 'squash-only'] as const;
+export const MERGE_ACCESS = [
+  'writer',
+  'reader',
+  'squash-only',
+  'needs-approvals',
+  'enough-approvals',
+] as const;
 
 /** A viewer of the merge control, see {@link MERGE_ACCESS}. */
 export type MergeAccess = (typeof MERGE_ACCESS)[number];
@@ -43,6 +49,37 @@ export const mergeOptions: Readonly<Record<MergeAccess, MergeOptions>> = {
     canMerge: true,
     methods: ['squash'],
     defaultMethod: 'squash',
+  }),
+  // The organization asks for 1 approval, a team granted on the project for 2.
+  'needs-approvals': MergeOptionsSchema.parse({
+    canMerge: true,
+    methods: ['squash', 'merge', 'rebase'],
+    defaultMethod: 'squash',
+    approvals: {
+      required: 2,
+      current: 1,
+      unproven: 0,
+      changesRequested: false,
+      sources: [
+        { scope: 'organization', name: null, approvals: 1 },
+        { scope: 'team', name: 'Platform', approvals: 2 },
+      ],
+    },
+  }),
+  'enough-approvals': MergeOptionsSchema.parse({
+    canMerge: true,
+    methods: ['squash', 'merge', 'rebase'],
+    defaultMethod: 'squash',
+    approvals: {
+      required: 2,
+      current: 2,
+      unproven: 0,
+      changesRequested: false,
+      sources: [
+        { scope: 'organization', name: null, approvals: 1 },
+        { scope: 'team', name: 'Platform', approvals: 2 },
+      ],
+    },
   }),
 };
 

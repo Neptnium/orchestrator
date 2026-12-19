@@ -1,4 +1,4 @@
-import type { PullRequestDetail } from '@app/protocol';
+import type { MergeApprovals, PullRequestDetail } from '@app/protocol';
 
 /**
  * Why the merge button cannot merge a pull request now, by the server's
@@ -37,4 +37,44 @@ export function manualMergeBlock(pr: PullRequestDetail): string | null {
     case 'unknown':
       return 'The git host is still working out whether this pull request can merge.';
   }
+}
+
+/**
+ * Why the "approvals to merge" policy holds the merge button, and what to
+ * show under it.
+ *
+ * @param approvals - What the policy needs and the head has, from the merge
+ *   options; undefined from an older server.
+ * @returns `line`: "1 of 2 approvals" (null when the policy asks for none);
+ *   `block`: why the button is disabled, or null. When the count could not
+ *   be read, the button stays enabled: the server checks again.
+ */
+export function approvalsState(approvals: MergeApprovals | undefined): {
+  line: string | null;
+  block: string | null;
+} {
+  if (approvals === undefined || approvals.required === 0) return { line: null, block: null };
+  const { required, current, sources } = approvals;
+  const strictest = sources.find((source) => source.approvals === required);
+  const by =
+    strictest === undefined
+      ? ''
+      : strictest.scope === 'team'
+        ? ` · set by the team ${strictest.name ?? ''}`
+        : ` · set by the ${strictest.scope}`;
+  const noun = required === 1 ? 'approval' : 'approvals';
+  if (current === null) return { line: `${String(required)} ${noun} needed${by}`, block: null };
+  const line = `${String(current)} of ${String(required)} ${noun}${by}`;
+  if (approvals.changesRequested) {
+    return { line, block: 'A review requested changes. Address them before merging.' };
+  }
+  if (current >= required) return { line, block: null };
+  const unproven =
+    approvals.unproven > 0
+      ? ' The git host does not say which commit some approvals were for, so they do not count.'
+      : '';
+  return {
+    line,
+    block: `This merge needs ${String(required)} ${noun} of the latest commit; it has ${String(current)}.${unproven}`,
+  };
 }

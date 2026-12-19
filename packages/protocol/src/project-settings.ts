@@ -267,6 +267,7 @@ export function applyProjectSettingsPatch(
       requireApprovedReview:
         patch.merges?.requireApprovedReview ?? current.merges.requireApprovedReview,
       defaultMethod: patch.merges?.defaultMethod ?? current.merges.defaultMethod,
+      approvalsToMerge: patch.merges?.approvalsToMerge ?? current.merges.approvalsToMerge,
     },
   };
 }

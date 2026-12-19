@@ -23,7 +23,7 @@ import { Textarea } from '../../../ui/Textarea';
 import { infoKeys } from '../panels/info/queries';
 import { sessionKeys } from '../queries';
 import { mergeOptionsQuery, mergePullRequest, requestMerge } from './api';
-import { manualMergeBlock } from './readiness';
+import { approvalsState, manualMergeBlock } from './readiness';
 
 /** Props of {@link MergeControl}. */
 export interface MergeControlProps {
@@ -54,7 +54,8 @@ export function MergeControl({ session, pullRequest }: MergeControlProps) {
   if (!open) return null;
   const canMerge = options.data?.canMerge ?? session.canWrite ?? false;
   // The server's rules for a person's merge, not the board's merge row.
-  const blocked = manualMergeBlock(pullRequest);
+  const approvals = approvalsState(options.data?.approvals);
+  const blocked = manualMergeBlock(pullRequest) ?? approvals.block;
   const defaultMethod = options.data?.defaultMethod ?? 'squash';
   const methods = options.data?.methods ?? [defaultMethod];
   return canMerge ? (
@@ -65,6 +66,7 @@ export function MergeControl({ session, pullRequest }: MergeControlProps) {
       defaultMethod={methods.includes(defaultMethod) ? defaultMethod : (methods[0] ?? 'squash')}
       blocked={blocked}
       loading={options.isPending}
+      approvals={approvals.line}
     />
   ) : (
     <RequestMergeButton
@@ -103,6 +105,7 @@ function MergeButton({
   defaultMethod,
   blocked,
   loading,
+  approvals,
 }: {
   session: SessionDetail;
   pullRequest: PullRequestDetail;
@@ -110,6 +113,7 @@ function MergeButton({
   defaultMethod: MergeMethod;
   blocked: string | null;
   loading: boolean;
+  approvals: string | null;
 }) {
   const [chosen, setChosen] = useState<MergeMethod | null>(null);
   const method = chosen !== null && methods.includes(chosen) ? chosen : defaultMethod;
@@ -173,6 +177,12 @@ function MergeButton({
           )}
         />
       </div>
+      {approvals !== null && (
+        <p className="m-0 flex items-center gap-1.5 text-secondary text-ink-2">
+          <Icon name="check" size={12} className="flex-none text-ink-3" />
+          {approvals}
+        </p>
+      )}
       {blocked !== null && (
         <p id={reasonId} className={NOTE}>
           {blocked}

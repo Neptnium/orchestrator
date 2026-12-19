@@ -192,6 +192,7 @@ describe('merging pull requests', () => {
       canMerge: true,
       methods: ['squash', 'merge', 'rebase'],
       defaultMethod: 'squash',
+      approvals: { required: 0, current: null, unproven: 0, changesRequested: false, sources: [] },
     });
     const merged = await owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
       method: 'rebase',
@@ -821,6 +822,138 @@ describe('merging pull requests', () => {
       const replay = await runnerMerge(session, { id: key });
       expect(replay).toEqual(first);
     } finally {
+      await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+    }
+  });
+
+  /** Replaces the organization policy (a full replacement, like the policies page). */
+  async function setPolicy(policy: Record<string, unknown>): Promise<Response> {
+    return owner.request('PUT', `/api/organizations/${organizationId}/policies`, policy);
+  }
+
+  /** A team of the organization, granted on the project. */
+  async function grantedTeam(name: string): Promise<string> {
+    const team = await db
+      .insertInto('teams')
+      .values({ organization_id: organizationId, name })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto('project_team_grants')
+      .values({ project_id: project.id, organization_id: organizationId, team_id: team.id })
+      .execute();
+    return team.id;
+  }
+
+  async function directMerge(session: SessionDetail, pull: FakePullRequest): Promise<Response> {
+    return owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
+      method: 'squash',
+      expectedHeadSha: pull.head.sha,
+      pullRequestNumber: pull.number,
+    });
+  }
+
+  it("requires the policy's approvals to merge: distinct reviewers of the latest commit", async () => {
+    expect((await setPolicy({ approvalsToMerge: 2 })).status).toBe(200);
+    try {
+      const { session, pull } = await withPullRequest('two approvals');
+      const options = () =>
+        owner.json<MergeOptions>('GET', `/api/sessions/${session.id}/pull-request/merge`);
+      expect((await options()).approvals).toMatchObject({ required: 2, current: 0 });
+      const none = await directMerge(session, pull);
+      expect(none.status).toBe(409);
+      expect(((await none.json()) as MergeApiError).code).toBe('approvals_missing');
+
+      // One reviewer twice, one on an older commit, and the author of the last push.
+      fake.addCommit(pull, { message: 'fix', authorLogin: 'pusher', sha: pull.head.sha });
+      fake.addReview(pull, { user: 'alice', state: 'APPROVED', commitId: pull.head.sha });
+      fake.addReview(pull, { user: 'alice', state: 'APPROVED', commitId: pull.head.sha });
+      fake.addReview(pull, { user: 'bob', state: 'APPROVED', commitId: 'a'.repeat(40) });
+      fake.addReview(pull, { user: 'pusher', state: 'APPROVED', commitId: pull.head.sha });
+      expect((await options()).approvals).toMatchObject({ required: 2, current: 1 });
+      const one = await directMerge(session, pull);
+      expect(one.status).toBe(409);
+      expect(((await one.json()) as MergeApiError).message).toContain('it has 1');
+
+      fake.addReview(pull, { user: 'carol', state: 'APPROVED', commitId: pull.head.sha });
+      expect((await directMerge(session, pull)).status).toBe(200);
+      expect(pull.merged).toBe(true);
+    } finally {
+      await setPolicy({});
+    }
+  });
+
+  it('lets a team granted on the project tighten, and a project never loosen', async () => {
+    const red = await grantedTeam('Red team');
+    try {
+      expect(
+        (await setPolicy({ approvalsToMerge: 0, teamApprovalsToMerge: { [red]: 1 } })).status,
+      ).toBe(200);
+      const { session, pull } = await withPullRequest('team tightens');
+      const options = await owner.json<MergeOptions>(
+        'GET',
+        `/api/sessions/${session.id}/pull-request/merge`,
+      );
+      expect(options.approvals?.required).toBe(1);
+      expect(options.approvals?.sources).toContainEqual({
+        scope: 'team',
+        name: 'Red team',
+        approvals: 1,
+      });
+      const refused = await directMerge(session, pull);
+      expect(((await refused.json()) as MergeApiError).message).toContain('team Red team');
+
+      // The project asks for fewer than the organization: the organization's number holds.
+      await setPolicy({ approvalsToMerge: 2 });
+      await owner.request('PATCH', `/api/projects/${project.id}`, {
+        settings: { merges: { approvalsToMerge: 1 } },
+      });
+      const stricter = await owner.json<MergeOptions>(
+        'GET',
+        `/api/sessions/${session.id}/pull-request/merge`,
+      );
+      expect(stricter.approvals?.required).toBe(2);
+    } finally {
+      await owner.request('PATCH', `/api/projects/${project.id}`, {
+        settings: { merges: { approvalsToMerge: 0 } },
+      });
+      await setPolicy({});
+      await db.deleteFrom('teams').where('id', '=', red).execute();
+    }
+  });
+
+  it('refuses an unknown team on save, and drops a deleted one', async () => {
+    const unknown = await setPolicy({ teamApprovalsToMerge: { [randomUUID()]: 1 } });
+    expect(unknown.status).toBe(400);
+    // Teams belong to an organization: the instance defaults cannot name one.
+    const instance = await owner.request('PUT', '/api/settings/policy-defaults', {
+      teamApprovalsToMerge: { [randomUUID()]: 1 },
+    });
+    expect(instance.status).toBe(400);
+    const gone = await grantedTeam('Gone team');
+    expect((await setPolicy({ teamApprovalsToMerge: { [gone]: 3 } })).status).toBe(200);
+    await db.deleteFrom('teams').where('id', '=', gone).execute();
+    // Saving the stored policy again (a deleted team's key) succeeds and drops the key.
+    const saved = await setPolicy({ teamApprovalsToMerge: { [gone]: 3 }, approvalsToMerge: 0 });
+    expect(saved.status).toBe(200);
+    expect(((await saved.json()) as { policy: Record<string, unknown> }).policy).not.toHaveProperty(
+      'teamApprovalsToMerge',
+    );
+    await setPolicy({});
+  });
+
+  it("refuses the agent's auto merge below the policy's approvals", async () => {
+    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: false });
+    await setPolicy({ approvalsToMerge: 1 });
+    try {
+      const { session, pull } = await withPullRequest('agent below the count');
+      const refused = await runnerMerge(session);
+      expect(refused).toMatchObject({ outcome: 'refused', code: 'approvals_missing' });
+      expect(pull.merged).toBe(false);
+      fake.addReview(pull, { user: 'dave', state: 'APPROVED', commitId: pull.head.sha });
+      expect((await runnerMerge(session)).outcome).toBe('merged');
+    } finally {
+      await setPolicy({});
       await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
     }
   });

@@ -1,4 +1,5 @@
 import type { Shot, ShotGroup } from '../../../../scripts/shots';
+import { organizationAccount } from '../../../../test/fixtures/v2/organizations/data.ts';
 import { MERGE_SESSION_ID } from '../../../../test/fixtures/v2/session/merge/data.ts';
 import {
   INFO_SESSION_ID,
@@ -58,6 +59,35 @@ export default [
         route: `/sessions/${MERGE_SESSION_ID}`,
         fullPage: false,
         waitFor: 'h3:has-text("Merge requested")',
+      },
+      controlShot('needs-approvals', 'approved', { mock: { mergeAccess: 'needs-approvals' } }),
+      controlShot('enough-approvals', 'approved', { mock: { mergeAccess: 'enough-approvals' } }),
+      {
+        name: 'mobile-merge-approvals',
+        route: `/sessions/${INFO_SESSION_ID}`,
+        viewports: ['mobile'],
+        fullPage: false,
+        storage: { 'shell.sidePanelTab': '"info"' },
+        mock: { infoPullRequest: 'approved', mergeAccess: 'needs-approvals' },
+        clicks: ['button[aria-label="Show the session panel"]'],
+      },
+      {
+        name: 'policies-approvals',
+        route: '/settings/organization/policies',
+        mock: { organizationAccount: organizationAccount('owner', true), approvalsPolicy: true },
+        fullPage: false,
+        waitFor: 'input[name="approvalsToMerge"]',
+        // Brings the "Pull requests" section into view.
+        clicks: ['input[name="approvalsToMerge"]'],
+      },
+      {
+        name: 'members-inheritance-approvals',
+        route: '/settings/organization/members',
+        mock: { organizationAccount: organizationAccount('owner', true), approvalsPolicy: true },
+        fullPage: false,
+        waitFor: 'section[aria-labelledby="inheritance-title"] dt',
+        // The end of the card: the team layer.
+        clicks: ['section[aria-labelledby="inheritance-title"] > p:last-of-type'],
       },
       {
         name: 'mobile-merge',

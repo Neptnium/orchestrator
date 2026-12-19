@@ -80,6 +80,37 @@ describe('members table', () => {
     );
   });
 
+  it('shows approvals to merge per layer, the teams that tighten them included', async () => {
+    const red = { id: '00000000-0000-4000-8000-0000000000b1', name: 'Red team' };
+    await renderApp({
+      route: members,
+      mock: { organizationAccount: organizationAccount() },
+      respond: ({ pathname }) => {
+        if (pathname === `/api/organizations/${team.id}/teams`) {
+          return json(200, { canManage: true, teams: [{ ...red, members: [], grants: [] }] });
+        }
+        if (pathname !== `/api/organizations/${team.id}/policies`) return undefined;
+        return json(200, {
+          policy: { approvalsToMerge: 1, teamApprovalsToMerge: { [red.id]: 2 } },
+          instanceDefaults: {},
+          affectedProjects: [],
+        });
+      },
+    });
+    const card = await waitFor(() =>
+      document.querySelector('section[aria-labelledby="inheritance-title"]'),
+    );
+    await waitFor(() => (card.textContent.includes('Red team') ? true : null));
+    const rows = [...card.querySelectorAll('dt')].map((row) => [
+      row.textContent,
+      row.nextElementSibling?.textContent,
+    ]);
+    expect(rows).toContainEqual(['Approvals to merge', '0']);
+    expect(rows).toContainEqual(['Approvals to merge', '1']);
+    expect(rows).toContainEqual(['Red team · Approvals to merge', '2']);
+    expect(card.textContent).toContain('never loosen it');
+  });
+
   it('hides the directory pill when nothing is set up', async () => {
     await renderApp({ route: members, mock: { organizationAccount: organizationAccount() } });
     await waitFor(() => hasText('alex@example.com'));

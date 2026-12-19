@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  type ApprovalsSource,
   type ChecksState,
   DEFAULT_PROJECT_MERGE_SETTINGS,
   type CreateMergeRequest,
@@ -63,6 +64,7 @@ import {
   unclaimed,
 } from './merge-requests.js';
 import { checksOutcome, toReviews } from './pull-request-mapping.js';
+import { mergeApprovalsFor } from '../organizations/policy-checks.js';
 import { PullRequestsService } from './pull-requests.service.js';
 
 type RequestRow = MergeRequestRow;
@@ -164,50 +166,67 @@ export function mergeRefusal(
 }
 
 /**
- * Whether the reviews approve the head being merged.
+ * Counts the distinct approvals of the head being merged, for the policy's
+ * "approvals to merge".
  *
  * @remarks
+ * - Each reviewer counts by their deciding review (`decidingReviews`): a
+ *   later dismissal or request for changes replaces an approval.
+ * - Only an approval that names this very commit counts.
+ * - A host approval by the author of the last push, or by a bot account
+ *   (the agent pushes through the GitHub App), never counts.
+ * - Built-in review approvals of the head count once, whatever the number
+ *   of runs or models: they are the product's one reviewer.
+ * - A host approval that names no commit (GitLab) is reported as
+ *   `unproven`, never counted.
  * - A host reviewer whose current state asks for changes but has no
- *   submission time (GitLab's reviewer list) counts as asking for changes.
- * - Otherwise, the deciding review of each reviewer (`decidingReviews`),
- *   then an approval of this very commit: an approval of an older commit
- *   does not count, whatever the host's own rules about stale approvals.
- * - A host approval that names no commit (GitLab's approvals) cannot prove
- *   it: `unproven`, so the refusal can say a built-in review of the head is
- *   needed.
+ *   submission time (GitLab) counts as asking for changes.
  *
  * @param reviews - Host and built-in reviews.
  * @param headSha - The head being merged.
- * @returns `changes_requested`, `approved`, `unproven` or `missing`.
+ * @param lastPusher - Login of the author of the head commit, when known.
+ * @returns The approvals counted, whether changes are requested, and the
+ *   approvals left out for naming no commit.
  */
-export function headApproval(
+export function countHeadApprovals(
   reviews: readonly PullRequestReview[],
   headSha: string,
-): 'approved' | 'changes_requested' | 'unproven' | 'missing' {
-  const currentChanges = reviews.some(
-    (review) =>
-      review.source === 'host' &&
-      review.submittedAt === null &&
-      review.state === 'changes_requested',
-  );
-  const deciding = decidingReviews(reviews, headSha);
-  if (currentChanges || deciding.some((review) => review.state === 'changes_requested')) {
-    return 'changes_requested';
-  }
+  lastPusher: string | null,
+): { approvals: number; changesRequested: boolean; unproven: number } {
   const head = headSha.toLowerCase();
-  if (
-    deciding.some(
-      (review) => review.state === 'approved' && review.commitSha?.toLowerCase() === head,
-    )
-  ) {
-    return 'approved';
-  }
-  return reviews.some(
-    (review) =>
-      review.source === 'host' && review.state === 'approved' && review.commitSha === null,
-  )
-    ? 'unproven'
-    : 'missing';
+  const pusher = lastPusher?.toLowerCase() ?? null;
+  const excluded = (review: PullRequestReview): boolean => {
+    if (review.source !== 'host') return false;
+    const author = review.author?.toLowerCase() ?? null;
+    return author !== null && (author === pusher || author.endsWith('[bot]'));
+  };
+  const considered = reviews.filter((review) => !excluded(review));
+  const deciding = decidingReviews(considered, headSha);
+  const changesRequested =
+    considered.some(
+      (review) =>
+        review.source === 'host' &&
+        review.submittedAt === null &&
+        review.state === 'changes_requested',
+    ) || deciding.some((review) => review.state === 'changes_requested');
+  const approvedHead = deciding.filter(
+    (review) => review.state === 'approved' && review.commitSha?.toLowerCase() === head,
+  );
+  const hosts = new Set(
+    approvedHead
+      .filter((review) => review.source === 'host')
+      .map((review) => review.author?.toLowerCase() ?? `#${review.id}`),
+  );
+  const builtIn = approvedHead.some((review) => review.source === 'built_in') ? 1 : 0;
+  const unproven = new Set(
+    considered
+      .filter(
+        (review) =>
+          review.source === 'host' && review.state === 'approved' && review.commitSha === null,
+      )
+      .map((review) => review.author?.toLowerCase() ?? `#${review.id}`),
+  ).size;
+  return { approvals: hosts.size + builtIn, changesRequested, unproven };
 }
 
 /**
@@ -220,6 +239,45 @@ function pullRequestChanged(): MergeFailure {
   return new MergeFailure(
     'pull_request_changed',
     'The session now follows another pull request. Review it, then merge again.',
+  );
+}
+
+/**
+ * The refusal when a merge has fewer approvals than it needs.
+ *
+ * @param counted - The approvals the head has.
+ * @param required - The approvals it needs.
+ * @param policy - The policy's number and its layers.
+ * @returns `approvals_missing` when the policy asks for them, else
+ *   `review_required` (the agent's "approved review" option).
+ */
+function approvalsShortfall(
+  counted: { approvals: number; unproven: number },
+  required: number,
+  policy: { required: number; sources: readonly ApprovalsSource[] },
+): MergeFailure {
+  const unproven =
+    counted.unproven > 0
+      ? ' The git host does not say which commit some approvals were given for (GitLab), so they cannot count: ask for a built-in review of the latest head.'
+      : '';
+  if (policy.required >= required) {
+    const strictest = policy.sources.find(({ approvals }) => approvals === required);
+    const by =
+      strictest === undefined
+        ? ''
+        : strictest.scope === 'team'
+          ? ` (set by the team ${strictest.name ?? ''})`
+          : ` (set by the ${strictest.scope})`;
+    return new MergeFailure(
+      'approvals_missing',
+      `This merge needs ${String(required)} approval${required === 1 ? '' : 's'} of the latest commit${by}; it has ${String(counted.approvals)}.${unproven}`,
+    );
+  }
+  return new MergeFailure(
+    'review_required',
+    counted.unproven > 0
+      ? 'The git host does not say which commit its approvals were given for (GitLab), so they cannot show that the latest head was approved. The project requires an approved review of the latest head: ask for a built-in review of it.'
+      : 'The project requires an approved review of the latest head before the agent merges.',
   );
 }
 
@@ -276,6 +334,7 @@ export function mergeFailureOf(error: unknown): MergeFailure | null {
 interface MergeTarget {
   sessionId: string;
   organizationId: string | null;
+  projectId: string | null;
   repoUrl: string;
   settings: ProjectMergeSettings;
   number: number;
@@ -336,21 +395,50 @@ export class MergeService {
   async options(user: Pick<Me, 'id'>, sessionId: string): Promise<MergeOptions> {
     const canMerge = await this.access(user.id, sessionId);
     const target = await this.target(this.db, sessionId);
+    const policy = await this.approvalsPolicy(target);
     let methods: MergeMethod[] | null = null;
+    let counted: { approvals: number; changesRequested: boolean; unproven: number } | null = null;
     try {
-      methods = await this.onHost(target, async ({ provider, repository, signal }) =>
-        provider.changeRequests === null
-          ? null
-          : provider.changeRequests.readMergeMethods(repository, { signal }),
-      );
+      await this.onHost(target, async ({ provider, repository, signal }) => {
+        methods =
+          provider.changeRequests === null
+            ? null
+            : await provider.changeRequests.readMergeMethods(repository, { signal });
+        // Counted only when the policy asks for approvals: the head the stored copy shows.
+        if (policy.required > 0 && target.storedHeadSha !== null) {
+          counted = await this.countApprovals(
+            provider,
+            repository,
+            target,
+            target.storedHeadSha,
+            signal,
+          );
+        }
+      });
     } catch (error) {
       // The control still works with the project's default method.
-      this.logger.warn('merge methods not read', {
+      this.logger.warn('merge options not read from the git host', {
         sessionId,
         reason: error instanceof Error ? error.message : String(error),
       });
     }
-    return { canMerge, methods, defaultMethod: target.settings.defaultMethod };
+    const approvals = counted as {
+      approvals: number;
+      changesRequested: boolean;
+      unproven: number;
+    } | null;
+    return {
+      canMerge,
+      methods,
+      defaultMethod: target.settings.defaultMethod,
+      approvals: {
+        required: policy.required,
+        current: approvals?.approvals ?? null,
+        unproven: approvals?.unproven ?? 0,
+        changesRequested: approvals?.changesRequested ?? false,
+        sources: policy.sources,
+      },
+    };
   }
 
   /**
@@ -820,34 +908,25 @@ export class MergeService {
               );
         const refusal = mergeRefusal(details, checks, gate.expectedHeadSha);
         if (refusal !== null) throw refusal;
-        if (gate.requireApprovedReview) {
-          const hostReviews =
-            provider.reviews === null
-              ? []
-              : toReviews(
-                  await provider.reviews.listReviews(repository, audit.target.number, { signal }),
-                );
-          const state = headApproval(
-            [
-              ...hostReviews,
-              // The runs themselves, not the copy the sync refreshes later.
-              ...(await this.reviews.builtInReviews(
-                this.db,
-                audit.target.sessionId,
-                audit.target.number,
-              )),
-            ],
+        // The policy's approvals to merge, and the agent's "approved review" option.
+        const policy = await this.approvalsPolicy(audit.target);
+        const required = Math.max(policy.required, gate.requireApprovedReview ? 1 : 0);
+        if (required > 0) {
+          const counted = await this.countApprovals(
+            provider,
+            repository,
+            audit.target,
             details.head.sha,
+            signal,
           );
-          if (state !== 'approved') {
+          if (counted.changesRequested) {
             throw new MergeFailure(
               'review_required',
-              state === 'changes_requested'
-                ? 'A review requested changes. Address them before merging.'
-                : state === 'unproven'
-                  ? 'The git host does not say which commit its approvals were given for (GitLab), so they cannot show that the latest head was approved. The project requires an approved review of the latest head: ask for a built-in review of it.'
-                  : 'The project requires an approved review of the latest head before the agent merges.',
+              'A review requested changes. Address them before merging.',
             );
+          }
+          if (counted.approvals < required) {
+            throw approvalsShortfall(counted, required, policy);
           }
         }
         if (audit.via === 'agent') {
@@ -1313,6 +1392,7 @@ export class MergeService {
       .select([
         'sessions.id',
         'sessions.repo_url',
+        'sessions.project_id',
         'sessions.last_seq',
         'projects.organization_id',
         'projects.settings',
@@ -1340,6 +1420,7 @@ export class MergeService {
     return {
       sessionId,
       organizationId: row.organization_id ?? null,
+      projectId: row.project_id,
       repoUrl: row.repo_url,
       settings,
       number: row.number,
@@ -1347,6 +1428,63 @@ export class MergeService {
       storedState: row.host_state ?? null,
       lastSeq: row.last_seq,
     };
+  }
+
+  /**
+   * The "approvals to merge" of a session's project: the instance and
+   * organization policies, the teams granted on the project, and the
+   * project's own number (`mergeApprovalsFor`).
+   *
+   * @param target - What the merge acts on.
+   * @returns The number and the layers that set one.
+   */
+  private async approvalsPolicy(
+    target: MergeTarget,
+  ): Promise<{ required: number; sources: ApprovalsSource[] }> {
+    const layers = await this.policies.layers(this.db, target.organizationId);
+    // A project's 0 (the default) never tightens anything: not a source.
+    const project = target.settings.approvalsToMerge > 0 ? target.settings.approvalsToMerge : null;
+    return mergeApprovalsFor(this.db, layers, target.projectId, project);
+  }
+
+  /**
+   * Counts the distinct approvals of the head (`countHeadApprovals`): the
+   * host's reviews and the built-in review runs, read now, without the
+   * author of the head commit.
+   *
+   * @param provider - The serving connection.
+   * @param repository - The repository on the host.
+   * @param target - What the merge acts on.
+   * @param headSha - The head being merged.
+   * @param signal - Aborts the host calls.
+   * @returns The count.
+   */
+  private async countApprovals(
+    provider: SourceControlProvider,
+    repository: RepositoryRef,
+    target: MergeTarget,
+    headSha: string,
+    signal: AbortSignal,
+  ): Promise<{ approvals: number; changesRequested: boolean; unproven: number }> {
+    const hostReviews =
+      provider.reviews === null
+        ? []
+        : toReviews(await provider.reviews.listReviews(repository, target.number, { signal }));
+    const commits =
+      provider.changeRequests === null
+        ? []
+        : await provider.changeRequests.listPullRequestCommits(repository, target.number, {
+            signal,
+          });
+    return countHeadApprovals(
+      [
+        ...hostReviews,
+        // The runs themselves, not the copy the sync refreshes later.
+        ...(await this.reviews.builtInReviews(this.db, target.sessionId, target.number)),
+      ],
+      headSha,
+      commits.at(-1)?.authorLogin ?? null,
+    );
   }
 
   /**
