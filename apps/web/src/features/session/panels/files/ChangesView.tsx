@@ -70,12 +70,14 @@ function ReviewScope({
   onChanged: () => void;
 }) {
   const client = useQueryClient();
-  const [scope, setScope] = useState<WorkspaceReviewScope>({ scope: 'uncommitted' });
+  const [{ reviewTarget }] = useFilesView(sessionId);
+  const [scope, setScope] = useState<WorkspaceReviewScope>(
+    reviewTarget?.scope ?? { scope: 'uncommitted' },
+  );
   const [sendTarget, setSendTarget] = useState<ReviewSendTarget>();
   const historical = scope.scope === 'commit' || scope.scope === 'range';
   const [shown, setShown] = useState<WorkspaceChanges>();
   const [refreshCount, setRefreshCount] = useState(0);
-  const [{ reviewTarget }] = useFilesView(sessionId);
   const documents = useDocumentNavigation(sessionId);
   const { panelInline, setSheetOpen } = useShellLayout();
   const [open, setOpen] = useState<string | undefined>(reviewTarget?.path);
@@ -84,6 +86,11 @@ function ReviewScope({
   if (reviewTarget !== seenTarget) {
     setSeenTarget(reviewTarget);
     if (reviewTarget !== null) setOpen(reviewTarget.path);
+    // A target with its own comparison (a pull request's files) switches to it.
+    if (reviewTarget?.scope !== undefined) {
+      setShown(undefined);
+      setScope(reviewTarget.scope);
+    }
   }
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -96,6 +103,11 @@ function ReviewScope({
   }, [reviewTarget, open]);
   const picker = useRef<HTMLSelectElement>(null);
   const scopeGeneration = useRef(0);
+  // A comparison switched by a target makes a refresh still in flight stale.
+  useEffect(() => {
+    if (reviewTarget?.scope !== undefined) scopeGeneration.current++;
+  }, [reviewTarget]);
+
   const reviewKey = [...workspaceKeys.all(sessionId), 'review', repository];
   const listKey = [...reviewKey, 'changes', scope];
   const commits = useQuery({

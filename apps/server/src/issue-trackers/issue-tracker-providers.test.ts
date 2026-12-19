@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { githubIssues } from '../github/github-issues.js';
+import { TrackerRequestError } from './issue-tracker-provider.js';
 import { jiraIssues } from './jira-issues.js';
 import { linearIssues } from './linear-issues.js';
 
@@ -305,4 +306,23 @@ it('Linear details stay in the team and list comments oldest first', async () =>
   expect(detail).toMatchObject({ key: 'UI-45', labels: ['design'], assignees: ['Grace'] });
   expect(detail?.comments.map((comment) => comment.id)).toEqual(['c1', 'c2']);
   expect(await tracker.detail?.(ISSUE_ID, signal)).toBeNull();
+});
+
+it('keeps the tracker’s Retry-After on a 429, so reads wait it out', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(
+        new Response('slow down', { status: 429, headers: { 'Retry-After': '30' } }),
+      ),
+  );
+  const tracker = linearIssues({ teamId: TEAM_ID, token: 'fixture-linear-credential' });
+  const before = Date.now();
+  const failure = await tracker.detail?.(ISSUE_ID, signal).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(TrackerRequestError);
+  const { status, retryAt } = failure as TrackerRequestError;
+  expect(status).toBe(429);
+  expect(retryAt?.getTime()).toBeGreaterThanOrEqual(before + 30_000);
+  expect(retryAt?.getTime()).toBeLessThan(before + 32_000);
 });

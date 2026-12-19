@@ -1,5 +1,6 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { GitHostError } from '../git-host/git-host-provider.js';
+import { TrackerRequestError } from '../issue-trackers/issue-tracker-provider.js';
 
 const TTL_MS = 30_000;
 const RATE_LIMIT_BACKOFF_MS = 60_000;
@@ -62,8 +63,8 @@ export class DocumentReadCache<T> {
           },
           (error: unknown) => {
             if (this.entries.get(key) === pending) this.entries.delete(key);
-            if (error instanceof GitHostError && error.kind === 'rate_limited') {
-              const until = error.retryAt?.getTime() ?? Date.now() + RATE_LIMIT_BACKOFF_MS;
+            const until = rateLimitedUntil(error);
+            if (until !== null) {
               this.retryAfter.set(host, Math.max(until, this.retryAfter.get(host) ?? 0));
             }
             throw error;
@@ -73,6 +74,35 @@ export class DocumentReadCache<T> {
     this.entries.set(key, pending);
     return pending.value;
   }
+}
+
+/**
+ * When a rate-limited provider accepts calls again: a git host's
+ * `rate_limited` error or an issue tracker's 429, with their `Retry-After`
+ * (a minute when they did not say).
+ *
+ * @param error - What a read threw.
+ * @returns Epoch milliseconds, or null when the error is no rate limit.
+ */
+function rateLimitedUntil(error: unknown): number | null {
+  if (error instanceof GitHostError && error.kind === 'rate_limited') {
+    return error.retryAt?.getTime() ?? Date.now() + RATE_LIMIT_BACKOFF_MS;
+  }
+  if (error instanceof TrackerRequestError && error.status === 429) {
+    return error.retryAt?.getTime() ?? Date.now() + RATE_LIMIT_BACKOFF_MS;
+  }
+  return null;
+}
+
+/**
+ * The 429 answer of a rate-limited provider read.
+ *
+ * @param error - What a read threw.
+ * @returns HttpException 429 with the wait, or null when the error is no rate limit.
+ */
+export function rateLimitProblem(error: unknown): HttpException | null {
+  const until = rateLimitedUntil(error);
+  return until === null ? null : rateLimited(until);
 }
 
 /**
@@ -115,7 +145,7 @@ export function documentReadProblem(error: unknown, what: string): unknown {
         HttpStatus.NOT_IMPLEMENTED,
       );
     case 'rate_limited':
-      return rateLimited(error.retryAt?.getTime() ?? Date.now() + RATE_LIMIT_BACKOFF_MS);
+      return rateLimitProblem(error);
     case 'unauthorized':
     case 'forbidden':
       return new HttpException(

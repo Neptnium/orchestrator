@@ -1,7 +1,8 @@
 import { HttpException } from '@nestjs/common';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GitHostError } from '../git-host/git-host-provider.js';
-import { DocumentReadCache, documentReadProblem } from './document-read-cache.js';
+import { TrackerRequestError } from '../issue-trackers/issue-tracker-provider.js';
+import { DocumentReadCache, documentReadProblem, rateLimitProblem } from './document-read-cache.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -50,4 +51,17 @@ it('maps provider failures to answers without provider text', () => {
   expect(status(new GitHostError('transport', 'x'))).toBe(502);
   const plain = new Error('bug');
   expect(documentReadProblem(plain, 'issue')).toBe(plain);
+});
+
+it('waits out an issue tracker’s 429 and answers 429 meanwhile', async () => {
+  const cache = new DocumentReadCache<string>();
+  const until = new Date(Date.now() + 45_000);
+  await expect(
+    cache.get('a', 'tracker', () => Promise.reject(new TrackerRequestError(429, until))),
+  ).rejects.toBeInstanceOf(TrackerRequestError);
+  const blocked = vi.fn(() => Promise.resolve('never'));
+  await expect(cache.get('b', 'tracker', blocked)).rejects.toMatchObject({ status: 429 });
+  expect(blocked).not.toHaveBeenCalled();
+  expect(rateLimitProblem(new TrackerRequestError(429, until))?.getStatus()).toBe(429);
+  expect(rateLimitProblem(new TrackerRequestError(500))).toBeNull();
 });

@@ -2,7 +2,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { hasText, named, renderApp, waitFor } from '../../../../test/app';
 import { cleanup, click, press } from '../../../../test/dom';
-import { workerBySlug } from '../../../../test/fixtures/v2/shared/sessions.ts';
+import type { MockRequest } from '../../../../test/fixtures/v2/contracts.ts';
+import { json } from '../../../../test/fixtures/v2/responses';
+import {
+  sessionDetail,
+  sessionEvents,
+  workerBySlug,
+} from '../../../../test/fixtures/v2/shared/sessions.ts';
 import { resetFilesViews } from '../panels/files/files-view';
 import { documentFromKey, documentKey, documentLabel, issueRefOf } from './document-ref';
 import { resetOpenDocuments } from './open-documents';
@@ -129,6 +135,46 @@ describe('center pane documents', () => {
     expect(tabs()).toHaveLength(0);
   });
 
+  it('says when the viewer may not read the workspace, instead of loading forever', async () => {
+    const worker = workerBySlug('sleigh-bus');
+    const detail = sessionDetail(worker);
+    const reader = {
+      ...detail,
+      people: {
+        owner: { id: detail.ownerId ?? worker.summary.id, name: 'you' },
+        collaborators: [],
+        canManage: false,
+        readAccess: [],
+      },
+    };
+    await renderApp({
+      route: `${sessionPath('sleigh-bus')}/files/README.md`,
+      streams: { [detail.id]: { status: reader, events: sessionEvents(worker) } },
+      respond: (request) =>
+        request.method === 'GET' && request.pathname === `/api/sessions/${detail.id}`
+          ? json(200, reader)
+          : undefined,
+    });
+    const view = await waitFor(() =>
+      document.querySelector<HTMLElement>('section[aria-label="File README.md"]'),
+    );
+    await waitFor(() => hasText('You cannot read this workspace', view));
+    expect(hasText('Loading', view)).toBe(false);
+    expect(named<HTMLButtonElement>('section button', 'Download')?.disabled).toBe(true);
+  });
+
+  it('lets a line-linked Markdown file switch to its preview', async () => {
+    await renderApp({ route: `${sessionPath('sleigh-bus')}/files/README.md?line=3` });
+    await waitFor(() =>
+      document.querySelector('[role="region"][aria-label="Content of README.md, line 3"]'),
+    );
+    click(named<HTMLButtonElement>('section button', 'Preview')!);
+    await waitFor(
+      () => document.querySelector('[role="region"][aria-label^="Content of"]') === null,
+    );
+    expect(hasText('Les challenges du CTF de Noël 2026')).toBe(true);
+  });
+
   it('says so when a file is gone', async () => {
     await renderApp({ route: `${sessionPath('sleigh-bus')}/files/missing.txt` });
     await waitFor(() =>
@@ -138,7 +184,14 @@ describe('center pane documents', () => {
 
   it('opens the pull request from the Info panel, with its description, commits and files', async () => {
     openPanel('info');
-    const { router } = await renderApp({ route: sessionPath('christmas-bauble') });
+    const changes: URLSearchParams[] = [];
+    const { router } = await renderApp({
+      route: sessionPath('christmas-bauble'),
+      respond: (request: MockRequest) => {
+        if (request.pathname.endsWith('/workspace/changes')) changes.push(request.searchParams);
+        return undefined;
+      },
+    });
     click(await waitFor(() => named<HTMLButtonElement>('aside button', 'Open')));
     await waitFor(() => router.state.location.pathname.endsWith('/pull/94'));
     const view = await waitFor(() =>
@@ -149,9 +202,17 @@ describe('center pane documents', () => {
     expect(hasText('Checks', view)).toBe(true);
 
     click(named<HTMLButtonElement>('section button', 'Files 3')!);
-    expect(
-      named('section button', 'Diff for forensics_medium_christmas-bauble_qr/WRITEUP.md'),
-    ).not.toBeNull();
+    expect(view.querySelector('a[href$="/pull/94/files"]')).not.toBeNull();
+    // A file opens the pull request's comparison (base..head), not the workspace's uncommitted changes.
+    click(
+      named<HTMLButtonElement>(
+        'section button',
+        'Diff for forensics_medium_christmas-bauble_qr/WRITEUP.md',
+      )!,
+    );
+    await waitFor(() => changes.some((query) => query.get('scope') === 'range'));
+    const range = changes.find((query) => query.get('scope') === 'range')!;
+    expect(range.get('from')).not.toBe(range.get('to'));
     // The linked issue opens in its turn.
     click(await waitFor(() => buttonWith('aside[aria-label="Pull request status"] button', '#41')));
     await waitFor(() => router.state.location.pathname.endsWith('/issues/41'));

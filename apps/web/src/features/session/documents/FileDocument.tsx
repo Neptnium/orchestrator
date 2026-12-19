@@ -115,7 +115,9 @@ export function FileDocument({ sessionId, session, doc }: FileDocumentProps) {
   const { path } = doc;
   const access = useSessionAccess();
   const ended = session !== undefined && isTerminalSessionStatus(session.status);
-  const readable = session !== undefined && !ended && access('session.workspace.read') === null;
+  // Known once the session is: a reader without workspace access sees why, not a spinner.
+  const denied = session === undefined ? null : access('session.workspace.read');
+  const readable = session !== undefined && !ended && denied === null;
   const sandboxStatus = session?.sandbox?.status;
   const {
     data: lastRead,
@@ -134,7 +136,8 @@ export function FileDocument({ sessionId, session, doc }: FileDocumentProps) {
   const [, files] = useFilesView(sessionId);
   const { panelInline, setPanelOpen, setPanelTab, setSheetOpen } = useShellLayout();
   const [copied, setCopied] = useState(false);
-  const [source, setSource] = useState(false);
+  // Null until the reader picks: a line link opens on the source, other links on the preview.
+  const [choice, setChoice] = useState<'preview' | 'source' | null>(null);
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => {
@@ -151,16 +154,20 @@ export function FileDocument({ sessionId, session, doc }: FileDocumentProps) {
   );
 
   const gone = error !== null && GONE_CODES.has(workspaceErrorCode(error));
-  const file = gone ? undefined : lastRead;
+  // Content read before access was withdrawn is not shown again.
+  const file = gone || denied !== null ? undefined : lastRead;
   const name = path.slice(path.lastIndexOf('/') + 1);
   const folder = parentWorkspacePath(path) ?? '';
   const mark = gitMark(file?.git ?? null);
   const rendering = renderingOf(name, file);
-  const rendered = rendering !== null && !source && lineTarget === null;
+  const shownAs = choice ?? (lineTarget === null ? 'preview' : 'source');
+  const rendered = rendering !== null && shownAs === 'preview';
   const text = file?.kind === 'text' ? file.content : null;
 
   let body;
-  if (ended) {
+  if (denied !== null) {
+    body = <PanelMessage icon="lock" title="You cannot read this workspace" description={denied} />;
+  } else if (ended) {
     body = (
       <PanelMessage
         icon="folder"
@@ -219,7 +226,7 @@ export function FileDocument({ sessionId, session, doc }: FileDocumentProps) {
             <h2 className="m-0 clip min-w-0 text-ui font-medium text-ink" title={path}>
               {name}
             </h2>
-            {mark !== null && (
+            {mark !== null && denied === null && (
               <span
                 title={mark.label}
                 className={cx('mono flex-none text-meta font-medium', TONE_TEXT_CLASS[mark.tone])}
@@ -244,14 +251,12 @@ export function FileDocument({ sessionId, session, doc }: FileDocumentProps) {
         {rendering !== null && (
           <SegmentedControl
             label="File view"
-            value={source || lineTarget !== null ? 'source' : 'preview'}
+            value={shownAs}
             options={[
               { value: 'preview', label: 'Preview' },
               { value: 'source', label: 'Source' },
             ]}
-            onChange={(value) => {
-              setSource(value === 'source');
-            }}
+            onChange={setChoice}
           />
         )}
         <div className="flex flex-none items-center gap-1">
@@ -272,7 +277,7 @@ export function FileDocument({ sessionId, session, doc }: FileDocumentProps) {
               if (text !== null) download(name, text);
             }}
           />
-          {mark !== null && (
+          {mark !== null && denied === null && (
             <ToolbarButton
               icon="review"
               label="Open in review diff"

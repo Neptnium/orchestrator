@@ -7,7 +7,7 @@ import {
 } from '@app/protocol';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db } from '../db/database.js';
-import { DocumentReadCache } from '../pull-requests/document-read-cache.js';
+import { DocumentReadCache, rateLimitProblem } from '../pull-requests/document-read-cache.js';
 import type { TrackerIssueDetail } from './issue-tracker-provider.js';
 import { IssueTrackersService, readProblem } from './issue-trackers.service.js';
 
@@ -65,8 +65,8 @@ export class IssueDetailService {
    * @param sessionId - Session the caller may read.
    * @returns The issue document.
    * @throws NotFoundException when the session has no linked issue or the
-   *   tracker no longer has it; HttpException 429, 502, 503 or 504 when the
-   *   tracker cannot be read.
+   *   tracker no longer has it; HttpException 429 while the tracker's
+   *   `Retry-After` lasts, 502 or 503 when the tracker cannot be read.
    */
   async read(sessionId: string): Promise<SessionIssueDocument> {
     const row = await this.db
@@ -135,7 +135,8 @@ export class IssueDetailService {
         });
       });
     } catch (error) {
-      throw readProblem(error);
+      // A tracker asking to wait is a 429 with the wait, not a failure.
+      throw rateLimitProblem(error) ?? readProblem(error);
     }
   }
 }

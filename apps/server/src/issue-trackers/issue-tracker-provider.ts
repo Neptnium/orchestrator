@@ -63,8 +63,13 @@ export class TrackerRequestError extends Error {
    * Creates a tracker failure without exposing the upstream response.
    *
    * @param status - Upstream HTTP status, when one was available.
+   * @param retryAt - When a rate-limited tracker (429) accepts calls again,
+   *   from its `Retry-After`; null when it did not say.
    */
-  constructor(readonly status?: number) {
+  constructor(
+    readonly status?: number,
+    readonly retryAt: Date | null = null,
+  ) {
     super('Issue tracker request failed');
   }
 }
@@ -99,7 +104,10 @@ export async function trackerJson(
   });
   if (!response.ok) {
     await response.body?.cancel();
-    throw new TrackerRequestError(response.status);
+    throw new TrackerRequestError(
+      response.status,
+      response.status === 429 ? retryAfter(response.headers.get('retry-after')) : null,
+    );
   }
   return response.json();
 }
@@ -112,4 +120,18 @@ export async function trackerJson(
  */
 export function issueSummary({ body: _body, ...summary }: TrackerIssue): TrackerIssueSummary {
   return summary;
+}
+
+/**
+ * Reads a `Retry-After` header: seconds or an HTTP date.
+ *
+ * @param header - The header's value.
+ * @returns When to call again, or null when absent or unreadable.
+ */
+function retryAfter(header: string | null): Date | null {
+  if (header === null) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return new Date(Date.now() + seconds * 1000);
+  const date = Date.parse(header);
+  return Number.isNaN(date) ? null : new Date(date);
 }

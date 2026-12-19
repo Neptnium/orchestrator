@@ -1,4 +1,4 @@
-import type { WorkspacePath } from '@app/protocol';
+import type { WorkspacePath, WorkspaceReviewScope } from '@app/protocol';
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 
 /*
@@ -20,10 +20,11 @@ export interface FilesViewState {
   /** Last file opened: highlighted in the tree. */
   selected: WorkspacePath | null;
   /**
-   * File whose diff Changes should open ("Open in review diff"); a new
-   * object opens it again after the reader closed it.
+   * File whose diff Changes should open ("Open in review diff"), and the
+   * comparison to show it in (a pull request's base..head) when not the
+   * reader's current one; a new object opens it again after it was closed.
    */
-  reviewTarget: { path: WorkspacePath } | null;
+  reviewTarget: { path: WorkspacePath; scope?: WorkspaceReviewScope } | null;
   /** Paths of the expanded directories. */
   expanded: ReadonlySet<string>;
 }
@@ -142,8 +143,8 @@ export interface FilesViewActions {
   setFilter: (filter: string) => void;
   /** Marks the file last opened in the tree. */
   select: (path: WorkspacePath) => void;
-  /** Switches to Changes with a file's diff open. */
-  openInReview: (path: WorkspacePath) => void;
+  /** Switches to Changes with a file's diff open, in a given comparison or the current one. */
+  openInReview: (path: WorkspacePath, scope?: WorkspaceReviewScope) => void;
   /** Expands or collapses a directory. */
   setExpanded: (path: WorkspacePath, expanded: boolean) => void;
 }
@@ -168,8 +169,11 @@ export function useFilesView(sessionId: string): [FilesViewState, FilesViewActio
       select: (path) => {
         update(sessionId, { selected: path });
       },
-      openInReview: (path) => {
-        update(sessionId, { mode: 'changes', reviewTarget: { path } });
+      openInReview: (path, scope) => {
+        update(sessionId, {
+          mode: 'changes',
+          reviewTarget: scope === undefined ? { path } : { path, scope },
+        });
       },
       setExpanded: (path, expanded) => {
         const current = viewOf(sessionId).expanded;

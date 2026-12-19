@@ -183,25 +183,49 @@ function SideColumn({
 }
 
 /**
- * The changed files, each opening its diff in the Files panel's review.
+ * The changed files, each opening its diff in the Files panel's review in
+ * the pull request's comparison (its base and head commits), with the git
+ * host's file list for when the workspace cannot compare them (commits not
+ * fetched, a workspace that is not running).
  *
- * @param props - Session id and the files.
+ * @param props - Session id, the pull request and its files.
  * @returns The list.
  */
 function ChangedFiles({
   sessionId,
+  pr,
   files,
   truncated,
 }: {
   sessionId: string;
+  pr: PullRequestDetail;
   files: readonly PullRequestFile[];
   truncated: boolean;
 }) {
   const [, view] = useFilesView(sessionId);
   const { panelInline, setPanelOpen, setPanelTab, setSheetOpen } = useShellLayout();
   if (files.length === 0) return <p className={QUIET}>No files changed.</p>;
+  const comparison = { scope: 'range', from: pr.base.sha, to: pr.head.sha } as const;
   return (
     <>
+      <p className="m-0 mb-2 flex flex-wrap items-baseline gap-x-2 text-secondary text-ink-3">
+        <span>
+          Diffs open in the workspace review,{' '}
+          <span className="mono text-mono">
+            {pr.base.sha.slice(0, 7)}..{pr.head.sha.slice(0, 7)}
+          </span>
+          .
+        </span>
+        <a
+          href={`${pr.url}/${pr.host === 'gitlab' ? 'diffs' : 'files'}`}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 text-ink-2"
+        >
+          View the files on {pr.host === 'gitlab' ? 'GitLab' : 'GitHub'}
+          <Icon name="external" size={12} />
+        </a>
+      </p>
       {truncated && (
         <p className="m-0 mb-2 text-secondary text-ink-3">
           Showing the first <span className="num">{files.length}</span> files.
@@ -219,7 +243,7 @@ function ChangedFiles({
                 }
                 aria-label={`Diff for ${file.path}`}
                 onClick={() => {
-                  view.openInReview(file.path);
+                  view.openInReview(file.path, comparison);
                   setPanelTab(FILES_TAB_ID);
                   if (panelInline) setPanelOpen(true);
                   else setSheetOpen(true);
@@ -456,6 +480,7 @@ export function PullRequestDocumentView({
                   ) : (
                     <ChangedFiles
                       sessionId={sessionId}
+                      pr={pr}
                       files={data.files}
                       truncated={data.filesTruncated}
                     />
