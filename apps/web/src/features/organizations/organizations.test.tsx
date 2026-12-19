@@ -126,7 +126,7 @@ describe('organization settings', () => {
       mock: { organizationAccount: organizationAccount('owner', true) },
     });
     const name = await waitFor(() => input('Organization name'));
-    expect(named('nav[aria-label="Main"] a', 'Organization')?.getAttribute('aria-current')).toBe(
+    expect(named('nav[aria-label="Main"] a', 'Overview')?.getAttribute('aria-current')).toBe(
       'page',
     );
     expect(document.querySelector('h1')?.textContent).toBe('AdminOrganization');
