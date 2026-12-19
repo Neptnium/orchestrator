@@ -1579,8 +1579,9 @@ Bodies extended with the projects, board and composer contracts:
 
 ### First-task onboarding
 
-- `GET /api/onboarding` returns the signed-in user's `dismissed` flag and
-  readiness for four steps in order: `project`, `repository`, `agent` and
+- `GET /api/onboarding` returns `{ "dismissed": true }` after the signed-in
+  user skips setup. Otherwise it returns `dismissed: false` and readiness
+  for four steps in order: `project`, `repository`, `agent` and
   `task`. Steps report `done`, `next` with an action, or `blocked` with a
   reason and an action when the caller can address it. Possible actions are
   `create_project`, `source_control`, `agent_accounts` and `start_task`.

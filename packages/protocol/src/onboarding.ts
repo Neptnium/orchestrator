@@ -12,16 +12,19 @@ export const OnboardingStepSchema = z.discriminatedUnion('status', [
 /** One readiness step with its available action, if any. */
 export type OnboardingStep = z.infer<typeof OnboardingStepSchema>;
 
-/** Home onboarding readiness for the caller's current organization. */
-export const OnboardingReadinessSchema = z.object({
-  dismissed: z.boolean(),
-  steps: z.object({
-    project: OnboardingStepSchema,
-    repository: OnboardingStepSchema,
-    agent: OnboardingStepSchema,
-    task: OnboardingStepSchema,
+/** Home onboarding readiness, or just the dismissal flag after the caller skips setup. */
+export const OnboardingReadinessSchema = z.discriminatedUnion('dismissed', [
+  z.object({ dismissed: z.literal(true) }),
+  z.object({
+    dismissed: z.literal(false),
+    steps: z.object({
+      project: OnboardingStepSchema,
+      repository: OnboardingStepSchema,
+      agent: OnboardingStepSchema,
+      task: OnboardingStepSchema,
+    }),
   }),
-});
+]);
 
 /** Readiness derived from live state, with the caller's dismissal preference. */
 export type OnboardingReadiness = z.infer<typeof OnboardingReadinessSchema>;

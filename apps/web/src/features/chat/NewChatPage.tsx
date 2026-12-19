@@ -55,6 +55,10 @@ async function waitForAttachmentRunner(session: SessionDetail): Promise<SessionD
  */
 export function NewChatPage() {
   const exampleTask = useOnboardingExample();
+  return <NewChatDraft key={exampleTask} exampleTask={exampleTask} />;
+}
+
+function NewChatDraft({ exampleTask }: { exampleTask: string }) {
   const { isMobile } = useShellLayout();
   const navigate = useNavigate();
   const queryClient = useQueryClient();

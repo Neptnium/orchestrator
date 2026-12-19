@@ -11,6 +11,13 @@ import { apiJson } from '../../lib/http';
 import { meQuery } from '../auth/queries';
 import { useProjectDialog } from '../projects/project-dialogs';
 
+function finished(readiness: OnboardingReadiness | undefined): boolean {
+  return (
+    readiness !== undefined &&
+    (readiness.dismissed || Object.values(readiness.steps).every(({ status }) => status === 'done'))
+  );
+}
+
 const readinessKey = (userId?: string, organizationId?: string) =>
   ['onboarding', userId, organizationId] as const;
 
@@ -26,13 +33,15 @@ export function useOnboardingReadiness() {
     queryKey: readinessKey(user?.id, user?.currentOrganization?.id),
     queryFn: ({ signal }) =>
       apiJson('GET', ONBOARDING_PATH, OnboardingReadinessSchema, undefined, signal),
-    refetchOnMount: 'always',
+    staleTime: ({ state }) => (finished(state.data) ? Infinity : 0),
   });
-  const { refetch } = readiness;
+  const { data, refetch } = readiness;
   useEffect(() => {
-    if (wasCreating.current && !creating) void refetch({ cancelRefetch: true });
+    if (wasCreating.current && !creating && !finished(data)) {
+      void refetch({ cancelRefetch: true });
+    }
     wasCreating.current = creating;
-  }, [creating, refetch]);
+  }, [creating, data, refetch]);
   return readiness;
 }
 
@@ -49,9 +58,7 @@ export function useDismissOnboarding(onDismiss: () => void) {
     onSuccess: async () => {
       const queryKey = readinessKey(user?.id, user?.currentOrganization?.id);
       await client.cancelQueries({ queryKey, exact: true });
-      client.setQueryData<OnboardingReadiness>(queryKey, (previous) =>
-        previous === undefined ? previous : { ...previous, dismissed: true },
-      );
+      client.setQueryData<OnboardingReadiness>(queryKey, { dismissed: true });
       onDismiss();
     },
   });

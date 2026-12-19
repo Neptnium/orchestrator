@@ -94,7 +94,7 @@ export default {
       method: 'GET',
       path: ONBOARDING_PATH,
       respond: (_request, { onboarding = 'done', onboardingDismissed = false }) =>
-        json(200, { ...onboardingSamples[onboarding], dismissed: onboardingDismissed }),
+        json(200, onboardingDismissed ? { dismissed: true } : onboardingSamples[onboarding]),
     },
     {
       method: 'POST',

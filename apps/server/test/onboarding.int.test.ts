@@ -7,6 +7,8 @@ import {
   ONBOARDING_DISMISS_PATH,
   ONBOARDING_PATH,
   OnboardingReadinessSchema,
+  type SessionDetail,
+  SessionTransferredPayloadSchema,
   type Project,
   sourceControlCheckPath,
 } from '@app/protocol';
@@ -41,6 +43,11 @@ it('derives onboarding from the caller’s accessible projects, grants, credenti
     const member = new ApiClient(server.url);
     const read = async (client: ApiClient) =>
       OnboardingReadinessSchema.parse(await client.json('GET', ONBOARDING_PATH));
+    const steps = async (client: ApiClient) => {
+      const state = await read(client);
+      if (state.dismissed) throw new Error('Expected active onboarding');
+      return state.steps;
+    };
 
     expect((await member.request('GET', ONBOARDING_PATH)).status).toBe(401);
     expect((await member.request('POST', ONBOARDING_DISMISS_PATH, {})).status).toBe(401);
@@ -77,20 +84,20 @@ it('derives onboarding from the caller’s accessible projects, grants, credenti
     });
     const projectAccess = `/api/projects/${project.id}/access`;
     await owner.json('PATCH', projectAccess, { visibility: 'private' });
-    const inaccessible = (await read(member)).steps.project;
+    const inaccessible = (await steps(member)).project;
     expect(inaccessible).toMatchObject({ status: 'blocked' });
     expect(inaccessible).not.toHaveProperty('action');
     expect(inaccessible).toHaveProperty(
       'reason',
       'Ask an organization owner or admin to give you access to a project.',
     );
-    expect((await read(owner)).steps.repository).toMatchObject({
+    expect((await steps(owner)).repository).toMatchObject({
       status: 'blocked',
       action: 'source_control',
     });
 
     await owner.json('PATCH', projectAccess, { visibility: 'private', memberIds: [invited.id] });
-    const ungranted = (await read(member)).steps.repository;
+    const ungranted = (await steps(member)).repository;
     expect(ungranted).toMatchObject({ status: 'blocked' });
     expect(ungranted).not.toHaveProperty('action');
     expect(ungranted).toHaveProperty(
@@ -101,7 +108,7 @@ it('derives onboarding from the caller’s accessible projects, grants, credenti
     const connectionId = ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID;
     await owner.json('POST', sourceControlCheckPath(connectionId), {});
     const grant = await grantTestRepository(owner, connectionId, 'acme/first-task');
-    expect((await read(member)).steps).toMatchObject({
+    expect(await steps(member)).toMatchObject({
       project: { status: 'done' },
       repository: { status: 'done' },
       agent: { status: 'blocked', action: 'agent_accounts' },
@@ -134,34 +141,73 @@ it('derives onboarding from the caller’s accessible projects, grants, credenti
       .insertInto('agent_account_grants')
       .values({ account_id: accountId, organization_id: organizationId, user_id: invited.id })
       .execute();
-    expect((await read(member)).steps.agent.status).toBe('blocked');
+    expect((await steps(member)).agent.status).toBe('blocked');
     await db
       .updateTable('agent_accounts')
       .set({ signed_in: true })
       .where('id', '=', accountId)
       .execute();
-    expect((await read(member)).steps.task).toEqual({ status: 'next', action: 'start_task' });
-    expect((await read(owner)).steps.agent.status).toBe('blocked');
+    expect((await steps(member)).task).toEqual({ status: 'next', action: 'start_task' });
+    expect((await steps(owner)).agent.status).toBe('blocked');
 
-    await member.json('POST', '/api/sessions', { name: 'First task', driver: 'fake' });
-    expect((await read(member)).steps).toEqual({
+    const session = await member.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'First task',
+      driver: 'fake',
+    });
+    expect(await steps(member)).toEqual({
       project: { status: 'done' },
       repository: { status: 'done' },
       agent: { status: 'done' },
       task: { status: 'done' },
     });
-    expect((await read(owner)).steps.task.status).toBe('blocked');
+    expect((await steps(owner)).task.status).toBe('blocked');
+
+    const transfer = async (from: Me, to: Me, seq: number) => {
+      const payload = SessionTransferredPayloadSchema.parse({
+        commandId: randomUUID(),
+        actorId: from.id,
+        fromUserId: from.id,
+        toUserId: to.id,
+        fromEmail: from.email,
+        toEmail: to.email,
+        actorEmail: from.email,
+        note: null,
+      });
+      await db.transaction().execute(async (tx) => {
+        await tx
+          .insertInto('session_events')
+          .values({
+            session_id: session.id,
+            seq,
+            type: 'session.transferred',
+            payload: JSON.stringify(payload),
+            created_at: new Date(),
+          })
+          .execute();
+        await tx
+          .updateTable('sessions')
+          .set({ owner_id: to.id, last_seq: seq })
+          .where('id', '=', session.id)
+          .execute();
+      });
+    };
+    await transfer(invited, me, 2);
+    expect((await steps(member)).task.status).toBe('done');
+    expect((await steps(owner)).task.status).toBe('blocked');
+    await transfer(me, invited, 3);
+    expect((await steps(member)).task.status).toBe('done');
+    expect((await steps(owner)).task.status).toBe('blocked');
 
     await owner.json('DELETE', `/api/instance/repository-grants/${grant.id}`, undefined, [204]);
-    expect((await read(member)).steps.repository.status).toBe('blocked');
-    expect((await read(member)).steps.task.status).toBe('done');
+    expect((await steps(member)).repository.status).toBe('blocked');
+    expect((await steps(member)).task.status).toBe('done');
 
     expect(await member.json('POST', ONBOARDING_DISMISS_PATH, {})).toEqual({ dismissed: true });
     const saved = await db.selectFrom('user_onboarding').selectAll().executeTakeFirstOrThrow();
     expect(saved).toMatchObject({ user_id: invited.id, organization_id: organizationId });
     expect(await member.json('POST', ONBOARDING_DISMISS_PATH, {})).toEqual({ dismissed: true });
     expect(await db.selectFrom('user_onboarding').selectAll().execute()).toEqual([saved]);
-    expect((await read(member)).dismissed).toBe(true);
+    expect(await read(member)).toEqual({ dismissed: true });
     expect((await read(owner)).dismissed).toBe(false);
   } finally {
     await server.close();

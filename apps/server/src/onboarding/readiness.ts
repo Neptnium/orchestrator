@@ -107,9 +107,15 @@ async function agentReadiness(
 }
 
 async function hasStartedSession(db: Db, userId: string, organizationId: string) {
-  const row = await db
+  const started = db
     .selectFrom('sessions')
     .leftJoin('projects', 'projects.id', 'sessions.project_id')
+    .innerJoin('session_events as creation', (join) =>
+      join
+        .onRef('creation.session_id', '=', 'sessions.id')
+        .on('creation.seq', '=', 1)
+        .on('creation.type', '=', 'session.created'),
+    )
     .select('sessions.id')
     .where((eb) =>
       eb.or([
@@ -122,38 +128,58 @@ async function hasStartedSession(db: Db, userId: string, organizationId: string)
           ]),
         ]),
       ]),
-    )
+    );
+
+  const stillOwned = await started
+    .where('sessions.owner_id', '=', userId)
     .where((eb) =>
-      eb.exists(
-        eb
-          .selectFrom('session_events')
-          .select('seq')
-          .whereRef('session_id', '=', 'sessions.id')
-          .where('seq', '=', 1)
-          .where('type', '=', 'session.created'),
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom('session_events as transfer')
+            .select('transfer.seq')
+            .whereRef('transfer.session_id', '=', 'sessions.id')
+            .where(sql<boolean>`transfer.type = 'session.transferred'`),
+        ),
       ),
-    )
-    .where(
-      sql<boolean>`coalesce(
-      (select payload->>'fromUserId' from session_events
-        where session_id = sessions.id and type = 'session.transferred'
-        order by seq limit 1),
-      sessions.owner_id::text
-    ) = ${userId}`,
     )
     .limit(1)
     .executeTakeFirst();
-  return row !== undefined;
+  if (stillOwned !== undefined) return true;
+
+  // Only outgoing transfers by this caller are candidates. The earliest
+  // transfer names the starter even if the session changed hands again.
+  const transferred = await started
+    .innerJoin('session_events as outgoing', 'outgoing.session_id', 'sessions.id')
+    .where(sql<boolean>`outgoing.type = 'session.transferred'`)
+    .where(sql<boolean>`outgoing.payload->>'fromUserId' = ${userId}`)
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom('session_events as prior')
+            .select('prior.seq')
+            .whereRef('prior.session_id', '=', 'outgoing.session_id')
+            .whereRef('prior.seq', '<', 'outgoing.seq')
+            .where(sql<boolean>`prior.type = 'session.transferred'`),
+        ),
+      ),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  return transferred !== undefined;
 }
 
 /**
  * Derives first-task readiness from the same access, grant and account data used by sessions.
+ * @remarks Legacy project-less sessions with no stored organization scope count for their original starter.
+ *
  * @param db - Connection to Postgres.
  * @param config - Server settings for driver availability.
  * @param registry - Source control connections, including environment-managed connections.
  * @param policies - Policy resolver for the new-chat action.
  * @param user - Signed-in user and current organization.
- * @returns The four readiness steps and the saved dismissal flag.
+ * @returns The dismissal flag and, while onboarding is active, the four readiness steps.
  */
 export async function readOnboarding(
   db: Db,
@@ -174,14 +200,16 @@ export async function readOnboarding(
     };
   }
 
-  const [actor, dismissal, readiness, agent, started] = await Promise.all([
+  const dismissal = await db
+    .selectFrom('user_onboarding')
+    .select('dismissed_at')
+    .where('user_id', '=', user.id)
+    .where('organization_id', '=', organizationId)
+    .executeTakeFirst();
+  if (dismissal !== undefined) return { dismissed: true };
+
+  const [actor, readiness, agent, started] = await Promise.all([
     organizationActor(db, organizationId, user),
-    db
-      .selectFrom('user_onboarding')
-      .select('dismissed_at')
-      .where('user_id', '=', user.id)
-      .where('organization_id', '=', organizationId)
-      .executeTakeFirst(),
     projectReadiness(db, registry, user.id, organizationId),
     agentReadiness(db, config, policies, user.id, organizationId),
     hasStartedSession(db, user.id, organizationId),
@@ -239,7 +267,7 @@ export async function readOnboarding(
         };
   }
   return {
-    dismissed: dismissal !== undefined,
+    dismissed: false,
     steps: { project, repository, agent: agentStep, task },
   };
 }

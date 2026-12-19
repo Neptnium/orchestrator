@@ -21,7 +21,7 @@ export class OnboardingController {
   /**
    * Reads current first-task readiness.
    * @param user - Signed-in user and current organization.
-   * @returns The four readiness steps and the saved dismissal flag.
+   * @returns The dismissal flag and, while onboarding is active, the four readiness steps.
    */
   @Get()
   @Header('Cache-Control', 'no-store')

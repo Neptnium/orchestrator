@@ -1,7 +1,6 @@
 import {
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
-  type OnboardingReadiness,
   type OnboardingStep,
 } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
@@ -10,14 +9,14 @@ import { Icon } from '../../ui/Icon';
 import { openCreateProject } from '../projects/project-dialogs';
 import { useDismissOnboarding, useOnboardingReadiness } from './queries';
 
+const orderedSteps = ['project', 'repository', 'agent', 'task'] as const;
+
 const labels = {
   project: 'Choose a project',
   repository: 'Get repository access',
   agent: 'Connect an agent account',
   task: 'Start a task',
-} satisfies Record<keyof OnboardingReadiness['steps'], string>;
-
-const orderedSteps = ['project', 'repository', 'agent', 'task'] as const;
+} satisfies Record<(typeof orderedSteps)[number], string>;
 
 const actionClass =
   'inline-flex min-h-[34px] items-center justify-center rounded-control border border-black/25 bg-ink px-3 text-ui font-semibold text-on-light shadow-primary hover:bg-white mobile:min-h-10';
@@ -62,8 +61,9 @@ export function FirstTaskFunnel({ onDismiss }: { onDismiss: () => void }) {
   const readiness = useOnboardingReadiness();
   const dismiss = useDismissOnboarding(onDismiss);
   const data = readiness.data;
+  if (data?.dismissed) return null;
   const current = orderedSteps.find((id) => data?.steps[id].status !== 'done');
-  if (data?.dismissed || current === undefined) return null;
+  if (current === undefined) return null;
 
   return (
     <section

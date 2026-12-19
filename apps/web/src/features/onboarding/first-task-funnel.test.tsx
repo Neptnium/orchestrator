@@ -79,6 +79,16 @@ it('opens an editable example in New Chat without sending it', async () => {
   expect(funnel()).toBeNull();
 });
 
+it('replaces an existing draft when New Chat receives the example marker', async () => {
+  const { router } = await renderApp({ route: '/chat/new' });
+  const prompt = await waitFor(() => field<HTMLTextAreaElement>('Message'));
+  typeInto(prompt, 'Existing draft');
+
+  await act(() => router.navigate({ to: '/chat/new', state: { onboardingExample: true } }));
+
+  expect(field<HTMLTextAreaElement>('Message')?.value).toBe(EXAMPLE_TASK);
+});
+
 it('persists Skip, restores focus, and stays dismissed when revisiting Home', async () => {
   const { router, requests } = await renderApp({ route: '/', mock: { onboarding: 'ready' } });
   const newSession = await action('New session');
@@ -90,7 +100,8 @@ it('persists Skip, restores focus, and stays dismissed when revisiting Home', as
   ).toBe(true);
   await act(() => router.navigate({ to: '/chat/new' }));
   await act(() => router.navigate({ to: '/' }));
-  await waitFor(() => requests.filter(({ path }) => path === ONBOARDING_PATH).length === 2);
+  await action('New session');
+  expect(requests.filter(({ path }) => path === ONBOARDING_PATH)).toHaveLength(1);
   expect(funnel()).toBeNull();
 });
 
@@ -108,9 +119,13 @@ it('keeps Skip available for retry on a dismissal error', async () => {
   expect(((await action('Skip')) as HTMLButtonElement).disabled).toBe(false);
 });
 
-it('omits the funnel when all steps are done', async () => {
-  const { requests } = await renderApp({ route: '/', mock: { onboarding: 'done' } });
+it('omits the funnel and reuses readiness when all steps are done', async () => {
+  const { router, requests } = await renderApp({ route: '/', mock: { onboarding: 'done' } });
   await waitFor(() => requests.some(({ path }) => path === ONBOARDING_PATH));
   await waitFor(() => funnel() === null);
-  expect(await action('New session')).toBeTruthy();
+  await act(() => router.navigate({ to: '/chat/new' }));
+  await act(() => router.navigate({ to: '/' }));
+  await action('New session');
+  expect(requests.filter(({ path }) => path === ONBOARDING_PATH)).toHaveLength(1);
+  expect(funnel()).toBeNull();
 });
