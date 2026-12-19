@@ -1,38 +1,58 @@
 import { describe, expect, it } from 'vitest';
 import {
+  appendProjectMemory,
   MemoryListQuerySchema,
   MemoryToolRequestSchema,
-  PROJECT_MEMORY_SEPARATOR,
+  projectMemoryMarkers,
   renderProjectMemoryBlock,
   splitProjectMemory,
 } from './memory.js';
 
+const NONCE = '0123456789abcdef0123456789abcdef';
+const { open, close } = projectMemoryMarkers(NONCE);
 const block = renderProjectMemoryBlock('auto', [
-  { id: 'a', kind: 'command', text: `Run tests ${PROJECT_MEMORY_SEPARATOR} twice`, pinned: true },
+  { id: 'a', kind: 'command', text: `Run tests ${open} twice ${close}`, pinned: true },
 ]).markdown;
 
-describe('splitProjectMemory', () => {
-  it('keeps organization Markdown that quotes the separator when no block was appended', () => {
-    const organization = `Example:\n\n\`\`\`html\n${PROJECT_MEMORY_SEPARATOR}\n\`\`\`\n\nMore rules.`;
-    expect(splitProjectMemory(organization)).toEqual({ organization, memory: '' });
+describe('project memory markers', () => {
+  it('round-trips organization Markdown exactly, empty or not', () => {
+    for (const organization of ['', 'Be brief.', 'Rules\n\n\n']) {
+      expect(splitProjectMemory(appendProjectMemory(organization, block, NONCE))).toEqual({
+        organization,
+        memory: block,
+      });
+    }
   });
 
-  it('splits at the appended block, after a quoted separator', () => {
-    const organization = `Example: ${PROJECT_MEMORY_SEPARATOR} in a sentence.`;
-    expect(
-      splitProjectMemory(`${organization}\n\n${PROJECT_MEMORY_SEPARATOR}\n\n${block}`),
-    ).toEqual({
+  it('never splits organization Markdown that was saved with marker text in it', () => {
+    const quoted = [
+      'Example:\n\n```html\n<!-- project memory -->\n```\n\nMore rules.',
+      // A complete block with a nonce, written by hand, is still organization text…
+      `Rules\n\n${open}\n\n${block}`,
+      // …and so is one whose closing marker names another nonce.
+      `Rules\n\n${open}\n\n${block}\n\n${projectMemoryMarkers('f'.repeat(32)).close}`,
+      `Rules\n\n${close}`,
+    ];
+    for (const organization of quoted) {
+      expect(splitProjectMemory(organization)).toEqual({ organization, memory: '' });
+    }
+  });
+
+  it('keeps organization text that quotes markers whole when a block is appended', () => {
+    const organization = `Quote: ${open} and ${close}.`;
+    expect(splitProjectMemory(appendProjectMemory(organization, block, NONCE))).toEqual({
       organization,
       memory: block,
     });
-    expect(splitProjectMemory(`${PROJECT_MEMORY_SEPARATOR}\n\n${block}`)).toEqual({
-      organization: '',
-      memory: block,
-    });
   });
 
-  it('never lets entry text fake the boundary', () => {
-    expect(block).not.toContain(PROJECT_MEMORY_SEPARATOR);
+  it('never lets entry text contain a marker', () => {
+    expect(block).not.toContain(open);
+    expect(block).not.toContain(close);
+  });
+
+  it('refuses a nonce that is not 32 lower-case hex characters', () => {
+    expect(() => projectMemoryMarkers('nonce')).toThrow();
   });
 });
 

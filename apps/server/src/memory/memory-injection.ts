@@ -1,7 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import {
+  appendProjectMemory as appendBlock,
   MAX_AGENT_INSTRUCTIONS_BYTES,
   PROJECT_MEMORY_INJECTION_BUDGET,
-  PROJECT_MEMORY_SEPARATOR,
   renderProjectMemoryBlock,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -18,7 +19,8 @@ const INJECTION_CANDIDATES = 200;
  *
  * @remarks
  * Nothing is appended for a project-less session or when the project's
- * effective mode is `off`. The block follows {@link PROJECT_MEMORY_SEPARATOR},
+ * effective mode is `off`. The block sits between markers with a random
+ * nonce drawn here (`projectMemoryMarkers`),
  * so the runner renders it as its own section after the organization's
  * instructions. When the organization's instructions leave no room in
  * {@link MAX_AGENT_INSTRUCTIONS_BYTES}, the session starts without the
@@ -49,7 +51,9 @@ export async function appendProjectMemory(
     candidates,
     PROJECT_MEMORY_INJECTION_BUDGET,
   );
-  const suffix = `${captured === '' ? '' : '\n\n'}${PROJECT_MEMORY_SEPARATOR}\n\n${markdown}`;
+  const suffix = appendBlock(captured, markdown, randomBytes(16).toString('hex')).slice(
+    captured.length,
+  );
   const updated = await tx
     .updateTable('sessions')
     .set({ agent_instructions: sql<string>`agent_instructions || ${suffix}` })

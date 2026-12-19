@@ -5,7 +5,6 @@ import {
   MEMORY_ROUTE,
   MemoryToolResultSchema,
   PROJECT_MEMORY_INJECTION_BUDGET,
-  PROJECT_MEMORY_SEPARATOR,
   organizationMemoryPolicyPath,
   projectMemoryPath,
   projectMemorySettingsPath,
@@ -376,7 +375,7 @@ describe('session instructions', () => {
   it('gives a new session the pinned and most used entries within the budget, as data', async () => {
     const project = await createProject(test.api);
     const off = await startSession(project);
-    expect(off.command.agentInstructions ?? '').not.toContain(PROJECT_MEMORY_SEPARATOR);
+    expect(off.command.agentInstructions ?? '').not.toContain('<!-- project memory');
 
     await setMode(project, 'review');
     const pinned = await test.api.json<MemoryEntry>('POST', projectMemoryPath(project.id), {
@@ -416,7 +415,7 @@ describe('session instructions', () => {
     expect(items[0]).toMatch(/^- \[pinned convention\] Pinned: run the linter\./);
     // The entry cannot close the data section or fake the separator.
     expect(data).not.toContain('</project-memory>');
-    expect(data).not.toContain(PROJECT_MEMORY_SEPARATOR);
+    expect(data).not.toContain('<!-- ');
     expect(data.length).toBeLessThanOrEqual(PROJECT_MEMORY_INJECTION_BUDGET + items.length);
     expect(data).toContain('Short and recent.');
     expect(items.length).toBe(4);

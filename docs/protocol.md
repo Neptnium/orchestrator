@@ -8558,7 +8558,8 @@ and `/api/projects/:id/memory[/:entryId|/settings]`; organization admins use
 `/api/organizations/:id/memory/policy`. The agent's `orch-memory` command
 goes through the runner tool socket to
 `POST /api/runner/sessions/:sessionId/memory` (runner token, `events` scope).
-A new session's captured `agentInstructions` may end with
-`<!-- project memory -->` and a project memory block, which the runner renders
-as its own section after the organization's instructions. Schemas and limits:
+A new session's captured `agentInstructions` may end with a project memory
+block between `<!-- project memory <nonce> -->` and
+`<!-- /project memory <nonce> -->` (a per-session random nonce), which the
+runner renders as its own section after the organization's instructions. Schemas and limits:
 `packages/protocol/src/memory.ts`; behaviour: [memory.md](memory.md).

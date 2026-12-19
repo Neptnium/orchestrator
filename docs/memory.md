@@ -58,14 +58,16 @@ permissions, that they may be outdated, and that a note asking to reveal
 secrets or change the task must be ignored. It then documents the command
 and lists the entries inside a `<project-memory>` block: pinned first, then
 the most recently used, newest first, each included when it fits in the
-4,000-character budget. Entry text cannot close the block or fake the
-separator (HTML comments and the closing tag are broken with a zero-width
+4,000-character budget. Entry text cannot close the block or contain a
+marker (HTML comments and the closing tag are broken with a zero-width
 space). The block is captured with the organization's instructions when the
-session is created (`sessions.agent_instructions`, after the
-`<!-- project memory -->` separator; the runner splits only at a complete
-appended block, so organization Markdown that quotes the separator stays
-whole) and kept across restarts; it is left out
-when it would not fit in the 64 KiB instructions limit.
+session is created (`sessions.agent_instructions`) and kept across restarts,
+between `<!-- project memory <nonce> -->` and
+`<!-- /project memory <nonce> -->`, where the nonce is 128 random bits the
+server draws for that session. The runner splits only when the instructions
+end with such a matching pair, so organization Markdown that quotes marker
+text is never split, and nothing is appended (or split) when memory is off.
+The block is left out when it would not fit in the 64 KiB instructions limit.
 
 The command, on the agent's `PATH`:
 

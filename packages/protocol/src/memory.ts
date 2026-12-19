@@ -418,13 +418,44 @@ export const MEMORY_AUDIT_ACTIONS = [
  * The block given to new sessions.
  */
 
+/** A marker nonce: 32 lower-case hex characters (128 random bits). */
+const NONCE = /^[0-9a-f]{32}$/;
+
 /**
- * Line that separates the organization's instructions from the project
- * memory block in a session's captured instructions, so the runner gives
- * the block its own section. Entry text never contains it
- * ({@link renderProjectMemoryBlock} breaks HTML comments).
+ * The markers around the project memory block in a session's captured
+ * instructions, with a random nonce the server draws for each new session.
+ *
+ * @remarks
+ * Only the instructions builder knows the nonce, so organization Markdown
+ * that quotes marker text is never split by accident; entry text cannot
+ * contain a marker at all ({@link renderProjectMemoryBlock} breaks HTML
+ * comments).
+ *
+ * @param nonce - 32 lower-case hex characters.
+ * @returns The opening and closing markers.
+ * @throws Error for a malformed nonce.
  */
-export const PROJECT_MEMORY_SEPARATOR = '<!-- project memory -->';
+export function projectMemoryMarkers(nonce: string): { open: string; close: string } {
+  if (!NONCE.test(nonce)) throw new Error('A memory marker nonce is 32 lower-case hex characters');
+  return {
+    open: `<!-- project memory ${nonce} -->`,
+    close: `<!-- /project memory ${nonce} -->`,
+  };
+}
+
+/**
+ * Appends the project memory block to the organization's Markdown, as the
+ * server captures it for a new session.
+ *
+ * @param organization - The organization's Markdown, possibly empty.
+ * @param block - The block ({@link renderProjectMemoryBlock}).
+ * @param nonce - A fresh random nonce ({@link projectMemoryMarkers}).
+ * @returns The captured instructions.
+ */
+export function appendProjectMemory(organization: string, block: string, nonce: string): string {
+  const { open, close } = projectMemoryMarkers(nonce);
+  return `${organization}${organization === '' ? '' : '\n\n'}${open}\n\n${block}\n\n${close}`;
+}
 
 /** Tag that opens the entries in the block; {@link MEMORY_DATA_CLOSE} closes them. */
 const MEMORY_DATA_OPEN = '<project-memory>';
@@ -518,18 +549,20 @@ export function renderProjectMemoryBlock(
   return { markdown, included };
 }
 
-/** Heading that opens the block {@link renderProjectMemoryBlock} renders. */
-const MEMORY_HEADING = '## Project memory\n';
+/** The closing marker at the very end of captured instructions, with its nonce. */
+const TRAILING_CLOSE = /<!-- \/project memory ([0-9a-f]{32}) -->$/;
 
 /**
  * Splits a session's captured instructions into the organization's part
  * and the project memory block.
  *
  * @remarks
- * The server appends `\n\n` (when there are organization instructions),
- * {@link PROJECT_MEMORY_SEPARATOR}, `\n\n` and a complete block. Only that
- * shape counts, at the last separator (entry text never contains one), so
- * organization Markdown that quotes the separator stays whole.
+ * Only the exact shape {@link appendProjectMemory} writes counts: the
+ * instructions end with a closing marker, the opening marker with the same
+ * nonce comes after a blank line (or at the start), and the block between
+ * them starts with the `## Project memory` heading. Anything else, marker
+ * text in the organization's Markdown included, is the organization's,
+ * unchanged.
  *
  * @param custom - Captured instructions.
  * @returns The organization's Markdown as saved, and the block (empty
@@ -537,18 +570,19 @@ const MEMORY_HEADING = '## Project memory\n';
  */
 export function splitProjectMemory(custom: string): { organization: string; memory: string } {
   const whole = { organization: custom, memory: '' };
-  const index = custom.lastIndexOf(PROJECT_MEMORY_SEPARATOR);
-  if (index === -1) return whole;
-  const head = custom.slice(0, index);
-  const tail = custom.slice(index + PROJECT_MEMORY_SEPARATOR.length);
-  const memory = tail.slice(2);
+  const nonce = TRAILING_CLOSE.exec(custom)?.[1];
+  if (nonce === undefined) return whole;
+  const { open, close } = projectMemoryMarkers(nonce);
+  const start = custom.lastIndexOf(open);
+  if (start === -1) return whole;
+  const head = custom.slice(0, start);
+  const between = custom.slice(start + open.length, custom.length - close.length);
   if (
     (head !== '' && !head.endsWith('\n\n')) ||
-    !tail.startsWith('\n\n') ||
-    !memory.startsWith(MEMORY_HEADING) ||
-    !memory.endsWith(MEMORY_DATA_CLOSE)
+    !between.startsWith('\n\n## Project memory\n') ||
+    !between.endsWith('\n\n')
   ) {
     return whole;
   }
-  return { organization: head.slice(0, -2), memory };
+  return { organization: head.slice(0, -2), memory: between.slice(2, -2) };
 }
