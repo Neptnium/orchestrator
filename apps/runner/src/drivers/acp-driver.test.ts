@@ -102,10 +102,28 @@ describe.each([geminiAcp, openCodeAcp])('$id ACP driver', (config) => {
     expect(events[0]).toMatchObject({ payload: { text: 'cancel' } });
   });
 
-  it('rejects malformed responses and surfaces a dead process', async () => {
+  it('classifies ACP authentication required independently of other errors', async () => {
     agent = await start();
-    await expect(agent.runTurn(turn('malformed').context)).rejects.toThrow();
-    await expect(agent.runTurn(turn('die').context)).rejects.toThrow();
+    const auth = turn('auth');
+    await expect(agent.runTurn(auth.context)).resolves.toMatchObject({ stopReason: 'error' });
+    expect(auth.events).toContainEqual({
+      type: 'agent.error',
+      payload: {
+        turnId: 'turn',
+        code: 'agent_auth_missing',
+        message: 'Authentication required',
+        fatal: false,
+      },
+    });
+    const malformed = turn('malformed');
+    await expect(agent.runTurn(malformed.context)).resolves.toMatchObject({ stopReason: 'error' });
+    const failure = malformed.events.find((event) => event.type === 'agent.error');
+    expect(failure?.payload.code).toBeNull();
+  });
+
+  it('surfaces a dead process', async () => {
+    agent = await start();
+    await agent.runTurn(turn('die').context);
     await vi.waitFor(() => {
       expect(onFatal).toHaveBeenCalledWith(expect.objectContaining({ code: 'agent_exited' }));
     });

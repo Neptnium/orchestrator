@@ -35,6 +35,7 @@ import { useOpenInFiles } from './panels/files/use-open-in-files';
 import { useWorkspaceAutoRefresh } from './panels/files/use-workspace-refresh';
 import { SessionHandoffMenu } from './SessionHandoffMenu';
 import { HandoffBanner } from './handoff/HandoffBanner';
+import { AgentRecoveryBand } from './recovery/AgentRecoveryBand';
 import { SessionActivityIcon } from './SessionActivityIcon';
 import { useBlockItems, withBlockItems } from './timeline/chat-blocks';
 import { ChatTimeline, type QueuedPrompt } from './timeline/ChatTimeline';
@@ -430,6 +431,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
             <div className="flex-none px-7 pb-5 mobile:flex mobile:max-h-full mobile:flex-col mobile:px-3 mobile:pt-1 mobile:pb-[max(24px,env(safe-area-inset-bottom))]">
               <div className="relative mx-auto w-full max-w-chat mobile:flex mobile:min-h-0 mobile:flex-col">
                 {unseen && <JumpToLatest onJump={jumpToLatest} />}
+                <AgentRecoveryBand session={session} events={events} />
                 {promptReason === null ? (
                   <SessionComposer
                     key={

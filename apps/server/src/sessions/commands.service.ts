@@ -1,6 +1,6 @@
 import { insertAuditEvent, SYSTEM_ACTOR } from '../audit/audit-record.js';
 import { requireSessionWriteAccess } from '../organizations/resource-membership.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import { AGENT_ACCOUNT_REVOKED, type RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
@@ -31,6 +31,26 @@ export type NewRunnerCommand = RunnerCommand extends infer C
     ? Omit<C, 'commandId'>
     : never
   : never;
+
+/**
+ * Derives the same command id for every retry of one failed turn.
+ * @param sessionId - Session containing the failure.
+ * @param turnId - Failed turn id.
+ * @returns A version 8 UUID in the agent recovery namespace.
+ */
+export function recoveryCommandId(sessionId: string, turnId: string): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify(['agent-recovery', sessionId, turnId]))
+    .digest('hex');
+  const variant = ((Number.parseInt(digest.charAt(16), 16) & 3) | 8).toString(16);
+  return [
+    digest.slice(0, 8),
+    digest.slice(8, 12),
+    `8${digest.slice(13, 16)}`,
+    variant + digest.slice(17, 20),
+    digest.slice(20, 32),
+  ].join('-');
+}
 
 /**
  * Persistent outbox of commands to runners.
@@ -160,12 +180,14 @@ export class CommandsService {
    * @param tx - The caller's transaction.
    * @param sandboxId - Sandbox whose runner receives the prompt.
    * @param body - Prompt without its command id.
+   * @param retry - Recovery metadata, set only while holding the exclusive session lock.
    * @returns The queued command or the budget refusal. Database failures propagate.
    */
   async tryEnqueuePrompt(
     tx: Tx,
     sandboxId: string,
     body: Extract<NewRunnerCommand, { kind: 'session.prompt' }>,
+    retry?: { commandId: string; turnId: string; originalAuthorId: string | null },
   ): Promise<RunnerCommand | BudgetRefusal> {
     // Handoff takes FOR UPDATE. Prompt producers can share the row lock,
     // including orchestrator tool calls that already hold a share lock.
@@ -184,14 +206,19 @@ export class CommandsService {
     const subject = await budgetSubject(tx, body.sessionId);
     const refusal = subject === undefined ? null : await findBudgetRefusal(tx, subject);
     if (refusal !== null) return refusal;
-    const command = await this.insertCommand(tx, sandboxId, body);
+    const command = await this.insertCommand(tx, sandboxId, body, undefined, retry?.commandId);
     await insertAuditEvent(tx, {
       action: 'session.prompt',
       actor: body.authorId === undefined ? SYSTEM_ACTOR : { kind: 'user', userId: body.authorId },
       target: { kind: 'session', id: body.sessionId },
       organizationId: subject?.organizationId ?? null,
       outcome: 'success',
-      metadata: { commandId: command.commandId },
+      metadata: {
+        commandId: command.commandId,
+        ...(retry === undefined
+          ? {}
+          : { retryOfTurnId: retry.turnId, originalAuthorId: retry.originalAuthorId }),
+      },
     });
     return command;
   }
@@ -201,8 +228,9 @@ export class CommandsService {
     sandboxId: string,
     body: NewRunnerCommand,
     permissionRequestSeq?: number,
+    commandId: string = randomUUID(),
   ): Promise<RunnerCommand> {
-    const command = { ...body, commandId: randomUUID() } as RunnerCommand;
+    const command: RunnerCommand = { ...body, commandId };
     await db
       .insertInto('runner_commands')
       .values({

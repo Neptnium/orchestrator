@@ -7,10 +7,15 @@ import {
   type KeyObject,
   randomUUID,
 } from 'node:crypto';
+import { constants } from 'node:fs';
+import { mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   AGENT_CREDENTIAL_SEAL_LABEL,
   AGENT_CREDENTIAL_TIMEOUT_MS,
+  AGENT_HOME_ENV,
+  SHARED_AGENT_HOME_FILE_ENV,
   agentCredentialAad,
   AgentCredentialErrorSchema,
   type AgentCredentialPayload,
@@ -213,4 +218,53 @@ export async function fetchAgentCredential(
     code: 'agent_credential_unavailable',
     message: 'Could not get the agent credential from the server',
   };
+}
+
+/**
+ * Updates the runner's private copy of a shared CLI login before reopening the driver.
+ * The volume remains read-only and the disposable copy is replaced atomically.
+ * @param destination - Private CLI home selected at runner startup.
+ * @param env - Runner environment naming the shared volume and credential file.
+ * @throws Error if the configured shared credential cannot be copied safely.
+ */
+export async function refreshSharedAgentHome(
+  destination: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  const volume = env[AGENT_HOME_ENV];
+  const file = env[SHARED_AGENT_HOME_FILE_ENV];
+  if (destination === undefined || volume === undefined || file === undefined) return;
+  if (file !== '.credentials.json' && file !== 'auth.json')
+    throw new Error('Unsupported shared sign-in credential file');
+  const bytes = Buffer.alloc(1024 * 1024 + 1);
+  try {
+    const source = await open(
+      join(volume, file),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    let length = 0;
+    try {
+      if (!(await source.stat()).isFile())
+        throw new Error('Invalid shared sign-in credential file');
+      while (length < bytes.length) {
+        const { bytesRead } = await source.read(bytes, length, bytes.length - length);
+        if (bytesRead === 0) break;
+        length += bytesRead;
+      }
+    } finally {
+      await source.close();
+    }
+    if (length === 0 || length === bytes.length)
+      throw new Error('Invalid shared sign-in credential size');
+    const staging = await mkdtemp(join(destination, '.sign-in-'));
+    try {
+      const updated = join(staging, file);
+      await writeFile(updated, bytes.subarray(0, length), { mode: 0o600 });
+      await rename(updated, join(destination, file));
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  } finally {
+    bytes.fill(0);
+  }
 }

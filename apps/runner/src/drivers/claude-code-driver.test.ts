@@ -49,6 +49,7 @@ interface AgentOptions {
   allowLoad?: boolean;
   waitForCancel?: boolean;
   promptUsage?: unknown;
+  promptError?: Error;
   /**
    * Mode catalog returned by session/new (default: Auto current, Manual
    * available; `adapter`: the five modes adapter 0.117.0 offers, Auto current).
@@ -234,6 +235,7 @@ function scriptedAgent(options: AgentOptions = {}) {
       seen.promptBlocks.push(params.prompt);
       const text = params.prompt.map((block) => (block.type === 'text' ? block.text : '')).join('');
       seen.prompts.push(text);
+      if (options.promptError !== undefined) throw options.promptError;
       const update = (u: acp.SessionUpdate) =>
         client.notify(acp.methods.client.session.update, {
           sessionId: params.sessionId,
@@ -1081,6 +1083,30 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     const run = await runTurn(agent, () => Promise.reject(new Error('unused')));
     try {
       await expect(run.result).resolves.toEqual({ stopReason: 'end_turn', usage: expected });
+    } finally {
+      await run.session.close();
+    }
+  });
+
+  it('writes a recoverable error for the adapter authentication response', async () => {
+    const promptError = acp.RequestError.authRequired(
+      undefined,
+      'Failed to authenticate: this login reached its time limit and cannot be renewed.',
+    );
+    const run = await runTurn(scriptedAgent({ promptError }), () =>
+      Promise.reject(new Error('unused')),
+    );
+    try {
+      await expect(run.result).resolves.toMatchObject({ stopReason: 'error' });
+      expect(run.events).toContainEqual({
+        type: 'agent.error',
+        payload: {
+          turnId: 't-1',
+          message: promptError.message,
+          code: 'agent_auth_expired',
+          fatal: false,
+        },
+      });
     } finally {
       await run.session.close();
     }

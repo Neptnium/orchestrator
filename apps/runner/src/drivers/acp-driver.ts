@@ -27,7 +27,13 @@ import {
   type TurnResult,
 } from './agent-driver.js';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
-import { describeInput, mapStopReason, promptBlocks, TurnState } from './claude-code-driver.js';
+import {
+  describeInput,
+  mapStopReason,
+  promptBlocks,
+  reportAcpTurnError,
+  TurnState,
+} from './claude-code-driver.js';
 import { resolveMcpServers } from './project-mcp.js';
 import { RUNNER_VERSION } from '../version.js';
 
@@ -318,7 +324,7 @@ class AcpSession implements AgentSession {
       return { stopReason, usage: TokenUsage.safeParse(response.usage).data ?? null };
     } catch (error) {
       if (interrupted()) return { stopReason: 'cancelled', usage: null };
-      throw agentFailure(this.config.id, error, this.process);
+      return reportAcpTurnError(turn, error, agentFailure(this.config.id, error, this.process));
     } finally {
       this.turn = null;
       state.finishOpenTools(succeeded ? 'completed' : 'failed');

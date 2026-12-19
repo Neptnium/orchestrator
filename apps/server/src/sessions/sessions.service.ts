@@ -45,6 +45,7 @@ import {
 } from '@nestjs/common';
 import {
   choosePermissionOption,
+  type AgentRecovery,
   type CommandAccepted,
   type CreateSessionRequestSchema,
   type DriverInfo,
@@ -71,6 +72,7 @@ import {
   type PermissionAnswerRequestSchema,
   type PromptRequestSchema,
   type RunnerCapability,
+  RunnerCommandSchema,
   type RoleAgent,
   type SessionAgentChoice,
   type SessionConfigRequest,
@@ -97,6 +99,7 @@ import {
   resolveAgentAccount,
   usableAgentAccounts,
 } from '../agent-accounts/agent-account-access.js';
+import { findAgentRecovery, recoveryAccount } from '../agent-accounts/agent-recovery.js';
 import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
 import { insertAuditEvent, type AuditOrigin } from '../audit/audit-record.js';
 import { AutomationEventsService } from '../automations/automation-events.service.js';
@@ -132,10 +135,14 @@ import {
 } from '../project-settings/project-settings.service.js';
 import { projectRepositories } from '../projects/project-repositories.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
-import { checkQuotas, lockSandboxCapacity } from '../budgets/budget-accounting.js';
+import {
+  budgetRefusalError,
+  checkQuotas,
+  lockSandboxCapacity,
+} from '../budgets/budget-accounting.js';
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
-import { CommandsService, type NewRunnerCommand } from './commands.service.js';
+import { CommandsService, recoveryCommandId, type NewRunnerCommand } from './commands.service.js';
 import {
   driverAvailabilityFor,
   readDriverCatalog,
@@ -2390,5 +2397,146 @@ export class SessionsService {
       .where('revoked_at', 'is', null)
       .executeTakeFirst();
     return { ...detail, accountSwitchable: token !== undefined };
+  }
+
+  /**
+   * Reads the account recovery actions available for the latest failed turn.
+   * @param viewer - Authenticated session member.
+   * @param sessionId - Session containing the failure.
+   * @param turnId - Failed turn.
+   * @returns Recovery status, or null when the failure no longer applies.
+   */
+  async agentRecovery(viewer: Me, sessionId: string, turnId: string): Promise<AgentRecovery> {
+    const visible = await this.requireOwned(viewer, sessionId);
+    const session = await this.db
+      .selectFrom('sessions')
+      .selectAll()
+      .where('id', '=', sessionId)
+      .where(sessionMembership(viewer.id))
+      .executeTakeFirst();
+    if (session === undefined) return null;
+    const failure = await findAgentRecovery(this.db, sessionId, turnId);
+    if (failure === null) return null;
+    const account = await recoveryAccount(
+      this.db,
+      session,
+      viewer,
+      failure,
+      this.config.environmentKeys,
+    );
+    if (account === null) return null;
+    const commandId = recoveryCommandId(sessionId, turnId);
+    const retry = await this.db
+      .selectFrom('runner_commands')
+      .select('id')
+      .where('id', '=', commandId)
+      .where('session_id', '=', sessionId)
+      .executeTakeFirst();
+    return {
+      ...account,
+      canRetry:
+        !failure.newerTurnStarted &&
+        visible.can_write === true &&
+        (ACCEPTS_INPUT as readonly string[]).includes(session.status) &&
+        session.sandbox_id !== null,
+      retryCommandId: retry?.id ?? null,
+    };
+  }
+
+  /**
+   * Replays the persisted prompt from an authentication failure once per turn.
+   * @param actor - Account requesting the retry.
+   * @param sessionId - Session containing the failure.
+   * @param turnId - Failed turn.
+   * @returns The original retry receipt when another request already queued it.
+   */
+  async retryAgentTurn(actor: Me, sessionId: string, turnId: string): Promise<CommandAccepted> {
+    const visible = await this.requireWritable(actor, sessionId);
+    const sandboxId = visible.sandbox_id;
+    if (sandboxId === null) throw new ConflictException('Session has no sandbox');
+    const commandId = recoveryCommandId(sessionId, turnId);
+    await this.db.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom('sandboxes')
+        .select('id')
+        .where('id', '=', sandboxId)
+        .forKeyShare()
+        .executeTakeFirst();
+      const session = await tx
+        .selectFrom('sessions')
+        .selectAll()
+        .where('id', '=', sessionId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (session === undefined) throw new NotFoundException('Session not found');
+      await requireSessionWriteAccess(tx, sessionId, actor.id);
+      const existing = await tx
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('id', '=', commandId)
+        .where('session_id', '=', sessionId)
+        .executeTakeFirst();
+      if (existing !== undefined) return;
+      if (
+        session.sandbox_id !== sandboxId ||
+        !(ACCEPTS_INPUT as readonly string[]).includes(session.status) ||
+        (await this.commands.findDetach(tx, sessionId)) !== undefined
+      )
+        throw new ConflictException('Session cannot accept a retry');
+      const failure = await findAgentRecovery(tx, sessionId, turnId);
+      if (failure === null || failure.newerTurnStarted)
+        throw new ConflictException('This turn no longer needs a retry');
+      const account = await recoveryAccount(
+        tx,
+        session,
+        actor,
+        failure,
+        this.config.environmentKeys,
+      );
+      if (account?.connected !== true)
+        throw new ConflictException('Reconnect the agent account first');
+      const original = await tx
+        .selectFrom('runner_commands')
+        .select('command')
+        .where('id', '=', failure.commandId)
+        .where('session_id', '=', sessionId)
+        .where('kind', '=', 'session.prompt')
+        .executeTakeFirst();
+      const trusted = RunnerCommandSchema.safeParse(original?.command);
+      if (
+        !trusted.success ||
+        trusted.data.kind !== 'session.prompt' ||
+        trusted.data.source !== undefined
+      )
+        throw new ConflictException('Could not verify the original prompt');
+      const { text, attachments, authorId } = trusted.data;
+      if (attachments?.length) {
+        await this.requireCapability(visible, 'prompt.attachments');
+        const used = await tx
+          .updateTable('attachments')
+          .set({ referenced_at: sql<Date>`now()` })
+          .where(
+            'id',
+            'in',
+            attachments.map(({ id }) => id),
+          )
+          .where('referenced_at', 'is not', null)
+          .where('state', '=', 'ready')
+          .executeTakeFirstOrThrow();
+        if (used.numUpdatedRows !== BigInt(attachments.length))
+          throw new ConflictException(
+            'An attachment from the original message is no longer available',
+          );
+      }
+      const queued = await this.commands.tryEnqueuePrompt(
+        tx,
+        sandboxId,
+        { kind: 'session.prompt', sessionId, text, authorId: actor.id, attachments },
+        { commandId, turnId, originalAuthorId: authorId ?? null },
+      );
+      if (!('commandId' in queued)) throw budgetRefusalError(queued);
+    });
+    this.commands.notify(sandboxId);
+    return { commandId, mayBeCancelledOnStop: true };
   }
 }
