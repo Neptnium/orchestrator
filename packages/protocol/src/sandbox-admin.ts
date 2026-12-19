@@ -10,13 +10,17 @@ export const ADMIN_SANDBOXES_SETTINGS_PAGE_PATH = '/settings/sandboxes';
 /** `GET`: the sandboxes an administrator governs ({@link AdminSandboxList}). */
 export const ADMIN_SANDBOXES_PATH = '/api/admin/sandboxes';
 
-/** Actions an administrator can apply to a sandbox from the admin screen. */
-export const ADMIN_SANDBOX_ACTIONS = ['sleep', 'wake', 'stop'] as const;
+/**
+ * Actions an administrator can apply to a sandbox from the admin screen.
+ * `reset` replaces its container and workspace with a fresh sandbox from its
+ * image for the same sessions: uncommitted and unpushed work in it is lost.
+ */
+export const ADMIN_SANDBOX_ACTIONS = ['sleep', 'wake', 'stop', 'reset'] as const;
 
 /** Schema of an {@link ADMIN_SANDBOX_ACTIONS} entry. */
 export const AdminSandboxActionSchema = z.enum(ADMIN_SANDBOX_ACTIONS);
 
-/** An admin sandbox action: suspend, wake or stop. */
+/** An admin sandbox action: suspend, wake, stop or reset to a clean image. */
 export type AdminSandboxAction = z.infer<typeof AdminSandboxActionSchema>;
 
 /**
@@ -55,7 +59,21 @@ export const AdminSandboxListQuerySchema = z.strictObject({
   state: AdminSandboxStateFilterSchema.default('running'),
   /** A {@link SandboxLocation} id; omitted: every location. */
   location: z.string().min(1).max(300).optional(),
+  /**
+   * Sandbox ids, comma separated (at most {@link MAX_CHANGES_FOR}), whose
+   * `AdminSandboxRow.unpushedChanges` to compute: the reset
+   * confirmation asks for its rows. Others report null.
+   */
+  changesFor: z
+    .string()
+    .max(4000)
+    .transform((text) => text.split(',').filter((id) => id !== ''))
+    .pipe(z.array(IdSchema).max(100))
+    .optional(),
 });
+
+/** Most sandboxes one list computes `AdminSandboxRow.unpushedChanges` for. */
+export const MAX_CHANGES_FOR = 100;
 
 /** Parsed query of the admin sandboxes list. */
 export type AdminSandboxListQuery = z.infer<typeof AdminSandboxListQuerySchema>;
@@ -137,6 +155,13 @@ export const AdminSandboxRowSchema = z.strictObject({
   dockerAccess: z.enum(['none']),
   /** Number of environment variables served to the sandbox; never names or values. */
   injectedSecrets: z.int().min(0),
+  /**
+   * Whether one of its sessions reported changed files (`files.changed`)
+   * after its last push (`branch.pushed`): work a reset would lose. Edits no
+   * turn reported are not known. Null unless the list was asked for it
+   * (`changesFor`).
+   */
+  unpushedChanges: z.boolean().nullable(),
   /** When the current compute unit started, or null when it has not. */
   startedAt: z.iso.datetime({ offset: true }).nullable(),
 });
