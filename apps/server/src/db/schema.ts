@@ -424,8 +424,6 @@ export interface PullRequestMergeRequestsTable {
   origin: MergeRequestOrigin;
   /** The person who asked; null for the agent, or once the account is deleted. */
   requester_id: string | null;
-  /** The agent's idempotency key; null for a person. */
-  runner_request_id: string | null;
   pull_request_number: number;
   head_sha: string;
   method: MergeMethod;
@@ -436,6 +434,16 @@ export interface PullRequestMergeRequestsTable {
   after_seq: number;
   created_at: GeneratedTimestamp;
   decided_at: NullableTimestamp;
+  /** The approval merging now, if any; decline and expiry wait for it. */
+  claim_id: string | null;
+  claimed_at: NullableTimestamp;
+}
+
+/** Table `pull_request_merge_request_keys`: the request each agent idempotency key got. */
+export interface PullRequestMergeRequestKeysTable {
+  session_id: string;
+  runner_request_id: string;
+  request_id: string;
 }
 
 /** Table `sandboxes`. */
@@ -1487,6 +1495,7 @@ export interface Database extends NotificationTables {
   sandboxes: SandboxesTable;
   resource_requests: ResourceRequestsTable;
   pull_request_merge_requests: PullRequestMergeRequestsTable;
+  pull_request_merge_request_keys: PullRequestMergeRequestKeysTable;
   sandbox_workspace_branches: { sandbox_id: string; branch: string };
   runner_tokens: RunnerTokensTable;
   agent_host_turns: AgentHostTurnsTable;

@@ -8,10 +8,8 @@
 import {
   MERGE_METHOD_LABELS,
   type MergeMethod,
-  mergeReadiness,
   type PullRequestDetail,
   type SessionDetail,
-  toSessionPullRequest,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useRef, useState } from 'react';
@@ -25,6 +23,7 @@ import { Textarea } from '../../../ui/Textarea';
 import { infoKeys } from '../panels/info/queries';
 import { sessionKeys } from '../queries';
 import { mergeOptionsQuery, mergePullRequest, requestMerge } from './api';
+import { manualMergeBlock } from './readiness';
 
 /** Props of {@link MergeControl}. */
 export interface MergeControlProps {
@@ -43,7 +42,7 @@ const NOTE = 'm-0 text-secondary text-ink-3';
  *
  * @remarks
  * Disabled, with the reason under it, while the pull request cannot merge
- * (`mergeReadiness`). The merge names the head the viewer sees, so the server
+ * by the server's rules (`manualMergeBlock`). The merge names the head the viewer sees, so the server
  * refuses one that moved meanwhile. Nothing for a merged or closed pull request.
  *
  * @param props - See {@link MergeControlProps}.
@@ -54,10 +53,8 @@ export function MergeControl({ session, pullRequest }: MergeControlProps) {
   const options = useQuery({ ...mergeOptionsQuery(session.id), enabled: open });
   if (!open) return null;
   const canMerge = options.data?.canMerge ?? session.canWrite ?? false;
-  const readiness = mergeReadiness(
-    toSessionPullRequest(pullRequest),
-    pullRequest.mergeability.hostState,
-  );
+  // The server's rules for a person's merge, not the board's merge row.
+  const blocked = manualMergeBlock(pullRequest);
   const defaultMethod = options.data?.defaultMethod ?? 'squash';
   const methods = options.data?.methods ?? [defaultMethod];
   return canMerge ? (
@@ -66,7 +63,7 @@ export function MergeControl({ session, pullRequest }: MergeControlProps) {
       pullRequest={pullRequest}
       methods={methods.length === 0 ? [defaultMethod] : methods}
       defaultMethod={methods.includes(defaultMethod) ? defaultMethod : (methods[0] ?? 'squash')}
-      blocked={readiness.state === 'ready' ? null : readiness.explanation}
+      blocked={blocked}
       loading={options.isPending}
     />
   ) : (
@@ -74,7 +71,7 @@ export function MergeControl({ session, pullRequest }: MergeControlProps) {
       session={session}
       pullRequest={pullRequest}
       method={defaultMethod}
-      blocked={pullRequest.state === 'draft' ? readiness.explanation : null}
+      blocked={pullRequest.state === 'draft' ? blocked : null}
     />
   );
 }
@@ -120,7 +117,11 @@ function MergeButton({
   const refresh = useRefresh(session.id);
   const merge = useMutation({
     mutationFn: () =>
-      mergePullRequest(session.id, { method, expectedHeadSha: pullRequest.head.sha }),
+      mergePullRequest(session.id, {
+        method,
+        expectedHeadSha: pullRequest.head.sha,
+        pullRequestNumber: pullRequest.number,
+      }),
     onSettled: refresh,
   });
   const ready = blocked === null && !loading;

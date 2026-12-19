@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   type ChecksState,
@@ -15,7 +16,7 @@ import {
   type ProjectMergeSettings,
   ProjectSettingsSchema,
   type PullRequestReview,
-  reviewStateOf,
+  decidingReviews,
   RUNNER_AUTH_HTTP_STATUS,
   type RunnerMergeInput,
   type RunnerMergeOutcome,
@@ -39,6 +40,8 @@ import {
   type RepositoryRef,
 } from '../git-host/git-host-provider.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { workerReviewRefusal } from '../organizations/review-policy.js';
 import {
   requireSessionWriteAccess,
   sessionMembership,
@@ -54,6 +57,7 @@ import {
   personName,
   readNotifications,
   requestView,
+  unclaimed,
 } from './merge-requests.js';
 import { checksOutcome, toReviews } from './pull-request-mapping.js';
 import { PullRequestsService } from './pull-requests.service.js';
@@ -157,6 +161,46 @@ export function mergeRefusal(
 }
 
 /**
+ * Whether the reviews approve the head being merged.
+ *
+ * @remarks
+ * The deciding review of each reviewer (`decidingReviews`), then an approval
+ * of this very commit: a host approval of an older commit does not count,
+ * whatever the host's own rules about stale approvals.
+ *
+ * @param reviews - Host and built-in reviews.
+ * @param headSha - The head being merged.
+ * @returns `changes_requested` when a deciding review asks for changes,
+ *   `approved` when one approves this head, else `missing`.
+ */
+export function headApproval(
+  reviews: readonly PullRequestReview[],
+  headSha: string,
+): 'approved' | 'changes_requested' | 'missing' {
+  const deciding = decidingReviews(reviews, headSha);
+  if (deciding.some((review) => review.state === 'changes_requested')) return 'changes_requested';
+  const head = headSha.toLowerCase();
+  return deciding.some(
+    (review) => review.state === 'approved' && review.commitSha?.toLowerCase() === head,
+  )
+    ? 'approved'
+    : 'missing';
+}
+
+/**
+ * The refusal when the session follows another pull request than the one
+ * the caller saw or the request names.
+ *
+ * @returns The failure.
+ */
+function pullRequestChanged(): MergeFailure {
+  return new MergeFailure(
+    'pull_request_changed',
+    'The session now follows another pull request. Review it, then merge again.',
+  );
+}
+
+/**
  * Reads a git host failure as a {@link MergeFailure}.
  *
  * @param error - What the host call threw.
@@ -251,6 +295,7 @@ export class MergeService {
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
@@ -312,6 +357,11 @@ export class MergeService {
         'forbidden',
         'Only people who can write in this session can merge. Request a merge instead.',
       );
+      await this.auditMerge({ ...audit, failure, headSha: input.expectedHeadSha });
+      throw failure;
+    }
+    if (input.pullRequestNumber !== target.number) {
+      const failure = pullRequestChanged();
       await this.auditMerge({ ...audit, failure, headSha: input.expectedHeadSha });
       throw failure;
     }
@@ -416,23 +466,49 @@ export class MergeService {
     }
     const target = await this.target(this.db, sessionId);
     const method = decision.method ?? row.method;
+    // Claimed before the host write: a decline or an expiry waits for it.
+    const claim = randomUUID();
+    const claimed = await this.db
+      .updateTable('pull_request_merge_requests')
+      .set({ claim_id: claim, claimed_at: sql<Date>`clock_timestamp()` })
+      .where('id', '=', row.id)
+      .where('state', '=', 'pending')
+      .where(unclaimed())
+      .returning('id')
+      .executeTakeFirst();
+    if (claimed === undefined) {
+      throw new MergeFailure(
+        'request_closed',
+        'This merge request is being merged or was already decided.',
+      );
+    }
+    const expire = async (message: string): Promise<MergeRequest> => {
+      await this.db.transaction().execute(async (tx) => {
+        await this.settle(tx, row, 'expired', message, null, claim);
+      });
+      this.signal(sessionId);
+      return this.view(sessionId, requestId);
+    };
+    // The request names one pull request: never merge another one the session follows now.
+    if (row.pull_request_number !== target.number) return expire(pullRequestChanged().message);
     try {
       await this.mergeAudited(
         { actor, origin, target, via: 'request', method, requestId },
         { method, expectedHeadSha: row.head_sha, requireApprovedReview: false },
       );
     } catch (error) {
-      if (error instanceof MergeFailure && error.code === 'head_moved') {
-        await this.db.transaction().execute(async (tx) => {
-          await this.settle(tx, row, 'expired', error.message, null);
-        });
-        this.signal(sessionId);
-        return this.view(sessionId, requestId);
-      }
+      if (error instanceof MergeFailure && error.code === 'head_moved')
+        return expire(error.message);
+      await this.db
+        .updateTable('pull_request_merge_requests')
+        .set({ claim_id: null, claimed_at: null })
+        .where('id', '=', row.id)
+        .where('claim_id', '=', claim)
+        .execute();
       throw error;
     }
     await this.db.transaction().execute(async (tx) => {
-      await this.settle(tx, row, 'merged', null, user.id);
+      await this.settle(tx, row, 'merged', null, user.id, claim);
       await this.audit.recordIn(tx, {
         action: 'pull_request.merge_decide',
         actor,
@@ -622,10 +698,10 @@ export class MergeService {
               : toReviews(
                   await provider.reviews.listReviews(repository, audit.target.number, { signal }),
                 );
-          const state = reviewStateOf([...hostReviews, ...audit.target.builtInReviews], {
-            headCommit: details.head.sha,
-            required: true,
-          });
+          const state = headApproval(
+            [...hostReviews, ...audit.target.builtInReviews],
+            details.head.sha,
+          );
           if (state !== 'approved') {
             throw new MergeFailure(
               'review_required',
@@ -634,6 +710,18 @@ export class MergeService {
                 : 'The project requires an approved review of the latest head before the agent merges.',
             );
           }
+        }
+        if (audit.via === 'agent') {
+          // The organization's review policy holds the agent as it holds its pull requests.
+          const layers = await this.policies.layers(this.db, audit.target.organizationId);
+          const policy = await workerReviewRefusal(
+            layers,
+            provider,
+            repository,
+            details.base.ref,
+            signal,
+          );
+          if (policy !== null) throw new MergeFailure('review_required', policy);
         }
         const methods = await ops.readMergeMethods(repository, { signal });
         if (methods !== null && !methods.includes(gate.method)) {
@@ -726,18 +814,34 @@ export class MergeService {
     actor: AuditActorInput;
     auditOrigin: AuditOrigin;
   }): Promise<MergeRequest> {
-    const created = await this.db.transaction().execute(async (tx) => {
+    type Outcome = { id: string; recipients: string[] } | { refused: MergeFailure };
+    const created = await this.db.transaction().execute(async (tx): Promise<Outcome> => {
       const target = await this.target(tx, input.sessionId, true);
-      if (input.runnerRequestId !== null) {
+      const key = input.runnerRequestId;
+      if (key !== null) {
         const same = await tx
-          .selectFrom('pull_request_merge_requests')
-          .select('id')
+          .selectFrom('pull_request_merge_request_keys')
+          .select('request_id')
           .where('session_id', '=', input.sessionId)
-          .where('runner_request_id', '=', input.runnerRequestId)
+          .where('runner_request_id', '=', key)
           .executeTakeFirst();
-        if (same !== undefined) return { id: same.id, recipients: [] };
+        if (same !== undefined) return { id: same.request_id, recipients: [] };
       }
-      const auditRefusal = async (failure: MergeFailure): Promise<never> => {
+      // Each agent key keeps the request it got, its own or one already pending.
+      const answer = async (id: string, recipients: string[]): Promise<Outcome> => {
+        if (key !== null) {
+          await tx
+            .insertInto('pull_request_merge_request_keys')
+            .values({ session_id: input.sessionId, runner_request_id: key, request_id: id })
+            .onConflict((conflict) =>
+              conflict.columns(['session_id', 'runner_request_id']).doNothing(),
+            )
+            .execute();
+        }
+        return { id, recipients };
+      };
+      // Returned, not thrown, so the transaction commits the refusal's audit entry.
+      const auditRefusal = async (failure: MergeFailure): Promise<Outcome> => {
         await this.audit.recordIn(tx, {
           action: 'pull_request.merge_request',
           actor: input.actor,
@@ -751,7 +855,7 @@ export class MergeService {
             message: failure.message,
           },
         });
-        throw failure;
+        return { refused: failure };
       };
       if (target.storedState !== 'open' || target.storedHeadSha === null) {
         return auditRefusal(new MergeFailure('not_mergeable', 'The pull request is not open.'));
@@ -772,15 +876,16 @@ export class MergeService {
         .executeTakeFirst();
       if (pending !== undefined) {
         // The same head: the request that waits answers; nobody is notified again.
-        if (pending.head_sha === target.storedHeadSha) return { id: pending.id, recipients: [] };
-        // An older head the sync has not expired yet.
-        await this.settle(
+        if (pending.head_sha === target.storedHeadSha) return answer(pending.id, []);
+        // An older head the sync has not expired yet (unless an approval merges it now).
+        const expired = await this.settle(
           tx,
           pending,
           'expired',
           'New commits were pushed after this request.',
           null,
         );
+        if (!expired) return answer(pending.id, []);
       }
       const row = await tx
         .insertInto('pull_request_merge_requests')
@@ -788,7 +893,6 @@ export class MergeService {
           session_id: input.sessionId,
           origin: input.origin,
           requester_id: input.requesterId,
-          runner_request_id: input.runnerRequestId,
           pull_request_number: target.number,
           head_sha: target.storedHeadSha,
           method: input.method,
@@ -834,8 +938,9 @@ export class MergeService {
           tx,
         );
       }
-      return { id: row.id, recipients };
+      return answer(row.id, recipients);
     });
+    if ('refused' in created) throw created.refused;
     for (const recipientId of created.recipients) this.notifications.signal(recipientId);
     this.signal(input.sessionId);
     return this.view(input.sessionId, created.id);
@@ -905,7 +1010,9 @@ export class MergeService {
    * @param state - Its final state.
    * @param message - Reason or explanation, or null.
    * @param deciderId - Who decided, or null.
-   * @returns False when it was no longer pending.
+   * @param claim - The approval's claim, when it settles its own request;
+   *   absent, a request an approval is merging now is left alone.
+   * @returns False when it was no longer pending (or another approval merges it).
    */
   private async settle(
     tx: Tx,
@@ -913,12 +1020,21 @@ export class MergeService {
     state: 'merged' | 'declined' | 'expired' | 'failed',
     message: string | null,
     deciderId: string | null,
+    claim?: string,
   ): Promise<boolean> {
     const updated = await tx
       .updateTable('pull_request_merge_requests')
-      .set({ state, message, decider_id: deciderId, decided_at: sql<Date>`clock_timestamp()` })
+      .set({
+        state,
+        message,
+        decider_id: deciderId,
+        decided_at: sql<Date>`clock_timestamp()`,
+        claim_id: null,
+        claimed_at: null,
+      })
       .where('id', '=', row.id)
       .where('state', '=', 'pending')
+      .where((eb) => (claim === undefined ? unclaimed() : eb('claim_id', '=', claim)))
       .returning('id')
       .executeTakeFirst();
     if (updated !== undefined) await readNotifications(tx, row.session_id, [row.id]);
