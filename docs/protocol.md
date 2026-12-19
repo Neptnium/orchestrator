@@ -1591,6 +1591,22 @@ Bodies extended with the projects, board and composer contracts:
   `GET /api/projects`, `GET /api/sessions`, `GET /api/automations` and
   `GET /api/artifacts` take an `organizationId` query.
 
+### First-task onboarding
+
+- `GET /api/onboarding` returns `{ "dismissed": true }` after the signed-in
+  user skips setup. Otherwise it returns `dismissed: false` and readiness
+  for four steps in order: `project`, `repository`, `agent` and
+  `task`. Steps report `done`, `next` with an action, or `blocked` with a
+  reason and an action when the caller can address it. Possible actions are
+  `create_project`, `source_control`, `agent_accounts` and `start_task`.
+- Readiness uses visible, active projects in the current organization, Git
+  host connections and repository grants, personal or shared agent account
+  availability, and sessions the caller started. Transfer does not change
+  who started a session.
+- `POST /api/onboarding/dismiss` returns `{ "dismissed": true }`. It is
+  idempotent and stores only the first dismissal time for the signed-in user
+  and their current organization.
+
 ### Session handoff
 
 The current owner of a project worker or an organization owner can request

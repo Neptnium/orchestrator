@@ -4,12 +4,13 @@
  */
 import { APP_DISPLAY_NAME } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { useShellLayout } from '../../shell/layout';
 import { TopBar } from '../../shell/TopBar';
 import { Icon } from '../../ui/Icon';
 import { Wordmark } from '../../ui/Wordmark';
+import { FirstTaskFunnel } from '../onboarding/FirstTaskFunnel';
 import { SessionList } from './SessionList';
 
 /**
@@ -18,6 +19,7 @@ import { SessionList } from './SessionList';
  */
 export function HomePage() {
   const { isMobile } = useShellLayout();
+  const newSession = useRef<HTMLAnchorElement>(null);
 
   useEffect(() => {
     document.title = APP_DISPLAY_NAME;
@@ -36,7 +38,9 @@ export function HomePage() {
         <div className="flex min-w-0 flex-1 flex-col overflow-y-auto px-6 py-10 mobile:px-3 mobile:py-4">
           <div className="m-auto w-full max-w-[640px] mobile:mt-0 mobile:mb-5">
             <h1 className="m-0 mb-3 px-3 text-base font-medium tracking-tight">Get started</h1>
+            <FirstTaskFunnel onDismiss={() => newSession.current?.focus()} />
             <Link
+              ref={newSession}
               to="/chat/new"
               className="flex items-center gap-3 rounded-control bg-surface px-4 py-3 text-ui font-medium text-ink hover:bg-hover"
             >

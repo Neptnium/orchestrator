@@ -232,6 +232,13 @@ export interface LoginAttemptsTable {
   expires_at: Timestamp;
 }
 
+/** Table `user_onboarding`: a member's dismissal of the Home funnel. */
+export interface UserOnboardingTable {
+  user_id: string;
+  organization_id: string;
+  dismissed_at: GeneratedTimestamp;
+}
+
 /** Table `projects`: an organization repository and its settings. */
 export interface ProjectsTable {
   id: string;
@@ -1353,6 +1360,7 @@ export interface Database extends NotificationTables {
   automation_sessions: AutomationSessionsTable;
   automation_review_states: AutomationReviewStatesTable;
   artifacts: ArtifactsTable;
+  user_onboarding: UserOnboardingTable;
   users: UsersTable;
   organizations: OrganizationsTable;
   instance_policy_defaults: { singleton: Generated<boolean>; policy: Generated<unknown> };

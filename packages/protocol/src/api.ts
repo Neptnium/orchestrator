@@ -87,6 +87,12 @@ export {
  * field.
  */
 
+/** API path for the signed-in user's readiness. */
+export const ONBOARDING_PATH = '/api/onboarding';
+
+/** API path for saving the signed-in user's dismissal. */
+export const ONBOARDING_DISMISS_PATH = '/api/onboarding/dismiss';
+
 /** Schema of a session title in requests. */
 export const SessionTitleSchema = z.string().trim().min(1).max(MAX_SESSION_TITLE_LENGTH);
 
