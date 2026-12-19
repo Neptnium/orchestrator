@@ -24,6 +24,12 @@ describe('admin sandbox rows across versions', () => {
     expect(AdminSandboxRowSchema.parse(row)).not.toHaveProperty('unpushedChanges');
   });
 
+  it('accepts a row without its session list, and with one', () => {
+    expect(AdminSandboxRowSchema.parse(row)).not.toHaveProperty('sessions');
+    const sessions = [{ id: row.sandboxId, title: 'fix-login', owner: 'Priya' }];
+    expect(AdminSandboxRowSchema.parse({ ...row, sessions }).sessions).toEqual(sessions);
+  });
+
   it('accepts the flag when the list asked for it', () => {
     expect(AdminSandboxRowSchema.parse({ ...row, unpushedChanges: true }).unpushedChanges).toBe(
       true,
