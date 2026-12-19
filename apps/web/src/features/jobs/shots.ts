@@ -23,6 +23,14 @@ export default [
         viewports: ['desktop'],
       },
       {
+        name: 'jobs-mobile-navigation',
+        route: '/automations',
+        mock: member,
+        viewports: ['mobile'],
+        clicks: ['button[aria-label="Open navigation"]'],
+        fullPage: false,
+      },
+      {
         name: 'jobs-empty',
         route: '/jobs',
         mock: { ...member, jobs: 'empty' },
