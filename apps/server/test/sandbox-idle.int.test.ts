@@ -252,6 +252,56 @@ it('uses an indexed sandbox and timestamp range to check recent command activity
   });
 });
 
+it('never puts a session to sleep before it is ready, however long its startup takes', async () => {
+  // e2e idleSandboxFlow (6 s idle timeout): a session still cloning or
+  // fetching its credential is `provisioning`, which no idle deadline counts.
+  const session = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'idle during startup',
+  });
+  const sandboxId = session.sandboxId!;
+  await waitForSandboxStart(api, session.id);
+  const runner = new FakeRunner(servers[0]!.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  await runner.connect([], ['sandbox.sleep', 'command.receipts', 'agent_host']);
+  await runner.nextCommand('session.attach');
+  await runner.emit(session.id, 2, [
+    { type: 'workspace.cloning', payload: { repoUrl: 'https://git.example.com/slow.git' } },
+  ]);
+
+  await age(session.id, sandboxId);
+  await tickBoth();
+  await tickBoth();
+  const sleeps = () =>
+    db
+      .selectFrom('runner_commands')
+      .select('id')
+      .where('sandbox_id', '=', sandboxId)
+      .where(sql<string>`command->>'kind'`, '=', 'sandbox.sleep')
+      .execute();
+  expect(await sleeps()).toEqual([]);
+  expect((await sandbox(sandboxId)).status).toBe('running');
+  expect(
+    (
+      await db
+        .selectFrom('sessions')
+        .select('status')
+        .where('id', '=', session.id)
+        .executeTakeFirstOrThrow()
+    ).status,
+  ).toBe('provisioning');
+
+  // Ready at last: idle time starts from there, not from the session's creation.
+  await runner.emit(session.id, 3, [
+    {
+      type: 'session.ready',
+      payload: { workdir: '/data/workspace', driver: session.driver, runnerVersion: 'test' },
+    },
+  ]);
+  await tickBoth();
+  expect(await sleeps()).toEqual([]);
+  expect((await sandbox(sandboxId)).status).toBe('running');
+});
+
 it('sleeps after recovery interrupted a script while still waiting for a later script', async () => {
   const { id, sandboxId, runner } = await attached('idle after interrupted script');
   const started = {
