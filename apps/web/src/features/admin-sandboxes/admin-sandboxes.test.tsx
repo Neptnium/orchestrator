@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { ADMIN_SANDBOXES_PATH, ADMIN_SANDBOXES_SETTINGS_PAGE_PATH } from '@app/protocol';
+import { focusManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasText,
@@ -11,10 +12,12 @@ import {
 } from '../../../test/app';
 import { cleanup, click } from '../../../test/dom';
 import {
+  adminSandboxList,
   adminSandboxRow,
   adminSandboxRows,
   otherOrganization,
 } from '../../../test/fixtures/v2/admin-sandboxes/data.ts';
+import { json } from '../../../test/fixtures/v2/responses.ts';
 import type { MockRequest } from '../../../test/fixtures/v2/contracts.ts';
 import { organizationAccount } from '../../../test/fixtures/v2/organizations/data';
 import { ADMIN_REQUIRED_TEXT } from './AdminSandboxesPage';
@@ -154,6 +157,53 @@ describe('admin sandboxes page', () => {
         )
         .sort(),
     );
+  });
+
+  it('reports the submitted rows even when a refresh changes the list mid-action', async () => {
+    let posts = 0;
+    let moved = false;
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await renderApp({
+      route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      respond: async (request: MockRequest) => {
+        if (request.method === 'POST') {
+          posts += 1;
+          if (posts === 2) await held;
+          return undefined;
+        }
+        if (moved && request.pathname === ADMIN_SANDBOXES_PATH) {
+          // The first sandbox is suspending now: it left the Running list.
+          const rows = adminSandboxRows.map((row, index) =>
+            index === 0 ? { ...row, status: 'idle_stopping' as const } : row,
+          );
+          return json(200, adminSandboxList(rows, 'running'));
+        }
+        return undefined;
+      },
+    });
+    await waitFor(() => !hasText('Loading sandboxes…'));
+    const selectAll = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Select every sandbox"]',
+    );
+    if (selectAll === null) throw new Error('No select-all checkbox');
+    click(selectAll);
+    await settle();
+    click(buttonNamed('Suspend selected'));
+    await settle();
+    click(buttonNamed('Suspend sandboxes'));
+    await waitFor(() => posts === 2);
+    moved = true;
+    // The page comes back into focus: React Query refetches the stale list.
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    focusManager.setFocused(undefined);
+    await waitFor(() => rowNames().length === 3);
+    release?.();
+    await waitFor(() => hasText('Suspend: suspension requested for 4 sandboxes.'));
   });
 
   it('cancels a confirmation without acting', async () => {

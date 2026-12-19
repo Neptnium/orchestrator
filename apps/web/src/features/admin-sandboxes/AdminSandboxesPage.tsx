@@ -745,38 +745,44 @@ function ConfirmAction({
   onDone: (text: string, failed: boolean) => void;
 }) {
   const client = useQueryClient();
+  // The rows as they were when the dialog opened: a refresh while the
+  // action runs may move or drop rows from the list.
+  const [submitted] = useState(rows);
   const run = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (targets: readonly AdminSandboxRow[]) => {
       const failures: string[] = [];
-      for (const row of rows) {
-        if (row.organization === null) continue;
+      for (const row of targets) {
+        if (row.organization === null) {
+          failures.push(`${rowName(row)}: no organization`);
+          continue;
+        }
         try {
           await runAdminSandboxAction(row.organization.id, row.sandboxId, action);
         } catch (error) {
           failures.push(`${rowName(row)}: ${errorMessage(error)}`);
         }
       }
-      return failures;
+      return { total: targets.length, failures };
     },
     onSettled: () => client.invalidateQueries({ queryKey: adminSandboxesKeys.all }),
-    onSuccess: (failures) => {
-      const done = rows.length - failures.length;
+    onSuccess: ({ total, failures }) => {
+      const done = total - failures.length;
       onDone(
         failures.length === 0
           ? `${ACTION_TEXT[action].verb}: ${ACTION_TEXT[action].done} for ${String(done)} sandbox${done === 1 ? '' : 'es'}.`
-          : `${String(done)} of ${String(rows.length)} done. ${failures.join(' ')}`,
+          : `${String(done)} of ${String(total)} done. ${failures.join(' ')}`,
         failures.length > 0,
       );
     },
   });
   const verb = ACTION_TEXT[action].verb;
-  const plural = rows.length === 1 ? 'sandbox' : 'sandboxes';
+  const plural = submitted.length === 1 ? 'sandbox' : 'sandboxes';
   return (
     <Modal
       open
       onClose={onClose}
       dismissible={!run.isPending}
-      title={`${verb} ${String(rows.length)} ${plural}?`}
+      title={`${verb} ${String(submitted.length)} ${plural}?`}
       className="max-w-[480px]"
     >
       <div className="flex flex-col gap-4 px-5 pb-5">
@@ -789,7 +795,7 @@ function ConfirmAction({
           The action is recorded in the audit log.
         </p>
         <ul className="m-0 flex max-h-40 list-none flex-col gap-1 overflow-y-auto p-0 text-secondary">
-          {rows.map((row) => (
+          {submitted.map((row) => (
             <li key={row.sandboxId} className="truncate">
               {rowName(row)}
             </li>
@@ -802,9 +808,9 @@ function ConfirmAction({
           <Button
             variant={action === 'stop' ? 'destructive' : 'primary'}
             touchTarget
-            disabled={run.isPending || rows.length === 0}
+            disabled={run.isPending || submitted.length === 0}
             onClick={() => {
-              run.mutate();
+              run.mutate(submitted);
             }}
           >
             {run.isPending ? `${verb}…` : `${verb} ${plural}`}
