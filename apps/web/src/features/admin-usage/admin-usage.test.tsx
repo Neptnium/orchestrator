@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, render } from '../../../test/dom';
 import { limitStatus } from '../../../test/fixtures/v2/admin-usage/fixtures';
+import { composerSessionBySlug } from '../../../test/fixtures/v2/session/composer/data';
 import { usageAlerts } from '../../../test/fixtures/v2/notifications/fixtures';
 import { project } from '../../../test/fixtures/v2/shared/project';
 import type { MockRequest } from '../../../test/fixtures/v2/contracts';
@@ -15,7 +16,8 @@ import {
   usageProjects,
 } from '../../../test/fixtures/v2/organization-usage/data';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
-import { UsageLimitBanner } from './UsageLimitBanner';
+import { ApiRequestError } from '../../lib/http';
+import { isUsageLimitRefusal, UsageLimitBanner } from './UsageLimitBanner';
 
 afterEach(() => {
   cleanup();
@@ -302,20 +304,72 @@ describe('usage alert links on an open usage page', () => {
   });
 });
 
+describe('a send refused on a usage limit', () => {
+  it('is said once, by the banner, with the reset in the viewer time zone', async () => {
+    const session = composerSessionBySlug('composer-codex').detail;
+    // The status endpoint reports the same exceeded limit, as the server would.
+    await renderApp({
+      route: `/sessions/${session.id}`,
+      mock: { usageLimitBanner: 'exceeded' },
+      respond: ({ method, pathname }) =>
+        method === 'POST' && pathname.endsWith('/prompts')
+          ? {
+              status: 429,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                statusCode: 429,
+                error: 'Too Many Requests',
+                message:
+                  'The agent account "Team API key" daily token limit (1,000,000) has been reached. It resets at 2099-12-20 00:00 UTC.',
+                code: 'budget_exhausted',
+                scope: 'agent_account',
+                scopeId: '00000001-0000-4000-8000-0000000000bb',
+                label: 'Team API key',
+                window: 'day',
+                unit: 'tokens',
+                limit: 1_000_000,
+                resetsAt: '2099-12-20T00:00:00Z',
+              }),
+            }
+          : undefined,
+    });
+    const box = await waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea'));
+    typeInto(box, 'One more change');
+    const send = await waitFor(
+      () =>
+        named<HTMLButtonElement>('button', 'Send') ?? named<HTMLButtonElement>('button', 'Queue'),
+    );
+    click(send);
+    const banner = await waitFor(() => document.querySelector('[data-usage-limit-banner]'));
+    expect(banner.textContent).toContain(
+      'The agent account "Team API key" daily limit of 1M tokens is reached: new messages are refused until',
+    );
+    await waitFor(() => !document.body.textContent.includes('Sending'));
+    expect(document.querySelectorAll('[data-usage-limit-banner]')).toHaveLength(1);
+    expect(document.body.textContent).not.toContain('Sending failed');
+    expect(document.body.textContent).not.toContain('00:00 UTC');
+  });
+});
+
 describe('usage limit banner', () => {
-  function renderBanner(body: unknown) {
+  /** Renders the banner; `pending` keeps the status request waiting. */
+  function renderBanner(body: unknown, refusal: unknown = null) {
     vi.stubGlobal(
       'fetch',
       vi.fn(() =>
-        Promise.resolve(
-          new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } }),
-        ),
+        body === 'pending'
+          ? new Promise<Response>(() => undefined)
+          : Promise.resolve(
+              new Response(JSON.stringify(body), {
+                headers: { 'content-type': 'application/json' },
+              }),
+            ),
       ),
     );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
-        <UsageLimitBanner sessionId="00000001-0000-4000-8000-000000000001" />
+        <UsageLimitBanner sessionId="00000001-0000-4000-8000-000000000001" refusal={refusal} />
       </QueryClientProvider>,
     );
   }
@@ -330,6 +384,66 @@ describe('usage limit banner', () => {
     renderBanner(limitStatus('exceeded'));
     const exceeded = await waitFor(() => document.querySelector('[data-usage-limit-banner]'));
     expect(exceeded.textContent).toContain('is reached: new messages are refused until');
+  });
+
+  const refusal = new ApiRequestError(
+    'The agent account "Shared key" daily token limit (1,000) has been reached. It resets at 2026-12-20 00:00 UTC.',
+    429,
+    {
+      code: 'budget_exhausted',
+      scope: 'agent_account',
+      scopeId: '00000001-0000-4000-8000-0000000000bb',
+      label: 'Shared key',
+      window: 'day',
+      unit: 'tokens',
+      limit: 1000,
+      resetsAt: '2099-12-20T00:00:00Z',
+    },
+  );
+
+  it('shows a refused message once, with the reset in the viewer time zone', async () => {
+    // Until a status fetched after the refusal arrives, the refusal speaks.
+    renderBanner('pending', refusal);
+    const banner = await waitFor(() => document.querySelector('[data-usage-limit-banner]'));
+    const reset = new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date('2099-12-20T00:00:00Z'));
+    expect(banner.textContent).toBe(
+      `The agent account "Shared key" daily limit of 1K tokens is reached: new messages are refused until ${reset}.`,
+    );
+    expect(banner.textContent).not.toContain('UTC');
+    cleanup();
+    // The status reading the same exceeded limit does not add a second message.
+    renderBanner(limitStatus('exceeded'), refusal);
+    await waitFor(() => document.querySelector('[data-usage-limit-banner]'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.querySelectorAll('[data-usage-limit-banner]')).toHaveLength(1);
+  });
+
+  it('lets a fresh status replace a previous refusal, and drops an expired one', async () => {
+    // The limit was raised or reset since: the status lists nothing any more.
+    renderBanner({ limits: [] }, refusal);
+    await waitFor(() => document.querySelector('[data-usage-limit-banner]') === null);
+    cleanup();
+    const expired = new ApiRequestError('Refused', 429, {
+      ...(refusal.body as Record<string, unknown>),
+      resetsAt: '2020-01-01T00:00:00Z',
+    });
+    renderBanner('pending', expired);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.querySelector('[data-usage-limit-banner]')).toBeNull();
+  });
+
+  it('recognizes usage limit refusals only', () => {
+    expect(isUsageLimitRefusal(refusal)).toBe(true);
+    expect(isUsageLimitRefusal(new ApiRequestError('Busy', 429, { code: 'quota_exhausted' }))).toBe(
+      false,
+    );
+    expect(isUsageLimitRefusal(new Error('network'))).toBe(false);
+    expect(isUsageLimitRefusal(null)).toBe(false);
   });
 
   it('renders nothing without a warned limit', async () => {

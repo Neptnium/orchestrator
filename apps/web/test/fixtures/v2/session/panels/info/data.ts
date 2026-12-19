@@ -13,6 +13,7 @@ import {
   type UsageMeter,
   type UsageReport,
 } from '@app/protocol';
+import { account } from '../../../auth/account.ts';
 import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from '../../../shared/ids.ts';
 import { sessionDetail, sessionEvents, workerBySlug } from '../../../shared/sessions.ts';
 import { reportFixtures } from '../../../shared/worker-reports.ts';
@@ -202,6 +203,8 @@ export const infoSession: SessionDetail = (() => {
   return SessionDetailSchema.parse({
     ...detail,
     id: INFO_SESSION_ID,
+    // The signed-in account owns it (plan limits are its owner's to see).
+    ownerId: account.id,
     driver: INFO_DRIVER,
     sandboxId: INFO_SANDBOX_ID,
     lastSeq: infoSessionHistory.length,

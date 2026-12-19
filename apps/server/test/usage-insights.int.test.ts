@@ -669,3 +669,124 @@ it("keeps a member's private chat unnamed for admins while counting it", async (
   ]);
   expect(JSON.stringify(report)).not.toContain('salary');
 });
+
+it("records the driver's default model when the session has none", async () => {
+  const project = await createProject(test.api, { organizationId: organization });
+  const session = await createSession(test.api, { projectId: project.id });
+  const { runner, command } = await attach(test, session);
+  await runner.emit(session.id, command.nextSeq, READY);
+  let seq = command.nextSeq + READY.length;
+  // The runner reports the driver's models; the session keeps the default (no model).
+  await runner.emit(session.id, seq++, [
+    {
+      type: 'agent.models',
+      payload: {
+        driver: session.driver,
+        models: [
+          { id: 'fake-large', label: 'Fake large', isDefault: false, supportedEfforts: [] },
+          { id: 'fake-default', label: 'Fake default', isDefault: true, supportedEfforts: [] },
+        ],
+        currentModelId: 'fake-default',
+      },
+    },
+  ]);
+  await runner.emit(session.id, seq, [
+    { type: 'turn.started', payload: { turnId: 'default-model' } },
+    {
+      type: 'turn.completed',
+      payload: {
+        turnId: 'default-model',
+        stopReason: 'end_turn',
+        usage: { inputTokens: 10, outputTokens: 5 },
+      },
+    },
+  ]);
+  const report = await insights({ projectId: project.id });
+  expect(report.models.map(({ model }) => model)).toEqual(['fake-default']);
+});
+
+it("takes the model from the completing session's own report, not a shared catalog", async () => {
+  const project = await createProject(test.api, { organizationId: organization });
+  const started = async (defaultModel: string | null) => {
+    const session = await createSession(test.api, { projectId: project.id });
+    const { runner, command } = await attach(test, session);
+    await runner.emit(session.id, command.nextSeq, READY);
+    let seq = command.nextSeq + READY.length;
+    if (defaultModel !== null) {
+      await runner.emit(session.id, seq++, [
+        {
+          type: 'agent.models',
+          payload: {
+            driver: session.driver,
+            models: [
+              { id: defaultModel, label: defaultModel, isDefault: true, supportedEfforts: [] },
+            ],
+            currentModelId: defaultModel,
+          },
+        },
+      ]);
+    }
+    return {
+      session,
+      turn: async (turnId: string) => {
+        await runner.emit(session.id, seq, [
+          { type: 'turn.started', payload: { turnId } },
+          {
+            type: 'turn.completed',
+            payload: {
+              turnId,
+              stopReason: 'end_turn',
+              usage: { inputTokens: 10, outputTokens: 5 },
+            },
+          },
+        ]);
+        seq += 2;
+      },
+    };
+  };
+  // Same owner and driver: the second report overwrites the shared catalog.
+  const first = await started('thread-a-default');
+  const second = await started('thread-b-default');
+  const silent = await started(null);
+  await first.turn('a');
+  await second.turn('b');
+  await silent.turn('c');
+  const report = await insights({ projectId: project.id });
+  const bySession = new Map(
+    (
+      await sql<{ session_id: string; model: string | null }>`
+        select session_id::text, model from usage_facts where project_id = ${project.id}
+      `.execute(test.db)
+    ).rows.map(({ session_id, model }) => [session_id, model]),
+  );
+  expect(bySession.get(first.session.id)).toBe('thread-a-default');
+  expect(bySession.get(second.session.id)).toBe('thread-b-default');
+  expect(bySession.get(silent.session.id)).toBeNull();
+  expect(report.models.map(({ model }) => model)).toHaveLength(3);
+  expect(report.models.map(({ model }) => model)).toEqual(
+    expect.arrayContaining(['thread-a-default', 'thread-b-default', null]),
+  );
+
+  // The lookup addUsageFact runs can probe the partial index of agent.models
+  // events (on this tiny table the planner would rather scan it, so the check
+  // turns sequential scans off).
+  const rows = await test.db.transaction().execute(async (tx) => {
+    await sql`set local enable_seqscan = off`.execute(tx);
+    return (
+      await sql<{ 'QUERY PLAN': unknown }>`
+        explain (format json) select payload from session_events
+        where session_id = ${first.session.id} and type = 'agent.models'
+        order by seq desc limit 1
+      `.execute(tx)
+    ).rows;
+  });
+  const indexes: unknown[] = [];
+  const walk = (node: Record<string, unknown>) => {
+    indexes.push(node['Index Name']);
+    for (const child of (node.Plans ?? []) as Record<string, unknown>[]) walk(child);
+  };
+  const [explained] = (rows[0]?.['QUERY PLAN'] ?? []) as { Plan: Record<string, unknown> }[];
+  if (explained === undefined) throw new Error('Missing query plan');
+  walk(explained.Plan);
+  expect(indexes).toContain('session_events_agent_models_idx');
+});

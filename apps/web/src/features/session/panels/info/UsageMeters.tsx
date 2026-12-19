@@ -8,9 +8,11 @@ import { Icon } from '../../../../ui/Icon';
 import type { InfoLayout } from './layout';
 import { PanelSection } from './PanelSection';
 import { RetryButton } from './PullRequestSection';
+import { meQuery } from '../../../auth/queries';
 import { usageQuery } from './queries';
 import {
   currentUsage,
+  mayViewPlanLimits,
   sharedMeterLine,
   usageMeterRows,
   usageNote,
@@ -84,7 +86,10 @@ interface UsageBodyProps {
  */
 function UsageBody({ session, events, layout }: UsageBodyProps) {
   const now = useNow(60_000);
-  const query = useQuery(usageQuery());
+  const { data: me } = useQuery(meQuery());
+  // A plan's account and meters are for its owner and admins, not every reader.
+  const visible = me !== undefined && mayViewPlanLimits(me, session);
+  const query = useQuery({ ...usageQuery(), enabled: visible });
   const reading = useMemo(
     () => currentUsage(query.data, events, { id: session.id, driver: session.driver }),
     [query.data, events, session.id, session.driver],
@@ -93,8 +98,15 @@ function UsageBody({ session, events, layout }: UsageBodyProps) {
     () => (reading === null ? [] : usageMeterRows(reading.meters, now)),
     [reading, now],
   );
-  if (reading === null && query.isPending) {
+  if (me === undefined || (visible && reading === null && query.isPending)) {
     return <p className="m-0 text-secondary text-ink-3">Loading usage…</p>;
+  }
+  if (!visible) {
+    return (
+      <p className="m-0 text-secondary text-ink-3">
+        Plan limits are shown to the session owner and admins.
+      </p>
+    );
   }
   if (reading === null && query.isError) {
     return (

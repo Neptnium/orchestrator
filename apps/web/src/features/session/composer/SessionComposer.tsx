@@ -41,7 +41,7 @@ import { SharedComposerNotice } from './SharedComposerNotice';
 import { useComposerLease } from './use-composer-lease';
 import { useAttachmentDrafts, type Uploader } from './use-attachment-drafts';
 import { useSessionSettings } from './use-session-settings';
-import { UsageLimitBanner } from '../../admin-usage/UsageLimitBanner';
+import { isUsageLimitRefusal, UsageLimitBanner } from '../../admin-usage/UsageLimitBanner';
 
 /**
  * Placeholder of the message box, which also explains why it is disabled.
@@ -312,7 +312,9 @@ export function SessionComposer({
         ? [`${draft.name} could not be uploaded: ${draft.error ?? ''}`]
         : [],
     ),
-    ...(send.error === null ? [] : [failure('Sending failed', send.error)]),
+    ...(send.error === null || isUsageLimitRefusal(send.error)
+      ? []
+      : [failure('Sending failed', send.error)]),
     ...(stop.error === null ? [] : [failure('The turn could not be stopped', stop.error)]),
     ...(cancelPrompt.error === null
       ? []
@@ -386,7 +388,7 @@ export function SessionComposer({
               </span>
             )}
           </div>
-          <UsageLimitBanner sessionId={sessionId} />
+          <UsageLimitBanner sessionId={sessionId} refusal={send.error} />
           {composerLease.shared && (
             <SharedComposerNotice
               lease={composerLease.lease}

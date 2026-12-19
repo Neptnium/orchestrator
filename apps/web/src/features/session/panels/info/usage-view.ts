@@ -2,6 +2,8 @@ import {
   usageMeterView,
   usageWindowLabel,
   type AgentDriverId,
+  type Me,
+  type SessionDetail,
   type SessionEvent,
   type UsageMeter,
   type UsageMeterView,
@@ -245,4 +247,26 @@ export function sharedMeterLine(
         ? tick
         : `${tick} · ${resetText}`;
   return { tick: tick !== null, text, reset: reset !== null };
+}
+
+/**
+ * Tells whether a viewer may see the plan limits of a session's account.
+ *
+ * @remarks
+ * The account and its meters (a subscription's weekly usage, its email) are
+ * for whoever pays for it, not every reader of the session: the session's
+ * owner, the organization's owners and admins, and instance admins. A
+ * session from an older server without an owner shows them as before.
+ *
+ * @param me - The signed-in viewer.
+ * @param session - The session's owner.
+ * @returns True when the meters may be shown.
+ */
+export function mayViewPlanLimits(
+  me: Pick<Me, 'id' | 'admin' | 'currentOrganization'>,
+  session: Pick<SessionDetail, 'ownerId'>,
+): boolean {
+  if (session.ownerId === undefined || session.ownerId === me.id || me.admin === true) return true;
+  const role = me.currentOrganization?.role;
+  return role === 'owner' || role === 'admin';
 }
