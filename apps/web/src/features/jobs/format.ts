@@ -46,6 +46,8 @@ export function jobDetail(job: AgentJob): string | null {
       return 'Waiting for a permission answer';
     case 'automation_next':
       return 'Next scheduled run';
+    case 'merge':
+      return 'Waiting for a merge decision';
     default:
       return null;
   }

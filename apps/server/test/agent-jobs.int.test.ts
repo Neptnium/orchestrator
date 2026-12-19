@@ -408,3 +408,69 @@ it('shows the newest open permission request and limits running and waiting rows
   expect(waiting.rows).toHaveLength(1);
   expect(waiting.rows[0]?.status).toBe('waiting_permission');
 });
+
+it('lists pending merge requests the caller can read until they are settled', async () => {
+  const me = await owner.json<Me>('GET', '/api/auth/me');
+  const reader = await join('jobs-merge@example.test', 'member');
+  const hidden = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Merge secret',
+    repoUrl: 'https://example.com/acme/merge-secret.git',
+    defaultBranch: 'main',
+    visibility: 'private',
+  });
+  const privateSession = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    projectId: hidden.id,
+    name: 'Private merge',
+  });
+  const publicSession = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    projectId: project.id,
+    name: 'Agent merge',
+  });
+  const summary = async (client: ApiClient) =>
+    AgentJobsSummarySchema.parse(await client.json('GET', agentJobsSummaryPath(organizationId)))
+      .waiting;
+  const before = { owner: await summary(owner), reader: await summary(reader.client) };
+
+  await sql`insert into pull_requests (session_id, host, number, title)
+    values (${privateSession.id}, 'github', 482, 'Make retries idempotent'),
+      (${publicSession.id}, 'github', 17, 'Bump the Stripe client')`.execute(db);
+  const inserted = await sql<{ id: string }>`
+    insert into pull_request_merge_requests
+      (session_id, origin, requester_id, pull_request_number, head_sha, method, note, after_seq)
+    values
+      (${privateSession.id}, 'person', ${me.id}, 482, 'aaa', 'squash', 'Ship it', 1),
+      (${publicSession.id}, 'agent', null, 17, 'bbb', 'merge', null, 1)
+    returning id`.execute(db);
+  const [personRequest, agentRequest] = inserted.rows.map(({ id }) => `merge:${id}`);
+
+  const ownerList = await jobs(owner);
+  expect(find(ownerList, personRequest!)).toMatchObject({
+    group: 'waiting',
+    kind: 'merge',
+    title: '#482 Make retries idempotent',
+    detail: 'Asks to squash and merge: Ship it',
+    sessionId: privateSession.id,
+    pullRequestNumber: 482,
+    personId: me.id,
+  });
+  expect(find(ownerList, agentRequest!)).toMatchObject({
+    title: '#17 Bump the Stripe client',
+    detail: 'The agent asks to merge',
+    personId: null,
+    pullRequestNumber: 17,
+  });
+  const readerList = await jobs(reader.client);
+  expect(find(readerList, personRequest!)).toBeUndefined();
+  expect(find(readerList, agentRequest!)).toBeDefined();
+  expect(await summary(owner)).toBe(before.owner + 2);
+  expect(await summary(reader.client)).toBe(before.reader + 1);
+
+  await sql`update pull_request_merge_requests set state = 'expired', decided_at = now()
+    where session_id = ${privateSession.id}`.execute(db);
+  await sql`update pull_request_merge_requests set state = 'merged', decided_at = now()
+    where session_id = ${publicSession.id}`.execute(db);
+  const settled = await jobs(owner);
+  expect(find(settled, personRequest!)).toBeUndefined();
+  expect(find(settled, agentRequest!)).toBeUndefined();
+  expect(await summary(owner)).toBe(before.owner);
+});

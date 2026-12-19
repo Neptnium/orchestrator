@@ -48,11 +48,11 @@ describe('jobs page', () => {
     }
     expect(rows()).toHaveLength(sampleJobs.length);
     expect(hasText('Run the payments test suite')).toBe(true);
-    await waitFor(() => named('a', 'Jobs, 5 running or waiting') !== null);
+    await waitFor(() => named('a', 'Jobs, 6 running or waiting') !== null);
     const cards = document.querySelectorAll('[aria-label="Job groups"] button');
     expect([...cards].map((card) => card.textContent)).toEqual([
       'Running3',
-      'Waiting2',
+      'Waiting3',
       'Queued1',
       'Automations2',
       'Reviews1',
@@ -62,8 +62,8 @@ describe('jobs page', () => {
   it('filters by group, agent, project, person and search', async () => {
     await renderApp({ route: '/jobs', mock: member });
     await waitFor(() => list() !== null);
-    click(button('Waiting2'));
-    expect(rows()).toHaveLength(2);
+    click(button('Waiting3'));
+    expect(rows()).toHaveLength(3);
     click(button('Clear filters'));
     expect(rows()).toHaveLength(sampleJobs.length);
 
@@ -132,6 +132,20 @@ describe('jobs page', () => {
       path: `/api/automations/${fixtureId(7, 801)}`,
       body: { enabled: false },
     });
+  });
+
+  it('opens a merge request in the session pull request view', async () => {
+    await renderApp({ route: '/jobs', mock: member });
+    await waitFor(() => list() !== null);
+    const open = named<HTMLAnchorElement>(
+      'a',
+      'Open the pull request: #94 Make payment retries idempotent',
+    );
+    expect(open?.getAttribute('href')).toBe(`/sessions/${fixtureId(2, 806)}/pull/94`);
+    expect(named('a', '#94 Make payment retries idempotent')?.getAttribute('href')).toBe(
+      `/sessions/${fixtureId(2, 806)}/pull/94`,
+    );
+    expect(hasText('Asks to squash and merge: tests pass on staging')).toBe(true);
   });
 
   it('renders a thousand running turns without mounting them all', async () => {
