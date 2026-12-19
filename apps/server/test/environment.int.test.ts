@@ -15,6 +15,7 @@ import {
   MAX_ENV_VARIABLES,
   type Me,
   organizationSecretsPath,
+  organizationTeamsPath,
   type Project,
   RunnerEnvironmentErrorSchema,
   type RunnerEnvironmentResponse,
@@ -569,6 +570,9 @@ describe('with a key', () => {
 
   it('never returns a value from any route of the browser API', async () => {
     const project = await createProject(test.api);
+    if (project.organizationId === undefined) throw new Error('Expected an organization project');
+    const teamsPath = organizationTeamsPath(project.organizationId);
+    const team = await test.api.json<{ id: string }>('POST', teamsPath, { name: 'Reviewers' });
     await put(test.api, project.id, 'TOKEN', LONG);
     await put(test.api, project.id, 'SHORT', SHORT);
     const account = await test.api.json<{ id: string }>('POST', '/api/agent-accounts', {
@@ -666,6 +670,7 @@ describe('with a key', () => {
       scope: idFor,
       accountId: () => account.id,
       hookId: () => hook.id,
+      teamId: () => team.id,
       kind: () => 'Users',
       resourceId: () => randomUUID(),
       sessionId: () => session.id,
@@ -683,8 +688,9 @@ describe('with a key', () => {
         if (fill === undefined) throw new Error(`No value for :${name} in ${route.path}`);
         return fill(route.path);
       });
+      const query = url === `${teamsPath}/${team.id}/impact` ? '?change=team' : '';
       const controller = new AbortController();
-      const response = await fetch(`${test.server.url}${url}`, {
+      const response = await fetch(`${test.server.url}${url}${query}`, {
         headers: { cookie: test.api.cookieHeader },
         signal: controller.signal,
       });
@@ -692,6 +698,7 @@ describe('with a key', () => {
         url.startsWith('/api/automations') ||
         url.startsWith('/api/artifacts') ||
         url.startsWith(webhookPath) ||
+        url.includes('/teams') ||
         (url.startsWith('/api/organizations/') && url.includes('/agent-accounts'))
       ) {
         expect(response.ok, route.path).toBe(true);
