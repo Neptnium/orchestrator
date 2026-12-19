@@ -8552,7 +8552,7 @@ caller's own publication metadata without credentials or hashes.
 
 ## Project memory
 
-Migration `0999-project-memory` (temporary name) stores memory entries, each
+Migration `0927-project-memory` stores memory entries, each
 project's mode and each organization's ceiling. People use `GET /api/memory`
 and `/api/projects/:id/memory[/:entryId|/settings]`; organization admins use
 `/api/organizations/:id/memory/policy`. The agent's `orch-memory` command
