@@ -8353,3 +8353,37 @@ retention remove the associated threads and comments.
 
 Account and organization exports include the caller’s own surviving comments
 on readable artifact versions in scope.
+
+## Expiring share links
+
+A share link targets an ordinary project session or a project. Links have
+`watch` or `write` access and an `organization` or `instance` audience. Both
+audiences require authentication. The organization audience also requires
+current membership in the target project's organization.
+
+- `GET /api/{sessions|projects}/:id/share-links` returns the viewer's link
+  provenance and management permissions. Managers also see active links and
+  redemption counts.
+- `POST /api/{sessions|projects}/:id/share-links` takes `{ role, scope,
+expiresInHours? }`. Omit the lifetime or send `null` for no expiry. The
+  response includes the token once. The browser link carries it in the
+  fragment, `/share#<token>`.
+- `DELETE /api/{sessions|projects}/:id/share-links/:shareLinkId` revokes the
+  link and returns 204.
+- `POST /api/share-links/redeem` takes `{ token }` and returns
+  `{ kind, resourceId }`. Unavailable links all return the same 404. The
+  per-account quota is ten attempts per minute, backed by the same Postgres
+  limiter as sign-in.
+
+A session write link lets redeemers participate in the target session under
+their own identity. Project links let redeemers watch ordinary sessions in
+the project. A project write link also lets them start their own ordinary
+sessions and write in sessions they own while the grant lasts. Existing
+organization roles still govern session creation. Link grants
+do not confer project administration or access to project orchestrator
+conversations. Expiry and revocation remove the grant on the
+next access check, including the authorization checks on open streams.
+
+The server stores the token digest and each redeemer's first and last use.
+Audit rows record the actor, resource and link id for creation, redemption
+and revocation.

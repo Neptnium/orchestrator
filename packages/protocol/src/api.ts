@@ -1,3 +1,4 @@
+import { ShareLinkSubjectSchema } from './share-links.js';
 import { ResourceTeamGrantSchema } from './teams.js';
 import { ResourceRequestSchema, SandboxComputeLimitsSchema } from './resource-requests.js';
 import { z } from 'zod';
@@ -399,6 +400,7 @@ export const SessionPeopleSchema = z.object({
   teams: z.array(ResourceTeamGrantSchema).optional(),
   readAccess: z.array(z.enum(SESSION_SCOPED_READ_ACTIONS)).optional(),
   canManage: z.boolean(),
+  linkMembers: z.array(ShareLinkSubjectSchema).optional(),
 });
 
 /** People and invitation privileges visible to a session reader. */

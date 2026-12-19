@@ -1,4 +1,6 @@
 import type { ResourceTeamGrant, TeamRemoval } from '@app/protocol';
+import type { ShareLinkGrant } from '@app/protocol';
+import { shareLinkSources } from '../share-links/share-link-grants.js';
 import { type Expression, type RawBuilder, sql } from 'kysely';
 
 /** The team and change to exclude when resolving a hypothetical access result. */
@@ -18,6 +20,8 @@ export interface EffectiveAccess {
   organizationManager: RawBuilder<boolean>;
   publicVisibility: RawBuilder<boolean>;
   via: RawBuilder<ResourceTeamGrant[]>;
+  viaLink: RawBuilder<ShareLinkGrant[]>;
+  readWithoutLink: RawBuilder<boolean>;
 }
 
 function included(
@@ -73,9 +77,20 @@ function teamProvenance(teams: Expression<unknown>) {
   )`;
 }
 
+function linkProvenance(links: Expression<unknown>) {
+  return sql<ShareLinkGrant[]>`(
+    select coalesce(jsonb_agg(to_jsonb(source) order by source.id), '[]'::jsonb)
+    from (${links}) as source
+  )`;
+}
+
+function linkWrite(links: Expression<unknown>) {
+  return sql<boolean>`exists (select 1 from (${links}) as source where source.role = 'write')`;
+}
+
 /**
  * Resolves access with correlated SQL. Predicates can be used in list filters and command
- * transactions. The provenance records all applicable sources, including redundant team grants.
+ * transactions. The provenance records all applicable sources, including redundant team and share-link grants.
  *
  * @param userId - Account id or a reference to the account in the outer query.
  * @param resource - Resource kind and its table alias in the outer query.
@@ -106,13 +121,18 @@ export function effectiveAccess(
       ${publicVisibility} or organization_member.role in ('owner', 'admin')
       or ${direct} or exists (${teams})
     )`;
+    const links = shareLinkSources(userId, kind, id, organization);
+    const readWithoutLink = activeMember(organization, userId, grants);
+    const writeWithoutLink = activeMember(
+      organization,
+      userId,
+      sql`organization_member.role <> 'viewer' and ${grants}`,
+    );
     return {
-      read: activeMember(organization, userId, grants),
-      write: activeMember(
-        organization,
-        userId,
-        sql`organization_member.role <> 'viewer' and ${grants}`,
-      ),
+      read: sql<boolean>`(${readWithoutLink} or exists (${links}))`,
+      write: sql<boolean>`(${writeWithoutLink} or ${linkWrite(links)})`,
+      readWithoutLink,
+      viaLink: linkProvenance(links),
       direct,
       organizationManager,
       publicVisibility,
@@ -138,13 +158,13 @@ export function effectiveAccess(
     where access_project.id = ${projectId} and ${test}
   )`;
   const project = effectiveAccess(userId, { kind: 'project', alias: 'access_project' }, exclusion);
-  const inherited = inProject(project.read);
+  const inherited = inProject(project.readWithoutLink);
   const orgOwner = inProject(
     activeMember(organization, userId, sql`organization_member.role = 'owner'`),
   );
   const grantedTeams = teamSources(userId, resource, organization, exclusion);
   const eligible = sql<boolean>`(${ordinarySession} or ${owner})`;
-  const read = sql<boolean>`(
+  const readWithoutLink = sql<boolean>`(
     ${active} and (
       (${projectId} is null and (${owner} or ${direct}))
       or (${eligible} and ${inherited})
@@ -154,9 +174,18 @@ export function effectiveAccess(
   const teamWrite = inProject(sql`exists (
     select 1 from (${grantedTeams}) as source where source.access = 'write'
   )`);
+  const directLinks = shareLinkSources(userId, 'session', id, organization);
+  const links = sql`
+    select id, role from (${directLinks}) as direct_link
+    union all
+    select id, case when ${owner} then role else 'watch' end as role
+    from (${shareLinkSources(userId, 'project', projectId, organization)}) as project_link
+  `;
+  const linkedRead = sql<boolean>`(${ordinarySession} and ${inProject(sql`exists (${links})`)})`;
+  const linkedWrite = sql<boolean>`(${ordinarySession} and ${inProject(linkWrite(links))})`;
   const write = sql<boolean>`(
-    ${read} and (${owner} or ${orgOwner} or (${direct} and (${projectId} is null or ${inherited}))
-      or (${ordinarySession} and ${teamWrite}))
+    (${readWithoutLink} and (${owner} or ${orgOwner} or (${direct} and (${projectId} is null or ${inherited}))
+      or (${ordinarySession} and ${teamWrite}))) or ${linkedWrite}
   )`;
   const via = sql<ResourceTeamGrant[]>`coalesce((
     select ${teamProvenance(sql`
@@ -169,8 +198,13 @@ export function effectiveAccess(
     from projects as access_project where access_project.id = ${projectId} and ${active}
   ), '[]'::jsonb)`;
   return {
-    read,
+    read: sql<boolean>`(${readWithoutLink} or ${linkedRead})`,
+    readWithoutLink,
     write,
+    viaLink: sql<ShareLinkGrant[]>`coalesce((
+      select ${linkProvenance(links)}
+      from projects as access_project where access_project.id = ${projectId} and ${ordinarySession}
+    ), '[]'::jsonb)`,
     owner,
     direct,
     via,

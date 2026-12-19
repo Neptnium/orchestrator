@@ -4,7 +4,7 @@ import { type Expression, sql } from 'kysely';
 import { effectiveAccess } from '../teams/effective-access.js';
 
 /**
- * Restricts a project query to projects visible to an active organization member.
+ * Restricts a project query to projects visible to the account, including via share links.
  *
  * @param userId - Account id or a reference to the account in the outer query.
  * @param project - Project table or alias in the outer query.
@@ -51,13 +51,13 @@ export function sessionMembership(userId: string, organizationId?: string | null
 }
 
 /**
- * Allows the session owner and active organization owners to manage invitations for sessions they can read.
+ * Allows the session owner and active organization owners to manage invitations for sessions they can read independently of a share link.
  * @param userId - Authenticated account id.
  * @returns SQL predicate for a query over sessions.
  */
 export function sessionManageCollaborators(userId: string) {
   const access = effectiveAccess(userId, { kind: 'session', alias: 'sessions' });
-  return sql<boolean>`(${access.read} and (${access.owner} or ${access.organizationManager}))`;
+  return sql<boolean>`(${access.readWithoutLink} and (${access.owner} or ${access.organizationManager}))`;
 }
 
 /**

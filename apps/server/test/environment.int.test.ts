@@ -686,6 +686,7 @@ describe('with a key', () => {
       // An identity provider's slug: none is configured, so the callback answers a redirect.
       slug: () => 'nobody',
       threadId: () => randomUUID(),
+      shareLinkId: () => randomUUID(),
     };
     for (const route of gets) {
       const url = route.path.replace(/:(\w+)/g, (_, name: string) => {

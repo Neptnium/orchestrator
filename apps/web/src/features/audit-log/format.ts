@@ -154,6 +154,9 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'sandbox.resources.request': 'Sandbox resources requested',
   'sandbox.resources.decide': 'Sandbox resources decision',
   'sandbox.resources.apply': 'Sandbox resources application',
+  'share_link.created': 'Share link created',
+  'share_link.revoked': 'Share link revoked',
+  'share_link.redeemed': 'Share link redeemed',
 };
 
 /** The actions by group, as the action filter lists them. */
@@ -337,6 +340,10 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
     ],
   },
   { label: 'Files and audit log', actions: ['attachment.delete', 'audit.export', 'audit.prune'] },
+  {
+    label: 'Share links',
+    actions: ['share_link.created', 'share_link.revoked', 'share_link.redeemed'],
+  },
 ];
 
 /** What each outcome is called, and its tone (the colour is never the only signal). */

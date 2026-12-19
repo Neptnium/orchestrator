@@ -1,3 +1,5 @@
+import { activeShareLink, shareLinkSubjects } from '../../share-links/share-link-grants.js';
+import { effectiveAccess } from '../../teams/effective-access.js';
 import { resourceTeamGrants } from '../../teams/team-grants.js';
 import { NotFoundException } from '@nestjs/common';
 import {
@@ -40,7 +42,18 @@ export async function sessionPeople(
   sessionId: string,
   userId: string,
 ): Promise<SessionPeople> {
-  const { canManage, organizationId, canReadProject, viewerRole, ...owner } = await db
+  const access = effectiveAccess(userId, { kind: 'session', alias: 'sessions' });
+  const {
+    canManage,
+    organizationId,
+    projectId,
+    sessionRole,
+    canReadProject,
+    viewerRole,
+    canReadWithoutLink,
+    canWrite,
+    ...owner
+  } = await db
     .selectFrom('sessions')
     .innerJoin('users', 'users.id', 'sessions.owner_id')
     .leftJoin('projects', 'projects.id', 'sessions.project_id')
@@ -54,6 +67,10 @@ export async function sessionPeople(
       personName,
       sessionManageCollaborators(userId).as('canManage'),
       'projects.organization_id as organizationId',
+      'projects.id as projectId',
+      'sessions.role as sessionRole',
+      access.readWithoutLink.as('canReadWithoutLink'),
+      access.write.as('canWrite'),
       'viewer.role as viewerRole',
       projectMembership(userId).as('canReadProject'),
     ])
@@ -72,13 +89,34 @@ export async function sessionPeople(
     organizationId === null
       ? []
       : await resourceTeamGrants(db, { kind: 'session', resourceId: sessionId }, organizationId);
-  const readAccess =
-    organizationId !== null && !canReadProject && viewerRole !== null
+  const linkMembers =
+    organizationId === null || projectId === null || sessionRole === 'orchestrator'
+      ? []
+      : (
+          await shareLinkSubjects(
+            db,
+            { kind: 'session', resourceId: sessionId },
+            organizationId,
+            projectId,
+          )
+        ).filter(({ id }) => id !== owner.id);
+  const readAccess = !canReadWithoutLink
+    ? canWrite
+      ? [...SESSION_SCOPED_READ_ACTIONS]
+      : []
+    : organizationId !== null && !canReadProject && viewerRole !== null
       ? SESSION_SCOPED_READ_ACTIONS.filter((action) =>
           isAllowed({ role: viewerRole, instanceAdmin: false }, action),
         )
       : undefined;
-  return { owner, collaborators, canManage, ...(teams.length === 0 ? {} : { teams }), readAccess };
+  return {
+    owner,
+    collaborators,
+    canManage,
+    ...(teams.length === 0 ? {} : { teams }),
+    ...(linkMembers.length === 0 ? {} : { linkMembers }),
+    readAccess,
+  };
 }
 
 /**
@@ -88,7 +126,7 @@ export async function sessionPeople(
  * @returns Names of prompt senders and whether another organization owner or team member can write.
  */
 export async function sessionPromptPeople(db: DbOrTx, sessionId: string) {
-  const [promptAuthors, otherOrganizationOwner, teamWriter] = await Promise.all([
+  const [promptAuthors, otherOrganizationOwner, teamWriter, linkWriter] = await Promise.all([
     db
       .selectFrom('users')
       .select(['users.id', personName])
@@ -136,10 +174,27 @@ export async function sessionPromptPeople(db: DbOrTx, sessionId: string) {
       .where('users.disabled_at', 'is', null)
       .whereRef('users.id', '!=', 'sessions.owner_id')
       .executeTakeFirst(),
+    db
+      .selectFrom('sessions')
+      .innerJoin('projects', 'projects.id', 'sessions.project_id')
+      .select('sessions.id')
+      .where('sessions.id', '=', sessionId)
+      .where('sessions.role', '!=', 'orchestrator')
+      .where(
+        sql<boolean>`exists (
+        select 1 from share_links as link
+        join share_link_redemptions as redemption on redemption.link_id = link.id
+        where link.session_id = sessions.id
+          and link.role = 'write' and redemption.user_id <> sessions.owner_id
+          and ${activeShareLink(sql.ref('redemption.user_id'), sql.ref('projects.organization_id'))}
+      )`,
+      )
+      .executeTakeFirst(),
   ]);
   return {
     promptAuthors,
-    hasOtherWriter: otherOrganizationOwner !== undefined || teamWriter !== undefined,
+    hasOtherWriter:
+      otherOrganizationOwner !== undefined || teamWriter !== undefined || linkWriter !== undefined,
   };
 }
 
@@ -162,7 +217,9 @@ function candidates(db: DbOrTx, sessionId: string) {
     .where('sessions.role', '!=', 'orchestrator')
     .whereRef('users.id', '!=', 'sessions.owner_id')
     .where('invitation.user_id', 'is', null)
-    .where(projectMembership(sql.ref('users.id')));
+    .where(
+      effectiveAccess(sql.ref('users.id'), { kind: 'project', alias: 'projects' }).readWithoutLink,
+    );
 }
 
 /**

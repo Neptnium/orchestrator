@@ -1,3 +1,4 @@
+import { ShareLinkAccess } from '../share-links/ShareLinkAccess';
 import {
   ResourceTeamsSchema,
   resourceTeamsPath,
@@ -120,6 +121,7 @@ export function ResourceTeamSharing({
           Add team
         </Button>
       )}
+      {resource.kind === 'project' && <ShareLinkAccess resource={resource} />}
       {dialog === 'share' && (
         <TeamDialog
           title="Share with a team"

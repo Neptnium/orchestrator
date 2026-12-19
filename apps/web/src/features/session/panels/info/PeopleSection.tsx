@@ -1,3 +1,4 @@
+import { ShareLinkAccess } from '../../../share-links/ShareLinkAccess';
 import type { SessionDetail, SessionPerson } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
@@ -97,7 +98,11 @@ export function PeopleSection({ session }: { session: SessionDetail }) {
           <PersonRow
             key={person.id}
             person={person}
-            role="Collaborator"
+            role={
+              people.linkMembers?.some(({ id }) => id === person.id)
+                ? 'Collaborator · via link'
+                : 'Collaborator'
+            }
             you={viewer?.id === person.id}
             pending={change.isPending}
             remove={
@@ -109,12 +114,26 @@ export function PeopleSection({ session }: { session: SessionDetail }) {
             }
           />
         ))}
+        {people.linkMembers
+          ?.filter(({ id }) => !people.collaborators.some((person) => person.id === id))
+          .map((person) => (
+            <PersonRow
+              key={`link-${person.id}`}
+              person={person}
+              role={person.role === 'write' ? 'Write via link' : 'Watch via link'}
+              you={viewer?.id === person.id}
+              pending={false}
+            />
+          ))}
       </ul>
       {session.projectId !== null && session.role !== 'orchestrator' && (
         <ResourceTeamSharing
           resource={{ kind: 'session', resourceId: session.id }}
           fallback={people.teams}
         />
+      )}
+      {session.projectId !== null && session.role !== 'orchestrator' && (
+        <ShareLinkAccess resource={{ kind: 'session', resourceId: session.id }} />
       )}
       {canInvite && (
         <>

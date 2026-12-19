@@ -2302,6 +2302,19 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/artifacts/:id/comments', 'artifact', 'session.artifacts.comment'),
   route('PATCH', '/api/artifacts/:id/comments/:threadId', 'artifact', 'session.artifacts.comment'),
   route('POST', '/api/artifacts/:id/comments/:threadId/send', 'artifact', 'session.prompt'),
+  route('GET', '/api/sessions/:id/share-links', 'session', 'session.read', 'new'),
+  route('POST', '/api/sessions/:id/share-links', 'session', 'session.manage', 'new'),
+  route('DELETE', '/api/sessions/:id/share-links/:shareLinkId', 'session', 'session.manage', 'new'),
+  route('GET', '/api/projects/:id/share-links', 'project', 'project.read', 'new'),
+  route('POST', '/api/projects/:id/share-links', 'project', 'project.access.manage', 'new'),
+  route(
+    'DELETE',
+    '/api/projects/:id/share-links/:shareLinkId',
+    'project',
+    'project.access.manage',
+    'new',
+  ),
+  route('POST', '/api/share-links/redeem', 'personal', null, 'new'),
 ];
 
 /*

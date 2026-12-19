@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import { SHARE_LINK_PAGE_PATH, SHARE_LINK_REDEEM_PATH } from '@app/protocol';
+import { act } from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
+import { button, cleanup, click } from '../../../test/dom';
+import { project } from '../../../test/fixtures/v2/shared/project';
+import { sharedLinkSessionPath, shareLinkFixtureToken } from './fixtures';
+
+const redeemUrl = `${SHARE_LINK_PAGE_PATH}#${shareLinkFixtureToken}`;
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+function select(label: string, value: string) {
+  const input = Array.from(document.querySelectorAll('select')).find(
+    (entry) =>
+      document.getElementById(entry.getAttribute('aria-labelledby') ?? '')?.textContent === label,
+  );
+  if (input === undefined) throw new Error(`Missing select: ${label}`);
+  act(() => {
+    input.value = value;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+it('creates and copies a link once from the session People section', async () => {
+  const clipboard = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: clipboard },
+  });
+  try {
+    localStorage.setItem('shell.sidePanelOpen', 'true');
+    const { requests } = await renderApp({
+      route: sharedLinkSessionPath,
+      mock: { shareLinkFixture: 'empty' },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Share link')));
+    expect(hasText('No active links')).toBe(true);
+    select('Access', 'write');
+    select('Who can join', 'instance');
+    select('Expiry', '');
+    click(button('Create link'));
+    await waitFor(() => field('New link'));
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: `/api${sharedLinkSessionPath}/share-links`,
+      body: { role: 'write', scope: 'instance', expiresInHours: null },
+    });
+    click(button('Copy link'));
+    await waitFor(() => hasText('Link copied'));
+    expect(clipboard).toHaveBeenCalledWith(new URL(redeemUrl, window.location.origin).href);
+    click(button('Cancel'));
+    click(button('Share link'));
+    expect(named('button', 'Copy link')).toBeNull();
+  } finally {
+    if (previous !== undefined) Object.defineProperty(navigator, 'clipboard', previous);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
+
+it('only revokes the active link after confirmation', async () => {
+  localStorage.setItem('shell.sidePanelOpen', 'true');
+  const { requests } = await renderApp({
+    route: sharedLinkSessionPath,
+    mock: { shareLinkFixture: 'active' },
+  });
+  click(await waitFor(() => named<HTMLButtonElement>('button', 'Share link')));
+  expect(hasText('3 joined')).toBe(true);
+  click(button('Revoke link 1'));
+  expect(hasText('Revoke share link?')).toBe(true);
+  click(button('Cancel'));
+  expect(requests.some(({ method }) => method === 'DELETE')).toBe(false);
+  click(button('Revoke link 1'));
+  click(button('Revoke link'));
+  await waitFor(() => hasText('No active links'));
+  expect(requests.filter(({ method }) => method === 'DELETE')).toHaveLength(1);
+});
+
+it('signs in before redeeming, keeping the token out of the login URL', async () => {
+  const { requests, router } = await renderApp({ route: redeemUrl, authenticated: false });
+  const email = await waitFor(() => field('Email'));
+  expect(router.state.location.pathname).toBe('/login');
+  expect(router.state.location.search).toMatchObject({ redirect: SHARE_LINK_PAGE_PATH });
+  expect(router.state.location.href).not.toContain(shareLinkFixtureToken);
+  expect(requests.some(({ path }) => path === SHARE_LINK_REDEEM_PATH)).toBe(false);
+  typeInto(email, 'alex@example.test');
+  typeInto(await waitFor(() => field('Password')), 'fixture password');
+  click(button('Log in'));
+  await waitFor(() => router.state.location.pathname === sharedLinkSessionPath);
+  expect(requests.filter(({ path }) => path === SHARE_LINK_REDEEM_PATH)).toEqual([
+    { method: 'POST', path: SHARE_LINK_REDEEM_PATH, body: { token: shareLinkFixtureToken } },
+  ]);
+  expect(sessionStorage.length).toBe(0);
+});
+
+it('opens a redeemed project and explains expired or revoked links', async () => {
+  const { router } = await renderApp({
+    route: redeemUrl,
+    mock: { shareLinkTarget: { kind: 'project', resourceId: project.id } },
+  });
+  await waitFor(() => router.state.location.pathname.startsWith(`/projects/${project.id}`));
+  cleanup();
+  await renderApp({ route: redeemUrl, mock: { shareLinkFixture: 'unavailable' } });
+  const alert = await waitFor(() => document.querySelector('[role="alert"]'));
+  expect(alert.textContent).toContain('It may have expired or been revoked.');
+  expect(sessionStorage.length).toBe(0);
+});

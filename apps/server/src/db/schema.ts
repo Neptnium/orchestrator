@@ -1,4 +1,10 @@
-import type { ArtifactAnchor, ProjectRepository, ResourceRequestState } from '@app/protocol';
+import type {
+  ArtifactAnchor,
+  ProjectRepository,
+  ResourceRequestState,
+  ShareLinkRole,
+  ShareLinkScope,
+} from '@app/protocol';
 import type { DataExport, DataRetention, ReviewAnchor } from '@app/protocol';
 import type { AuditEventsTable } from '../audit/audit-tables.js';
 import type {
@@ -1503,6 +1509,31 @@ export interface Database extends NotificationTables {
   audit_events: AuditEventsTable;
   artifact_comment_threads: ArtifactCommentThreadsTable;
   artifact_comments: ArtifactCommentsTable;
+  share_links: ShareLinksTable;
+  share_link_redemptions: ShareLinkRedemptionsTable;
+}
+
+/** Table `share_links`, with exactly one target and only the digest of the token. */
+export interface ShareLinksTable {
+  id: string;
+  session_id: string | null;
+  project_id: string | null;
+  token_hash: string;
+  role: ShareLinkRole;
+  scope: ShareLinkScope;
+  expires_at: Date | null;
+  created_at: Generated<Date>;
+  created_by: string | null;
+  revoked_at: Date | null;
+  revoked_by: string | null;
+}
+
+/** Table `share_link_redemptions`, recording each account's use of a link. */
+export interface ShareLinkRedemptionsTable {
+  link_id: string;
+  user_id: string;
+  first_used_at: Generated<Date>;
+  last_used_at: Generated<Date>;
 }
 
 /** A selected `sessions` row. */
