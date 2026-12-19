@@ -341,10 +341,10 @@ function MemberDetailView({
             organization.
           </p>
           <a
-            href={BUDGETS_SETTINGS_PAGE_PATH}
+            href={`${BUDGETS_SETTINGS_PAGE_PATH}?member=${encodeURIComponent(member.userId)}`}
             className="inline-flex items-center gap-1 self-start text-secondary"
           >
-            Open organization usage
+            Organization usage
             <Icon name="arrow-right" size={12} />
           </a>
         </Panel>

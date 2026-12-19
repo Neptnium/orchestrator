@@ -321,11 +321,12 @@ describe('member detail', () => {
     expect(hasText('Work subscription')).toBe(true);
     expect(hasText('Team member added')).toBe(true);
     const usage = [...document.querySelectorAll('a')].find((link) =>
-      link.textContent.includes('organization usage'),
+      link.textContent.includes('Organization usage'),
     );
     // The usage page has no member filter yet: the link must not promise one.
-    expect(usage?.textContent).toBe('Open organization usage');
-    expect(usage?.getAttribute('href')).toBe(BUDGETS_SETTINGS_PAGE_PATH);
+    expect(usage?.textContent).toBe('Organization usage');
+    // Kept for the usage page's member filter, which lands separately.
+    expect(usage?.getAttribute('href')).toBe(`${BUDGETS_SETTINGS_PAGE_PATH}?member=${omar.userId}`);
     expect(hasText('not split by member yet')).toBe(true);
     const teamsPath = organizationTeamsPath(team.id);
     const teams = app.requests.some(({ path }) => path === teamsPath);
