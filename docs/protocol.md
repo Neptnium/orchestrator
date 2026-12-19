@@ -2231,8 +2231,10 @@ provenance and require a fresh request.
 | `GET /api/organizations`                       |                             | `OrganizationList` containing the deployment organization and the caller's role |
 | `GET /api/organizations/:id`                   |                             | `OrganizationSummary`                                                           |
 | `PATCH /api/organizations/:id`                 | `UpdateOrganizationRequest` | `OrganizationSummary` with the updated display name                             |
-| `GET /api/organizations/:id/members`           |                             | `OrganizationMemberList`: owners first, then by email                           |
+| `GET /api/organizations/:id/members`           |                             | `OrganizationMemberView` list with teams, agents, last active; owners first     |
 | `PATCH /api/organizations/:id/members/:userId` | `UpdateMemberRequest`       | `OrganizationMember`; 403 `role_required`, 409 `last_owner`                     |
+| `GET /api/organizations/:id/members/:userId`   |                             | `MemberDetail`: projects, sessions, agent accounts, activity; 404 `not_found`   |
+| `GET /api/organizations/:id/directory-status`  |                             | `DirectoryStatus`: SSO and SCIM set up, time of the last SCIM write             |
 | `GET /api/organizations/:id/policies`          |                             | `PolicySettings`, including inherited defaults and affected projects            |
 | `PUT /api/organizations/:id/policies`          | `OrganizationPolicy`        | Updated `PolicySettings`                                                        |
 
@@ -2758,6 +2760,8 @@ The new routes:
 | `PUT /api/organizations/:id/policies`                     | `organization`     | `organization.policies.manage` |
 | `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`            |
 | `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`               |
+| `GET /api/organizations/:id/members/:userId`              | `organization`     | `audit_log.read`               |
+| `GET /api/organizations/:id/directory-status`             | `organization`     | `organization.read`            |
 | `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`             |
 | `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`           |
 | `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`           |
