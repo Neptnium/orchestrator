@@ -1514,6 +1514,19 @@ export interface Database extends NotificationTables {
   share_link_redemptions: ShareLinkRedemptionsTable;
   artifact_publications: ArtifactPublicationsTable;
   organization_kill_switches: OrganizationKillSwitchesTable;
+  kill_switch_wake_holds: KillSwitchWakeHoldsTable;
+}
+
+/**
+ * Table `kill_switch_wake_holds`: the lift's wake cutoff of a sandbox whose
+ * provider stop was still running at lift. A trigger on `sandboxes` applies
+ * it (status `wake_failed`, `updated_at` = `cutoff`) when the stop clears
+ * `provider_ref` on the sleeping row of the same generation, then deletes it.
+ */
+export interface KillSwitchWakeHoldsTable {
+  sandbox_id: string;
+  generation: number;
+  cutoff: Date;
 }
 
 /**

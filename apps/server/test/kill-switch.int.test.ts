@@ -14,7 +14,9 @@ import {
   killSwitchPath,
   turnAdmissionPath,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import * as killSwitchMigration from '../src/db/migrations/0990-kill-switch.js';
 import {
   KILL_SWITCH_LIFTED_REASON,
   KillSwitchService,
@@ -481,4 +483,53 @@ it('does not wake a suspended sandbox for work queued before the lift', async ()
   await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Resume' }, [202]);
   await monitor.monitorTick();
   await waitForSandboxStart(test.api, session.id);
+});
+
+it('keeps the lift cutoff for a sandbox whose provider stop was still running', async () => {
+  const session = await runningSession('in-flight-turn');
+  const sandboxId = session.sandboxId ?? '';
+  expect((await engage()).status).toBe(200);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const stop = test.provider.stop.bind(test.provider);
+  test.provider.stop = async (id: string) => {
+    if (id === sandboxId) await gate;
+    return stop(id);
+  };
+  try {
+    const pass = killSwitch().sweep(new Date(Date.now() + 16_000));
+    await sleeping(sandboxId);
+    expect((await sandbox(sandboxId)).provider_ref).not.toBeNull();
+    // Queued while stopped, then lifted while the provider stop still runs.
+    await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Later' }, [202]);
+    expect((await test.api.request('DELETE', killSwitchPath(organization.id))).status).toBe(200);
+    release();
+    await pass;
+  } finally {
+    release();
+    test.provider.stop = stop;
+  }
+  const monitor = test.server.app.get(SandboxesService);
+  await monitor.monitorTick();
+  const held = await sandbox(sandboxId);
+  expect(held.provider_ref).toBeNull();
+  expect(held.status).toBe('wake_failed');
+  expect(held.status_reason).toBe(KILL_SWITCH_LIFTED_REASON);
+  // A prompt sent after the lift wakes it.
+  await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Resume' }, [202]);
+  await monitor.monitorTick();
+  await waitForSandboxStart(test.api, session.id);
+});
+
+it('rolls its migration back and forward', async () => {
+  const trigger = () =>
+    sql<{ count: string }>`
+    select count(*)::text as count from pg_trigger where tgname = 'apply_kill_switch_wake_hold'
+  `.execute(test.db);
+  await killSwitchMigration.down(test.db);
+  expect((await trigger()).rows[0]?.count).toBe('0');
+  await killSwitchMigration.up(test.db);
+  expect((await trigger()).rows[0]?.count).toBe('1');
 });
