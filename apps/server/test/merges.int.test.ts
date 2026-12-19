@@ -192,7 +192,15 @@ describe('merging pull requests', () => {
       canMerge: true,
       methods: ['squash', 'merge', 'rebase'],
       defaultMethod: 'squash',
-      approvals: { required: 0, current: null, unproven: 0, changesRequested: false, sources: [] },
+      approvals: {
+        required: 0,
+        current: null,
+        headSha: null,
+        unproven: 0,
+        authorUnknown: false,
+        changesRequested: false,
+        sources: [],
+      },
     });
     const merged = await owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
       method: 'rebase',
@@ -953,6 +961,125 @@ describe('merging pull requests', () => {
       fake.addReview(pull, { user: 'dave', state: 'APPROVED', commitId: pull.head.sha });
       expect((await runnerMerge(session)).outcome).toBe('merged');
     } finally {
+      await setPolicy({});
+      await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+    }
+  });
+
+  it('enforces a project requirement raised while the merge waited on the host', async () => {
+    const { session, pull } = await withPullRequest('raised while waiting');
+    let release: () => void = () => undefined;
+    fake.failNext({
+      method: 'GET',
+      path: /\/check-runs$/,
+      waitFor: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    });
+    const before = fake.requestsTo('GET', /\/check-runs$/).length;
+    const merging = directMerge(session, pull);
+    try {
+      await waitFor(
+        () => (fake.requestsTo('GET', /\/check-runs$/).length > before ? true : undefined),
+        'checks read in flight',
+      );
+      await owner.request('PATCH', `/api/projects/${project.id}`, {
+        settings: { merges: { approvalsToMerge: 1 } },
+      });
+      release();
+      const answer = await merging;
+      expect(answer.status).toBe(409);
+      expect(((await answer.json()) as MergeApiError).code).toBe('approvals_missing');
+      expect(pull.merged).toBe(false);
+    } finally {
+      release();
+      await owner.request('PATCH', `/api/projects/${project.id}`, {
+        settings: { merges: { approvalsToMerge: 0 } },
+      });
+    }
+  });
+
+  it('does not name the teams of a private project to a share link visitor', async () => {
+    const hidden = await owner.json<Project>('POST', '/api/projects', {
+      name: 'Hidden approvals',
+      repoUrl: WIDGETS_URL,
+      defaultBranch: 'main',
+      visibility: 'private',
+    });
+    const secret = await db
+      .insertInto('teams')
+      .values({ organization_id: organizationId, name: 'Secret team' })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto('project_team_grants')
+      .values({ project_id: hidden.id, organization_id: organizationId, team_id: secret.id })
+      .execute();
+    await setPolicy({ teamApprovalsToMerge: { [secret.id]: 2 } });
+    try {
+      const { session } = await withPullRequest('hidden teams', hidden.id);
+      const visitor = await account('member', 'Approvals visitor');
+      const link = await owner.json<CreatedShareLink>(
+        'POST',
+        shareLinksPath({ kind: 'session', resourceId: session.id }),
+        { role: 'watch', scope: 'instance', expiresInHours: null },
+      );
+      expect(
+        (await visitor.api.request('POST', SHARE_LINK_REDEEM_PATH, { token: link.token })).status,
+      ).toBe(200);
+      const path = `/api/sessions/${session.id}/pull-request/merge`;
+      const seen = await visitor.api.json<MergeOptions>('GET', path);
+      expect(seen.approvals?.required).toBe(2);
+      expect(seen.approvals?.sources).toEqual([{ scope: 'team', name: null, approvals: 2 }]);
+      // A member of the project still sees the name.
+      const owned = await owner.json<MergeOptions>('GET', path);
+      expect(owned.approvals?.sources).toEqual([
+        { scope: 'team', name: 'Secret team', approvals: 2 },
+      ]);
+    } finally {
+      await setPolicy({});
+      await db.deleteFrom('teams').where('id', '=', secret.id).execute();
+    }
+  });
+
+  it('identifies the author of the exact head, even when the commit list stops before it', async () => {
+    const { session, pull } = await withPullRequest('long pull request');
+    // The list (capped by GitHub at 250) ends on another commit than the head.
+    fake.addCommit(pull, { message: 'early', authorLogin: 'early-author' });
+    widgets.commitAuthors = new Map([[pull.head.sha, 'head-author']]);
+    await setPolicy({ approvalsToMerge: 1 });
+    try {
+      fake.addReview(pull, { user: 'head-author', state: 'APPROVED', commitId: pull.head.sha });
+      const self = await directMerge(session, pull);
+      expect(self.status).toBe(409);
+      expect(((await self.json()) as MergeApiError).code).toBe('approvals_missing');
+      fake.addReview(pull, { user: 'early-author', state: 'APPROVED', commitId: pull.head.sha });
+      expect((await directMerge(session, pull)).status).toBe(200);
+    } finally {
+      delete widgets.commitAuthors;
+      await setPolicy({});
+    }
+  });
+
+  it('counts no host approval when the author of the head is unknown, and says so', async () => {
+    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: false });
+    await setPolicy({ approvalsToMerge: 1 });
+    const { session, pull } = await withPullRequest('unknown head author');
+    // GitHub links no account to the head commit's author.
+    widgets.commitAuthors = new Map([[pull.head.sha, null]]);
+    try {
+      fake.addReview(pull, { user: 'erin', state: 'APPROVED', commitId: pull.head.sha });
+      const options = await owner.json<MergeOptions>(
+        'GET',
+        `/api/sessions/${session.id}/pull-request/merge`,
+      );
+      expect(options.approvals).toMatchObject({ required: 1, current: 0, authorUnknown: true });
+      const refused = await runnerMerge(session);
+      expect(refused).toMatchObject({ outcome: 'refused', code: 'approvals_missing' });
+      expect(refused.message).toContain('author of the latest commit is unknown');
+      expect(pull.merged).toBe(false);
+    } finally {
+      delete widgets.commitAuthors;
       await setPolicy({});
       await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
     }

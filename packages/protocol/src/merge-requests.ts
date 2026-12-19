@@ -499,7 +499,14 @@ export type MergeResult = z.infer<typeof MergeResultSchema>;
 export const MergeApprovalsSchema = z.object({
   required: ApprovalsToMergeSchema,
   current: z.int().min(0).nullable(),
+  /** The head `current` counts approvals of; null when nothing was counted. */
+  headSha: GitShaSchema.nullable().default(null),
   unproven: z.int().min(0),
+  /**
+   * The author of the head commit is unknown (GitLab, no linked account, a
+   * failed read): no approval on the git host counts, built-in ones do.
+   */
+  authorUnknown: z.boolean().default(false),
   changesRequested: z.boolean(),
   sources: z.array(ApprovalsSourceSchema).max(300),
 });

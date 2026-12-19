@@ -664,6 +664,16 @@ export class GitLabGitHostProvider implements GitHostProvider {
   }
 
   /**
+   * GitLab names commits by author name and email, never by account: the
+   * author of a commit is unknown to the server.
+   *
+   * @returns Always null.
+   */
+  readCommitAuthor(): Promise<string | null> {
+    return Promise.resolve(null);
+  }
+
+  /**
    * Lists the commits of a merge request, oldest first.
    *
    * @param repository - The project.

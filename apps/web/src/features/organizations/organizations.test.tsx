@@ -156,6 +156,31 @@ describe('organization settings', () => {
     });
   });
 
+  it('keeps edits made before the team list arrives', async () => {
+    const red = { id: '00000000-0000-4000-8000-0000000000a3', name: 'Red team' };
+    let teamsArrive: () => void = () => undefined;
+    const teamsHeld = new Promise<void>((resolve) => {
+      teamsArrive = resolve;
+    });
+    await renderApp({
+      route: `${general}/policies`,
+      mock: { organizationAccount: organizationAccount('admin') },
+      respond: async ({ pathname }) => {
+        if (pathname === `/api/organizations/${team.id}/teams`) {
+          await teamsHeld;
+          return json(200, { canManage: true, teams: [{ ...red, members: [], grants: [] }] });
+        }
+        if (pathname !== `/api/organizations/${team.id}/policies`) return undefined;
+        return json(200, { policy: {}, instanceDefaults: {}, affectedProjects: [] });
+      },
+    });
+    const organization = await waitFor(() => input('Approvals to merge'));
+    typeInto(organization, '4');
+    teamsArrive();
+    await waitFor(() => input('Approvals to merge for Red team'));
+    expect(input('Approvals to merge').value).toBe('4');
+  });
+
   it('renames the deployment organization without a switcher or lifecycle controls', async () => {
     const app = await renderApp({
       route: general,

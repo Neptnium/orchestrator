@@ -520,7 +520,9 @@ export function Policies({
       </section>
       {canEdit ? (
         <PolicyForm
-          key={`${JSON.stringify(settings.policy)}:${String(teams.data !== undefined)}`}
+          // Not keyed by the team list: its fields mount when it arrives, and
+          // edits made meanwhile are kept.
+          key={JSON.stringify(settings.policy)}
           settings={settings.policy}
           scope={organizationId === null ? 'instance' : 'organization'}
           bounds={settings.sandboxResourceBounds}

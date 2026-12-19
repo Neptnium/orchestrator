@@ -45,16 +45,22 @@ export function manualMergeBlock(pr: PullRequestDetail): string | null {
  *
  * @param approvals - What the policy needs and the head has, from the merge
  *   options; undefined from an older server.
+ * @param headSha - The head shown: a count of another head is not shown as
+ *   the current one.
  * @returns `line`: "1 of 2 approvals" (null when the policy asks for none);
  *   `block`: why the button is disabled, or null. When the count could not
  *   be read, the button stays enabled: the server checks again.
  */
-export function approvalsState(approvals: MergeApprovals | undefined): {
+export function approvalsState(
+  approvals: MergeApprovals | undefined,
+  headSha: string,
+): {
   line: string | null;
   block: string | null;
 } {
   if (approvals === undefined || approvals.required === 0) return { line: null, block: null };
-  const { required, current, sources } = approvals;
+  const { required, sources } = approvals;
+  const current = approvals.headSha === headSha ? approvals.current : null;
   const strictest = sources.find((source) => source.approvals === required);
   const by =
     strictest === undefined
@@ -70,9 +76,12 @@ export function approvalsState(approvals: MergeApprovals | undefined): {
   }
   if (current >= required) return { line, block: null };
   const unproven =
-    approvals.unproven > 0
+    (approvals.unproven > 0
       ? ' The git host does not say which commit some approvals were for, so they do not count.'
-      : '';
+      : '') +
+    (approvals.authorUnknown
+      ? ' The author of the latest commit is unknown, so approvals on the git host cannot be shown to come from someone else and do not count; built-in reviews do.'
+      : '');
   return {
     line,
     block: `This merge needs ${String(required)} ${noun} of the latest commit; it has ${String(current)}.${unproven}`,

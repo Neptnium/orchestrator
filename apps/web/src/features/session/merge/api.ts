@@ -22,17 +22,23 @@ function sessionPath(sessionId: string, suffix: string): string {
 
 /** Query keys of this folder. */
 export const mergeKeys = {
-  options: (sessionId: string) => ['merge-options', sessionId] as const,
+  options: (sessionId: string, state?: { headSha: string; reviews: string }) =>
+    state === undefined
+      ? (['merge-options', sessionId] as const)
+      : (['merge-options', sessionId, state.headSha, state.reviews] as const),
 };
 
 /**
- * What the merge control offers the viewer: write access, allowed methods, default.
+ * What the merge control offers the viewer: write access, allowed methods,
+ * default, and the approvals the head has.
  * @param sessionId - Session.
+ * @param state - The head and a fingerprint of the reviews shown: a new
+ *   commit or review asks again, so the count follows the pull request.
  * @returns The query options.
  */
-export function mergeOptionsQuery(sessionId: string) {
+export function mergeOptionsQuery(sessionId: string, state?: { headSha: string; reviews: string }) {
   return queryOptions({
-    queryKey: mergeKeys.options(sessionId),
+    queryKey: mergeKeys.options(sessionId, state),
     queryFn: () =>
       apiJson('GET', sessionPath(sessionId, '/pull-request/merge'), MergeOptionsSchema),
     staleTime: 60_000,

@@ -779,6 +779,18 @@ export interface GitHostProvider {
     options?: GitHostCallOptions,
   ): Promise<MergeMethod[] | null>;
 
+  /**
+   * Reads the login of a commit's author on the host: who pushed a head the
+   * pull request's commit list does not reach (GitHub lists at most 250).
+   * Null when the host names no account for it. Optional: a host without it
+   * leaves the author unknown.
+   */
+  readCommitAuthor?(
+    repository: RepositoryRef,
+    sha: string,
+    options?: GitHostCallOptions,
+  ): Promise<string | null>;
+
   /** Lists the commits of a pull request, oldest first. */
   listPullRequestCommits(
     repository: RepositoryRef,

@@ -8493,8 +8493,12 @@ after a lost answer.
 - `GET .../pull-request/merge` also returns `approvals`:
   `{ required, current, unproven, changesRequested, sources }`, the
   "approvals to merge" the merge needs (with the layers that set a number)
-  and what the head the stored copy shows has; `current` is null when the
-  git host could not be read.
+  and what the head the stored copy shows has (`headSha`; the control shows
+  a count only for the head it displays, and asks again when the head or the
+  reviews change); `current` is null when the git host could not be read.
+  The project's number is read when the merge is checked, not when it
+  starts. A caller who reads the session only through a share link gets the
+  team layers without their names.
 - `POST /api/sessions/:id/pull-request/merge` takes
   `{ method, expectedHeadSha, pullRequestNumber }` (the pull request and head
   the person saw) and returns `{ merged: true, sha }`. A session that now
@@ -8519,7 +8523,12 @@ read from the git host and the built-in review runs at merge time:
 - only approvals naming the head commit count; an approval of an older
   commit does not;
 - the author of the head commit and bot accounts (the agent pushes through
-  the GitHub App) never count;
+  the GitHub App) never count; their requests for changes still refuse the
+  merge. The author is read from the pull request's commits, or from the
+  commit itself (`readCommitAuthor`) when the list (at most 250 on GitHub)
+  stops before the head. When it stays unknown (GitLab, a commit no account
+  is linked to, a failed read), no approval on the git host counts, only
+  built-in ones (`authorUnknown`);
 - built-in review approvals of the head count once, whatever the runs;
 - GitLab approvals name no commit, so they never count (the refusal says so).
 

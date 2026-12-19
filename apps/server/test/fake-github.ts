@@ -188,6 +188,8 @@ export interface FakeRepository {
   statuses: FakeStatus[];
   /** The merge methods it allows (`allow_*_merge`); every one by default. */
   mergeMethods?: { squash: boolean; merge: boolean; rebase: boolean };
+  /** Author login of a commit no pull request lists (`GET /commits/{sha}`). */
+  commitAuthors?: Map<string, string | null>;
 }
 
 /** An installation access token the fake issued. */
@@ -1196,6 +1198,27 @@ export class FakeGitHub {
       return {
         status: 200,
         body: { ref: `refs/heads/${branch}`, object: { sha, type: 'commit' } },
+      };
+    }
+    if ((match = /^\/commits\/([0-9a-f]{40})$/.exec(rest)) && method === 'GET') {
+      if (!allowed('contents', 'read')) return forbidden;
+      const sha = segment(match, 1);
+      const listed = repository.pulls
+        .flatMap((pull) => pull.commits)
+        .find((commit) => commit.sha === sha);
+      const head = repository.pulls.some((pull) => pull.head.sha === sha);
+      // A head no commit list shows was pushed by "head-pusher", unless the test says otherwise.
+      const author = repository.commitAuthors?.has(sha)
+        ? repository.commitAuthors.get(sha)
+        : (listed?.authorLogin ?? (head ? 'head-pusher' : undefined));
+      if (author === undefined && listed === undefined) return notFound();
+      return {
+        status: 200,
+        body: {
+          sha,
+          commit: { message: listed?.message ?? 'A commit', author: { name: 'Author' } },
+          author: author === null || author === undefined ? null : { login: author },
+        },
       };
     }
     if ((match = /^\/commits\/(.+)\/(check-runs|status)$/.exec(rest)) && method === 'GET') {

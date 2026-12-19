@@ -437,7 +437,11 @@ request".
   for approvals (protocol.md, "Approvals to merge"), the server counts the
   pull request's reviews (`listReviews`): each reviewer's latest decision,
   an approval only for the head commit (`commit_id`), never one by the
-  author of the head commit (`listPullRequestCommits`) or by a bot account.
+  author of the head commit or by a bot account. The author comes from
+  `listPullRequestCommits`, or from `GET /repos/{owner}/{repo}/commits/{sha}`
+  (`readCommitAuthor`, `contents: read`) when the list (at most 250 commits)
+  stops before the head; with no account linked to it, no GitHub approval
+  counts.
   This is the product's rule, on top of the branch protection's own.
 - **Methods.** `readMergeMethods` reads `allow_squash_merge`,
   `allow_merge_commit` and `allow_rebase_merge` of the repository. GitHub

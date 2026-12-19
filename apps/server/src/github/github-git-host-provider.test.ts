@@ -11,7 +11,6 @@ import {
   GitHostError,
   GitHostMergeRefusal,
   type GitHostErrorKind,
-  type GitHostProvider,
 } from '../git-host/git-host-provider.js';
 import { GITHUB_INSTALLATION_TOKEN_FORMAT } from './github-installation-tokens.js';
 import {
@@ -39,7 +38,7 @@ afterEach(async () => {
   await fake.close();
 });
 
-function github(options: Partial<GitHubGitHostProviderOptions> = {}): GitHostProvider {
+function github(options: Partial<GitHubGitHostProviderOptions> = {}): GitHubGitHostProvider {
   return new GitHubGitHostProvider({
     appId: fake.appId,
     privateKey: createPrivateKey(fake.privateKeyPem),
@@ -1025,6 +1024,18 @@ describe('GitHubGitHostProvider: merging a pull request', () => {
       'validation',
     );
     expect(fake.requestsTo('PUT', /\/merge$/)).toHaveLength(0);
+  });
+
+  it('reads the author of a commit, null when no account is linked to it', async () => {
+    const pull = openPull();
+    widgets.commitAuthors = new Map<string, string | null>([
+      [pull.head.sha, 'mona'],
+      ['d'.repeat(40), null],
+    ]);
+    expect(await github().readCommitAuthor(WIDGETS, pull.head.sha)).toBe('mona');
+    expect(await github().readCommitAuthor(WIDGETS, 'd'.repeat(40))).toBeNull();
+    await failure(github().readCommitAuthor(WIDGETS, 'e'.repeat(40)), 'not_found');
+    await failure(github().readCommitAuthor(WIDGETS, 'HEAD'), 'validation');
   });
 
   it('reads the merge methods the repository allows', async () => {

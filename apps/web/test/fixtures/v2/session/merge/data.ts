@@ -58,6 +58,7 @@ export const mergeOptions: Readonly<Record<MergeAccess, MergeOptions>> = {
     approvals: {
       required: 2,
       current: 1,
+      headSha: mergeablePullRequest.head.sha,
       unproven: 0,
       changesRequested: false,
       sources: [
@@ -73,6 +74,7 @@ export const mergeOptions: Readonly<Record<MergeAccess, MergeOptions>> = {
     approvals: {
       required: 2,
       current: 2,
+      headSha: mergeablePullRequest.head.sha,
       unproven: 0,
       changesRequested: false,
       sources: [

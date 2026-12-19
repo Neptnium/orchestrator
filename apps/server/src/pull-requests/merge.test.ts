@@ -107,9 +107,14 @@ describe('countHeadApprovals', () => {
         review({ author: 'carol', commitSha: OLD }),
       ],
       HEAD,
-      null,
+      'someone-else',
     );
-    expect(counted).toEqual({ approvals: 2, changesRequested: false, unproven: 0 });
+    expect(counted).toEqual({
+      approvals: 2,
+      changesRequested: false,
+      unproven: 0,
+      authorUnknown: false,
+    });
   });
 
   it('ignores an approval its reviewer withdrew or replaced', () => {
@@ -121,7 +126,7 @@ describe('countHeadApprovals', () => {
         review({ author: 'bob', state: 'commented' }),
       ],
       HEAD,
-      null,
+      'someone-else',
     );
     expect(counted.approvals).toBe(1);
   });
@@ -139,6 +144,35 @@ describe('countHeadApprovals', () => {
     expect(counted.approvals).toBe(1);
   });
 
+  it('keeps a request for changes by the author of the last push or a bot: exclusions apply to approvals only', () => {
+    const byPusher = countHeadApprovals(
+      [review({ author: 'bob' }), review({ author: 'alice', state: 'changes_requested' })],
+      HEAD,
+      'alice',
+    );
+    expect(byPusher).toMatchObject({ approvals: 1, changesRequested: true });
+    const byBot = countHeadApprovals(
+      [review({ author: 'bob' }), review({ author: 'lint[bot]', state: 'changes_requested' })],
+      HEAD,
+      'someone-else',
+    );
+    expect(byBot.changesRequested).toBe(true);
+  });
+
+  it('counts no host approval when the author of the head is unknown, built-in ones still', () => {
+    const counted = countHeadApprovals(
+      [review({ author: 'bob' }), review({ source: 'built_in', author: 'Model A' })],
+      HEAD,
+      null,
+    );
+    expect(counted).toEqual({
+      approvals: 1,
+      changesRequested: false,
+      unproven: 0,
+      authorUnknown: true,
+    });
+  });
+
   it('counts built-in approvals of the head once, whatever the runs or models', () => {
     const counted = countHeadApprovals(
       [
@@ -148,7 +182,7 @@ describe('countHeadApprovals', () => {
         review({ author: 'bob' }),
       ],
       HEAD,
-      null,
+      'someone-else',
     );
     expect(counted.approvals).toBe(2);
   });
@@ -160,8 +194,8 @@ describe('countHeadApprovals', () => {
         review({ author: 'bob', state: 'changes_requested', commitSha: null, submittedAt: null }),
       ],
       HEAD,
-      null,
+      'someone-else',
     );
-    expect(counted).toEqual({ approvals: 0, changesRequested: true, unproven: 1 });
+    expect(counted).toMatchObject({ approvals: 0, changesRequested: true, unproven: 1 });
   });
 });

@@ -50,11 +50,20 @@ const NOTE = 'm-0 text-secondary text-ink-3';
  */
 export function MergeControl({ session, pullRequest }: MergeControlProps) {
   const open = pullRequest.state === 'open' || pullRequest.state === 'draft';
-  const options = useQuery({ ...mergeOptionsQuery(session.id), enabled: open });
+  const options = useQuery({
+    ...mergeOptionsQuery(session.id, {
+      headSha: pullRequest.head.sha,
+      reviews: pullRequest.reviews.items
+        .map((review) => `${review.id}:${review.state}:${review.commitSha ?? ''}`)
+        .join(','),
+    }),
+    enabled: open,
+    placeholderData: (previous) => previous,
+  });
   if (!open) return null;
   const canMerge = options.data?.canMerge ?? session.canWrite ?? false;
   // The server's rules for a person's merge, not the board's merge row.
-  const approvals = approvalsState(options.data?.approvals);
+  const approvals = approvalsState(options.data?.approvals, pullRequest.head.sha);
   const blocked = manualMergeBlock(pullRequest) ?? approvals.block;
   const defaultMethod = options.data?.defaultMethod ?? 'squash';
   const methods = options.data?.methods ?? [defaultMethod];
