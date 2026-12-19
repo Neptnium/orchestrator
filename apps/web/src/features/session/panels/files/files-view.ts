@@ -1,9 +1,10 @@
-import type { WorkspacePath } from '@app/protocol';
+import type { WorkspacePath, WorkspaceReviewScope } from '@app/protocol';
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 
 /*
- * What the files panel shows for each session: the filter text, the file
- * open in the preview and the expanded folders. Shared by the panel and its
+ * What the files panel shows for each session: the filter text, the
+ * selected file, the diff asked for in Changes and the expanded folders.
+ * Files open in the session's center pane (`documents/`), not in the panel. Shared by the panel and its
  * toolbar (the filter field lives in the top bar), kept while the panel is
  * closed or switched, in memory. The expanded folders also survive reloads
  * (`localStorage`, one entry for the most recent sessions): a view
@@ -16,12 +17,14 @@ export interface FilesViewState {
   mode: 'tree' | 'changes';
   /** Filter text, as typed. */
   filter: string;
-  /** File shown in the preview, or null for the tree. */
-  openFile: WorkspacePath | null;
-  /** Requested source line. A new reference scrolls again when the same chip is clicked. */
-  lineTarget: { line: number } | null;
-  /** Last file opened: highlighted in the tree, where focus returns from the preview. */
+  /** Last file opened: highlighted in the tree. */
   selected: WorkspacePath | null;
+  /**
+   * File whose diff Changes should open ("Open in review diff"), and the
+   * comparison to show it in (a pull request's base..head) when not the
+   * reader's current one; a new object opens it again after it was closed.
+   */
+  reviewTarget: { path: WorkspacePath; scope?: WorkspaceReviewScope } | null;
   /** Paths of the expanded directories. */
   expanded: ReadonlySet<string>;
 }
@@ -97,9 +100,8 @@ function viewOf(sessionId: string): FilesViewState {
     view = {
       mode: 'tree',
       filter: '',
-      openFile: null,
-      lineTarget: null,
       selected: null,
+      reviewTarget: null,
       expanded: new Set(readStored().get(sessionId)?.paths ?? []),
     };
     views.set(sessionId, view);
@@ -137,10 +139,12 @@ function subscribe(listener: () => void): () => void {
 export interface FilesViewActions {
   /** Switches between workspace browsing and review. */
   setMode: (mode: FilesViewState['mode']) => void;
-  /** Sets the filter text (and goes back to the tree, where the results are). */
+  /** Sets the filter text. */
   setFilter: (filter: string) => void;
-  /** Opens a file in the preview, or goes back to the tree with null. */
-  openFile: (path: WorkspacePath | null, line?: number) => void;
+  /** Marks the file last opened in the tree. */
+  select: (path: WorkspacePath) => void;
+  /** Switches to Changes with a file's diff open, in a given comparison or the current one. */
+  openInReview: (path: WorkspacePath, scope?: WorkspaceReviewScope) => void;
   /** Expands or collapses a directory. */
   setExpanded: (path: WorkspacePath, expanded: boolean) => void;
 }
@@ -160,18 +164,16 @@ export function useFilesView(sessionId: string): [FilesViewState, FilesViewActio
         update(sessionId, { mode });
       },
       setFilter: (filter) => {
-        update(sessionId, { filter, openFile: null, lineTarget: null });
+        update(sessionId, { filter });
       },
-      openFile: (path, line) => {
-        if (path === null) update(sessionId, { openFile: null, lineTarget: null });
-        else {
-          update(sessionId, {
-            mode: 'tree',
-            openFile: path,
-            selected: path,
-            lineTarget: line === undefined ? null : { line },
-          });
-        }
+      select: (path) => {
+        update(sessionId, { selected: path });
+      },
+      openInReview: (path, scope) => {
+        update(sessionId, {
+          mode: 'changes',
+          reviewTarget: scope === undefined ? { path } : { path, scope },
+        });
       },
       setExpanded: (path, expanded) => {
         const current = viewOf(sessionId).expanded;

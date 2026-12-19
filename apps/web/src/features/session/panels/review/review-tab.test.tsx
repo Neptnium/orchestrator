@@ -456,10 +456,12 @@ describe('Review tab: the latest review', () => {
     expect(app.requests.some(({ path }) => path.endsWith('/deliver'))).toBe(false);
   });
 
-  it('opens a commented file in the Files tab', async () => {
+  it('opens a commented file in the center pane', async () => {
     const { app, panel } = await renderReview('speed-trap');
     click(panelButton(panel, 'Open osint_multi_speed-trap_qr/README.2.md in Files'));
-    await waitFor(() => document.querySelector('aside[aria-label="Files"]'));
+    await waitFor(() =>
+      document.querySelector('section[aria-label="File osint_multi_speed-trap_qr/README.2.md"]'),
+    );
     await waitFor(() => app.requests.some(({ path }) => path.endsWith('/workspace/file')));
   });
 

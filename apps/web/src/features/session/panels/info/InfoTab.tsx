@@ -11,6 +11,7 @@ import { AutomationControls } from './AutomationControls';
 import { CommitsRow } from './CommitsRow';
 import type { InfoLayout } from './layout';
 import { PeopleSection } from './PeopleSection';
+import { IssueSection } from './IssueSection';
 import { PullRequestSection } from './PullRequestSection';
 import { SessionSection } from './SessionSection';
 import { AccountFooter, UsageSection } from './UsageMeters';
@@ -63,6 +64,7 @@ export function InfoTab({ sessionId }: SidePanelTabProps) {
           <PullRequestSection session={session} lookup={lookup} layout={layout} />
           <CommitsRow detail={detail} events={events} />
         </div>
+        <IssueSection session={session} layout={layout} />
         <AutomationControls session={session} lookup={lookup.data} />
         {/* The sheet has no room for a pinned footer: usage follows the controls (V2MobilePanel.html). */}
         {layout === 'sheet' && <UsageSection session={session} events={events} />}

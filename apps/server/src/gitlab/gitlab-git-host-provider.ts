@@ -33,6 +33,7 @@ import {
   type Review,
   type ReviewComment,
   UnsettledTokenError,
+  type PullRequestFileChange,
 } from '../git-host/git-host-provider.js';
 import { GitLabHttp, type GitLabHttpOptions, type GitLabLogger } from './gitlab-http.js';
 import {
@@ -158,6 +159,51 @@ export function gitLabTokenExpiry(now: number): { date: string; expiresAt: Date 
   const midnight = Math.ceil((now + GITLAB_EXPIRY_DATE_MARGIN_MS) / DAY_MS) * DAY_MS;
   const expiresAt = new Date(midnight);
   return { date: expiresAt.toISOString().slice(0, 10), expiresAt };
+}
+
+/** One entry of `GET /projects/:id/merge_requests/:iid/diffs`. */
+const MergeRequestDiffSchema = z.object({
+  old_path: z.string().min(1),
+  new_path: z.string().min(1),
+  new_file: z.boolean(),
+  renamed_file: z.boolean(),
+  deleted_file: z.boolean(),
+  diff: z.string().optional(),
+  too_large: z.boolean().nullish(),
+});
+
+/**
+ * Maps a merge request diff entry to a changed file, counting its lines.
+ *
+ * @param entry - The diff entry.
+ * @returns The changed file.
+ */
+function toFileChange(entry: z.infer<typeof MergeRequestDiffSchema>): PullRequestFileChange {
+  const status: PullRequestFileChange['status'] = entry.new_file
+    ? 'added'
+    : entry.deleted_file
+      ? 'removed'
+      : entry.renamed_file
+        ? 'renamed'
+        : 'modified';
+  let additions: number | null = null;
+  let deletions: number | null = null;
+  if (entry.diff !== undefined && entry.too_large !== true) {
+    additions = 0;
+    deletions = 0;
+    for (const line of entry.diff.split('\n')) {
+      // GitLab's diff starts at the first hunk: no `+++`/`---` file headers.
+      if (line.startsWith('+')) additions += 1;
+      else if (line.startsWith('-')) deletions += 1;
+    }
+  }
+  return {
+    path: entry.deleted_file ? entry.old_path : entry.new_path,
+    previousPath: entry.renamed_file ? entry.old_path : null,
+    status,
+    additions,
+    deletions,
+  };
 }
 
 /**
@@ -551,6 +597,30 @@ export class GitLabGitHostProvider implements GitHostProvider {
       .flatMap((page) => parseGitLab(z.array(CommitSchema), page, 'commit list'))
       .map(toPullRequestCommit)
       .reverse();
+  }
+
+  /**
+   * Lists the files a merge request changes (`GET .../diffs`). GitLab gives
+   * no line counts there: they are counted from each file's diff, null when
+   * GitLab left the diff out (too large).
+   *
+   * @param repository - The project.
+   * @param number - Merge request iid.
+   * @param options - Abort signal.
+   * @returns The files, in GitLab's order.
+   */
+  async listPullRequestFiles(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestFileChange[]> {
+    const pages = await this.list(
+      `/projects/${projectPath(repository)}/merge_requests/${checkedNumber(number)}/diffs`,
+      options,
+    );
+    return pages
+      .flatMap((page) => parseGitLab(z.array(MergeRequestDiffSchema), page, 'merge request diffs'))
+      .map(toFileChange);
   }
 
   /**

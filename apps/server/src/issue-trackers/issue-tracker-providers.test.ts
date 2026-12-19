@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { githubIssues } from '../github/github-issues.js';
+import { TrackerRequestError } from './issue-tracker-provider.js';
 import { jiraIssues } from './jira-issues.js';
 import { linearIssues } from './linear-issues.js';
 
@@ -176,4 +177,152 @@ it('Linear confirms an edit failure refers to a missing comment before replacing
     newCommentId,
   );
   expect(creates).toBe(1);
+});
+
+it('GitHub details carry labels, assignees, the author and the first comments', async () => {
+  const issue = {
+    id: 3042,
+    number: 42,
+    title: 'Read this',
+    html_url: 'https://github.example/org/repo/issues/42',
+    state: 'open',
+    body: 'Body',
+    user: { login: 'ada' },
+    labels: [{ name: 'bug' }, 'ui'],
+    assignees: [{ login: 'grace' }],
+    comments: 1,
+    created_at: '2026-12-18T09:00:00Z',
+    updated_at: '2026-12-19T09:00:00Z',
+  };
+  const request = vi
+    .fn<Parameters<typeof githubIssues>[1]>()
+    .mockResolvedValueOnce(issue)
+    .mockResolvedValueOnce([
+      { id: 7, user: null, body: 'First', created_at: '2026-12-18T10:00:00Z' },
+    ]);
+  const tracker = githubIssues({ owner: 'org', name: 'repo' }, request);
+  expect(await tracker.detail?.('42:3042', signal)).toMatchObject({
+    key: '#42',
+    body: 'Body',
+    labels: ['bug', 'ui'],
+    assignees: ['grace'],
+    author: 'ada',
+    commentCount: 1,
+    comments: [{ id: '7', author: null, body: 'First', createdAt: '2026-12-18T10:00:00Z' }],
+  });
+  expect(request.mock.calls[1]?.[1]).toMatchObject({
+    path: '/issues/42/comments',
+    query: { per_page: 50 },
+  });
+  // Another issue behind the same number (recreated) is not this one.
+  request.mockResolvedValueOnce({ ...issue, id: 9999 });
+  expect(await tracker.detail?.('42:3042', signal)).toBeNull();
+});
+
+it('Jira details read labels, people and comments, with ISO times', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
+    Response.json({
+      id: '10',
+      key: 'OPS-10',
+      fields: {
+        summary: 'Alert',
+        status: { name: 'Open' },
+        description: { type: 'doc', content: [{ type: 'text', text: 'Body' }] },
+        labels: ['infra'],
+        assignee: { displayName: 'Grace' },
+        reporter: { displayName: 'Ada' },
+        created: '2026-12-18T10:00:00.000+0100',
+        updated: '2026-12-19T10:00:00.000+0100',
+        comment: {
+          total: 1,
+          comments: [
+            {
+              id: '5',
+              author: { displayName: 'Lin' },
+              body: { type: 'doc', content: [{ type: 'text', text: 'Seen' }] },
+              created: '2026-12-18T11:00:00.000+0100',
+            },
+          ],
+        },
+      },
+    }),
+  );
+  vi.stubGlobal('fetch', fetch);
+  const tracker = jiraIssues({
+    site: 'demo.atlassian.net',
+    cloudId: null,
+    projectKey: 'OPS',
+    email: 'jira@example.test',
+    token: 'fixture-jira-credential',
+  });
+  expect(await tracker.detail?.('10', signal)).toMatchObject({
+    key: 'OPS-10',
+    body: 'Body',
+    labels: ['infra'],
+    assignees: ['Grace'],
+    author: 'Ada',
+    createdAt: '2026-12-18T09:00:00.000Z',
+    commentCount: 1,
+    comments: [{ id: '5', author: 'Lin', body: 'Seen', createdAt: '2026-12-18T10:00:00.000Z' }],
+  });
+  expect(fetch.mock.calls[0]?.[0]).toEqual(
+    expect.stringContaining('fields=summary,status,description,labels'),
+  );
+  expect(await tracker.detail?.('not-a-number', signal)).toBeNull();
+});
+
+it('Linear details stay in the team and list comments oldest first', async () => {
+  const node = {
+    id: ISSUE_ID,
+    identifier: 'UI-45',
+    title: 'Layout',
+    url: 'https://linear.app/acme/issue/ui-45',
+    description: 'Body',
+    team: { id: TEAM_ID },
+    state: { name: 'Todo' },
+    labels: { nodes: [{ name: 'design' }] },
+    assignee: { name: 'Grace' },
+    creator: null,
+    createdAt: '2026-12-18T09:00:00.000Z',
+    updatedAt: '2026-12-19T09:00:00.000Z',
+    comments: {
+      nodes: [
+        { id: 'c2', body: 'Second', createdAt: '2026-12-19T08:00:00.000Z', user: null },
+        { id: 'c1', body: 'First', createdAt: '2026-12-18T10:00:00.000Z', user: { name: 'Ada' } },
+      ],
+    },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ data: { issues: { nodes: [node] } } }))
+      .mockResolvedValueOnce(
+        Response.json({ data: { issues: { nodes: [{ ...node, team: { id: ISSUE_ID } }] } } }),
+      ),
+  );
+  const tracker = linearIssues({ teamId: TEAM_ID, token: 'fixture-linear-credential' });
+  const detail = await tracker.detail?.(ISSUE_ID, signal);
+  expect(detail).toMatchObject({ key: 'UI-45', labels: ['design'], assignees: ['Grace'] });
+  expect(detail?.comments.map((comment) => comment.id)).toEqual(['c1', 'c2']);
+  expect(await tracker.detail?.(ISSUE_ID, signal)).toBeNull();
+});
+
+it('keeps the tracker’s Retry-After on a 429, so reads wait it out', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(
+        new Response('slow down', { status: 429, headers: { 'Retry-After': '30' } }),
+      ),
+  );
+  const tracker = linearIssues({ teamId: TEAM_ID, token: 'fixture-linear-credential' });
+  const before = Date.now();
+  const failure = await tracker.detail?.(ISSUE_ID, signal).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(TrackerRequestError);
+  const { status, retryAt } = failure as TrackerRequestError;
+  expect(status).toBe(429);
+  expect(retryAt?.getTime()).toBeGreaterThanOrEqual(before + 30_000);
+  expect(retryAt?.getTime()).toBeLessThan(before + 32_000);
 });

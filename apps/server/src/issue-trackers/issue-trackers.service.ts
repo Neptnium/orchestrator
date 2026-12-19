@@ -54,7 +54,14 @@ function publicTracker(row: ProjectIssueTrackerRow): NonNullable<IssueTrackerSet
   return tracker;
 }
 
-function readProblem(error: unknown): HttpException {
+/**
+ * Maps a failed tracker read to an answer without provider response text.
+ *
+ * @param error - What the read threw.
+ * @returns The exception to throw: 503 when the credentials cannot be
+ *   opened, 502 when the tracker refuses or fails.
+ */
+export function readProblem(error: unknown): HttpException {
   if (error instanceof HttpException) return error;
   if (error instanceof SealedValueError) {
     return new ServiceUnavailableException('The server cannot open the tracker credentials');

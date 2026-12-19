@@ -59,6 +59,17 @@ function cards(root: ParentNode = document): HTMLAnchorElement[] {
   return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[data-board-card]'));
 }
 
+/**
+ * The whole card around a card link: the link is stretched over it, while
+ * the pull request number is a link of its own beside it.
+ *
+ * @param link - A card link.
+ * @returns The card.
+ */
+function cardBody(link: HTMLElement): HTMLElement {
+  return link.closest<HTMLElement>('[data-board-card-root]')!;
+}
+
 /** The desktop column whose accessible name starts with a stage label. */
 function column(label: string): HTMLElement {
   const found = Array.from(
@@ -212,7 +223,14 @@ describe('board page', () => {
     expect(toy.getAttribute('href')).toBe(`/sessions/${workerBySlug('toy-debug-port').summary.id}`);
     expect(textOf(toy, 'aria-describedby')).toContain('Needs your input');
     expect(textOf(toy, 'aria-describedby')).toContain('Branch uart-capture');
-    expect(toy.querySelector('[title="ao/uart-capture/root"]')).not.toBeNull();
+    expect(cardBody(toy).querySelector('[title="ao/uart-capture/root"]')).not.toBeNull();
+    // The pull request number opens it in the session's center pane.
+    const starTrails = workerBySlug('star-trails').summary.id;
+    expect(
+      cardBody(workerCard('star-trails'))
+        .querySelector('a:not([data-board-card])')
+        ?.getAttribute('href'),
+    ).toBe(`/sessions/${starTrails}/pull/96`);
     expect(textOf(workerCard('star-trails'), 'aria-describedby')).toContain('Pull request #96');
     expect(textOf(workerCard('elf-run'), 'aria-describedby')).toContain('Claude Code');
     // One "+ Task": the projects feature's top-bar action for project pages.
@@ -231,7 +249,7 @@ describe('board page', () => {
       const label = document.getElementById(card.getAttribute('aria-describedby')!.split(' ')[0]!)!;
       expect(label.textContent).toBe(BOARD_STATE_INFO[fixture.expected].label);
       expect(label.classList.contains(TONE_TEXT_CLASS[shown.hue])).toBe(true);
-      expect(card.querySelector('svg.spin') !== null).toBe(
+      expect(cardBody(card).querySelector('svg.spin') !== null).toBe(
         BOARD_STATE_INFO[fixture.expected].inProgress,
       );
     }
@@ -243,7 +261,7 @@ describe('board page', () => {
     const long = cards().find((card) => cardName(card) === LONG_TITLE)!;
     const title = document.getElementById(long.getAttribute('aria-labelledby')!)!;
     expect(title.classList.contains('line-clamp-2')).toBe(true);
-    const branch = long.querySelector<HTMLElement>('.mono')!;
+    const branch = cardBody(long).querySelector<HTMLElement>('.mono')!;
     expect(branch.classList.contains('clip')).toBe(true);
     expect(branch.getAttribute('title')).toMatch(/^ao\/reverse-hard-.+\/root$/);
   });

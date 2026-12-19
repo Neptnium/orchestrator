@@ -1,10 +1,11 @@
-import { TrackerIssueSummarySchema } from '@app/protocol';
+import { MAX_ISSUE_DOCUMENT_COMMENTS, TrackerIssueSummarySchema } from '@app/protocol';
 import { z } from 'zod';
 import { GitHostError, type RepositoryRef } from '../git-host/git-host-provider.js';
 import {
   issueSummary,
   type IssueTrackerProvider,
   type TrackerIssue,
+  type TrackerIssueDetail,
 } from '../issue-trackers/issue-tracker-provider.js';
 import type { GitHubRequest } from './github-http.js';
 import type { GitHubPermissions } from './github-installation-tokens.js';
@@ -19,6 +20,25 @@ const GitHubIssue = z.object({
   state: z.enum(['open', 'closed']),
   body: z.string().nullish(),
   pull_request: z.unknown().optional(),
+});
+
+const GitHubUser = z.object({ login: z.string() }).nullish();
+
+/** The fields of an issue its view shows besides the summary. */
+const GitHubIssueDetail = z.object({
+  user: GitHubUser,
+  labels: z.array(z.union([z.string(), z.object({ name: z.string().nullish() })])).default([]),
+  assignees: z.array(z.object({ login: z.string() })).nullish(),
+  comments: z.number().int().min(0).optional(),
+  created_at: z.string().optional(),
+  updated_at: z.string().optional(),
+});
+
+const GitHubComment = z.object({
+  id: z.number().int().positive(),
+  user: GitHubUser,
+  body: z.string().nullish(),
+  created_at: z.string(),
 });
 
 /**
@@ -66,7 +86,58 @@ export function githubIssues(
     }
   };
 
+  const detail: NonNullable<IssueTrackerProvider['detail']> = async (id, signal) => {
+    const match = IssueReference.exec(id);
+    if (match?.[1] === undefined) return null;
+    let raw: unknown;
+    try {
+      raw = await request(
+        { issues: 'read' },
+        { method: 'GET', path: `/issues/${match[1]}`, signal },
+      );
+    } catch (error) {
+      if (error instanceof GitHostError && error.kind === 'not_found' && !error.notInstalled)
+        return null;
+      throw error;
+    }
+    const issue = normalize(GitHubIssue.parse(raw));
+    if (issue?.id !== id) return null;
+    const extra = GitHubIssueDetail.parse(raw);
+    const comments =
+      extra.comments === 0
+        ? []
+        : z.array(GitHubComment).parse(
+            await request(
+              { issues: 'read' },
+              {
+                method: 'GET',
+                path: `/issues/${match[1]}/comments`,
+                query: { per_page: MAX_ISSUE_DOCUMENT_COMMENTS },
+                signal,
+              },
+            ),
+          );
+    return {
+      ...issue,
+      labels: extra.labels
+        .map((label) => (typeof label === 'string' ? label : (label.name ?? '')))
+        .filter((name) => name !== ''),
+      assignees: (extra.assignees ?? []).map((user) => user.login),
+      author: extra.user?.login ?? null,
+      createdAt: extra.created_at ?? null,
+      updatedAt: extra.updated_at ?? null,
+      comments: comments.slice(0, MAX_ISSUE_DOCUMENT_COMMENTS).map((comment) => ({
+        id: String(comment.id),
+        author: comment.user?.login ?? null,
+        body: comment.body ?? '',
+        createdAt: comment.created_at,
+      })),
+      commentCount: extra.comments ?? null,
+    } satisfies TrackerIssueDetail;
+  };
+
   return {
+    detail,
     async get(id, signal) {
       const match = IssueReference.exec(id);
       if (match?.[1] === undefined) return null;

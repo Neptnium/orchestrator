@@ -21,6 +21,7 @@ import {
   type RepositoryRef,
   type Review,
   type ReviewComment,
+  type PullRequestFileChange,
 } from '../git-host/git-host-provider.js';
 import type { IssueTrackerProvider } from '../issue-trackers/issue-tracker-provider.js';
 import { githubIssues } from './github-issues.js';
@@ -51,6 +52,23 @@ import {
   toReview,
   toReviewComment,
 } from './github-schemas.js';
+
+/** One entry of `GET /pulls/{number}/files`. */
+const PullRequestFileSchema = z.object({
+  filename: z.string().min(1),
+  previous_filename: z.string().min(1).optional(),
+  status: z.string(),
+  additions: z.number().int().min(0).optional(),
+  deletions: z.number().int().min(0).optional(),
+});
+
+/** GitHub's file statuses on the four the protocol shows. */
+const FILE_STATUSES: Readonly<Record<string, PullRequestFileChange['status']>> = {
+  added: 'added',
+  copied: 'added',
+  removed: 'removed',
+  renamed: 'renamed',
+};
 
 const ReviewProtectionSchema = z.object({
   enforce_admins: z.object({ enabled: z.literal(true) }),
@@ -444,6 +462,32 @@ export class GitHubGitHostProvider implements GitHostProvider {
     return pages
       .flatMap((page) => parseGitHub(z.array(CommitSchema), page, 'commit list'))
       .map(toPullRequestCommit);
+  }
+
+  /**
+   * Lists the files a pull request changes (GitHub lists at most 3000).
+   *
+   * @param repository - The repository.
+   * @param number - Pull request number.
+   * @param options - Abort signal.
+   * @returns The files, in GitHub's order.
+   */
+  async listPullRequestFiles(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestFileChange[]> {
+    const path = `/pulls/${checkedNumber(number)}/files`;
+    const pages = await this.list(repository, READ_PULL_REQUESTS, path, {}, options);
+    return pages
+      .flatMap((page) => parseGitHub(z.array(PullRequestFileSchema), page, 'pull request files'))
+      .map((file) => ({
+        path: file.filename,
+        previousPath: file.previous_filename ?? null,
+        status: FILE_STATUSES[file.status] ?? 'modified',
+        additions: file.additions ?? null,
+        deletions: file.deletions ?? null,
+      }));
   }
 
   /**

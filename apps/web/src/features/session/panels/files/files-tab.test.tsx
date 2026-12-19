@@ -202,9 +202,9 @@ describe('Files tab', () => {
     expect(count(again.calls, 'tree?path=challenges')).toBe(1);
   });
 
-  it('moves through the tree with the keyboard and returns focus from the preview', async () => {
+  it('moves through the tree with the keyboard and opens a file in the center pane', async () => {
     openFilesPanel();
-    await renderApp({ route: routeOf('sleigh-bus') });
+    const { router } = await renderApp({ route: routeOf('sleigh-bus') });
     await waitFor(() => row('challenges'));
 
     rows()[0]!.focus();
@@ -235,15 +235,18 @@ describe('Files tab', () => {
     press(focused()!, 'r');
     expect(focused()).toBe(row('README.md, modified'));
     press(focused()!, 'Enter');
+    // The file opens in the center pane, at its own URL; the tree stays.
     await waitFor(() => hasText('Les challenges du CTF de Noël 2026'));
-    const back = named<HTMLButtonElement>('aside button', 'Back to files')!;
-    expect(focused()).toBe(back);
-    expect(document.querySelector('aside h2')?.textContent).toBe('README.md');
-
-    press(focused()!, 'Escape');
-    await waitFor(() => row('README.md, modified'));
-    expect(focused()).toBe(row('README.md, modified'));
+    expect(router.state.location.pathname).toBe(`${routeOf('sleigh-bus')}/files/README.md`);
+    expect(document.querySelector('section[aria-label="File README.md"] h2')?.textContent).toBe(
+      'README.md',
+    );
     expect(row('README.md, modified')?.getAttribute('aria-selected')).toBe('true');
+
+    // Escape leaves the document for the conversation.
+    press(document.activeElement!, 'Escape');
+    await waitFor(() => router.state.location.pathname === routeOf('sleigh-bus'));
+    expect(hasText('Les challenges du CTF de Noël 2026')).toBe(false);
   });
 
   it('filters the loaded entries by name and path as you type', async () => {
@@ -331,6 +334,8 @@ describe('Files tab', () => {
     await waitFor(() => row('bauble.png'));
 
     click(row('README.md, modified')!);
+    // Markdown opens rendered; its source has the line numbers.
+    click(await waitFor(() => named<HTMLButtonElement>('section button', 'Source')));
     const content = await waitFor(() =>
       document.querySelector('[role="region"][aria-label="Content of README.md"]'),
     );
@@ -339,22 +344,21 @@ describe('Files tab', () => {
     expect(numbers).toHaveLength(15);
     expect(numbers.at(-1)).toBe('15');
     expect(hasText('Showing the first')).toBe(false);
-    click(named<HTMLButtonElement>('aside button', 'Back to files')!);
 
+    // The tree stays beside the open file: the next one opens in its place.
     click(row('capture.log')!);
     await waitFor(() => hasText('Showing the first'));
-    const notice = Array.from(document.querySelectorAll('aside p')).find((p) =>
+    const notice = Array.from(document.querySelectorAll('section p')).find((p) =>
       p.textContent.includes('Showing the first'),
     )!;
     expect(notice.textContent).toMatch(/Showing the first \d+ KB of 2\.3 MB\./);
     expect(hasText(TRUNCATED_FILE.split('/').slice(0, -1).join('/'))).toBe(true);
-    click(named<HTMLButtonElement>('aside button', 'Back to files')!);
 
     click(row('bauble.png')!);
     await waitFor(() => hasText('Binary file'));
     expect(hasText('PNG image · 1.8 MB')).toBe(true);
-    expect(document.querySelector('aside [role="region"]')).toBeNull();
-    expect(document.querySelector('aside code')).toBeNull();
+    expect(document.querySelector('[role="region"][aria-label^="Content of"]')).toBeNull();
+    expect(document.querySelector('section[aria-label^="File "] code')).toBeNull();
     expect(BINARY_FILE.endsWith('bauble.png')).toBe(true);
   });
 
@@ -752,11 +756,17 @@ describe('Files tab', () => {
     expect(sheet.querySelector('input[aria-label="Filter files"]')).not.toBeNull();
     expect(sheet.querySelector('[role="tabpanel"] [role="tree"]')).not.toBeNull();
 
-    // Escape in the preview goes back to the tree; the sheet stays open.
+    // A file takes the screen, under a back button; the sheet closes.
     click(row('README.md, modified')!);
-    await waitFor(() => named('[role="dialog"] button', 'Back to files'));
-    press(focused()!, 'Escape');
-    await waitFor(() => row('README.md, modified'));
-    expect(document.querySelector('[role="dialog"][aria-label="Session panel"]')).not.toBeNull();
+    const back = await waitFor(() =>
+      named<HTMLButtonElement>('button', 'Back to the conversation'),
+    );
+    await waitFor(
+      () => document.querySelector('[role="dialog"][aria-label="Session panel"]') === null,
+    );
+    expect(hasText('Les challenges du CTF de Noël 2026')).toBe(true);
+    click(back);
+    await waitFor(() => named('button', 'Back to the conversation') === null);
+    expect(hasText('Les challenges du CTF de Noël 2026')).toBe(false);
   });
 });

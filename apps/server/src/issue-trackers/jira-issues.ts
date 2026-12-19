@@ -1,14 +1,24 @@
-import { TrackerIssueSummarySchema } from '@app/protocol';
+import { MAX_ISSUE_DOCUMENT_COMMENTS, TrackerIssueSummarySchema } from '@app/protocol';
 import { z } from 'zod';
 import {
   issueSummary,
   type IssueTrackerProvider,
   type TrackerIssue,
+  type TrackerIssueDetail,
   TrackerRequestError,
   trackerJson,
 } from './issue-tracker-provider.js';
 
 const ISSUE_FIELDS = ['summary', 'status'];
+const DETAIL_FIELDS = [
+  'description',
+  'labels',
+  'assignee',
+  'reporter',
+  'created',
+  'updated',
+  'comment',
+];
 const JiraIssue = z.object({
   id: z.string().regex(/^\d+$/),
   key: z.string(),
@@ -18,6 +28,44 @@ const JiraIssue = z.object({
     description: z.unknown().optional(),
   }),
 });
+
+const JiraUser = z.object({ displayName: z.string() }).nullish();
+
+/** The fields of an issue its view shows besides the summary. */
+const JiraIssueDetail = z.object({
+  fields: z.object({
+    labels: z.array(z.string()).nullish(),
+    assignee: JiraUser,
+    reporter: JiraUser,
+    created: z.string().nullish(),
+    updated: z.string().nullish(),
+    comment: z
+      .object({
+        total: z.number().int().min(0).optional(),
+        comments: z.array(
+          z.object({
+            id: z.string(),
+            author: JiraUser,
+            body: z.unknown().optional(),
+            created: z.string(),
+          }),
+        ),
+      })
+      .nullish(),
+  }),
+});
+
+/**
+ * Jira writes times as `2026-12-19T10:00:00.000+0100`; ISO 8601 needs `+01:00`.
+ *
+ * @param value - Jira time.
+ * @returns ISO 8601 time, or null when it does not parse.
+ */
+function jiraTime(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  const time = Date.parse(value.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+  return Number.isNaN(time) ? null : new Date(time).toISOString();
+}
 
 const AdfNode = z.object({
   type: z.string(),
@@ -136,6 +184,48 @@ export function jiraIssues(config: {
         .filter((issue) => issue !== null)
         .filter((issue) => issue.id !== exact?.id);
       return (exact === null ? matches : [exact, ...matches]).slice(0, 20).map(issueSummary);
+    },
+    async detail(id, signal) {
+      if (!/^\d+$/.test(id)) return null;
+      let raw: unknown;
+      try {
+        raw = await trackerJson(
+          `${base}/issue/${encodeURIComponent(id)}?fields=${[...ISSUE_FIELDS, ...DETAIL_FIELDS].join(',')}`,
+          auth,
+          signal,
+        );
+      } catch (error) {
+        if (error instanceof TrackerRequestError && error.status === 404) return null;
+        throw error;
+      }
+      const issue = normalize(JiraIssue.parse(raw));
+      if (issue === null) return null;
+      const { fields } = JiraIssueDetail.parse(raw);
+      const comments = (fields.comment?.comments ?? [])
+        .slice(0, MAX_ISSUE_DOCUMENT_COMMENTS)
+        .flatMap((comment) => {
+          const createdAt = jiraTime(comment.created);
+          return createdAt === null
+            ? []
+            : [
+                {
+                  id: comment.id,
+                  author: comment.author?.displayName ?? null,
+                  body: adfText(comment.body),
+                  createdAt,
+                },
+              ];
+        });
+      return {
+        ...issue,
+        labels: fields.labels ?? [],
+        assignees: fields.assignee == null ? [] : [fields.assignee.displayName],
+        author: fields.reporter?.displayName ?? null,
+        createdAt: jiraTime(fields.created),
+        updatedAt: jiraTime(fields.updated),
+        comments,
+        commentCount: fields.comment?.total ?? null,
+      } satisfies TrackerIssueDetail;
     },
     get(id, signal) {
       if (!/^\d+$/.test(id)) return Promise.resolve(null);

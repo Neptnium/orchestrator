@@ -6,12 +6,48 @@ export interface TrackerIssue extends TrackerIssueSummary {
   body: string;
 }
 
+/** A comment of a provider issue. */
+export interface TrackerIssueCommentEntry {
+  /** Provider comment id. */
+  id: string;
+  /** Display name or login; null when unknown. */
+  author: string | null;
+  /** Plain text or Markdown. */
+  body: string;
+  /** When it was written (ISO 8601). */
+  createdAt: string;
+}
+
+/** A provider issue with what its view shows besides the description. */
+export interface TrackerIssueDetail extends TrackerIssue {
+  /** Label names. */
+  labels: string[];
+  /** Display names or logins of the assignees. */
+  assignees: string[];
+  /** Who opened it; null when unknown. */
+  author: string | null;
+  /** When it was opened (ISO 8601); null when unknown. */
+  createdAt: string | null;
+  /** Last change (ISO 8601); null when unknown. */
+  updatedAt: string | null;
+  /** Oldest comments first, at most `MAX_ISSUE_DOCUMENT_COMMENTS`. */
+  comments: TrackerIssueCommentEntry[];
+  /** Comments the issue has in all; null when unknown. */
+  commentCount: number | null;
+}
+
 /** Operations scoped to one repository, project or team. */
 export interface IssueTrackerProvider {
   /** Returns recent issues or searches the linked scope, up to 20 results. */
   search(query: string, signal: AbortSignal): Promise<TrackerIssueSummary[]>;
   /** Reads the issue in the linked scope, or returns null when it is absent. */
   get(id: string, signal: AbortSignal): Promise<TrackerIssue | null>;
+  /**
+   * Reads the issue with its labels, assignees and first comments, for the
+   * session's issue view; null when it is absent. Optional: without it the
+   * view shows what {@link IssueTrackerProvider.get} returns.
+   */
+  detail?(id: string, signal: AbortSignal): Promise<TrackerIssueDetail | null>;
   /** Creates or updates the session's status comment and returns its provider id. */
   writeComment(
     issueId: string,
@@ -27,8 +63,13 @@ export class TrackerRequestError extends Error {
    * Creates a tracker failure without exposing the upstream response.
    *
    * @param status - Upstream HTTP status, when one was available.
+   * @param retryAt - When a rate-limited tracker (429) accepts calls again,
+   *   from its `Retry-After`; null when it did not say.
    */
-  constructor(readonly status?: number) {
+  constructor(
+    readonly status?: number,
+    readonly retryAt: Date | null = null,
+  ) {
     super('Issue tracker request failed');
   }
 }
@@ -63,7 +104,10 @@ export async function trackerJson(
   });
   if (!response.ok) {
     await response.body?.cancel();
-    throw new TrackerRequestError(response.status);
+    throw new TrackerRequestError(
+      response.status,
+      response.status === 429 ? retryAfter(response.headers.get('retry-after')) : null,
+    );
   }
   return response.json();
 }
@@ -76,4 +120,18 @@ export async function trackerJson(
  */
 export function issueSummary({ body: _body, ...summary }: TrackerIssue): TrackerIssueSummary {
   return summary;
+}
+
+/**
+ * Reads a `Retry-After` header: seconds or an HTTP date.
+ *
+ * @param header - The header's value.
+ * @returns When to call again, or null when absent or unreadable.
+ */
+function retryAfter(header: string | null): Date | null {
+  if (header === null) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return new Date(Date.now() + seconds * 1000);
+  const date = Date.parse(header);
+  return Number.isNaN(date) ? null : new Date(date);
 }

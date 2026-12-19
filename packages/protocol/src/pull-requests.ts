@@ -825,3 +825,55 @@ export function mergeReadiness(
     tone: 'success',
   };
 }
+
+/** Most changed files a pull request document lists. */
+export const MAX_PULL_REQUEST_DOCUMENT_FILES = 300;
+
+/** Longest pull request description kept in a document; a longer one is cut. */
+export const MAX_PULL_REQUEST_DOCUMENT_BODY = 65_536;
+
+/** How a pull request changes a file. */
+export const PullRequestFileStatusSchema = z.enum(['added', 'modified', 'removed', 'renamed']);
+
+/** How a pull request changes a file. */
+export type PullRequestFileStatus = z.infer<typeof PullRequestFileStatusSchema>;
+
+/** One file a pull request changes, as the git host lists it. */
+export const PullRequestFileSchema = z.object({
+  /** Path after the change (the old path of a removed file). */
+  path: z.string().min(1).max(4096),
+  /** Path before a rename; null otherwise. */
+  previousPath: z.string().min(1).max(4096).nullable(),
+  /** Kind of change. */
+  status: PullRequestFileStatusSchema,
+  /** Lines added; null when the host does not say. */
+  additions: z.int().min(0).nullable(),
+  /** Lines removed; null when the host does not say. */
+  deletions: z.int().min(0).nullable(),
+});
+
+/** One changed file of a pull request document. */
+export type PullRequestFile = z.infer<typeof PullRequestFileSchema>;
+
+/**
+ * What the pull request view needs beyond the stored {@link PullRequestDetail}:
+ * its description and changed files, read live from the git host
+ * (`GET /api/sessions/:id/pull-request/document`) and cached briefly.
+ */
+export const PullRequestDocumentSchema = z.object({
+  /** Number within the repository (the stored pull request's). */
+  number: z.int().min(1),
+  /** Web page of the pull request. */
+  url: PullRequestUrlSchema,
+  /** Markdown description, cut at {@link MAX_PULL_REQUEST_DOCUMENT_BODY}; empty when none. */
+  body: z.string().max(MAX_PULL_REQUEST_DOCUMENT_BODY),
+  /** Changed files in the host's order; null when the connection cannot list them. */
+  files: z.array(PullRequestFileSchema).max(MAX_PULL_REQUEST_DOCUMENT_FILES).nullable(),
+  /** True when the pull request changes more files than {@link MAX_PULL_REQUEST_DOCUMENT_FILES}. */
+  filesTruncated: z.boolean(),
+  /** When the server read it from the host. */
+  readAt: TimestampSchema,
+});
+
+/** Description and changed files of a session's pull request. */
+export type PullRequestDocument = z.infer<typeof PullRequestDocumentSchema>;
