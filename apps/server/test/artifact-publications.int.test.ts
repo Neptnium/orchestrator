@@ -115,7 +115,7 @@ function readPublic(api: ApiClient, token: string, content = false, clientIp?: s
     undefined,
     {
       authorization: `Bearer ${token}`,
-      ...(clientIp === undefined ? {} : { 'x-real-ip': clientIp }),
+      ...(clientIp === undefined ? {} : { 'x-real-ip': clientIp, 'x-forwarded-for': clientIp }),
     },
   );
 }
@@ -256,6 +256,10 @@ it('publishes versioned bytes, enforces audience and policy, rotates and revokes
   const expired = await readPublic(viewer, restricted.token);
   expect(expired.status).toBe(404);
   expect(await expired.json()).toEqual(absent);
+  const editedExpired = ArtifactPublicationSchema.parse(
+    await publisher.json('PATCH', restrictedPath, { audience: 'anyone' }),
+  );
+  expect(editedExpired.expiresAt).toBe('2000-01-01T00:00:00.000Z');
   const lifecycle = ArtifactPublicationSecretSchema.parse(
     await publisher.json('POST', path, request),
   );
@@ -325,5 +329,27 @@ it('shares the two publication quotas per viewer behind a trusted proxy', async 
     const otherViewer = await readPublic(anonymous, unknown, content, '192.0.2.11');
     expect(otherViewer.status).toBe(404);
     await otherViewer.body?.cancel();
+  }
+});
+
+it('ignores forwarded addresses from untrusted peers when charging publication quotas', async () => {
+  const untrusted = await startSettingsServer(
+    { ORCH_TRUSTED_PROXIES: '192.0.2.1' },
+    { logger: new RecordingLogger() },
+  );
+  try {
+    const anonymous = new ApiClient(untrusted.server.url);
+    const unknown = 'B'.repeat(43);
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const claimedIp = attempt % 2 === 0 ? '192.0.2.10' : '192.0.2.11';
+      const response = await readPublic(anonymous, unknown, attempt % 2 === 0, claimedIp);
+      expect(response.status).toBe(404);
+      await response.body?.cancel();
+    }
+    const blocked = await readPublic(anonymous, unknown, false, '192.0.2.12');
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get('retry-after')).toBe('60');
+  } finally {
+    await stopSettingsServer(untrusted);
   }
 });

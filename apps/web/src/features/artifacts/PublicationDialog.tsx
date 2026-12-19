@@ -44,7 +44,8 @@ export function PublicationDialog({
   const [audience, setAudience] = useState<ArtifactPublicationAudience>(
     existing?.audience ?? 'organization',
   );
-  const [expiry, setExpiry] = useState(localExpiry(existing?.expiresAt ?? null));
+  const initialExpiry = localExpiry(existing?.expiresAt ?? null);
+  const [expiry, setExpiry] = useState(initialExpiry);
   const [link, setLink] = useState<string>();
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
@@ -53,15 +54,16 @@ export function PublicationDialog({
     gcTime: 0,
     mutationFn: async () => {
       if (mode.kind === 'rotate') return rotatePublication(artifact.sessionId, mode.publication.id);
-      const settings = {
-        audience,
-        expiresAt: expiry === '' ? null : new Date(expiry).toISOString(),
-      };
+      const expiryChanged = expiry !== initialExpiry;
+      const expiresAt = expiryChanged && expiry !== '' ? new Date(expiry).toISOString() : null;
       if (mode.kind === 'edit') {
-        await updatePublication(artifact.sessionId, mode.publication.id, settings);
+        await updatePublication(artifact.sessionId, mode.publication.id, {
+          audience,
+          ...(expiryChanged ? { expiresAt } : {}),
+        });
         return null;
       }
-      return createPublication(artifact.sessionId, artifact.id, settings);
+      return createPublication(artifact.sessionId, artifact.id, { audience, expiresAt });
     },
     onSuccess: (issued) => {
       onChanged();

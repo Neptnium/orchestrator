@@ -163,7 +163,12 @@ export default {
         return {
           status: 200,
           contentType,
-          body: contentType === 'text/plain' ? 'Observation summary' : sharedPage,
+          body:
+            contentType === 'text/plain'
+              ? 'Observation summary'
+              : contentType === 'image/svg+xml'
+                ? '<svg xmlns="http://www.w3.org/2000/svg"><title>Observation summary</title></svg>'
+                : sharedPage,
         };
       },
     },

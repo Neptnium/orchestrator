@@ -8406,7 +8406,8 @@ deletion remove publications, including artifacts removed by retention.
   bearer credential.
 - `PATCH /api/sessions/:id/artifact-publications/:publicationId` allows the
   publisher to change the audience or expiry, or advance the same link to a
-  newer artifact. Advancing increments the published version.
+  newer artifact. Omit `expiresAt` to preserve the saved expiry. Advancing
+  increments the published version.
 - `POST /api/sessions/:id/artifact-publications/:publicationId/rotate`
   gives the publisher the replacement bearer once and invalidates the
   previous link. `DELETE` on the publication revokes it for a publisher
@@ -8428,7 +8429,9 @@ Revoked, expired, disabled and unknown links return the same `404`.
 Both endpoints share a rate limit per client address, using forwarded
 addresses only from configured trusted proxies. Responses disable
 caching, indexing and referrers. Blob downloads retain the artifact attachment
-and sandbox headers. A successful metadata GET counts one view. Content
+and sandbox headers. The browser uses a neutral binary type for download
+links and renders SVG previews with an opaque origin. A successful metadata
+GET counts one view. Content
 requests do not add another view. Create, update and revoke actions are
 audited without credentials. Account and organization exports include the
 caller's own publication metadata without credentials or hashes.

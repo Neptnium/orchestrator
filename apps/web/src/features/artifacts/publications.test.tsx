@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { artifactPublicationsPath, PUBLISHED_ARTIFACT_VIEW_PATH } from '@app/protocol';
+import {
+  artifactPublicationsPath,
+  PUBLISHED_ARTIFACT_CONTENT_PATH,
+  PUBLISHED_ARTIFACT_VIEW_PATH,
+} from '@app/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
 import { field, hasText, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click } from '../../../test/dom';
@@ -16,6 +20,7 @@ afterEach(() => {
   sessionStorage.clear();
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   Reflect.deleteProperty(navigator, 'clipboard');
 });
 
@@ -89,14 +94,63 @@ it('advances, rotates and confirms revocation from the publication list', async 
   );
 });
 
+async function openPublicationEditor(expiresAt: string) {
+  const app = await renderApp({
+    route: '/artifact-catalog',
+    respond: ({ method, pathname }) =>
+      method === 'GET' && pathname === collection
+        ? json(200, {
+            publications: [{ ...publicationFixture, expiresAt }],
+            canRevokeAny: true,
+            allowAnonymous: true,
+          })
+        : undefined,
+  });
+  await openArtifact();
+  click(button('Publications'));
+  click(await waitFor(() => button('Edit')));
+  return app;
+}
+
+it.each([
+  ['an expired link', '2000-07-14T08:18:34.125Z'],
+  ['a link with seconds precision', '2099-07-14T08:18:34.125Z'],
+])('edits the audience without resending the expiry on %s', async (_label, expiresAt) => {
+  const { requests } = await openPublicationEditor(expiresAt);
+  const anyone = await waitFor(
+    () => document.querySelectorAll<HTMLInputElement>('input[name="audience"]')[1],
+  );
+  click(anyone);
+  click(button('Save changes'));
+  const update = await waitFor(() =>
+    requests.find(({ method, path }) => method === 'PATCH' && path === publication),
+  );
+  expect(update.body).toEqual({ audience: 'anyone' });
+});
+
+it('sends a null expiry when the publisher clears the field', async () => {
+  const { requests } = await openPublicationEditor('2099-07-14T08:18:34.125Z');
+  const field = await waitFor(() =>
+    document.querySelector<HTMLInputElement>('input[type="datetime-local"]'),
+  );
+  typeInto(field, '');
+  click(button('Save changes'));
+  const update = await waitFor(() =>
+    requests.find(({ method, path }) => method === 'PATCH' && path === publication),
+  );
+  expect(update.body).toEqual({ audience: 'organization', expiresAt: null });
+});
+
 function stubBlobUrls() {
+  const create = vi.fn((blob: Blob) => `blob:http://localhost/${blob.type}`);
   vi.stubGlobal(
     'URL',
     class extends URL {
-      static override createObjectURL = vi.fn(() => 'blob:http://localhost/artifact-snapshot');
+      static override createObjectURL = create;
       static override revokeObjectURL = vi.fn();
     },
   );
+  return create;
 }
 
 it.each([
@@ -118,7 +172,44 @@ it.each([
   if (mediaType === 'text/html') {
     expect(preview.getAttribute('srcdoc')).toContain("default-src 'none'");
   }
+  expect(document.querySelector('a[download]')?.getAttribute('href')).toBe(
+    'blob:http://localhost/application/octet-stream',
+  );
   expect(hasText('Version 2')).toBe(true);
+});
+
+it('renders SVG in a sandbox and offers only a neutral download URL', async () => {
+  const create = stubBlobUrls();
+  await renderApp({
+    route: publicLink,
+    authenticated: false,
+    mock: { publishedArtifactMediaType: 'image/svg+xml' },
+  });
+  const image = await waitFor(() => document.querySelector('iframe[sandbox=""]'));
+  expect(image.getAttribute('srcdoc')).toContain('<svg');
+  expect(document.querySelector('a[download]')?.getAttribute('href')).toBe(
+    'blob:http://localhost/application/octet-stream',
+  );
+  expect(create.mock.calls.map(([blob]) => blob.type)).toEqual(['application/octet-stream']);
+});
+
+it('preserves the PDF preview type when content changes after reading metadata', async () => {
+  const create = stubBlobUrls();
+  await renderApp({
+    route: publicLink,
+    authenticated: false,
+    mock: { publishedArtifactMediaType: 'application/pdf' },
+    respond: ({ pathname }) =>
+      pathname === PUBLISHED_ARTIFACT_CONTENT_PATH
+        ? { status: 200, contentType: 'text/plain', body: 'The publication advanced.' }
+        : undefined,
+  });
+  const frame = await waitFor(() => document.querySelector('iframe'));
+  expect(frame.getAttribute('src')).toBe('blob:http://localhost/application/pdf');
+  expect(create.mock.calls.map(([blob]) => blob.type)).toEqual([
+    'application/octet-stream',
+    'application/pdf',
+  ]);
 });
 
 it('handles a missing publication and routes organization viewers through sign-in', async () => {

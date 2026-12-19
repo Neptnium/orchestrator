@@ -38,7 +38,13 @@ function persistToken(token: string | null) {
   }
 }
 
-type Asset = { url: string; text?: string; html?: string; truncated: boolean };
+type Asset = {
+  downloadUrl: string;
+  previewUrl?: string;
+  text?: string;
+  html?: string;
+  truncated: boolean;
+};
 
 function htmlArtifact(mediaType: string) {
   return mediaType === 'text/html' || mediaType === 'application/xhtml+xml';
@@ -56,20 +62,35 @@ function Content({
   const [asset, setAsset] = useState<Asset>();
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const html = htmlArtifact(artifact.mediaType);
-  const text = artifactAnchorKind(artifact.mediaType) === 'lines' && !html;
+  const { mediaType, name } = artifact;
+  const svg = mediaType === 'image/svg+xml';
+  const markup = htmlArtifact(mediaType) || svg;
+  const text = artifactAnchorKind(mediaType) === 'lines' && !markup;
+  const typedPreview =
+    !markup &&
+    (mediaType.startsWith('image/') ||
+      mediaType.startsWith('video/') ||
+      mediaType === 'application/pdf');
 
   useEffect(() => {
     const controller = new AbortController();
-    let url: string | undefined;
+    let downloadUrl: string | undefined;
+    let previewObjectUrl: string | undefined;
     void fetchPublishedContent(token, controller.signal)
       .then(async (blob) => {
         const excerpt = text ? await blob.slice(0, TEXT_PREVIEW_BYTES).text() : undefined;
-        const page = html ? HTML_FRAME_POLICY + (await blob.text()) : undefined;
+        const page = markup ? HTML_FRAME_POLICY + (await blob.text()) : undefined;
         if (controller.signal.aborted) return;
-        url = URL.createObjectURL(blob);
+        // A download can be opened as a navigation, where the download attribute
+        // does not protect same-origin blob URLs. Keep its MIME type inert.
+        downloadUrl = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
+        if (typedPreview) {
+          // A newer snapshot can be published between metadata and content reads.
+          previewObjectUrl = URL.createObjectURL(new Blob([blob], { type: mediaType }));
+        }
         setAsset({
-          url,
+          downloadUrl,
+          previewUrl: previewObjectUrl,
           text: excerpt,
           html: page,
           truncated: text && blob.size > TEXT_PREVIEW_BYTES,
@@ -82,9 +103,10 @@ function Content({
       });
     return () => {
       controller.abort();
-      if (url !== undefined) URL.revokeObjectURL(url);
+      if (downloadUrl !== undefined) URL.revokeObjectURL(downloadUrl);
+      if (previewObjectUrl !== undefined) URL.revokeObjectURL(previewObjectUrl);
     };
-  }, [token, text, html, attempt, onSignIn]);
+  }, [token, mediaType, text, markup, typedPreview, attempt, onSignIn]);
 
   if (error)
     return (
@@ -102,18 +124,17 @@ function Content({
       </div>
     );
   if (asset === undefined) return <Loading label="Loading artifact content" />;
-  const { mediaType, name } = artifact;
   return (
     <div className="grid gap-3">
-      {mediaType.startsWith('image/') && (
+      {mediaType.startsWith('image/') && !svg && (
         <img
           alt={name}
-          src={asset.url}
+          src={asset.previewUrl}
           className="mx-auto max-h-[75svh] max-w-full object-contain"
         />
       )}
       {mediaType.startsWith('video/') && (
-        <video src={asset.url} controls aria-label={name} className="max-h-[75svh] w-full" />
+        <video src={asset.previewUrl} controls aria-label={name} className="max-h-[75svh] w-full" />
       )}
       {asset.html !== undefined && (
         <iframe
@@ -126,7 +147,7 @@ function Content({
       )}
       {mediaType === 'application/pdf' && (
         <iframe
-          src={asset.url}
+          src={asset.previewUrl}
           title={name}
           referrerPolicy="no-referrer"
           className="h-[65svh] w-full rounded-card border border-line bg-surface"
@@ -139,7 +160,7 @@ function Content({
       )}
       {asset.truncated && <p className="text-meta text-ink-3">Showing the first 64 KiB.</p>}
       <a
-        href={asset.url}
+        href={asset.downloadUrl}
         download={name}
         className="hov inline-flex min-h-10 w-fit items-center rounded-control px-2.5 text-secondary"
       >
