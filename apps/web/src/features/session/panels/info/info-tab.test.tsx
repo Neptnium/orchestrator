@@ -794,3 +794,52 @@ describe('Info tab of a project-less chat', () => {
     expect(panel.querySelector('section[aria-label="Activity"]')).not.toBeNull();
   });
 });
+
+describe('Instructions section', () => {
+  async function instructions(): Promise<HTMLElement> {
+    const panel = await infoPanel();
+    return waitFor(() =>
+      panel.querySelector<HTMLElement>('section[aria-label="Instructions"] details') !== null
+        ? section(panel, 'Instructions')
+        : null,
+    );
+  }
+
+  it('lists what the agent received beyond the built-in instructions, read-only', async () => {
+    await renderApp({ route: INFO_ROUTE });
+    const part = await instructions();
+    const parts = [...part.querySelectorAll('details > summary')].map((summary) =>
+      summary.textContent.trim(),
+    );
+    expect(parts).toEqual([
+      'Built-in instructions',
+      'Organization instructions',
+      'Organization context',
+      'Project memory',
+    ]);
+    expect(
+      hasText('Run `pnpm lint` before every commit.', part) || hasText('pnpm lint', part),
+    ).toBe(true);
+    expect(hasText('lua test/test.lua', part)).toBe(true);
+    expect(part.querySelector('textarea, input, [contenteditable="true"]')).toBeNull();
+  });
+
+  it('says which parts the reader may not see, and which the agent did not get', async () => {
+    await renderApp({
+      route: INFO_ROUTE,
+      mock: {
+        sessionInstructions: {
+          role: 'worker',
+          organization: null,
+          context: '',
+          memory: null,
+          hidden: ['organization', 'memory'],
+        },
+      },
+    });
+    const part = await instructions();
+    expect(hasText('Only organization admins can read these.', part)).toBe(true);
+    expect(hasText('Only project members can read it.', part)).toBe(true);
+    expect(hasText('This session received none.', part)).toBe(true);
+  });
+});

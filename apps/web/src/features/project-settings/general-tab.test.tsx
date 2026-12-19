@@ -361,7 +361,7 @@ describe('General tab', () => {
     const dialog = settingsDialog()!;
     expect(hasText('Workers cannot merge their pull requests.', dialog)).toBe(true);
     expect(() => settingSwitch('Require an approved review')).toThrow();
-    const auto = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+    const auto = [...dialog.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
       (tab) => tab.textContent === 'Auto',
     )!;
     click(auto);

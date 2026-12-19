@@ -52,6 +52,39 @@ describe('segmented control as a radio group', () => {
   });
 });
 
+describe('radio group keyboard pattern', () => {
+  it('keeps one Tab stop on the checked radio, and arrows move focus and the choice', async () => {
+    render(
+      <>
+        <button type="button">Before</button>
+        <Choice />
+        <button type="button">After</button>
+      </>,
+    );
+    const radios = () => [...document.querySelectorAll<HTMLElement>('[role="radio"]')];
+    // Tab enters on the checked radio and leaves after it: the others are out of the Tab order.
+    expect(radios().map((radio) => radio.tabIndex)).toEqual([-1, 0, -1]);
+    const tabbable = [...document.querySelectorAll<HTMLElement>('button')].filter(
+      (element) => element.tabIndex >= 0,
+    );
+    expect(tabbable.map((element) => element.textContent)).toEqual(['Before', 'Review', 'After']);
+    radios()[1]!.focus();
+    await act(async () => {
+      press(radios()[1]!, 'ArrowLeft');
+      await settle();
+    });
+    expect(document.activeElement?.textContent).toBe('Off');
+    expect(radios().map((radio) => radio.tabIndex)).toEqual([0, -1, -1]);
+    await act(async () => {
+      press(radios()[0]!, 'ArrowLeft');
+      await settle();
+    });
+    // Arrows wrap around, as in a native radio group.
+    expect(document.activeElement?.textContent).toBe('Automatic');
+    expect(radios()[2]!.getAttribute('aria-checked')).toBe('true');
+  });
+});
+
 describe('settings that pick one value', () => {
   it('draws Agent memory as a radio group', async () => {
     await renderApp({ route: `/?settings=${project.id}&settingsTab=memory` });

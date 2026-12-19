@@ -6,6 +6,7 @@ import {
   ORGANIZATION_CONTEXT_ROUTE,
   RUNNER_CONTEXT_ROUTE,
 } from './context.js';
+import { SESSION_INSTRUCTIONS_ROUTE } from './session-instructions.js';
 import {
   MEMORY_ROUTE,
   ORGANIZATION_MEMORY_POLICY_ROUTE,
@@ -2247,6 +2248,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('PUT', PROJECT_MEMORY_SETTINGS_ROUTE, 'project', 'project.settings.edit', 'new'),
   route('GET', ORGANIZATION_MEMORY_POLICY_ROUTE, 'organization', 'organization.read', 'new'),
   route('GET', ORGANIZATION_CONTEXT_ROUTE, 'organization', 'organization.context.read', 'new'),
+  route('GET', SESSION_INSTRUCTIONS_ROUTE, 'session', 'session.read', 'new'),
   route('POST', ORGANIZATION_CONTEXT_ROUTE, 'organization', 'organization.context.manage', 'new'),
   route('GET', CONTEXT_DOCUMENT_ROUTE, 'organization', 'organization.context.read', 'new'),
   route('PUT', CONTEXT_DOCUMENT_ROUTE, 'organization', 'organization.context.manage', 'new'),

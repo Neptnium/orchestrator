@@ -11,6 +11,7 @@ import { AutomationControls } from './AutomationControls';
 import { CommitsRow } from './CommitsRow';
 import type { InfoLayout } from './layout';
 import { PeopleSection } from './PeopleSection';
+import { InstructionsSection } from './InstructionsSection';
 import { IssueSection } from './IssueSection';
 import { PullRequestSection } from './PullRequestSection';
 import { SessionSection } from './SessionSection';
@@ -80,6 +81,7 @@ export function InfoTab({ sessionId }: SidePanelTabProps) {
           pullRequestUrl={detail?.url ?? session.pullRequest?.url ?? null}
         />
         <PeopleSection session={session} />
+        <InstructionsSection session={session} />
         <SessionSection session={session} />
       </div>
       {layout === 'inline' && <AccountFooter session={session} events={events} />}
