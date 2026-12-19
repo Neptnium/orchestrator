@@ -1,6 +1,8 @@
 import type { TaskSyncItem, TaskSyncOverview, TaskSyncRule } from '@app/protocol';
+import type { MockApiOptions } from '../contracts.ts';
+import { organizationAccount } from '../organizations/data.ts';
 import { FIXTURE_NOW, fixtureId, fixtureTime } from '../shared/ids.ts';
-import { project } from '../shared/project.ts';
+import { project, projectRecord } from '../shared/project.ts';
 
 const OWNER = fixtureId(1, 1);
 const ISSUES = 'https://github.com/northwind/payments-api/issues';
@@ -139,3 +141,15 @@ export const taskSyncOverview: TaskSyncOverview = {
   rules: taskSyncRules,
   items: taskSyncItems,
 };
+
+const admin = organizationAccount('admin');
+
+/**
+ * Mock options of an organization admin whose organization owns the fixture
+ * project: the sidebar shows the Factory group (Jobs, Task Sync) and the page
+ * lists the project.
+ */
+export const taskSyncMock = {
+  organizationAccount: admin,
+  sampleProject: { ...projectRecord(), organizationId: admin.currentOrganization?.id },
+} satisfies Partial<MockApiOptions>;

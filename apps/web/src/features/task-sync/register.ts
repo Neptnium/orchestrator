@@ -1,5 +1,4 @@
 import type { FeatureRegistration } from '../../app/registration';
-import { FactoryRail, FactorySection } from './FactorySection';
 import { taskSyncRoute } from './routes';
 
 declare module '../../app/registration' {
@@ -8,9 +7,7 @@ declare module '../../app/registration' {
   }
 }
 
+/** Its sidebar row lives in the Factory group of `features/jobs` (JobsSidebar.tsx). */
 export default {
   shellRoutes: [{ route: taskSyncRoute, order: 90 }],
-  sidebarSections: [
-    { id: 'factory', Component: FactorySection, RailComponent: FactoryRail, order: 15 },
-  ],
 } satisfies FeatureRegistration;

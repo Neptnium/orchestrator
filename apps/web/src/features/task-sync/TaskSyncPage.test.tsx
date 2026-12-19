@@ -6,6 +6,7 @@ import { button, cleanup, click, focused, queryByRole } from '../../../test/dom'
 import { error, json } from '../../../test/fixtures/v2/responses';
 import { project } from '../../../test/fixtures/v2/shared/project';
 import {
+  taskSyncMock,
   taskSyncItems,
   taskSyncOverview,
   taskSyncRules,
@@ -26,11 +27,19 @@ const rulesPath = `${taskSyncPath(project.id)}/rules`;
 
 describe('Task Sync', () => {
   it('is in the Factory group and lists rules, synced issues and their errors', async () => {
-    await renderApp({ route: '/task-sync' });
+    await renderApp({
+      route: '/task-sync',
+      mock: taskSyncMock,
+    });
     await waitFor(() => hasText('Agent-ready bugs'));
-    const link = named('a', 'Task Sync');
-    expect(link?.getAttribute('aria-current')).toBe('page');
-    expect(named('h2', 'Factory')).not.toBeNull();
+    // The Task Sync row follows Jobs in the single Factory group.
+    const link = await waitFor(() => named('a', 'Task Sync'));
+    expect(link.getAttribute('aria-current')).toBe('page');
+    expect(
+      Array.from(link.closest('section')?.querySelectorAll('a') ?? []).map((a) =>
+        a.getAttribute('href'),
+      ),
+    ).toEqual(['/jobs', '/task-sync']);
     expect(hasText('GitHub issues with a rule’s label become worker sessions.')).toBe(true);
     expect(hasText('Paused')).toBe(true);
     expect(hasText('Permission denied:')).toBe(true);

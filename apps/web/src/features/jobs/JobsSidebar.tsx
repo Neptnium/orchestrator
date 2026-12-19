@@ -4,6 +4,7 @@ import { NAV_ITEM_ACTIVE_CLASSES, NAV_ITEM_CLASSES, RAIL_ITEM_CLASSES } from '..
 import { SidebarGroup } from '../../shell/SidebarGroup';
 import { Icon } from '../../ui/Icon';
 import { Tooltip } from '../../ui/Tooltip';
+import { TaskSyncNavItem, TaskSyncRailItem } from '../task-sync/TaskSyncNav';
 import { jobsSummaryQuery, useJobsOrganization } from './api';
 
 /**
@@ -26,7 +27,7 @@ function accessibleName(count: number | null): string {
 
 /**
  * The sidebar's "Factory" group: the Jobs row with the live count of running
- * and waiting jobs on its right, as in the reference design.
+ * and waiting jobs on its right, then Task Sync, as in the reference design.
  * @returns The group, or nothing for an account without an organization.
  */
 export function FactorySection() {
@@ -49,6 +50,7 @@ export function FactorySection() {
           </span>
         )}
       </Link>
+      <TaskSyncNavItem />
     </SidebarGroup>
   );
 }
@@ -63,18 +65,21 @@ export function FactoryRail() {
   if (organizationId === null) return null;
   const name = accessibleName(count);
   return (
-    <Tooltip content={name} placement="right-start">
-      {(tooltip) => (
-        <Link
-          to="/jobs"
-          {...tooltip}
-          aria-label={name}
-          className={RAIL_ITEM_CLASSES}
-          activeProps={{ className: NAV_ITEM_ACTIVE_CLASSES }}
-        >
-          <Icon name="list" />
-        </Link>
-      )}
-    </Tooltip>
+    <>
+      <Tooltip content={name} placement="right-start">
+        {(tooltip) => (
+          <Link
+            to="/jobs"
+            {...tooltip}
+            aria-label={name}
+            className={RAIL_ITEM_CLASSES}
+            activeProps={{ className: NAV_ITEM_ACTIVE_CLASSES }}
+          >
+            <Icon name="list" />
+          </Link>
+        )}
+      </Tooltip>
+      <TaskSyncRailItem />
+    </>
   );
 }

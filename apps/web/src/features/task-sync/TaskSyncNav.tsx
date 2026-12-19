@@ -1,6 +1,5 @@
 import { linkOptions } from '@tanstack/react-router';
 import { NavItem } from '../../shell/NavItem';
-import { SidebarGroup } from '../../shell/SidebarGroup';
 import type { SidebarNavItem } from '../../shell/extensions';
 import { featureUnavailable } from '../automations/api';
 import { useProjects } from '../projects/queries';
@@ -23,23 +22,19 @@ function useHasProjects() {
 }
 
 /**
- * The sidebar's "Factory" group: where work reaches agents by itself.
- * @returns The group with its Task Sync link, or nothing without projects.
+ * The Task Sync row of the sidebar's Factory group (after Jobs).
+ * @returns The link, or nothing without the projects API.
  */
-export function FactorySection() {
+export function TaskSyncNavItem() {
   if (!useHasProjects()) return null;
-  return (
-    <SidebarGroup id="factory" title="Factory">
-      <NavItem item={taskSync} />
-    </SidebarGroup>
-  );
+  return <NavItem item={taskSync} />;
 }
 
 /**
- * The Factory group in the collapsed desktop rail: its icon link.
- * @returns The rail link.
+ * The Task Sync entry of the Factory group in the collapsed desktop rail.
+ * @returns The icon link, or nothing without the projects API.
  */
-export function FactoryRail() {
+export function TaskSyncRailItem() {
   if (!useHasProjects()) return null;
   return <NavItem item={taskSync} collapsed />;
 }
