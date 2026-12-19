@@ -5,7 +5,6 @@ import {
 } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
 import { Button } from '../../ui/Button';
-import { Icon } from '../../ui/Icon';
 import { openCreateProject } from '../projects/project-dialogs';
 import { useDismissOnboarding, useOnboardingReadiness } from './queries';
 
@@ -62,7 +61,18 @@ export function FirstTaskFunnel({ onDismiss }: { onDismiss: () => void }) {
   const dismiss = useDismissOnboarding(onDismiss);
   const data = readiness.data;
   if (data?.dismissed) return null;
-  const current = orderedSteps.find((id) => data?.steps[id].status !== 'done');
+  const repository = data?.steps.repository;
+  const repositoryHint =
+    data?.steps.project.status === 'done' &&
+    repository?.status === 'blocked' &&
+    repository.action === undefined
+      ? repository.reason
+      : undefined;
+  const remaining = orderedSteps.filter(
+    (id) =>
+      data?.steps[id].status !== 'done' && (id !== 'repository' || repositoryHint === undefined),
+  );
+  const current = remaining[0];
   if (current === undefined) return null;
 
   return (
@@ -71,7 +81,7 @@ export function FirstTaskFunnel({ onDismiss }: { onDismiss: () => void }) {
       className="mb-5 rounded-xl border border-line-strong bg-surface px-5 py-4 mobile:px-4"
     >
       <h2 id="first-task-title" className="m-0 text-base font-semibold">
-        Start your first task
+        {data?.steps.task.status === 'done' ? 'Finish setup' : 'Start your first task'}
       </h2>
       {data === undefined ? (
         readiness.isError ? (
@@ -89,7 +99,7 @@ export function FirstTaskFunnel({ onDismiss }: { onDismiss: () => void }) {
       ) : (
         <>
           <ol className="mt-4 mb-0 list-none space-y-3 p-0" aria-label="Setup steps">
-            {orderedSteps.map((id) => {
+            {remaining.map((id) => {
               const step = data.steps[id];
               const active = id === current;
               return (
@@ -106,17 +116,12 @@ export function FirstTaskFunnel({ onDismiss }: { onDismiss: () => void }) {
                         : 'mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border border-line-strong text-ink-3'
                     }
                   >
-                    {step.status === 'done' ? (
-                      <Icon name="check" size={12} />
-                    ) : (
-                      <span className={active ? 'size-1.5 rounded-full bg-ink' : undefined} />
-                    )}
+                    {active && <span className="size-1.5 rounded-full bg-ink" />}
                   </span>
                   <div className="min-w-0 flex-1">
                     <span className={active ? 'font-medium text-ink' : 'text-ink-3'}>
                       {labels[id]}
                     </span>
-                    {step.status === 'done' && <span className="sr-only"> (complete)</span>}
                     {active && step.status === 'blocked' && (
                       <p className="mt-0.5 mb-0 text-secondary break-words text-ink-3">
                         {step.reason}
@@ -127,6 +132,9 @@ export function FirstTaskFunnel({ onDismiss }: { onDismiss: () => void }) {
               );
             })}
           </ol>
+          {current === 'task' && repositoryHint !== undefined && (
+            <p className="mt-3 mb-0 text-secondary text-ink-3">{repositoryHint}</p>
+          )}
           {dismiss.isError && (
             <p role="alert" className="mt-3 mb-0 text-secondary">
               Could not save your preference. Try again.
