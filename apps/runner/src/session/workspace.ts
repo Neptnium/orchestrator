@@ -1,12 +1,53 @@
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { GitCredentialError } from '@app/protocol';
 import { GitCommandError, runGit } from '../git/git-command.js';
 import { commitOf, DEFAULT_GIT_IDENTITY } from '../git/repository.js';
+import type { Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 
 /** Maximum duration of a `git clone`. */
 export const CLONE_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** Waits before each retry of a clone that failed on the network: two retries. */
+export const CLONE_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000];
+
+/**
+ * Network failures a later attempt can get past: DNS, a dropped or refused
+ * connection, a TLS session cut short, a 5xx from the host. Matched against
+ * git's standard error.
+ */
+const TRANSIENT_CLONE_FAILURE =
+  /Could not resolve host|Connection (?:reset|refused|timed out)|Operation timed out|Failed to connect|early EOF|unexpected disconnect|remote end hung up unexpectedly|RPC failed; curl \d+|SSL_ERROR_SYSCALL|TLS connection was non-properly terminated|gnutls_handshake\(\) failed|The requested URL returned error: 5\d\d/;
+
+/**
+ * Failures a retry cannot fix, checked first: a certificate the runner does
+ * not trust, refused or missing credentials, a repository that is not there.
+ */
+const PERMANENT_CLONE_FAILURE =
+  /certificate|not found|Authentication failed|could not read (?:Username|Password)|returned error: 4\d\d|HTTP 4\d\d/i;
+
+/**
+ * Tells whether a failed clone may succeed if tried again.
+ *
+ * @param error - What the clone threw.
+ * @returns The matched network failure (no URL), or null when it is not one.
+ */
+export function transientCloneFailure(error: unknown): string | null {
+  if (!(error instanceof GitCommandError) || PERMANENT_CLONE_FAILURE.test(error.message)) {
+    return null;
+  }
+  return TRANSIENT_CLONE_FAILURE.exec(error.message)?.[0] ?? null;
+}
+
+/** How {@link cloneRepository} retries a clone that failed on the network. */
+export interface CloneRetryOptions {
+  /** Receives one line per retry (attempt number and the failure, never the URL). */
+  log?: Pick<Logger, 'warn'>;
+  /** Waits before each retry; {@link CLONE_RETRY_DELAYS_MS} by default. */
+  delaysMs?: readonly number[];
+}
 
 /**
  * Returns the shared workspace directory of a sandbox.
@@ -112,8 +153,12 @@ export function cloneFailureMessage(
  * @param signal - Aborts the clone (session closed, runner stopping).
  * @param config - Git configuration for the clone command.
  * @param branch - Explicit branch to clone when the snapshot has a fixed default.
+ * @param retry - Logger and waits of the retries after a network failure
+ *   ({@link transientCloneFailure}); never after a certificate, credential or
+ *   not-found failure.
  * @returns The commit of `HEAD`, or null for a repository without commits.
- * @throws GitCommandError when git fails or times out.
+ * @throws GitCommandError when git fails or times out (after the retries of
+ *   a network failure); the signal's reason when aborted during a wait.
  */
 export async function cloneRepository(
   repoUrl: string,
@@ -121,28 +166,48 @@ export async function cloneRepository(
   signal: AbortSignal,
   config: readonly (readonly [string, string])[] = [],
   branch?: string,
+  retry: CloneRetryOptions = {},
 ): Promise<string | null> {
   if (!(await isNonEmptyDir(target))) {
     const partial = partialCloneDir(target);
-    await rm(partial, { recursive: true, force: true });
-    await runGit(
-      [
-        'clone',
-        '--quiet',
-        '--depth',
-        '1',
-        ...(branch === undefined ? [] : [`--branch=${branch}`]),
-        '--',
-        repoUrl,
-        partial,
-      ],
-      {
-        cwd: dirname(target),
-        signal,
-        timeoutMs: CLONE_TIMEOUT_MS,
-        config,
-      },
-    );
+    const delays = retry.delaysMs ?? CLONE_RETRY_DELAYS_MS;
+    // A network failure (the host, DNS, a proxy under load) gets two more tries;
+    // anything else, or an abort, fails at once.
+    for (let attempt = 1; ; attempt++) {
+      await rm(partial, { recursive: true, force: true });
+      try {
+        await runGit(
+          [
+            'clone',
+            '--quiet',
+            '--depth',
+            '1',
+            ...(branch === undefined ? [] : [`--branch=${branch}`]),
+            '--',
+            repoUrl,
+            partial,
+          ],
+          {
+            cwd: dirname(target),
+            signal,
+            timeoutMs: CLONE_TIMEOUT_MS,
+            config,
+          },
+        );
+        break;
+      } catch (error) {
+        const reason = transientCloneFailure(error);
+        const wait = delays[attempt - 1];
+        if (reason === null || wait === undefined || signal.aborted) throw error;
+        retry.log?.warn('Clone failed on the network, retrying', {
+          attempt: attempt + 1,
+          attempts: delays.length + 1,
+          reason,
+          waitMs: wait,
+        });
+        await delay(wait, undefined, { signal });
+      }
+    }
     // Replaces an empty target directory, if any.
     await rename(partial, target);
   }
