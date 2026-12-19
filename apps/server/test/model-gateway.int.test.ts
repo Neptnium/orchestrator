@@ -1346,7 +1346,9 @@ describe('regional model routing', () => {
     await configure({ ...defaults, anthropic: route });
     const project = await createProject(test.api);
     const organizationId = project.organizationId ?? '';
-    const { token } = await gatewaySession('claude-code', CAPABILITIES, project.id);
+    const { session, token } = await gatewaySession('claude-code', CAPABILITIES, project.id);
+    const prompt = () =>
+      test.api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'Continue' });
     // The session's saved key is over its daily limit.
     const limited = await test.api.request(
       'PUT',
@@ -1373,9 +1375,12 @@ describe('regional model routing', () => {
       429,
       'budget_exhausted',
     );
+    expect((await prompt()).status).toBe(429);
 
     // The route now bills an operator credential: the saved key's limit no longer applies.
     await configure({ ...defaults, anthropic: { ...route, credentialAlias: 'EXAMPLE' } });
+    // Prompt admission (and the runner's, which shares it) follows the route too.
+    expect((await prompt()).status).toBe(202);
     const accepted = await gateway('/anthropic/v1/messages', token, body);
     expect(accepted.status).toBe(200);
     await accepted.text();

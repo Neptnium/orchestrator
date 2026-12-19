@@ -1,5 +1,8 @@
 import {
+  type AgentDriverId,
+  AgentDriverIdSchema,
   type BudgetRates,
+  MODEL_GATEWAY_API_OF_DRIVER,
   type BudgetScope,
   type PolicyLayers,
   type SandboxStatus,
@@ -12,6 +15,7 @@ import { type RawBuilder, sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
 import type { DbOrTx, Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
+import { readModelRouting } from '../model-gateway/model-routing-settings.js';
 import { addUsageFact } from '../usage/usage-facts.js';
 
 /** The persisted tenant, project and payer for one session's usage. */
@@ -19,8 +23,17 @@ export interface BudgetSubject {
   organizationId: string | null;
   projectId: string | null;
   userId: string;
-  /** Agent account the next turn bills; when undefined, read from `sessionId`. */
+  /**
+   * Agent account the next turn bills; when undefined, read from `sessionId`.
+   * The gateway passes the account of the credential it resolved.
+   */
   accountId?: string | null;
+  /**
+   * True when `accountId` is the session's saved selection (from
+   * {@link budgetSubject}): enforcement then checks whether the active model
+   * route still bills it.
+   */
+  accountFromSelection?: boolean;
   /** Session whose account selection names the billed agent account. */
   sessionId?: string;
   /**
@@ -74,6 +87,7 @@ export async function budgetSubject(
         ...subject,
         sessionId,
         accountId,
+        accountFromSelection: true,
         accountOrganizationId: await keyOrganization(db, accountId),
       };
     });
@@ -96,6 +110,50 @@ export async function keyOrganization(
     .where('id', '=', accountId)
     .executeTakeFirst();
   return account?.user_id === null ? (account.organization_id ?? null) : null;
+}
+
+/**
+ * Names the agent account a session's next turn bills.
+ *
+ * @remarks
+ * The saved selection (the `agent_account_turn_usage` rule). A subscription
+ * account is billed directly. An API key account is billed through the model
+ * gateway, only while the active route uses the built-in vendor upstream with
+ * the agent's key: a route to an operator credential (a credential alias, a
+ * cloud provider) bills the server, as the gateway's own check does.
+ *
+ * @param db - Connection or transaction.
+ * @param subject - Payer, with the session and its project organization.
+ * @returns The billed account, or null for the server's credentials.
+ */
+async function billedAccount(db: DbOrTx, subject: BudgetSubject): Promise<string | null> {
+  if (subject.sessionId === undefined) return subject.accountId ?? null;
+  const session = await db
+    .selectFrom('sessions as s')
+    .leftJoin('agent_accounts as a', 'a.id', 's.agent_account_id')
+    .select([
+      's.agent_account_id',
+      's.agent_account_selected_by',
+      's.owner_id',
+      's.driver',
+      'a.kind',
+      'a.provider',
+    ])
+    .where('s.id', '=', subject.sessionId)
+    .executeTakeFirst();
+  if (session === undefined) return null;
+  const saved = turnAccountId(session);
+  if (saved === null || session.kind !== 'api_key') return saved;
+  const api =
+    session.provider ??
+    (AgentDriverIdSchema.safeParse(session.driver).success
+      ? MODEL_GATEWAY_API_OF_DRIVER[session.driver as AgentDriverId]
+      : null);
+  if (api === null) return saved;
+  const { upstream } = (await readModelRouting(db, subject.organizationId)).select(api);
+  return upstream === null || ('baseUrl' in upstream && upstream.credentialAlias === undefined)
+    ? saved
+    : null;
 }
 
 /** Where a subject's limits are read: the organization and the billed account. */
@@ -128,16 +186,10 @@ export async function budgetTenant(
 ): Promise<BudgetTenant | null> {
   let accountId = subject.accountId;
   let accountOrganizationId = subject.accountOrganizationId;
-  if (accountId === undefined) {
-    const session =
-      subject.sessionId === undefined
-        ? undefined
-        : await db
-            .selectFrom('sessions')
-            .select(['agent_account_id', 'agent_account_selected_by', 'owner_id'])
-            .where('id', '=', subject.sessionId)
-            .executeTakeFirst();
-    accountId = session === undefined ? null : turnAccountId(session);
+  if (accountId === undefined || subject.accountFromSelection === true) {
+    const billed = await billedAccount(db, subject);
+    if (billed !== accountId) accountOrganizationId = undefined;
+    accountId = billed;
   }
   if (subject.organizationId !== null) {
     return { organizationId: subject.organizationId, accountId, accountOnly: false };
