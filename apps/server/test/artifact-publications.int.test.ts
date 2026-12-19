@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   artifactBlobKey,
   artifactContentDisposition,
@@ -8,6 +11,7 @@ import {
   ArtifactPublicationSecretSchema,
   PUBLISHED_ARTIFACT_CONTENT_PATH,
   PUBLISHED_ARTIFACT_PATH,
+  PUBLISHED_ARTIFACT_VIEW_PATH,
   type Me,
   type OrganizationRole,
 } from '@app/protocol';
@@ -15,6 +19,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { JsonLogger } from '../src/common/logger.js';
+import { PreviewOrigin } from '../src/preview/preview-origin.js';
 import { ApiClient } from './harness.js';
 import {
   createProject,
@@ -47,16 +52,24 @@ class RecordingLogger extends JsonLogger {
 
 let test: Awaited<ReturnType<typeof startSettingsServer>>;
 let organizationId: string;
+let webDist: string | undefined;
 beforeAll(async () => {
+  webDist = await mkdtemp(join(tmpdir(), 'orch-publication-web-'));
+  await writeFile(join(webDist, 'index.html'), '<!doctype html><title>Viewer test app</title>');
+
   test = await startSettingsServer(
-    { ORCH_TRUSTED_PROXIES: '127.0.0.1' },
+    { ORCH_TRUSTED_PROXIES: '127.0.0.1', ORCH_WEB_DIST: webDist },
     { logger: new RecordingLogger() },
   );
   const owner = await test.api.json<Me>('GET', '/api/auth/me');
   organizationId = owner.currentOrganization!.id;
 });
 afterAll(async () => {
-  await stopSettingsServer(test);
+  try {
+    await stopSettingsServer(test);
+  } finally {
+    if (webDist !== undefined) await rm(webDist, { recursive: true, force: true });
+  }
 });
 beforeEach(async () => {
   await test.db.deleteFrom('login_attempts').execute();
@@ -119,6 +132,34 @@ function readPublic(api: ApiClient, token: string, content = false, clientIp?: s
     },
   );
 }
+
+it('allows Blob media only on the exact publication viewer document route', async () => {
+  const anonymous = new ApiClient(test.server.url);
+  const frames = test.server.app.get(PreviewOrigin).frameSource;
+  const baseline = [
+    "default-src 'self'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "worker-src 'self'",
+  ].join('; ');
+  const viewer = await anonymous.request('GET', PUBLISHED_ARTIFACT_VIEW_PATH);
+  expect(viewer.status).toBe(200);
+  expect(await viewer.text()).toContain('Viewer test app');
+  expect(viewer.headers.get('content-security-policy')).toBe(
+    `${baseline}; img-src 'self' blob:; media-src 'self' blob:; frame-src 'self' ${frames} blob:`,
+  );
+
+  for (const appRoute of ['/', '/login', `${PUBLISHED_ARTIFACT_VIEW_PATH}-other`]) {
+    const response = await anonymous.request('GET', appRoute);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-security-policy')).toBe(
+      `${baseline}; frame-src 'self' ${frames}`,
+    );
+    await response.body?.cancel();
+  }
+});
 
 it('publishes versioned bytes, enforces audience and policy, rotates and revokes without disclosing credentials', async () => {
   const publisher = await account('member', 'Publisher');

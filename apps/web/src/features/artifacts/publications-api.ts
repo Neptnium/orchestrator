@@ -153,3 +153,15 @@ export function publicationUrl(token: string): string {
   url.hash = token;
   return url.href;
 }
+
+/** Full-document navigation applies the public viewer's response policy after sign-in. */
+export const publicationNavigation = {
+  /**
+   * Restores the fragment and reloads the viewer document.
+   * @param token - Publication bearer kept in this tab during sign-in.
+   */
+  reload(token: string): void {
+    window.history.replaceState(window.history.state, '', publicationUrl(token));
+    window.location.reload();
+  },
+};

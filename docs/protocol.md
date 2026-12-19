@@ -8429,7 +8429,9 @@ Revoked, expired, disabled and unknown links return the same `404`.
 Both endpoints share a rate limit per client address, using forwarded
 addresses only from configured trusted proxies. Responses disable
 caching, indexing and referrers. Blob downloads retain the artifact attachment
-and sandbox headers. The browser uses a neutral binary type for download
+and sandbox headers. Only the viewer document permits Blob URLs for images,
+media and frames. Its frames use Blob URLs only for PDF previews. HTML and SVG
+use an isolated sandbox. The browser uses a neutral binary type for download
 links and renders SVG previews with an opaque origin. A successful metadata
 GET counts one view. Content
 requests do not add another view. Create, update and revoke actions are

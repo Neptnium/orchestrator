@@ -2,6 +2,7 @@
 import {
   artifactPublicationsPath,
   PUBLISHED_ARTIFACT_CONTENT_PATH,
+  PUBLISHED_ARTIFACT_PATH,
   PUBLISHED_ARTIFACT_VIEW_PATH,
 } from '@app/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ import { button, cleanup, click } from '../../../test/dom';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { json } from '../../../test/fixtures/v2/responses';
 import { publicationFixture, publicationFixtureToken } from './fixtures';
+import { publicationNavigation } from './publications-api';
 
 const publicLink = `${PUBLISHED_ARTIFACT_VIEW_PATH}#${publicationFixtureToken}`;
 const collection = artifactPublicationsPath(publicationFixture.sessionId);
@@ -159,6 +161,7 @@ it.each([
   ['text/plain', 'pre'],
   ['application/pdf', 'iframe'],
   ['text/html', 'iframe[sandbox=""]'],
+  ['application/xhtml+xml', 'iframe[sandbox=""]'],
   ['application/zip', 'a[download]'],
 ])('opens an anonymous %s snapshot with the appropriate viewer', async (mediaType, selector) => {
   stubBlobUrls();
@@ -169,9 +172,12 @@ it.each([
   });
   const preview = await waitFor(() => document.querySelector(selector));
   expect(preview).toBeTruthy();
-  if (mediaType === 'text/html') {
+  if (mediaType === 'text/html' || mediaType === 'application/xhtml+xml') {
     expect(preview.getAttribute('srcdoc')).toContain("default-src 'none'");
   }
+  expect(document.querySelectorAll('iframe[src^="blob:"]')).toHaveLength(
+    mediaType === 'application/pdf' ? 1 : 0,
+  );
   expect(document.querySelector('a[download]')?.getAttribute('href')).toBe(
     'blob:http://localhost/application/octet-stream',
   );
@@ -187,6 +193,7 @@ it('renders SVG in a sandbox and offers only a neutral download URL', async () =
   });
   const image = await waitFor(() => document.querySelector('iframe[sandbox=""]'));
   expect(image.getAttribute('srcdoc')).toContain('<svg');
+  expect(image.getAttribute('src')).toBeNull();
   expect(document.querySelector('a[download]')?.getAttribute('href')).toBe(
     'blob:http://localhost/application/octet-stream',
   );
@@ -221,6 +228,7 @@ it('handles a missing publication and routes organization viewers through sign-i
   await waitFor(() => hasText('Artifact unavailable'));
   cleanup();
   stubBlobUrls();
+  const reload = vi.spyOn(publicationNavigation, 'reload').mockImplementation(() => undefined);
   const app = await renderApp({
     route: publicLink,
     authenticated: false,
@@ -231,7 +239,11 @@ it('handles a missing publication and routes organization viewers through sign-i
   typeInto(await waitFor(() => field<HTMLInputElement>('Email')), 'you@example.com');
   typeInto(await waitFor(() => field<HTMLInputElement>('Password')), 'test-password');
   click(button('Log in'));
-  await waitFor(() => app.router.state.location.pathname === PUBLISHED_ARTIFACT_VIEW_PATH);
+  await waitFor(() => reload.mock.calls.length === 1);
+  expect(reload).toHaveBeenCalledWith(publicationFixtureToken);
+  expect(app.requests.filter(({ path }) => path === PUBLISHED_ARTIFACT_PATH)).toHaveLength(1);
+  cleanup();
+  await renderApp({ route: publicLink, mock: { publishedArtifactState: 'organization' } });
   await waitFor(() => hasText('Version 2'));
 });
 

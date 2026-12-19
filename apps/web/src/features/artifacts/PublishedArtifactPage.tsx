@@ -14,6 +14,7 @@ import { Loading } from '../automations/PageLayout';
 import {
   fetchPublishedArtifact,
   fetchPublishedContent,
+  publicationNavigation,
   PublicationSignInRequired,
 } from './publications-api';
 
@@ -175,14 +176,14 @@ function Content({
  * @returns Public artifact viewer.
  */
 export function PublishedArtifactPage() {
-  const navigate = useNavigate();
   const hash = useRouterState({ select: (state) => state.location.hash });
   const fromLink = hash.replace(/^#/, '');
   const [fromSignIn] = useState(savedToken);
   const token = ArtifactPublicationTokenSchema.safeParse(fromLink || fromSignIn).data;
+  const restoring = fromLink === '' && token !== undefined;
   const query = useQuery({
     queryKey: ['published-artifact', token],
-    enabled: token !== undefined,
+    enabled: token !== undefined && !restoring,
     queryFn: ({ signal }) => fetchPublishedArtifact(token ?? '', signal),
     retry: false,
     gcTime: 0,
@@ -191,14 +192,10 @@ export function PublishedArtifactPage() {
   const signIn = useSignIn(token);
 
   useEffect(() => {
-    if (query.error instanceof PublicationSignInRequired) signIn();
-    else if (query.isSuccess || query.error instanceof ApiRequestError) {
-      persistToken(null);
-      if (query.isSuccess && fromLink === '' && token !== undefined) {
-        void navigate({ to: PUBLISHED_ARTIFACT_VIEW_PATH, hash: token, replace: true });
-      }
-    }
-  }, [fromLink, navigate, query.error, query.isSuccess, signIn, token]);
+    if (restoring) publicationNavigation.reload(token);
+    else if (query.error instanceof PublicationSignInRequired) signIn();
+    else if (query.isSuccess || query.error instanceof ApiRequestError) persistToken(null);
+  }, [query.error, query.isSuccess, restoring, signIn, token]);
 
   useEffect(() => {
     if (query.data !== undefined) document.title = query.data.name;
