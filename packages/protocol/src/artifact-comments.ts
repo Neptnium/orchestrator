@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IdSchema, TimestampSchema } from './common.js';
+import { IdSchema, MAX_PROMPT_LENGTH, TimestampSchema } from './common.js';
 
 /** Length limit for a comment or an optional note to the agent. */
 export const MAX_ARTIFACT_COMMENT_LENGTH = 2_000;
@@ -121,8 +121,12 @@ export const UpdateArtifactThreadSchema = z.discriminatedUnion('operation', [
 /** A change to an existing artifact thread. */
 export type UpdateArtifactThread = z.infer<typeof UpdateArtifactThreadSchema>;
 
-/** An optional note to append when sending a thread. */
+/** Error returned when the proposed prompt differs from the current thread. */
+export const ARTIFACT_THREAD_CHANGED = 'artifact_thread_changed';
+
+/** The exact message approved by the sender and its optional note. */
 export const SendArtifactThreadSchema = z.object({
+  preview: z.string().min(1).max(MAX_PROMPT_LENGTH),
   note: z
     .string()
     .trim()

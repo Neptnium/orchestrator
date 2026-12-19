@@ -1,5 +1,6 @@
 import {
   artifactCommentsPath,
+  ARTIFACT_THREAD_CHANGED,
   CommandAcceptedSchema,
   formatArtifactThreadPrompt,
   MAX_ARTIFACT_COMMENT_LENGTH,
@@ -9,46 +10,67 @@ import {
 } from '@app/protocol';
 import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
-import { apiJson, errorMessage } from '../../lib/http';
+import { apiJson, ApiRequestError, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
 import { Modal } from '../../ui/Modal';
 import { Textarea } from '../../ui/Textarea';
 
 /**
  * Previews a thread as a session prompt and allows the sender to add context.
- * @param props - Artifact, thread and completion handlers.
+ * @param props - Artifact, thread, refresh and completion handlers.
  * @returns The send confirmation dialog.
  */
 export function SendThreadDialog({
   artifact,
   thread,
   onClose,
+  onRefresh,
   onSent,
 }: {
   artifact: Artifact;
   thread: ArtifactCommentThread;
   onClose: () => void;
+  onRefresh: () => Promise<ArtifactCommentThread>;
   onSent: () => void;
 }) {
   const [note, setNote] = useState('');
-  const text = formatArtifactThreadPrompt(artifact, thread, note);
+  const [snapshot, setSnapshot] = useState(thread);
+  const text = formatArtifactThreadPrompt(artifact, snapshot, note);
+  const hasComments = snapshot.comments.some((comment) => !comment.deleted);
   const tooLong = text.length > MAX_PROMPT_LENGTH;
   const send = useMutation({
-    mutationFn: () =>
+    mutationFn: (confirmation: { note: string; preview: string }) =>
       apiJson(
         'POST',
         `${artifactCommentsPath(artifact.id, thread.id)}/send`,
         CommandAcceptedSchema,
-        { note },
+        confirmation,
       ),
     onSuccess: onSent,
   });
+
+  const conflict =
+    send.error instanceof ApiRequestError &&
+    send.error.status === 409 &&
+    typeof send.error.body === 'object' &&
+    send.error.body !== null &&
+    'code' in send.error.body &&
+    send.error.body.code === ARTIFACT_THREAD_CHANGED;
+  const refresh = useMutation({
+    mutationFn: onRefresh,
+    onSuccess: (latest) => {
+      setSnapshot(latest);
+      send.reset();
+    },
+  });
+  const busy = send.isPending || refresh.isPending;
+  const canSend = !busy && !conflict && !tooLong && hasComments;
 
   return (
     <Modal
       open
       onClose={onClose}
-      dismissible={!send.isPending}
+      dismissible={!busy}
       showCloseButton={false}
       title="Send to agent"
       className="max-w-[520px]"
@@ -57,7 +79,7 @@ export function SendThreadDialog({
         className="grid gap-3"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!send.isPending && !tooLong) send.mutate();
+          if (canSend) send.mutate({ note, preview: text });
         }}
       >
         <p className="text-secondary text-ink-3">
@@ -82,16 +104,37 @@ export function SendThreadDialog({
             This thread is too long to send as one prompt.
           </p>
         )}
+        {!hasComments && (
+          <p role="status" className="text-secondary text-ink-2">
+            The thread has no comments to send.
+          </p>
+        )}
         {send.isError && (
           <p role="alert" className="text-secondary text-ink-2">
             {errorMessage(send.error)}
           </p>
         )}
+        {refresh.isError && (
+          <p role="alert" className="text-secondary text-ink-2">
+            {errorMessage(refresh.error)}
+          </p>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="secondary" touchTarget disabled={send.isPending} onClick={onClose}>
+          {conflict && (
+            <Button
+              touchTarget
+              disabled={busy}
+              onClick={() => {
+                refresh.mutate();
+              }}
+            >
+              {refresh.isPending ? 'Refreshing…' : 'Refresh preview'}
+            </Button>
+          )}
+          <Button variant="secondary" touchTarget disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" touchTarget disabled={send.isPending || tooLong}>
+          <Button type="submit" variant="primary" touchTarget disabled={!canSend}>
             {send.isPending ? 'Sending…' : 'Send to agent'}
           </Button>
         </div>

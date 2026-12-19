@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { artifactCommentsPath } from '@app/protocol';
+import { artifactCommentsPath, ARTIFACT_THREAD_CHANGED } from '@app/protocol';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, press, render } from '../../../test/dom';
 import { catalogArtifacts, triageComments } from '../../../test/fixtures/v2/artifacts/fixtures';
-import { error, noContent } from '../../../test/fixtures/v2/responses';
+import { error, json, noContent } from '../../../test/fixtures/v2/responses';
 import { SelectableImage } from './AnchorSelection';
 
 const route = '/artifact-catalog';
@@ -120,6 +120,7 @@ it('previews the note and version, preserves the dialog on failure, and queues o
   expect(message.textContent).toContain(`Version: ${triage.id}`);
   expect(message.textContent).toContain('Ada Lovelace: Could you include the timestamps');
   expect(message.textContent).toContain('Note from sender: Cross-check the source.');
+  const confirmation = { note: 'Cross-check the source.', preview: message.textContent };
   const confirm = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   click(confirm);
   await waitFor(() => dialog.querySelector('[role="alert"]'));
@@ -131,8 +132,65 @@ it('previews the note and version, preserves the dialog on failure, and queues o
     requests
       .filter(({ method, path }) => method === 'POST' && path === send)
       .map(({ body }) => body),
-  ).toEqual([{ note: 'Cross-check the source.' }, { note: 'Cross-check the source.' }]);
+  ).toEqual([confirmation, confirmation]);
   expect(document.activeElement).toBe(trigger);
+});
+
+it('refreshes a stale preview without sending until the sender confirms the new text', async () => {
+  const thread = triageComments.threads[0]!;
+  const sendPath = `${artifactCommentsPath(triage.id, thread.id)}/send`;
+  const revised = 'Use the corrected timestamps.';
+  const current = {
+    ...triageComments,
+    threads: [
+      {
+        ...thread,
+        comments: thread.comments.map((comment, index) =>
+          index === 0 ? { ...comment, body: revised } : comment,
+        ),
+      },
+    ],
+  };
+  let stale = false;
+  const { requests } = await renderApp({
+    route,
+    respond: ({ method, pathname }) => {
+      if (method === 'GET' && pathname === path && stale) return json(200, current);
+      if (method === 'POST' && pathname === sendPath && !stale) {
+        stale = true;
+        return json(409, { code: ARTIFACT_THREAD_CHANGED, message: 'The thread changed.' });
+      }
+      return undefined;
+    },
+  });
+  click(await waitFor(() => button('Preview triage.md')));
+  click(await waitFor(() => button('Send to agent')));
+  const preview = await waitFor(() =>
+    document.querySelector<HTMLElement>('pre[aria-label="Message preview"]'),
+  );
+  const dialog = preview.closest('[role="dialog"]')!;
+  const field = dialog.querySelector('textarea')!;
+  const confirm = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const note = 'Please address this feedback.';
+  typeInto(field, note);
+  const oldText = preview.textContent;
+  click(confirm);
+
+  const refresh = await waitFor(() => button('Refresh preview'));
+  expect(confirm.disabled).toBe(true);
+  expect(preview.textContent).toBe(oldText);
+  click(refresh);
+  await waitFor(() => preview.textContent.includes(revised));
+  expect(field.value).toBe(note);
+  const sends = () => requests.filter(({ method, path }) => method === 'POST' && path === sendPath);
+  expect(sends().map(({ body }) => body)).toEqual([{ note, preview: oldText }]);
+  const newText = preview.textContent;
+  click(confirm);
+  await waitFor(() => hasText('Queued in the session.'));
+  expect(sends().map(({ body }) => body)).toEqual([
+    { note, preview: oldText },
+    { note, preview: newText },
+  ]);
 });
 
 it('links an earlier thread to a newer version outside the current catalog results', async () => {

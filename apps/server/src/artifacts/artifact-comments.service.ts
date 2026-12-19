@@ -7,16 +7,19 @@ import {
 } from '@nestjs/common';
 import {
   artifactAnchorKind,
+  ARTIFACT_THREAD_CHANGED,
   formatArtifactThreadPrompt,
   PromptRequestSchema,
   type ArtifactComments,
   type ArtifactCommentThread,
   type CreateArtifactThreadSchema,
   type Me,
+  type SendArtifactThreadSchema,
   type UpdateArtifactThreadSchema,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import type { z } from 'zod';
+import { apiError } from '../common/api-error.js';
 import { parseInput } from '../common/validation.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import {
@@ -174,29 +177,39 @@ export class ArtifactCommentsService {
    * @param actor - Caller with session write access.
    * @param id - Artifact id.
    * @param threadId - Thread to send.
-   * @param note - Additional instructions to the agent.
+   * @param input - Approved message and optional instructions to the agent.
    * @returns The queued prompt acknowledgement.
    */
-  async send(actor: Me, id: string, threadId: string, note: string) {
-    const { artifact, thread } = await this.db.transaction().execute(async (tx) => {
+  async send(
+    actor: Me,
+    id: string,
+    threadId: string,
+    input: z.output<typeof SendArtifactThreadSchema>,
+  ) {
+    const { sessionId, text } = await this.db.transaction().execute(async (tx) => {
       const artifact = await this.artifact(tx, actor.id, id);
       const [thread] = await this.threads(tx, id, threadId);
       if (thread === undefined) throw new NotFoundException('Comment thread not found');
+      const text = formatArtifactThreadPrompt(
+        { id, name: artifact.name, createdAt: artifact.created_at.toISOString() },
+        thread,
+        input.note,
+      );
+      if (text !== input.preview) {
+        throw apiError(409, 'The thread changed. Refresh the preview before sending.', {
+          code: ARTIFACT_THREAD_CHANGED,
+        });
+      }
       if (thread.comments.every((comment) => comment.deleted)) {
         throw new BadRequestException('The thread has no comments to send');
       }
-      return { artifact, thread };
+      return { sessionId: artifact.session_id, text };
     });
-    const text = formatArtifactThreadPrompt(
-      { id, name: artifact.name, createdAt: artifact.created_at.toISOString() },
-      thread,
-      note,
-    );
     // The prompt service owns its transaction and locks the session. Release the
     // artifact lock first so session deletion can take its locks in the same order.
     const queued = await this.sessions.prompt(
       actor,
-      artifact.session_id,
+      sessionId,
       parseInput(PromptRequestSchema, { text }),
     );
     await this.db

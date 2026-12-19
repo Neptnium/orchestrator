@@ -85,7 +85,7 @@ export class ArtifactCommentsController {
    * @param actor - Caller.
    * @param id - Artifact id.
    * @param threadId - Thread id.
-   * @param body - Optional note.
+   * @param body - Approved message and optional note.
    * @returns The prompt acknowledgement.
    */
   @Post(':threadId/send')
@@ -96,12 +96,11 @@ export class ArtifactCommentsController {
     @Param('threadId') threadId: string,
     @Body() body: unknown,
   ) {
-    const { note } = parseInput(SendArtifactThreadSchema, body);
     return this.comments.send(
       actor,
       parseInput(IdSchema, id),
       parseInput(IdSchema, threadId),
-      note,
+      parseInput(SendArtifactThreadSchema, body),
     );
   }
 }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   ArtifactCommentsSchema,
   CommandAcceptedSchema,
+  formatArtifactThreadPrompt,
   artifactCommentsPath,
   type Me,
   type OrganizationRole,
@@ -194,8 +195,10 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
   ).toBe(404);
 
   const send = `${threadPath}/send`;
-  const note = { note: 'Please update the report.' };
-  const refused = await reader.api.request('POST', send, note);
+  const note = 'Please update the report.';
+  const version = { id: first.id, name: 'report.md', createdAt: firstTime };
+  const confirmation = { note, preview: formatArtifactThreadPrompt(version, reopened!, note) };
+  const refused = await reader.api.request('POST', send, confirmation);
   expect(refused.status).toBe(403);
   expect(await refused.json()).toMatchObject({ code: 'session_write_forbidden' });
   await test.db
@@ -203,7 +206,7 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
     .set({ status: 'stopping' })
     .where('id', '=', session.id)
     .execute();
-  const unavailable = await writer.api.request('POST', send, note);
+  const unavailable = await writer.api.request('POST', send, confirmation);
   const ordinary = await writer.api.request('POST', `${sessionPath}/prompts`, {
     text: 'Ordinary prompt',
   });
@@ -216,7 +219,26 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
     .set({ status: 'running' })
     .where('id', '=', session.id)
     .execute();
-  const queued = CommandAcceptedSchema.parse(await writer.api.json('POST', send, note, [202]));
+  // A watch-only reader revises their comment after the writer opens the preview.
+  const revised = { ...edit, body: 'Verify the totals against the source.' };
+  expect((await reader.api.request('PATCH', threadPath, revised)).status).toBe(204);
+  const stale = await writer.api.request('POST', send, confirmation);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ code: 'artifact_thread_changed' });
+  expect((await read(writer.api, path)).threads[0]!.sent).toBeNull();
+
+  const [refreshed] = (await read(writer.api, path)).threads;
+  const queued = CommandAcceptedSchema.parse(
+    await writer.api.json(
+      'POST',
+      send,
+      {
+        note,
+        preview: formatArtifactThreadPrompt(version, refreshed!, note),
+      },
+      [202],
+    ),
+  );
   const rows = await test.db
     .selectFrom('runner_commands')
     .select(['id', 'status', 'command'])
@@ -240,7 +262,7 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
           '> section three',
           '',
           'Comments:',
-          'Watch collaborator: Verify the totals.',
+          'Watch collaborator: Verify the totals against the source.',
           'Session owner: Also explain the rounding.',
           '',
           'Note from sender: Please update the report.',
@@ -269,7 +291,15 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
     (await test.api.request('PATCH', threadPath, { operation: 'delete', commentId: secondId }))
       .status,
   ).toBe(204);
-  expect((await writer.api.request('POST', send, note)).status).toBe(400);
+  const [empty] = (await read(writer.api, path)).threads;
+  expect(
+    (
+      await writer.api.request('POST', send, {
+        note,
+        preview: formatArtifactThreadPrompt(version, empty!, note),
+      })
+    ).status,
+  ).toBe(400);
   expect((await reader.api.request('POST', path, draft)).status).toBe(204);
   const secondThread = (await read(owner.api, path)).threads.find((row) => row.id !== thread!.id)!;
   expect(

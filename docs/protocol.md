@@ -8286,11 +8286,13 @@ retention remove the associated threads and comments.
   `commentId`, or a resolve or reopen operation. The `operation` field
   identifies the action.
 - `POST /api/artifacts/:id/comments/:threadId/send` accepts an optional
-  `note` and returns the ordinary prompt acknowledgement (`202`). The
-  server composes the prompt from the artifact's identity, anchor, live
-  comments with their authors, and the note. Session prompt access, queueing
-  and errors apply. A successful send records its time and sender on the
-  thread.
+  `note` and the sender's approved `preview`. It returns the ordinary prompt
+  acknowledgement (`202`). The server composes the prompt from the artifact's
+  identity, anchor, live comments with their authors, and the note. If that
+  text differs from `preview`, it returns `409 artifact_thread_changed` so
+  the sender can refresh and review the message again. Session prompt access,
+  queueing and errors apply. A successful send records its time and sender on
+  the thread.
 
 Account and organization exports include the caller’s own surviving comments
 on readable artifact versions in scope.

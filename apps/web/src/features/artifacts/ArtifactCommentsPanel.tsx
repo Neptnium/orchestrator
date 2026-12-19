@@ -177,6 +177,7 @@ function Thread({
   canSend,
   onLocate,
   refresh,
+  reloadThread,
 }: {
   thread: ArtifactCommentThread;
   artifact: Artifact;
@@ -185,6 +186,7 @@ function Thread({
   canSend: boolean;
   onLocate: (anchor: ArtifactAnchor) => void;
   refresh: () => Promise<void>;
+  reloadThread: (id: string) => Promise<ArtifactCommentThread>;
 }) {
   const [sending, setSending] = useState(false);
   const [replying, setReplying] = useState(false);
@@ -300,6 +302,7 @@ function Thread({
           onClose={() => {
             setSending(false);
           }}
+          onRefresh={() => reloadThread(thread.id)}
           onSent={() => {
             setSending(false);
             setSent(true);
@@ -338,12 +341,19 @@ export function ArtifactCommentsPanel({
   });
   const refresh = () => client.invalidateQueries({ queryKey });
 
+  async function reloadThread(id: string) {
+    const { data } = await query.refetch({ throwOnError: true });
+    const latest = data?.threads.find((thread) => thread.id === id);
+    if (latest === undefined) throw new Error('Comment thread not found.');
+    return latest;
+  }
+
   return (
     <section aria-label="Artifact comments" className="grid min-w-0 content-start gap-3">
       <h3 className="text-ui font-semibold">Comments</h3>
       {query.isPending ? (
         <Loading label="Loading comments" />
-      ) : query.isError ? (
+      ) : query.isLoadingError ? (
         <div className="text-secondary">
           <p role="alert">{errorMessage(query.error)}</p>
           <Button touchTarget onClick={() => void query.refetch()}>
@@ -378,6 +388,7 @@ export function ArtifactCommentsPanel({
                   canSend={query.data.canSend}
                   onLocate={onLocate}
                   refresh={refresh}
+                  reloadThread={reloadThread}
                 />
               ))}
             </ul>

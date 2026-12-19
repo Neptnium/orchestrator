@@ -1,5 +1,6 @@
 import {
   ARTIFACT_CATALOG_PATH,
+  ARTIFACT_THREAD_CHANGED,
   ArtifactCatalogPageSchema,
   ArtifactCatalogQuerySchema,
   ArtifactCommentsSchema,
@@ -99,6 +100,8 @@ declare module '../contracts.ts' {
     catalogStatus?: 'error';
     /** Comment data for the triage preview, or an error response. */
     artifactComments?: ArtifactComments | 'error';
+    /** Simulate a thread changing between preview and send. */
+    artifactSendStatus?: 'changed';
   }
 }
 
@@ -200,7 +203,13 @@ export default {
     {
       method: 'POST',
       path: /^\/api\/artifacts\/([^/]+)\/comments\/([^/]+)\/send$/,
-      respond: () => json(202, CommandAcceptedSchema.parse({ commandId: fixtureId(62, 95) })),
+      respond: (_request, options) =>
+        options.artifactSendStatus === 'changed'
+          ? json(409, {
+              code: ARTIFACT_THREAD_CHANGED,
+              message: 'The thread changed. Refresh the preview before sending.',
+            })
+          : json(202, CommandAcceptedSchema.parse({ commandId: fixtureId(62, 95) })),
     },
     {
       method: 'GET',

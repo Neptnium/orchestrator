@@ -44,6 +44,17 @@ export default [
         waitForAfter: 'pre[aria-label="Message preview"]',
       },
       {
+        name: 'artifact-comments-send-changed',
+        route: '/artifact-catalog',
+        mock: { artifactSendStatus: 'changed' },
+        clicks: [
+          'button[aria-label="Preview triage.md"]',
+          'button:text-is("Send to agent")',
+          '[role="dialog"]:has(pre[aria-label="Message preview"]) button[type="submit"]',
+        ],
+        waitForAfter: 'button:text-is("Refresh preview")',
+      },
+      {
         name: 'artifact-comments-image',
         route: '/artifact-catalog',
         clicks: ['button[aria-label="Preview radar-crop.webp"]'],
