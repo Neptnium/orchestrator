@@ -84,19 +84,16 @@ export async function assertAgentsAllowed(
 }
 
 /**
- * Refuses to start a queued turn of a session whose organization's kill
- * switch is on. Called by runner turn admission: the 409 makes the runner
- * keep the prompt queued and ask again, so lifting the switch lets it run.
- *
- * @param db - The caller's transaction.
- * @param sessionId - Session whose prompt would start.
- * @throws HttpException 409 with code {@link KILL_SWITCH_ERROR_CODE} while engaged.
+ * The organization of a session: its project's, or for a standalone chat the
+ * one it was started in.
+ * @param db - Connection or transaction.
+ * @param sessionId - Session.
+ * @returns The organization, or null.
  */
-export async function assertTurnAllowed(db: DbOrTx, sessionId: string): Promise<void> {
+async function sessionOrganization(db: DbOrTx, sessionId: string): Promise<string | null> {
   const owner = await db
     .selectFrom('sessions')
     .leftJoin('projects', 'projects.id', 'sessions.project_id')
-    // A standalone chat belongs to the organization it was started in.
     .select(
       sql<
         string | null
@@ -106,7 +103,43 @@ export async function assertTurnAllowed(db: DbOrTx, sessionId: string): Promise<
     )
     .where('sessions.id', '=', sessionId)
     .executeTakeFirst();
-  const killSwitch = await engagedKillSwitch(db, owner?.organization_id ?? null);
+  return owner?.organization_id ?? null;
+}
+
+/**
+ * Refuses to start a queued turn of a session whose organization's kill
+ * switch is on. Called by runner turn admission: the 409 makes the runner
+ * keep the prompt queued and ask again, so lifting the switch lets it run.
+ *
+ * @param db - The caller's transaction.
+ * @param sessionId - Session whose prompt would start.
+ * @throws HttpException 409 with code {@link KILL_SWITCH_ERROR_CODE} while engaged.
+ */
+export async function assertTurnAllowed(db: DbOrTx, sessionId: string): Promise<void> {
+  const killSwitch = await engagedKillSwitch(db, await sessionOrganization(db, sessionId));
+  if (killSwitch !== undefined) throw killSwitchRefusal(killSwitch, 409);
+}
+
+/**
+ * {@link assertTurnAllowed} in the transaction that queues a user's prompt,
+ * serialized with engaging and lifting the switch: it share-locks the
+ * organization they lock, so a prompt racing an engagement waits for it and
+ * is refused instead of being queued.
+ *
+ * @param tx - The transaction that inserts the prompt.
+ * @param sessionId - Session the prompt is for.
+ * @throws HttpException 409 with code {@link KILL_SWITCH_ERROR_CODE} while engaged.
+ */
+export async function assertTurnAllowedLocked(tx: Tx, sessionId: string): Promise<void> {
+  const organizationId = await sessionOrganization(tx, sessionId);
+  if (organizationId === null) return;
+  await tx
+    .selectFrom('organizations')
+    .select('id')
+    .where('id', '=', organizationId)
+    .forShare()
+    .execute();
+  const killSwitch = await engagedKillSwitch(tx, organizationId);
   if (killSwitch !== undefined) throw killSwitchRefusal(killSwitch, 409);
 }
 

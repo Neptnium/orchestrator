@@ -748,3 +748,51 @@ it('refuses a new prompt before accepting it while the switch is on, and takes i
     ).status,
   ).toBe(202);
 });
+
+it('refuses a prompt that races an engagement, with nothing queued', async () => {
+  const { session } = await readySession();
+  const prompts = async () =>
+    (
+      await test.db
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('session_id', '=', session.id)
+        .where('kind', '=', 'session.prompt')
+        .execute()
+    ).length;
+  const before = await prompts();
+  let sent: Promise<Response> = Promise.resolve(new Response());
+  // An engagement in progress: it holds the organization and has stored the
+  // switch, not committed yet, when the prompt arrives.
+  await test.db.transaction().execute(async (tx) => {
+    await tx
+      .selectFrom('organizations')
+      .select('id')
+      .where('id', '=', organization.id)
+      .forNoKeyUpdate()
+      .execute();
+    const values = {
+      engaged_at: new Date(),
+      engaged_by: owner.id,
+      engaged_by_name: owner.email,
+      reason: REASON,
+      lifted_at: null,
+      lifted_by: null,
+      lifted_by_name: null,
+      settled_at: null,
+    };
+    await tx
+      .insertInto('organization_kill_switches')
+      .values({ organization_id: organization.id, ...values })
+      .onConflict((conflict) => conflict.column('organization_id').doUpdateSet(values))
+      .execute();
+    sent = test.api.request('POST', `/api/sessions/${session.id}/prompts`, {
+      text: 'Racing the engagement',
+    });
+    await Promise.race([sent, someoneWaitsOnALock()]);
+  });
+  const answer = await sent;
+  expect(answer.status).toBe(409);
+  expect(await answer.json()).toMatchObject({ code: 'kill_switch_engaged' });
+  expect(await prompts()).toBe(before);
+});

@@ -4,7 +4,10 @@ import {
   sessionPeople,
   sessionPromptPeople,
 } from './session-collaborators/session-people.js';
-import { assertTurnAllowed } from '../kill-switch/kill-switch-admission.js';
+import {
+  assertTurnAllowed,
+  assertTurnAllowedLocked,
+} from '../kill-switch/kill-switch-admission.js';
 import type { SessionPeople, SessionPerson } from '@app/protocol';
 import {
   SANDBOX_TOKEN_REVOCATIONS,
@@ -1573,7 +1576,11 @@ export class SessionsService {
     const session = await this.requireAcceptingInput(actor, sessionId, true);
     // Refused before it is queued: a queued prompt would wake the sandbox into a refusal.
     await assertTurnAllowed(this.db, sessionId);
-    const requireComposer = (tx: Tx) => this.presence.requireComposer(tx, sessionId, actor.id);
+    const requireComposer = async (tx: Tx) => {
+      // Again where the prompt is inserted, serialized with an engagement.
+      await assertTurnAllowedLocked(tx, sessionId);
+      await this.presence.requireComposer(tx, sessionId, actor.id);
+    };
     if (attachmentIds.length === 0)
       return this.send(
         actor,
