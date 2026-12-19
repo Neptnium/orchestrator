@@ -18,7 +18,7 @@ import {
 } from '../../../test/fixtures/v2/organizations/data';
 import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
 import { json } from '../../../test/fixtures/v2/responses';
-import { memberTeams, richRoster, sampleGrants, syncedDirectory } from './fixtures';
+import { memberTeams, richRoster, sampleDetail, sampleGrants, syncedDirectory } from './fixtures';
 
 const members = '/settings/organization/members';
 
@@ -372,7 +372,7 @@ describe('remove from organization', () => {
     click(button(`Actions for ${sam.email}`));
     click(menuItem('Remove from organization'));
     await waitFor(() => hasText('Remove Sam from the organization?'));
-    expect(hasText('1 running session is stopped.')).toBe(true);
+    expect(hasText("1 is running in the organization's projects now.")).toBe(true);
     expect(hasText('Their account is deactivated: they can no longer sign in')).toBe(true);
     // Sam is managed by SCIM: only the identity provider can bring the account back.
     expect(hasText('Your identity provider (SCIM) can reactivate the account.')).toBe(true);
@@ -409,6 +409,69 @@ describe('remove from organization', () => {
     click(menuItem('Remove from organization'));
     await waitFor(() => hasText('Remove Lena from the organization?'));
     expect(hasText('It cannot be reactivated later: removal is final for now.')).toBe(true);
+  });
+
+  it('counts only active owners when offering removal', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me).map((person, index) =>
+      index === 1 ? { ...person, role: 'owner' as const, disabled: true } : person,
+    );
+    await renderApp({
+      route: members,
+      mock: { organizationAccount: me, organizationMembers: roster, organizationInvitations: [] },
+    });
+    await waitFor(() => hasText('omar@example.com'));
+    expect(named('button', `Actions for ${account.email}`)).toBeNull();
+    cleanup();
+    await renderApp({
+      route: `${members}/${account.id}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+    });
+    await waitFor(() => hasText('Retry failed webhooks'));
+    expect(named('button', 'Leave organization')).toBeNull();
+    expect(hasText('Assign another owner first')).toBe(true);
+  });
+
+  it('says that every active session stops, personal ones included', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        organizationInvitations: [],
+      },
+    });
+    await waitFor(() => hasText('lena@example.com'));
+    click(button('Actions for lena@example.com'));
+    click(menuItem('Remove from organization'));
+    await waitFor(() => hasText('Remove Lena from the organization?'));
+    expect(hasText('No session is running')).toBe(false);
+    expect(hasText('All their active sessions stop, personal ones included.')).toBe(true);
+  });
+
+  it('does not list owned projects from a partial project preview', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me);
+    const omar = roster[1]!;
+    const projects = Array.from({ length: 20 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      name: `shared-${String(index).padStart(2, '0')}`,
+      relation: 'member' as const,
+    }));
+    await renderApp({
+      route: `${members}/${omar.userId}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === organizationMembersPath(team.id, omar.userId)
+          ? json(200, { ...sampleDetail(omar), projects })
+          : undefined,
+    });
+    await waitFor(() => hasText('shared-00'));
+    click(button('Remove from organization'));
+    await waitFor(() => hasText('Remove Omar from the organization?'));
+    expect(hasText('They own no project.')).toBe(false);
+    expect(hasText('Projects they own move to you.')).toBe(true);
   });
 
   it('offers no removal of the last owner', async () => {

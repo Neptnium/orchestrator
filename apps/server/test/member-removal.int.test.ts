@@ -191,3 +191,21 @@ it('lets a member remove themselves and hands their projects to an owner', async
   expect(result.newOwnerId).not.toBe(account.id);
   expect((await api.request('GET', '/api/auth/me')).status).toBe(401);
 });
+
+it('keeps a transferred private project readable by its new owner', async () => {
+  const caller = await addAccount('member');
+  await test.db
+    .updateTable('users')
+    .set({ instance_admin: true })
+    .where('id', '=', caller.account.id)
+    .execute();
+  const target = await addAccount('admin');
+  const project = await createProject(target.api, { visibility: 'private' });
+  expect((await caller.api.request('GET', `/api/projects/${project.id}`)).status).toBe(404);
+
+  const response = await remove(caller.api, target.account.id);
+  expect(response.status).toBe(200);
+  const result = RemoveMemberResultSchema.parse(await response.json());
+  expect(result.newOwnerId).toBe(caller.account.id);
+  expect((await caller.api.request('GET', `/api/projects/${project.id}`)).status).toBe(200);
+});

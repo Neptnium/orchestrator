@@ -31,7 +31,8 @@ export interface RemovalDependencies {
  * organization (team memberships, direct project and session grants),
  * revokes the pending invitations they sent, and moves the projects they
  * own to the caller, or to the longest-standing other active owner when
- * members remove themselves. The membership row stays, with its role, as
+ * members remove themselves, with a direct project grant so private projects
+ * stay visible to their new owner. The membership row stays, with its role, as
  * for a SCIM-deactivated account; sessions, projects and personal agent
  * accounts are kept.
  *
@@ -141,6 +142,21 @@ export async function removeMemberIn(
           .where('owner_id', '=', userId)
           .returning(['id', 'name'])
           .execute();
+  // Ownership alone does not show a private project: grant it, as project creation does.
+  if (newOwnerId !== null && transferred.length > 0) {
+    await tx
+      .insertInto('project_members')
+      .values(
+        transferred.map((project) => ({
+          organization_id: organizationId,
+          project_id: project.id,
+          user_id: newOwnerId,
+          added_by: user.id,
+        })),
+      )
+      .onConflict((conflict) => conflict.columns(['project_id', 'user_id']).doNothing())
+      .execute();
+  }
   return {
     stoppedSessions,
     transferredProjects: transferred.map((project) => ({ id: project.id, name: project.name })),

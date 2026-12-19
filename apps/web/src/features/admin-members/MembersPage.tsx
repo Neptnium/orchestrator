@@ -375,7 +375,8 @@ function PeopleTable({
   const pages = Math.max(1, Math.ceil(rows.length / MEMBER_PAGE_SIZE));
   const current = Math.min(page, pages - 1);
   const visible = rows.slice(current * MEMBER_PAGE_SIZE, (current + 1) * MEMBER_PAGE_SIZE);
-  const ownerCount = members.filter((member) => member.role === 'owner').length;
+  // A deactivated owner keeps the role but cannot keep the organization owned.
+  const ownerCount = members.filter((member) => member.role === 'owner' && !member.disabled).length;
   const filter = (next: Partial<MemberFilters>) => {
     setFilters((previous) => ({ ...previous, ...next }));
     setPage(0);

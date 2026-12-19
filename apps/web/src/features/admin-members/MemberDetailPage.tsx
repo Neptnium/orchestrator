@@ -1,5 +1,6 @@
 import {
   BUDGETS_SETTINGS_PAGE_PATH,
+  MEMBER_DETAIL_LIMIT,
   ORGANIZATION_ROLES,
   mayRemoveMember,
   mayChangeRole,
@@ -131,7 +132,10 @@ function MemberDetailView({
     },
     onSettled: refresh,
   });
-  const ownerCount = (members.data ?? []).filter((person) => person.role === 'owner').length;
+  // A deactivated owner keeps the role but cannot keep the organization owned.
+  const ownerCount = (members.data ?? []).filter(
+    (person) => person.role === 'owner' && !person.disabled,
+  ).length;
   const locked = members.data !== undefined && wouldLeaveNoOwner(ownerCount, member.role, null);
   const canRemove = !member.disabled && !locked && mayRemoveMember(actor, member.role);
   const roles = ORGANIZATION_ROLES.filter(
@@ -397,9 +401,14 @@ function MemberDetailView({
         organizationId={organizationId}
         member={removing ? member : null}
         self={self}
-        ownedProjects={detail.projects
-          .filter((project) => project.relation === 'owner')
-          .map((project) => project.name)}
+        // The list is capped: when it may be partial, the dialog says projects move without listing them.
+        ownedProjects={
+          detail.projects.length >= MEMBER_DETAIL_LIMIT
+            ? undefined
+            : detail.projects
+                .filter((project) => project.relation === 'owner')
+                .map((project) => project.name)
+        }
         onClose={() => {
           setRemoving(false);
         }}

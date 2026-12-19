@@ -99,9 +99,12 @@ export function RemoveMemberDialog({
               : 'Their account is deactivated: they can no longer sign in, and their personal API tokens stop working.'}
           </li>
           <li>
-            {member.runningSessions === 0
-              ? 'No session is running.'
-              : `${member.runningSessions} running ${member.runningSessions === 1 ? 'session is' : 'sessions are'} stopped.`}
+            {/* The removal stops every active session the account owns; runningSessions only counts the organization's projects. */}
+            {self
+              ? 'All your active sessions stop, personal ones included.'
+              : 'All their active sessions stop, personal ones included.'}
+            {member.runningSessions > 0 &&
+              ` ${member.runningSessions} ${member.runningSessions === 1 ? 'is' : 'are'} running in the organization's projects now.`}
           </li>
           <li>{self ? 'Projects you own move to an owner.' : owned}</li>
           <li>
