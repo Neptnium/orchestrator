@@ -240,15 +240,13 @@ export async function searchSessionPeople(
     .executeTakeFirst();
   if (session === undefined) throw new NotFoundException('Session not found');
   if (!session.allowed) throw inviteForbidden();
-  return candidates(db, sessionId)
-    .select(['users.id', personName])
-    .where(
-      sql<boolean>`strpos(lower(coalesce(users.display_name, split_part(users.email, '@', 1))), lower(${search})) > 0 or ${search} = ''`,
-    )
-    .orderBy('name')
-    .orderBy('users.id')
-    .limit(30)
-    .execute();
+  let results = candidates(db, sessionId).select(['users.id', personName]);
+  if (search !== '') {
+    results = results.where(
+      sql<boolean>`strpos(lower(coalesce(users.display_name, split_part(users.email, '@', 1))), lower(${search})) > 0`,
+    );
+  }
+  return results.orderBy('name').orderBy('users.id').limit(30).execute();
 }
 
 /**
