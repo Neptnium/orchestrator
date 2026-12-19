@@ -32,13 +32,6 @@ export const KILL_SWITCH_GRACE_MS = 15_000;
 /** How many sandboxes the sweeps suspend at a time, across organizations. */
 export const KILL_SWITCH_SUSPEND_CONCURRENCY = 4;
 
-/**
- * Wake refusal reason of the sandboxes held at lift: they wait for someone
- * to resume them instead of waking for work queued while agents were stopped.
- */
-export const KILL_SWITCH_LIFTED_REASON =
-  'Agents were stopped by the kill switch. Open or prompt the session to resume.';
-
 /** How long after an interruption request the sweep sends another one to a turn still running. */
 const CANCEL_RETRY_SECONDS = 30;
 
@@ -284,7 +277,7 @@ export class KillSwitchService {
     organizationId: string,
     origin: AuditOrigin | null,
   ): Promise<KillSwitchState> {
-    const lift = await this.db.transaction().execute(async (tx) => {
+    const notified = await this.db.transaction().execute(async (tx) => {
       const organization = await this.lockOrganization(tx, organizationId);
       const engaged = await tx
         .selectFrom('organization_kill_switches')
@@ -292,10 +285,9 @@ export class KillSwitchService {
         .where('organization_id', '=', organizationId)
         .where('lifted_at', 'is', null)
         .executeTakeFirst();
-      if (engaged === undefined) return { notified: [], held: [] };
-      // Sandboxes locked before the switch row: an in-flight suspension
-      // locks its sandbox, then reads the switch row (see `stillEngaged`).
-      const held = await this.holdSuspended(tx, organizationId, engaged.engaged_at);
+      if (engaged === undefined) return [];
+      // In the lift's transaction: no wake can see the switch off without the holds.
+      const held = await this.holdSuspended(tx, organizationId);
       const lifted = await tx
         .updateTable('organization_kill_switches')
         .set({
@@ -307,7 +299,7 @@ export class KillSwitchService {
         .where('lifted_at', 'is', null)
         .returning(['engaged_at', 'lifted_at'])
         .executeTakeFirst();
-      if (lifted === undefined) return { notified: [], held: [] };
+      if (lifted === undefined) return [];
       await this.audit.recordIn(tx, {
         action: 'organization.kill_switch.lift',
         actor: userActor(user),
@@ -320,20 +312,18 @@ export class KillSwitchService {
             0,
             Math.round(((lifted.lifted_at?.getTime() ?? 0) - lifted.engaged_at.getTime()) / 1000),
           ),
-          heldSandboxes: held.length,
+          heldSandboxes: held,
         },
       });
-      const notified = await this.notifyAdmins(
+      return this.notifyAdmins(
         tx,
         user,
         organization,
         `lifted:${lifted.lifted_at?.toISOString() ?? ''}`,
         { type: 'kill_switch', change: 'lifted', actor: actorName(user), reason: null },
       );
-      return { notified, held };
     });
-    for (const userId of lift.notified) this.notifications.signal(userId);
-    for (const sandboxId of lift.held) await this.sandboxes.notifySessions(sandboxId);
+    for (const userId of notified) this.notifications.signal(userId);
     return this.state(organizationId);
   }
 
@@ -477,81 +467,32 @@ export class KillSwitchService {
   }
 
   /**
-   * Holds, at lift, the suspended sandboxes that would otherwise wake for
-   * work queued or activity seen while agents were stopped: they become
-   * `wake_failed`, whose wake needs a command or an access newer than the
-   * lift. A sandbox whose provider stop is still running stays `sleeping`
-   * (the stop must finish) with a wake hold: the `apply_kill_switch_wake_hold`
-   * trigger applies the same cutoff in the update that ends the stop.
-   * @param tx - The lift transaction, holding the organization lock.
+   * Holds, at lift, the wake of every suspended sandbox of the organization
+   * (asleep, failed to wake, or going to sleep), whether or not its provider
+   * cleanup is still pending: `queueWake` then wakes it only for a command or
+   * an access newer than the lift (`wakeHeldByKillSwitch`). Work queued while
+   * agents were stopped waits for someone to resume the session.
+   * @param tx - The lift transaction.
    * @param organizationId - Organization.
-   * @param engagedAt - When the switch was engaged.
-   * @returns The sandboxes made `wake_failed` now (signal their sessions after commit).
+   * @returns How many sandboxes are held.
    */
-  private async holdSuspended(tx: Tx, organizationId: string, engagedAt: Date): Promise<string[]> {
-    // Lock first: a stop that ends meanwhile waits, then sees the hold.
-    const suspended = await tx
-      .selectFrom('sandboxes')
-      .select('id')
-      .where('organization_id', '=', organizationId)
-      .where('status', 'in', ['sleeping', 'wake_failed'])
-      .orderBy('id')
-      .forNoKeyUpdate()
-      .execute();
-    const ids = suspended.map(({ id }) => id);
-    if (ids.length === 0) return [];
+  private async holdSuspended(tx: Tx, organizationId: string): Promise<number> {
     const held = await tx
-      .updateTable('sandboxes')
-      .set({
-        status: 'wake_failed',
-        status_reason: KILL_SWITCH_LIFTED_REASON,
-        updated_at: sql<Date>`clock_timestamp()`,
-      })
-      .where('id', 'in', ids)
-      .where((eb) =>
-        eb.or([
-          eb('status', '=', 'wake_failed'),
-          eb.and([eb('status', '=', 'sleeping'), eb('provider_ref', 'is', null)]),
-        ]),
-      )
-      .where((eb) =>
-        eb.or([
-          eb.exists(
-            eb
-              .selectFrom('runner_commands')
-              .select('runner_commands.id')
-              .whereRef('runner_commands.sandbox_id', '=', 'sandboxes.id')
-              .where('runner_commands.status', '=', 'pending')
-              .where('runner_commands.kind', 'not in', ['sandbox.sleep', 'session.transfer']),
-          ),
-          eb(
-            'idle_activity_at',
-            '>',
-            sql<Date>`least(sandboxes.updated_at, ${engagedAt}::timestamptz)`,
-          ),
-        ]),
-      )
-      .returning('id')
-      .execute();
-    await tx
       .insertInto('kill_switch_wake_holds')
-      .columns(['sandbox_id', 'generation', 'cutoff'])
+      .columns(['sandbox_id', 'cutoff'])
       .expression((eb) =>
         eb
           .selectFrom('sandboxes')
-          .select(['id', 'generation', sql<Date>`clock_timestamp()`.as('cutoff')])
-          .where('id', 'in', ids)
-          .where('status', '=', 'sleeping')
-          .where('provider_ref', 'is not', null),
+          .select(['id', sql<Date>`clock_timestamp()`.as('cutoff')])
+          .where('organization_id', '=', organizationId)
+          .where('status', 'in', ['sleeping', 'wake_failed', 'idle_stopping']),
       )
       .onConflict((conflict) =>
-        conflict.column('sandbox_id').doUpdateSet((eb) => ({
-          generation: eb.ref('excluded.generation'),
-          cutoff: eb.ref('excluded.cutoff'),
-        })),
+        conflict.column('sandbox_id').doUpdateSet((eb) => ({ cutoff: eb.ref('excluded.cutoff') })),
       )
+      .returning('sandbox_id')
       .execute();
-    return held.map(({ id }) => id);
+    return held.length;
   }
 
   private async lockOrganization(tx: Tx, organizationId: string) {

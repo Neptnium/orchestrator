@@ -71,11 +71,11 @@ Every refusal says "Stopped by <admin> at <time UTC>: <reason>" with `code`
 
 `DELETE /api/organizations/:id/kill-switch` records who lifted it and the
 `organization.kill_switch.lift` audit event. Idempotent. Nothing restarts by
-itself: suspended sandboxes with work queued or activity seen while agents
-were stopped become `wake_failed` ("Open or prompt the session to resume"),
-so only a newer prompt or access wakes them. A sandbox whose provider stop is
-still running at lift gets the same cutoff when the stop ends (a
-`kill_switch_wake_holds` row, applied by a trigger in the update that clears
-its `provider_ref`). People resume their sessions
-(opening or prompting a session wakes its sandbox), and queued prompts start
-when their sandbox is awake.
+itself: in the lift's transaction every suspended sandbox of the organization
+(asleep, failed to wake or going to sleep, provider cleanup pending or not)
+gets a wake hold (`kill_switch_wake_holds`, cutoff = the lift). `queueWake`
+checks it first (`wakeHeldByKillSwitch`): the sandbox wakes only for a
+command or an access newer than the lift, which releases the hold. Work
+queued while agents were stopped, and sandbox-wide accesses recorded then,
+wait for someone to resume the session (opening or prompting it); its queued
+prompts start once it is awake.

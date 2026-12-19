@@ -1,7 +1,7 @@
 import { KILL_SWITCH_ERROR_CODE, killSwitchMessage } from '@app/protocol';
 import type { HttpException } from '@nestjs/common';
 import { apiError } from '../common/api-error.js';
-import type { DbOrTx } from '../db/database.js';
+import type { DbOrTx, Tx } from '../db/database.js';
 
 /** The part of an engaged kill switch that refusals quote. */
 export interface EngagedKillSwitch {
@@ -100,4 +100,46 @@ export async function assertTurnAllowed(db: DbOrTx, sessionId: string): Promise<
     .executeTakeFirst();
   const killSwitch = await engagedKillSwitch(db, owner?.organization_id ?? null);
   if (killSwitch !== undefined) throw killSwitchRefusal(killSwitch, 409);
+}
+
+/**
+ * Whether a sandbox's wake is held by a lifted kill switch: it was suspended
+ * when the switch was lifted, and no command and no access newer than the
+ * lift asks for it since. Work queued while agents were stopped waits for
+ * someone to resume the session. Fresh activity releases the hold for good.
+ * Called first by `queueWake`, which then wakes as usual.
+ *
+ * @param tx - The wake transaction, holding the sandbox lock.
+ * @param sandboxId - Sandbox about to wake.
+ * @returns True to leave it asleep.
+ */
+export async function wakeHeldByKillSwitch(tx: Tx, sandboxId: string): Promise<boolean> {
+  const hold = await tx
+    .selectFrom('kill_switch_wake_holds')
+    .select('cutoff')
+    .where('sandbox_id', '=', sandboxId)
+    .executeTakeFirst();
+  if (hold === undefined) return false;
+  const fresh = await tx
+    .selectFrom('sandboxes')
+    .select('id')
+    .where('id', '=', sandboxId)
+    .where((eb) =>
+      eb.or([
+        eb('idle_activity_at', '>', hold.cutoff),
+        eb.exists(
+          eb
+            .selectFrom('runner_commands')
+            .select('runner_commands.id')
+            .whereRef('runner_commands.sandbox_id', '=', 'sandboxes.id')
+            .where('runner_commands.status', '=', 'pending')
+            .where('runner_commands.kind', 'not in', ['sandbox.sleep', 'session.transfer'])
+            .where('runner_commands.created_at', '>', hold.cutoff),
+        ),
+      ]),
+    )
+    .executeTakeFirst();
+  if (fresh === undefined) return true;
+  await tx.deleteFrom('kill_switch_wake_holds').where('sandbox_id', '=', sandboxId).execute();
+  return false;
 }
