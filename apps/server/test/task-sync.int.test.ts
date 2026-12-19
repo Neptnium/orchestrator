@@ -398,11 +398,12 @@ describe('ingestion', () => {
       .set({ next_poll_at: sql<Date>`now() + interval '1 hour'` })
       .where('id', '=', created.id)
       .execute();
-    // Due now, or already polled by the pass the hint started.
+    // The hint moved the poll off the hour set above: due now, or already
+    // leased by the pass it started (then due again `poll_minutes` later).
     const due = () =>
       db
         .selectFrom('task_sync_rules')
-        .select(sql<boolean>`next_poll_at <= now() or last_polled_at is not null`.as('due'))
+        .select(sql<boolean>`next_poll_at <= now() + poll_minutes * interval '1 minute'`.as('due'))
         .where('id', '=', created.id)
         .executeTakeFirstOrThrow();
     const payload = {
