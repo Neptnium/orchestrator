@@ -761,4 +761,27 @@ it("takes the model from the completing session's own report, not a shared catal
   expect(report.models.map(({ model }) => model)).toEqual(
     expect.arrayContaining(['thread-a-default', 'thread-b-default', null]),
   );
+
+  // The lookup addUsageFact runs can probe the partial index of agent.models
+  // events (on this tiny table the planner would rather scan it, so the check
+  // turns sequential scans off).
+  const rows = await test.db.transaction().execute(async (tx) => {
+    await sql`set local enable_seqscan = off`.execute(tx);
+    return (
+      await sql<{ 'QUERY PLAN': unknown }>`
+        explain (format json) select payload from session_events
+        where session_id = ${first.session.id} and type = 'agent.models'
+        order by seq desc limit 1
+      `.execute(tx)
+    ).rows;
+  });
+  const indexes: unknown[] = [];
+  const walk = (node: Record<string, unknown>) => {
+    indexes.push(node['Index Name']);
+    for (const child of (node.Plans ?? []) as Record<string, unknown>[]) walk(child);
+  };
+  const [explained] = (rows[0]?.['QUERY PLAN'] ?? []) as { Plan: Record<string, unknown> }[];
+  if (explained === undefined) throw new Error('Missing query plan');
+  walk(explained.Plan);
+  expect(indexes).toContain('session_events_agent_models_idx');
 });
