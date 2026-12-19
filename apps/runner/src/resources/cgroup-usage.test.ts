@@ -83,19 +83,42 @@ describe('usageMessage', () => {
 describe('ResourceUsageReporter', () => {
   it('sends one sample per interval after the first, and nothing once stopped', async () => {
     await cgroup(limited);
+    // The interval is driven by hand; each reading is awaited, so the count
+    // does not depend on how fast the machine runs.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let settled = 0;
+    const sampled = async (count: number) => {
+      for (let wait = 0; settled < count; wait += 1) {
+        if (wait > 2000) throw new Error(`Only ${String(settled)} readings settled`);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
     const send = vi.fn(() => true);
-    const reporter = new ResourceUsageReporter({ send, root, intervalMs: 20 });
-    reporter.start();
-    await vi.waitFor(() => {
-      expect(send).toHaveBeenCalledTimes(2);
+    const reporter = new ResourceUsageReporter({
+      send,
+      root,
+      intervalMs: 1000,
+      onSample: () => {
+        settled += 1;
+      },
     });
+    reporter.start();
+    await sampled(1);
+    expect(send).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    await sampled(2);
+    expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]).toEqual([
       expect.objectContaining({ type: 'resources.usage', memoryBytes: 3_221_225_472 }),
     ]);
+    vi.advanceTimersByTime(1000);
+    await sampled(3);
+    expect(send).toHaveBeenCalledTimes(2);
     reporter.stop();
-    const sent = send.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(send).toHaveBeenCalledTimes(sent);
+    vi.advanceTimersByTime(5000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(settled).toBe(3);
   });
 
   it('sends nothing when the cgroup cannot be read', async () => {

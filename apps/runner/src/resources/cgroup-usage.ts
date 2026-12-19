@@ -98,6 +98,8 @@ export interface ResourceUsageReporterOptions {
   root?: string;
   /** Interval between two messages, {@link RUNNER_RESOURCE_USAGE_INTERVAL_MS} by default. */
   intervalMs?: number;
+  /** Called once each reading has been handled (sent or not); for tests. */
+  onSample?: () => void;
 }
 
 /**
@@ -140,11 +142,15 @@ export class ResourceUsageReporter {
   }
 
   private async sample(generation: number, send: boolean): Promise<void> {
-    const current = await readCgroup(this.options.root);
-    if (generation !== this.generation) return;
-    const previous = this.previous;
-    this.previous = current;
-    if (!send || current === null || previous === null) return;
-    this.options.send(usageMessage(previous, current));
+    try {
+      const current = await readCgroup(this.options.root);
+      if (generation !== this.generation) return;
+      const previous = this.previous;
+      this.previous = current;
+      if (!send || current === null || previous === null) return;
+      this.options.send(usageMessage(previous, current));
+    } finally {
+      this.options.onSample?.();
+    }
   }
 }
