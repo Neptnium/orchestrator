@@ -35,6 +35,26 @@ export default [
         clicks: ['input[aria-label="Select every sandbox"]', 'button:has-text("Suspend selected")'],
       },
       {
+        name: 'admin-sandboxes-reset',
+        route: page,
+        viewports: ['desktop'],
+        mock: instanceAdmin,
+        waitFor: table,
+        clicks: [
+          'button[aria-label^="Show details of"] >> nth=0',
+          'button[aria-label^="Reset pay-482"]',
+        ],
+        waitForAfter: 'text=No unpushed changes reported',
+      },
+      {
+        name: 'admin-sandboxes-reset-typed',
+        route: page,
+        mock: instanceAdmin,
+        waitFor: 'ul[aria-label="Sandbox counts"]',
+        clicks: ['input[aria-label^="Select Migrate"]', 'button:has-text("Reset selected")'],
+        waitForAfter: 'text=Type reset to confirm',
+      },
+      {
         name: 'admin-sandboxes-empty',
         route: page,
         mock: { ...instanceAdmin, adminSandboxRows: [] },

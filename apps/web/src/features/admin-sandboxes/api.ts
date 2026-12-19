@@ -20,6 +20,8 @@ export interface AdminSandboxFilters {
   location?: string;
   /** One organization, or undefined for the server's default scope. */
   organizationId?: string;
+  /** Sandboxes whose unpushed changes the server computes (the reset confirmation). */
+  changesFor?: readonly string[];
 }
 
 /**
@@ -37,6 +39,8 @@ export function fetchAdminSandboxes(
   const search = new URLSearchParams({ state: filters.state });
   if (filters.location !== undefined) search.set('location', filters.location);
   if (filters.organizationId !== undefined) search.set('organizationId', filters.organizationId);
+  if (filters.changesFor !== undefined && filters.changesFor.length > 0)
+    search.set('changesFor', filters.changesFor.join(','));
   return apiJson(
     'GET',
     `${ADMIN_SANDBOXES_PATH}?${search.toString()}`,

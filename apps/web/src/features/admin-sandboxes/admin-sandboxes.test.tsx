@@ -3,10 +3,12 @@ import { ADMIN_SANDBOXES_PATH, ADMIN_SANDBOXES_SETTINGS_PAGE_PATH } from '@app/p
 import { focusManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  field,
   hasText,
   named,
   renderApp,
   settle,
+  typeInto,
   waitFor,
   type RenderAppOptions,
 } from '../../../test/app';
@@ -204,6 +206,76 @@ describe('admin sandboxes page', () => {
     await waitFor(() => rowNames().length === 3);
     release?.();
     await waitFor(() => hasText('Suspend: suspension requested for 4 sandboxes.'));
+  });
+
+  it('resets one sandbox from its row, without typing when no unpushed work is reported', async () => {
+    const { requests } = await openPage();
+    click(buttonNamed('Show details of pay-482-idempotency'));
+    await settle();
+    click(buttonNamed('Reset pay-482-idempotency to a clean image'));
+    await waitFor(() => hasText('No unpushed changes reported'));
+    expect(hasText('Reset 1 sandbox?')).toBe(true);
+    expect(document.body.textContent).toContain(
+      'Uncommitted and unpushed work in the sandbox is lost',
+    );
+    expect(field('Type reset to confirm')).toBeNull();
+    const checks = lists(requests).filter((search) => search.has('changesFor'));
+    expect(checks.map((search) => search.get('changesFor'))).toEqual([
+      adminSandboxRows[0]?.sandboxId,
+    ]);
+    click(buttonNamed('Reset sandbox'));
+    await waitFor(() => hasText('Reset: reset to a clean image requested for 1 sandbox.'));
+    const posts = requests.filter((request) => request.method === 'POST');
+    expect(posts.map((request) => request.pathname)).toEqual([
+      `/api/organizations/${adminSandboxRows[0]?.organization?.id ?? ''}/sandboxes/${adminSandboxRows[0]?.sandboxId ?? ''}/reset`,
+    ]);
+  });
+
+  it('requires typing reset when a selected sandbox has unpushed changes', async () => {
+    const { requests } = await openPage();
+    const selectAll = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Select every sandbox"]',
+    );
+    if (selectAll === null) throw new Error('No select-all checkbox');
+    click(selectAll);
+    await settle();
+    click(buttonNamed('Reset selected'));
+    await waitFor(() => hasText('Unpushed changes'));
+    const confirm = buttonNamed('Reset sandboxes');
+    expect(confirm.disabled).toBe(true);
+    const input = field('Type reset to confirm');
+    if (input === null) throw new Error('No typed confirmation');
+    typeInto(input, 'rese');
+    await settle();
+    expect(buttonNamed('Reset sandboxes').disabled).toBe(true);
+    typeInto(input, 'reset');
+    await settle();
+    expect(buttonNamed('Reset sandboxes').disabled).toBe(false);
+    click(buttonNamed('Reset sandboxes'));
+    await waitFor(() => hasText('Reset: reset to a clean image requested for 4 sandboxes.'));
+    expect(
+      requests.filter(
+        (request) => request.method === 'POST' && request.pathname.endsWith('/reset'),
+      ),
+    ).toHaveLength(4);
+  });
+
+  it('requires typing reset when the server cannot tell about unpushed work', async () => {
+    await renderApp({
+      route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      respond: (request: MockRequest) =>
+        request.searchParams.has('changesFor')
+          ? json(500, { statusCode: 500, error: 'Internal Server Error', message: 'down' })
+          : undefined,
+    });
+    await waitFor(() => !hasText('Loading sandboxes…'));
+    click(buttonNamed('Show details of pay-482-idempotency'));
+    await settle();
+    click(buttonNamed('Reset pay-482-idempotency to a clean image'));
+    await waitFor(() => hasText('Changes unknown'));
+    expect(field('Type reset to confirm')).not.toBeNull();
+    expect(buttonNamed('Reset sandbox').disabled).toBe(true);
   });
 
   it('cancels a confirmation without acting', async () => {

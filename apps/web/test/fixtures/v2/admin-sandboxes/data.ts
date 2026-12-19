@@ -60,10 +60,14 @@ export function adminSandboxRow(n: number, fields: Partial<AdminSandboxRow> = {}
     isolation: { unit: 'container', profile: 'standard' },
     dockerAccess: 'none',
     injectedSecrets: 2,
+    unpushedChanges: null,
     startedAt: fixtureTime(FIXTURE_NOW_MINUTES - 41),
     ...fields,
   });
 }
+
+/** Sandboxes whose sessions reported changes after their last push (the long backfill). */
+export const unpushedSandboxIds: readonly string[] = [fixtureId(97, 3)];
 
 /** The sample sandboxes: every state the page draws. */
 export const adminSandboxRows: AdminSandboxRow[] = [
