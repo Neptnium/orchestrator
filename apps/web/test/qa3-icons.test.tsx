@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { BoardStateIcon } from '../src/features/board/BoardStateIcon';
+import { SessionStatusIcon } from '../src/features/projects/SessionStatusIcon';
 import { SessionActivityIcon } from '../src/features/session/SessionActivityIcon';
 import { renderApp, settle, waitFor } from './app';
 import { cleanup, click, render } from './dom';
@@ -22,6 +24,21 @@ describe('status glyph of a session waiting on the user', () => {
       expect(icon.querySelector('circle')).toBeNull();
     },
   );
+});
+
+describe('waiting glyph of project session rows and board cards', () => {
+  it('draws an amber question mark without a circle', () => {
+    render(
+      <>
+        <SessionStatusIcon state={{ icon: 'message', tone: 'orange', label: 'Needs your input' }} />
+        <BoardStateIcon glyph="message" hue="orange" />
+      </>,
+    );
+    const icons = [...document.querySelectorAll('svg')];
+    expect(icons.map((icon) => icon.getAttribute('data-icon'))).toEqual(['question', 'question']);
+    expect(icons.every((icon) => icon.getAttribute('class')?.includes('text-orange'))).toBe(true);
+    expect(icons.every((icon) => icon.querySelector('circle') === null)).toBe(true);
+  });
 });
 
 describe('Admin group icons', () => {

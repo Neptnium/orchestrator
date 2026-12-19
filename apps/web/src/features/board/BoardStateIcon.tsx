@@ -15,7 +15,7 @@ export interface BoardStateIconProps {
 
 /**
  * The 14px glyph before a card's state label (V2BoardCards.html): the
- * spinner in the state's hue, the message icon, a check, a crossed circle,
+ * spinner in the state's hue, the question mark (waiting on you), a check, a crossed circle,
  * the idle circle or the stopped square. Decorative: the label next to it
  * says the state.
  *
@@ -28,7 +28,7 @@ export function BoardStateIcon({ glyph, hue }: BoardStateIconProps) {
     case 'spinner':
       return <Spinner tone={hue} />;
     case 'message':
-      return <Icon name="message" size={14} strokeWidth={2} className={colour} />;
+      return <Icon name="question" size={14} strokeWidth={2} className={colour} />;
     case 'check':
       return <Icon name="check" size={14} strokeWidth={2.25} className={colour} />;
     case 'cross':
