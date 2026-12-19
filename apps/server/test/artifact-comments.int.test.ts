@@ -74,6 +74,15 @@ async function read(api: ApiClient, path: string) {
   return ArtifactCommentsSchema.parse(await api.json('GET', path));
 }
 
+function queuedPrompts(sessionId: string) {
+  return test.db
+    .selectFrom('runner_commands')
+    .select(['id', 'status', 'command'])
+    .where('session_id', '=', sessionId)
+    .where('kind', '=', 'session.prompt')
+    .execute();
+}
+
 it('shares feedback with readers, enforces moderation and send permissions, and deletes feedback with the version', async () => {
   const admin = await test.api.json<Me>('GET', '/api/auth/me');
   const organizationId = admin.currentOrganization!.id;
@@ -225,6 +234,7 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
   const stale = await writer.api.request('POST', send, confirmation);
   expect(stale.status).toBe(409);
   expect(await stale.json()).toMatchObject({ code: 'artifact_thread_changed' });
+  expect(await queuedPrompts(session.id)).toEqual([]);
   expect((await read(writer.api, path)).threads[0]!.sent).toBeNull();
 
   const [refreshed] = (await read(writer.api, path)).threads;
@@ -239,13 +249,7 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
       [202],
     ),
   );
-  const rows = await test.db
-    .selectFrom('runner_commands')
-    .select(['id', 'status', 'command'])
-    .where('session_id', '=', session.id)
-    .where('kind', '=', 'session.prompt')
-    .execute();
-  expect(rows).toEqual([
+  expect(await queuedPrompts(session.id)).toEqual([
     {
       id: queued.commandId,
       status: 'pending',
@@ -262,8 +266,10 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
           '> section three',
           '',
           'Comments:',
-          'Watch collaborator: Verify the totals against the source.',
-          'Session owner: Also explain the rounding.',
+          'Watch collaborator:',
+          '> Verify the totals against the source.',
+          'Session owner:',
+          '> Also explain the rounding.',
           '',
           'Note from sender: Please update the report.',
         ].join('\n'),
@@ -326,4 +332,41 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
       .where('thread_id', 'in', [thread!.id, secondThread.id])
       .execute(),
   ).toEqual([]);
+});
+
+it('rejects sending a preview after a reader adds a reply without queuing a prompt', async () => {
+  const owner = await test.api.json<Me>('GET', '/api/auth/me');
+  const viewer = await account(owner.currentOrganization!.id, 'viewer', 'Replying reader');
+  const project = await createProject(test.api, { visibility: 'public' });
+  const session = await createSession(test.api, { projectId: project.id, driver: 'fake' });
+  await attach(test, session);
+  const createdAt = '2026-07-14T08:00:00.000Z';
+  const version = await artifact(session.id, createdAt);
+  const path = artifactCommentsPath(version.id);
+
+  expect(
+    (
+      await test.api.request('POST', path, {
+        anchor: { kind: 'artifact' },
+        body: 'Check the totals.',
+      })
+    ).status,
+  ).toBe(204);
+  const [thread] = (await read(test.api, path)).threads;
+  const preview = formatArtifactThreadPrompt({ ...version, name: 'report.md', createdAt }, thread!);
+  const threadPath = artifactCommentsPath(version.id, thread!.id);
+  expect(
+    (
+      await viewer.api.request('PATCH', threadPath, {
+        operation: 'reply',
+        body: 'Also verify the date range.',
+      })
+    ).status,
+  ).toBe(204);
+
+  const response = await test.api.request('POST', `${threadPath}/send`, { preview });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: 'artifact_thread_changed' });
+  expect(await queuedPrompts(session.id)).toEqual([]);
+  expect((await read(test.api, path)).threads[0]!.sent).toBeNull();
 });

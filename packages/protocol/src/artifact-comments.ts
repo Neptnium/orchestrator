@@ -171,23 +171,25 @@ export function formatArtifactThreadPrompt(
   note = '',
 ): string {
   const { anchor } = thread;
+  const lineBreak = /\r\n|[\n\r\f\v\u0085\u2028\u2029]/g;
+  const quote = (text: string) =>
+    text
+      .split(lineBreak)
+      .map((line) => `> ${line}`)
+      .join('\n');
+
   return [
     `Feedback on artifact "${artifact.name}"`,
     `Version: ${artifact.id} (created ${artifact.createdAt})`,
     `Anchor: ${artifactAnchorLabel(anchor)}`,
-    ...(anchor.kind === 'lines'
-      ? [
-          anchor.quote
-            .split(/\r?\n/)
-            .map((line) => `> ${line}`)
-            .join('\n'),
-        ]
-      : []),
+    ...(anchor.kind === 'lines' ? [quote(anchor.quote)] : []),
     '',
     'Comments:',
-    ...thread.comments.flatMap((comment) =>
-      comment.deleted || comment.body === null ? [] : [`${comment.author.name}: ${comment.body}`],
+    ...thread.comments.flatMap(({ author, body, deleted }) =>
+      deleted || body === null ? [] : [`${author.name.replaceAll(lineBreak, ' ')}:`, quote(body)],
     ),
     ...(note.trim() ? ['', `Note from sender: ${note.trim()}`] : []),
-  ].join('\n');
+  ]
+    .join('\n')
+    .trimEnd();
 }
