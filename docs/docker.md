@@ -601,6 +601,12 @@ All addressed by name, unversioned paths (dockerode's default):
 | `GET`    | `/_ping`                              | `ping()` (health check), `probe()` (admin sandboxes list)      |
 | `GET`    | `/info`                               | Startup prerequisite check                                     |
 
+Resetting a sandbox to a clean image (docs/protocol.md, "Admin sandboxes")
+uses the same calls: `DELETE /containers/orch-sbx-<id>` then
+`DELETE /volumes/orch-sbx-<id>-data` (`remove` with `removeVolume`), and the
+provisioning job creates a new volume and container. The account credential
+volume (`orch-home-<account id>`) is kept.
+
 The admin sandboxes screen (docs/protocol.md, "Admin sandboxes") never calls
 `/containers/<id>/stats`: each runner reports its own cgroup v2 usage
 (`resources.usage`), which works the same on Kubernetes, so the socket
