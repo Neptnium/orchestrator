@@ -222,9 +222,10 @@ export class ArtifactPublicationsService {
    * @param sessionId - Producing session id.
    * @param id - Publication id.
    * @param input - Requested audience, expiry or replacement artifact.
-   * @param requireDownload - Re-checks the publisher's current artifact
-   *   download access; called before any change that widens the audience,
-   *   extends the expiry or replaces the snapshot. Narrowing skips it.
+   * @param requireDownload - Throws when the publisher has lost artifact
+   *   download access (checked before the transaction, so it runs no query
+   *   while the lock is held); called before any change that widens the
+   *   audience, extends the expiry or replaces the snapshot. Narrowing skips it.
    * @returns Updated management metadata.
    * @throws HttpException when `requireDownload` refuses a widening change.
    */
@@ -234,7 +235,7 @@ export class ArtifactPublicationsService {
     sessionId: string,
     id: string,
     input: z.output<typeof UpdateArtifactPublicationSchema>,
-    requireDownload: () => Promise<void>,
+    requireDownload: () => void,
   ): Promise<ArtifactPublication> {
     const scope = await this.session(tx, actor, sessionId);
     const next =
@@ -243,7 +244,7 @@ export class ArtifactPublicationsService {
         : await this.artifact(tx, sessionId, input.artifactId);
     const row = await this.lockPublication(tx, sessionId, id);
     this.requirePublisher(row, actor);
-    if (widensAccess(row, input)) await requireDownload();
+    if (widensAccess(row, input)) requireDownload();
     if (input.audience === 'anyone' && row.audience !== 'anyone') {
       await this.requireAnonymous(tx, scope.organization_id);
     }

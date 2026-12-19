@@ -561,3 +561,45 @@ it('ignores forwarded addresses from untrusted peers when charging publication q
     await stopSettingsServer(untrusted);
   }
 });
+
+it('widens many links at once without exhausting the connection pool', async () => {
+  const publisher = await account('member', 'Concurrent publisher');
+  const project = await createProject(test.api, { visibility: 'public' });
+  const session = await createSession(test.api, { projectId: project.id, driver: 'fake' });
+  const artifactId = await artifact(session.id, '<p>Concurrent</p>', 1);
+  const path = artifactPublicationsPath(session.id);
+  // More concurrent widening updates than the server's 10 pooled connections:
+  // none may wait for a second connection while holding its publication lock.
+  const links = await Promise.all(
+    Array.from({ length: 20 }, async () =>
+      ArtifactPublicationSecretSchema.parse(
+        await publisher.json('POST', path, { artifactId, audience: 'organization' }),
+      ),
+    ),
+  );
+  let timer: NodeJS.Timeout | undefined;
+  const stalled = new Promise<'stalled'>((resolve) => {
+    timer = setTimeout(() => {
+      resolve('stalled');
+    }, 15_000);
+  });
+  try {
+    const statuses = await Promise.race([
+      Promise.all(
+        links.map(async ({ publication }) => {
+          const response = await publisher.request(
+            'PATCH',
+            artifactPublicationsPath(session.id, publication.id),
+            { audience: 'anyone', expiresAt: null },
+          );
+          await response.body?.cancel();
+          return response.status;
+        }),
+      ),
+      stalled,
+    ]);
+    expect(statuses).toEqual(links.map(() => 200));
+  } finally {
+    clearTimeout(timer);
+  }
+}, 30_000);

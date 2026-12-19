@@ -5,6 +5,7 @@ import {
   Get,
   Header,
   HttpCode,
+  HttpException,
   Inject,
   Param,
   Patch,
@@ -109,6 +110,9 @@ export class ArtifactPublicationsController {
    * A change that widens the audience, extends the expiry or replaces the
    * snapshot re-checks the publisher's current artifact download access:
    * keeping publication rights is not enough. Narrowing stays available.
+   * The check runs before the transaction opens, and its refusal applies
+   * once the locked row shows a widening change: a query on a second pooled
+   * connection while the publication lock is held could exhaust the pool.
    *
    * @param user - Authenticated publisher.
    * @param id - Producing session id.
@@ -126,6 +130,15 @@ export class ArtifactPublicationsController {
   ) {
     const sessionId = parseInput(IdSchema, id);
     const input = parseInput(UpdateArtifactPublicationSchema, body);
+    const downloadRefusal = await this.access
+      .checkSession(user, sessionId, 'session.artifacts.download')
+      .then(
+        () => null,
+        (error: unknown) => {
+          if (error instanceof HttpException) return error;
+          throw error;
+        },
+      );
     return this.db.transaction().execute(async (tx) => {
       const result = await this.publications.update(
         tx,
@@ -133,8 +146,8 @@ export class ArtifactPublicationsController {
         sessionId,
         parseInput(IdSchema, publicationId),
         input,
-        async () => {
-          await this.access.checkSession(user, sessionId, 'session.artifacts.download');
+        () => {
+          if (downloadRefusal !== null) throw downloadRefusal;
         },
       );
       await this.audit.recordIn(tx, publicationAudit('artifact.publication_updated', user, result));
