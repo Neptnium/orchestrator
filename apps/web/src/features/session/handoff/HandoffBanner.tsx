@@ -55,13 +55,25 @@ export function HandoffBanner({
   const waiting = handoff.state === 'pending';
   const retrying = handoff.state === 'accepted' && handoff.error !== null && recipient;
   const accepting = (waiting || retrying) && recipient && dialog === handoff.handoffId;
-  const title = waiting
-    ? recipient
-      ? `${handoff.fromEmail} invited you to take over`
-      : `Waiting for ${handoff.toEmail} to accept`
-    : handoff.state === 'accepted'
-      ? 'Switching session accounts'
-      : 'Resuming the session';
+  const title = waiting ? (
+    recipient ? (
+      <>
+        <span
+          title={handoff.fromEmail}
+          className="mobile:inline-block mobile:max-w-full mobile:truncate mobile:align-bottom"
+        >
+          {handoff.fromEmail}
+        </span>
+        {' invited you to take over'}
+      </>
+    ) : (
+      `Waiting for ${handoff.toEmail} to accept`
+    )
+  ) : handoff.state === 'accepted' ? (
+    'Switching session accounts'
+  ) : (
+    'Resuming the session'
+  );
   return (
     <section aria-label="Session handoff" className="w-full px-7 pt-3 mobile:px-4">
       <div className="mx-auto flex max-w-chat flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-line bg-surface px-3 py-2">
@@ -74,8 +86,8 @@ export function HandoffBanner({
             {waiting && !handoff.paused ? 'Pausing the agent…' : 'Prompts are paused.'}
           </p>
         </div>
-        {waiting && (
-          <div className="flex flex-wrap gap-1">
+        {waiting && (recipient || sender) && (
+          <div className="flex flex-wrap gap-1 mobile:basis-full mobile:justify-end">
             {recipient && (
               <>
                 <Button
