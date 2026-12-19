@@ -2,6 +2,7 @@ import { BUDGETS_SETTINGS_PAGE_PATH } from '@app/protocol';
 import type { ShotGroup } from '../../../scripts/shots';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
+import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions';
 
 const owner = {
   organizationAccount: organizationAccount('owner', true),
@@ -66,6 +67,18 @@ export default [
         route: BUDGETS_SETTINGS_PAGE_PATH,
         mock: { ...owner, usageInsights: 'empty' },
         waitFor: '[data-usage-empty]',
+      },
+      {
+        name: 'composer-usage-limit-warning',
+        route: fixtureSessionPath('santa-badge'),
+        mock: { usageLimitBanner: 'warning' },
+        waitFor: '[data-usage-limit-banner]',
+      },
+      {
+        name: 'composer-usage-limit-exceeded',
+        route: fixtureSessionPath('santa-badge'),
+        mock: { usageLimitBanner: 'exceeded' },
+        waitFor: '[data-usage-limit-banner]',
       },
       {
         name: 'admin-usage-error',
