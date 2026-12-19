@@ -546,7 +546,10 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
     closed: z.array(IdSchema),
     /** This connection supports command receipt reconciliation. */
     commandReceipts: z.literal(true).optional(),
-    /** The server requires an admission check before project turns start. */
+    /**
+     * The server requires an admission check before turns of organization
+     * sessions start (a project's, or a standalone chat started in one).
+     */
     turnAdmission: z.literal(true).optional(),
     /** The server accepts preview snapshots and can open tunnels. */
     preview: z.literal(true).optional(),
