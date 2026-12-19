@@ -17,6 +17,7 @@ import {
 } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserManager, type SessionBrowserHooks } from '../src/browser/browser-manager.js';
+import { CdpConnection } from '../src/browser/cdp.js';
 import { FRAME_QUALITIES } from '../src/browser/frames.js';
 import type { BrowserLauncher } from '../src/browser/launcher.js';
 import type { BrowserEventBody, BrowserTimings } from '../src/browser/session-browser.js';
@@ -411,6 +412,79 @@ describe('browser.navigated', () => {
       expect(ofType('browser.navigated')).toHaveLength(2);
       expect(lastNavigated()).toMatchObject({ url: 'http://localhost/after', title: 'After' });
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('looks for unannounced title changes only while a viewer watches or just after a report', async () => {
+    await manager.close();
+    await start({ idleCloseMs: 3_600_000 });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    const sent = vi.spyOn(CdpConnection.prototype, 'send');
+    const titleReads = () =>
+      sent.mock.calls.filter(([method]) => method === 'Page.getNavigationHistory').length;
+    const idleFor = async (seconds: number) => {
+      for (let second = 0; second < seconds; second += 1) {
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+    };
+    // Runs timers one second at a time until `done`, letting DevTools answer in between.
+    const watchUntil = (done: () => void) =>
+      vi.waitFor(
+        async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+          done();
+        },
+        { timeout: 10_000, interval: 5 },
+      );
+    try {
+      await ask({ op: 'navigate', url: 'http://localhost/idle' });
+      await vi.advanceTimersByTimeAsync(TIMINGS.navigatedSettleMs);
+      await agent('status');
+      expect(ofType('browser.navigated')).toHaveLength(1);
+      // The checks that follow a report end; `status` lets the last one finish.
+      await idleFor(11);
+      await agent('status');
+
+      // Nobody watches: five minutes without a DevTools title read, even
+      // though the title changed without an announcement.
+      const idle = titleReads();
+      fake.pageRetitles('Renamed quietly', false);
+      await idleFor(300);
+      expect(titleReads()).toBe(idle);
+      expect(ofType('browser.navigated')).toHaveLength(1);
+
+      // The first viewer gets a fresh title at once.
+      const streamId = randomUUID();
+      await ask({ op: 'screencast_start', streamId });
+      expect(titleReads()).toBe(idle + 1);
+      await watchUntil(() => {
+        expect(lastNavigated()?.title).toBe('Renamed quietly');
+      });
+
+      // While it watches, checks go on past the window that follows a report.
+      const watched = titleReads();
+      await watchUntil(() => {
+        expect(titleReads()).toBeGreaterThanOrEqual(watched + 15);
+      });
+      fake.pageRetitles('Renamed while watched', false);
+      await watchUntil(() => {
+        expect(lastNavigated()?.title).toBe('Renamed while watched');
+      });
+
+      // The last viewer leaves: the checks stop once the report's window ends.
+      expect(await ask({ op: 'screencast_stop', streamId })).toEqual({ status: 'ok' });
+      await idleFor(11);
+      await agent('status');
+      const left = titleReads();
+      fake.pageRetitles('Renamed after', false);
+      await idleFor(300);
+      expect(titleReads()).toBe(left);
+      expect(lastNavigated()?.title).toBe('Renamed while watched');
+    } finally {
+      sent.mockRestore();
       vi.useRealTimers();
     }
   });

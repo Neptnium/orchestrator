@@ -91,8 +91,17 @@ export const DEFAULT_BROWSER_TIMINGS: Readonly<BrowserTimings> = {
 /** Longest the handshake with a browser's DevTools endpoint may take, in milliseconds. */
 const CDP_CONNECT_TIMEOUT_MS = 5000;
 
-/** How often to look for title changes Chromium may leave unannounced. */
+/**
+ * How often to look for title changes Chromium may leave unannounced, while
+ * the check runs (see `SessionBrowser.wantsTitleCheck`).
+ */
 const TITLE_CHECK_INTERVAL_MS = 1000;
+
+/**
+ * How long the title check keeps running after a `browser.navigated` with no
+ * viewer: a page often sets its title just after it loads.
+ */
+const TITLE_CHECK_AFTER_REPORT_MS = 10_000;
 
 /** Most pages one browser keeps open; the oldest is closed when a page opens one more. */
 const MAX_PAGES = 8;
@@ -222,6 +231,7 @@ interface LiveBrowser {
   /** When the last `browser.navigated` was written. */
   lastReportAt: number;
   reportTimer: NodeJS.Timeout | null;
+  /** Next title check; null while nobody watches and no report is recent. */
   titleCheckTimer: NodeJS.Timeout | null;
   reporting: boolean;
   reportAgain: boolean;
@@ -293,6 +303,10 @@ export const BROWSER_KEYS: readonly string[] = Object.keys(KEYS);
  *   `browser.agent_browsing` and `browser.closed`.
  * - **Frames** are produced only while a stream is started (a viewer is
  *   attached), and sent the latest only ({@link FrameSender}).
+ * - **Unannounced title changes** are looked for once a second only while a
+ *   viewer watches, while a `browser.navigated` is pending and for a few
+ *   seconds after one; the first viewer gets an immediate check. An idle
+ *   browser nobody watches sends no DevTools command.
  * - **It never outlives its session or the runner**: closed without an event
  *   when the session is detached or ends, and the process itself exits when
  *   the runner does (see `launchBrowser`).
@@ -384,6 +398,7 @@ export class SessionBrowser {
    * @param streamId - Stream id the server chose.
    */
   startStream(streamId: string): void {
+    const firstViewer = this.stream === null;
     this.stream?.stop();
     this.stream = new FrameSender({
       sessionId: this.deps.sessionId,
@@ -408,6 +423,9 @@ export class SessionBrowser {
     this.touch();
     const live = this.live;
     if (live === null) return;
+    // The title may have changed unannounced while nobody watched: read it
+    // now, then keep checking while the stream lasts.
+    if (firstViewer) this.detached('checking the page title', this.checkTitle(live));
     if (live.casting === live.current && live.lastCaptured !== null) {
       // The current picture first: the screencast already runs for the stream replaced.
       this.stream.offer(live.lastCaptured);
@@ -430,6 +448,7 @@ export class SessionBrowser {
     this.touch();
     const live = this.live;
     if (live === null) return;
+    this.armTitleCheck(live);
     const page = live.casting;
     live.casting = null;
     live.lastCaptured = null;
@@ -836,7 +855,7 @@ export class SessionBrowser {
     }
     this.live = live;
     await this.emit({ type: 'browser.opened', payload: { viewport: deps.viewport } });
-    this.scheduleTitleCheck(live);
+    this.armTitleCheck(live);
     const gone = (what: string): void => {
       if (this.live !== live) return;
       deps.log.warn('The browser stopped by itself', { what });
@@ -1300,13 +1319,38 @@ export class SessionBrowser {
   }
 
   /**
-   * Schedules the next title check. Chromium can update the title in history
-   * without a Target.targetInfoChanged event.
+   * Whether to look for unannounced title changes: while a viewer watches,
+   * while a `browser.navigated` is pending, and shortly after one. An idle
+   * browser nobody watches sends no DevTools command.
+   *
+   * @param live - The browser.
+   * @returns True when the periodic title check should run.
+   */
+  private wantsTitleCheck(live: LiveBrowser): boolean {
+    return (
+      this.stream !== null ||
+      live.reportTimer !== null ||
+      live.reporting ||
+      performance.now() - live.lastReportAt < TITLE_CHECK_AFTER_REPORT_MS
+    );
+  }
+
+  /**
+   * Starts or stops the periodic title check to match
+   * {@link SessionBrowser.wantsTitleCheck}. Chromium can update the title in
+   * history without a Target.targetInfoChanged event.
    *
    * @param live - The browser.
    */
-  private scheduleTitleCheck(live: LiveBrowser): void {
+  private armTitleCheck(live: LiveBrowser): void {
+    if (this.live !== live || !this.wantsTitleCheck(live)) {
+      if (live.titleCheckTimer !== null) clearTimeout(live.titleCheckTimer);
+      live.titleCheckTimer = null;
+      return;
+    }
+    if (live.titleCheckTimer !== null) return;
     live.titleCheckTimer = setTimeout(() => {
+      live.titleCheckTimer = null;
       this.detached('checking the page title', this.checkTitle(live));
     }, TITLE_CHECK_INTERVAL_MS).unref();
   }
@@ -1328,7 +1372,7 @@ export class SessionBrowser {
       )
         this.scheduleReport(live);
     }
-    if (this.live === live) this.scheduleTitleCheck(live);
+    this.armTitleCheck(live);
   }
 
   /**
@@ -1370,6 +1414,7 @@ export class SessionBrowser {
       this.detached('reporting the page shown', this.report(live));
     }, wait);
     live.reportTimer.unref();
+    this.armTitleCheck(live);
   }
 
   /**
