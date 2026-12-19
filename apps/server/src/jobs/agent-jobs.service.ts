@@ -15,7 +15,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { AutomationSchedules } from '../automations/automation-schedules.service.js';
-import { DATABASE, type Db } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import {
   projectMembership,
   sessionMembership,
@@ -31,7 +31,8 @@ const QUEUE_SCAN = 50;
 const SCHEDULE_WINDOW_MS = 60 * 60_000;
 const NO_ACTIONS = { stopTurn: false, cancelPrompt: false, pauseAutomation: false };
 
-interface SessionColumns {
+/** Session, project and person columns shared by the session-based job queries. */
+export interface SessionColumns {
   session_id: string;
   session_title: string | null;
   session_name: string;
@@ -84,6 +85,133 @@ const SESSION_COLUMNS = sql`
   projects.name as project_name`;
 
 /**
+ * Running and waiting sessions with their turn, current tool, permission
+ * prompt and turn author. Reads the partial index `sessions_jobs_live_idx`;
+ * each lateral walks one session's events backwards through its primary key.
+ * Exported for the query plan check.
+ * @param userId - Caller, for the session read and prompt-write predicates.
+ * @param organizationId - Organization of the page.
+ * @returns The query.
+ */
+export function liveSessionsQuery(userId: string, organizationId: string) {
+  return sql<
+    SessionColumns & {
+      status: string;
+      activity: string;
+      last_activity_at: Date;
+      turn_ts: Date | null;
+      tool_title: string | null;
+      permission_ts: Date | null;
+      permission_title: string | null;
+    }
+  >`
+      select ${SESSION_COLUMNS}, sessions.status, sessions.activity, sessions.last_activity_at,
+        turn.ts as turn_ts, tool.title as tool_title,
+        permission.ts as permission_ts, permission.title as permission_title,
+        coalesce(author.id, owner.id) as person_id,
+        coalesce(author.display_name, owner.display_name) as person_name,
+        coalesce(author.email, owner.email) as person_email,
+        ${sessionPromptWriteAccess(userId)} as can_prompt
+      from sessions
+      left join projects on projects.id = sessions.project_id
+      join users as owner on owner.id = sessions.owner_id
+      left join lateral (
+        select event.seq, event.created_at as ts, event.payload from session_events as event
+        where event.session_id = sessions.id and event.type = 'turn.started'
+        order by event.seq desc limit 1
+      ) as turn on true
+      left join lateral (
+        select coalesce(nullif(event.payload->>'description', ''), event.payload->>'title') as title
+        from session_events as event
+        where event.session_id = sessions.id and event.type = 'tool.call'
+          and event.seq > coalesce(turn.seq, 0)
+        order by event.seq desc limit 1
+      ) as tool on true
+      left join lateral (
+        select event.created_at as ts, event.payload->>'title' as title from session_events as event
+        where sessions.status = 'waiting_permission' and event.session_id = sessions.id
+          and event.type = 'permission.requested' and event.seq > coalesce(turn.seq, 0)
+        order by event.seq desc limit 1
+      ) as permission on true
+      left join lateral (
+        select event.payload->>'authorId' as author_id from session_events as event
+        where event.session_id = sessions.id and event.type = 'user.message'
+          and event.seq < turn.seq and event.payload->>'commandId' = turn.payload->>'commandId'
+        order by event.seq desc limit 1
+      ) as prompt on true
+      left join users as author on author.id::text = prompt.author_id
+      where (sessions.status in ${LIVE} or sessions.activity = 'needs_input')
+        and ${sessionMembership(userId, organizationId)}
+      order by sessions.last_activity_at desc
+      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
+  `;
+}
+
+/**
+ * Queued prompts of the given live sessions. Each session is read through the
+ * `(session_id, seq)` primary key, from the previous turn's start: a prompt
+ * queued before the previous turn started and still waiting is not listed.
+ * The caller passes sessions that already passed the read predicate.
+ * Exported for the query plan check.
+ * @param userId - Caller, for the prompt-write predicate.
+ * @param sessionIds - Running or waiting sessions the caller can read.
+ * @returns The query.
+ */
+export function queuedPromptsQuery(userId: string, sessionIds: readonly string[]) {
+  return sql<
+    SessionColumns & { ts: Date; command_id: string; text: string; edited: string | null }
+  >`
+    select ${SESSION_COLUMNS}, queued.ts, queued.command_id, queued.text, edit.text as edited,
+      coalesce(author.id, owner.id) as person_id,
+      coalesce(author.display_name, owner.display_name) as person_name,
+      coalesce(author.email, owner.email) as person_email,
+      ${sessionPromptWriteAccess(userId)} as can_prompt
+    from sessions
+    left join projects on projects.id = sessions.project_id
+    join users as owner on owner.id = sessions.owner_id
+    join lateral (
+      select coalesce((
+        select event.seq from session_events as event
+        where event.session_id = sessions.id and event.type = 'turn.started'
+        order by event.seq desc offset 1 limit 1
+      ), 0) as seq
+    ) as bound on true
+    join lateral (
+      select event.seq, event.created_at as ts, event.payload->>'commandId' as command_id,
+        event.payload->>'text' as text, event.payload->>'authorId' as author_id
+      from session_events as event
+      where event.session_id = sessions.id and event.seq > bound.seq
+        and event.type = 'user.message'
+      order by event.seq desc limit ${QUEUE_SCAN}
+    ) as queued on true
+    left join lateral (
+      select event.payload->>'text' as text from session_events as event
+      where event.session_id = sessions.id and event.seq > queued.seq
+        and event.type = 'prompt.edited' and event.payload->>'promptCommandId' = queued.command_id
+      order by event.seq desc limit 1
+    ) as edit on true
+    left join users as author on author.id::text = queued.author_id
+    -- A lateral with a limit, not NOT EXISTS: the planner would turn NOT EXISTS
+    -- into an anti-join over the whole events table (measured on 1M events).
+    left join lateral (
+      select true as hit from session_events as done
+      where done.session_id = sessions.id and done.seq > queued.seq
+        and (
+          done.type in ${QUEUE_RESETS}
+          or (
+            done.type in ('turn.started', 'prompt.cancelled')
+            and done.payload->>'commandId' = queued.command_id
+          )
+        )
+      limit 1
+    ) as done on true
+    where sessions.id = any(${[...sessionIds]}::uuid[]) and done.hit is null
+    order by queued.ts desc
+    limit ${AGENT_JOBS_GROUP_LIMIT + 1}
+  `;
+}
+
+/**
  * Reads what the agents of an organization are doing now, within what the
  * caller can read: one query per group over partial indexes, newest first.
  */
@@ -101,14 +229,24 @@ export class AgentJobsService {
    * @returns Every group, each cut at {@link AGENT_JOBS_GROUP_LIMIT} rows.
    */
   async list(user: Me, organizationId: string): Promise<AgentJobs> {
-    const [live, resources, queued, automations, runs, reviews] = await Promise.all([
-      this.liveSessions(user, organizationId),
-      this.resourceRequests(user, organizationId),
-      this.queuedPrompts(user, organizationId),
-      this.scheduledAutomations(user, organizationId),
-      this.automationRuns(user, organizationId),
-      this.reviews(user, organizationId),
-    ]);
+    const { live, queued, resources, automations, runs, reviews } = await this.db
+      .transaction()
+      .setAccessMode('read only')
+      .execute(async (tx) => {
+        // The laterals' cost estimates trigger JIT compilation, measured at
+        // about 1 s on 1M events against 36 ms of execution: not worth it here.
+        await sql`set local jit = off`.execute(tx);
+        const current = await this.liveSessions(tx, user, organizationId);
+        return {
+          live: current.jobs,
+          // The queue is read only for the live sessions the first query selected.
+          queued: await this.queuedPrompts(tx, user, current.queueSessions),
+          resources: await this.resourceRequests(tx, user, organizationId),
+          automations: await this.scheduledAutomations(tx, user, organizationId),
+          runs: await this.automationRuns(tx, user, organizationId),
+          reviews: await this.reviews(tx, user, organizationId),
+        };
+      });
     const all = [...live, ...resources, ...queued, ...runs, ...automations, ...reviews];
     const truncated = new Set<AgentJobGroup>();
     const kept: AgentJob[] = [];
@@ -153,59 +291,16 @@ export class AgentJobsService {
     };
   }
 
-  private async liveSessions(user: Me, organizationId: string): Promise<AgentJob[]> {
-    const { rows } = await sql<
-      SessionColumns & {
-        status: string;
-        activity: string;
-        last_activity_at: Date;
-        turn_ts: Date | null;
-        tool_title: string | null;
-        permission_ts: Date | null;
-        permission_title: string | null;
-      }
-    >`
-      select ${SESSION_COLUMNS}, sessions.status, sessions.activity, sessions.last_activity_at,
-        turn.ts as turn_ts, tool.title as tool_title,
-        permission.ts as permission_ts, permission.title as permission_title,
-        coalesce(author.id, owner.id) as person_id,
-        coalesce(author.display_name, owner.display_name) as person_name,
-        coalesce(author.email, owner.email) as person_email,
-        ${sessionPromptWriteAccess(user.id)} as can_prompt
-      from sessions
-      left join projects on projects.id = sessions.project_id
-      join users as owner on owner.id = sessions.owner_id
-      left join lateral (
-        select event.seq, event.created_at as ts, event.payload from session_events as event
-        where event.session_id = sessions.id and event.type = 'turn.started'
-        order by event.seq desc limit 1
-      ) as turn on true
-      left join lateral (
-        select coalesce(nullif(event.payload->>'description', ''), event.payload->>'title') as title
-        from session_events as event
-        where event.session_id = sessions.id and event.type = 'tool.call'
-          and event.seq > coalesce(turn.seq, 0)
-        order by event.seq desc limit 1
-      ) as tool on true
-      left join lateral (
-        select event.created_at as ts, event.payload->>'title' as title from session_events as event
-        where sessions.status = 'waiting_permission' and event.session_id = sessions.id
-          and event.type = 'permission.requested' and event.seq > coalesce(turn.seq, 0)
-        order by event.seq desc limit 1
-      ) as permission on true
-      left join lateral (
-        select event.payload->>'authorId' as author_id from session_events as event
-        where event.session_id = sessions.id and event.type = 'user.message'
-          and event.seq < turn.seq and event.payload->>'commandId' = turn.payload->>'commandId'
-        order by event.seq desc limit 1
-      ) as prompt on true
-      left join users as author on author.id::text = prompt.author_id
-      where (sessions.status in ${LIVE} or sessions.activity = 'needs_input')
-        and ${sessionMembership(user.id, organizationId)}
-      order by sessions.last_activity_at desc
-      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
-    `.execute(this.db);
-    return rows.map((row): AgentJob => {
+  private async liveSessions(
+    db: DbOrTx,
+    user: Me,
+    organizationId: string,
+  ): Promise<{ jobs: AgentJob[]; queueSessions: string[] }> {
+    const { rows } = await liveSessionsQuery(user.id, organizationId).execute(db);
+    const queueSessions = rows
+      .filter((row) => row.status === 'running' || row.status === 'waiting_permission')
+      .map((row) => row.session_id);
+    const jobs = rows.map((row): AgentJob => {
       const base = {
         title: sessionTitle(row),
         ...sessionFields(row),
@@ -244,9 +339,14 @@ export class AgentJobsService {
         actions: { ...NO_ACTIONS, stopTurn: row.can_prompt },
       };
     });
+    return { jobs, queueSessions };
   }
 
-  private async resourceRequests(user: Me, organizationId: string): Promise<AgentJob[]> {
+  private async resourceRequests(
+    db: DbOrTx,
+    user: Me,
+    organizationId: string,
+  ): Promise<AgentJob[]> {
     const { rows } = await sql<
       SessionColumns & {
         id: string;
@@ -266,7 +366,7 @@ export class AgentJobsService {
       where request.state = 'pending' and ${sessionMembership(user.id, organizationId)}
       order by request.created_at desc
       limit ${AGENT_JOBS_GROUP_LIMIT + 1}
-    `.execute(this.db);
+    `.execute(db);
     return rows.map((row) => ({
       id: `resource:${row.id}`,
       group: 'waiting',
@@ -281,47 +381,13 @@ export class AgentJobsService {
     }));
   }
 
-  private async queuedPrompts(user: Me, organizationId: string): Promise<AgentJob[]> {
-    const { rows } = await sql<
-      SessionColumns & { ts: Date; command_id: string; text: string; edited: string | null }
-    >`
-      select ${SESSION_COLUMNS}, queued.ts, queued.command_id, queued.text, edit.text as edited,
-        coalesce(author.id, owner.id) as person_id,
-        coalesce(author.display_name, owner.display_name) as person_name,
-        coalesce(author.email, owner.email) as person_email,
-        ${sessionPromptWriteAccess(user.id)} as can_prompt
-      from sessions
-      left join projects on projects.id = sessions.project_id
-      join users as owner on owner.id = sessions.owner_id
-      join lateral (
-        select event.seq, event.created_at as ts, event.payload->>'commandId' as command_id,
-          event.payload->>'text' as text, event.payload->>'authorId' as author_id
-        from session_events as event
-        where event.session_id = sessions.id and event.type = 'user.message'
-          and event.seq > coalesce((
-            select max(reset.seq) from session_events as reset
-            where reset.session_id = sessions.id and reset.type in ${QUEUE_RESETS}
-          ), 0)
-        order by event.seq desc limit ${QUEUE_SCAN}
-      ) as queued on true
-      left join lateral (
-        select event.payload->>'text' as text from session_events as event
-        where event.session_id = sessions.id and event.type = 'prompt.edited'
-          and event.seq > queued.seq and event.payload->>'promptCommandId' = queued.command_id
-        order by event.seq desc limit 1
-      ) as edit on true
-      left join users as author on author.id::text = queued.author_id
-      where sessions.status in ${LIVE}
-        and ${sessionMembership(user.id, organizationId)}
-        and not exists (
-          select 1 from session_events as done
-          where done.session_id = sessions.id and done.seq > queued.seq
-            and done.type in ('turn.started', 'prompt.cancelled')
-            and done.payload->>'commandId' = queued.command_id
-        )
-      order by queued.ts desc
-      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
-    `.execute(this.db);
+  private async queuedPrompts(
+    db: DbOrTx,
+    user: Me,
+    sessionIds: readonly string[],
+  ): Promise<AgentJob[]> {
+    if (sessionIds.length === 0) return [];
+    const { rows } = await queuedPromptsQuery(user.id, sessionIds).execute(db);
     return rows.map((row) => ({
       id: `prompt:${row.command_id}`,
       group: 'queued',
@@ -343,7 +409,11 @@ export class AgentJobsService {
     );
   }
 
-  private async scheduledAutomations(user: Me, organizationId: string): Promise<AgentJob[]> {
+  private async scheduledAutomations(
+    db: DbOrTx,
+    user: Me,
+    organizationId: string,
+  ): Promise<AgentJob[]> {
     const { rows } = await sql<{
       id: string;
       name: string;
@@ -370,7 +440,7 @@ export class AgentJobsService {
       where projects.organization_id = ${organizationId} and projects.archived_at is null
         and automation.enabled and automation.cron is not null and automation.time_zone is not null
         and ${projectMembership(user.id)}
-    `.execute(this.db);
+    `.execute(db);
     const now = Date.now();
     const jobs: AgentJob[] = [];
     for (const row of rows) {
@@ -403,7 +473,7 @@ export class AgentJobsService {
     return jobs;
   }
 
-  private async automationRuns(user: Me, organizationId: string): Promise<AgentJob[]> {
+  private async automationRuns(db: DbOrTx, user: Me, organizationId: string): Promise<AgentJob[]> {
     const { rows } = await sql<{
       id: string;
       automation_id: string;
@@ -438,7 +508,7 @@ export class AgentJobsService {
         and ${projectMembership(user.id)}
       order by coalesce(run.started_at, run.scheduled_for) desc
       limit ${AGENT_JOBS_GROUP_LIMIT + 1}
-    `.execute(this.db);
+    `.execute(db);
     return rows.map((row): AgentJob => ({
       id: `automation_run:${row.id}`,
       group: 'scheduled',
@@ -462,7 +532,7 @@ export class AgentJobsService {
     }));
   }
 
-  private async reviews(user: Me, organizationId: string): Promise<AgentJob[]> {
+  private async reviews(db: DbOrTx, user: Me, organizationId: string): Promise<AgentJob[]> {
     const { rows } = await sql<
       SessionColumns & {
         id: string;
@@ -486,7 +556,7 @@ export class AgentJobsService {
         and ${sessionMembership(user.id, organizationId)}
       order by review.requested_at desc
       limit ${AGENT_JOBS_GROUP_LIMIT + 1}
-    `.execute(this.db);
+    `.execute(db);
     return rows.map((row) => ({
       id: `review:${row.id}`,
       group: 'review',
