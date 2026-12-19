@@ -21,6 +21,31 @@ export const APPROVAL_MODE_LABELS: Record<ApprovalMode, string> = {
   auto_approve: 'Auto-approve',
 };
 
+/** How freely a sandbox's agent works, as the admin screen names it. */
+export type SandboxMode = 'standard' | 'autonomous' | 'locked-down';
+
+/** Label of each {@link SandboxMode}. */
+export const SANDBOX_MODE_LABELS: Record<SandboxMode, string> = {
+  standard: 'Standard',
+  autonomous: 'Autonomous',
+  'locked-down': 'Locked-down',
+};
+
+/**
+ * The mode of a sandbox from its session's approval mode and its egress.
+ *
+ * @param approval - The session's approval mode.
+ * @param egress - The sandbox's egress mode.
+ * @returns `autonomous` when the agent never asks (`auto_approve`);
+ *   `locked-down` when it asks before risky tools (`approve_for_me`) and
+ *   reaches allowlisted hosts only (`restricted`); `standard` otherwise.
+ */
+export function sandboxMode(approval: ApprovalMode, egress: 'open' | 'restricted'): SandboxMode {
+  if (approval === 'auto_approve') return 'autonomous';
+  if (approval === 'approve_for_me' && egress === 'restricted') return 'locked-down';
+  return 'standard';
+}
+
 /** Label of each listed status. */
 export const STATUS_LABELS: Partial<Record<SandboxStatus, string>> = {
   provisioning: 'Provisioning',

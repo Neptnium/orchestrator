@@ -39,6 +39,8 @@ import {
   APPROVAL_MODE_LABELS,
   driverOf,
   rowName,
+  SANDBOX_MODE_LABELS,
+  sandboxMode,
   STATUS_LABELS,
   uptime,
   usageView,
@@ -478,7 +480,7 @@ function SandboxTable({
                   <td className={CELL}>
                     <EgressBadge row={row} />
                   </td>
-                  <td className={CELL}>
+                  <td className={CELL} data-column="mode">
                     <ModeBadge row={row} />
                   </td>
                   <td className={cx(CELL, 'whitespace-nowrap text-ink-2 tabular-nums')}>
@@ -570,15 +572,17 @@ function EgressBadge({ row }: { row: AdminSandboxRow }) {
 
 function ModeBadge({ row }: { row: AdminSandboxRow }) {
   if (row.session === null) return <span className="text-ink-3">–</span>;
-  const mode = row.session.approvalMode;
+  const mode = sandboxMode(row.session.approvalMode, row.egress.mode);
+  const egress = row.egress.mode === 'open' ? 'open internet' : 'allowlisted hosts only';
   return (
     <span
       className={cx(
         BADGE,
-        mode === 'auto_approve' ? 'border-blue/30 text-blue' : 'border-line text-ink-2',
+        mode === 'autonomous' ? 'border-blue/30 text-blue' : 'border-line text-ink-2',
       )}
+      title={`Approval: ${APPROVAL_MODE_LABELS[row.session.approvalMode]} · Egress: ${egress}`}
     >
-      {APPROVAL_MODE_LABELS[mode]}
+      {SANDBOX_MODE_LABELS[mode]}
     </span>
   );
 }
