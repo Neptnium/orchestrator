@@ -891,3 +891,29 @@ it("lists every session a reset sends back to a fresh clone, hiding other accoun
     own.rows.find((entry) => entry.sandboxId === theirs.sandboxId)?.sessions?.[0]?.title,
   ).not.toBe('Private session');
 });
+
+it('refuses a shared reset onto a project image tag the provider does not verify, and accepts a digest', async () => {
+  const primary = await readySession(test.api);
+  await joinSession(primary);
+  // The stub provider, like Kubernetes, pulls a tag as it is: the replacement
+  // runner could be older than the one that announced workspace.seed.
+  const useImage = (reference: string) =>
+    sql`update sandboxes set image_source = ${JSON.stringify({ kind: 'image', reference })}::jsonb
+      where id = ${primary.sandboxId}`.execute(test.db);
+  await useImage('registry.example.test/team/app:latest');
+  const tagged = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, primary.sandboxId, 'reset'),
+    {},
+  );
+  expect(tagged.status).toBe(409);
+  expect(await tagged.json()).toMatchObject({ code: 'shared_workspace' });
+  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
+  await useImage(`registry.example.test/team/app@sha256:${'a'.repeat(64)}`);
+  const pinned = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, primary.sandboxId, 'reset'),
+    {},
+  );
+  expect(pinned.status).toBe(204);
+});

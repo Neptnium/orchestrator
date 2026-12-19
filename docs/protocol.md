@@ -8374,7 +8374,10 @@ unpushed work in the sandbox is lost. A running turn ends with its container.
 
 A shared sandbox (workers joined it) resets too, when its runner announced
 `workspace.seed` (otherwise 409 `shared_workspace`, before anything
-changes: an older image would fail its linked sessions). Joined workers work
+changes: an older image would fail its linked sessions). The replacement
+starts from the same image; a project image given by tag is trusted only on
+Docker, which verifies it against the installed official base, and must be
+pinned by digest on other providers (else 409 `shared_workspace`). Joined workers work
 in linked worktrees of the common checkout, which the fresh workspace does
 not have. Every session keeps its kind of attach, and the runner prepares
 workspaces one at a time: whichever session prepares first clones the common
@@ -8382,7 +8385,8 @@ checkout (a linked session included), and the others reuse it, so no single
 session is needed to seed it. If that clone fails, the session that cloned
 reports the git error, and each later linked session fails once at once with
 "could not be cloned; the session that cloned it first reports why", until
-another clone of the checkout succeeds.
+another clone of the checkout succeeds. A clone cancelled because its session
+stopped is not a failure: the next session clones.
 
 The list's `changesFor` (comma-separated sandbox ids, at most 100) fills
 `unpushedChanges` for those rows: true when one of the sandbox's live

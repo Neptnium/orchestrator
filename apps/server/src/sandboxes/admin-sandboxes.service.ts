@@ -247,7 +247,7 @@ export class AdminSandboxesService {
             outcome === 'busy'
               ? 'The sandbox is changing state, a session is stopping, or a handoff is open; try again once it settles'
               : outcome === 'shared'
-                ? 'Sessions in this sandbox share one workspace and its runner image cannot rebuild it; start new sessions on a current image'
+                ? 'Sessions in this sandbox share one workspace, and its runner image may not rebuild it (an older runner, or an image tag the provider cannot verify): pin the project image by digest or start new sessions on a current image'
                 : 'The sandbox has no live session to reset',
         };
       }
