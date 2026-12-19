@@ -1,0 +1,504 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  AGENT_JOBS_GROUP_LIMIT,
+  AgentDriverIdSchema,
+  formatSandboxCompute,
+  isAllowed,
+  SessionAgentChoiceSchema,
+  type AgentJob,
+  type AgentJobGroup,
+  type AgentJobs,
+  type AgentJobsSummary,
+  type Me,
+  type OrganizationRole,
+  type SessionRole,
+} from '@app/protocol';
+import { sql } from 'kysely';
+import { AutomationSchedules } from '../automations/automation-schedules.service.js';
+import { DATABASE, type Db } from '../db/database.js';
+import {
+  projectMembership,
+  sessionMembership,
+  sessionPromptWriteAccess,
+} from '../organizations/resource-membership.js';
+
+/** Statuses of a session whose turn runs or waits for a permission answer. */
+const LIVE = sql`('running', 'waiting_permission')`;
+/** Events after which a runner's queue is empty. */
+const QUEUE_RESETS = sql`('session.detached', 'session.stopped', 'session.crashed', 'session.failed')`;
+/** Recent prompts per session scanned for the queue (the queue has no hard cap). */
+const QUEUE_SCAN = 50;
+const SCHEDULE_WINDOW_MS = 60 * 60_000;
+const NO_ACTIONS = { stopTurn: false, cancelPrompt: false, pauseAutomation: false };
+
+interface SessionColumns {
+  session_id: string;
+  session_title: string | null;
+  session_name: string;
+  session_role: SessionRole;
+  driver: string;
+  project_id: string | null;
+  project_name: string | null;
+  person_id: string | null;
+  person_name: string | null;
+  person_email: string | null;
+  can_prompt: boolean;
+}
+
+function driverOf(value: unknown) {
+  const parsed = AgentDriverIdSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+function iso(value: Date | string): string {
+  return new Date(value).toISOString();
+}
+
+function oneLine(text: string | null, max = 200): string | null {
+  if (text === null) return null;
+  const line = text.replace(/\s+/g, ' ').trim();
+  if (line === '') return null;
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function sessionFields(row: SessionColumns) {
+  return {
+    sessionId: row.session_id,
+    sessionRole: row.session_role,
+    projectId: row.project_id,
+    projectName: row.project_name,
+    driver: driverOf(row.driver),
+    personId: row.person_id,
+    personName: row.person_name ?? row.person_email,
+  };
+}
+
+function sessionTitle(row: SessionColumns): string {
+  return oneLine(row.session_title) ?? row.session_name;
+}
+
+/** Session columns shared by the session-based groups; `person` is the session owner. */
+const SESSION_COLUMNS = sql`
+  sessions.id as session_id, sessions.title as session_title, sessions.name as session_name,
+  sessions.role as session_role, sessions.driver, sessions.project_id,
+  projects.name as project_name`;
+
+/**
+ * Reads what the agents of an organization are doing now, within what the
+ * caller can read: one query per group over partial indexes, newest first.
+ */
+@Injectable()
+export class AgentJobsService {
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(AutomationSchedules) private readonly schedules: AutomationSchedules,
+  ) {}
+
+  /**
+   * Lists the caller's readable jobs in an organization.
+   * @param user - Signed-in member (the route checked `organization.jobs.read`).
+   * @param organizationId - Organization of the page.
+   * @returns Every group, each cut at {@link AGENT_JOBS_GROUP_LIMIT} rows.
+   */
+  async list(user: Me, organizationId: string): Promise<AgentJobs> {
+    const [live, resources, queued, automations, runs, reviews] = await Promise.all([
+      this.liveSessions(user, organizationId),
+      this.resourceRequests(user, organizationId),
+      this.queuedPrompts(user, organizationId),
+      this.scheduledAutomations(user, organizationId),
+      this.automationRuns(user, organizationId),
+      this.reviews(user, organizationId),
+    ]);
+    const all = [...live, ...resources, ...queued, ...runs, ...automations, ...reviews];
+    const truncated = new Set<AgentJobGroup>();
+    const kept: AgentJob[] = [];
+    const perGroup = new Map<AgentJobGroup, number>();
+    for (const job of all.sort((a, b) => Date.parse(b.since) - Date.parse(a.since))) {
+      const count = perGroup.get(job.group) ?? 0;
+      if (count >= AGENT_JOBS_GROUP_LIMIT) {
+        truncated.add(job.group);
+        continue;
+      }
+      perGroup.set(job.group, count + 1);
+      kept.push(job);
+    }
+    return { jobs: kept, truncated: [...truncated], generatedAt: new Date().toISOString() };
+  }
+
+  /**
+   * Counts running turns and the jobs waiting for a human, for the sidebar.
+   * @param user - Signed-in member.
+   * @param organizationId - Organization of the page.
+   * @returns Running and waiting counts.
+   */
+  async summary(user: Me, organizationId: string): Promise<AgentJobsSummary> {
+    const membership = sessionMembership(user.id, organizationId);
+    const [sessions, resources] = await Promise.all([
+      sql<{ running: string; waiting: string }>`
+        select
+          count(*) filter (where sessions.status = 'running' and sessions.activity <> 'needs_input') as running,
+          count(*) filter (where sessions.status = 'waiting_permission' or sessions.activity = 'needs_input') as waiting
+        from sessions
+        where (sessions.status in ${LIVE} or sessions.activity = 'needs_input') and ${membership}
+      `.execute(this.db),
+      sql<{ waiting: string }>`
+        select count(*) as waiting
+        from resource_requests join sessions on sessions.id = resource_requests.session_id
+        where resource_requests.state = 'pending' and ${membership}
+      `.execute(this.db),
+    ]);
+    return {
+      running: Number(sessions.rows[0]?.running ?? 0),
+      waiting: Number(sessions.rows[0]?.waiting ?? 0) + Number(resources.rows[0]?.waiting ?? 0),
+    };
+  }
+
+  private async liveSessions(user: Me, organizationId: string): Promise<AgentJob[]> {
+    const { rows } = await sql<
+      SessionColumns & {
+        status: string;
+        activity: string;
+        last_activity_at: Date;
+        turn_ts: Date | null;
+        tool_title: string | null;
+        permission_ts: Date | null;
+        permission_title: string | null;
+      }
+    >`
+      select ${SESSION_COLUMNS}, sessions.status, sessions.activity, sessions.last_activity_at,
+        turn.ts as turn_ts, tool.title as tool_title,
+        permission.ts as permission_ts, permission.title as permission_title,
+        coalesce(author.id, owner.id) as person_id,
+        coalesce(author.display_name, owner.display_name) as person_name,
+        coalesce(author.email, owner.email) as person_email,
+        ${sessionPromptWriteAccess(user.id)} as can_prompt
+      from sessions
+      left join projects on projects.id = sessions.project_id
+      join users as owner on owner.id = sessions.owner_id
+      left join lateral (
+        select event.seq, event.created_at as ts, event.payload from session_events as event
+        where event.session_id = sessions.id and event.type = 'turn.started'
+        order by event.seq desc limit 1
+      ) as turn on true
+      left join lateral (
+        select coalesce(nullif(event.payload->>'description', ''), event.payload->>'title') as title
+        from session_events as event
+        where event.session_id = sessions.id and event.type = 'tool.call'
+          and event.seq > coalesce(turn.seq, 0)
+        order by event.seq desc limit 1
+      ) as tool on true
+      left join lateral (
+        select event.created_at as ts, event.payload->>'title' as title from session_events as event
+        where sessions.status = 'waiting_permission' and event.session_id = sessions.id
+          and event.type = 'permission.requested' and event.seq > coalesce(turn.seq, 0)
+        order by event.seq desc limit 1
+      ) as permission on true
+      left join lateral (
+        select event.payload->>'authorId' as author_id from session_events as event
+        where event.session_id = sessions.id and event.type = 'user.message'
+          and event.seq < turn.seq and event.payload->>'commandId' = turn.payload->>'commandId'
+        order by event.seq desc limit 1
+      ) as prompt on true
+      left join users as author on author.id::text = prompt.author_id
+      where (sessions.status in ${LIVE} or sessions.activity = 'needs_input')
+        and ${sessionMembership(user.id, organizationId)}
+      order by sessions.last_activity_at desc
+      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
+    `.execute(this.db);
+    return rows.map((row): AgentJob => {
+      const base = {
+        title: sessionTitle(row),
+        ...sessionFields(row),
+        commandId: null,
+        automationId: null,
+      };
+      if (row.status === 'waiting_permission') {
+        return {
+          ...base,
+          id: `permission:${row.session_id}`,
+          group: 'waiting',
+          kind: 'permission',
+          detail: oneLine(row.permission_title),
+          since: iso(row.permission_ts ?? row.last_activity_at),
+          actions: { ...NO_ACTIONS, stopTurn: row.can_prompt },
+        };
+      }
+      if (row.activity === 'needs_input') {
+        return {
+          ...base,
+          id: `input:${row.session_id}`,
+          group: 'waiting',
+          kind: 'input',
+          detail: null,
+          since: iso(row.last_activity_at),
+          actions: NO_ACTIONS,
+        };
+      }
+      return {
+        ...base,
+        id: `turn:${row.session_id}`,
+        group: 'running',
+        kind: 'turn',
+        detail: oneLine(row.tool_title),
+        since: iso(row.turn_ts ?? row.last_activity_at),
+        actions: { ...NO_ACTIONS, stopTurn: row.can_prompt },
+      };
+    });
+  }
+
+  private async resourceRequests(user: Me, organizationId: string): Promise<AgentJob[]> {
+    const { rows } = await sql<
+      SessionColumns & {
+        id: string;
+        cpus: number;
+        memory_bytes: string;
+        reason: string | null;
+        created_at: Date;
+      }
+    >`
+      select ${SESSION_COLUMNS}, request.id, request.cpus, request.memory_bytes, request.reason,
+        request.created_at, owner.id as person_id, owner.display_name as person_name,
+        owner.email as person_email, false as can_prompt
+      from resource_requests as request
+      join sessions on sessions.id = request.session_id
+      left join projects on projects.id = sessions.project_id
+      join users as owner on owner.id = sessions.owner_id
+      where request.state = 'pending' and ${sessionMembership(user.id, organizationId)}
+      order by request.created_at desc
+      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
+    `.execute(this.db);
+    return rows.map((row) => ({
+      id: `resource:${row.id}`,
+      group: 'waiting',
+      kind: 'resource',
+      title: sessionTitle(row),
+      detail: `Requests ${formatSandboxCompute({ cpus: row.cpus, memoryBytes: Number(row.memory_bytes) })}${row.reason === null ? '' : `: ${oneLine(row.reason) ?? ''}`}`,
+      ...sessionFields(row),
+      since: iso(row.created_at),
+      commandId: null,
+      automationId: null,
+      actions: NO_ACTIONS,
+    }));
+  }
+
+  private async queuedPrompts(user: Me, organizationId: string): Promise<AgentJob[]> {
+    const { rows } = await sql<
+      SessionColumns & { ts: Date; command_id: string; text: string; edited: string | null }
+    >`
+      select ${SESSION_COLUMNS}, queued.ts, queued.command_id, queued.text, edit.text as edited,
+        coalesce(author.id, owner.id) as person_id,
+        coalesce(author.display_name, owner.display_name) as person_name,
+        coalesce(author.email, owner.email) as person_email,
+        ${sessionPromptWriteAccess(user.id)} as can_prompt
+      from sessions
+      left join projects on projects.id = sessions.project_id
+      join users as owner on owner.id = sessions.owner_id
+      join lateral (
+        select event.seq, event.created_at as ts, event.payload->>'commandId' as command_id,
+          event.payload->>'text' as text, event.payload->>'authorId' as author_id
+        from session_events as event
+        where event.session_id = sessions.id and event.type = 'user.message'
+          and event.seq > coalesce((
+            select max(reset.seq) from session_events as reset
+            where reset.session_id = sessions.id and reset.type in ${QUEUE_RESETS}
+          ), 0)
+        order by event.seq desc limit ${QUEUE_SCAN}
+      ) as queued on true
+      left join lateral (
+        select event.payload->>'text' as text from session_events as event
+        where event.session_id = sessions.id and event.type = 'prompt.edited'
+          and event.seq > queued.seq and event.payload->>'promptCommandId' = queued.command_id
+        order by event.seq desc limit 1
+      ) as edit on true
+      left join users as author on author.id::text = queued.author_id
+      where sessions.status in ${LIVE}
+        and ${sessionMembership(user.id, organizationId)}
+        and not exists (
+          select 1 from session_events as done
+          where done.session_id = sessions.id and done.seq > queued.seq
+            and done.type in ('turn.started', 'prompt.cancelled')
+            and done.payload->>'commandId' = queued.command_id
+        )
+      order by queued.ts desc
+      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
+    `.execute(this.db);
+    return rows.map((row) => ({
+      id: `prompt:${row.command_id}`,
+      group: 'queued',
+      kind: 'prompt',
+      title: oneLine(row.edited ?? row.text, 160) ?? 'Prompt with attachments',
+      detail: sessionTitle(row),
+      ...sessionFields(row),
+      since: iso(row.ts),
+      commandId: row.command_id,
+      automationId: null,
+      actions: { ...NO_ACTIONS, cancelPrompt: row.can_prompt },
+    }));
+  }
+
+  private canPause(user: Me, row: { role: OrganizationRole | null; owner: string }): boolean {
+    return isAllowed(
+      { role: row.role, instanceAdmin: user.admin === true, projectCreator: row.owner === user.id },
+      'project.automations.manage',
+    );
+  }
+
+  private async scheduledAutomations(user: Me, organizationId: string): Promise<AgentJob[]> {
+    const { rows } = await sql<{
+      id: string;
+      name: string;
+      cron: string;
+      time_zone: string;
+      agent: unknown;
+      project_id: string;
+      project_name: string;
+      project_owner: string;
+      role: OrganizationRole | null;
+      person_id: string;
+      person_name: string | null;
+      person_email: string;
+    }>`
+      select automation.id, automation.name, automation.cron, automation.time_zone,
+        automation.agent, projects.id as project_id, projects.name as project_name,
+        projects.owner_id as project_owner, member.role, creator.id as person_id,
+        creator.display_name as person_name, creator.email as person_email
+      from automations as automation
+      join projects on projects.id = automation.project_id
+      join users as creator on creator.id = automation.created_by
+      left join organization_members as member
+        on member.organization_id = projects.organization_id and member.user_id = ${user.id}
+      where projects.organization_id = ${organizationId} and projects.archived_at is null
+        and automation.enabled and automation.cron is not null and automation.time_zone is not null
+        and ${projectMembership(user.id)}
+    `.execute(this.db);
+    const now = Date.now();
+    const jobs: AgentJob[] = [];
+    for (const row of rows) {
+      const next = this.schedules.preview({ cron: row.cron, timeZone: row.time_zone }, 1)
+        .nextRuns[0];
+      if (next === undefined || Date.parse(next) - now > SCHEDULE_WINDOW_MS) continue;
+      const agent = SessionAgentChoiceSchema.safeParse(row.agent);
+      jobs.push({
+        id: `automation:${row.id}`,
+        group: 'scheduled',
+        kind: 'automation_next',
+        title: row.name,
+        detail: null,
+        sessionId: null,
+        sessionRole: null,
+        projectId: row.project_id,
+        projectName: row.project_name,
+        driver: agent.success ? (agent.data.driver ?? null) : null,
+        personId: row.person_id,
+        personName: row.person_name ?? row.person_email,
+        since: iso(next),
+        commandId: null,
+        automationId: row.id,
+        actions: {
+          ...NO_ACTIONS,
+          pauseAutomation: this.canPause(user, { role: row.role, owner: row.project_owner }),
+        },
+      });
+    }
+    return jobs;
+  }
+
+  private async automationRuns(user: Me, organizationId: string): Promise<AgentJob[]> {
+    const { rows } = await sql<{
+      id: string;
+      automation_id: string;
+      name: string;
+      status: string;
+      started_at: Date | null;
+      scheduled_for: Date | null;
+      session_id: string | null;
+      session_role: SessionRole | null;
+      driver: string | null;
+      project_id: string;
+      project_name: string;
+      project_owner: string;
+      role: OrganizationRole | null;
+      person_id: string;
+      person_name: string | null;
+      person_email: string;
+    }>`
+      select run.id, run.automation_id, automation.name, run.status, run.started_at,
+        run.scheduled_for, run.session_id, sessions.role as session_role, sessions.driver,
+        projects.id as project_id, projects.name as project_name,
+        projects.owner_id as project_owner, member.role, creator.id as person_id,
+        creator.display_name as person_name, creator.email as person_email
+      from automation_runs as run
+      join automations as automation on automation.id = run.automation_id
+      join projects on projects.id = automation.project_id
+      join users as creator on creator.id = automation.created_by
+      left join sessions on sessions.id = run.session_id
+      left join organization_members as member
+        on member.organization_id = projects.organization_id and member.user_id = ${user.id}
+      where run.status in ('starting', 'running') and projects.organization_id = ${organizationId}
+        and ${projectMembership(user.id)}
+      order by coalesce(run.started_at, run.scheduled_for) desc
+      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
+    `.execute(this.db);
+    return rows.map((row): AgentJob => ({
+      id: `automation_run:${row.id}`,
+      group: 'scheduled',
+      kind: 'automation_run',
+      title: row.name,
+      detail: row.status === 'starting' ? 'Starting' : 'Running',
+      sessionId: row.session_id,
+      sessionRole: row.session_role,
+      projectId: row.project_id,
+      projectName: row.project_name,
+      driver: driverOf(row.driver),
+      personId: row.person_id,
+      personName: row.person_name ?? row.person_email,
+      since: iso(row.started_at ?? row.scheduled_for ?? new Date()),
+      commandId: null,
+      automationId: row.automation_id,
+      actions: {
+        ...NO_ACTIONS,
+        pauseAutomation: this.canPause(user, { role: row.role, owner: row.project_owner }),
+      },
+    }));
+  }
+
+  private async reviews(user: Me, organizationId: string): Promise<AgentJob[]> {
+    const { rows } = await sql<
+      SessionColumns & {
+        id: string;
+        status: string;
+        pull_request_number: number;
+        pull_request_title: string;
+        reviewer: string | null;
+        requested_at: Date;
+        started_at: Date | null;
+      }
+    >`
+      select ${SESSION_COLUMNS}, review.id, review.status, review.pull_request_number,
+        review.pull_request_title, review.agent->>'driver' as reviewer, review.requested_at,
+        review.started_at, owner.id as person_id, owner.display_name as person_name,
+        owner.email as person_email, false as can_prompt
+      from review_runs as review
+      join sessions on sessions.id = review.session_id
+      left join projects on projects.id = sessions.project_id
+      join users as owner on owner.id = sessions.owner_id
+      where review.status in ('requested', 'running') and review.archived_at is null
+        and ${sessionMembership(user.id, organizationId)}
+      order by review.requested_at desc
+      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
+    `.execute(this.db);
+    return rows.map((row) => ({
+      id: `review:${row.id}`,
+      group: 'review',
+      kind: 'review',
+      title: `#${String(row.pull_request_number)} ${row.pull_request_title}`,
+      detail: row.status === 'requested' ? 'Requested' : 'Reviewing',
+      ...sessionFields(row),
+      driver: driverOf(row.reviewer) ?? driverOf(row.driver),
+      since: iso(row.started_at ?? row.requested_at),
+      commandId: null,
+      automationId: null,
+      actions: NO_ACTIONS,
+    }));
+  }
+}

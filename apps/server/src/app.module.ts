@@ -6,6 +6,8 @@ import {
   RunnerResourceRequestsController,
 } from './sandboxes/resource-requests.controller.js';
 import { ResourceRequestsService } from './sandboxes/resource-requests.service.js';
+import { AgentJobsController } from './jobs/agent-jobs.controller.js';
+import { AgentJobsService } from './jobs/agent-jobs.service.js';
 import { WebhooksController } from './webhooks/webhooks.controller.js';
 import { WebhooksService } from './webhooks/webhooks.service.js';
 import { WebhookDispatcher } from './webhooks/webhook-dispatcher.js';
@@ -275,6 +277,7 @@ export class AppModule {
         SandboxesController,
         ResourceRequestsController,
         RunnerResourceRequestsController,
+        AgentJobsController,
         RunnerGitController,
         HealthController,
         MetricsController,
@@ -401,6 +404,7 @@ export class AppModule {
         ArtifactCommentsService,
         { provide: AUTOMATION_CLOCK, useValue: options.automationClock ?? (() => new Date()) },
         AutomationSchedules,
+        AgentJobsService,
         AutomationsService,
         AutomationEventsService,
         AutomationRunsService,
