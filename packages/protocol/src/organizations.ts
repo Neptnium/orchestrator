@@ -2060,7 +2060,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/sessions/:id/workspace/patch', 'session', 'session.workspace.read'),
   route('PUT', '/api/sessions/:id/workspace/viewed', 'session', 'session.workspace.viewed'),
   route('DELETE', '/api/sessions/:id/workspace/viewed', 'session', 'session.workspace.viewed'),
-  route('GET', '/api/sessions/:id/workspace/threads', 'session', 'session.read'),
+  route('GET', '/api/sessions/:id/workspace/threads', 'session', 'session.workspace.read'),
   route('POST', '/api/sessions/:id/workspace/threads', 'session', 'session.review.comment'),
   route(
     'PATCH',

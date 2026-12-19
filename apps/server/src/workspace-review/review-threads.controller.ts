@@ -20,6 +20,7 @@ import {
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { OrganizationAccess } from '../organizations/organization-access.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { ReviewThreadsService } from './review-threads.service.js';
 
@@ -28,7 +29,11 @@ import { ReviewThreadsService } from './review-threads.service.js';
 export class ReviewThreadsController {
   private readonly threads: ReviewThreadsService;
 
-  constructor(@Inject(DATABASE) db: Db, @Inject(SessionsService) sessions: SessionsService) {
+  constructor(
+    @Inject(DATABASE) db: Db,
+    @Inject(SessionsService) sessions: SessionsService,
+    @Inject(OrganizationAccess) private readonly access: OrganizationAccess,
+  ) {
     this.threads = new ReviewThreadsService(db, sessions);
   }
 
@@ -53,12 +58,9 @@ export class ReviewThreadsController {
    */
   @Post()
   @HttpCode(204)
-  create(@CurrentUser() actor: Me, @Param('id') id: string, @Body() body: unknown) {
-    return this.threads.create(
-      actor,
-      parseInput(IdSchema, id),
-      parseInput(CreateReviewThreadSchema, body),
-    );
+  async create(@CurrentUser() actor: Me, @Param('id') id: string, @Body() body: unknown) {
+    const sessionId = await this.requireWorkspaceRead(actor, id);
+    return this.threads.create(actor, sessionId, parseInput(CreateReviewThreadSchema, body));
   }
 
   /**
@@ -71,15 +73,16 @@ export class ReviewThreadsController {
    */
   @Patch(':threadId')
   @HttpCode(204)
-  update(
+  async update(
     @CurrentUser() actor: Me,
     @Param('id') id: string,
     @Param('threadId') threadId: string,
     @Body() body: unknown,
   ) {
+    const sessionId = await this.requireWorkspaceRead(actor, id);
     return this.threads.update(
       actor,
-      parseInput(IdSchema, id),
+      sessionId,
       parseInput(IdSchema, threadId),
       parseInput(UpdateReviewThreadSchema, body),
     );
@@ -124,5 +127,13 @@ export class ReviewThreadsController {
       parseInput(IdSchema, id),
       parseInput(SendReviewSelectionSchema, body),
     );
+  }
+
+  private async requireWorkspaceRead(actor: Me, id: string): Promise<string> {
+    const sessionId = parseInput(IdSchema, id);
+    // The route guard checks the discussion action. Quotes also require
+    // the same session-scoped workspace read check as raw file previews.
+    await this.access.checkSession(actor, sessionId, 'session.workspace.read');
+    return sessionId;
   }
 }

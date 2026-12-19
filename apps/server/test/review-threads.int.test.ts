@@ -68,8 +68,18 @@ it('shares threads with readers, preserves authorship, and queues only an approv
   const admin = await test.api.json<Me>('GET', '/api/auth/me');
   const organizationId = admin.currentOrganization!.id;
   const owner = await account(organizationId, 'admin', 'Session owner');
-  const watch = await account(organizationId, 'viewer', 'Watch collaborator');
+  const watch = await account(organizationId, 'member', 'Watch collaborator');
+  const viewer = await account(organizationId, 'viewer', 'Project viewer');
   const project = await createProject(owner.api, { visibility: 'private' });
+  await test.db
+    .insertInto('project_members')
+    .values({
+      project_id: project.id,
+      organization_id: organizationId,
+      user_id: viewer.id,
+      added_by: owner.id,
+    })
+    .execute();
   const session = await createSession(owner.api, { projectId: project.id, driver: 'fake' });
   await attach(test, session);
   const team = await test.db
@@ -101,7 +111,14 @@ it('shares threads with readers, preserves authorship, and queues only an approv
     .execute();
 
   const sessionPath = `/api/sessions/${session.id}`;
-  const url = `${sessionPath}/workspace/threads`;
+  const workspace = `${sessionPath}/workspace`;
+  const url = `${workspace}/threads`;
+  expect((await watch.api.request('GET', `/api/projects/${project.id}`)).status).toBe(404);
+  expect((await watch.api.request('GET', `${workspace}/repositories`)).status).toBe(200);
+  expect((await viewer.api.request('GET', sessionPath)).status).toBe(200);
+  const workspaceRefusal = await viewer.api.request('GET', `${workspace}/repositories`);
+  expect(workspaceRefusal.status).toBe(403);
+  const refusalBody: unknown = await workspaceRefusal.json();
   const load = async (api: ApiClient) => ReviewThreadsSchema.parse(await api.json('GET', url));
   const reader = await load(watch.api);
   expect(reader).toMatchObject({ canModerate: false, canSend: false, threads: [] });
@@ -127,6 +144,15 @@ it('shares threads with readers, preserves authorship, and queues only an approv
     comments: [{ author: { id: watch.id, name: 'Watch collaborator' }, body: draft.body }],
   });
   const change = `${url}/${first.id}`;
+  for (const [method, target, input] of [
+    ['GET', url, undefined],
+    ['POST', url, draft],
+    ['PATCH', change, { operation: 'reply', body: 'Reply without workspace access' }],
+  ] as const) {
+    const refusal = await viewer.api.request(method, target, input);
+    expect(refusal.status).toBe(workspaceRefusal.status);
+    expect(await refusal.json()).toEqual(refusalBody);
+  }
   const commentId = first.comments[0]!.id;
   expect(
     (

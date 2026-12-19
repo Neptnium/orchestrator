@@ -3443,8 +3443,11 @@ identity. These private review preferences use workspace read access.
 ### Workspace review threads
 
 `GET /api/sessions/:id/workspace/threads` returns the session's discussions,
-repository labels and the caller's permissions. Session readers may list and
-discuss threads. `POST` creates a thread and its first comment.
+repository labels and the caller's permissions. Because quotes include raw
+workspace content, listing threads requires `session.workspace.read`. Creating
+or updating a discussion requires both workspace read access and
+`session.review.comment`. Workspace access uses the same session-scoped rules
+as reading a file. `POST` creates a thread and its first comment.
 `PATCH /:threadId` replies, edits, deletes, resolves or reopens the thread.
 Only authors edit their own comments. Session owners and organization owners
 can also delete other comments. Deleted comments remain as tombstones.
