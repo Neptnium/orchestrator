@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { killSwitchPath } from '@app/protocol';
+import { ADMIN_SANDBOXES_SETTINGS_PAGE_PATH, killSwitchPath } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click } from '../../../test/dom';
@@ -9,7 +9,9 @@ import {
   killSwitchOrganizationId,
   killSwitchOwner,
 } from '../../../test/fixtures/v2/kill-switch/fixtures';
-import { error } from '../../../test/fixtures/v2/responses';
+import { organizationAccount } from '../../../test/fixtures/v2/organizations/data';
+import { error, json } from '../../../test/fixtures/v2/responses';
+import { workerBySlug } from '../../../test/fixtures/v2';
 
 const path = killSwitchPath(killSwitchOrganizationId);
 
@@ -25,9 +27,7 @@ afterEach(() => {
  * @returns The button.
  */
 function killSwitchButton(): HTMLButtonElement | null {
-  return document.querySelector<HTMLButtonElement>(
-    'header button[aria-haspopup="dialog"].v2-raised',
-  );
+  return document.querySelector<HTMLButtonElement>('header #kill-switch-button');
 }
 
 describe('kill switch button', () => {
@@ -101,6 +101,9 @@ describe('kill switch button', () => {
     const control = await waitFor(() => killSwitchButton());
     expect(control.getAttribute('aria-label')).toBe('Kill switch');
     expect(control.textContent).toBe('');
+    // A quiet icon button like its neighbours, not a solid red square over the title.
+    expect(control.classList.contains('v2-raised')).toBe(false);
+    expect(control.className).toContain('text-red');
   });
 
   it('is hidden from members and outside any organization', async () => {
@@ -182,5 +185,59 @@ describe('kill switch banner', () => {
     });
     await waitFor(() => killSwitchButton(), 8000);
     expect(banner()).toBeNull();
+  });
+});
+
+describe('kill switch in the session composer', () => {
+  it('shows the refusal and keeps the text when a prompt is refused', async () => {
+    const refusal =
+      'Stopped by Ada Lovelace at 2026-12-10 23:35 UTC: A deploy key leaked in a public log: rotating it.';
+    await renderApp({
+      // The sample session's owner; the server's refusal is what matters here.
+      route: `/sessions/${workerBySlug('elf-run').summary.id}`,
+      respond: ({ method, pathname }) =>
+        method === 'POST' && pathname.endsWith('/prompts')
+          ? json(409, {
+              statusCode: 409,
+              error: 'Conflict',
+              message: refusal,
+              code: 'kill_switch_engaged',
+            })
+          : undefined,
+    });
+    const message = () => document.querySelector<HTMLTextAreaElement>('form textarea');
+    const box = await waitFor(() => message());
+    typeInto(box, 'Carry on with the migration');
+    // The sample turn is running: the prompt is queued behind it.
+    click(
+      document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Queue message"], button[aria-label="Send"]',
+      )!,
+    );
+    await waitFor(() => hasText(refusal));
+    expect(message()?.value).toBe('Carry on with the migration');
+  });
+});
+
+describe('top bar on phones', () => {
+  const admin = { organizationAccount: organizationAccount('owner', true) };
+
+  it('hides the version on phones and shows it on desktop', async () => {
+    await renderApp({ route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH, mobile: true, mock: admin });
+    await waitFor(() => document.querySelector('header h1'));
+    expect(hasText('Version')).toBe(false);
+    cleanup();
+    vi.unstubAllGlobals();
+    await renderApp({ route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH, mock: admin });
+    await waitFor(() => hasText('Version'));
+  });
+
+  it('lets the title shrink instead of running under the controls', async () => {
+    await renderApp({ route: '/', mobile: true, mock: { organizationAccount: killSwitchOwner } });
+    await waitFor(() => killSwitchButton());
+    const title = document.querySelector('header')?.children[1];
+    expect(title?.className).toContain('overflow-hidden');
+    const wordmark = document.querySelector<HTMLAnchorElement>('header a[href="/"]');
+    expect(wordmark?.className).toContain('min-w-0');
   });
 });

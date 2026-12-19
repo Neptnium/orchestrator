@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { TopBarActionProps } from '../../shell/extensions';
 import { focusWhenRendered } from '../../shell/focus-targets';
 import { Button } from '../../ui/Button';
+import { IconButton } from '../../ui/IconButton';
 import { useKillSwitch } from './api';
 import { KILL_SWITCH_BANNER_ID } from './KillSwitchBanner';
 import { KillSwitchDialog } from './KillSwitchDialog';
@@ -10,8 +11,9 @@ import { KillSwitchDialog } from './KillSwitchDialog';
 const KILL_SWITCH_BUTTON_ID = 'kill-switch-button';
 
 /**
- * The red "Kill switch" of the top bar, for the organization's owners and
- * admins and the instance admin: it opens {@link KillSwitchDialog}. Hidden
+ * The red "Kill switch" of the top bar (an icon button with its name on
+ * phones), for the organization's owners and admins and the instance admin:
+ * it opens {@link KillSwitchDialog}. Hidden
  * while the switch is on (the banner then offers "Resume agents") and on the
  * phone session header, which only keeps its panel action.
  *
@@ -28,20 +30,35 @@ export function KillSwitchButton({ page, compact }: TopBarActionProps) {
   if (compact && page.kind === 'session') return null;
   return (
     <>
-      <Button
-        id={KILL_SWITCH_BUTTON_ID}
-        variant="destructive"
-        icon="circle-x"
-        aria-haspopup="dialog"
-        aria-label={compact ? 'Kill switch' : undefined}
-        title="Stop every agent of the organization"
-        className={compact ? 'size-11! justify-center rounded-[10px] px-0!' : undefined}
-        onClick={() => {
-          setOpen(true);
-        }}
-      >
-        {compact ? null : 'Kill switch'}
-      </Button>
+      {compact ? (
+        // On phones: a quiet 44px icon button like the bell beside it, its
+        // icon in the danger red, so the title keeps its room.
+        <IconButton
+          id={KILL_SWITCH_BUTTON_ID}
+          icon="circle-x"
+          label="Kill switch"
+          iconSize={18}
+          aria-haspopup="dialog"
+          title="Stop every agent of the organization"
+          className="size-11! rounded-[10px] text-red! hover:text-red!"
+          onClick={() => {
+            setOpen(true);
+          }}
+        />
+      ) : (
+        <Button
+          id={KILL_SWITCH_BUTTON_ID}
+          variant="destructive"
+          icon="circle-x"
+          aria-haspopup="dialog"
+          title="Stop every agent of the organization"
+          onClick={() => {
+            setOpen(true);
+          }}
+        >
+          Kill switch
+        </Button>
+      )}
       <KillSwitchDialog
         open={open}
         organization={organization}

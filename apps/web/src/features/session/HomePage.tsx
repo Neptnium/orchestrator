@@ -29,8 +29,13 @@ export function HomePage() {
     <>
       <TopBar page={{ kind: 'page' }}>
         {isMobile && (
-          <Link to="/" className="flex min-h-10 items-center rounded-control px-1 text-ink">
-            <Wordmark />
+          <Link
+            to="/"
+            aria-label={APP_DISPLAY_NAME}
+            className="flex min-h-10 min-w-0 items-center rounded-control px-1 text-ink"
+          >
+            {/* The name shortens with an ellipsis when the actions need the room. */}
+            <Wordmark className="min-w-0 [&>*:first-child]:flex-none [&>span:last-child]:truncate" />
           </Link>
         )}
       </TopBar>
