@@ -1494,9 +1494,7 @@ export class SessionsService {
       )
       .where('sessions.id', '=', sessionId)
       .executeTakeFirst();
-    return session === undefined
-      ? null
-      : this.detailOf({ ...session, can_write: session.can_prompt }, viewerId);
+    return session === undefined ? null : this.detailOf(session, viewerId);
   }
 
   /**
@@ -2369,6 +2367,7 @@ export class SessionsService {
     mine = false,
   ): Promise<SessionSummary[]> {
     let select = selectSessions(db, actor.id)
+      .select(sessionPromptWriteAccess(actor.id).as('can_prompt'))
       .where(sessionVisibility(actor.id, scope === undefined ? organizationId : undefined))
       .where((eb) =>
         eb.or([eb('sessions.role', '!=', 'orchestrator'), eb('sessions.project_id', 'is', null)]),
@@ -2382,7 +2381,10 @@ export class SessionsService {
       .orderBy('sessions.id', 'desc')
       .limit(MAX_LISTED_SESSIONS)
       .execute();
-    return rows.map(toSessionSummary);
+    return rows.map((row) => ({
+      ...toSessionSummary(row),
+      canPrompt: row.can_prompt && !row.handoff_pending,
+    }));
   }
 
   private async listByIds(
@@ -2393,6 +2395,7 @@ export class SessionsService {
   ): Promise<SessionSummary[]> {
     if (ids.length === 0) return [];
     const rows = await selectSessions(db, actor.id)
+      .select(sessionPromptWriteAccess(actor.id).as('can_prompt'))
       .where(sessionVisibility(actor.id))
       .where(
         'sessions.project_id',
@@ -2404,7 +2407,10 @@ export class SessionsService {
       )
       .where('sessions.id', 'in', ids)
       .execute();
-    return rows.map(toSessionSummary);
+    return rows.map((row) => ({
+      ...toSessionSummary(row),
+      canPrompt: row.can_prompt && !row.handoff_pending,
+    }));
   }
 
   /**
@@ -2531,14 +2537,17 @@ export class SessionsService {
     return session;
   }
 
-  private async requireVisible(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
+  private async requireVisible(
+    actor: Actor,
+    sessionId: string,
+  ): Promise<SessionSummaryRow & { can_prompt: boolean }> {
     const session = await selectSessions(this.db, actor.id)
       .select(sessionPromptWriteAccess(actor.id).as('can_prompt'))
       .where('sessions.id', '=', sessionId)
       .where(sessionVisibility(actor.id))
       .executeTakeFirst();
     if (session === undefined) throw new NotFoundException('Session not found');
-    return { ...session, can_write: session.can_prompt };
+    return session;
   }
 
   private async requireWritableWithLink(
@@ -2546,7 +2555,7 @@ export class SessionsService {
     sessionId: string,
   ): Promise<SessionSummaryRow> {
     const session = await this.requireVisible(actor, sessionId);
-    if (!session.can_write) throw sessionWriteForbidden();
+    if (!session.can_prompt) throw sessionWriteForbidden();
     return session;
   }
 
@@ -2631,7 +2640,7 @@ export class SessionsService {
   }
 
   private async detailOf(
-    session: SessionSummaryRow,
+    session: SessionSummaryRow & { can_prompt?: boolean | null },
     viewerId: string | undefined,
   ): Promise<SessionDetail> {
     const sandbox =
@@ -2639,6 +2648,9 @@ export class SessionsService {
     const resourceRequests = await listResourceRequests(this.db, session.id);
     const detail: SessionDetail = {
       ...toSessionDetail(session, sandbox),
+      ...(session.can_prompt != null
+        ? { canPrompt: session.can_prompt && session.handoff_pending !== true }
+        : {}),
       ...(sandbox?.runner_capabilities.includes('prompt.queue_management') === true
         ? { supportsPromptQueueManagement: true }
         : {}),

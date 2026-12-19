@@ -5,7 +5,9 @@ import {
   type SessionSummary,
   type SessionWriteDeniedReason,
 } from '@app/protocol';
-import { createContext, useContext } from 'react';
+import { createContext, useCallback, useContext } from 'react';
+
+type SessionAccess = (action: AuthorizationAction, allowNewPrompt?: boolean) => string | null;
 
 const writeActions: ReadonlySet<AuthorizationAction> = new Set([
   'session.prompt',
@@ -24,13 +26,14 @@ const writeDeniedMessages: Record<SessionWriteDeniedReason, string> = {
  * Applies server-projected access to session controls.
  * @param session - Current session snapshot, when loaded.
  * @param projectAccess - Access check for project members and older session snapshots.
- * @returns The action check used by the session page.
+ * @returns The action check. A composer can use a prompt-only grant to send a new message.
  */
 export function sessionAccess(
   session: (SessionSummary & Pick<SessionDetail, 'people'>) | undefined,
   projectAccess: (action: AuthorizationAction) => string | null,
-) {
-  return (action: AuthorizationAction): string | null => {
+): SessionAccess {
+  return (action, allowNewPrompt = true) => {
+    if (allowNewPrompt && action === 'session.prompt' && session?.canPrompt === true) return null;
     const scopedRead = session?.people?.readAccess;
     if (scopedRead !== undefined && SESSION_SCOPED_READ_ACTIONS.some((read) => read === action)) {
       return scopedRead.some((read) => read === action)
@@ -46,15 +49,14 @@ export function sessionAccess(
 }
 
 /** Session controls use the server-projected access of the current session. */
-export const SessionAccessContext = createContext<(action: AuthorizationAction) => string | null>(
-  () => null,
-);
+export const SessionAccessContext = createContext<SessionAccess>(() => null);
 
 /**
- * Returns the current session's permission check and any denial explanation.
+ * Returns the member access check for subordinate session controls.
  *
  * @returns A permission check returning a refusal reason or null.
  */
 export function useSessionAccess() {
-  return useContext(SessionAccessContext);
+  const access = useContext(SessionAccessContext);
+  return useCallback((action: AuthorizationAction) => access(action, false), [access]);
 }

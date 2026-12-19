@@ -5,6 +5,7 @@ import {
   SHARE_LINK_REDEEM_PATH,
   ShareLinkResourceSchema,
   ShareLinkSchema,
+  SessionDetailSchema,
   ShareLinksSchema,
   type ShareLink,
   type ShareLinkResource,
@@ -15,6 +16,11 @@ import { error, json, noContent } from '../../../test/fixtures/v2/responses';
 import { sharedSessionPath } from '../../../test/fixtures/v2/session/people';
 import { fixtureId } from '../../../test/fixtures/v2/shared/ids';
 import { project } from '../../../test/fixtures/v2/shared/project';
+import {
+  sessionDetail,
+  sessionEvents,
+  workerBySlug,
+} from '../../../test/fixtures/v2/shared/sessions';
 
 declare module '../../../test/fixtures/v2/contracts' {
   interface MockApiOptions {
@@ -48,6 +54,34 @@ export const sharedLinkSession = ShareLinkResourceSchema.parse({
   resourceId: sharedLinkSessionPath.split('/').at(-1),
 });
 
+const writerSessionId = fixtureId(95, 4);
+const pendingPermission = workerBySlug('toy-debug-port');
+const writerOwner = { id: fixtureId(95, 5), name: 'Session owner' };
+const writerStatus = SessionDetailSchema.parse({
+  ...sessionDetail(pendingPermission),
+  id: writerSessionId,
+  ownerId: writerOwner.id,
+  canWrite: false,
+  canPrompt: true,
+  writeDeniedReason: 'not_collaborator',
+  people: {
+    owner: writerOwner,
+    collaborators: [],
+    canManage: false,
+    linkOnly: true,
+    readAccess: [],
+  },
+});
+
+/** A session visible to a Write-link reader while its agent awaits approval. */
+export const linkWriterPath = `/sessions/${writerSessionId}`;
+
+/** The shared session and its history, including a pending permission request. */
+export const linkWriterStream = {
+  status: writerStatus,
+  events: sessionEvents(pendingPermission),
+};
+
 const activeLink = {
   id: fixtureId(95, 2),
   role: 'watch',
@@ -78,9 +112,10 @@ export default {
       path: /^\/api\/(sessions|projects)\/([^/]+)\/share-links$/,
       respond: (_request, options, [, kind, id]) => {
         if (options.shareLinkFixture === 'link-reader') {
+          const link = id === writerSessionId ? createdLink : activeLink;
           return json(200, {
             ...viewerSharing,
-            via: [{ id: activeLink.id, role: activeLink.role }],
+            via: [{ id: link.id, role: link.role }],
           });
         }
         if (options.shareLinkFixture === undefined || options.shareLinkFixture === 'unavailable') {
@@ -132,10 +167,16 @@ export default {
           : json(200, options.shareLinkTarget ?? sharedLinkSession),
     },
   ],
+  sessionStreams: () => ({ [writerSessionId]: linkWriterStream }),
   samples: [
     { name: 'active share links', schema: ShareLinksSchema, value: activeSharing },
     { name: 'empty share links', schema: ShareLinksSchema, value: emptySharing },
     { name: 'share link viewer', schema: ShareLinksSchema, value: viewerSharing },
     { name: 'created share link', schema: CreatedShareLinkSchema, value: createdLink },
+    {
+      name: 'session visible through a Write link',
+      schema: SessionDetailSchema,
+      value: writerStatus,
+    },
   ],
 } satisfies FixtureContribution;

@@ -3,7 +3,7 @@ import type { ShotGroup } from '../../../scripts/shots';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { project } from '../../../test/fixtures/v2/shared/project';
 import { settingsHref } from '../project-settings/settings-url';
-import { sharedLinkSessionPath, shareLinkFixtureToken } from './fixtures';
+import { linkWriterPath, sharedLinkSessionPath, shareLinkFixtureToken } from './fixtures';
 
 const projectSharingUrl = settingsHref(
   { pathname: `/projects/${project.id}/board`, search: {}, hash: '' },
@@ -61,6 +61,12 @@ export default [
         mock: projectMock,
         clicks: [launch, 'button[aria-label="Revoke link 1"]'],
         waitForAfter: 'button:text-is("Revoke link")',
+      },
+      {
+        name: 'session-link-writer',
+        route: linkWriterPath,
+        mock: { shareLinkFixture: 'link-reader' },
+        waitFor: 'textarea',
       },
       {
         name: 'share-link-unavailable',

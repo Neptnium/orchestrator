@@ -167,7 +167,15 @@ it('grants watch and write independently and attributes prompts to the redeemer'
     .executeTakeFirstOrThrow();
   expect(second.first_used_at).toEqual(first.first_used_at);
   expect(second.last_used_at.getTime()).toBeGreaterThanOrEqual(first.last_used_at.getTime());
-  expect(await reader.api.json<SessionDetail>('GET', path)).toMatchObject({ canWrite: true });
+  expect(await reader.api.json<SessionDetail>('GET', path)).toMatchObject({
+    canWrite: false,
+    canPrompt: true,
+  });
+  const readerSessions = await reader.api.json<SessionSummary[]>('GET', '/api/sessions');
+  expect(readerSessions.find(({ id }) => id === session.id)).toMatchObject({
+    canWrite: false,
+    canPrompt: true,
+  });
   expect(
     (await reader.api.request('PATCH', path, { title: 'Link writer cannot edit settings' })).status,
   ).toBe(404);
@@ -201,11 +209,16 @@ it('grants watch and write independently and attributes prompts to the redeemer'
   const stream = new SseReader();
   try {
     await stream.open(`${test.server.url}${path}/stream`, reader.api.cookieHeader);
+    const status = await waitFor(() => stream.statuses[0], 'status of the link writer');
+    expect(status).toMatchObject({ canWrite: false, canPrompt: true });
     const revoked = await test.api.request('DELETE', `${links}/${write.id}`, undefined, {
       'user-agent': write.token,
     });
     expect(revoked.status).toBe(204);
-    expect(await reader.api.json<SessionDetail>('GET', path)).toMatchObject({ canWrite: false });
+    expect(await reader.api.json<SessionDetail>('GET', path)).toMatchObject({
+      canWrite: false,
+      canPrompt: false,
+    });
     expect(stream.ended).toBe(false);
     expect((await test.api.request('DELETE', `${links}/${watch.id}`)).status).toBe(204);
     await waitFor(() => stream.ended || undefined, 'revocation closes the session stream');

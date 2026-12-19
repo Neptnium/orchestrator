@@ -7,7 +7,12 @@ import { button, cleanup, click } from '../../../test/dom';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { project } from '../../../test/fixtures/v2/shared/project';
 import { settingsHref } from '../project-settings/settings-url';
-import { sharedLinkSessionPath, shareLinkFixtureToken } from './fixtures';
+import {
+  linkWriterPath,
+  linkWriterStream,
+  sharedLinkSessionPath,
+  shareLinkFixtureToken,
+} from './fixtures';
 
 const redeemUrl = `${SHARE_LINK_PAGE_PATH}#${shareLinkFixtureToken}`;
 
@@ -125,6 +130,30 @@ it('signs in before redeeming, keeping the token out of the login URL', async ()
     { method: 'POST', path: SHARE_LINK_REDEEM_PATH, body: { token: shareLinkFixtureToken } },
   ]);
   expect(sessionStorage.length).toBe(0);
+});
+
+it('lets a session Write-link reader compose without member write controls', async () => {
+  localStorage.setItem('shell.sidePanelOpen', 'true');
+  const app = await renderApp({
+    route: linkWriterPath,
+    mock: { shareLinkFixture: 'link-reader' },
+  });
+  const composer = await waitFor(() => field('Message'));
+  expect(composer.disabled).toBe(false);
+  const permission = linkWriterStream.events.find((event) => event.type === 'permission.requested');
+  if (permission === undefined) throw new Error('Expected a pending permission request');
+  await waitFor(() => hasText(permission.payload.title));
+  await waitFor(() => hasText('Repository'));
+  expect(named('button', 'Allow')).toBeNull();
+  expect(named('button', 'Deny')).toBeNull();
+  expect(named('button', 'Stop session')).toBeNull();
+  expect(named('button', 'Browser')).toBeNull();
+  expect(field('Search or enter a URL')).toBeNull();
+
+  act(() => {
+    app.streams[0]?.send('status', { ...linkWriterStream.status, canPrompt: false });
+  });
+  await waitFor(() => field('Message') === null);
 });
 
 it('opens a redeemed project and explains expired or revoked links', async () => {

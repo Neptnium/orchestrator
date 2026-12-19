@@ -8377,7 +8377,10 @@ expiresInHours? }`. Omit the lifetime or send `null` for no expiry. The
   limiter as sign-in.
 
 A session Write link lets redeemers send prompts to the target session under
-their own identity. Project links let redeemers view the project and watch
+their own identity. Session summaries, details, and stream snapshots expose
+`canPrompt` for sending a new prompt. `canWrite` continues to describe
+write access from membership, including existing session invitations and
+team grants. Project links let redeemers view the project and watch
 its ordinary sessions. Session creation, handoffs, project settings and
 orchestrator conversations require independent access. Expiry and
 revocation remove the grant on the next access check, including the
