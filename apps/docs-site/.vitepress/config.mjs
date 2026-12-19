@@ -194,6 +194,7 @@ export default defineConfig({
           { text: 'API reference (TypeDoc)', link: '/api-reference/index.html', target: '_self' },
           { text: 'Architecture', link: '/ARCHITECTURE.html' },
           { text: 'Design specification', link: '/docs/design/v2/SPEC.html' },
+          { text: 'Design language', link: '/docs/design/v2/DESIGN-LANGUAGE.html' },
           {
             text: 'Repository guides',
             collapsed: true,
