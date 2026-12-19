@@ -1,5 +1,7 @@
 import { Chip } from '../../../../ui/Chip';
 import { cx } from '../../../../ui/cx';
+import { HighlightedCode } from '../../code/HighlightedCode';
+import { codeLanguage } from '../../code/languages';
 import { parseAgentText } from '../../timeline/agent-text';
 
 /** Props of {@link ReviewMarkdown}. */
@@ -29,7 +31,10 @@ export function ReviewMarkdown({ text, className }: ReviewMarkdownProps) {
             aria-label={block.language === null ? 'Code' : `Code, ${block.language}`}
             className="mono m-0 overflow-x-auto rounded-control border border-line bg-panel/60 px-3 py-2 text-code whitespace-pre text-ink"
           >
-            {block.text}
+            <HighlightedCode
+              text={block.text}
+              language={codeLanguage(block.language ?? undefined)}
+            />
           </pre>
         ) : (
           <p key={index} className="m-0 [overflow-wrap:anywhere] whitespace-pre-wrap">

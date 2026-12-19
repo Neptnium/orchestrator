@@ -4,6 +4,8 @@ import { countLines, formatDuration } from '../../../lib/format';
 import { cx } from '../../../ui/cx';
 import { Icon, type IconName } from '../../../ui/Icon';
 import { Spinner } from '../../../ui/Spinner';
+import { HighlightedCode } from '../code/HighlightedCode';
+import { fileLanguage, type CodeLanguage } from '../code/languages';
 import { toolOutputPath } from './api';
 import { useBlockToolLabel } from './chat-blocks';
 import { CollapsedLine } from './CollapsedLine';
@@ -34,13 +36,35 @@ export const OUTPUT_PREVIEW_LINES = 12;
 const PART_CLASSES = 'mono m-0 overflow-x-auto px-4 py-3 text-code whitespace-pre';
 
 /**
+ * Grammar of a call's output: a read of one file shows that file's contents,
+ * coloured like the file preview; any other output is plain text.
+ *
+ * @param call - The tool call.
+ * @returns The file's grammar, or null.
+ */
+function outputLanguage(call: ToolCallItem): CodeLanguage | null {
+  if (call.toolKind !== 'read') return null;
+  const paths = touchedPaths(call);
+  const only = paths.length === 1 ? paths[0] : undefined;
+  return only === undefined ? null : fileLanguage(only.split('/').at(-1) ?? only);
+}
+
+/**
  * A call's output in the command block: the first lines of a long output,
  * with a button showing the rest.
  *
  * @param props - The output, and whether a part sits above it.
  * @returns The output part.
  */
-function OutputPart({ output, below }: { output: string; below: boolean }) {
+function OutputPart({
+  output,
+  below,
+  language,
+}: {
+  output: string;
+  below: boolean;
+  language: CodeLanguage | null;
+}) {
   const [all, setAll] = useState(false);
   const lines = countLines(output);
   const long = lines > OUTPUT_PREVIEW_LINES + 3;
@@ -56,7 +80,7 @@ function OutputPart({ output, below }: { output: string; below: boolean }) {
           below && 'border-t border-line',
         )}
       >
-        {output === '' ? '(no output)' : shown}
+        {output === '' ? '(no output)' : <HighlightedCode text={shown} language={language} />}
       </pre>
       {long && (
         <button
@@ -143,7 +167,7 @@ export function CommandBlock({ sessionId, call }: { sessionId: string; call: Too
       )}
       {/* A file tool's empty output says nothing its file rows do not. */}
       {call.output !== null && !(fileHead && call.output === '') && (
-        <OutputPart output={call.output} below={input !== ''} />
+        <OutputPart output={call.output} below={input !== ''} language={outputLanguage(call)} />
       )}
       {call.output === null && input === '' && !fileHead && (
         <p className="m-0 px-4 py-3 text-secondary text-ink-3">No input or output yet.</p>

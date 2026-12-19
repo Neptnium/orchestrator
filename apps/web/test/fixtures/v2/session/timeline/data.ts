@@ -521,7 +521,7 @@ function christmasBauble(index: number): FixtureBody[] {
       payload: {
         turnId,
         messageId: 'msg-3',
-        text: `Le correctif est poussé sur la PR #94 : le reflet donne bien la rue de départ. \`${BAUBLE}/challenge.toml\` a maintenant \`[challenge.limits]\` avec \`submissions = 3\`, et \`python3 tools/gzctf.py check\` passe.`,
+        text: `Le correctif est poussé sur la PR #94 : le reflet donne bien la rue de départ. \`${BAUBLE}/challenge.toml\` a maintenant \`[challenge.limits]\` avec \`submissions = 3\`, et \`python3 tools/gzctf.py check\` passe.\n\nLe proxy applique la même limite :\n\n\`\`\`lua\n-- 3 soumissions par équipe et par challenge\nlocal limit = 3\nlocal key = ngx.var.team .. ":" .. ngx.var.challenge\nif (ngx.shared.submissions:incr(key, 1, 0)) > limit then\n  return ngx.exit(429)\nend\n\`\`\``,
       },
     },
     {
