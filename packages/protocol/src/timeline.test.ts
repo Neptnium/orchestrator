@@ -417,6 +417,7 @@ describe('capabilities', () => {
       'agent_credential.fetch',
       'model_gateway',
       'network.denied',
+      'workspace.seed',
       'session.recovery',
       'agent_host',
       'git.repositories',

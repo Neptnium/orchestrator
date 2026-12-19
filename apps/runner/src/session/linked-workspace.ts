@@ -1,49 +1,33 @@
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 
 /**
  * The common checkouts of a sandbox, as this runner process prepares them.
  *
  * @remarks
  * Every session of a sandbox runs in its one runner process. A session that
- * joined the sandbox works in a linked worktree of the common checkout,
- * which another session's clone creates (after a reset, the sandbox's
- * workspace starts empty and the sessions attach in any order). Clones
- * register here by target directory, so a linked session waits for the
- * clone in progress, or for one to start, instead of failing on a checkout
- * that does not exist yet.
+ * joined the sandbox works in a linked worktree of the common checkout. After
+ * a reset the workspace is empty, so whichever session prepares first clones
+ * that checkout: a linked session seeds it itself when it is missing, and the
+ * others reuse it. Clones register here by target directory, so a session
+ * finding a clone of its checkout in progress awaits it instead of cloning
+ * again, and a failed clone is remembered, so the later linked sessions fail
+ * once with a clear message instead of each repeating it.
  */
 const inProgress = new Map<string, Promise<unknown>>();
 
 /** Checkouts whose last clone failed, until another clone of them starts. */
 const failedSeeds = new Set<string>();
 
-/** How long a linked session waits for a clone of its common checkout to start. */
-export const SEED_WAIT_MS = 5 * 60 * 1000;
-
-/** How often a waiting linked session looks for the checkout. */
-export const SEED_POLL_MS = 250;
-
-/** Why a linked session found no common checkout to work from. */
-export type SharedCheckoutFailure = 'seed_failed' | 'seed_missing';
-
 /**
- * A linked session's common checkout could not be prepared: the session
- * cloning it failed (its own error says why), or no clone of it started in
- * time.
+ * A linked session's common checkout could not be cloned: the session that
+ * tried first reports the git failure.
  */
 export class SharedCheckoutUnavailableError extends Error {
-  /**
-   * Creates the error.
-   *
-   * @param reason - What happened to the common checkout.
-   */
-  constructor(readonly reason: SharedCheckoutFailure) {
+  /** Creates the error. */
+  constructor() {
     super(
-      reason === 'seed_failed'
-        ? 'The shared checkout of this sandbox could not be cloned; the session that clones it reports why.'
-        : 'The shared checkout of this sandbox was not cloned in time: no session of the sandbox cloned the repository.',
+      'The shared checkout of this sandbox could not be cloned; the session that cloned it first reports why.',
     );
     this.name = 'SharedCheckoutUnavailableError';
   }
@@ -75,7 +59,13 @@ export function trackClone<T>(target: string, clone: () => Promise<T>): Promise<
   );
 }
 
-async function hasCheckout(source: string): Promise<boolean> {
+/**
+ * Tells whether a directory holds a git checkout.
+ *
+ * @param source - The directory.
+ * @returns True when it has a `.git` entry.
+ */
+export async function hasCheckout(source: string): Promise<boolean> {
   return stat(join(source, '.git')).then(
     () => true,
     (error: unknown) => {
@@ -86,40 +76,34 @@ async function hasCheckout(source: string): Promise<boolean> {
 }
 
 /**
- * Waits until a linked session's common checkout exists.
+ * Makes sure a linked session's common checkout exists, cloning it when no
+ * one did.
  *
  * @param source - The common checkout.
- * @param signal - Aborts the wait (session closed, runner stopping).
- * @param options - `timeoutMs`: longest wait while no clone of it runs; `pollMs`: interval
- *   between two looks.
- * @throws SharedCheckoutUnavailableError when its clone fails, or none
- *   starts before the bound; the signal's reason when aborted.
+ * @param seed - Clones it; called at most once per missing checkout.
+ * @throws SharedCheckoutUnavailableError when its clone failed (in this
+ *   session's wait or before it); the clone's own error when this session's
+ *   clone fails.
  */
-export async function waitForCommonCheckout(
+export async function ensureCommonCheckout(
   source: string,
-  signal: AbortSignal,
-  { timeoutMs = SEED_WAIT_MS, pollMs = SEED_POLL_MS }: { timeoutMs?: number; pollMs?: number } = {},
+  seed: () => Promise<unknown>,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
   for (;;) {
-    signal.throwIfAborted();
     const running = inProgress.get(source);
     if (running !== undefined) {
-      // A clone is bounded by its own timeout and retries.
       try {
         await running;
       } catch {
-        throw new SharedCheckoutUnavailableError('seed_failed');
+        throw new SharedCheckoutUnavailableError();
       }
       continue;
     }
+    if (failedSeeds.has(source)) throw new SharedCheckoutUnavailableError();
     if (await hasCheckout(source)) return;
-    if (failedSeeds.has(source)) throw new SharedCheckoutUnavailableError('seed_failed');
-    if (Date.now() >= deadline) throw new SharedCheckoutUnavailableError('seed_missing');
-    // Rejects with the signal's own reason, like the rest of preparation.
-    await delay(pollMs, undefined, { signal }).catch((error: unknown) => {
-      signal.throwIfAborted();
-      throw error;
-    });
+    // Checked again without yielding: a clone registers synchronously.
+    if (inProgress.has(source) || failedSeeds.has(source)) continue;
+    await seed();
+    return;
   }
 }

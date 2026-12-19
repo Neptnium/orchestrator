@@ -1,23 +1,27 @@
-// Linked (shared) sessions wait for their sandbox's common checkout: after a
-// reset the workspace is empty, and the session that clones it may attach
-// after the ones that link to it. Real git on a local repository.
+// After a reset a shared sandbox's workspace is empty: whichever session
+// prepares first clones the common checkout, linked sessions included, and
+// the others reuse it. Real git on a local repository, behind a `git` stub
+// that counts the clones.
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { GitCommandError } from '../src/git/git-command.js';
 import { SharedCheckoutUnavailableError } from '../src/session/linked-workspace.js';
 import {
   cloneFailureMessage,
   cloneRepository,
   prepareLinkedWorkspace,
+  type LinkedSeed,
 } from '../src/session/workspace.js';
 
+const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+const originalPath = process.env['PATH'];
 let dir: string;
 let origin: string;
 let root: string;
 let head: string;
-const fast = { timeoutMs: 5_000, pollMs: 20 };
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'linked-workspace-'));
@@ -25,9 +29,9 @@ beforeEach(async () => {
   root = join(dir, 'workspace');
   // The runtime creates the workspace root before preparing checkouts.
   await mkdir(root, { recursive: true });
-  execFileSync('git', ['init', '--quiet', '--initial-branch=main', origin]);
+  execFileSync(realGit, ['init', '--quiet', '--initial-branch=main', origin]);
   const git = (...args: string[]) =>
-    execFileSync('git', args, {
+    execFileSync(realGit, args, {
       cwd: origin,
       encoding: 'utf8',
       env: {
@@ -40,93 +44,120 @@ beforeEach(async () => {
     });
   git('commit', '--quiet', '--allow-empty', '-m', 'first');
   head = git('rev-parse', 'HEAD').trim();
+  // Counts every clone, then hands over to the real git.
+  const bin = join(dir, 'bin');
+  await mkdir(bin);
+  await writeFile(join(dir, 'clones'), '');
+  await writeFile(
+    join(bin, 'git'),
+    `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = clone ]; then printf x >> '${join(dir, 'clones')}'; fi
+done
+exec '${realGit}' "$@"
+`,
+  );
+  await chmod(join(bin, 'git'), 0o755);
+  process.env['PATH'] = `${bin}:${originalPath ?? ''}`;
 });
 
 afterEach(async () => {
+  process.env['PATH'] = originalPath;
   await rm(dir, { recursive: true, force: true });
 });
 
 const common = () => join(root, 'app');
 const linked = (sessionId: string) => join(root, '.sessions', sessionId);
+const seed = (repoUrl = origin): LinkedSeed => ({ repoUrl, config: [], retry: { delaysMs: [] } });
+const clones = async () => (await readFile(join(dir, 'clones'), 'utf8')).length;
+const signal = () => new AbortController().signal;
+
+/**
+ * The runner's workspace queue (`serializeWorkspace` in runner.ts): one
+ * preparation at a time, in order.
+ *
+ * @returns A function running each preparation after the previous one settled.
+ */
+function workspaceQueue() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(prepare: () => Promise<T>): Promise<T> => {
+    const result = tail.then(prepare);
+    tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+}
 
 describe('linked workspaces after a reset', () => {
-  it('links to the common checkout once the seeding session cloned it', async () => {
-    const signal = new AbortController().signal;
-    expect(await cloneRepository(origin, common(), signal)).toBe(head);
+  it('links to the common checkout the session in it cloned, without cloning again', async () => {
+    expect(await cloneRepository(origin, common(), signal())).toBe(head);
     expect(
-      await prepareLinkedWorkspace(common(), linked('s1'), 's1', signal, undefined, fast),
+      await prepareLinkedWorkspace(common(), linked('s1'), 's1', signal(), undefined, seed()),
     ).toBe(head);
     expect((await stat(join(linked('s1'), '.git'))).isFile()).toBe(true);
+    expect(await clones()).toBe(1);
   });
 
-  it('waits for the seed when the linked session attaches first', async () => {
-    const signal = new AbortController().signal;
-    const linking = prepareLinkedWorkspace(common(), linked('s2'), 's2', signal, undefined, fast);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const seeding = cloneRepository(origin, common(), signal);
-    expect(await Promise.all([linking, seeding])).toEqual([head, head]);
+  it('seeds the missing common checkout from a linked session', async () => {
+    expect(
+      await prepareLinkedWorkspace(common(), linked('s2'), 's2', signal(), undefined, seed()),
+    ).toBe(head);
+    expect((await stat(join(common(), '.git'))).isDirectory()).toBe(true);
+    expect(await clones()).toBe(1);
   });
 
-  it('fails clearly when no session clones the common checkout in time', async () => {
-    const signal = new AbortController().signal;
-    const error: unknown = await prepareLinkedWorkspace(
+  it('clones once when two linked sessions race to prepare', async () => {
+    const results = await Promise.all([
+      prepareLinkedWorkspace(common(), linked('a'), 'a', signal(), undefined, seed()),
+      prepareLinkedWorkspace(common(), linked('b'), 'b', signal(), undefined, seed()),
+    ]);
+    expect(results).toEqual([head, head]);
+    expect(await clones()).toBe(1);
+  });
+
+  it('never waits on a later session in the workspace queue: the first in line clones', async () => {
+    const serialize = workspaceQueue();
+    // The linked session reaches the queue before the session that works in
+    // the common checkout itself.
+    const linkedFirst = serialize(() =>
+      prepareLinkedWorkspace(common(), linked('w'), 'w', signal(), undefined, seed()),
+    );
+    const primary = serialize(() => cloneRepository(origin, common(), signal()));
+    expect(await Promise.all([linkedFirst, primary])).toEqual([head, head]);
+    expect(await clones()).toBe(1);
+  });
+
+  it('surfaces a failed seed once: later linked sessions fail fast with a clear message', async () => {
+    const missing = join(dir, 'missing');
+    const first: unknown = await prepareLinkedWorkspace(
       common(),
-      linked('s3'),
-      's3',
-      signal,
+      linked('x'),
+      'x',
+      signal(),
       undefined,
-      { timeoutMs: 100, pollMs: 20 },
+      seed(missing),
     ).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(SharedCheckoutUnavailableError);
-    expect((error as SharedCheckoutUnavailableError).reason).toBe('seed_missing');
-    expect(cloneFailureMessage(origin, error, undefined)).toMatch(
-      /^Could not prepare .*: The shared checkout of this sandbox was not cloned in time/,
-    );
-  });
-
-  it('surfaces a seed failure once: linked sessions get one clear error, not the git failure', async () => {
-    const signal = new AbortController().signal;
-    const waiting = [
-      prepareLinkedWorkspace(common(), linked('a'), 'a', signal, undefined, fast),
-      prepareLinkedWorkspace(common(), linked('b'), 'b', signal, undefined, fast),
-    ].map((link) => link.catch((caught: unknown) => caught));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const seed = await cloneRepository(join(dir, 'missing'), common(), signal, [], undefined, {
-      delaysMs: [],
-    }).catch((caught: unknown) => caught);
-    expect(seed).not.toBeInstanceOf(SharedCheckoutUnavailableError);
-    for (const error of await Promise.all(waiting)) {
-      expect(error).toBeInstanceOf(SharedCheckoutUnavailableError);
-      expect((error as SharedCheckoutUnavailableError).reason).toBe('seed_failed');
-    }
-    // A session that links after the failure is told at once.
-    const late: unknown = await prepareLinkedWorkspace(
+    // The session that cloned reports the git failure itself.
+    expect(first).toBeInstanceOf(GitCommandError);
+    const second: unknown = await prepareLinkedWorkspace(
       common(),
-      linked('c'),
-      'c',
-      signal,
+      linked('y'),
+      'y',
+      signal(),
       undefined,
-      { timeoutMs: 60_000, pollMs: 20 },
+      seed(),
     ).catch((caught: unknown) => caught);
-    expect((late as SharedCheckoutUnavailableError).reason).toBe('seed_failed');
-    // A later clone that succeeds clears the failure.
-    expect(await cloneRepository(origin, common(), signal)).toBe(head);
-    expect(await prepareLinkedWorkspace(common(), linked('d'), 'd', signal, undefined, fast)).toBe(
-      head,
+    expect(second).toBeInstanceOf(SharedCheckoutUnavailableError);
+    expect(await clones()).toBe(1);
+    expect(cloneFailureMessage(origin, second, undefined)).toMatch(
+      /^Could not prepare .*: The shared checkout of this sandbox could not be cloned; the session that cloned it first reports why\.$/,
     );
-  });
-
-  it('stops waiting when its session closes', async () => {
-    const controller = new AbortController();
-    const linking = prepareLinkedWorkspace(
-      common(),
-      linked('e'),
-      'e',
-      controller.signal,
-      undefined,
-      { timeoutMs: 60_000, pollMs: 20 },
-    );
-    controller.abort(new Error('session closed'));
-    await expect(linking).rejects.toThrow('session closed');
+    // A later clone of the checkout that succeeds clears the failure.
+    expect(await cloneRepository(origin, common(), signal())).toBe(head);
+    expect(
+      await prepareLinkedWorkspace(common(), linked('z'), 'z', signal(), undefined, seed()),
+    ).toBe(head);
   });
 });

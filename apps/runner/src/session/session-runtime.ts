@@ -1350,6 +1350,15 @@ export class SessionRuntime {
               this.sessionId,
               signal,
               defaultBranch,
+              // After a reset the first session to prepare clones the checkout.
+              {
+                repoUrl: url,
+                config:
+                  helper !== null && usesCredentialHelper(url)
+                    ? credentialHelperConfig(url, helper)
+                    : [],
+                retry: { log: this.deps.log },
+              },
             )
           : await cloneRepository(
               url,

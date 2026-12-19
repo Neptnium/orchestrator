@@ -19,6 +19,7 @@ import {
   type ServerMessage,
   type SessionEvent,
   type WorkspaceRequestMessage,
+  WORKSPACE_SEED_CAPABILITY,
 } from '@app/protocol';
 import type { KeyObject } from 'node:crypto';
 import { access } from 'node:fs/promises';
@@ -110,6 +111,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'agent_credential.fetch',
   'model_gateway',
   'network.denied',
+  WORKSPACE_SEED_CAPABILITY,
   SESSION_RECOVERY_CAPABILITY,
   AGENT_HOST_CAPABILITY,
   'git.repositories',

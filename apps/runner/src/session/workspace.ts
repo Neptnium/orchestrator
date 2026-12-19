@@ -1,7 +1,7 @@
 import {
+  ensureCommonCheckout,
   SharedCheckoutUnavailableError,
   trackClone,
-  waitForCommonCheckout,
 } from './linked-workspace.js';
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -233,6 +233,16 @@ async function clone(
   return commitOf(target, 'HEAD', signal);
 }
 
+/** How a linked session clones its common checkout when it is missing. */
+export interface LinkedSeed {
+  /** The checkout's repository. */
+  repoUrl: string;
+  /** Git configuration of the clone (the credential helper). */
+  config: readonly (readonly [string, string])[];
+  /** Retries of a clone that failed on the network: their logger and waits. */
+  retry?: CloneRetryOptions;
+}
+
 /**
  * Prepares a session's linked checkout without changing the existing checkout.
  *
@@ -241,11 +251,12 @@ async function clone(
  * @param sessionId - Identifies the linked checkout's unborn branch in an empty repository.
  * @param signal - Aborts workspace preparation.
  * @param branch - Configured default branch of this checkout, when fixed.
- * @param seedWait - Bound and poll interval of the wait for the common
- *   checkout ({@link waitForCommonCheckout}); the defaults outside tests.
+ * @param seed - How to clone the common checkout when it is missing (after
+ *   a reset): the repository, the clone's git configuration and its
+ *   retries. Without it, the checkout must exist.
  * @returns The linked checkout and its starting commit.
- * @throws SharedCheckoutUnavailableError when the common checkout's clone
- *   fails or never starts.
+ * @throws SharedCheckoutUnavailableError when an earlier clone of the common
+ *   checkout failed; GitCommandError when this session's clone of it fails.
  */
 export async function prepareLinkedWorkspace(
   source: string,
@@ -253,11 +264,14 @@ export async function prepareLinkedWorkspace(
   sessionId: string,
   signal: AbortSignal,
   branch?: string,
-  seedWait?: { timeoutMs?: number; pollMs?: number },
+  seed?: LinkedSeed,
 ): Promise<string | null> {
-  // After a reset the common checkout may not exist yet: another session of
-  // the sandbox clones it, in any order relative to this one.
-  await waitForCommonCheckout(source, signal, seedWait);
+  // After a reset the common checkout does not exist: whichever session
+  // prepares first clones it (workspace preparation runs one at a time).
+  if (seed !== undefined)
+    await ensureCommonCheckout(source, () =>
+      cloneRepository(seed.repoUrl, source, signal, seed.config, branch, seed.retry),
+    );
   const options = { cwd: source, signal, timeoutMs: CLONE_TIMEOUT_MS };
   await mkdir(dirname(workdir), { recursive: true });
   const linked = await stat(join(workdir, '.git')).then(
