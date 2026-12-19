@@ -1,6 +1,7 @@
 import { addAbortListener } from 'node:events';
-import { join } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { open, readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -846,12 +847,14 @@ class ClaudeCodeSession implements AgentSession {
       });
       this.throwIfFatal();
       const stopReason = mapStopReason(response.stopReason, turn.signal);
+      await state.settle();
       state.finishOpenTools(stopReason === 'end_turn' ? 'completed' : 'failed');
       return {
         stopReason,
         usage: stopReason === 'cancelled' ? null : parseClaudeUsage(response.usage),
       };
     } catch (error) {
+      await state.settle();
       state.finishOpenTools('failed');
       this.throwIfFatal();
       const failure = agentFailure('claude-code', error, this.process);
@@ -944,6 +947,7 @@ type ToolDetails = Pick<
 
 /** Maps ACP message and tool updates onto one product turn. */
 export class TurnState {
+  private pendingResults: Promise<void> = Promise.resolve();
   private messageIndex = 0;
   private currentMessage: string | null = null;
   private currentThought: string | null = null;
@@ -1083,12 +1087,44 @@ export class TurnState {
 
   private maybeFinish(update: acp.ToolCallUpdate): void {
     if (update.status !== 'completed' && update.status !== 'failed') return;
-    if (!this.openTools.has(update.toolCallId)) return;
-    this.emitResult(update.toolCallId, update.status, outputOf(update));
+    const state = this.openTools.get(update.toolCallId);
+    if (state === undefined) return;
+    const output = outputOf(update);
+    // The adapter sends an AIR client a completed Read without its text: AIR
+    // reads the viewed file itself. This driver must stay an AIR client (the
+    // adapter only reports async tasks and background subagents to one), so it
+    // does the same, with the Read's own offset and limit, and says so: the
+    // file may have changed since the agent read it.
+    if (output === '' && update.status === 'completed' && state.kind === 'read') {
+      const id = update.toolCallId;
+      // Read without blocking the runner; the turn waits for it ({@link settle})
+      // and the end of the turn no longer closes this tool.
+      this.openTools.delete(id);
+      // Chained: read back in parallel, emitted in the order the tools finished.
+      const text = viewedFileText(state.details.input);
+      this.pendingResults = this.pendingResults.then(async () => {
+        const lines = await text;
+        this.emitResult(id, 'completed', lines ? REBUILT_READ_NOTE + lines : '', state);
+      });
+      return;
+    }
+    this.emitResult(update.toolCallId, update.status, output);
   }
 
-  private emitResult(id: string, status: 'completed' | 'failed', output: string): void {
-    const state = this.openTools.get(id);
+  /**
+   * Waits for the results still being prepared (a Read read back from its
+   * file), so they are emitted before the turn ends.
+   */
+  async settle(): Promise<void> {
+    await this.pendingResults;
+  }
+
+  private emitResult(
+    id: string,
+    status: 'completed' | 'failed',
+    output: string,
+    state = this.openTools.get(id),
+  ): void {
     this.openTools.delete(id);
     const result = state?.output.result(output) ?? { output };
     // AIR terminal_exit uses fallback values. A Bash failure may name its actual exit code.
@@ -1176,6 +1212,92 @@ function textOf(block: acp.ContentBlock): string {
   return block.type === 'text' ? block.text : '';
 }
 
+/**
+ * The text a tool result block shows: its text, an embedded resource's text
+ * (or its URI when it holds bytes), a link's name and URI, or a placeholder
+ * for an image or audio clip, whose bytes never enter the log.
+ *
+ * @param block - A content block of a tool result.
+ * @returns The text, empty for nothing to show.
+ */
+function resultText(block: acp.ContentBlock): string {
+  switch (block.type) {
+    case 'text':
+      return block.text;
+    case 'resource':
+      return 'text' in block.resource ? block.resource.text : `[${block.resource.uri}]`;
+    case 'resource_link':
+      return `${block.name} (${block.uri})`;
+    case 'image':
+    case 'audio':
+      return `[${block.mimeType} ${block.type}]`;
+    default:
+      return '';
+  }
+}
+
+/**
+ * Heads a Read result the runner read back from the file ({@link viewedFileText})
+ * rather than received from the agent. First, so the output's size cap never cuts it.
+ */
+const REBUILT_READ_NOTE = '[read from the file by the runner after the tool finished]\n';
+
+/** Most bytes of a viewed file read back for a Read result (the log keeps far less). */
+const MAX_VIEWED_FILE_BYTES = 1024 * 1024;
+
+/** Lines a Read returns when its input names no limit (Claude Code's default). */
+const DEFAULT_READ_LINES = 2000;
+
+const ReadInput = z.object({
+  file_path: z.string(),
+  offset: z.number().int().positive().optional(),
+  limit: z.number().int().positive().optional(),
+});
+
+/**
+ * The lines a Read returned, read again from the file it names: what an AIR
+ * client shows for a Read whose result carries no text.
+ *
+ * @remarks
+ * Plain lines, without the model's line numbers, so the timeline can colour
+ * them like the file. Read when the tool completes, right after the agent read
+ * it. Null for a relative path, a file that cannot be read, or binary content
+ * (a NUL byte: images, PDFs and notebooks come back as other blocks), and
+ * for anything but a regular file (opened without blocking, then checked).
+ *
+ * @param input - The Read's raw input (`file_path`, `offset`, `limit`).
+ * @returns The lines, or null.
+ */
+async function viewedFileText(input: unknown): Promise<string | null> {
+  const read = ReadInput.safeParse(input);
+  if (!read.success || !isAbsolute(read.data.file_path)) return null;
+  let text: string;
+  try {
+    // Non-blocking: a path that became a FIFO or a device never holds the
+    // event loop; only a regular file is read.
+    const file = await open(read.data.file_path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) return null;
+      const buffer = Buffer.alloc(MAX_VIEWED_FILE_BYTES);
+      let length = 0;
+      while (length < buffer.length) {
+        const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);
+        if (bytesRead === 0) break;
+        length += bytesRead;
+      }
+      if (buffer.subarray(0, length).includes(0)) return null;
+      text = buffer.toString('utf8', 0, length);
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+  const start = (read.data.offset ?? 1) - 1;
+  const lines = text.replace(/\n$/, '').split('\n');
+  return lines.slice(start, start + (read.data.limit ?? DEFAULT_READ_LINES)).join('\n');
+}
+
 // The SDK's session router validates the standard union before calling app handlers.
 // Route the adapter's three validated extensions to an ordinary custom notification.
 function taskAwareStream(target: AcpTarget): acp.Stream {
@@ -1246,7 +1368,7 @@ function mapKind(kind: acp.ToolKind | null | undefined): ToolKind {
 function outputOf(update: acp.ToolCallUpdate): string {
   const parts: string[] = [];
   for (const item of update.content ?? []) {
-    if (item.type === 'content') parts.push(textOf(item.content));
+    if (item.type === 'content') parts.push(resultText(item.content));
     else if (item.type === 'diff') parts.push(`--- ${item.path}\n${item.newText}`);
     else if (item.type === 'terminal') parts.push(`[terminal ${item.terminalId}]`);
   }

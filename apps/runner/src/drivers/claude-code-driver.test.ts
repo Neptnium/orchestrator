@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { text as streamText } from 'node:stream/consumers';
 import { randomUUID } from 'node:crypto';
@@ -70,6 +70,8 @@ interface AgentOptions {
   timeline?: boolean;
   systemPrompt?: boolean;
   mcp?: boolean;
+  /** Session updates the turn sends as they are, then ends (recorded adapter shapes). */
+  replay?: acp.SessionUpdate[];
 }
 
 function scriptedAgent(options: AgentOptions = {}) {
@@ -247,6 +249,10 @@ function scriptedAgent(options: AgentOptions = {}) {
           sessionId: params.sessionId,
           update,
         });
+      if (options.replay !== undefined) {
+        for (const recorded of options.replay) await update(recorded);
+        return { stopReason: 'end_turn' as const };
+      }
       if (options.mcp === true) {
         const server = seen.mcpServers.find((entry) => entry.name === 'fixture');
         if (server === undefined || !('command' in server))
@@ -1022,6 +1028,162 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       payload: { toolCallId: 'bash-1', status: 'completed', output: 'done' },
     });
     await run.session.close();
+  });
+
+  describe('tool results in the shapes of claude-agent-acp 0.117.0', () => {
+    /** The Read call as the adapter announces it (reporters/read.js). */
+    const readCall = (id: string, path: string, input: Record<string, unknown>) =>
+      ({
+        sessionUpdate: 'tool_call',
+        toolCallId: id,
+        title: `Read ${path}`,
+        kind: 'read',
+        status: 'pending',
+        rawInput: { file_path: path, ...input },
+        locations: [{ path, line: 1 }],
+        _meta: { claudeCode: { toolName: 'Read' } },
+      }) satisfies acp.SessionUpdate;
+    /**
+     * The final update the adapter sends an AIR client (this driver declares
+     * `jetbrains.air`) for a Read: renderer.result drops the text content of a
+     * read that names a file and sends no rawOutput, so only the status comes.
+     */
+    const airReadDone = (id: string) =>
+      ({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: id,
+        status: 'completed',
+        _meta: { claudeCode: { toolName: 'Read' } },
+      }) satisfies acp.SessionUpdate;
+
+    async function resultsOf(replay: acp.SessionUpdate[]) {
+      // The replay asks for no permission: any answer will do.
+      const run = await runTurn(scriptedAgent({ replay }), () =>
+        Promise.resolve({ decision: 'deny', optionId: 'reject' }),
+      );
+      await run.result;
+      await run.session.close();
+      return run.events.filter((event) => event.type === 'tool.result');
+    }
+
+    it('keeps the lines of a Read the adapter sent without its text (AIR client)', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'acp-read-'));
+      try {
+        const file = join(dir, 'json.lua');
+        const lines = Array.from(
+          { length: 30 },
+          (_, n) => `local v${String(n + 1)} = ${String(n + 1)}`,
+        );
+        await writeFile(file, `${lines.join('\n')}\n`);
+        await writeFile(join(dir, 'blob.bin'), Buffer.from([0x89, 0x50, 0x00, 0x01]));
+        const results = await resultsOf([
+          readCall('read-1', file, { limit: 15 }),
+          airReadDone('read-1'),
+          readCall('read-2', file, { offset: 29 }),
+          airReadDone('read-2'),
+          readCall('read-3', file, {}),
+          airReadDone('read-3'),
+          readCall('read-4', join(dir, 'blob.bin'), {}),
+          airReadDone('read-4'),
+        ]);
+        // Labelled: the file may have changed since the agent read it.
+        const note = '[read from the file by the runner after the tool finished]\n';
+        expect(results.map((event) => event.payload.toolCallId)).toEqual([
+          'read-1',
+          'read-2',
+          'read-3',
+          'read-4',
+        ]);
+        expect(results.map((event) => event.payload.output)).toEqual([
+          note + lines.slice(0, 15).join('\n'),
+          note + lines.slice(28).join('\n'),
+          note + lines.join('\n'),
+          '',
+        ]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('never blocks on a Read whose path became a named pipe, and keeps the order of the turn', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'acp-read-fifo-'));
+      try {
+        const pipe = join(dir, 'replaced.lua');
+        // A FIFO without a writer: a blocking open would hold the runner's event loop.
+        execFileSync('mkfifo', [pipe]);
+        const results = await resultsOf([readCall('fifo', pipe, {}), airReadDone('fifo')]);
+        expect(results.map((event) => [event.payload.toolCallId, event.payload.output])).toEqual([
+          ['fifo', ''],
+        ]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('maps text, embedded resource, resource link, image and diff content to the output', async () => {
+      const done = (id: string, content: acp.ToolCallContent[]) =>
+        ({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: id,
+          status: 'completed',
+          content,
+        }) satisfies acp.SessionUpdate;
+      const call = (id: string) =>
+        ({
+          sessionUpdate: 'tool_call',
+          toolCallId: id,
+          title: 'Tool',
+          kind: 'other',
+          status: 'pending',
+        }) satisfies acp.SessionUpdate;
+      const results = await resultsOf([
+        call('text'),
+        done('text', [{ type: 'content', content: { type: 'text', text: '```\n1\thello\n```' } }]),
+        call('resource'),
+        done('resource', [
+          {
+            type: 'content',
+            content: {
+              type: 'resource',
+              resource: {
+                uri: 'file:///data/workspace/a.txt',
+                mimeType: 'text/plain',
+                text: 'from a resource',
+              },
+            },
+          },
+        ]),
+        call('link'),
+        done('link', [
+          {
+            type: 'content',
+            content: { type: 'resource_link', uri: 'file:///data/workspace/b.md', name: 'b.md' },
+          },
+        ]),
+        call('image'),
+        done('image', [
+          {
+            type: 'content',
+            content: { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+          },
+        ]),
+        call('diff'),
+        done('diff', [
+          { type: 'diff', path: '/data/workspace/c.txt', oldText: 'a\n', newText: 'b\n' },
+        ]),
+      ]);
+      expect(
+        Object.fromEntries(
+          results.map((event) => [event.payload.toolCallId, event.payload.output]),
+        ),
+      ).toEqual({
+        text: '```\n1\thello\n```',
+        resource: 'from a resource',
+        link: 'b.md (file:///data/workspace/b.md)',
+        image: '[image/png image]',
+        diff: '--- /data/workspace/c.txt\nb\n',
+      });
+    });
   });
 
   it('maps a denied permission (without option id) to the first reject option', async () => {
