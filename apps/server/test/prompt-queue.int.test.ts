@@ -239,18 +239,13 @@ it('serves edited attachments only to runners for the session whose command refe
       .where('attachment_id', '=', own.id)
       .executeTakeFirst(),
   ).toEqual({ session_id: session.id, attachment_id: own.id });
-  expect(
-    await test.db
-      .selectFrom('attachment_organization_usage')
-      .selectAll()
-      .where('attachment_id', '=', own.id)
-      .where('organization_id', '=', author.currentOrganization!.id)
-      .executeTakeFirst(),
-  ).toMatchObject({
-    attachment_id: own.id,
-    organization_id: author.currentOrganization!.id,
-    last_used_at: expect.any(Date),
-  });
+  const organizationUsage = await test.db
+    .selectFrom('attachment_organization_usage')
+    .select('last_used_at')
+    .where('attachment_id', '=', own.id)
+    .where('organization_id', '=', author.currentOrganization!.id)
+    .executeTakeFirst();
+  expect(organizationUsage?.last_used_at).toBeInstanceOf(Date);
   const unreferenced = await upload('Unsent notes');
   const otherSession = await createSession(test.api);
   const other = await addEditedAttachment(otherSession, 'Notes for the other session');
