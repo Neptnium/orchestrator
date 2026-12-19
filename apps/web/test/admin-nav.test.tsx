@@ -28,6 +28,25 @@ function adminEntries(): string[] {
   return [...(body?.querySelectorAll('a') ?? [])].map((link) => link.textContent);
 }
 
+/** Labels of the Admin group's links outside the fold, in order. */
+function mainEntries(): string[] {
+  const body = document.getElementById(adminToggle()?.getAttribute('aria-controls') ?? '');
+  return [...(body?.querySelectorAll(':scope > a') ?? [])].map((link) => link.textContent);
+}
+
+/** The fold's "Show N more" / "Show less" button, or null. */
+function moreToggle(): HTMLButtonElement | null {
+  return document.querySelector<HTMLButtonElement>(
+    `${MAIN} section button[aria-controls]:not(h2 button)`,
+  );
+}
+
+/** Labels of the folded Admin entries, in order. */
+function foldedEntries(): string[] {
+  const list = document.getElementById(moreToggle()?.getAttribute('aria-controls') ?? '');
+  return [...(list?.querySelectorAll('a') ?? [])].map((link) => link.textContent);
+}
+
 /** The top bar's page heading. */
 function heading(): string {
   return document.querySelector('header h1, h1')?.textContent ?? '';
@@ -40,40 +59,39 @@ describe('visibility', () => {
     expect(adminToggle()).toBeNull();
   });
 
-  it('lists the organization pages to an organization admin, reference first', async () => {
+  it('lists the overview and reference pages to an organization admin, the rest folded', async () => {
     await renderApp({ route: '/', mock: { organizationAccount: organizationAccount('owner') } });
-    const entries = adminEntries();
-    expect(entries.slice(0, 5)).toEqual([
+    expect(mainEntries()).toEqual([
+      'Overview',
       'Policies',
       'Sandboxes',
       'Members',
       'Audit log',
       'Usage and budgets',
     ]);
-    expect(entries).toContain('Overview');
-    expect(entries).toContain('Secrets');
-    expect(entries).toContain('Provisioning');
-    expect(entries).not.toContain('Source control');
-    expect(entries).not.toContain('Single sign-on');
+    const more = moreToggle()!;
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(more.textContent).toBe(`Show ${String(foldedEntries().length)} more`);
+    expect(document.getElementById(more.getAttribute('aria-controls')!)?.hidden).toBe(true);
+    expect(foldedEntries()).toEqual(expect.arrayContaining(['Teams', 'Invitations', 'Secrets']));
+    expect(adminEntries()).not.toContain('Source control');
+    expect(adminEntries()).not.toContain('Single sign-on');
   });
 
-  it('adds the instance pages for an instance admin', async () => {
-    await renderApp({
-      route: '/',
-      mock: { organizationAccount: organizationAccount('owner', true) },
-    });
-    const entries = adminEntries();
-    expect(entries.slice(0, 5)).toEqual([
+  it('adds the instance pages for an instance admin, folded', async () => {
+    await renderApp({ route: '/', mock: ADMIN });
+    expect(mainEntries()).toEqual([
+      'Overview',
       'Policies',
       'Sandboxes',
       'Members',
       'Audit log',
       'Usage and budgets',
     ]);
-    expect(entries).toEqual(
+    expect(foldedEntries()).toEqual(
       expect.arrayContaining(['Source control', 'Single sign-on', 'Policy defaults']),
     );
-    expect(entries.filter((label) => label === 'Audit log')).toHaveLength(1);
+    expect(adminEntries().filter((label) => label === 'Audit log')).toHaveLength(1);
   });
 });
 
@@ -92,16 +110,46 @@ describe('toAdminSections', () => {
       section('/settings/organization/policies', 'Policies'),
       section('/settings/organization/secrets', 'Secrets'),
       section('/settings/organization/sandboxes', 'Sandboxes'),
+      section('/settings/organization/memory', 'Memory'),
       section('/settings/organization/new-page', 'New page'),
     ];
-    expect(toAdminSections(sections).map(({ label, exact }) => [label, exact])).toEqual([
-      ['Policies', false],
-      ['Sandboxes', false],
-      ['Members', false],
-      ['Overview', true],
-      ['Secrets', false],
-      ['New page', false],
+    expect(
+      toAdminSections(sections).map(({ label, exact, primary }) => [label, exact, primary]),
+    ).toEqual([
+      ['Overview', true, true],
+      ['Memory', false, true],
+      ['Policies', false, true],
+      ['Sandboxes', false, true],
+      ['Members', false, true],
+      ['Secrets', false, false],
+      ['New page', false, false],
     ]);
+  });
+});
+
+describe('the folded entries', () => {
+  it('open by themselves on a folded page, which stays highlighted', async () => {
+    await renderApp({ route: '/settings/organization/teams', mock: ADMIN });
+    await waitFor(() => heading() === 'AdminTeams');
+    expect(moreToggle()?.getAttribute('aria-expanded')).toBe('true');
+    expect(moreToggle()?.textContent).toBe('Show less');
+    expect(named(`${MAIN} a`, 'Teams')?.getAttribute('aria-current')).toBe('page');
+    // Folding them again is the user's choice, even on that page.
+    click(moreToggle()!);
+    expect(moreToggle()?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('remember per user that they are shown', async () => {
+    await renderApp({ route: '/', mock: ADMIN });
+    click(moreToggle()!);
+    expect(moreToggle()?.getAttribute('aria-expanded')).toBe('true');
+    expect(localStorage.getItem(`shell.group.admin.${ADMIN.organizationAccount.id}.more`)).toBe(
+      'true',
+    );
+    cleanup();
+    await renderApp({ route: '/', mock: ADMIN });
+    expect(moreToggle()?.getAttribute('aria-expanded')).toBe('true');
+    expect(named(`${MAIN} a`, 'Secrets')?.closest('[hidden]')).toBeNull();
   });
 });
 
@@ -190,6 +238,8 @@ describe('collapse, rail and drawer', () => {
     const rail = document.querySelector(`${MAIN} [role="group"][aria-label="Admin"]`);
     expect(rail).not.toBeNull();
     expect(named(`${MAIN} [aria-label="Admin"] a`, 'Members')).not.toBeNull();
+    // The folded entries are one click away in the expanded sidebar.
+    expect(named(`${MAIN} [aria-label="Admin"] a`, 'Teams')).toBeNull();
     expect(adminToggle()).toBeNull();
   });
 

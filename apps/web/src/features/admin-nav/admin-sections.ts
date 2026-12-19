@@ -3,10 +3,18 @@ import { type SettingsSection, useSettingsSections } from '../instance-settings/
 
 /**
  * Labels of the reference sidebar's Admin group, in its order. A settings
- * section whose label starts with one of them is listed at that rank; the
- * others follow in the settings order.
+ * section whose label starts with one of them is a main entry at that rank;
+ * the others are folded under "Show more", in the settings order.
  */
-const REFERENCE_ORDER = ['policies', 'sandboxes', 'members', 'audit', 'usage', 'budgets'] as const;
+const REFERENCE_ORDER = [
+  'memory',
+  'policies',
+  'sandboxes',
+  'members',
+  'audit',
+  'usage',
+  'budgets',
+] as const;
 
 /** An entry of the Admin group: a settings section that manages the organization or instance. */
 export interface AdminSection extends SettingsSection {
@@ -16,14 +24,19 @@ export interface AdminSection extends SettingsSection {
    * that entry alone.
    */
   exact: boolean;
+  /** A main entry, always listed; the others are folded under "Show more". */
+  primary: boolean;
 }
 
 /**
- * Rank of a section in the reference order.
+ * Rank of a section: the overview first, then the reference order.
  * @param section - A settings section.
- * @returns Its index in {@link REFERENCE_ORDER}, or the list's length when it has none.
+ * @param overview - Whether it is the overview (a parent of other sections).
+ * @returns -1 for the overview, its index in {@link REFERENCE_ORDER}, or the
+ * list's length when it has none.
  */
-function rank(section: SettingsSection): number {
+function rank(section: SettingsSection, overview: boolean): number {
+  if (overview) return -1;
   const label = section.label.toLowerCase();
   const index = REFERENCE_ORDER.findIndex((name) => label.startsWith(name));
   return index === -1 ? REFERENCE_ORDER.length : index;
@@ -34,19 +47,25 @@ function rank(section: SettingsSection): number {
  *
  * @remarks
  * Pure, so tests can feed it any section list. Sections keep their path,
- * label, icon and access rules; only the order changes (reference first, then
- * settings order).
+ * label, icon and access rules. The overview (the section other sections sit
+ * under) comes first, then the reference entries in the reference order: these
+ * are the main entries. Every other section follows in the settings order,
+ * folded under "Show more", so a section added later is still listed.
  *
  * @param sections - The `organization` list of {@link useSettingsSections}, already filtered by access.
- * @returns The Admin group's entries.
+ * @returns The Admin group's entries, main entries first.
  */
 export function toAdminSections(sections: readonly SettingsSection[]): AdminSection[] {
   return sections
-    .map((section, index) => ({ section, index }))
-    .sort((a, b) => rank(a.section) - rank(b.section) || a.index - b.index)
-    .map(({ section }) => ({
+    .map((section, index) => {
+      const exact = sections.some((other) => other.path.startsWith(`${section.path}/`));
+      return { section, index, exact, rank: rank(section, exact) };
+    })
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ section, exact, rank: order }) => ({
       ...section,
-      exact: sections.some((other) => other.path.startsWith(`${section.path}/`)),
+      exact,
+      primary: order < REFERENCE_ORDER.length,
     }));
 }
 
@@ -69,6 +88,16 @@ export function useAdminSections(): AdminSection[] {
  */
 export function isAdminPath(sections: readonly AdminSection[], pathname: string): boolean {
   return sections.some(({ path }) => pathname === path || pathname.startsWith(`${path}/`));
+}
+
+/**
+ * Whether an Admin entry is the current page, as its link highlights it.
+ * @param section - The entry.
+ * @param pathname - Router pathname.
+ * @returns True on its path, or under it unless the entry is exact.
+ */
+export function isAdminSectionActive(section: AdminSection, pathname: string): boolean {
+  return pathname === section.path || (!section.exact && pathname.startsWith(`${section.path}/`));
 }
 
 /**

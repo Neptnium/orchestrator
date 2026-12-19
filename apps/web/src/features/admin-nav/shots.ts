@@ -26,6 +26,14 @@ export default [
         fullPage: false,
       },
       {
+        name: 'admin-folded-page',
+        route: '/settings/organization/teams',
+        mock: admin,
+        viewports: ['desktop'],
+        waitFor: group,
+        fullPage: false,
+      },
+      {
         name: 'admin-rail',
         route: '/settings/organization/policies',
         mock: admin,
