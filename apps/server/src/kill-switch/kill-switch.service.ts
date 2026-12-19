@@ -29,6 +29,16 @@ export const KILL_SWITCH_SWEEP_MS = 5_000;
  */
 export const KILL_SWITCH_GRACE_MS = 15_000;
 
+/** How many sandboxes one organization's sweep suspends at a time. */
+export const KILL_SWITCH_SUSPEND_CONCURRENCY = 4;
+
+/**
+ * Wake refusal reason of the sandboxes held at lift: they wait for someone
+ * to resume them instead of waking for work queued while agents were stopped.
+ */
+export const KILL_SWITCH_LIFTED_REASON =
+  'Agents were stopped by the kill switch. Open or prompt the session to resume.';
+
 /** How long after an interruption request the sweep sends another one to a turn still running. */
 const CANCEL_RETRY_SECONDS = 30;
 
@@ -137,7 +147,13 @@ export class KillSwitchService {
         .selectFrom('sandboxes')
         .select((eb) => eb.fn.countAll<string>().as('count'))
         .where('organization_id', '=', organizationId)
-        .where('status', 'in', LIVE)
+        // A suspended sandbox whose provider stop has not finished still runs.
+        .where((eb) =>
+          eb.or([
+            eb('status', 'in', LIVE),
+            eb.and([eb('status', '=', 'sleeping'), eb('provider_ref', 'is not', null)]),
+          ]),
+        )
         .executeTakeFirstOrThrow(),
       db
         .selectFrom('automations')
@@ -249,8 +265,18 @@ export class KillSwitchService {
     organizationId: string,
     origin: AuditOrigin | null,
   ): Promise<KillSwitchState> {
-    const notified = await this.db.transaction().execute(async (tx) => {
+    const lift = await this.db.transaction().execute(async (tx) => {
       const organization = await this.lockOrganization(tx, organizationId);
+      const engaged = await tx
+        .selectFrom('organization_kill_switches')
+        .select('engaged_at')
+        .where('organization_id', '=', organizationId)
+        .where('lifted_at', 'is', null)
+        .executeTakeFirst();
+      if (engaged === undefined) return { notified: [], held: [] };
+      // Sandboxes locked before the switch row: an in-flight suspension
+      // locks its sandbox, then reads the switch row (see `stillEngaged`).
+      const held = await this.holdSuspended(tx, organizationId, engaged.engaged_at);
       const lifted = await tx
         .updateTable('organization_kill_switches')
         .set({
@@ -262,7 +288,7 @@ export class KillSwitchService {
         .where('lifted_at', 'is', null)
         .returning(['engaged_at', 'lifted_at'])
         .executeTakeFirst();
-      if (lifted === undefined) return [];
+      if (lifted === undefined) return { notified: [], held: [] };
       await this.audit.recordIn(tx, {
         action: 'organization.kill_switch.lift',
         actor: userActor(user),
@@ -275,17 +301,20 @@ export class KillSwitchService {
             0,
             Math.round(((lifted.lifted_at?.getTime() ?? 0) - lifted.engaged_at.getTime()) / 1000),
           ),
+          heldSandboxes: held.length,
         },
       });
-      return this.notifyAdmins(
+      const notified = await this.notifyAdmins(
         tx,
         user,
         organization,
         `lifted:${lifted.lifted_at?.toISOString() ?? ''}`,
         { type: 'kill_switch', change: 'lifted', actor: actorName(user), reason: null },
       );
+      return { notified, held };
     });
-    for (const userId of notified) this.notifications.signal(userId);
+    for (const userId of lift.notified) this.notifications.signal(userId);
+    for (const sandboxId of lift.held) await this.sandboxes.notifySessions(sandboxId);
     return this.state(organizationId);
   }
 
@@ -372,6 +401,82 @@ export class KillSwitchService {
     return notified;
   }
 
+  /**
+   * Whether the engagement a sweep acts for is still on, read with a share
+   * lock so a lift waits for the action that checked it to commit.
+   * @param tx - Transaction of the action (a cancel, a suspension).
+   * @param killSwitch - The engagement the sweep read.
+   * @returns True while it is neither lifted nor replaced.
+   */
+  private async stillEngaged(tx: Tx, killSwitch: KillSwitchRow): Promise<boolean> {
+    const row = await tx
+      .selectFrom('organization_kill_switches')
+      .select('organization_id')
+      .where('organization_id', '=', killSwitch.organization_id)
+      .where('lifted_at', 'is', null)
+      .where('engaged_at', '=', killSwitch.engaged_at)
+      .forShare()
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /**
+   * Holds, at lift, the suspended sandboxes that would otherwise wake for
+   * work queued or activity seen while agents were stopped: they become
+   * `wake_failed`, whose wake needs a command or an access newer than now.
+   * Sandboxes whose provider stop is still pending stay `sleeping` so the
+   * monitor can finish removing their compute.
+   * @param tx - The lift transaction, holding the organization lock.
+   * @param organizationId - Organization.
+   * @param engagedAt - When the switch was engaged.
+   * @returns The held sandboxes (signal their sessions after commit).
+   */
+  private async holdSuspended(tx: Tx, organizationId: string, engagedAt: Date): Promise<string[]> {
+    const held = await tx
+      .selectFrom('sandboxes')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where((eb) =>
+        eb.or([
+          eb('status', '=', 'wake_failed'),
+          eb.and([eb('status', '=', 'sleeping'), eb('provider_ref', 'is', null)]),
+        ]),
+      )
+      .where((eb) =>
+        eb.or([
+          eb.exists(
+            eb
+              .selectFrom('runner_commands')
+              .select('runner_commands.id')
+              .whereRef('runner_commands.sandbox_id', '=', 'sandboxes.id')
+              .where('runner_commands.status', '=', 'pending')
+              .where('runner_commands.kind', 'not in', ['sandbox.sleep', 'session.transfer']),
+          ),
+          eb(
+            'idle_activity_at',
+            '>',
+            sql<Date>`least(sandboxes.updated_at, ${engagedAt}::timestamptz)`,
+          ),
+        ]),
+      )
+      .orderBy('id')
+      .forUpdate()
+      .execute();
+    const ids = held.map(({ id }) => id);
+    if (ids.length > 0) {
+      await tx
+        .updateTable('sandboxes')
+        .set({
+          status: 'wake_failed',
+          status_reason: KILL_SWITCH_LIFTED_REASON,
+          updated_at: sql<Date>`clock_timestamp()`,
+        })
+        .where('id', 'in', ids)
+        .execute();
+    }
+    return ids;
+  }
+
   private async lockOrganization(tx: Tx, organizationId: string) {
     const organization = await tx
       .selectFrom('organizations')
@@ -405,7 +510,7 @@ export class KillSwitchService {
     const graceOver = now.getTime() - killSwitch.engaged_at.getTime() >= KILL_SWITCH_GRACE_MS;
     const live = await this.db
       .selectFrom('sandboxes')
-      .select('id')
+      .select(['id', 'generation'])
       .where('organization_id', '=', organizationId)
       .where('status', 'in', SUSPENDABLE)
       .$if(!graceOver, (qb) =>
@@ -422,10 +527,14 @@ export class KillSwitchService {
           ),
         ),
       )
+      .orderBy('id')
       .execute();
-    for (const { id } of live) {
+    // A slow provider stop holds up only its own slot.
+    await eachConcurrently(live, KILL_SWITCH_SUSPEND_CONCURRENCY, async ({ id, generation }) => {
       try {
-        await this.sandboxes.suspend(id, AbortSignal.timeout(30_000));
+        await this.sandboxes.suspend(id, generation, AbortSignal.timeout(30_000), (tx) =>
+          this.stillEngaged(tx, killSwitch),
+        );
       } catch (error) {
         this.logger.warn('kill switch could not suspend a sandbox', {
           organizationId,
@@ -433,7 +542,7 @@ export class KillSwitchService {
           error: String(error),
         });
       }
-    }
+    });
 
     const left = await this.impact(organizationId);
     const settled = left.runningTurns === 0 && left.liveSandboxes === 0;
@@ -474,6 +583,7 @@ export class KillSwitchService {
       if (session?.sandbox_id !== sandboxId || !RUNNING_TURN.includes(session.status)) {
         return false;
       }
+      if (!(await this.stillEngaged(tx, killSwitch))) return false;
       const recent = await tx
         .selectFrom('runner_commands')
         .select('id')
@@ -491,6 +601,28 @@ export class KillSwitchService {
       return true;
     });
   }
+}
+
+/**
+ * Runs a task for each item, at most `limit` at a time.
+ * @param items - Items, started in order.
+ * @param limit - Concurrent tasks.
+ * @param run - The task; it handles its own errors.
+ */
+async function eachConcurrently<T>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const item = items[next] as T;
+      next += 1;
+      await run(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 /**
