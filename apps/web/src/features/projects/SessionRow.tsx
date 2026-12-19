@@ -1,4 +1,4 @@
-import { sessionDisplayTitle, type SessionSummary } from '@app/protocol';
+import type { SessionSummary } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
 import { useRef, type ReactNode } from 'react';
 import { formatAge, formatDateTime, formatRelativeTime } from '../../lib/format';
@@ -9,6 +9,7 @@ import { HoverCard, type HoverCardTriggerProps } from '../../ui/HoverCard';
 import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
 import { Menu, type MenuItem } from '../../ui/Menu';
+import { useSessionTitleEditor } from '../session/use-session-actions';
 import { sessionDisplayState } from './session-state';
 import { SessionPreview } from './SessionPreview';
 import { SessionStatusIcon } from './SessionStatusIcon';
@@ -52,7 +53,11 @@ export function SessionRow({ session, now, nested = false, editable = true }: Se
   const { isMobile } = useShellLayout();
   const update = useSessionUpdate(session.id);
   const rowRef = useRef<HTMLLIElement>(null);
-  const title = sessionDisplayTitle(session);
+  const rename = useSessionTitleEditor(
+    session,
+    () => rowRef.current?.querySelector<HTMLElement>('button[aria-haspopup="menu"]') ?? null,
+  );
+  const { title } = rename;
   const state = sessionDisplayState(session);
   const lastActivity = session.lastActivityAt ?? session.updatedAt;
   const pin = usePinRow({ kind: 'session', session });
@@ -81,6 +86,9 @@ export function SessionRow({ session, now, nested = false, editable = true }: Se
         },
       );
     }
+  }
+  if (rename.allowed && (editable || session.canWrite !== undefined)) {
+    items.push({ value: 'rename', label: 'Rename', disabled: rename.pending });
   }
   if (editable)
     items.push({ value: 'archive', label: 'Archive', leading: <Icon name="archive" /> });
@@ -153,14 +161,29 @@ export function SessionRow({ session, now, nested = false, editable = true }: Se
 
   return (
     <li ref={rowRef} className="group/row relative">
-      {isMobile ? (
+      {rename.input !== null ? (
+        <div
+          className={cx(
+            'flex min-w-0 items-center gap-2.5 rounded-nav bg-selected pr-2.5',
+            isMobile ? 'h-11' : 'h-8',
+            nested ? 'pl-6' : 'pl-2.5',
+          )}
+        >
+          <SessionStatusIcon state={state} />
+          <input
+            {...rename.input}
+            className="h-full min-w-0 flex-1 rounded-nav border-0 bg-transparent p-0 text-ui text-ink mobile:text-base"
+          />
+          {pinned && <Icon name="pin" size={12} className="text-ink-3" />}
+        </div>
+      ) : isMobile ? (
         link()
       ) : (
         <HoverCard placement="right-start" content={<SessionPreview session={session} now={now} />}>
           {(trigger) => link(trigger)}
         </HoverCard>
       )}
-      {hasActions && (
+      {hasActions && rename.input === null && (
         <div
           className={cx(
             'absolute top-0 right-0.5 flex items-center',
@@ -176,7 +199,8 @@ export function SessionRow({ session, now, nested = false, editable = true }: Se
               placement="bottom-end"
               className="min-w-[180px]"
               onSelect={(action) => {
-                if (action === 'pin') pin.toggle();
+                if (action === 'rename') rename.begin();
+                else if (action === 'pin') pin.toggle();
                 else if (action === 'move-up') pin.moveUp();
                 else if (action === 'move-down') pin.moveDown();
                 else archive();
@@ -206,6 +230,14 @@ export function SessionRow({ session, now, nested = false, editable = true }: Se
             />
           )}
         </div>
+      )}
+      {rename.error !== null && (
+        <p
+          role="alert"
+          className={cx('m-0 pt-0.5 pb-1 text-meta text-red', nested ? 'pl-6' : 'pl-2.5')}
+        >
+          Could not rename session: {errorMessage(rename.error)}
+        </p>
       )}
       {pin.error !== null && (
         <p

@@ -1,8 +1,20 @@
-import { isTerminalSessionStatus, type SessionStatus } from '@app/protocol';
+import {
+  isTerminalSessionStatus,
+  MAX_SESSION_TITLE_LENGTH,
+  SessionTitleSchema,
+  sessionDisplayTitle,
+  type SessionStatus,
+  type SessionSummary,
+} from '@app/protocol';
 import { useMutation, useMutationState, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
-import { deleteSession, stopSession } from './api';
-import { sessionKeys } from './queries';
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { sessionAccess } from '../../lib/session-access';
+import { sessionScope } from '../projects/project-stream';
+import { projectKeys, useProjectAccess } from '../projects/queries';
+import { useProjectStreamHub } from '../projects/use-project-stream';
+import { deleteSession, renameSession, stopSession } from './api';
+import { sessionKeys, writeSessionTitle } from './queries';
 
 /**
  * Mutation key of a session's stop requests, read by {@link useStopRequested}.
@@ -88,4 +100,156 @@ export function useDeleteSession(sessionId: string) {
       if (pathname === `/sessions/${sessionId}`) await navigate({ to: '/' });
     },
   });
+}
+
+/**
+ * Whether this session's title is editable with the caller's current access.
+ *
+ * @param session - The current summary or detail.
+ * @returns True for a session whose title the caller may manage.
+ */
+export function useCanRenameSession(session: SessionSummary | undefined): boolean {
+  const fallback = useProjectAccess(
+    session?.canWrite === undefined ? session?.projectId : undefined,
+  );
+  return (
+    session !== undefined &&
+    session.role !== 'orchestrator' &&
+    sessionAccess(session, fallback)('session.manage') === null
+  );
+}
+
+/**
+ * ID of the title control the command palette invokes on the current session page.
+ *
+ * @param sessionId - Session whose title is being edited.
+ * @returns ID of the tab or phone header control.
+ */
+export function sessionRenameTriggerId(sessionId: string): string {
+  return `rename-session-${sessionId}`;
+}
+
+/**
+ * Shared inline title editor for the sidebar and session header.
+ *
+ * @param session - Session being displayed, if loaded.
+ * @param returnTarget - Focus target after Enter or Escape.
+ * @returns Current title, editor props, availability, and save error.
+ */
+export function useSessionTitleEditor(
+  session: SessionSummary | undefined,
+  returnTarget: () => HTMLElement | null,
+) {
+  const permitted = useCanRenameSession(session);
+  const cache = useQueryClient();
+  const hub = useProjectStreamHub();
+  const key = sessionKeys.rename(session?.id);
+  const [draft, setDraft] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const finished = useRef(false);
+  const original = useRef('');
+  const pending = useMutationState({
+    filters: { mutationKey: key, exact: true, status: 'pending' },
+    select: (entry) => entry.state.variables as string,
+  }).at(-1);
+  const title = pending ?? (session === undefined ? '' : sessionDisplayTitle(session));
+  const rename = useMutation({
+    mutationKey: key,
+    mutationFn: (title: string) => {
+      if (session === undefined) throw new Error('Session is unavailable.');
+      return renameSession(session.id, title);
+    },
+    onMutate: async (title) => {
+      if (session === undefined) return;
+      const scope = sessionScope(session);
+      const since = hub.mark();
+      await Promise.all([
+        cache.cancelQueries({ queryKey: sessionKeys.session(session.id), exact: true }),
+        cache.cancelQueries({ queryKey: sessionKeys.sessions }),
+        cache.cancelQueries({ queryKey: projectKeys.sessions(scope), exact: true }),
+        cache.cancelQueries({ queryKey: projectKeys.archived(scope), exact: true }),
+        cache.cancelQueries({ queryKey: ['sidebar-pins'] }),
+      ]);
+      writeSessionTitle(cache, session, { kind: 'preview', title });
+      return since;
+    },
+    onSuccess: (detail, _title, since) => {
+      if (session === undefined) return;
+      writeSessionTitle(cache, session, { kind: 'saved', session: detail });
+      const { sandbox: _sandbox, ...summary } = detail;
+      hub.applySession(summary, since);
+    },
+    onError: () => {
+      if (session !== undefined) writeSessionTitle(cache, session, { kind: 'rollback' });
+    },
+  });
+  const editing = permitted && draft !== null;
+  useEffect(() => {
+    if (!editing) return;
+    const frame = requestAnimationFrame(() => {
+      field.current?.focus();
+      field.current?.select();
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+    };
+  }, [editing]);
+
+  const finish = (save: boolean, restoreFocus: boolean): void => {
+    if (finished.current || draft === null) return;
+    finished.current = true;
+    setDraft(null);
+    if (restoreFocus) {
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) returnTarget()?.focus();
+      });
+    }
+    const result = SessionTitleSchema.safeParse(draft);
+    if (
+      save &&
+      permitted &&
+      result.success &&
+      result.data !== original.current &&
+      result.data !== title &&
+      cache.isMutating({ mutationKey: key, exact: true }) === 0
+    ) {
+      rename.mutate(result.data);
+    }
+  };
+
+  return {
+    title,
+    allowed: permitted,
+    pending: pending !== undefined,
+    error: rename.error,
+    begin: () => {
+      if (!permitted || editing || cache.isMutating({ mutationKey: key, exact: true }) !== 0)
+        return;
+      finished.current = false;
+      original.current = title;
+      rename.reset();
+      setDraft(title);
+    },
+    input: editing
+      ? {
+          ref: field,
+          'aria-label': 'Rename session',
+          maxLength: MAX_SESSION_TITLE_LENGTH,
+          value: draft,
+          onChange: (event: ChangeEvent<HTMLInputElement>) => {
+            setDraft(event.currentTarget.value);
+          },
+          onBlur: () => {
+            finish(true, false);
+          },
+          onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+            if (event.nativeEvent.isComposing || (event.key !== 'Enter' && event.key !== 'Escape'))
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            finish(event.key === 'Enter', true);
+          },
+        }
+      : null,
+  };
 }

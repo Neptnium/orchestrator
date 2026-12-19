@@ -21,6 +21,7 @@ import {
   type SessionDetail,
   type SessionSummary,
 } from '@app/protocol';
+import { updateSession } from '../projects/api';
 import { apiJson, apiVoid } from '../../lib/http';
 
 /*
@@ -103,6 +104,16 @@ export function createSession(request: CreateSessionRequest): Promise<SessionDet
  */
 export function fetchSession(sessionId: string): Promise<SessionDetail> {
   return apiJson('GET', sessionPath(sessionId), SessionDetailSchema);
+}
+
+/**
+ * Updates the session's displayed title.
+ * @param sessionId - Session to rename.
+ * @param title - Validated, non-empty title.
+ * @returns The updated session detail.
+ */
+export function renameSession(sessionId: string, title: string): Promise<SessionDetail> {
+  return updateSession(sessionId, { title });
 }
 
 /**
