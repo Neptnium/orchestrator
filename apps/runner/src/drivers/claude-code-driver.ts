@@ -844,7 +844,10 @@ class ClaudeCodeSession implements AgentSession {
       this.throwIfFatal();
       const stopReason = mapStopReason(response.stopReason, turn.signal);
       state.finishOpenTools(stopReason === 'end_turn' ? 'completed' : 'failed');
-      return { stopReason, usage: null };
+      return {
+        stopReason,
+        usage: stopReason === 'cancelled' ? null : parseClaudeUsage(response.usage),
+      };
     } catch (error) {
       state.finishOpenTools('failed');
       this.throwIfFatal();
@@ -1282,6 +1285,32 @@ export function mapStopReason(reason: acp.StopReason, signal: AbortSignal): Stop
     case 'max_turn_requests':
       return 'max_tokens';
   }
+}
+
+const TokenCount = z.int().nonnegative();
+const ClaudePromptUsage = z.object({
+  inputTokens: TokenCount,
+  outputTokens: TokenCount,
+  cachedReadTokens: TokenCount.nullish(),
+  cachedWriteTokens: TokenCount.nullish(),
+});
+
+/**
+ * Reads the explicit per-prompt counters. Adapter 0.117.0 computes
+ * `totalTokens` by summing uncached input, output, cache reads and cache
+ * creation. The individual counters are authoritative for this projection.
+ * Cache reads and creation count as input because Claude bills both as
+ * input. Cancelled turns skip this tally.
+ * @param usage - Usage from the ACP prompt response.
+ * @returns The token counts, or null when the tally is missing or invalid.
+ */
+function parseClaudeUsage(usage: unknown): TurnResult['usage'] {
+  const tally = ClaudePromptUsage.safeParse(usage).data;
+  if (tally === undefined) return null;
+  const { outputTokens } = tally;
+  const inputTokens =
+    tally.inputTokens + (tally.cachedReadTokens ?? 0) + (tally.cachedWriteTokens ?? 0);
+  return Number.isSafeInteger(inputTokens) ? { inputTokens, outputTokens } : null;
 }
 
 function errorText(error: unknown): string {

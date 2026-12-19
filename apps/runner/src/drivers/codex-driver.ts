@@ -312,6 +312,11 @@ const CompletedTurn = z.object({
   status: z.enum(['completed', 'interrupted', 'failed']),
   error: TurnError.nullish(),
 });
+const CodexTokenCounts = z.object({
+  inputTokens: z.int().nonnegative(),
+  outputTokens: z.int().nonnegative(),
+});
+const CodexTokenUsage = z.object({ total: CodexTokenCounts, last: CodexTokenCounts });
 const TurnNotification = z.discriminatedUnion('method', [
   z.object({
     method: z.enum([
@@ -345,6 +350,10 @@ const TurnNotification = z.discriminatedUnion('method', [
   z.object({
     method: z.literal('error'),
     params: TurnScope.extend({ error: TurnError, willRetry: z.boolean() }),
+  }),
+  z.object({
+    method: z.literal('thread/tokenUsage/updated'),
+    params: TurnScope.extend({ tokenUsage: z.unknown() }),
   }),
   z.object({
     method: z.literal('turn/completed'),
@@ -999,7 +1008,7 @@ class CodexSession implements AgentSession {
       state.finishOpenTools();
       switch (finished.status) {
         case 'completed':
-          return { stopReason: 'end_turn', usage: null };
+          return { stopReason: 'end_turn', usage: state.usage };
         case 'interrupted':
           return { stopReason: 'cancelled', usage: null };
         default:
@@ -1227,6 +1236,9 @@ class CodexSession implements AgentSession {
 /** Translates the notifications of one Codex turn into protocol events. */
 class CodexTurn {
   codexTurnId: string | null = null;
+  /** Whole-turn usage from cumulative snapshots, discarded on interruption. */
+  usage: TurnResult['usage'] = null;
+  private usageBaseline: TurnResult['usage'] = null;
   private finished = false;
   private resolveCompleted: (result: TurnInfo | RpcError) => void = () => undefined;
   /** Resolves with the final turn or with a connection failure. */
@@ -1372,10 +1384,40 @@ class CodexTurn {
         });
         return;
       }
+      case 'thread/tokenUsage/updated':
+        this.recordUsage(params.tokenUsage);
+        return;
       case 'turn/completed':
         this.finish(params.turn);
         return;
     }
+  }
+
+  /**
+   * Infers pre-turn usage from the first valid snapshot's total minus its
+   * latest response. Subsequent totals use the same baseline, so repeated
+   * snapshots contribute no extra tokens.
+   * @param payload - Token usage update for this turn from the app server.
+   */
+  private recordUsage(payload: unknown): void {
+    const snapshot = CodexTokenUsage.safeParse(payload).data;
+    if (snapshot === undefined) return;
+    const { total, last } = snapshot;
+    if (total.inputTokens < last.inputTokens || total.outputTokens < last.outputTokens) return;
+    const baseline = this.usageBaseline ?? {
+      inputTokens: total.inputTokens - last.inputTokens,
+      outputTokens: total.outputTokens - last.outputTokens,
+    };
+    const inputTokens = total.inputTokens - baseline.inputTokens;
+    const outputTokens = total.outputTokens - baseline.outputTokens;
+    if (
+      inputTokens < (this.usage?.inputTokens ?? 0) ||
+      outputTokens < (this.usage?.outputTokens ?? 0)
+    ) {
+      return;
+    }
+    this.usageBaseline = baseline;
+    this.usage = { inputTokens, outputTokens };
   }
 
   /**
