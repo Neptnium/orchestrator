@@ -801,11 +801,14 @@ function ConfirmAction({
   // action runs may move or drop rows from the list.
   const [submitted] = useState(rows);
   const reset = action === 'reset';
-  // What the server knows of unpushed work, asked once for these rows.
+  // What the server knows of unpushed work, asked afresh each time the
+  // dialog opens: a turn may have reported changes since the last check.
+  const [opening] = useState(() => (resetChecks += 1));
   const changes = useQuery({
     queryKey: [
       ...adminSandboxesKeys.all,
       'changes',
+      opening,
       submitted.map((row) => row.sandboxId),
     ] as const,
     queryFn: ({ signal }) =>
@@ -815,6 +818,7 @@ function ConfirmAction({
       ),
     enabled: reset,
     staleTime: Infinity,
+    gcTime: 0,
   });
   const unpushed = new Map(
     (changes.data?.rows ?? []).map((row) => [row.sandboxId, row.unpushedChanges]),
@@ -921,6 +925,9 @@ function ConfirmAction({
     </Modal>
   );
 }
+
+/** Number of reset confirmations opened: each one checks unpushed work again. */
+let resetChecks = 0;
 
 /** The word typed to confirm a reset that loses reported work. */
 const RESET_WORD = 'reset';

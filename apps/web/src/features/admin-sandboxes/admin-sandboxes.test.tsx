@@ -278,6 +278,34 @@ describe('admin sandboxes page', () => {
     expect(buttonNamed('Reset sandbox').disabled).toBe(true);
   });
 
+  it('checks unpushed work again each time the reset confirmation opens', async () => {
+    let unpushed = false;
+    await renderApp({
+      route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      respond: (request: MockRequest) => {
+        if (!request.searchParams.has('changesFor')) return undefined;
+        const rows = adminSandboxRows.map((row) => ({
+          ...row,
+          unpushedChanges: row === adminSandboxRows[0] ? unpushed : null,
+        }));
+        return json(200, adminSandboxList(rows, 'all'));
+      },
+    });
+    await waitFor(() => !hasText('Loading sandboxes…'));
+    click(buttonNamed('Show details of pay-482-idempotency'));
+    await settle();
+    click(buttonNamed('Reset pay-482-idempotency to a clean image'));
+    await waitFor(() => hasText('No unpushed changes reported'));
+    click(buttonNamed('Cancel'));
+    await settle();
+    // A turn reports new changes before the admin opens the reset again.
+    unpushed = true;
+    click(buttonNamed('Reset pay-482-idempotency to a clean image'));
+    await waitFor(() => field('Type reset to confirm') !== null);
+    expect(buttonNamed('Reset sandbox').disabled).toBe(true);
+  });
+
   it('cancels a confirmation without acting', async () => {
     const { requests } = await openPage();
     const first = document.querySelector<HTMLInputElement>(
