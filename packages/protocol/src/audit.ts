@@ -4,6 +4,7 @@ import { GIT_TOKEN_AUDIT_ACTIONS } from './git-token-audit.js';
 import { KILL_SWITCH_AUDIT_ACTIONS } from './kill-switch.js';
 import { MEMORY_AUDIT_ACTIONS } from './memory.js';
 import { MERGE_AUDIT_ACTIONS } from './merge-requests.js';
+import { CONTEXT_AUDIT_ACTIONS } from './context.js';
 
 /*
  * The audit log (docs/protocol.md, "Audit log"): an append-only record of
@@ -205,6 +206,7 @@ export const AUDIT_ACTIONS = [
   'artifact.publication_revoked',
   ...MEMORY_AUDIT_ACTIONS,
   ...KILL_SWITCH_AUDIT_ACTIONS,
+  ...CONTEXT_AUDIT_ACTIONS,
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */

@@ -161,6 +161,7 @@ import { toSessionDetail, toSessionSummary } from './mappers.js';
 import { selectSessions, type SessionSummaryRow } from './session-query.js';
 import { PinsService } from '../pins/pins.service.js';
 import { appendProjectMemory } from '../memory/memory-injection.js';
+import { appendOrganizationContext } from '../context/context-injection.js';
 
 /** The authenticated user a request acts for. */
 export interface Actor {
@@ -1191,10 +1192,14 @@ export class SessionsService {
           .where('id', '=', sessionId)
           .returning(['agent_instructions', 'repository_snapshot'])
           .executeTakeFirstOrThrow();
-    // A new session captures its project's memory once, after the organization's instructions.
+    // A new session captures the organization's context, then its project's memory, once.
     const agentInstructions = restart
       ? captured
-      : await appendProjectMemory(tx, sessionId, captured);
+      : await appendProjectMemory(
+          tx,
+          sessionId,
+          await appendOrganizationContext(tx, sessionId, captured),
+        );
     const event = await this.eventLog.appendServerEvent(
       tx,
       sessionId,

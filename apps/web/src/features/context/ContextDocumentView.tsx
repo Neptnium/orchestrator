@@ -13,6 +13,7 @@ import { formatRelativeTime } from '../../lib/format';
 import { Button } from '../../ui/Button';
 import { Pill } from '../../ui/Pill';
 import { SegmentedControl } from '../../ui/SegmentedControl';
+import { SettingsRow } from '../../ui/SettingsRow';
 import { Spinner } from '../../ui/Spinner';
 import { Textarea } from '../../ui/Textarea';
 import { TextField } from '../../ui/TextField';
@@ -291,18 +292,22 @@ export function ContextDocumentView({
             </fieldset>
           )}
         </div>
-        <Toggle
+        <SettingsRow
           label="Always include in new sessions"
-          checked={current.alwaysInclude}
-          onCheckedChange={(alwaysInclude) => {
-            set({ alwaysInclude });
-          }}
-          touchTarget
+          description={`Agents get every title, and the full text of always-included documents (up to ${sizeText(MAX_ALWAYS_INCLUDE_BYTES)}). They read the others when they need them.`}
+          className="rounded-card border-b-0 bg-surface px-4"
+          control={({ labelId, descriptionId }) => (
+            <Toggle
+              aria-labelledby={labelId}
+              aria-describedby={descriptionId}
+              checked={current.alwaysInclude}
+              onCheckedChange={(alwaysInclude) => {
+                set({ alwaysInclude });
+              }}
+              touchTarget
+            />
+          )}
         />
-        <p className="-mt-2 m-0 text-meta text-ink-3">
-          Agents get every title. They get the full text of always-included documents (up to{' '}
-          {sizeText(MAX_ALWAYS_INCLUDE_BYTES)}); they read the others when they need them.
-        </p>
         <div className="flex flex-col gap-2">
           <SegmentedControl
             label="Document"

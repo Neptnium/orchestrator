@@ -8738,3 +8738,16 @@ block between `<!-- project memory <nonce> -->` and
 `<!-- /project memory <nonce> -->` (a per-session random nonce), which the
 runner renders as its own section after the organization's instructions. Schemas and limits:
 `packages/protocol/src/memory.ts`; behaviour: [memory.md](memory.md).
+
+## Organization context
+
+Migration `0999-context` (temporary name) stores an organization's context
+documents, the projects of a selected scope, the last versions and agent
+reads. People use `/api/organizations/:id/context[/:documentId[/versions[/:version]|/restore]]`;
+the agent's `orch-context` command goes through the runner tool socket to
+`POST /api/runner/sessions/:sessionId/context` (runner token, `events`
+scope). A new session's captured `agentInstructions` may hold an
+organization context block between `<!-- organization context <nonce> -->`
+and `<!-- /organization context <nonce> -->` (before any project memory
+block), which the runner renders as its own section. Schemas and limits:
+`packages/protocol/src/context.ts`; behaviour: [context.md](context.md).

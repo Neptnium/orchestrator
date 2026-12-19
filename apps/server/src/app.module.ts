@@ -179,6 +179,8 @@ import {
   RunnerMemoryController,
 } from './memory/memory.controller.js';
 import { MemoryService } from './memory/memory.service.js';
+import { ContextController, RunnerContextController } from './context/context.controller.js';
+import { ContextService } from './context/context.service.js';
 import { REVIEW_PULL_REQUESTS, type ReviewInputs } from './reviews/review-inputs.js';
 import { ReviewProjection } from './reviews/review-projection.js';
 import { ReviewReconciler } from './reviews/review-reconciler.js';
@@ -293,6 +295,8 @@ export class AppModule {
         ProjectMemoryController,
         OrganizationMemoryController,
         RunnerMemoryController,
+        ContextController,
+        RunnerContextController,
         OrchestratorController,
         BrowserController,
         PreviewController,
@@ -467,6 +471,7 @@ export class AppModule {
         ProjectsService,
         PinsService,
         MemoryService,
+        ContextService,
         ProjectStreamService,
         {
           provide: REVIEW_PULL_REQUESTS,

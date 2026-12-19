@@ -1,5 +1,6 @@
 import {
   ACCOUNT_DATA_SETTINGS_PATH,
+  CONTEXT_SETTINGS_PAGE_PATH,
   ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
   MEMORY_SETTINGS_PAGE_PATH,
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
@@ -92,6 +93,15 @@ export function useSettingsSections() {
   const instance = organizationActor(me, null);
   const organization: SettingsSection[] = [];
 
+  // Admins edit the organization's context documents; members read them.
+  if (current != null && access('organization.context.read') === null) {
+    organization.push({
+      path: CONTEXT_SETTINGS_PAGE_PATH,
+      label: 'Context',
+      icon: 'file',
+      rows: ['New document', 'Version history', 'Always include in new sessions'],
+    });
+  }
   if (current != null && access('members.manage') === null) {
     organization.push(
       {

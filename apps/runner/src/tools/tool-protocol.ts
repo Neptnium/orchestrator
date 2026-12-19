@@ -1,4 +1,9 @@
-import type { MemoryToolRequest, ResourceRequestInput, WorkerReportPayload } from '@app/protocol';
+import type {
+  ContextToolRequest,
+  MemoryToolRequest,
+  ResourceRequestInput,
+  WorkerReportPayload,
+} from '@app/protocol';
 
 /*
  * The line protocol between the runner's tools and the runner over a Unix socket.
@@ -187,6 +192,16 @@ export type ToolRequest =
       sessionId: string;
       /** Search, list or add, validated by the command and again by the runner. */
       request: MemoryToolRequest;
+    }
+  | {
+      /** Protocol version. */
+      v: typeof TOOL_PROTOCOL_VERSION;
+      /** The organization context command (`orch-context`). */
+      tool: 'context';
+      /** Session that asks; the server answers for its project's scope only. */
+      sessionId: string;
+      /** List, read or search, validated by the command and again by the runner. */
+      request: ContextToolRequest;
     }
   | {
       v: typeof TOOL_PROTOCOL_VERSION;

@@ -3,6 +3,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { dirname } from 'node:path';
 import {
   GitShaSchema,
+  ContextToolRequestSchema,
   IdSchema,
   MemoryToolRequestSchema,
   MergeMethodSchema,
@@ -77,6 +78,12 @@ export const ToolRequestSchema = z.discriminatedUnion('tool', [
     tool: z.literal('memory'),
     sessionId: IdSchema,
     request: MemoryToolRequestSchema,
+  }),
+  z.object({
+    v: z.literal(TOOL_PROTOCOL_VERSION),
+    tool: z.literal('context'),
+    sessionId: IdSchema,
+    request: ContextToolRequestSchema,
   }),
   z.object({
     v: z.literal(TOOL_PROTOCOL_VERSION),
