@@ -1131,6 +1131,7 @@ export const AUTHORIZATION_ACTIONS = [
   'project.delete',
   'project.create',
   'organization.read',
+  'organization.jobs.read',
   'organization.update',
   'organization.policies.manage',
   'organization.agent_instructions.read',
@@ -1430,6 +1431,14 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: true,
     writes: false,
     summary: 'Read the organization and its members',
+  },
+  'organization.jobs.read': {
+    scope: 'organization',
+    minimumRole: 'viewer',
+    instanceAdmin: false,
+    writes: false,
+    summary:
+      "List what the organization's agents are doing now, limited to the sessions and projects the caller can read",
   },
   'organization.policies.manage': {
     scope: 'organization',
@@ -2092,6 +2101,14 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('PATCH', '/api/cues/:id', 'cue', 'project.settings.edit'),
   route('DELETE', '/api/cues/:id', 'cue', 'project.settings.edit'),
   route('GET', '/api/automations', 'project_filter', 'project.read'),
+  route('GET', '/api/organizations/:id/jobs', 'organization', 'organization.jobs.read', 'new'),
+  route(
+    'GET',
+    '/api/organizations/:id/jobs/summary',
+    'organization',
+    'organization.jobs.read',
+    'new',
+  ),
   route('POST', '/api/projects/:id/automations', 'project', 'project.automations.manage'),
   route('GET', '/api/automations/:id', 'automation', 'project.read'),
   route('PATCH', '/api/automations/:id', 'automation', 'project.automations.manage'),
