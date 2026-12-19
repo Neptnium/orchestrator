@@ -469,6 +469,37 @@ describe('remove from organization', () => {
     expect(hasText('Projects they own move to you.')).toBe(true);
   });
 
+  it('uses the generic transfer wording for an instance admin with the member role', async () => {
+    // Organization role member: the detail lists only the projects this caller may read.
+    const me = organizationAccount('member', true);
+    const roster = richRoster(me);
+    const omar = roster[1]!;
+    const app = await renderApp({
+      route: `${members}/${omar.userId}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === organizationMembersPath(team.id, omar.userId)
+          ? json(200, { ...sampleDetail(omar), projects: [] })
+          : undefined,
+    });
+    await waitFor(() => hasText('Retry failed webhooks'));
+    click(button('Remove from organization'));
+    await waitFor(() => hasText('Remove Omar from the organization?'));
+    expect(hasText('They own no project.')).toBe(false);
+    expect(hasText('Projects they own move to you.')).toBe(true);
+    typeInto(field<HTMLInputElement>(`Type ${omar.email} or Omar to confirm`)!, 'Omar');
+    const confirm = [...document.querySelectorAll('button')].find(
+      (element) => element.type === 'submit' && element.textContent === 'Remove from organization',
+    );
+    click(confirm!);
+    await waitFor(() =>
+      app.requests.some(
+        ({ method, path }) =>
+          method === 'DELETE' && path === organizationMembersPath(team.id, omar.userId),
+      ),
+    );
+  });
+
   it('does not list owned projects from a partial project preview', async () => {
     const me = organizationAccount();
     const roster = richRoster(me);
