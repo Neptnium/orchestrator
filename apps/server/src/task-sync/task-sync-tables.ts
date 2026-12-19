@@ -46,6 +46,10 @@ export interface TaskSyncItemsTable {
   read_only: Generated<boolean>;
   /** Provider id of the "work started" comment, once written. */
   start_comment_id: string | null;
+  /** Provider id of the pull request status comment, once written. */
+  pr_comment_id: string | null;
+  /** The status text last written in that comment. */
+  pr_comment_status: string | null;
   error_code: TaskSyncErrorCode | null;
   error_message: string | null;
   error_at: NullableTimestamp;

@@ -48,6 +48,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       pull_request_url text,
       read_only boolean not null default false,
       start_comment_id text,
+      pr_comment_id text,
+      pr_comment_status text,
       error_code text,
       error_message text,
       error_at timestamptz,
@@ -59,7 +61,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     );
     create index task_sync_items_project on task_sync_items (project_id, created_at desc, id);
     create index task_sync_items_due on task_sync_items (next_attempt_at)
-      where status in ('queued', 'started', 'pull_request', 'merged');
+      where status <> 'failed';
     create index task_sync_items_session on task_sync_items (session_id);
   `.execute(db);
 }

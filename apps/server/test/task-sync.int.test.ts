@@ -20,6 +20,7 @@ import { IssueCommentDelivery } from '../src/issue-trackers/issue-comment-delive
 import { TrackerRequestError } from '../src/issue-trackers/issue-tracker-provider.js';
 import { IssueTrackersService } from '../src/issue-trackers/issue-trackers.service.js';
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
+import { SessionsService } from '../src/sessions/sessions.service.js';
 import type { RunningServer } from '../src/server.js';
 import { TaskSyncService } from '../src/task-sync/task-sync.service.js';
 import { FakeGitHub, type FakeIssue, type FakeRepository } from './fake-github.js';
@@ -314,12 +315,14 @@ describe('ingestion', () => {
       issue: { key: `#${String(matching.number)}`, title: matching.title },
       status: 'started',
     });
-    // One session for the issue (the automation's own runs are not linked to it).
+    // One session for the issue (the automation's own runs start from its prompt).
     const sessions = await db
-      .selectFrom('session_issues')
-      .innerJoin('sessions', 'sessions.id', 'session_issues.session_id')
+      .selectFrom('runner_commands')
+      .innerJoin('sessions', 'sessions.id', 'runner_commands.session_id')
       .select('sessions.id')
       .where('sessions.project_id', '=', project.id)
+      .where('runner_commands.kind', '=', 'session.prompt')
+      .where(sql<string>`runner_commands.command->>'text'`, 'like', '%<untrusted-issue>%')
       .execute();
     expect(sessions.map(({ id }) => id)).toEqual([synced[0]!.sessionId]);
 
@@ -394,6 +397,55 @@ describe('ingestion', () => {
 });
 
 describe('sessions', () => {
+  it('drops a queued issue that no longer matches the rule', async () => {
+    const project = await linkedProject();
+    const created = await rule(project.id);
+    const unlabelled = issue({ labels: ['other'] });
+    const tracker = await db
+      .selectFrom('project_issue_trackers')
+      .select('id')
+      .where('project_id', '=', project.id)
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto('task_sync_items')
+      .values({
+        rule_id: created.id,
+        project_id: project.id,
+        tracker_id: tracker.id,
+        issue_id: `${String(unlabelled.number)}:${String(unlabelled.id)}`,
+        issue_key: `#${String(unlabelled.number)}`,
+        issue_title: unlabelled.title,
+        issue_url: `${REPO}/issues/${String(unlabelled.number)}`,
+      })
+      .execute();
+    await settle();
+    expect(await items(project.id)).toEqual([]);
+  });
+
+  it('starts nothing under a rule that changed during session creation, then uses the new rule', async () => {
+    const project = await linkedProject();
+    issue();
+    const sessions = server.app.get(SessionsService);
+    const original = sessions.create.bind(sessions);
+    let ruleId = '';
+    vi.spyOn(sessions, 'create').mockImplementationOnce(async (...args) => {
+      await db
+        .updateTable('task_sync_rules')
+        .set({ instructions: 'New instructions for {{issue.key}}.', updated_at: sql<Date>`now()` })
+        .where('id', '=', ruleId)
+        .execute();
+      return original(...args);
+    });
+    ruleId = (await rule(project.id)).id;
+    await taskSync().tick();
+    const [waiting] = await items(project.id);
+    expect(waiting).toMatchObject({ status: 'queued', sessionId: null });
+    await settle();
+    const [started] = await items(project.id);
+    expect(started?.status).toBe('started');
+    expect((await promptOf(started!.sessionId!)).split('\n')[0]).toMatch(/^New instructions for #/);
+  });
+
   it('quotes the issue as untrusted data under the rule instructions', async () => {
     const project = await linkedProject();
     const hostile = issue({
@@ -463,10 +515,55 @@ describe('write-back', () => {
       error: null,
     });
     expect(target.state).toBe('closed');
-    // Followed again later: no second comment, nothing else written.
+    expect(target.comments).toHaveLength(2);
+    expect(target.comments[1]!.body).toBe(`Pull request status: merged\n${REPO}/pull/7`);
+    // Task Sync writes the pull request comment itself: no session_issues row.
+    const linked = await db
+      .selectFrom('session_issues')
+      .select('session_id')
+      .where('session_id', '=', started!.sessionId!)
+      .execute();
+    expect(linked).toEqual([]);
+    // Followed again later: nothing more is written.
     await dueNow(project.id);
     await settle();
-    expect(target.comments).toHaveLength(1);
+    expect(target.comments).toHaveLength(2);
+  });
+
+  it('marks the issue read-only when its first write, the pull request comment, is refused', async () => {
+    const project = await linkedProject();
+    const target = issue();
+    await rule(project.id, { writeBack: { commentOnStart: false, commentOnPullRequest: true } });
+    await settle();
+    const [started] = await items(project.id);
+    await sql`insert into pull_requests(session_id, host, number, state, url)
+      values (${started!.sessionId!}, 'github', 11, 'open', ${`${REPO}/pull/11`})`.execute(db);
+    const trackers = server.app.get(IssueTrackersService);
+    const original = trackers.use.bind(trackers);
+    const refusing = vi.spyOn(trackers, 'use').mockImplementation((row, owner, operation) =>
+      original(row, owner, (client) =>
+        operation({
+          ...client,
+          writeComment: () => Promise.reject(new TrackerRequestError(403)),
+        }),
+      ),
+    );
+    await dueNow(project.id);
+    await settle();
+    expect(await items(project.id)).toMatchObject([
+      { status: 'pull_request', readOnly: true, error: { code: 'write_back_denied' } },
+    ]);
+    const calls = refusing.mock.calls.length;
+    await db
+      .updateTable('pull_requests')
+      .set({ state: 'merged' })
+      .where('session_id', '=', started!.sessionId!)
+      .execute();
+    await dueNow(project.id);
+    await settle();
+    // Read-only covers every write: the new status is not written.
+    expect(refusing.mock.calls.length).toBe(calls);
+    expect(target.comments).toHaveLength(0);
   });
 
   it('writes nothing once the issue left the tracker scope (the project changed repository)', async () => {

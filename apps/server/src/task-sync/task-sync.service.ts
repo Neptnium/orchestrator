@@ -35,6 +35,7 @@ import {
   TrackerRequestError,
   type IssueTrackerProvider,
   type LabeledTrackerIssue,
+  type TrackerIssue,
   type TrackerIssueDetail,
 } from '../issue-trackers/issue-tracker-provider.js';
 import type { ProjectIssueTrackerRow } from '../issue-trackers/issue-tracker-tables.js';
@@ -75,6 +76,9 @@ const READ_ONLY_MESSAGE =
 
 /** Thrown in a session's creation transaction when another server already launched the issue. */
 class AlreadyLaunched extends Error {}
+
+/** Thrown in a session's creation transaction when the rule changed or paused meanwhile. */
+class RuleChanged extends Error {}
 
 /** Thrown before a write when the issue is no longer in the linked tracker scope. */
 class OutOfScope extends Error {}
@@ -821,9 +825,25 @@ export class TaskSyncService {
     }
     let body: string;
     try {
-      const issue = await this.trackers.use(link.tracker, link.project, (client) =>
-        client.get(item.issue_id, AbortSignal.timeout(TRACKER_TIMEOUT_MS)),
+      // Read again in the current scope, with labels and assignees when the
+      // tracker gives them: the rule may have changed since the issue queued.
+      const issue = await this.trackers.use(
+        link.tracker,
+        link.project,
+        (client): Promise<TrackerIssue | TrackerIssueDetail | null> =>
+          client.detail === undefined
+            ? client.get(item.issue_id, AbortSignal.timeout(TRACKER_TIMEOUT_MS))
+            : client.detail(item.issue_id, AbortSignal.timeout(TRACKER_TIMEOUT_MS)),
       );
+      if (issue !== null && 'labels' in issue && !taskSyncMatches(rule, issue)) {
+        // No longer a match: forget it, so a later poll can take it again.
+        await this.db
+          .deleteFrom('task_sync_items')
+          .where('id', '=', item.id)
+          .where('status', '=', 'queued')
+          .execute();
+        return;
+      }
       if (issue === null) {
         await this.itemFailed(item.id, {
           code: 'tracker_unreachable',
@@ -853,6 +873,20 @@ export class TaskSyncService {
       });
       await this.sessions.create({ id: author }, request, rule.agent, {
         after: async (tx, { sessionId, sandboxId }) => {
+          // The rule must be the one the prompt was written from.
+          const current = await tx
+            .selectFrom('task_sync_rules')
+            .select(['enabled', 'updated_at'])
+            .where('id', '=', rule.id)
+            .forShare()
+            .executeTakeFirst();
+          if (
+            current === undefined ||
+            !current.enabled ||
+            current.updated_at.getTime() !== rule.updated_at.getTime()
+          ) {
+            throw new RuleChanged();
+          }
           const claimed = await tx
             .updateTable('task_sync_items')
             .set({
@@ -870,18 +904,6 @@ export class TaskSyncService {
             .returning('id')
             .executeTakeFirst();
           if (claimed === undefined) throw new AlreadyLaunched();
-          if (rule.comment_on_pull_request) {
-            await tx
-              .insertInto('session_issues')
-              .values({
-                session_id: sessionId,
-                tracker_id: item.tracker_id,
-                issue_id: item.issue_id,
-                comment_id: null,
-                delivered_status: null,
-              })
-              .execute();
-          }
           await this.commands.enqueue(tx, sandboxId, {
             kind: 'session.prompt',
             sessionId,
@@ -892,6 +914,16 @@ export class TaskSyncService {
       });
     } catch (error) {
       if (error instanceof AlreadyLaunched) return;
+      if (error instanceof RuleChanged) {
+        // Evaluated again with the current rule at the next pass.
+        await this.db
+          .updateTable('task_sync_items')
+          .set({ next_attempt_at: sql<Date>`now()` })
+          .where('id', '=', item.id)
+          .where('status', '=', 'queued')
+          .execute();
+        return;
+      }
       if (!(error instanceof HttpException)) throw error;
       await this.itemFailed(item.id, {
         code: 'session_not_created',
@@ -912,6 +944,12 @@ export class TaskSyncService {
           eb.and([
             eb('task_sync_items.status', '=', 'merged'),
             eb('task_sync_rules.close_on_merge', '=', true),
+            eb('task_sync_items.read_only', '=', false),
+          ]),
+          // A last comment that failed is tried again.
+          eb.and([
+            eb('task_sync_items.status', 'in', ['merged', 'closed']),
+            eb('task_sync_items.error_code', '=', 'write_back_failed'),
             eb('task_sync_items.read_only', '=', false),
           ]),
         ]),
@@ -936,7 +974,7 @@ export class TaskSyncService {
     }
     const pull = await this.db
       .selectFrom('pull_requests')
-      .select(['state', 'url'])
+      .select(['state', 'url', 'checks_state'])
       .where('session_id', '=', item.session_id)
       .executeTakeFirst();
     let status = item.status;
@@ -1003,6 +1041,28 @@ export class TaskSyncService {
         );
       });
     }
+    let prCommentId = item.pr_comment_id;
+    let prCommentStatus = item.pr_comment_status;
+    if (rule.comment_on_pull_request && pull?.url != null && pull.state !== null) {
+      const checks =
+        pull.checks_state === 'pending' ||
+        pull.checks_state === 'passing' ||
+        pull.checks_state === 'failing'
+          ? ` (checks: ${pull.checks_state})`
+          : '';
+      const desired = `Pull request status: ${pull.state}${checks}\n${pull.url}`;
+      if (desired !== prCommentStatus) {
+        const written = await write(async (client) => {
+          prCommentId = await client.writeComment(
+            item.issue_id,
+            prCommentId,
+            desired,
+            AbortSignal.timeout(TRACKER_TIMEOUT_MS),
+          );
+        });
+        if (written) prCommentStatus = desired;
+      }
+    }
     if (status === 'merged' && rule.close_on_merge) {
       const closed = await write(async (client) => {
         if (client.closeIssue === undefined) {
@@ -1024,6 +1084,8 @@ export class TaskSyncService {
         status,
         pull_request_url: pullRequestUrl,
         start_comment_id: startCommentId,
+        pr_comment_id: prCommentId,
+        pr_comment_status: prCommentStatus,
         read_only: readOnly,
         ...(failure === null
           ? {

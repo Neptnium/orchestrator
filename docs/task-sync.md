@@ -27,11 +27,13 @@ has:
   `{{issue.key}}`, `{{issue.title}}` and `{{issue.url}}`.
 - **Check every** 5 to 1440 minutes (15 by default).
 - **On the issue**, each optional: comment with the session link when work
-  starts; keep a comment with the pull request's link and status (the
-  status comment of [issue-backed tasks](issue-trackers.md)); close the issue
-  when the pull request merges. On Jira and Linear, "close" moves the issue to
-  the named done status, or to the first status of the tracker's done
-  category when no name is given.
+  starts; keep one comment with the pull request's link and status (checks
+  included), updated as it changes; close the issue when the pull request
+  merges. On Jira and Linear, "close" moves the issue to the named done
+  status, or to the first status of the tracker's done category when no name
+  is given. Task Sync writes every one of these itself, so read-only (below)
+  stops them all. Its sessions are not linked to the issue the way a task
+  started from **New task → Start from issue** is.
 
 The sessions of a rule run as the admin who last saved it, through the usual
 session creation: quotas, budgets and policies apply. When that account is
@@ -40,8 +42,9 @@ saves the rule again. A project keeps at most 20 rules. Creating, changing and
 deleting a rule is audited (`task_sync.rule_create`, `task_sync.rule_update`,
 `task_sync.rule_delete`).
 
-Turning off the pull request comment also leaves the session unlinked from
-the issue in its issue view: the link is what drives that comment.
+Before a write, the issue is read again in the tracker's current scope; an
+issue that left it (the project moved to another repository, a Jira issue
+moved to another project) is followed read-only and nothing is written to it.
 
 ## How issues arrive
 
@@ -54,7 +57,11 @@ are read again from GitHub afterwards; nothing in the payload reaches a prompt.
 GitLab has no issue tracker here yet.
 
 Each rule takes an issue once: one synced issue per rule and issue, so a
-webhook and a poll arriving together start one session. An issue that loses
+webhook and a poll arriving together start one session. Right before its
+session starts, a queued issue is read again: one that no longer carries the
+rule's label or assignee is dropped (a later poll can take it again), and an
+issue queued before the rule was edited or paused waits for the next pass
+under the current rule. An issue that loses
 its label later keeps its session.
 
 ## The issue in the prompt
