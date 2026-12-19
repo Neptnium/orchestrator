@@ -33,6 +33,7 @@ export const OrganizationPolicySchema = z.strictObject({
   allowDockerfileBuilds: z.boolean().optional(),
   requirePullRequestReview: z.boolean().optional(),
   allowedMcpServers: ProjectMcpServersSchema.optional(),
+  allowAnonymousArtifactLinks: z.boolean().optional(),
 });
 
 /** Policy stored at instance or organization scope. */

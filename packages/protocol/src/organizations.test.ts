@@ -194,6 +194,15 @@ describe('authorization matrix', () => {
     );
   });
 
+  it('requires member artifact access to publish and uses bearer admission for public reads', () => {
+    expect(isAllowed(actor('viewer'), 'session.artifacts.publish')).toBe(false);
+    expect(isAllowed(actor('member'), 'session.artifacts.publish')).toBe(true);
+    expect(ROUTE_ACCESS.find(({ path }) => path === '/api/published-artifact')).toMatchObject({
+      action: null,
+      resolver: 'artifact_publication_token',
+    });
+  });
+
   it('pins the minimum role of the actions the brief names', () => {
     const minimum = (action: (typeof AUTHORIZATION_ACTIONS)[number]) =>
       AUTHORIZATION_MATRIX[action].minimumRole;
@@ -335,6 +344,7 @@ describe('route access', () => {
     invitation_token: null,
     external_identity: null,
     runner_token: null,
+    artifact_publication_token: null,
   };
 
   it('lists each route once', () => {

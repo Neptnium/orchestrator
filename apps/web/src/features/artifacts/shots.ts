@@ -1,3 +1,6 @@
+import { PUBLISHED_ARTIFACT_VIEW_PATH } from '@app/protocol';
+import { organizationAccount } from '../../../test/fixtures/v2/organizations/data';
+import { publicationFixtureToken } from './fixtures';
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions.ts';
 import type { ShotGroup } from '../../../scripts/shots';
 
@@ -5,6 +8,31 @@ export default [
   {
     order: 81,
     shots: [
+      {
+        name: 'artifact-publish-dialog',
+        route: '/artifact-catalog',
+        clicks: ['button[aria-label="Preview triage.md"]', 'button:text-is("Publish")'],
+        waitForAfter: 'input[name="audience"]',
+      },
+      {
+        name: 'artifact-publications-list',
+        route: '/artifact-catalog',
+        clicks: ['button[aria-label="Preview triage.md"]', 'button:text-is("Publications")'],
+        waitForAfter: '[aria-label="Publication links"]',
+      },
+      {
+        name: 'published-artifact-viewer',
+        route: `${PUBLISHED_ARTIFACT_VIEW_PATH}#${publicationFixtureToken}`,
+        authenticated: false,
+        waitFor: 'iframe[sandbox=""]',
+      },
+      {
+        name: 'artifact-publication-policy',
+        route: '/settings/organization/policies',
+        mock: { organizationAccount: organizationAccount('owner'), publicationPolicy: true },
+        waitFor: 'input[name="blockAnonymousArtifacts"]',
+        hover: 'input[name="blockAnonymousArtifacts"]',
+      },
       {
         name: 'session-artifact-list',
         viewports: ['desktop'],

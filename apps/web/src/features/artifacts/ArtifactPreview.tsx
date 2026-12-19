@@ -10,6 +10,7 @@ import { artifactIcon } from '../automations/format';
 import { Loading } from '../automations/PageLayout';
 import { formatBytes } from '../session/panels/files/file-kinds';
 import { SelectableImage, SelectableLines } from './AnchorSelection';
+import { ArtifactPublications } from './ArtifactPublications';
 import { ArtifactCommentsPanel } from './ArtifactCommentsPanel';
 
 const EXCERPT_BYTES = 16 * 1024;
@@ -156,21 +157,24 @@ export function ArtifactPreview({
         <p className="mb-3 text-secondary text-ink-3 [overflow-wrap:anywhere]">{source}</p>
       )}
       <div className="grid items-start gap-4 min-[900px]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <div className="grid min-h-32 min-w-0 place-items-center overflow-hidden rounded-card border border-line bg-surface">
-          {canDownload && kind === 'lines' ? (
-            <ArtifactExcerpt artifact={artifact} active={active} onSelect={onSelect} />
-          ) : canDownload && kind === 'image' ? (
-            <SelectableImage
-              src={artifactDownloadPath(artifact.id)}
-              name={artifact.name}
-              active={active}
-              onSelect={onSelect}
-            />
-          ) : (
-            <div className="h-32 w-full">
-              <ArtifactImage artifact={artifact} canDownload={canDownload} />
-            </div>
-          )}
+        <div className="grid min-w-0 content-start gap-3">
+          <div className="grid min-h-32 min-w-0 place-items-center overflow-hidden rounded-card border border-line bg-surface">
+            {canDownload && kind === 'lines' ? (
+              <ArtifactExcerpt artifact={artifact} active={active} onSelect={onSelect} />
+            ) : canDownload && kind === 'image' ? (
+              <SelectableImage
+                src={artifactDownloadPath(artifact.id)}
+                name={artifact.name}
+                active={active}
+                onSelect={onSelect}
+              />
+            ) : (
+              <div className="h-32 w-full">
+                <ArtifactImage artifact={artifact} canDownload={canDownload} />
+              </div>
+            )}
+          </div>
+          {canDownload && <ArtifactPublications artifact={artifact} />}
         </div>
         <ArtifactCommentsPanel
           artifact={artifact}

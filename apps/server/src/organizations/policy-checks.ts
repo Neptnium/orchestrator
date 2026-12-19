@@ -354,3 +354,12 @@ export function requirePolicy(violations: PolicyViolation[]): void {
     violations,
   });
 }
+
+/**
+ * Checks the instance and organization limits on anonymous artifact links.
+ * @param layers - Policies in enforcement order.
+ * @returns Whether every applicable scope permits anonymous publication.
+ */
+export function allowsAnonymousArtifactLinks(layers: PolicyLayers): boolean {
+  return layers.every(({ policy }) => policy.allowAnonymousArtifactLinks !== false);
+}

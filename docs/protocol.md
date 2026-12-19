@@ -8389,3 +8389,51 @@ authorization checks on open streams.
 The server stores the token digest and each redeemer's first and last use.
 Audit rows record the actor, resource and link id for creation, redemption
 and revocation.
+
+## Artifact publications
+
+A publication shares one immutable artifact version through a revocable,
+read-only link. It keeps an artifact ID and updates that reference when the
+publisher selects a newer artifact with the same name in the same session.
+The original blob is served without copying it. Artifact, session and project
+deletion remove publications, including artifacts removed by retention.
+
+- `GET /api/sessions/:id/artifact-publications` returns the session's
+  management metadata to callers with artifact download access.
+- `POST /api/sessions/:id/artifact-publications` takes `artifactId`,
+  `audience` and optional `expiresAt`. Creation requires publication and
+  artifact download access. It returns management metadata and a one-time
+  bearer credential.
+- `PATCH /api/sessions/:id/artifact-publications/:publicationId` allows the
+  publisher to change the audience or expiry, or advance the same link to a
+  newer artifact. Omit `expiresAt` to preserve the saved expiry. Advancing
+  increments the published version.
+- `POST /api/sessions/:id/artifact-publications/:publicationId/rotate`
+  gives the publisher the replacement bearer once and invalidates the
+  previous link. `DELETE` on the publication revokes it for a publisher
+  or a permitted session manager.
+
+The viewer link uses `/published-artifact#<token>`. It sends the bearer in
+the Authorization header to `GET /api/published-artifact` for name, media
+type, size, version, publish time and publisher, and to
+`GET /api/published-artifact/content` for bytes. An `organization` link
+allows signed-in organization members, or any signed-in account for personal
+artifacts. A signed-out viewer receives `401 artifact_publication_sign_in_required`
+and can return after sign-in. An `anyone` link accepts signed-out viewers
+unless instance or organization policy sets `allowAnonymousArtifactLinks`
+to false. Organization owners set the organization policy, and instance
+administrators control the instance default. The policy applies to both new
+links and access to existing links.
+
+Revoked, expired, disabled and unknown links return the same `404`.
+Both endpoints share a rate limit per client address, using forwarded
+addresses only from configured trusted proxies. Responses disable
+caching, indexing and referrers. Blob downloads retain the artifact attachment
+and sandbox headers. Only the viewer document permits Blob URLs for images,
+media and frames. Its frames use Blob URLs only for PDF previews. HTML and SVG
+use an isolated sandbox. The browser uses a neutral binary type for download
+links and renders SVG previews with an opaque origin. A successful metadata
+GET counts one view. Content
+requests do not add another view. Create, update and revoke actions are
+audited without credentials. Account and organization exports include the
+caller's own publication metadata without credentials or hashes.

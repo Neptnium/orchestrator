@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { TLSSocket } from 'node:tls';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { ARTIFACT_UPLOAD_TIMEOUT_MS } from '@app/protocol';
+import { ARTIFACT_UPLOAD_TIMEOUT_MS, PUBLISHED_ARTIFACT_VIEW_PATH } from '@app/protocol';
 import cookieParser from 'cookie-parser';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { Server } from 'node:http';
@@ -177,11 +177,15 @@ export async function startServer(
     next();
   });
   const previewOrigins = app.get(PreviewOrigin);
-  app.use((_request: Request, response: Response, next: NextFunction) => {
+  app.use((request: Request, response: Response, next: NextFunction) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
+    const frames = `frame-src 'self' ${previewOrigins.frameSource}`;
+    const viewer = request.method === 'GET' && request.path === PUBLISHED_ARTIFACT_VIEW_PATH;
     response.setHeader(
       'Content-Security-Policy',
-      `${CONTENT_SECURITY_POLICY}; frame-src 'self' ${previewOrigins.frameSource}`,
+      viewer
+        ? `${CONTENT_SECURITY_POLICY}; img-src 'self' blob:; media-src 'self' blob:; ${frames} blob:`
+        : `${CONTENT_SECURITY_POLICY}; ${frames}`,
     );
     response.setHeader('X-Frame-Options', 'DENY');
     response.setHeader('Referrer-Policy', 'same-origin');
