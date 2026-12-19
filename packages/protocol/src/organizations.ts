@@ -1989,6 +1989,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   },
   { ...route('ALL', '/*previewPath', 'session', 'session.preview'), origin: 'preview' },
   route('GET', '/api/sandboxes/:id', 'sandbox', 'session.read'),
+  route('GET', '/api/artifact-catalog', 'organization_filter', 'session.read'),
   route('GET', '/api/artifacts', 'artifact_filter', 'session.read'),
   route('GET', '/api/artifacts/:id', 'artifact', 'session.read'),
   route('GET', '/api/artifacts/:id/content', 'artifact', 'session.artifacts.download'),

@@ -411,3 +411,9 @@ Keys: Up and Down move the selection and wrap, Home and End jump, Enter runs the
 
 ### Automation starters (Automations page)
 Starters are templates that prefill the editor: when the project has no automation, a "Start from a template" section lists them as tiles under the intro (18px icon, title 14px 500, description 13px ink-3, a 12px trigger line; one column on phones, two from 700px, three from 1000px), and the "New automation" button is a menu button (chevron) whose first item is "Blank automation", followed by the starters with their trigger as description. Picking one opens the editor prefilled and creates nothing until the user saves; a starter saves paused (the editor's "Enabled" switch starts off, a blank automation's starts on), and its prompt box shows nine lines.
+
+## Artifact catalog
+
+- The command palette opens Artifacts across the current organization and readable personal sessions. The project Artifacts page links to the catalog with its current project and session filters.
+- The toolbar has filename search, project, session and type filters, and a gallery/list switch. Gallery cards use 16:9 thumbnails above a clipped filename and source, with two columns at 390 px.
+- Activating a card opens a focus-managed preview with the producing session link. Images display as images, text formats show a plain-text excerpt, and other files show an icon and size. Escape returns focus to the card.

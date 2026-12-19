@@ -204,6 +204,14 @@ function ProjectArtifacts({ project }: { project: Project }) {
   return (
     <>
       <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-line pb-3">
+        <Link
+          to="/artifact-catalog"
+          search={{ projectId: project.id, sessionId: session === 'all' ? undefined : session }}
+          className="hov inline-flex min-h-[34px] items-center gap-1.5 rounded-control px-2.5 text-secondary mobile:min-h-10"
+        >
+          <Icon name="artifacts" size={14} />
+          Browse catalog
+        </Link>
         <ChoiceMenu
           label="Session"
           value={session}

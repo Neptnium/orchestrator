@@ -3,6 +3,8 @@ import {
   ARTIFACT_UPLOAD_HTTP_STATUS,
   artifactBlobKey,
   artifactContentDisposition,
+  ArtifactCatalogPageSchema,
+  ArtifactCatalogQuerySchema,
   ArtifactListQuerySchema,
   ArtifactPageSchema,
   ArtifactRefSchema,
@@ -65,6 +67,48 @@ describe('artifact references', () => {
       mediaType: 'text/plain',
     });
     expect(parseEventPayload('artifact.created', redacted)).toEqual(redacted);
+  });
+});
+
+describe('artifact catalog', () => {
+  const before = `2026-12-12T09:00:00.001237Z,${ID}`;
+
+  it('parses combined filters and preserves precise cursors', () => {
+    const query = {
+      projectId: 'none',
+      sessionId: SESSION,
+      mediaType: 'image/*',
+      name: ' report ',
+      before,
+    };
+    expect(ArtifactCatalogQuerySchema.parse(query)).toEqual({
+      ...query,
+      name: 'report',
+      limit: 50,
+    });
+    const entry = {
+      ...ref,
+      sessionId: SESSION,
+      projectId: null,
+      createdAt: TS,
+      projectName: null,
+      sessionName: 'Working notes',
+    };
+    expect(ArtifactCatalogPageSchema.parse({ artifacts: [entry], nextCursor: before })).toEqual({
+      artifacts: [entry],
+      nextCursor: before,
+    });
+  });
+
+  it.each([
+    { before: ID },
+    { before: `invalid,${ID}` },
+    { before: `0000-12-12T09:00:00.001237Z,${ID}` },
+    { limit: '101' },
+    { name: ' ' },
+    { mediaType: '*/png' },
+  ])('rejects invalid filters %j', (query) => {
+    expect(ArtifactCatalogQuerySchema.safeParse(query).success).toBe(false);
   });
 });
 

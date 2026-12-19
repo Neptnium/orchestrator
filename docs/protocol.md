@@ -1736,6 +1736,7 @@ pull request.
 | `POST /api/automations/:id/run`                           |                                  | 201 `AutomationRun` (trigger `manual`); 409 `AutomationApiError`            |
 | `POST /api/automations/preview`                           | `SchedulePreviewRequest`         | `SchedulePreview`; 422 `AutomationApiError` (`invalid_schedule`)            |
 | `GET /api/artifacts?projectId=&sessionId=&limit=&before=` | query: `ArtifactListQuery`       | `ArtifactPage`, see "Artifacts"                                             |
+| `GET /api/artifact-catalog`                               | query filters, see “Artifacts”   | `ArtifactCatalogPage`                                                       |
 | `GET /api/artifacts/:id`                                  |                                  | `Artifact`                                                                  |
 | `GET /api/artifacts/:id/content`                          |                                  | the bytes, as a download                                                    |
 | `DELETE /api/artifacts/:id`                               |                                  | 204                                                                         |
@@ -2649,6 +2650,7 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `GET /api/sessions/:id/browser/stream`                     | `session`             | `session.browser.view`             |
 | `GET /api/sandboxes/:id`                                   | `sandbox`             | `session.read`                     |
 | `GET /api/artifacts`                                       | `artifact_filter`     | `session.read`                     |
+| `GET /api/artifact-catalog`                                | `organization_filter` | `session.read`                     |
 | `GET /api/artifacts/:id`                                   | `artifact`            | `session.read`                     |
 | `GET /api/artifacts/:id/content`                           | `artifact`            | `session.artifacts.download`       |
 | `DELETE /api/artifacts/:id`                                | `artifact`            | `session.manage`                   |
@@ -7630,6 +7632,22 @@ and the UTF-8 name), `X-Content-Type-Options: nosniff` and
 `Content-Security-Policy: sandbox`: an HTML or SVG artifact never runs on
 the app's origin. `DELETE /api/artifacts/:id` deletes one with its bytes;
 deleting a session deletes its artifacts.
+
+**Catalog.** `GET /api/artifact-catalog` includes readable artifacts from
+the current organization's projects and readable project-less sessions.
+It accepts optional `projectId` (or `none`), `sessionId`, `mediaType`
+(an exact type or a family such as `image/*`), and `name` (a literal,
+case-insensitive substring). All filters apply together. Authorization
+and deletion checks run before paging, so a filter on an inaccessible
+project or session returns no rows. Each row includes the project and
+session display names. Results are ordered by creation time and id,
+descending, with a default `limit` of 50 and a maximum of 100. Pass
+`nextCursor` as `before` with the same filters to read the next page. A
+null cursor marks the final page.
+
+The browser uses the existing content route for image previews and
+bounded plain-text excerpts of HTML, Markdown and other text. Its
+download permission and isolation headers also apply to these requests.
 
 ## Data lifecycle
 
