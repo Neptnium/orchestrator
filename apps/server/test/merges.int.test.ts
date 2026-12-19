@@ -21,6 +21,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { NotificationsService } from '../src/notifications/notifications.service.js';
 import { expireMergeRequests } from '../src/pull-requests/merge-requests.js';
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
 import type { RunningServer } from '../src/server.js';
@@ -760,11 +761,17 @@ describe('merging pull requests', () => {
       .where('session_id', '=', session.id)
       .execute();
     expect(
-      await expireMergeRequests(db, session.id, {
-        headSha: pull.head.sha,
-        state: 'closed',
-        number: pull.number,
-      }),
+      await db
+        .transaction()
+        .execute((tx) =>
+          expireMergeRequests(
+            tx,
+            session.id,
+            { headSha: pull.head.sha, state: 'closed', number: pull.number },
+            server.app.get(NotificationsService),
+            [],
+          ),
+        ),
     ).toBe(false);
     release();
     expect((await approving).status).toBe(409);
@@ -1191,6 +1198,119 @@ describe('merging pull requests', () => {
         description: 'Approver owner approved your merge request.',
       },
     ]);
+  });
+
+  it('tells the person who asked when the sync sees the merge of their head first', async () => {
+    const { session, pull } = await withPullRequest('sync sees the merge first');
+    const request = await guest.api.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests`,
+      { method: 'squash', expectedHeadSha: pull.head.sha, pullRequestNumber: pull.number },
+    );
+    // A webhook stores the merged pull request before the merge settles it.
+    const notified: string[] = [];
+    await db
+      .transaction()
+      .execute((tx) =>
+        expireMergeRequests(
+          tx,
+          session.id,
+          { headSha: pull.head.sha, state: 'merged', number: pull.number },
+          server.app.get(NotificationsService),
+          notified,
+        ),
+      );
+    expect(notified).toEqual([guest.id]);
+    const card = (
+      await owner.json<SessionDetail>('GET', `/api/sessions/${session.id}`)
+    ).mergeRequests?.find(({ id }) => id === request.id);
+    expect(card?.state).toBe('merged');
+    expect(await requesterNotifications(guest.id, request.id)).toEqual([
+      {
+        type: 'merge_request_merged',
+        title: `PR #${String(pull.number)} merged`,
+        description: 'Your merge request was merged.',
+      },
+    ]);
+    // The merge's own settlement then finds nothing pending: no second notice.
+    const merged = await owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
+      method: 'squash',
+      expectedHeadSha: pull.head.sha,
+      pullRequestNumber: pull.number,
+    });
+    expect(merged.status).toBe(200);
+    expect(await requesterNotifications(guest.id, request.id)).toHaveLength(1);
+  });
+
+  /**
+   * Runs a decision while a sync holds the session, as the sync does first,
+   * then takes the pull request and the request rows as the sync does next.
+   * A decision that locks in another order deadlocks or times out here.
+   */
+  async function decideDuringSync(
+    sessionId: string,
+    requestId: string,
+    decide: () => Promise<Response>,
+  ): Promise<Response> {
+    const sync = new pg.Client({ connectionString: database.url });
+    await sync.connect();
+    try {
+      await sync.query('begin');
+      await sync.query(`set local lock_timeout = '3s'`);
+      await sync.query('select 1 from sessions where id = $1 for update', [sessionId]);
+      const deciding = decide();
+      await waitFor(async () => {
+        const { rows } = await sync.query<{ waiting: string }>(
+          `select count(*) as waiting from pg_stat_activity
+           where datname = current_database() and wait_event_type = 'Lock'`,
+        );
+        return Number(rows[0]?.waiting) > 0 ? true : undefined;
+      }, 'the decision waiting for a lock');
+      await sync.query('select 1 from pull_requests where session_id = $1 for update', [sessionId]);
+      await sync.query(`update pull_request_merge_requests set message = 'sync' where id = $1`, [
+        requestId,
+      ]);
+      await sync.query('commit');
+      return await deciding;
+    } finally {
+      await sync.end();
+    }
+  }
+
+  it('declines in the sync lock order: the session first', async () => {
+    const { session, pull } = await withPullRequest('decline lock order');
+    const request = await guest.api.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests`,
+      { method: 'squash', expectedHeadSha: pull.head.sha, pullRequestNumber: pull.number },
+    );
+    const declined = await decideDuringSync(session.id, request.id, () =>
+      approver.api.request('POST', `/api/sessions/${session.id}/merge-requests/${request.id}`, {
+        decision: 'decline',
+        reason: 'Not yet.',
+      }),
+    );
+    expect(declined.status).toBe(200);
+    expect(await requesterNotifications(guest.id, request.id)).toHaveLength(1);
+  });
+
+  it("settles a person's request after a direct merge in the sync lock order", async () => {
+    const { session, pull } = await withPullRequest('merge lock order');
+    const request = await guest.api.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests`,
+      { method: 'squash', expectedHeadSha: pull.head.sha, pullRequestNumber: pull.number },
+    );
+    const merged = await decideDuringSync(session.id, request.id, () =>
+      owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
+        method: 'squash',
+        expectedHeadSha: pull.head.sha,
+        pullRequestNumber: pull.number,
+      }),
+    );
+    expect(merged.status).toBe(200);
+    expect(pull.merged).toBe(true);
+    expect(await requesterNotifications(guest.id, request.id)).toHaveLength(1);
   });
 
   it("does not notify anyone of a decision on the agent's request", async () => {

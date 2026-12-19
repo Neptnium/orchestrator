@@ -228,6 +228,48 @@ describe('MergeControl', () => {
     expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });
 
+  it('asks again when a new commit arrives while the confirmation is open', async () => {
+    const fetch = stubFetch(mergeOptions.writer, {
+      '/pull-request/merge': { merged: true, sha: 'c'.repeat(40) },
+    });
+    const { container, rerender } = show(
+      <MergeControl session={session} pullRequest={mergeablePullRequest} />,
+    );
+    click(
+      await waitFor(() => {
+        const found = button('Squash and merge: PR #95');
+        return found.disabled ? null : found;
+      }),
+    );
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
+    expect(dialog.textContent).toContain(mergeablePullRequest.head.sha.slice(0, 7));
+    const pushed = PullRequestDetailSchema.parse({
+      ...mergeablePullRequest,
+      head: { ...mergeablePullRequest.head, sha: 'd'.repeat(40) },
+    });
+    rerender(
+      <QueryClientProvider client={clientOf(container)}>
+        <MergeControl session={session} pullRequest={pushed} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => (document.querySelector('[role="dialog"]') === null ? true : null));
+    expect(container.textContent).toContain('PR #95 changed while you were confirming');
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+
+    click(button('Squash and merge: PR #95'));
+    expect((await waitFor(() => document.querySelector('[role="dialog"]'))).textContent).toContain(
+      'ddddddd',
+    );
+    click(await waitFor(() => confirmButton()));
+    await waitFor(() =>
+      fetch.mock.calls.some(([, init]) => init?.method === 'POST') ? true : null,
+    );
+    const post = fetch.mock.calls.find(([, init]) => init?.method === 'POST');
+    expect(JSON.parse(post?.[1]?.body as string) as unknown).toMatchObject({
+      expectedHeadSha: 'd'.repeat(40),
+    });
+  });
+
   it('explains why the method menu is unavailable when the repository allows one method', async () => {
     stubFetch(mergeOptions['squash-only']);
     show(<MergeControl session={session} pullRequest={mergeablePullRequest} />);

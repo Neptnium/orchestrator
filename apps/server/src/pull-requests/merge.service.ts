@@ -59,6 +59,8 @@ import {
   type MergeRequestRow,
   MERGE_CLAIM_SECONDS,
   personName,
+  lockSession,
+  notifyRequester,
   readNotifications,
   reconcileMergeRequests,
   requestView,
@@ -313,22 +315,6 @@ function approvalsShortfall(
       ? 'The git host does not say which commit its approvals were given for (GitLab), so they cannot show that the latest head was approved. The project requires an approved review of the latest head: ask for a built-in review of it.'
       : 'The project requires an approved review of the latest head before the agent merges.',
   );
-}
-
-/**
- * The display name of an account, as notifications show it.
- *
- * @param db - Connection or transaction.
- * @param userId - The account.
- * @returns Its display name, else the local part of its email; null when gone.
- */
-async function nameOf(db: DbOrTx, userId: string): Promise<string | null> {
-  const row = await db
-    .selectFrom('users')
-    .select(sql<string>`coalesce(display_name, split_part(email, '@', 1))`.as('name'))
-    .where('id', '=', userId)
-    .executeTakeFirst();
-  return row?.name ?? null;
 }
 
 /**
@@ -633,6 +619,7 @@ export class MergeService {
       const reason = secrets.redact(decision.reason);
       const notified: string[] = [];
       await this.db.transaction().execute(async (tx) => {
+        await lockSession(tx, sessionId);
         const updated = await this.settle(
           tx,
           row,
@@ -709,11 +696,16 @@ export class MergeService {
         .execute();
       // An expiry the sync skipped while the claim held (a closed pull request
       // is not synced again) is applied now.
-      if (await reconcileMergeRequests(this.db, sessionId)) this.signal(sessionId);
+      const reconciled: string[] = [];
+      if (await reconcileMergeRequests(this.db, sessionId, this.notifications, reconciled)) {
+        for (const userId of reconciled) this.notifications.signal(userId);
+        this.signal(sessionId);
+      }
       throw error;
     }
     const notified: string[] = [];
     await this.db.transaction().execute(async (tx) => {
+      await lockSession(tx, sessionId);
       await this.settle(tx, row, 'merged', null, user.id, claim, notified);
       await this.audit.recordIn(tx, {
         action: 'pull_request.merge_decide',
@@ -1323,7 +1315,8 @@ export class MergeService {
   ): Promise<void> {
     const notified: string[] = [];
     await this.db.transaction().execute(async (tx) => {
-      // The sync's lock order: the pull request row first, then the requests.
+      // The sync's lock order: the session, the pull request row, then the requests.
+      await lockSession(tx, sessionId);
       await tx
         .selectFrom('pull_requests')
         .select('session_id')
@@ -1370,6 +1363,8 @@ export class MergeService {
    *   absent, a request an approval is merging now is left alone.
    * @param notified - Receives the person told of the decision (a person's
    *   request declined or merged), for the caller to signal after commit.
+   *   A decline or a merge raises that notification, which reads the
+   *   session: the caller locks the session first ({@link lockSession}).
    * @returns False when it was no longer pending (or another approval merges it).
    */
   private async settle(
@@ -1399,34 +1394,14 @@ export class MergeService {
     if (updated === undefined) return false;
     await readNotifications(tx, row.session_id, [row.id]);
     // The person who asked learns the decision; the agent reads it from its tool.
-    if (
-      (state === 'declined' || state === 'merged') &&
-      updated.origin === 'person' &&
-      updated.requester_id !== null
-    ) {
-      const decider = deciderId === null ? null : await nameOf(tx, deciderId);
-      await this.notifications.raise(
-        {
-          sessionId: row.session_id,
-          recipientId: updated.requester_id,
-          dedupeKey: row.id,
-          subject:
-            state === 'declined'
-              ? {
-                  type: 'merge_request_declined',
-                  pullRequestNumber: updated.pull_request_number,
-                  decider: decider ?? 'Someone',
-                  reason: message ?? '',
-                }
-              : {
-                  type: 'merge_request_merged',
-                  pullRequestNumber: updated.pull_request_number,
-                  decider,
-                },
-        },
+    if (state === 'declined' || state === 'merged') {
+      const recipient = await notifyRequester(
+        this.notifications,
         tx,
+        { ...updated, session_id: row.session_id },
+        { state, reason: message, deciderId },
       );
-      notified?.push(updated.requester_id);
+      if (recipient !== null) notified?.push(recipient);
     }
     return true;
   }
