@@ -1,4 +1,5 @@
 import type { FeatureRegistration } from '../../app/registration';
+import { KillSwitchBanner } from './KillSwitchBanner';
 import { KillSwitchButton } from './KillSwitchButton';
 
 export default {
@@ -6,4 +7,5 @@ export default {
   topBarActions: [
     { id: 'kill-switch', Component: KillSwitchButton, order: 4, placement: 'after-end' },
   ],
+  banners: [{ id: 'kill-switch', Component: KillSwitchBanner, order: 10 }],
 } satisfies FeatureRegistration;

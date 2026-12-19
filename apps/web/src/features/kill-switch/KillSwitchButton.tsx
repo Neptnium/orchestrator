@@ -19,10 +19,12 @@ const KILL_SWITCH_BUTTON_ID = 'kill-switch-button';
  * @returns The button and its dialog, or nothing.
  */
 export function KillSwitchButton({ page, compact }: TopBarActionProps) {
-  const { organization, state, canManage } = useKillSwitch();
+  const { organization, state, canManage, failed } = useKillSwitch();
   const [open, setOpen] = useState(false);
-  if (organization === null || !canManage || state === undefined) return null;
-  if (state.engaged && !open) return null;
+  if (organization === null || !canManage) return null;
+  // While loading, nothing; when the read failed, an emergency control stays available.
+  if (state === undefined && !failed) return null;
+  if (state?.engaged === true && !open) return null;
   if (compact && page.kind === 'session') return null;
   return (
     <>

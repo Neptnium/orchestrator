@@ -32,6 +32,7 @@ export const NOTIFICATION_TYPES = [
   'resource_requested',
   'session_transferred',
   'session_handoff_requested',
+  'kill_switch',
 ] as const;
 
 /** Schema of a notification type. */
@@ -54,6 +55,7 @@ export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTon
   resource_requested: 'attention',
   session_transferred: 'progress',
   session_handoff_requested: 'attention',
+  kill_switch: 'fixing',
 };
 
 /** Longest notification title, in characters. */
@@ -188,6 +190,16 @@ export type NotificationSubject =
       month: string;
       /** Configured warning threshold. */
       percent: number;
+    }
+  | {
+      /** An admin engaged or lifted the organization kill switch. */
+      type: 'kill_switch';
+      /** `engaged`: every agent stopped; `lifted`: agents may run again. */
+      change: 'engaged' | 'lifted';
+      /** Display name of the admin. */
+      actor: string;
+      /** Reason given when engaging it, or null. */
+      reason: string | null;
     };
 
 /**
@@ -247,6 +259,16 @@ export function notificationText(subject: NotificationSubject): {
         'Monthly usage budget warning',
         `The ${subject.scope} budget reached ${String(subject.percent)}% for ${subject.month} (UTC).`,
       );
+    case 'kill_switch':
+      return subject.change === 'engaged'
+        ? text(
+            'All agents stopped',
+            `${subject.actor} engaged the kill switch${subject.reason === null ? '.' : `: ${subject.reason}`}`,
+          )
+        : text(
+            'Agents can run again',
+            `${subject.actor} lifted the kill switch. Nothing restarts on its own.`,
+          );
     case 'pr_opened':
       return text(
         `PR #${String(subject.pullRequestNumber)} opened`,

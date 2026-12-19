@@ -4,6 +4,7 @@ import type {
   KillSwitchImpact,
   KillSwitchState,
   Me,
+  NotificationSubject,
   SandboxStatus,
   SessionStatus,
 } from '@app/protocol';
@@ -15,6 +16,7 @@ import { apiError } from '../common/api-error.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { OrganizationKillSwitchesTable } from '../db/schema.js';
 import { type JsonLogger, LOGGER } from '../common/logger.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 
@@ -76,6 +78,7 @@ export class KillSwitchService {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('kill-switch');
@@ -119,12 +122,16 @@ export class KillSwitchService {
    */
   async impact(organizationId: string, db: DbOrTx = this.db): Promise<KillSwitchImpact> {
     const [turns, sandboxes, automations] = await Promise.all([
+      // A turn whose sandbox was suspended is no longer running anything:
+      // the runner reports how it ended when the sandbox wakes.
       db
         .selectFrom('sessions')
         .innerJoin('projects', 'projects.id', 'sessions.project_id')
+        .innerJoin('sandboxes', 'sandboxes.id', 'sessions.sandbox_id')
         .select((eb) => eb.fn.countAll<string>().as('count'))
         .where('projects.organization_id', '=', organizationId)
         .where('sessions.status', 'in', RUNNING_TURN)
+        .where('sandboxes.status', 'in', SUSPENDABLE)
         .executeTakeFirstOrThrow(),
       db
         .selectFrom('sandboxes')
@@ -172,7 +179,7 @@ export class KillSwitchService {
     input: z.output<typeof EngageKillSwitchRequestSchema>,
     origin: AuditOrigin | null,
   ): Promise<KillSwitchState> {
-    const changed = await this.db.transaction().execute(async (tx) => {
+    const notified = await this.db.transaction().execute(async (tx) => {
       const organization = await this.lockOrganization(tx, organizationId);
       if (input.confirmName.trim() !== organization.name.trim()) {
         throw apiError(400, 'The organization name does not match', {
@@ -184,10 +191,11 @@ export class KillSwitchService {
         .select('lifted_at')
         .where('organization_id', '=', organizationId)
         .executeTakeFirst();
-      if (current !== undefined && current.lifted_at === null) return false;
+      if (current !== undefined && current.lifted_at === null) return undefined;
       const impact = await this.impact(organizationId, tx);
       const values = {
-        engaged_at: sql<Date>`statement_timestamp()`,
+        // Millisecond precision: the sweep matches the engagement by this value as a JS Date.
+        engaged_at: sql<Date>`date_trunc('milliseconds', statement_timestamp())`,
         engaged_by: user.id,
         engaged_by_name: actorName(user),
         reason: input.reason,
@@ -196,11 +204,12 @@ export class KillSwitchService {
         lifted_by_name: null,
         settled_at: null,
       };
-      await tx
+      const { engaged_at: engagedAt } = await tx
         .insertInto('organization_kill_switches')
         .values({ organization_id: organizationId, ...values })
         .onConflict((conflict) => conflict.column('organization_id').doUpdateSet(values))
-        .execute();
+        .returning('engaged_at')
+        .executeTakeFirstOrThrow();
       await this.audit.recordIn(tx, {
         action: 'organization.kill_switch.engage',
         actor: userActor(user),
@@ -210,9 +219,17 @@ export class KillSwitchService {
         origin,
         metadata: { ...impact, reasonGiven: input.reason !== null },
       });
-      return true;
+      return this.notifyAdmins(tx, user, organization, `engaged:${engagedAt.toISOString()}`, {
+        type: 'kill_switch',
+        change: 'engaged',
+        actor: actorName(user),
+        reason: input.reason,
+      });
     });
-    if (changed) this.schedule();
+    if (notified !== undefined) {
+      for (const userId of notified) this.notifications.signal(userId);
+      this.schedule();
+    }
     return this.state(organizationId);
   }
 
@@ -232,8 +249,8 @@ export class KillSwitchService {
     organizationId: string,
     origin: AuditOrigin | null,
   ): Promise<KillSwitchState> {
-    await this.db.transaction().execute(async (tx) => {
-      await this.lockOrganization(tx, organizationId);
+    const notified = await this.db.transaction().execute(async (tx) => {
+      const organization = await this.lockOrganization(tx, organizationId);
       const lifted = await tx
         .updateTable('organization_kill_switches')
         .set({
@@ -245,7 +262,7 @@ export class KillSwitchService {
         .where('lifted_at', 'is', null)
         .returning(['engaged_at', 'lifted_at'])
         .executeTakeFirst();
-      if (lifted === undefined) return;
+      if (lifted === undefined) return [];
       await this.audit.recordIn(tx, {
         action: 'organization.kill_switch.lift',
         actor: userActor(user),
@@ -260,7 +277,15 @@ export class KillSwitchService {
           ),
         },
       });
+      return this.notifyAdmins(
+        tx,
+        user,
+        organization,
+        `lifted:${lifted.lifted_at?.toISOString() ?? ''}`,
+        { type: 'kill_switch', change: 'lifted', actor: actorName(user), reason: null },
+      );
     });
+    for (const userId of notified) this.notifications.signal(userId);
     return this.state(organizationId);
   }
 
@@ -307,6 +332,41 @@ export class KillSwitchService {
       });
   }
 
+  /**
+   * Notifies the organization's owners and admins, except the admin who acted,
+   * in the caller's transaction.
+   * @returns The recipients to signal after commit.
+   */
+  private async notifyAdmins(
+    tx: Tx,
+    user: Me,
+    organization: { id: string; name: string },
+    occurrence: string,
+    subject: Extract<NotificationSubject, { type: 'kill_switch' }>,
+  ): Promise<string[]> {
+    const admins = await tx
+      .selectFrom('organization_members')
+      .innerJoin('users', 'users.id', 'organization_members.user_id')
+      .select('users.id')
+      .where('organization_members.organization_id', '=', organization.id)
+      .where('organization_members.role', 'in', ['owner', 'admin'])
+      .where('users.disabled_at', 'is', null)
+      .where('users.id', '<>', user.id)
+      .execute();
+    const notified: string[] = [];
+    for (const { id } of admins) {
+      const inserted = await this.notifications.raiseBudget(tx, {
+        userId: id,
+        projectId: null,
+        label: organization.name,
+        dedupeKey: `kill-switch:${organization.id}:${occurrence}`,
+        subject,
+      });
+      if (inserted) notified.push(id);
+    }
+    return notified;
+  }
+
   private async lockOrganization(tx: Tx, organizationId: string) {
     const organization = await tx
       .selectFrom('organizations')
@@ -323,10 +383,12 @@ export class KillSwitchService {
     const running = await this.db
       .selectFrom('sessions')
       .innerJoin('projects', 'projects.id', 'sessions.project_id')
+      .innerJoin('sandboxes', 'sandboxes.id', 'sessions.sandbox_id')
       .select(['sessions.id', 'sessions.sandbox_id'])
       .where('projects.organization_id', '=', organizationId)
       .where('sessions.status', 'in', RUNNING_TURN)
-      .where('sessions.sandbox_id', 'is not', null)
+      // A pending cancel would ask a suspended sandbox to wake.
+      .where('sandboxes.status', 'in', SUSPENDABLE)
       .execute();
     for (const session of running) {
       if (session.sandbox_id === null) continue;
@@ -449,8 +511,7 @@ function toState(organizationId: string, row: KillSwitchRow | undefined): KillSw
     engagedBy: { id: row.engaged_by, name: row.engaged_by_name },
     reason: row.reason,
     liftedAt: row.lifted_at?.toISOString() ?? null,
-    liftedBy:
-      row.lifted_by_name === null ? null : { id: row.lifted_by, name: row.lifted_by_name },
+    liftedBy: row.lifted_by_name === null ? null : { id: row.lifted_by, name: row.lifted_by_name },
     settling: engaged && row.settled_at === null,
   };
 }

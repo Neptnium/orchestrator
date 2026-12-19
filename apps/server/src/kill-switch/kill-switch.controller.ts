@@ -19,7 +19,7 @@ import {
 } from '@app/protocol';
 import type { Request } from 'express';
 import { AuditService } from '../audit/audit.service.js';
-import { CurrentUser } from '../auth/auth.guard.js';
+import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { KillSwitchService } from './kill-switch.service.js';
 
@@ -89,6 +89,7 @@ export class KillSwitchController {
    * @returns The state after the change.
    */
   @Delete()
+  @BodylessMutation()
   @HttpCode(200)
   lift(
     @Param('id') id: string,

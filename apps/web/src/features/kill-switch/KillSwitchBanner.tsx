@@ -58,7 +58,7 @@ export function KillSwitchBannerView({
         compact ? 'mx-2 mt-2 rounded-card px-3 py-2.5' : 'mx-3 mb-2 rounded-card px-4 py-2.5',
       )}
     >
-      <Icon name="circle-x" size={16} className="flex-none text-red" />
+      <Icon name="circle-x" size={16} className="mt-0.5 flex-none self-start text-red" />
       <div role="status" className="min-w-0 flex-1">
         <p className="m-0 text-ui font-medium break-words">
           All agents are stopped by {state.engagedBy?.name ?? 'an admin'}

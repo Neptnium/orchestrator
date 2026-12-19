@@ -265,6 +265,30 @@ export class SandboxesService {
     );
   }
 
+  /**
+   * Suspends one live sandbox now, keeping its volume: the shutdown
+   * suspension of a single sandbox. Unlike an idle sleep it needs no runner
+   * cooperation, so it also suspends a runner with queued prompts, a live
+   * browser viewer or a turn in progress (the organization kill switch). The
+   * runner's on-disk queue stays on the volume for the next wake. A stop cut
+   * short (signal, crash) is finished by the monitor's sleeping reconciliation.
+   * @param sandboxId - Sandbox to suspend.
+   * @param signal - Ends the attempt.
+   * @returns Whether this call suspended it (false when it was not live).
+   */
+  async suspend(sandboxId: string, signal: AbortSignal): Promise<boolean> {
+    const sandbox = await this.db
+      .selectFrom('sandboxes')
+      .select('generation')
+      .where('id', '=', sandboxId)
+      .executeTakeFirst();
+    if (sandbox === undefined) return false;
+    const sleeping = await this.markSleepingForShutdown(sandboxId, sandbox.generation, signal);
+    if (sleeping === undefined) return false;
+    await this.stopOnShutdown(sleeping.id, sleeping.generation, signal);
+    return true;
+  }
+
   private async markSleepingForShutdown(id: string, generation: number, signal: AbortSignal) {
     if (signal.aborted) return;
     const state = await this.provider.inspect(id);

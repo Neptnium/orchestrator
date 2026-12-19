@@ -1,0 +1,347 @@
+import {
+  AutomationRunPageSchema,
+  AutomationRunSchema,
+  AutomationSchema,
+  type CommandAccepted,
+  type KillSwitchImpact,
+  type KillSwitchState,
+  type Me,
+  NotificationListSchema,
+  SANDBOX_WAKE_ATTEMPT_ENV,
+  type SessionDetail,
+  killSwitchImpactPath,
+  killSwitchPath,
+  turnAdmissionPath,
+} from '@app/protocol';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import { KillSwitchService } from '../src/kill-switch/kill-switch.service.js';
+import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
+import { FakeRunner, waitFor, waitForSandboxStart } from './harness.js';
+import {
+  attach,
+  createProject,
+  createSession,
+  history,
+  READY,
+  startSettingsServer,
+  stopSettingsServer,
+  type SettingsTestServer,
+  waitForStatus,
+} from './settings-harness.js';
+
+const MESSAGE = /^Stopped by .+ at \d{4}-\d\d-\d\d \d\d:\d\d UTC: Rotating a leaked key$/;
+const REASON = 'Rotating a leaked key';
+
+let test: SettingsTestServer;
+let owner: Me;
+let other: Me;
+let organization: { id: string; name: string };
+
+beforeAll(async () => {
+  // The monitor runs only when a test calls it, so wakes happen on cue.
+  test = await startSettingsServer({ ORCH_MONITOR_INTERVAL_MS: '600000' });
+  owner = await test.api.json('GET', '/api/auth/me');
+  other = await test.other.json('GET', '/api/auth/me');
+  const current = owner.currentOrganization;
+  if (current == null) throw new Error('Missing fixture organization');
+  organization = { id: current.id, name: current.name };
+  await setRole('member');
+});
+
+afterEach(async () => {
+  await test.api.request('DELETE', killSwitchPath(organization.id));
+  await setRole('member');
+  for (const cleanup of test.cleanups.splice(0).reverse()) await cleanup();
+});
+
+afterAll(async () => {
+  await stopSettingsServer(test);
+});
+
+/**
+ * Gives the second account a role in the organization.
+ * @param role - The role.
+ */
+async function setRole(role: 'member' | 'admin'): Promise<void> {
+  await test.db
+    .insertInto('organization_members')
+    .values({ organization_id: organization.id, user_id: other.id, role })
+    .onConflict((conflict) =>
+      conflict.columns(['organization_id', 'user_id']).doUpdateSet({ role }),
+    )
+    .execute();
+}
+
+function killSwitch(): KillSwitchService {
+  return test.server.app.get(KillSwitchService);
+}
+
+function engage(api = test.api, confirmName = organization.name) {
+  return api.request('POST', killSwitchPath(organization.id), { confirmName, reason: REASON });
+}
+
+function sandbox(id: string) {
+  return test.db.selectFrom('sandboxes').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+}
+
+function admit(session: SessionDetail, commandId: string, throughSeq: number) {
+  return fetch(`${test.server.url}${turnAdmissionPath(session.id)}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${test.provider.tokenOf(session.sandboxId ?? '')}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ commandId, throughSeq }),
+  });
+}
+
+/**
+ * A ready session of a new project of the organization, with a connected runner.
+ * @returns The session, its runner and the runner's next event seq.
+ */
+async function readySession() {
+  const project = await createProject(test.api, { organizationId: organization.id });
+  const session = await createSession(test.api, { projectId: project.id });
+  const { runner, command } = await attach(test, session);
+  await runner.emit(session.id, command.nextSeq, READY);
+  return { project, session, runner, seq: command.nextSeq + READY.length };
+}
+
+async function auditCount(action: string): Promise<number> {
+  const rows = await test.db
+    .selectFrom('audit_events')
+    .select('id')
+    .where('action', '=', action)
+    .where('organization_id', '=', organization.id)
+    .execute();
+  return rows.length;
+}
+
+it('stops turns and sandboxes, refuses new work, keeps queued prompts, and lifts without restarting', async () => {
+  const { project, session, runner, seq } = await readySession();
+  const sandboxId = session.sandboxId ?? '';
+  // A turn runs, and a second prompt waits in the runner's queue.
+  const accepted = await test.api.json<CommandAccepted>(
+    'POST',
+    `/api/sessions/${session.id}/prompts`,
+    { text: 'Queued before the switch' },
+    [202],
+  );
+  const queued = accepted.commandId;
+  await runner.nextCommand('session.prompt');
+  await runner.emit(session.id, seq, [
+    { type: 'turn.started', payload: { turnId: 'running-turn' } },
+    { type: 'user.message', payload: { commandId: queued, text: 'Queued before the switch' } },
+  ]);
+  await waitForStatus(test.api, session.id, 'running');
+  const lastSeq = seq + 1;
+
+  // Members cannot engage or lift it; admins see what it would stop.
+  expect((await engage(test.other)).status).toBe(403);
+  expect((await test.other.request('DELETE', killSwitchPath(organization.id))).status).toBe(403);
+  expect((await test.other.request('GET', killSwitchImpactPath(organization.id))).status).toBe(403);
+  expect(
+    await test.api.json<KillSwitchImpact>('GET', killSwitchImpactPath(organization.id)),
+  ).toMatchObject({ runningTurns: 1, liveSandboxes: 1 });
+  const wrong = await engage(test.api, 'Not the name');
+  expect(wrong.status).toBe(400);
+  expect(await wrong.json()).toMatchObject({ code: 'confirmation_mismatch' });
+
+  await setRole('admin');
+  const engaged = (await (await engage()).json()) as KillSwitchState;
+  expect(engaged).toMatchObject({ engaged: true, reason: REASON, settling: true });
+  expect(engaged.engagedBy?.id).toBe(owner.id);
+  // Idempotent: a second engage keeps the first one's time and records nothing.
+  const again = (await (await engage()).json()) as KillSwitchState;
+  expect(again.engagedAt).toBe(engaged.engagedAt);
+  expect(await auditCount('organization.kill_switch.engage')).toBe(1);
+  // The member reads it too (the banner).
+  expect(
+    await test.other.json<KillSwitchState>('GET', killSwitchPath(organization.id)),
+  ).toMatchObject({ engaged: true });
+  // Other admins are notified.
+  const engagedNotice = await waitFor(async () => {
+    const list = NotificationListSchema.parse(await test.other.json('GET', '/api/notifications'));
+    return list.notifications.find((item) => item.type === 'kill_switch');
+  }, 'kill switch notification');
+  expect(engagedNotice.title).toBe('All agents stopped');
+
+  // The running turn is interrupted.
+  expect(await runner.nextCommand('session.cancel')).toMatchObject({ sessionId: session.id });
+
+  // The queued prompt is held: 409, so the runner keeps it and asks again.
+  const held = await admit(session, queued, lastSeq);
+  expect(held.status).toBe(409);
+  const refusal = (await held.json()) as { code: string; message: string };
+  expect(refusal.code).toBe('kill_switch_engaged');
+  expect(refusal.message).toMatch(MESSAGE);
+
+  // New sessions are refused, automation runs fail with the message.
+  const created = await test.api.request('POST', '/api/sessions', {
+    name: 'refused',
+    projectId: project.id,
+  });
+  expect(created.status).toBe(429);
+  expect(await created.json()).toMatchObject({ code: 'kill_switch_engaged' });
+  const automation = AutomationSchema.parse(
+    await test.api.json(
+      'POST',
+      `/api/projects/${project.id}/automations`,
+      {
+        name: 'Nightly triage',
+        prompt: 'Summarize issues.',
+        schedule: { cron: '0 6 * * *', timeZone: 'Europe/Paris' },
+        agent: { driver: 'fake' },
+      },
+      [201],
+    ),
+  );
+  const run = AutomationRunSchema.parse(
+    await test.api.json('POST', `/api/automations/${automation.id}/run`, undefined, [201]),
+  );
+  const failed = await waitFor(async () => {
+    const page = AutomationRunPageSchema.parse(
+      await test.api.json('GET', `/api/automations/${automation.id}/runs`),
+    );
+    return page.runs.find((entry) => entry.id === run.id && entry.status === 'failed');
+  }, 'failed automation run');
+  expect(failed.message).toMatch(MESSAGE);
+
+  // After the grace period the sandbox is suspended though its turn and
+  // queue are not done: compute removed, volume kept.
+  await killSwitch().sweep(new Date(Date.now() + 16_000));
+  await waitFor(
+    async () => ((await sandbox(sandboxId)).status === 'sleeping' ? true : undefined),
+    'suspended',
+  );
+  expect(test.provider.removed).toContainEqual({ sandboxId, removeVolume: false });
+  const asleep = await sandbox(sandboxId);
+  expect(asleep.volume_ref).not.toBeNull();
+  await killSwitch().sweep();
+  expect(
+    await test.api.json<KillSwitchState>('GET', killSwitchPath(organization.id)),
+  ).toMatchObject({ engaged: true, settling: false });
+
+  // A prompt sent now asks for a wake, which is refused with the message.
+  const sentWhileStopped = await test.api.json<CommandAccepted>(
+    'POST',
+    `/api/sessions/${session.id}/prompts`,
+    { text: 'Sent while stopped' },
+    [202],
+  );
+  await test.server.app.get(SandboxesService).monitorTick();
+  const refused = await sandbox(sandboxId);
+  expect(refused.status).toBe('wake_failed');
+  expect(refused.status_reason).toMatch(MESSAGE);
+
+  // Lifting is audited, idempotent and notifies the other admins.
+  const lifted = (await (
+    await test.api.request('DELETE', killSwitchPath(organization.id))
+  ).json()) as KillSwitchState;
+  expect(lifted).toMatchObject({ engaged: false, liftedBy: { id: owner.id } });
+  const liftedAgain = (await (
+    await test.api.request('DELETE', killSwitchPath(organization.id))
+  ).json()) as KillSwitchState;
+  expect(liftedAgain.liftedAt).toBe(lifted.liftedAt);
+  expect(await auditCount('organization.kill_switch.lift')).toBe(1);
+  await waitFor(async () => {
+    const list = NotificationListSchema.parse(await test.other.json('GET', '/api/notifications'));
+    return list.notifications.find((item) => item.title === 'Agents can run again');
+  }, 'lift notification');
+
+  // Nothing restarts by itself.
+  await test.server.app.get(SandboxesService).monitorTick();
+  expect((await sandbox(sandboxId)).status).toBe('wake_failed');
+
+  // The owner resumes the session: the sandbox wakes on the same volume and
+  // the prompts are still there and admitted.
+  await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Resume' }, [202]);
+  await test.server.app.get(SandboxesService).monitorTick();
+  await waitForSandboxStart(test.api, session.id);
+  expect(test.provider.specs.get(sandboxId)?.existingVolumeRef).toBe(asleep.volume_ref);
+  const woken = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
+  test.cleanups.push(() => woken.close());
+  await woken.connect([{ sessionId: session.id, lastSeq }]);
+  const attemptId = test.provider.specs.get(sandboxId)?.env[SANDBOX_WAKE_ATTEMPT_ENV] ?? '';
+  await woken.emit(session.id, lastSeq + 1, [
+    { type: 'session.resume_result', payload: { attemptId, error: null } },
+  ]);
+  await test.server.app.get(SandboxesService).monitorTick();
+  expect((await sandbox(sandboxId)).status).toBe('running');
+  expect((await woken.nextCommand('session.prompt')).commandId).toBe(sentWhileStopped.commandId);
+  const events = await history(test.api, session.id);
+  expect(
+    events.some(
+      (event) =>
+        event.type === 'prompt.cancelled' &&
+        (event.payload as { commandId: string }).commandId === queued,
+    ),
+  ).toBe(false);
+  expect((await admit(session, queued, lastSeq + 1)).status).toBe(204);
+});
+
+it('finishes the job on boot when the server stopped right after engaging', async () => {
+  const { session, runner, seq } = await readySession();
+  await runner.emit(session.id, seq, [{ type: 'turn.started', payload: { turnId: 'boot-turn' } }]);
+  await waitForStatus(test.api, session.id, 'running');
+  // Only the restarted server may do the work: stop this one's sweep.
+  await killSwitch().onModuleDestroy();
+  // Engaged a minute ago, then the server went down before any sweep ran.
+  const engagedAt = new Date(Date.now() - 60_000);
+  const values = {
+    engaged_at: engagedAt,
+    engaged_by: owner.id,
+    engaged_by_name: owner.email,
+    reason: REASON,
+    lifted_at: null,
+    lifted_by: null,
+    lifted_by_name: null,
+    settled_at: null,
+  };
+  await test.db
+    .insertInto('organization_kill_switches')
+    .values({ organization_id: organization.id, ...values })
+    .onConflict((conflict) => conflict.column('organization_id').doUpdateSet(values))
+    .execute();
+  const restarted = await startSettingsServer(
+    { ORCH_MONITOR_INTERVAL_MS: '600000' },
+    { database: test.database, provider: test.provider },
+  );
+  try {
+    // The boot sweep interrupts the turn and, past the grace period, suspends the sandbox.
+    await waitFor(
+      () =>
+        test.db
+          .selectFrom('runner_commands')
+          .select('id')
+          .where('session_id', '=', session.id)
+          .where('kind', '=', 'session.cancel')
+          .executeTakeFirst(),
+      'interruption queued on boot',
+    );
+    await waitFor(
+      async () =>
+        (await sandbox(session.sandboxId ?? '')).status === 'sleeping' ? true : undefined,
+      'suspended on boot',
+    );
+    await waitFor(async () => {
+      const row = await test.db
+        .selectFrom('organization_kill_switches')
+        .select('settled_at')
+        .where('organization_id', '=', organization.id)
+        .executeTakeFirstOrThrow();
+      return row.settled_at ?? undefined;
+    }, 'settled on boot');
+  } finally {
+    await stopSettingsServer(restarted, true);
+  }
+});
+
+it('does nothing for an organization whose switch is off', async () => {
+  const { session } = await readySession();
+  await killSwitch().sweep(new Date(Date.now() + 60_000));
+  expect((await sandbox(session.sandboxId ?? '')).status).toBe('running');
+  expect(
+    await test.api.json<KillSwitchState>('GET', killSwitchPath(organization.id)),
+  ).toMatchObject({ engaged: false, settling: false });
+});
