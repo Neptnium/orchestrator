@@ -1530,7 +1530,7 @@ export class SandboxesService {
           await checkQuotas(
             tx,
             {
-              organizationId: sandbox.organization_id,
+              organizationId: sandbox.organization_id ?? (await sandboxOrganization(tx, sandbox)),
               projectId: sandbox.project_id,
               userId: sandbox.owner_id,
             },

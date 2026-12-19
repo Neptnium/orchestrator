@@ -320,3 +320,22 @@ it('never refuses a personal session that belongs to no organization', async () 
   expect(cancels).toEqual([]);
   expect((await admit(session, queued.commandId, seq)).status).toBe(204);
 });
+
+it('refuses to reset a standalone chat sandbox to a clean image while the switch is on', async () => {
+  const { session } = await readyChat();
+  const sandboxId = session.sandboxId ?? '';
+  const engaged = await test.api.request('POST', killSwitchPath(organization.id), {
+    confirmName: organization.name,
+  });
+  expect(engaged.status).toBe(200);
+  const killSwitch = test.server.app.get(KillSwitchService);
+  await killSwitch.sweep(new Date(Date.now() + 16_000));
+  await killSwitch.drain();
+  expect((await sandbox(sandboxId)).status).toBe('sleeping');
+  // Resetting a suspended sandbox starts compute, like a wake.
+  const outcome = await test.server.app
+    .get(SandboxesService)
+    .resetToCleanImage(sandboxId, 'The sandbox was reset by an admin.');
+  expect(outcome).toEqual({ quota: expect.stringMatching(/^Stopped by /) as unknown });
+  expect((await sandbox(sandboxId)).status).toBe('sleeping');
+});
