@@ -1,3 +1,8 @@
+import {
+  SharedCheckoutUnavailableError,
+  trackClone,
+  waitForCommonCheckout,
+} from './linked-workspace.js';
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -106,6 +111,9 @@ export function cloneFailureMessage(
     url.hash = '';
   }
   const repository = url?.href ?? 'the session repository';
+  // A linked session's own error: the cloning session reports the git failure.
+  if (error instanceof SharedCheckoutUnavailableError)
+    return secrets.redact(`Could not prepare ${repository}: ${error.message}`);
   const stderr = error instanceof GitCommandError ? error.message : '';
   const auth =
     /fatal: (could not read (?:Username|Password) for) '[^'\r\n]*': terminal prompts disabled(?:\r?\n|$)/.exec(
@@ -168,6 +176,17 @@ export async function cloneRepository(
   branch?: string,
   retry: CloneRetryOptions = {},
 ): Promise<string | null> {
+  return trackClone(target, () => clone(repoUrl, target, signal, config, branch, retry));
+}
+
+async function clone(
+  repoUrl: string,
+  target: string,
+  signal: AbortSignal,
+  config: readonly (readonly [string, string])[],
+  branch: string | undefined,
+  retry: CloneRetryOptions,
+): Promise<string | null> {
   if (!(await isNonEmptyDir(target))) {
     const partial = partialCloneDir(target);
     const delays = retry.delaysMs ?? CLONE_RETRY_DELAYS_MS;
@@ -222,7 +241,11 @@ export async function cloneRepository(
  * @param sessionId - Identifies the linked checkout's unborn branch in an empty repository.
  * @param signal - Aborts workspace preparation.
  * @param branch - Configured default branch of this checkout, when fixed.
+ * @param seedWait - Bound and poll interval of the wait for the common
+ *   checkout ({@link waitForCommonCheckout}); the defaults outside tests.
  * @returns The linked checkout and its starting commit.
+ * @throws SharedCheckoutUnavailableError when the common checkout's clone
+ *   fails or never starts.
  */
 export async function prepareLinkedWorkspace(
   source: string,
@@ -230,7 +253,11 @@ export async function prepareLinkedWorkspace(
   sessionId: string,
   signal: AbortSignal,
   branch?: string,
+  seedWait?: { timeoutMs?: number; pollMs?: number },
 ): Promise<string | null> {
+  // After a reset the common checkout may not exist yet: another session of
+  // the sandbox clones it, in any order relative to this one.
+  await waitForCommonCheckout(source, signal, seedWait);
   const options = { cwd: source, signal, timeoutMs: CLONE_TIMEOUT_MS };
   await mkdir(dirname(workdir), { recursive: true });
   const linked = await stat(join(workdir, '.git')).then(
