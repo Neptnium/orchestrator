@@ -83,6 +83,9 @@ export function DiffReviewPatch({
     }
     return { inline, outdated };
   }, [sides, threads, version.identity]);
+  const belowVisibleLines = [...located.inline].flatMap(([row, atRow]) =>
+    row >= visibleRows ? atRow : [],
+  );
   const language =
     patch.length < 32_000 && rows.length < 600
       ? fileLanguage(version.path.split('/').at(-1) ?? version.path)
@@ -90,6 +93,22 @@ export function DiffReviewPatch({
 
   return (
     <div>
+      {belowVisibleLines.length > 0 && (
+        <section
+          className="border-b border-line px-2 py-2"
+          aria-label="Threads below visible lines"
+        >
+          <h3 className="m-0 text-ui font-medium text-ink">Threads below visible lines</h3>
+          {belowVisibleLines.map(({ thread, position }) => (
+            <ReviewThreadCard
+              key={thread.id}
+              thread={thread}
+              position={position}
+              controls={controls}
+            />
+          ))}
+        </section>
+      )}
       {selected !== undefined && anchor === null && (
         <div
           role="status"

@@ -8,6 +8,7 @@ import { resetFilesViews } from './files-view';
 import {
   emptyReviewThreads,
   inlineReviewThread,
+  reviewChanges,
   outdatedReviewThread,
   reviewPath,
 } from './fixtures';
@@ -96,6 +97,52 @@ it('relocates a unique exact quote and keeps outdated and missing-file threads w
   ).toBe(true);
   expect(hasText('previous contents')).toBe(true);
   expect(named('span', '2 review threads')).not.toBeNull();
+});
+
+it('keeps threads beyond the first diff batch actionable until their lines are shown', async () => {
+  const distant = {
+    ...inlineReviewThread,
+    anchor: { ...inlineReviewThread.anchor, start: 275, end: 275, quote: 'line 275' },
+  };
+  const patch = [
+    '@@ -5,1 +5,301 @@',
+    ' shared',
+    ...Array.from({ length: 300 }, (_, index) => `+line ${index + 6}`),
+  ].join('\n');
+  await openPatch({
+    respond: ({ pathname }) => {
+      if (pathname.endsWith(threadPath)) {
+        return json(200, { ...emptyReviewThreads, threads: [distant] });
+      }
+      if (pathname.endsWith('/workspace/patch')) {
+        return json(200, {
+          repository: 'root',
+          snapshot: reviewChanges.snapshot,
+          path: reviewPath,
+          identity: distant.anchor.identity,
+          kind: 'text',
+          patch,
+        });
+      }
+      return undefined;
+    },
+  });
+
+  expect(named('button', 'Select new line 275')).toBeNull();
+  const deferred = await waitFor(() => named('section', 'Threads below visible lines'));
+  expect(hasText('Does the queue deduplicate retries', deferred)).toBe(true);
+  click(named('button', 'Reply')!);
+  expect(field('Reply')).not.toBeNull();
+  click(named('button', 'Cancel')!);
+  click(named('button', 'Show more diff lines')!);
+
+  const inline = await waitFor(() =>
+    named('article', `Review thread on ${reviewPath}, New line 275`),
+  );
+  expect(inline.closest('[role="region"]')?.getAttribute('aria-label')).toBe(
+    `Unified diff for ${reviewPath}`,
+  );
+  expect(named('section', 'Threads below visible lines')).toBeNull();
 });
 
 it('previews the exact prompt, refreshes after a conflict, and requires a second confirmation', async () => {
