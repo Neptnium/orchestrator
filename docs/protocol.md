@@ -8433,7 +8433,8 @@ and provider behavior.
 `GET /api/organizations/:id/jobs` (`organization.jobs.read`, every member)
 lists what the organization's agents are doing now, as `AgentJobs`: rows in
 the groups `running` (turns in progress), `waiting` (permission prompts,
-questions to the user, pending resource requests), `queued` (prompts the
+questions to the user, pending resource requests, pending merge requests of a
+person or of the agent in `ask` mode), `queued` (prompts the
 runner accepted whose turn has not started), `scheduled` (automation runs in
 progress and runs due within the hour) and `review` (reviews requested or
 running), newest first. Session rows use the session read predicate, so an
@@ -8445,6 +8446,10 @@ running and waiting sessions already selected, through the
 `(session_id, seq)` primary key, from the start of the previous turn (at most
 50 prompts per session); a prompt queued before the previous turn started and
 still waiting is not listed.
+
+Merge request and review rows carry `pullRequestNumber`; the web opens a merge
+request at `/sessions/:sessionId/pull/:number`, where it is approved or
+declined. The summary's `waiting` count includes pending merge requests.
 
 Each row carries `actions`, the existing routes the caller may use:
 `stopTurn` (`POST /api/sessions/:id/cancel`), `cancelPrompt`
