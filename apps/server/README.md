@@ -25,6 +25,7 @@ through the socket proxy.
 | `src/projects/`          | Projects API, board, project stream, default branch lookup                                                                                                                                  |
 | `src/pins/`              | Personal sidebar pins, visibility filtering and pin ordering                                                                                                                                |
 | `src/memory/`            | Project memory: entries, modes, review, agent command route, session injection                                                                                                              |
+| `src/context/`           | Organization context: documents, scope, versions, agent command route, session injection                                                                                                    |
 | `src/reviews/`           | Built-in review runs, review history, runner prompts and recovery                                                                                                                           |
 | `src/orchestrator/`      | Orchestrator session of a project, its agent's tools, waiting workers                                                                                                                       |
 | `src/worker-reports/`    | Worker reports, delivery scheduling, and sandbox-aware activity                                                                                                                             |

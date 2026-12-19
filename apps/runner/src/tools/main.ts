@@ -18,6 +18,8 @@
  *   (`orch-artifact` on the agent's `PATH`).
  * - `memory search|list|add …`: searches and adds to the project's memory
  *   (`orch-memory` on the agent's `PATH`, see `memory.ts`).
+ * - `context list|read|search …`: reads the organization's context documents
+ *   (`orch-context` on the agent's `PATH`, see `context.ts`).
  *
  * Git's helper starts with Node built-ins. The GitHub and GitLab wrappers
  * load their protocol code when requested.
@@ -217,12 +219,16 @@ switch (tool) {
   case 'memory':
     exitCode = await (await import('./memory.js')).runMemoryCommand(rest);
     break;
+  case 'context':
+    exitCode = await (await import('./context.js')).runContextCommand(rest);
+    break;
   case WORKER_COMMAND_NAME:
     exitCode = await runOrchestratorCommand(rest);
     break;
   default:
     process.stderr.write(
-      `Usage: tools.mjs git-credential|pr|submit-review|merge|report|artifact|memory|${WORKER_COMMAND_NAME} …\n`,
+      `Usage: tools.mjs git-credential|pr|submit-review|merge|report|artifact|memory|context|${WORKER_COMMAND_NAME} …
+`,
     );
     exitCode = TOOL_EXIT_USAGE;
 }

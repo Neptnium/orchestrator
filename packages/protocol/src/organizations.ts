@@ -1,4 +1,12 @@
 import {
+  CONTEXT_DOCUMENT_ROUTE,
+  CONTEXT_RESTORE_ROUTE,
+  CONTEXT_VERSION_ROUTE,
+  CONTEXT_VERSIONS_ROUTE,
+  ORGANIZATION_CONTEXT_ROUTE,
+  RUNNER_CONTEXT_ROUTE,
+} from './context.js';
+import {
   MEMORY_ROUTE,
   ORGANIZATION_MEMORY_POLICY_ROUTE,
   PROJECT_MEMORY_ENTRY_ROUTE,
@@ -1171,6 +1179,8 @@ export const AUTHORIZATION_ACTIONS = [
   'project.issues.read',
   'project.memory.read',
   'project.memory.manage',
+  'organization.context.read',
+  'organization.context.manage',
   'instance.sso.read',
   'instance.sso.manage',
   'instance.model_routing.read',
@@ -1640,6 +1650,20 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     writes: false,
     summary: "Read a project's agent memory entries and memory setting",
   },
+  'organization.context.read': {
+    scope: 'organization',
+    minimumRole: 'member',
+    instanceAdmin: false,
+    writes: false,
+    summary: "Read the organization's context documents and their history",
+  },
+  'organization.context.manage': {
+    scope: 'organization',
+    minimumRole: 'admin',
+    instanceAdmin: false,
+    writes: true,
+    summary: "Create, edit, restore and delete the organization's context documents",
+  },
   'project.memory.manage': {
     scope: 'project',
     minimumRole: 'member',
@@ -2007,6 +2031,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', RUNNER_RESOURCES_ROUTE, 'runner_token', null, 'new'),
   route('POST', RUNNER_MEMORY_ROUTE, 'runner_token', null, 'new'),
   route('POST', '/api/runner/sessions/:sessionId/merge', 'runner_token', null, 'new'),
+  route('POST', RUNNER_CONTEXT_ROUTE, 'runner_token', null, 'new'),
   route('POST', '/api/runner/sessions/:sessionId/turn-admission', 'runner_token', null, 'new'),
   // Team directory and sharing.
   route('GET', '/api/organizations/:id/teams', 'organization', 'organization.read', 'new'),
@@ -2221,6 +2246,14 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', PROJECT_MEMORY_SETTINGS_ROUTE, 'project', 'project.memory.read', 'new'),
   route('PUT', PROJECT_MEMORY_SETTINGS_ROUTE, 'project', 'project.settings.edit', 'new'),
   route('GET', ORGANIZATION_MEMORY_POLICY_ROUTE, 'organization', 'organization.read', 'new'),
+  route('GET', ORGANIZATION_CONTEXT_ROUTE, 'organization', 'organization.context.read', 'new'),
+  route('POST', ORGANIZATION_CONTEXT_ROUTE, 'organization', 'organization.context.manage', 'new'),
+  route('GET', CONTEXT_DOCUMENT_ROUTE, 'organization', 'organization.context.read', 'new'),
+  route('PUT', CONTEXT_DOCUMENT_ROUTE, 'organization', 'organization.context.manage', 'new'),
+  route('DELETE', CONTEXT_DOCUMENT_ROUTE, 'organization', 'organization.context.manage', 'new'),
+  route('GET', CONTEXT_VERSIONS_ROUTE, 'organization', 'organization.context.read', 'new'),
+  route('GET', CONTEXT_VERSION_ROUTE, 'organization', 'organization.context.read', 'new'),
+  route('POST', CONTEXT_RESTORE_ROUTE, 'organization', 'organization.context.manage', 'new'),
   route(
     'PUT',
     ORGANIZATION_MEMORY_POLICY_ROUTE,

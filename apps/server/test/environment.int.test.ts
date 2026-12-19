@@ -689,6 +689,8 @@ describe('with a key', () => {
       slug: () => 'nobody',
       threadId: () => randomUUID(),
       shareLinkId: () => randomUUID(),
+      documentId: () => randomUUID(),
+      version: () => '1',
       userId: () => caller.id,
     };
     for (const route of gets) {

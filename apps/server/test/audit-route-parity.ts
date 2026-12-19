@@ -5,6 +5,7 @@ import { AdminSandboxesController } from '../src/sandboxes/admin-sandboxes.contr
 import { AdminSandboxesService } from '../src/sandboxes/admin-sandboxes.service.js';
 import { MemoryService } from '../src/memory/memory.service.js';
 import { MergeService } from '../src/pull-requests/merge.service.js';
+import { ContextService } from '../src/context/context.service.js';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { ModulesContainer } from '@nestjs/core';
@@ -29,6 +30,8 @@ import { SamlService } from '../src/sso/saml.service.js';
 // Operational writes and transient handshakes do not change security configuration.
 // These exact route keys are checked against the registered controllers.
 const exceptions: Readonly<Record<string, string>> = {
+  'POST /api/runner/sessions/:sessionId/context':
+    'Lists, reads or searches context documents; records read counts only.',
   'POST /api/auth/saml/:slug/start':
     'Creates only an expiring SAML request; the callback audits sign-in.',
   'POST /api/auth/sso/:slug/start':
@@ -416,6 +419,19 @@ const delegated = new Map<string, AuditDelegate>([
   [
     'PUT /api/organizations/:id/memory/policy',
     delegate('memory', 'setPolicy', MemoryService.prototype),
+  ],
+  ['POST /api/organizations/:id/context', delegate('context', 'create', ContextService.prototype)],
+  [
+    'PUT /api/organizations/:id/context/:documentId',
+    delegate('context', 'update', ContextService.prototype),
+  ],
+  [
+    'DELETE /api/organizations/:id/context/:documentId',
+    delegate('context', 'remove', ContextService.prototype),
+  ],
+  [
+    'POST /api/organizations/:id/context/:documentId/restore',
+    delegate('context', 'restore', ContextService.prototype),
   ],
   [
     'POST /api/runner/sessions/:sessionId/memory',

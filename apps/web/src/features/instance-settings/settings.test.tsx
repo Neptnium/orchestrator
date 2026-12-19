@@ -35,12 +35,14 @@ it('replaces the project sidebar with settings navigation and keeps a settings B
   expect(named('nav button', 'Settings')).not.toBeNull();
 });
 
-it('shows only personal sections to an organization member without admin access', async () => {
+it('shows only personal sections and Context to an organization member without admin access', async () => {
   await renderApp({
     route: ACCOUNT_SETTINGS_PATH,
     mock: { organizationAccount: organizationAccount('member') },
   });
-  expect(document.querySelector(ORG)).toBeNull();
+  expect(
+    Array.from(document.querySelectorAll(`${ORG} a`)).map((link) => link.textContent.trim()),
+  ).toEqual(['Context']);
   expect(named(`${NAV} a`, 'Notifications')).not.toBeNull();
   expect(named(`${NAV} a`, 'Model routing')).toBeNull();
 

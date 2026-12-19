@@ -90,10 +90,11 @@ function heading(): string {
 }
 
 describe('visibility', () => {
-  it('shows no Admin group to a member', async () => {
+  it('shows a member only the Context page in the Admin group', async () => {
     await renderApp({ route: '/', mock: { organizationAccount: organizationAccount('member') } });
     expect(document.querySelector(MAIN)).not.toBeNull();
-    expect(adminToggle()).toBeNull();
+    expect(adminEntries()).toEqual(['Context']);
+    expect(moreToggle()).toBeNull();
   });
 
   it('lists the overview and reference pages to an organization admin, the rest folded', async () => {

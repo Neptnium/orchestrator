@@ -3,6 +3,7 @@ import { runResourceTool } from './resources/resource-tool.js';
 import { ResourceUsageReporter } from './resources/cgroup-usage.js';
 import { runMemoryTool } from './tools/memory-tool.js';
 import { runMergeTool } from './tools/merge-tool.js';
+import { runContextTool } from './tools/context-tool.js';
 import {
   AGENT_HOST_CAPABILITY,
   isCompatibleProtocol,
@@ -13,6 +14,7 @@ import {
   SHARED_SANDBOX_CAPABILITY,
   WORKER_REPORT_COMMAND,
   PROJECT_MEMORY_COMMAND,
+  CONTEXT_COMMAND,
   type RunnerCapability,
   type BrowserRequestMessage,
   type RunnerCommand,
@@ -424,6 +426,7 @@ export class Runner {
       await installToolCommand(tools, MERGE_TOOL_NAME, 'merge');
       await installToolCommand(tools, WORKER_REPORT_COMMAND, 'report');
       await installToolCommand(tools, PROJECT_MEMORY_COMMAND, 'memory');
+      await installToolCommand(tools, CONTEXT_COMMAND, 'context');
       await installToolCommand(tools, 'gh', 'gh');
       await installToolCommand(tools, 'glab', 'glab');
       this.toolServer = await ToolServer.listen(
@@ -526,6 +529,15 @@ export class Runner {
     if (request.tool === 'memory') {
       const { serverUrl, runnerToken } = this.options.config;
       return runMemoryTool(
+        { serverUrl: serverHttpUrl(serverUrl), token: runnerToken },
+        request.sessionId,
+        request.request,
+        signal,
+      );
+    }
+    if (request.tool === 'context') {
+      const { serverUrl, runnerToken } = this.options.config;
+      return runContextTool(
         { serverUrl: serverHttpUrl(serverUrl), token: runnerToken },
         request.sessionId,
         request.request,

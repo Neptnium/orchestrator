@@ -75,6 +75,12 @@ import type {
 
 import type { ReviewRunsTable } from '../reviews/review-row.js';
 import type {
+  ContextDocumentProjectsTable,
+  ContextDocumentReadsTable,
+  ContextDocumentsTable,
+  ContextDocumentVersionsTable,
+} from '../context/context-tables.js';
+import type {
   OrganizationMemoryPoliciesTable,
   ProjectMemoryEntriesTable,
   ProjectMemoryReceiptsTable,
@@ -1570,6 +1576,10 @@ export interface Database extends NotificationTables {
   project_memory_receipts: ProjectMemoryReceiptsTable;
   project_memory_settings: ProjectMemorySettingsTable;
   organization_memory_policies: OrganizationMemoryPoliciesTable;
+  context_documents: ContextDocumentsTable;
+  context_document_projects: ContextDocumentProjectsTable;
+  context_document_versions: ContextDocumentVersionsTable;
+  context_document_reads: ContextDocumentReadsTable;
   pull_requests: PullRequestsTable;
   project_issue_trackers: ProjectIssueTrackersTable;
   session_issues: SessionIssuesTable;
