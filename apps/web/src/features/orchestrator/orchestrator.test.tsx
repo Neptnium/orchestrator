@@ -296,7 +296,9 @@ describe('orchestrator home', () => {
     typeInto(await waitFor(messageBox), PROMPT);
     click(named<HTMLButtonElement>('main button', 'Send')!);
     await waitFor(() => promptBodies(app).length === 1);
-    expect(ensureBodies(app)).toEqual([{ sessionId: STARTED_ORCHESTRATOR_ID }]);
+    expect(ensureBodies(app)).toEqual([
+      { sessionId: STARTED_ORCHESTRATOR_ID, driver: 'codex', model: null, effort: null },
+    ]);
   });
 
   it('shows the suggestions, and a suggestion fills the composer without sending', async () => {

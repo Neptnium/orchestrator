@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { DriverInfo, SessionDetail } from '@app/protocol';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RunningServer } from '../src/server.js';
@@ -11,6 +12,7 @@ import {
   waitFor,
   waitForSandboxStart,
 } from './harness.js';
+import { createProject, startSettingsServer, stopSettingsServer } from './settings-harness.js';
 
 // A fake value: real credentials are never used in tests.
 const FAKE_TOKEN = 'fake-claude-token-for-tests';
@@ -45,7 +47,7 @@ describe('agent drivers and credentials', () => {
     expect(drivers.map((d) => [d.id, d.available])).toEqual([
       ['fake', true],
       ['claude-code', true],
-      ['codex', true],
+      ['codex', false],
       ['gemini-cli', false],
       ['opencode', false],
       ['aider', false],
@@ -103,6 +105,35 @@ describe('agent drivers and credentials', () => {
   });
 });
 
+it('offers only connected providers in the standalone and project chat catalogs', async () => {
+  const test = await startSettingsServer({
+    ORCH_FAKE_AGENT_ENABLED: 'true',
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+  });
+  try {
+    const project = await createProject(test.api);
+    const offeredBy = async (path: string) =>
+      (await test.api.json<DriverInfo[]>('GET', path))
+        .filter(({ available }) => available)
+        .map(({ id }) => id);
+    const standalone = '/api/drivers';
+    const scoped = `/api/projects/${project.id}/drivers`;
+
+    expect(await offeredBy(standalone)).toEqual(['fake']);
+    expect(await offeredBy(scoped)).toEqual(['fake']);
+
+    await test.api.json('POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: ['sk', 'proj', randomBytes(24).toString('hex')].join('-'),
+    });
+
+    expect(await offeredBy(standalone)).toEqual(['fake', 'codex']);
+    expect(await offeredBy(scoped)).toEqual(['fake', 'codex']);
+  } finally {
+    await stopSettingsServer(test);
+  }
+});
+
 describe('restricted driver choices', () => {
   let database: { url: string; drop: () => Promise<void> };
   let server: RunningServer;
@@ -136,7 +167,7 @@ describe('restricted driver choices', () => {
   it('omits Fake from the catalog and rejects both explicit and defaulted Fake sessions', async () => {
     const drivers = await api.json<DriverInfo[]>('GET', '/api/drivers');
     expect(drivers.map(({ id }) => id)).not.toContain('fake');
-    expect(drivers.find(({ id }) => id === 'codex')?.available).toBe(true);
+    expect(drivers.find(({ id }) => id === 'codex')?.available).toBe(false);
     for (const choice of [{ driver: 'fake' }, {}]) {
       const response = await api.request('POST', '/api/sessions', { name: 'fake', ...choice });
       expect(response.status).toBe(409);

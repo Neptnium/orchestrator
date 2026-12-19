@@ -80,6 +80,7 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
  * @param accountId - Optional account whose model catalog is requested.
  * @param discoverAlternatives - Advertise other ready accounts when presenting the agent picker.
  * @param routingOrganizationId - Project tenant for model routing.
+ * @param options - Whether to require a connection before a driver is offered.
  * @returns One entry per known driver.
  */
 export async function driverAvailabilityFor(
@@ -90,6 +91,7 @@ export async function driverAvailabilityFor(
   accountId?: string,
   discoverAlternatives = false,
   routingOrganizationId: string | null = scope?.organizationId ?? null,
+  options: { requireConnection?: boolean } = {},
 ): Promise<DriverInfo[]> {
   const routing = await readModelRouting(db, routingOrganizationId);
   const accounts = await usableAgentAccounts(db, scope ?? (await accountScope(db, userId)));
@@ -188,6 +190,14 @@ export async function driverAvailabilityFor(
         reason: available ? null : 'A model gateway API key is required',
       };
     }
+    if (driver.id === 'codex' && options.requireConnection === true) {
+      const available = account === undefined ? environmentKey !== null : accountReady;
+      return {
+        ...driver,
+        available,
+        reason: available ? null : 'Connect Codex in Settings, Agent accounts',
+      };
+    }
     if (driver.id !== 'claude-code') return driver;
     if (accountReady || environmentKey !== null)
       return { ...driver, available: true, reason: null };
@@ -229,8 +239,8 @@ export function sandboxImageForDriver(config: AppConfig, driver: AgentDriverId):
 
 /**
  * Reads the driver catalog `GET /api/drivers` answers: each driver's
- * availability for the user ({@link driverAvailabilityFor}), with the last model list a user's runner reported for it
- * (`reported`), else the static one.
+ * availability for the user and the last model list a user's runner
+ * reported for it (`reported`), else the static one.
  *
  * @param db - Connection or transaction.
  * @param config - Server configuration.
@@ -238,6 +248,7 @@ export function sandboxImageForDriver(config: AppConfig, driver: AgentDriverId):
  * @param scope - Organization and member for this operation. Defaults to the member’s current organization.
  * @param accountId - Optional account whose model catalog is requested.
  * @param routingOrganizationId - Project tenant for model routing.
+ * @param availabilityOptions - Whether the catalog requires a connection for each choice.
  * @returns One entry per driver offered for new sessions.
  */
 export async function readDriverCatalog(
@@ -247,6 +258,7 @@ export async function readDriverCatalog(
   scope?: AgentAccountScope,
   accountId?: string,
   routingOrganizationId: string | null = scope?.organizationId ?? null,
+  availabilityOptions: { requireConnection?: boolean } = {},
 ): Promise<DriverInfo[]> {
   const reports = await db
     .selectFrom('driver_model_catalogs')
@@ -278,6 +290,7 @@ export async function readDriverCatalog(
     accountId,
     true,
     routingOrganizationId,
+    availabilityOptions,
   );
   const offered = drivers.filter(({ id }) => config.fakeAgentEnabled || id !== 'fake');
   return offered.map((driver) => {

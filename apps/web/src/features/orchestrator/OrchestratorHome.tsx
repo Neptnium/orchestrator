@@ -3,7 +3,6 @@ import {
   modelProvider,
   AGENT_DRIVER_LABELS,
   APPROVAL_MODE_INFO,
-  catalogRoleAgent,
   PromptRequestSchema,
   type ApprovalMode,
   type OrchestratorHome as OrchestratorHomeData,
@@ -225,7 +224,7 @@ export function OrchestratorHome({
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
   const [chosenMode, setApprovalMode] = useState<ApprovalMode | null>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  const preferred = chosen ?? catalogRoleAgent(agent, drivers.data ?? []);
+  const preferred = chosen ?? agent;
   const choices = agentChoices({
     catalog: {
       drivers: drivers.data?.filter(
@@ -235,7 +234,7 @@ export function OrchestratorHome({
     },
   });
   const preferredAvailable = choices.some(
-    (choice) => choice.id === preferred?.driver && choice.available === true,
+    (choice) => choice.id === preferred.driver && choice.available === true,
   );
   const fallback = preferredAvailable ? undefined : choices.find((choice) => choice.available);
   const selection = preferredAvailable
