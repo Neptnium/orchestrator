@@ -100,6 +100,22 @@ describe('sandbox resource tiers', () => {
     });
   });
 
+  it('keeps saved memory and disk byte counts when the form is submitted unchanged', () => {
+    const limits = {
+      default: { memoryBytes: 1000 * 1024 ** 2 },
+      autoApproveMax: { memoryBytes: 3 * GIB + 1 },
+      approvalMax: { cpus: 1.5, memoryBytes: 123_456_789 },
+      diskBytes: 1000 * 1024 ** 2 + 7,
+    };
+    const { container } = render(
+      <form>
+        <PolicyResourceFields limits={limits} />
+      </form>,
+    );
+    expect(input('default.memoryBytes').value).toBe('0.9765625');
+    expect(readResourceFields(new FormData(container.querySelector('form')!))).toEqual(limits);
+  });
+
   it('saves instance tiers from the policy defaults page', async () => {
     const app = await renderApp({
       route: '/settings/policy-defaults',

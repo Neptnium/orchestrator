@@ -55,7 +55,9 @@ function shown(resource: TierResource, value: number): string {
 
 function toInput(resource: TierResource, value: number | undefined): string {
   if (value === undefined) return '';
-  return String(resource === 'cpus' ? value : Math.round((value / GIB) * 1000) / 1000);
+  // Dividing by 2^30 is exact and String() is the shortest text that parses back
+  // to the same number, so a saved byte count survives an unchanged submit.
+  return String(resource === 'cpus' ? value : value / GIB);
 }
 
 function fromInput(resource: TierResource, text: string): number | null | undefined {
