@@ -2,6 +2,9 @@ import { BUDGETS_SETTINGS_PAGE_PATH } from '@app/protocol';
 import type { ShotGroup } from '../../../scripts/shots';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
+import { composerSessionBySlug } from '../../../test/fixtures/v2/session/composer/data';
+import { INFO_SESSION_ID } from '../../../test/fixtures/v2/session/panels/info/data';
+import { fixtureId } from '../../../test/fixtures/v2/shared/ids';
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions';
 
 const owner = {
@@ -10,6 +13,9 @@ const owner = {
 };
 const loaded = '[aria-labelledby="usage-breakdown"] table';
 const tab = (name: string) => `role=tab[name="${name}"]`;
+
+/** A member of the organization who reads another member's session. */
+const teammate = { ...organizationAccount('member'), id: fixtureId(1, 170) };
 
 export default [
   {
@@ -86,6 +92,49 @@ export default [
         mock: { ...owner, notifications: 'usage' },
         clicks: ['button[aria-label^="Notifications"]'],
         waitForAfter: 'text=Usage forecast over a monthly limit',
+      },
+      {
+        name: 'composer-usage-limit-refused',
+        route: `/sessions/${composerSessionBySlug('composer-codex').detail.id}`,
+        mock: { usageLimitBanner: 'exceeded', promptRefusal: 'usage_limit' },
+        // Types a message and sends it once the composer is there.
+        initScript: () => {
+          const timer = setInterval(() => {
+            const box = document.querySelector('textarea');
+            const send = Array.from(document.querySelectorAll('button')).find(
+              (button) => button.getAttribute('aria-label') === 'Send',
+            );
+            if (box === null || send === undefined) return;
+            clearInterval(timer);
+            const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+            setter?.set?.call(box, 'One more change');
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+            setTimeout(() => {
+              send.click();
+            }, 200);
+          }, 100);
+        },
+        waitFor: '[data-usage-limit-banner]',
+      },
+      {
+        name: 'session-plan-limits-as-teammate',
+        route: `/sessions/${INFO_SESSION_ID}`,
+        viewports: ['desktop'],
+        mock: { organizationAccount: teammate },
+        storage: { 'shell.sidePanelTab': '"info"' },
+        waitFor: 'section[aria-label="Account"] p',
+      },
+      {
+        name: 'session-plan-limits-as-teammate-sheet',
+        route: `/sessions/${INFO_SESSION_ID}`,
+        viewports: ['mobile'],
+        fullPage: false,
+        mock: { organizationAccount: teammate },
+        storage: { 'shell.sidePanelTab': '"info"' },
+        clicks: [
+          'button[aria-label="Show the session panel"]',
+          'section[aria-label="Session controls"] h2 button',
+        ],
       },
       {
         name: 'admin-usage-error',

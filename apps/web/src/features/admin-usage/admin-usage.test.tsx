@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, render } from '../../../test/dom';
 import { limitStatus } from '../../../test/fixtures/v2/admin-usage/fixtures';
+import { composerSessionBySlug } from '../../../test/fixtures/v2/session/composer/data';
 import { usageAlerts } from '../../../test/fixtures/v2/notifications/fixtures';
 import { project } from '../../../test/fixtures/v2/shared/project';
 import type { MockRequest } from '../../../test/fixtures/v2/contracts';
@@ -300,6 +301,49 @@ describe('usage alert links on an open usage page', () => {
       await app.router.navigate({ href: `${BUDGETS_SETTINGS_PAGE_PATH}?project=${project}` });
     });
     await waitFor(() => last()?.get('projectId') === project && last()?.get('accountId') === null);
+  });
+});
+
+describe('a send refused on a usage limit', () => {
+  it('is said once, by the banner, with the reset in the viewer time zone', async () => {
+    const session = composerSessionBySlug('composer-codex').detail;
+    await renderApp({
+      route: `/sessions/${session.id}`,
+      respond: ({ method, pathname }) =>
+        method === 'POST' && pathname.endsWith('/prompts')
+          ? {
+              status: 429,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                statusCode: 429,
+                error: 'Too Many Requests',
+                message:
+                  'The agent account "Shared key" daily token limit (1,000) has been reached. It resets at 2026-12-20 00:00 UTC.',
+                code: 'budget_exhausted',
+                scope: 'agent_account',
+                scopeId: '00000001-0000-4000-8000-0000000000bb',
+                label: 'Shared key',
+                window: 'day',
+                unit: 'tokens',
+                limit: 1000,
+                resetsAt: '2026-12-20T00:00:00Z',
+              }),
+            }
+          : undefined,
+    });
+    const box = await waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea'));
+    typeInto(box, 'One more change');
+    const send = await waitFor(
+      () =>
+        named<HTMLButtonElement>('button', 'Send') ?? named<HTMLButtonElement>('button', 'Queue'),
+    );
+    click(send);
+    const banner = await waitFor(() => document.querySelector('[data-usage-limit-banner]'));
+    expect(banner.textContent).toContain(
+      'The agent account "Shared key" daily limit of 1K tokens is reached: new messages are refused until',
+    );
+    expect(document.body.textContent).not.toContain('Sending failed');
+    expect(document.body.textContent).not.toContain('00:00 UTC');
   });
 });
 

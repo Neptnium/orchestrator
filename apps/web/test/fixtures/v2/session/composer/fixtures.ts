@@ -27,8 +27,33 @@ declare module '../../contracts.ts' {
     driverCatalog?: readonly DriverInfo[];
     /** Chat catalog scenario for the new session page. */
     chatCatalog?: 'unconfigured' | 'error' | 'requires-model';
+    /** `usage_limit`: sending a prompt is refused on a daily agent account limit. */
+    promptRefusal?: 'usage_limit';
   }
 }
+
+/** The server's refusal of a prompt over the Team API key's daily limit. */
+const usageLimitRefusal = {
+  statusCode: 429,
+  error: 'Too Many Requests',
+  message:
+    'The agent account "Team API key" daily token limit (1,000,000) has been reached. It resets at 2026-12-12 00:00 UTC.',
+  code: 'budget_exhausted',
+  scope: 'agent_account',
+  scopeId: fixtureId(25, 3),
+  label: 'Team API key',
+  window: 'day',
+  unit: 'tokens',
+  limit: 1_000_000,
+  resetsAt: '2026-12-12T00:00:00Z',
+};
+
+const promptsRoute = sessionEndpoint('POST', /\/(?:prompts|cancel)/, () =>
+  json(202, {
+    commandId: fixtureId(4, 99),
+    mayBeCancelledOnStop: true,
+  } satisfies CommandAccepted),
+);
 
 export default {
   samples: [
@@ -83,12 +108,13 @@ export default {
             } satisfies CommandAccepted)
           : error(400, 'Bad Request', 'Invalid first prompt'),
     },
-    sessionEndpoint('POST', /\/(?:prompts|cancel)/, () =>
-      json(202, {
-        commandId: fixtureId(4, 99),
-        mayBeCancelledOnStop: true,
-      } satisfies CommandAccepted),
-    ),
+    {
+      ...promptsRoute,
+      respond: (request, options, match) =>
+        options.promptRefusal === 'usage_limit' && request.pathname.endsWith('/prompts')
+          ? json(429, usageLimitRefusal)
+          : promptsRoute.respond(request, options, match),
+    },
     sessionEndpoint('POST', /\/config/, () =>
       json(202, {
         commandId: fixtureId(4, 97),
