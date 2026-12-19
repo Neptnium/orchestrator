@@ -1359,6 +1359,7 @@ export class SessionRuntime {
                 ? credentialHelperConfig(url, helper)
                 : [],
               defaultBranch,
+              { log: this.deps.log },
             );
         if (checkout === undefined || checkout.primary) primaryCommit = commit;
       } catch (error) {
