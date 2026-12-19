@@ -103,8 +103,8 @@ it.each([false, true])(
         type: 'user.message',
         payload: {
           commandId: prompt.commandId,
-          authorId: owner.id,
-          text,
+          authorId: collaborator.id,
+          text: 'Different text reported by the runner',
           attachments: [attachment],
         },
       },

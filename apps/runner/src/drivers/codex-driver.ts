@@ -1014,10 +1014,7 @@ class CodexSession implements AgentSession {
         case 'interrupted':
           return { stopReason: 'cancelled', usage: null };
         default:
-          return state.reportFailure(
-            finished.error?.message ?? 'Codex turn failed',
-            finished.error?.codexErrorInfo,
-          );
+          return state.reportFailure(finished.error?.message, finished.error?.codexErrorInfo);
       }
     } catch (error) {
       state.finishOpenTools();
@@ -1244,22 +1241,23 @@ class CodexSession implements AgentSession {
 /** Translates the notifications of one Codex turn into protocol events. */
 class CodexTurn {
   codexTurnId: string | null = null;
-  /** Whole-turn usage from cumulative snapshots, discarded on interruption. */
   private failureNotice: z.infer<typeof TurnError> | null = null;
 
-  reportFailure(message: string, info?: unknown): TurnResult {
+  reportFailure(message: string | undefined, info?: unknown): TurnResult {
+    const detail = message ?? this.failureNotice?.message ?? 'Codex turn failed';
     const code =
-      codexAuthCode(message, info) ??
+      codexAuthCode(detail, info) ??
       (this.failureNotice === null
         ? null
         : codexAuthCode(this.failureNotice.message, this.failureNotice.codexErrorInfo));
     this.turn.emit({
       type: 'agent.error',
-      payload: { turnId: this.turn.turnId, message, code, fatal: false },
+      payload: { turnId: this.turn.turnId, message: detail, code, fatal: false },
     });
     return { stopReason: 'error', usage: null };
   }
 
+  /** Whole-turn usage from cumulative snapshots, discarded on interruption. */
   usage: TurnResult['usage'] = null;
   private usageBaseline: TurnResult['usage'] = null;
   private finished = false;

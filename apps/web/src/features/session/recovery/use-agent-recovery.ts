@@ -7,6 +7,9 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiJson } from '../../../lib/http';
 
+const RECOVERY_POLL_MS = 2500;
+const MAX_COLLABORATOR_POLL_MS = 30_000;
+
 /**
  * Finds the most recent turn when it failed with a structured sign-in error.
  * @param events - Ordered session events.
@@ -45,8 +48,13 @@ export function useAgentRecovery(sessionId: string, turnId: string) {
   const status = useQuery({
     queryKey: key,
     queryFn: ({ signal }) => apiJson('GET', path, AgentRecoverySchema, undefined, signal),
-    refetchInterval: (query) =>
-      query.state.data === null || query.state.data?.retryCommandId ? false : 2500,
+    refetchInterval: ({ state }) => {
+      if (state.data === null || state.data?.retryCommandId) return false;
+      if (state.data?.signIn !== null) return RECOVERY_POLL_MS;
+      const polls = Math.max(0, state.dataUpdateCount - 1);
+      return Math.min(RECOVERY_POLL_MS * 2 ** polls, MAX_COLLABORATOR_POLL_MS);
+    },
+    refetchIntervalInBackground: false,
   });
   const retry = useMutation({
     mutationFn: () => apiJson('POST', path, CommandAcceptedSchema),

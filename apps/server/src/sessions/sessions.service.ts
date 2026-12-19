@@ -2495,27 +2495,23 @@ export class SessionsService {
       );
       if (account?.connected !== true)
         throw new ConflictException('Reconnect the agent account first');
-      const { text, attachments, authorId } = failure.prompt;
+      const original = await tx
+        .selectFrom('runner_commands')
+        .select('command')
+        .where('id', '=', failure.commandId)
+        .where('session_id', '=', sessionId)
+        .where('kind', '=', 'session.prompt')
+        .executeTakeFirst();
+      const trusted = RunnerCommandSchema.safeParse(original?.command);
+      if (
+        !trusted.success ||
+        trusted.data.kind !== 'session.prompt' ||
+        trusted.data.source !== undefined
+      )
+        throw new ConflictException('Could not verify the original prompt');
+      const { text, attachments, authorId } = trusted.data;
       if (attachments?.length) {
         await this.requireCapability(visible, 'prompt.attachments');
-        const original = await tx
-          .selectFrom('runner_commands')
-          .select('command')
-          .where('id', '=', failure.prompt.commandId)
-          .where('session_id', '=', sessionId)
-          .where('kind', '=', 'session.prompt')
-          .executeTakeFirst();
-        const trusted = RunnerCommandSchema.safeParse(original?.command);
-        if (
-          !trusted.success ||
-          trusted.data.kind !== 'session.prompt' ||
-          !isDeepStrictEqual(
-            trusted.data.attachments?.map(({ id }) => id),
-            attachments.map(({ id }) => id),
-          )
-        ) {
-          throw new ConflictException('Could not verify the original attachments');
-        }
         const used = await tx
           .updateTable('attachments')
           .set({ referenced_at: sql<Date>`now()` })

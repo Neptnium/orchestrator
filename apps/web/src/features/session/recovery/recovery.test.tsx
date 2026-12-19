@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderApp } from '../../../../test/app';
-import { cleanup, click } from '../../../../test/dom';
+import { cleanup, click, render } from '../../../../test/dom';
 import { makeEvent } from '../../../../test/fixtures';
 import { json } from '../../../../test/fixtures/v2/responses';
 import {
+  recoveryCollaboratorStatus,
   recoveryConnectedStatus,
   recoveryOwnerStatus,
   recoverySessionId,
   recoveryTurnId,
 } from './fixtures';
+import { useAgentRecovery } from './use-agent-recovery';
 
 const route = `/sessions/${recoverySessionId}`;
 const recoveryPath = `/api${route}/agent-recovery/${recoveryTurnId}`;
@@ -50,6 +53,52 @@ it('tells collaborators who to ask and dismisses only this tab', async () => {
   click(button('Dismiss account recovery')!);
   expect(band()).toBeNull();
   expect(sessionStorage.getItem(`agent-recovery:${recoverySessionId}:${recoveryTurnId}`)).toBe('1');
+});
+
+it('backs off collaborator polling and does not request status while hidden', async () => {
+  const client = new QueryClient();
+  const fetchStatus = vi.fn(() =>
+    Promise.resolve(new Response(JSON.stringify(recoveryCollaboratorStatus))),
+  );
+  vi.stubGlobal('fetch', fetchStatus);
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.useFakeTimers();
+
+  function PollRecovery() {
+    useAgentRecovery(recoverySessionId, recoveryTurnId);
+    return null;
+  }
+
+  const advance = (milliseconds: number) =>
+    act(async () => vi.advanceTimersByTimeAsync(milliseconds));
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <PollRecovery />
+      </QueryClientProvider>,
+    );
+    await advance(0);
+    expect(fetchStatus).toHaveBeenCalledTimes(1);
+    await advance(2500);
+    expect(fetchStatus).toHaveBeenCalledTimes(2);
+    await advance(4999);
+    expect(fetchStatus).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(fetchStatus).toHaveBeenCalledTimes(3);
+    await advance(10_000);
+    await advance(20_000);
+    await advance(30_000);
+    expect(fetchStatus).toHaveBeenCalledTimes(6);
+
+    visibility.mockReturnValue('hidden');
+    await advance(60_000);
+    expect(fetchStatus).toHaveBeenCalledTimes(6);
+  } finally {
+    cleanup();
+    client.clear();
+    visibility.mockRestore();
+    vi.useRealTimers();
+  }
 });
 
 it('waits for reconnection, submits once and clears when the next turn succeeds', async () => {

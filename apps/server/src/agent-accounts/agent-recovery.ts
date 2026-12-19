@@ -15,11 +15,11 @@ import { resolveSessionAgentAccount } from './agent-account-access.js';
 import { accountStatus } from './agent-accounts.service.js';
 
 /**
- * Finds the latest failed authentication turn and its source prompt.
+ * Finds the latest failed authentication turn and its original command id.
  * @param db - Connection or transaction holding the session lock.
  * @param sessionId - Session containing the turn.
  * @param turnId - Requested failed turn.
- * @returns The persisted prompt and failure boundary, or null if superseded.
+ * @returns The command id and failure boundary, or null if superseded.
  */
 export async function findAgentRecovery(db: DbOrTx, sessionId: string, turnId: string) {
   const events = db.selectFrom('session_events').where('session_id', '=', sessionId);
@@ -83,7 +83,7 @@ export async function findAgentRecovery(db: DbOrTx, sessionId: string, turnId: s
     .limit(1)
     .executeTakeFirst();
   return {
-    prompt: prompt.payload,
+    commandId,
     failureAt: failure.created_at,
     failureSeq: failure.seq,
     newerTurnStarted: next !== undefined,

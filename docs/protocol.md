@@ -666,13 +666,13 @@ by its `permission.resolved`, so the history shows what ran without asking.
 a rejected credential, including an expired or revoked login.
 `agent_auth_missing` indicates that the CLI has no usable sign-in. These turn
 errors are nonfatal. A live runner reopens the driver with fresh credentials
-before the next prompt. The fake driver emits `agent_auth_expired` when its
-prompt is `[fake:auth-expired]`. `fatal: true` means the
+before the next prompt. Other prompt failures reported by the ACP, Claude Code,
+and Codex drivers use `code: null`. The fake driver emits `agent_auth_expired`
+when its prompt is `[fake:auth-expired]`. `fatal: true` means the
 driver cannot continue. Codes in use: `clone_failed` (the repository could not
 be cloned, fatal), `driver_unavailable`
 (unknown or not yet implemented driver, fatal), `driver_start_failed` (fatal),
 `driver_error` (a turn failed), `runner_restarted` (the runner process restarted during a turn),
-`codex_error` (a non-retried error reported by Codex),
 `permission_mode_unavailable` (Claude Code could not be put in its Manual
 permission mode at start, fatal) and `permission_mode_changed` (Claude Code
 left Manual mode later; the driver is stopped, fatal). `event_too_large` (a driver event could not fit the
@@ -5354,10 +5354,11 @@ available to the viewer. Personal sign-in belongs to the account owner.
 An organization account uses the existing organization management permission.
 
 `POST /api/sessions/:id/agent-recovery/:turnId` accepts a retry from a session
-writer once the account is connected. The server reads the original prompt text
-and attachment references from the session's event history and attributes the
-new prompt to the caller. Requests for the same failed turn return the same
-command receipt. The prompt command and its audit entry commit together.
+writer once the account is connected. The server finds the failed turn in the
+event history and reads the text, original author and attachment references
+from the server's original prompt command. The new prompt is attributed to the
+caller. Requests for the same failed turn return the same command receipt.
+The prompt command and its audit entry commit together.
 
 ### Signing in with the CLI
 
