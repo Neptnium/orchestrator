@@ -75,6 +75,7 @@ describe('MergeControl', () => {
     expect(JSON.parse(post?.[1]?.body as string) as unknown).toEqual({
       method: 'squash',
       expectedHeadSha: mergeablePullRequest.head.sha,
+      pullRequestNumber: mergeablePullRequest.number,
     });
 
     click(button('Merge method for PR #95'));
@@ -85,6 +86,16 @@ describe('MergeControl', () => {
     );
     click(rebase);
     await waitFor(() => (container.textContent.includes('Rebase and merge') ? true : null));
+  });
+
+  it('follows the merge rules of the server, not the board, for a review only the board requires', async () => {
+    stubFetch(mergeOptions.writer);
+    const unreviewed = PullRequestDetailSchema.parse({
+      ...mergeablePullRequest,
+      reviews: { state: 'required', items: [] },
+    });
+    show(<MergeControl session={session} pullRequest={unreviewed} />);
+    await waitFor(() => (button('Squash and merge: PR #95').disabled ? null : true));
   });
 
   it('is disabled with the reason while the pull request cannot merge', async () => {
@@ -169,12 +180,45 @@ describe('MergeRequestCard', () => {
       <MergeRequestCard sessionId={session.id} request={pending} canDecide />,
     );
     expect(container.textContent).toContain('The agent asked to merge PR #95');
-    click(button('Approve and merge'));
+    click(
+      await waitFor(() => {
+        const approve = button('Approve and merge');
+        return approve.disabled ? null : approve;
+      }),
+    );
     await waitFor(() =>
       container.textContent.includes('Merge request approved by Alex') ? true : null,
     );
     const post = fetch.mock.calls.find(([, init]) => init?.method === 'POST');
-    expect(JSON.parse(post?.[1]?.body as string) as unknown).toEqual({ decision: 'approve' });
+    expect(JSON.parse(post?.[1]?.body as string) as unknown).toEqual({
+      decision: 'approve',
+      method: 'squash',
+    });
+  });
+
+  it('approves with a method the repository allows', async () => {
+    const asked: MergeRequest = { ...pending, method: 'merge' };
+    const fetch = stubFetch(mergeOptions['squash-only'], {
+      [`/merge-requests/${pending.id}`]: { ...asked, state: 'merged', deciderName: 'Alex' },
+    });
+    const { container } = show(
+      <MergeRequestCard sessionId={session.id} request={asked} canDecide />,
+    );
+    click(
+      await waitFor(() => {
+        const approve = button('Approve and merge');
+        return approve.disabled ? null : approve;
+      }),
+    );
+    expect(container.textContent).toContain('Squash and merge');
+    await waitFor(() =>
+      fetch.mock.calls.some(([, init]) => init?.method === 'POST') ? true : null,
+    );
+    const post = fetch.mock.calls.find(([, init]) => init?.method === 'POST');
+    expect(JSON.parse(post?.[1]?.body as string) as unknown).toEqual({
+      decision: 'approve',
+      method: 'squash',
+    });
   });
 
   it('declines only with a reason', async () => {

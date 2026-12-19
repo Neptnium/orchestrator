@@ -1,19 +1,22 @@
 import {
   MERGE_METHOD_LABELS,
+  type MergeMethod,
   type MergeRequest,
   type MergeRequestDecision,
   type MergeRequestState,
 } from '@app/protocol';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { errorMessage } from '../../../lib/http';
 import { Button } from '../../../ui/Button';
+import { DropdownTrigger } from '../../../ui/DropdownTrigger';
+import { Menu } from '../../../ui/Menu';
 import { Icon } from '../../../ui/Icon';
 import { Textarea } from '../../../ui/Textarea';
 import { infoKeys } from '../panels/info/queries';
 import { sessionKeys } from '../queries';
 import { CollapsedLine } from '../timeline/CollapsedLine';
-import { decideMergeRequest } from './api';
+import { decideMergeRequest, mergeOptionsQuery } from './api';
 
 /** The one-line outcome of a decided request. */
 const OUTCOMES: Record<Exclude<MergeRequestState, 'pending'>, string> = {
@@ -46,6 +49,11 @@ export function MergeRequestCard({ sessionId, request, canDecide }: MergeRequest
   const queryClient = useQueryClient();
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState('');
+  const [chosen, setChosen] = useState<MergeMethod | null>(null);
+  const options = useQuery({
+    ...mergeOptionsQuery(sessionId),
+    enabled: canDecide && request.state === 'pending',
+  });
   const decide = useMutation({
     mutationFn: (decision: MergeRequestDecision) =>
       decideMergeRequest(sessionId, request.id, decision),
@@ -57,6 +65,14 @@ export function MergeRequestCard({ sessionId, request, canDecide }: MergeRequest
   const result = request.state === 'pending' ? (decide.data ?? request) : request;
   const who = result.origin === 'agent' ? 'The agent' : (result.requesterName ?? 'Someone');
   const pr = `PR #${String(result.pullRequestNumber)}`;
+  // The approver merges with a method the repository allows: the request's when it can.
+  const methods = options.data?.methods ?? [result.method];
+  const fallback = methods.includes(result.method)
+    ? result.method
+    : options.data !== undefined && methods.includes(options.data.defaultMethod)
+      ? options.data.defaultMethod
+      : (methods[0] ?? result.method);
+  const method = chosen !== null && methods.includes(chosen) ? chosen : fallback;
   if (result.state !== 'pending') {
     const by = result.deciderName === null ? '' : ` by ${result.deciderName}`;
     return (
@@ -142,12 +158,29 @@ export function MergeRequestCard({ sessionId, request, canDecide }: MergeRequest
         </form>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
+          <Menu<MergeMethod>
+            label="Merge method"
+            items={methods.map((value) => ({ value, label: MERGE_METHOD_LABELS[value] }))}
+            value={method}
+            onSelect={setChosen}
+            className="min-w-[220px]"
+            renderTrigger={(props) => (
+              <DropdownTrigger
+                {...props}
+                disabled={decide.isPending || methods.length < 2}
+                aria-label={`Merge method: ${MERGE_METHOD_LABELS[method]}`}
+                className="h-8 mobile:h-10"
+              >
+                <span className="clip">{MERGE_METHOD_LABELS[method]}</span>
+              </DropdownTrigger>
+            )}
+          />
           <Button
             variant="primary"
             className="h-8 mobile:h-10"
-            disabled={decide.isPending}
+            disabled={decide.isPending || options.isPending}
             onClick={() => {
-              decide.mutate({ decision: 'approve' });
+              decide.mutate({ decision: 'approve', method });
             }}
           >
             {decide.isPending ? 'Merging…' : 'Approve and merge'}

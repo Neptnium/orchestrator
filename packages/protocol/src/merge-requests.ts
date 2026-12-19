@@ -389,6 +389,8 @@ export type ProjectMergeSettingsPatch = z.infer<typeof ProjectMergeSettingsPatch
  * - `review_required`: the project requires an approved review before the
  *   agent merges, and none approved the head.
  * - `head_moved`: the head commit is not the one the caller saw.
+ * - `pull_request_changed`: the session now follows another pull request
+ *   than the one the caller saw (or the request was made for).
  * - `method_not_allowed`: the repository does not allow this merge method.
  * - `host_forbidden`: the git host refused the server's identity the
  *   permission (see docs/github.md, "Merging").
@@ -404,6 +406,7 @@ export const MERGE_ERROR_CODES = [
   'checks_not_passed',
   'review_required',
   'head_moved',
+  'pull_request_changed',
   'method_not_allowed',
   'host_forbidden',
   'agent_merges_off',
@@ -426,6 +429,7 @@ export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> =
   checks_not_passed: 409,
   review_required: 409,
   head_moved: 409,
+  pull_request_changed: 409,
   method_not_allowed: 422,
   host_forbidden: 403,
   agent_merges_off: 403,
@@ -446,11 +450,13 @@ export type MergeApiError = z.infer<typeof MergeApiErrorSchema>;
 
 /**
  * Schema of `POST /api/sessions/:id/pull-request/merge`: the method, and the
- * head commit the person saw. The server merges only that commit.
+ * pull request and head commit the person saw. The server merges only that
+ * pull request at that commit.
  */
 export const MergePullRequestRequestSchema = z.strictObject({
   method: MergeMethodSchema,
   expectedHeadSha: GitShaSchema,
+  pullRequestNumber: z.int().min(1),
 });
 
 /** Body of a merge, see {@link MergePullRequestRequestSchema}. */

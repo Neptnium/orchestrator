@@ -194,6 +194,7 @@ describe('merging pull requests', () => {
     const merged = await owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
       method: 'rebase',
       expectedHeadSha: pull.head.sha,
+      pullRequestNumber: pull.number,
     });
     expect(merged.status).toBe(200);
     expect(await merged.json()).toMatchObject({ merged: true });
@@ -208,7 +209,10 @@ describe('merging pull requests', () => {
   it('refuses a stale head, checks that did not pass and a method the repository forbids', async () => {
     const { session, pull } = await withPullRequest('refusals');
     const merge = (body: Record<string, unknown>) =>
-      owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, body);
+      owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
+        pullRequestNumber: pull.number,
+        ...body,
+      });
 
     const stale = await merge({ method: 'squash', expectedHeadSha: 'a'.repeat(40) });
     expect(stale.status).toBe(409);
@@ -247,7 +251,7 @@ describe('merging pull requests', () => {
     const refused = await guest.api.request(
       'POST',
       `/api/sessions/${session.id}/pull-request/merge`,
-      { method: 'squash', expectedHeadSha: pull.head.sha },
+      { method: 'squash', expectedHeadSha: pull.head.sha, pullRequestNumber: pull.number },
     );
     expect(refused.status).toBe(403);
     expect(pull.merged).toBe(false);
@@ -463,5 +467,142 @@ describe('merging pull requests', () => {
     expect(merged.outcome).toBe('merged');
     expect(pull.merged).toBe(true);
     await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+  });
+
+  it('requires, for the agent, an approval of the head it merges', async () => {
+    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: true });
+    try {
+      const { session, pull } = await withPullRequest('stale approval');
+      // Approved at an older commit; the head moved since.
+      fake.addReview(pull, { user: 'octocat', state: 'APPROVED', commitId: 'a'.repeat(40) });
+      const stale = await runnerMerge(session);
+      expect(stale).toMatchObject({ outcome: 'refused', code: 'review_required' });
+      expect(pull.merged).toBe(false);
+      fake.addReview(pull, { user: 'octocat', state: 'APPROVED', commitId: pull.head.sha });
+      expect((await runnerMerge(session)).outcome).toBe('merged');
+    } finally {
+      await setAgentMerges({ agentMerges: 'off' });
+    }
+  });
+
+  it("applies the organization's review policy to the agent's merges", async () => {
+    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: false });
+    const { session, pull } = await withPullRequest('policy holds the agent');
+    const policy = `/api/organizations/${organizationId}/policies`;
+    await owner.json('PUT', policy, { requirePullRequestReview: true });
+    try {
+      const refused = await runnerMerge(session);
+      expect(refused).toMatchObject({ outcome: 'refused', code: 'review_required' });
+      expect(refused.message).toContain('requires pull request review');
+      expect(pull.merged).toBe(false);
+    } finally {
+      await owner.json('PUT', policy, { requirePullRequestReview: false });
+      await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+    }
+  });
+
+  it('merges only the pull request the person saw, for a direct merge and a request', async () => {
+    const { session, pull } = await withPullRequest('pull request identity');
+    const wrong = await owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
+      method: 'squash',
+      expectedHeadSha: pull.head.sha,
+      pullRequestNumber: pull.number + 1000,
+    });
+    expect(wrong.status).toBe(409);
+    expect(((await wrong.json()) as MergeApiError).code).toBe('pull_request_changed');
+
+    const request = await guest.api.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests`,
+      { method: 'squash', expectedHeadSha: pull.head.sha },
+    );
+    // The session is relinked to another pull request of the same head.
+    fake.addBranch(widgets, 'release');
+    const other = fake.addPullRequest(widgets, { head: session.branch ?? '', base: 'release' });
+    expect(other.head.sha).toBe(pull.head.sha);
+    await db
+      .updateTable('pull_requests')
+      .set({ number: other.number })
+      .where('session_id', '=', session.id)
+      .execute();
+    const decided = await owner.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests/${request.id}`,
+      { decision: 'approve' },
+    );
+    expect(decided.state).toBe('expired');
+    expect(pull.merged).toBe(false);
+    expect(other.merged).toBe(false);
+  });
+
+  it('holds a decline while an approval merges, and records the merge', async () => {
+    const { session, pull } = await withPullRequest('approval races decline');
+    const request = await guest.api.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests`,
+      { method: 'squash', expectedHeadSha: pull.head.sha },
+    );
+    let release: () => void = () => undefined;
+    fake.failNext({
+      method: 'PUT',
+      path: /\/merge$/,
+      waitFor: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    });
+    const path = `/api/sessions/${session.id}/merge-requests/${request.id}`;
+    // Earlier tests merged through the same fake: wait for this approval's own PUT.
+    const before = fake.requestsTo('PUT', /\/merge$/).length;
+    const approving = owner.json<MergeRequest>('POST', path, { decision: 'approve' });
+    await waitFor(
+      () => (fake.requestsTo('PUT', /\/merge$/).length > before ? true : undefined),
+      'merge in flight',
+    );
+    const decline = await approver.api.request('POST', path, {
+      decision: 'decline',
+      reason: 'Too late',
+    });
+    expect(decline.status).toBe(409);
+    release();
+    expect((await approving).state).toBe('merged');
+    expect(pull.merged).toBe(true);
+  });
+
+  it('audits a refused request, and keeps the agent key of a request it shared', async () => {
+    await setAgentMerges({ agentMerges: 'ask' });
+    try {
+      const { session, pull } = await withPullRequest('audit and keys');
+      const stale = await guest.api.request('POST', `/api/sessions/${session.id}/merge-requests`, {
+        method: 'squash',
+        expectedHeadSha: 'b'.repeat(40),
+      });
+      expect(stale.status).toBe(409);
+      expect(await audit(session.id)).toEqual([
+        { action: 'pull_request.merge_request', outcome: 'denied' },
+      ]);
+
+      const person = await guest.api.json<MergeRequest>(
+        'POST',
+        `/api/sessions/${session.id}/merge-requests`,
+        { method: 'squash', expectedHeadSha: pull.head.sha },
+      );
+      const key = randomUUID();
+      const shared = await runnerMerge(session, { id: key });
+      expect(shared).toMatchObject({ outcome: 'pending', requestId: person.id });
+      await owner.json('POST', `/api/sessions/${session.id}/merge-requests/${person.id}`, {
+        decision: 'decline',
+        reason: 'Not now',
+      });
+      const retried = await runnerMerge(session, { id: key });
+      expect(retried).toMatchObject({ outcome: 'refused', requestId: person.id });
+      const rows = await db
+        .selectFrom('pull_request_merge_requests')
+        .select('id')
+        .where('session_id', '=', session.id)
+        .execute();
+      expect(rows).toHaveLength(1);
+    } finally {
+      await setAgentMerges({ agentMerges: 'off' });
+    }
   });
 });

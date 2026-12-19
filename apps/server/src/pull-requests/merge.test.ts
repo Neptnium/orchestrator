@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GitHostError, GitHostMergeRefusal } from '../git-host/git-host-provider.js';
-import { mergeFailureOf, mergeRefusal } from './merge.service.js';
+import type { PullRequestReview } from '@app/protocol';
+import { headApproval, mergeFailureOf, mergeRefusal } from './merge.service.js';
 
 const HEAD = 'a'.repeat(40);
 
@@ -76,5 +77,42 @@ describe('mergeFailureOf', () => {
     expect(mergeFailureOf(new GitHostError('server', 'down'))?.code).toBe('host_unavailable');
     expect(mergeFailureOf(new GitHostError('not_configured', 'none'))?.code).toBe('not_configured');
     expect(mergeFailureOf(new Error('bug'))).toBeNull();
+  });
+});
+
+describe('headApproval', () => {
+  const OLD = 'c'.repeat(40);
+  function review(changes: Partial<PullRequestReview>): PullRequestReview {
+    return {
+      id: '1',
+      source: 'host',
+      author: 'octocat',
+      state: 'approved',
+      summary: '',
+      commitSha: HEAD,
+      submittedAt: '2026-12-19T10:00:00Z',
+      url: null,
+      ...changes,
+    };
+  }
+
+  it('needs an approval of the head itself', () => {
+    expect(headApproval([review({})], HEAD)).toBe('approved');
+    expect(headApproval([review({ commitSha: OLD })], HEAD)).toBe('missing');
+    expect(headApproval([review({ commitSha: null })], HEAD)).toBe('missing');
+    expect(headApproval([], HEAD)).toBe('missing');
+  });
+
+  it('keeps the latest decision of each reviewer', () => {
+    const approvedThenChanges = [
+      review({ submittedAt: '2026-12-19T10:00:00Z' }),
+      review({ id: '2', state: 'changes_requested', submittedAt: '2026-12-19T11:00:00Z' }),
+    ];
+    expect(headApproval(approvedThenChanges, HEAD)).toBe('changes_requested');
+    const dismissed = [
+      review({}),
+      review({ id: '2', state: 'dismissed', submittedAt: '2026-12-19T11:00:00Z' }),
+    ];
+    expect(headApproval(dismissed, HEAD)).toBe('missing');
   });
 });
