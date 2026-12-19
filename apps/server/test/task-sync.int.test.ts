@@ -40,6 +40,7 @@ const PUBLIC_ORIGIN = 'https://app.example';
 
 let github: FakeGitHub;
 let widgets: FakeRepository;
+let gadgets: FakeRepository;
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let config: ReturnType<typeof testConfig>;
 let server: RunningServer;
@@ -64,6 +65,7 @@ beforeAll(async () => {
     },
   });
   widgets = github.addRepository({ owner: 'acme', name: 'widgets' });
+  gadgets = github.addRepository({ owner: 'acme', name: 'gadgets' });
   database = await createTestDatabase();
   config = testConfig(database.url, {
     ORCH_GITHUB_APP_ID: github.appId,
@@ -465,6 +467,49 @@ describe('write-back', () => {
     await dueNow(project.id);
     await settle();
     expect(target.comments).toHaveLength(1);
+  });
+
+  it('writes nothing once the issue left the tracker scope (the project changed repository)', async () => {
+    const project = await linkedProject();
+    const target = issue();
+    // Same number in another repository: a write by number alone would hit it.
+    const stranger: FakeIssue = {
+      ...target,
+      id: target.id + 50_000,
+      title: 'Unrelated issue',
+      comments: [],
+      labels: [],
+    };
+    gadgets.issues.push(stranger);
+    await rule(project.id, { writeBack: { closeOnMerge: true } });
+    await settle();
+    const [started] = await items(project.id);
+    expect(started?.status).toBe('started');
+    // Comments are written only at the next follow-up; move the project first.
+    target.comments.length = 0;
+    await db
+      .updateTable('task_sync_items')
+      .set({ start_comment_id: null })
+      .where('project_id', '=', project.id)
+      .execute();
+    await db
+      .updateTable('projects')
+      .set({ repo_url: `${GITHUB}/acme/gadgets` })
+      .where('id', '=', project.id)
+      .execute();
+    await sql`insert into pull_requests(session_id, host, number, state, url)
+      values (${started!.sessionId!}, 'github', 9, 'merged', ${`${REPO}/pull/9`})`.execute(db);
+    await dueNow(project.id);
+    await settle();
+    expect(stranger.comments).toHaveLength(0);
+    expect(stranger.state).toBe('open');
+    const [left] = await items(project.id);
+    expect(left).toMatchObject({
+      status: 'merged',
+      readOnly: true,
+      error: { code: 'write_back_denied' },
+    });
+    expect(left!.error!.message).toContain('no longer in the project');
   });
 
   it('follows an issue read-only when the tracker refuses writes, and retries on demand', async () => {

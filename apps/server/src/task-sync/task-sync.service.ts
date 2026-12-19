@@ -76,6 +76,13 @@ const READ_ONLY_MESSAGE =
 /** Thrown in a session's creation transaction when another server already launched the issue. */
 class AlreadyLaunched extends Error {}
 
+/** Thrown before a write when the issue is no longer in the linked tracker scope. */
+class OutOfScope extends Error {}
+
+/** The issue left the tracker scope: what the page says. */
+const OUT_OF_SCOPE_MESSAGE =
+  'The issue is no longer in the project’s tracker scope (the repository or the tracker project changed, or the issue moved): nothing more is written to it.';
+
 /** Payload fields of a GitHub `issues` delivery the hint reads; nothing else is used. */
 const GitHubIssueHintSchema = z.looseObject({
   action: z.string(),
@@ -940,9 +947,10 @@ export class TaskSyncService {
 
     const link = await this.trackerOf(rule.project_id);
     let startCommentId = item.start_comment_id;
-    const outcome: { problem: Problem | null; readOnly: boolean } = {
+    const outcome: { problem: Problem | null; readOnly: boolean; inScope: boolean } = {
       problem: null,
       readOnly: item.read_only,
+      inScope: false,
     };
     const write = async (operation: (client: IssueTrackerProvider) => Promise<void>) => {
       if (
@@ -954,9 +962,27 @@ export class TaskSyncService {
         return false;
       }
       try {
-        await this.trackers.use(link.tracker, link.project, operation);
+        await this.trackers.use(link.tracker, link.project, async (client) => {
+          // The tracker row can stay while its scope changes (another
+          // repository, a moved Jira issue): read the issue in the current
+          // scope before writing, so a bare number never hits another issue.
+          if (!outcome.inScope) {
+            const current = await client.get(
+              item.issue_id,
+              AbortSignal.timeout(TRACKER_TIMEOUT_MS),
+            );
+            if (current === null) throw new OutOfScope();
+            outcome.inScope = true;
+          }
+          await operation(client);
+        });
         return true;
       } catch (error) {
+        if (error instanceof OutOfScope) {
+          outcome.problem = { code: 'write_back_denied', message: OUT_OF_SCOPE_MESSAGE };
+          outcome.readOnly = true;
+          return false;
+        }
         outcome.problem = trackerProblem(error, 'write_back_denied');
         if (outcome.problem.code === 'write_back_denied') outcome.readOnly = true;
         return false;
