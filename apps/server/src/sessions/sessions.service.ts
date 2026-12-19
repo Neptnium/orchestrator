@@ -496,6 +496,7 @@ export class SessionsService {
             policies,
             executionMode === 'agent_host' ? 'fake' : agent.driver,
             sandboxImage,
+            scope.organizationId,
           );
     const branch =
       project !== null && request.role === 'worker'
@@ -707,6 +708,7 @@ export class SessionsService {
       policies,
       executionMode === 'agent_host' ? 'fake' : agent.driver,
       sandboxImage,
+      scope.organizationId,
     );
     await this.sandboxes.requestWorkspaceRetirement(tx, current.sandbox_id);
     await tx
@@ -1101,6 +1103,7 @@ export class SessionsService {
     policies: Awaited<ReturnType<OrganizationPoliciesService['layers']>>,
     agentDriver: RoleAgent['driver'],
     sandboxImage: PreparedSession['sandboxImage'],
+    scopeOrganizationId: string | null,
   ): Promise<string> {
     await this.requireActiveOwner(tx, ownerId);
     const sandboxId = randomUUID();
@@ -1108,7 +1111,8 @@ export class SessionsService {
     const projectId = project?.id ?? null;
     await checkQuotas(
       tx,
-      { organizationId, projectId, userId: ownerId },
+      // A standalone chat counts in the organization it is started in.
+      { organizationId: organizationId ?? scopeOrganizationId, projectId, userId: ownerId },
       policies,
       this.config.sandbox.maxActive,
       'create',

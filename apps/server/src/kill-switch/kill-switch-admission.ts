@@ -1,5 +1,6 @@
 import { KILL_SWITCH_ERROR_CODE, killSwitchMessage } from '@app/protocol';
 import type { HttpException } from '@nestjs/common';
+import { sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
 import type { DbOrTx, Tx } from '../db/database.js';
 
@@ -94,8 +95,15 @@ export async function assertAgentsAllowed(
 export async function assertTurnAllowed(db: DbOrTx, sessionId: string): Promise<void> {
   const owner = await db
     .selectFrom('sessions')
-    .innerJoin('projects', 'projects.id', 'sessions.project_id')
-    .select('projects.organization_id')
+    .leftJoin('projects', 'projects.id', 'sessions.project_id')
+    // A standalone chat belongs to the organization it was started in.
+    .select(
+      sql<
+        string | null
+      >`coalesce(projects.organization_id, sessions.agent_account_organization_id)`.as(
+        'organization_id',
+      ),
+    )
     .where('sessions.id', '=', sessionId)
     .executeTakeFirst();
   const killSwitch = await engagedKillSwitch(db, owner?.organization_id ?? null);

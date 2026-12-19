@@ -62,6 +62,7 @@ import {
   checkQuotas,
   countActiveSandboxes,
   lockSandboxCapacity,
+  sandboxOrganization,
 } from '../budgets/budget-accounting.js';
 import { wakeHeldByKillSwitch } from '../kill-switch/kill-switch-admission.js';
 import { clientAddress, clientAddressBucket } from '../common/client-address.js';
@@ -1529,7 +1530,7 @@ export class SandboxesService {
           await checkQuotas(
             tx,
             {
-              organizationId: sandbox.organization_id,
+              organizationId: sandbox.organization_id ?? (await sandboxOrganization(tx, sandbox)),
               projectId: sandbox.project_id,
               userId: sandbox.owner_id,
             },
@@ -1971,7 +1972,7 @@ export class SandboxesService {
       await checkQuotas(
         tx,
         {
-          organizationId: sandbox.organization_id,
+          organizationId: sandbox.organization_id ?? (await sandboxOrganization(tx, sandbox)),
           projectId: sandbox.project_id,
           userId: sandbox.owner_id,
         },

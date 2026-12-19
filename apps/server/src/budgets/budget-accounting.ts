@@ -64,7 +64,7 @@ export async function budgetSubject(
   db: DbOrTx,
   sessionId: string,
 ): Promise<BudgetSubject | undefined> {
-  return db
+  const row = await db
     .selectFrom('sessions as s')
     .leftJoin('projects as p', 'p.id', 's.project_id')
     .select([
@@ -75,23 +75,50 @@ export async function budgetSubject(
       's.agent_account_selected_by',
     ])
     .where('s.id', '=', sessionId)
-    .executeTakeFirst()
-    .then(async (row) => {
-      if (row === undefined) return undefined;
-      const { agent_account_id, agent_account_selected_by, ...subject } = row;
-      const accountId = turnAccountId({
-        agent_account_id,
-        agent_account_selected_by,
-        owner_id: subject.userId,
-      });
-      return {
-        ...subject,
-        sessionId,
-        accountId,
-        accountFromSelection: true,
-        accountOrganizationId: await keyOrganization(db, accountId),
-      };
-    });
+    .executeTakeFirst();
+  if (row === undefined) return undefined;
+  const accountId = turnAccountId({
+    agent_account_id: row.agent_account_id,
+    agent_account_selected_by: row.agent_account_selected_by,
+    owner_id: row.userId,
+  });
+  return {
+    // The project's organization, also the model routing scope. A standalone
+    // chat's budget organization depends on who pays: see budgetTenant.
+    organizationId: row.organizationId,
+    projectId: row.projectId,
+    userId: row.userId,
+    sessionId,
+    accountId,
+    accountFromSelection: true,
+    accountOrganizationId: await keyOrganization(db, accountId),
+  };
+}
+
+/**
+ * The organization whose budgets a standalone chat spends: the one it was
+ * started in, when the account that pays is a key of that organization. A
+ * chat on a personal account, or on the server's credentials, spends none.
+ * @param db - Connection or transaction.
+ * @param subject - Session, its project and the paying account.
+ * @param payer - The account that pays (after routing), or null for the server.
+ * @returns The organization, or null.
+ */
+async function standaloneBudgetOrganization(
+  db: DbOrTx,
+  subject: Pick<BudgetSubject, 'sessionId' | 'projectId'>,
+  payer: string | null,
+): Promise<string | null> {
+  if (subject.sessionId === undefined || subject.projectId !== null || payer === null) return null;
+  const keyOrganizationId = await keyOrganization(db, payer);
+  if (keyOrganizationId === null) return null;
+  const session = await db
+    .selectFrom('sessions')
+    .select('agent_account_organization_id')
+    .where('id', '=', subject.sessionId)
+    .where('project_id', 'is', null)
+    .executeTakeFirst();
+  return session?.agent_account_organization_id === keyOrganizationId ? keyOrganizationId : null;
 }
 
 /**
@@ -117,11 +144,13 @@ export async function keyOrganization(
  * Names the agent account a session's next turn bills.
  *
  * @remarks
- * The saved selection (the `agent_account_turn_usage` rule). A subscription
- * account is billed directly. An API key account is billed through the model
- * gateway, only while the active route uses the built-in vendor upstream with
- * the agent's key: a route to an operator credential (a credential alias, a
- * cloud provider) bills the server, as the gateway's own check does.
+ * The saved selection (the `agent_account_turn_usage` rule), unless the
+ * active route bills the server. A route to an operator credential (a
+ * credential alias, a cloud provider) sends the agent through the model
+ * gateway on the server's credential whatever account is saved, an API key
+ * or a subscription (the credential grant of a woken sandbox does the same).
+ * With no route, a subscription is billed directly; an API key is billed
+ * while the route is the built-in vendor upstream with the agent's key.
  *
  * @param db - Connection or transaction.
  * @param subject - Payer, with the session and its project organization.
@@ -144,7 +173,7 @@ async function billedAccount(db: DbOrTx, subject: BudgetSubject): Promise<string
     .executeTakeFirst();
   if (session === undefined) return null;
   const saved = turnAccountId(session);
-  if (saved === null || session.kind !== 'api_key') return saved;
+  if (saved === null) return saved;
   const api =
     session.provider ??
     (AgentDriverIdSchema.safeParse(session.driver).success
@@ -172,10 +201,12 @@ export interface BudgetTenant {
  * Resolves the organization whose limits apply to a subject's next turn.
  *
  * @remarks
- * Project sessions use their project's organization and every scope.
- * Sessions without one that bill an organization key fall back to the key's
- * organization, for that key's limits only: organization, project and
- * member budgets keep their project-based scope.
+ * Sessions use their organization and every scope: a project session its
+ * project's, a standalone chat that pays (after routing) with a key of the
+ * organization it was started in that organization's. Other sessions
+ * without one that bill an organization key fall back to the key's
+ * organization, for that key's limits only; a standalone chat on a personal
+ * account is never limited by an organization's budgets.
  *
  * @param db - Connection or transaction.
  * @param subject - Payer, with the account or the session to read it from.
@@ -195,6 +226,8 @@ export async function budgetTenant(
   if (subject.organizationId !== null) {
     return { organizationId: subject.organizationId, accountId, accountOnly: false };
   }
+  const standalone = await standaloneBudgetOrganization(db, subject, accountId);
+  if (standalone !== null) return { organizationId: standalone, accountId, accountOnly: false };
   accountOrganizationId ??= await keyOrganization(db, accountId);
   return accountOrganizationId === null
     ? null
@@ -223,7 +256,18 @@ export async function addBudgetUsage(
   subject: BudgetSubject,
   usage: DailyUsage,
 ): Promise<void> {
-  const { organizationId, projectId, userId } = subject;
+  const { projectId, userId } = subject;
+  // A standalone chat's usage counts in its organization when it pays with
+  // one of that organization's keys (the account the caller says paid).
+  const organizationId =
+    subject.organizationId ??
+    (await standaloneBudgetOrganization(
+      tx,
+      subject,
+      subject.accountId === undefined || subject.accountFromSelection === true
+        ? await billedAccount(tx, subject)
+        : subject.accountId,
+    ));
   if (organizationId !== null) await lockBudget(tx, organizationId);
   await sql`
     with recorded as (
@@ -704,6 +748,42 @@ export async function lockSandboxCapacity(tx: Tx): Promise<void> {
 }
 
 /**
+ * SQL for the organization of a sandbox without one (a standalone chat's): the
+ * organization its standalone sessions were started in.
+ * @param sandboxId - Reference to, or value of, the sandbox's id.
+ * @returns A scalar subquery, null when no session names one.
+ */
+export function standaloneSandboxOrganization(
+  sandboxId: RawBuilder<unknown>,
+): RawBuilder<string | null> {
+  return sql<string | null>`(
+    select s.agent_account_organization_id from sessions s
+    where s.sandbox_id = ${sandboxId} and s.project_id is null
+      and s.agent_account_organization_id is not null
+    order by s.created_at, s.id limit 1
+  )`;
+}
+
+/**
+ * Resolves the organization whose kill switch and limits apply to a sandbox:
+ * its own, or for a standalone chat's sandbox the organization its sessions
+ * were started in.
+ * @param db - Connection or transaction.
+ * @param sandbox - The sandbox's id and stored organization.
+ * @returns The organization, or null for a legacy sandbox without one.
+ */
+export async function sandboxOrganization(
+  db: DbOrTx,
+  sandbox: { id: string; organization_id: string | null },
+): Promise<string | null> {
+  if (sandbox.organization_id !== null) return sandbox.organization_id;
+  const { rows } = await sql<{ organization_id: string | null }>`
+    select ${standaloneSandboxOrganization(sql`${sandbox.id}::uuid`)} as organization_id
+  `.execute(db);
+  return rows[0]?.organization_id ?? null;
+}
+
+/**
  * Reads live concurrent usage by member and project, including stopping resources.
  * @param db - Connection or transaction.
  * @param organizationId - Tenant.
@@ -719,14 +799,15 @@ export async function activeBudgetUsage(db: DbOrTx, organizationId: string) {
     select user_id, project_id, sum(sessions)::int as sessions, sum(sandboxes)::int as sandboxes
     from (
       select s.owner_id as user_id, s.project_id, count(*) as sessions, 0 as sandboxes
-      from sessions s join projects p on p.id = s.project_id
-      where p.organization_id = ${organizationId}
+      from sessions s left join projects p on p.id = s.project_id
+      where coalesce(p.organization_id, s.agent_account_organization_id) = ${organizationId}
         and s.status not in (${sql.join(TERMINAL_SESSION_STATUSES)})
       group by s.owner_id, s.project_id
       union all
       select b.owner_id, b.project_id, 0, count(*)
       from sandboxes b
-      where b.organization_id = ${organizationId}
+      where coalesce(b.organization_id, ${standaloneSandboxOrganization(sql.ref('b.id'))}) =
+          ${organizationId}
         and b.status not in (${sql.join(INACTIVE_SANDBOX_STATUSES)})
       group by b.owner_id, b.project_id
     ) counts group by user_id, project_id
