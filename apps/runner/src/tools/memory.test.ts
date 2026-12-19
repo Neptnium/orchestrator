@@ -97,7 +97,12 @@ describe('runner relay', () => {
   it('posts with the runner token and frames entries as reference data', async () => {
     const fetchImpl = vi.fn<typeof fetch>(() =>
       Promise.resolve(
-        answer(200, { mode: 'auto', entries: [entry], added: null } satisfies MemoryToolResult),
+        answer(200, {
+          mode: 'auto',
+          entries: [entry],
+          added: null,
+          addOutcome: null,
+        } satisfies MemoryToolResult),
       ),
     );
     const response = await runMemoryTool(
@@ -132,14 +137,34 @@ describe('runner relay', () => {
       new AbortController().signal,
       () =>
         Promise.resolve(
-          answer(200, { mode: 'review', entries: [], added: { ...entry, id, status: 'proposed' } }),
+          answer(200, {
+            mode: 'review',
+            entries: [],
+            added: { ...entry, id, status: 'proposed' },
+            addOutcome: 'added',
+          }),
         ),
     );
     expect(proposed.exitCode).toBe(0);
     expect(proposed.stdout).toContain(`Proposed ${id}: a project member reviews it`);
     const off = await runMemoryTool(endpoint, sessionId, add, new AbortController().signal, () =>
-      Promise.resolve(answer(200, { mode: 'off', entries: [], added: null })),
+      Promise.resolve(answer(200, { mode: 'off', entries: [], added: null, addOutcome: null })),
     );
+    const removed = await runMemoryTool(
+      endpoint,
+      sessionId,
+      add,
+      new AbortController().signal,
+      () =>
+        Promise.resolve(
+          answer(200, { mode: 'review', entries: [], added: null, addOutcome: 'removed' }),
+        ),
+    );
+    expect(removed).toEqual({
+      exitCode: 0,
+      stdout: 'This note was already saved, and a project member has since removed it.\n',
+      stderr: '',
+    });
     expect(off).toEqual({
       exitCode: 1,
       stdout: '',

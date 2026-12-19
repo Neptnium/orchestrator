@@ -49,6 +49,13 @@ export function memoryToolResponse(
   }
   if (request.action === 'add') {
     const added = result.added;
+    if (result.addOutcome === 'removed') {
+      return {
+        exitCode: 0,
+        stdout: 'This note was already saved, and a project member has since removed it.\n',
+        stderr: '',
+      };
+    }
     if (added === null) {
       return { exitCode: 1, stdout: '', stderr: `${PROJECT_MEMORY_COMMAND}: nothing was saved.\n` };
     }

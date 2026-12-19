@@ -316,8 +316,14 @@ export const MemoryToolResultSchema = z.object({
   mode: ProjectMemoryModeSchema,
   /** Active entries found (search) or most used (list). */
   entries: z.array(RunnerMemoryEntrySchema),
-  /** The entry an `add` stored (or had stored, on a retry). */
+  /** The entry an `add` stored (or had stored, on a retry); null once removed. */
   added: RunnerMemoryEntrySchema.nullable(),
+  /**
+   * What an `add` did: `added` a new entry, answered a `retried` one with
+   * the same id, or found that a person had `removed` the entry it added
+   * (nothing is recreated). Null for searches, lists and mode `off`.
+   */
+  addOutcome: z.enum(['added', 'retried', 'removed']).nullable(),
 });
 
 /** Answer of the agent command's request. */

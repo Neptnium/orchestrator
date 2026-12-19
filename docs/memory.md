@@ -22,9 +22,15 @@ block), `apps/server/src/memory/` (storage, access, injection),
 | author    | an agent (its session, kept as null once deleted) or a person              |
 | last used | when a session last received or found the entry; orders the injected block |
 
+Redaction can lengthen a text (`[redacted]` replaces a shorter secret): a
+text that no longer fits once redacted is refused with 400
+`memory_text_too_long`.
+
 A project stores at most 500 entries. A new entry past the cap deletes the
 oldest archived, unpinned entries first; when there is none, it is refused
-(409 `memory_full`).
+(409 `memory_full`). Adds and status changes of a project take the same
+advisory lock (keyed on the lower-case project id), and the eviction rechecks
+that an entry is still archived and unpinned when it deletes it.
 
 ## Modes
 
@@ -69,8 +75,11 @@ orch-memory add --kind <kind> --file <path|->
 ```
 
 Searches and lists return active entries of the session's own project only
-and mark them used. An add is idempotent on its `--id`, and a session may add
-10 entries per rolling hour (429 `memory_rate_limited`).
+and mark them used. Each add leaves a receipt (`project_memory_receipts`) that
+outlives its entry: a retry with the same `--id` answers the same entry, or,
+once a person removed it, says so (`addOutcome: removed`) without recreating
+it. A session may add 10 entries per rolling hour, counted on receipts, so
+removing them does not reopen the quota (429 `memory_rate_limited`).
 
 ## API
 

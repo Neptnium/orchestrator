@@ -247,3 +247,17 @@ describe('project settings Memory tab', () => {
     await waitFor(() => listed().includes('Use the fake driver in tests.'));
   });
 });
+
+describe('project settings Memory tab for a member', () => {
+  it('lets a member add and review entries without the admin-only mode control', async () => {
+    await renderApp({
+      route: `/?settings=${project.id}&settingsTab=memory`,
+      mock: { ...owner, organizationAccount: organizationAccount('member') },
+    });
+    await waitFor(() => document.querySelector('ul[aria-label="Memory entries"]'));
+    expect(document.querySelector('form[aria-label="Add an entry"]')).not.toBeNull();
+    expect(buttonIn(row('Redis integration'), 'Accept')).toBeTruthy();
+    expect(document.querySelector('[role="tablist"][aria-label="Agent memory"]')).toBeNull();
+    expect(hasText('Review')).toBe(true);
+  });
+});

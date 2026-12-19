@@ -16,11 +16,22 @@ export interface ProjectMemoryEntriesTable {
   author_user_id: string | null;
   /** The agent's session, or null for a person or a deleted session. */
   source_session_id: string | null;
-  /** The agent's idempotency key; null for a person. */
-  request_id: string | null;
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;
   last_used_at: NullableTimestamp;
+}
+
+/**
+ * Table `project_memory_receipts`: one row per agent add, kept when the
+ * entry is removed (retries and the per-session rate limit read it).
+ */
+export interface ProjectMemoryReceiptsTable {
+  session_id: string;
+  /** The add's idempotency key. */
+  request_id: string;
+  /** The entry it created, or null once removed. */
+  entry_id: string | null;
+  created_at: GeneratedTimestamp;
 }
 
 /** Table `project_memory_settings`: a project's mode; no row means `off`. */

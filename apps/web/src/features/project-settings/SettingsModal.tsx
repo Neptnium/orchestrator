@@ -117,7 +117,8 @@ export function SettingsModal({
     return action === undefined ? null : access(action);
   };
   const editReason =
-    tab === 'environment'
+    // These tabs gate their body on their own read permission and their edits inside.
+    tab === 'environment' || tab === 'memory'
       ? integrationReason(tab)
       : ((tab === null ? null : integrationReason(tab)) ?? access('project.settings.edit'));
 

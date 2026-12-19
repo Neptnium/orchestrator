@@ -22,7 +22,6 @@ import { sql, type Selectable } from 'kysely';
 import { AuditService } from '../audit/audit.service.js';
 import { userActor, type AuditOrigin } from '../audit/audit-record.js';
 import { apiError } from '../common/api-error.js';
-import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import {
   organizationActor,
@@ -39,6 +38,7 @@ import {
   lockProjectMemory,
   makeRoom,
   markUsed,
+  redactEntryText,
   memoryModes,
   runnerEntry,
   searchWords,
@@ -202,7 +202,7 @@ export class MemoryService {
         .insertInto('project_memory_entries')
         .values({
           project_id: projectId,
-          text: secrets.redact(input.text),
+          text: redactEntryText(input.text),
           kind: input.kind,
           status: 'active',
           pinned: input.pinned === true,
@@ -251,6 +251,8 @@ export class MemoryService {
         projectId,
         'project.memory.manage',
       );
+      // A status change waits for adds that may evict archived entries, and they for it.
+      if (patch.status !== undefined) await lockProjectMemory(tx, projectId);
       const current = await tx
         .selectFrom('project_memory_entries')
         .selectAll()
@@ -267,7 +269,7 @@ export class MemoryService {
       await tx
         .updateTable('project_memory_entries')
         .set({
-          ...(patch.text === undefined ? {} : { text: secrets.redact(patch.text) }),
+          ...(patch.text === undefined ? {} : { text: redactEntryText(patch.text) }),
           ...(patch.kind === undefined ? {} : { kind: patch.kind }),
           status,
           pinned,
@@ -492,7 +494,7 @@ export class MemoryService {
       const session = await this.runnerSession(tx, grant, sessionId, request.action === 'add');
       const modes = await memoryModes(tx, session.project_id);
       const mode = modes?.effectiveMode ?? 'off';
-      if (mode === 'off') return { mode, entries: [], added: null };
+      if (mode === 'off') return { mode, entries: [], added: null, addOutcome: null };
       if (request.action !== 'add') {
         const rows = await activeEntries(
           tx,
@@ -504,20 +506,31 @@ export class MemoryService {
           tx,
           rows.map((row) => row.id),
         );
-        return { mode, entries: rows.map(runnerEntry), added: null };
+        return { mode, entries: rows.map(runnerEntry), added: null, addOutcome: null };
       }
-      const existing = await tx
-        .selectFrom('project_memory_entries')
-        .selectAll()
-        .where('source_session_id', '=', sessionId)
-        .where('request_id', '=', request.id)
+      // The receipt outlives its entry: a retry after a rejection recreates nothing.
+      const receipt = await tx
+        .selectFrom('project_memory_receipts as receipt')
+        .leftJoin('project_memory_entries as entry', 'entry.id', 'receipt.entry_id')
+        .selectAll('entry')
+        .where('receipt.session_id', '=', sessionId)
+        .where('receipt.request_id', '=', request.id)
         .executeTakeFirst();
-      if (existing !== undefined) return { mode, entries: [], added: runnerEntry(existing) };
+      if (receipt !== undefined) {
+        return receipt.id === null
+          ? { mode, entries: [], added: null, addOutcome: 'removed' }
+          : {
+              mode,
+              entries: [],
+              added: runnerEntry(receipt as Selectable<ProjectMemoryEntriesTable>),
+              addOutcome: 'retried',
+            };
+      }
+      // Receipts count, so removing what a session added does not reopen its quota.
       const { count } = await tx
-        .selectFrom('project_memory_entries')
+        .selectFrom('project_memory_receipts')
         .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where('source_session_id', '=', sessionId)
-        .where('author_kind', '=', 'agent')
+        .where('session_id', '=', sessionId)
         .where(
           'created_at',
           '>',
@@ -538,15 +551,18 @@ export class MemoryService {
         .insertInto('project_memory_entries')
         .values({
           project_id: session.project_id,
-          text: secrets.redact(request.text),
+          text: redactEntryText(request.text),
           kind: request.kind,
           status,
           author_kind: 'agent',
           source_session_id: sessionId,
-          request_id: request.id,
         })
         .returningAll()
         .executeTakeFirstOrThrow();
+      await tx
+        .insertInto('project_memory_receipts')
+        .values({ session_id: sessionId, request_id: request.id, entry_id: added.id })
+        .execute();
       await this.audit.recordIn(tx, {
         action: status === 'proposed' ? 'memory.propose' : 'memory.create',
         actor: { kind: 'runner', sandboxId: grant.sandboxId, sessionId },
@@ -555,7 +571,7 @@ export class MemoryService {
         outcome: 'success',
         metadata: { entryId: added.id, kind: added.kind, status, evicted },
       });
-      return { mode, entries: [], added: runnerEntry(added) };
+      return { mode, entries: [], added: runnerEntry(added), addOutcome: 'added' };
     });
   }
 

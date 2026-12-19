@@ -1,11 +1,13 @@
 import { apiError } from '../common/api-error.js';
 import {
   effectiveMemoryMode,
+  MAX_MEMORY_TEXT_LENGTH,
   MAX_PROJECT_MEMORY_ENTRIES,
   type ProjectMemoryMode,
   type RunnerMemoryEntry,
 } from '@app/protocol';
 import { sql, type Selectable } from 'kysely';
+import { secrets } from '../common/secrets.js';
 import type { DbOrTx, Tx } from '../db/database.js';
 import type { ProjectMemoryEntriesTable } from './memory-tables.js';
 
@@ -45,6 +47,38 @@ export async function memoryModes(db: DbOrTx, projectId: string): Promise<Memory
 }
 
 /**
+ * Key of a project's memory advisory lock, from the canonical (lower-case)
+ * spelling of its id: Postgres reads `A1…` and `a1…` as the same project,
+ * so both must take the same lock.
+ *
+ * @param projectId - Project.
+ * @returns The lock's text key.
+ */
+export function projectMemoryLockKey(projectId: string): string {
+  return `project_memory:${projectId.toLowerCase()}`;
+}
+
+/**
+ * Redacts entry text and checks the redacted text still fits: a
+ * replacement can be longer than the secret it hides.
+ *
+ * @param text - Validated entry text.
+ * @returns The redacted text.
+ * @throws HttpException 400 `memory_text_too_long` past {@link MAX_MEMORY_TEXT_LENGTH}.
+ */
+export function redactEntryText(text: string): string {
+  const redacted = secrets.redact(text);
+  if (Array.from(redacted).length > MAX_MEMORY_TEXT_LENGTH) {
+    throw apiError(
+      400,
+      `With secrets redacted, the entry is longer than ${String(MAX_MEMORY_TEXT_LENGTH)} characters. Shorten it.`,
+      { code: 'memory_text_too_long' },
+    );
+  }
+  return redacted;
+}
+
+/**
  * Serializes the writes that count a project's entries (cap) in this
  * transaction, without locking the project row itself.
  *
@@ -52,7 +86,7 @@ export async function memoryModes(db: DbOrTx, projectId: string): Promise<Memory
  * @param projectId - Project.
  */
 export async function lockProjectMemory(tx: Tx, projectId: string): Promise<void> {
-  await sql`select pg_advisory_xact_lock(hashtextextended(${`project_memory:${projectId}`}, 0))`.execute(
+  await sql`select pg_advisory_xact_lock(hashtextextended(${projectMemoryLockKey(projectId)}, 0))`.execute(
     tx,
   );
 }
@@ -90,6 +124,10 @@ export async function makeRoom(tx: Tx, projectId: string): Promise<number> {
         .orderBy('id')
         .limit(excess),
     )
+    // Rechecked on the latest row version: an entry restored or pinned
+    // while this delete waited for it stays.
+    .where('status', '=', 'archived')
+    .where('pinned', '=', false)
     .executeTakeFirst();
   const removed = Number(deleted.numDeletedRows);
   if (removed < excess) {

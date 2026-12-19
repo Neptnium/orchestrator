@@ -23,7 +23,9 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { secrets } from '../src/common/secrets.js';
-import { ApiClient } from './harness.js';
+import { sql } from 'kysely';
+import { projectMemoryLockKey } from '../src/memory/memory-store.js';
+import { ApiClient, waitFor } from './harness.js';
 import {
   attach,
   createProject,
@@ -154,6 +156,7 @@ describe('settings', () => {
       mode: 'off',
       entries: [],
       added: null,
+      addOutcome: null,
     });
     await test.api.json('PUT', policy, { ceiling: 'auto' });
 
@@ -425,5 +428,114 @@ describe('session instructions', () => {
       .execute();
     expect(used.map((row) => row.id)).toContain(pinned.id);
     expect(used.length).toBe(4);
+  });
+});
+
+describe('review round 1', () => {
+  it('keeps an add receipt after its entry is removed: no new entry on retry, still counted', async () => {
+    const project = await createProject(test.api);
+    await setMode(project, 'review');
+    const { session } = await startSession(project);
+    const request = add('Rejected note');
+    const first = await runnerOk(session, request);
+    await test.api.request('DELETE', projectMemoryPath(project.id, first.added!.id));
+    const retry = await runnerOk(session, request);
+    expect(retry.added).toBeNull();
+    expect(retry.addOutcome).toBe('removed');
+    expect((await list(test.api, `?projectId=${project.id}`)).entries).toEqual([]);
+    for (let index = 1; index < MEMORY_AGENT_WRITES_PER_WINDOW; index++) {
+      const { added } = await runnerOk(session, add(`Note ${String(index)}`));
+      await test.api.request('DELETE', projectMemoryPath(project.id, added!.id));
+    }
+    expect((await runner(session, add('One too many'))).status).toBe(429);
+  });
+
+  it('never evicts an entry restored while an add waits on it', async () => {
+    const project = await createProject(test.api);
+    const rows = Array.from({ length: MAX_PROJECT_MEMORY_ENTRIES }, (_, index) => ({
+      project_id: project.id,
+      text: `Filler ${String(index)}`,
+      kind: 'other' as const,
+      status: index === 0 ? ('archived' as const) : ('active' as const),
+      author_kind: 'person' as const,
+      author_user_id: owner.id,
+    }));
+    const [oldest] = await test.db
+      .insertInto('project_memory_entries')
+      .values(rows)
+      .returning('id')
+      .execute();
+    let pending: Promise<Response> | undefined;
+    await test.db.transaction().execute(async (tx) => {
+      await tx
+        .updateTable('project_memory_entries')
+        .set({ status: 'active' })
+        .where('id', '=', oldest!.id)
+        .execute();
+      pending = test.api.request('POST', projectMemoryPath(project.id), {
+        text: 'Racing add',
+        kind: 'other',
+      });
+      // Commit only once the add's eviction waits on the restored row.
+      await waitFor(async () => {
+        const { rows: waiting } = await sql<{ count: string }>`
+          select count(*) from pg_stat_activity
+          where wait_event_type = 'Lock' and query ilike '%delete from "project_memory_entries"%'
+        `.execute(test.db);
+        return Number(waiting[0]?.count) > 0 ? true : undefined;
+      }, 'the add to wait on the restored row');
+    });
+    expect((await pending!).status).toBe(409);
+    const restored = await test.db
+      .selectFrom('project_memory_entries')
+      .select('status')
+      .where('id', '=', oldest!.id)
+      .executeTakeFirst();
+    expect(restored?.status).toBe('active');
+  });
+
+  it('locks a project under its canonical id, whatever the spelling in the path', async () => {
+    const project = await createProject(test.api);
+    let settled = false;
+    let pending: Promise<Response> | undefined;
+    await test.db.transaction().execute(async (tx) => {
+      await sql`select pg_advisory_xact_lock(hashtextextended(${projectMemoryLockKey(project.id)}, 0))`.execute(
+        tx,
+      );
+      pending = test.api
+        .request('POST', projectMemoryPath(project.id.toUpperCase()), {
+          text: 'Upper case path',
+          kind: 'other',
+        })
+        .finally(() => {
+          settled = true;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(settled).toBe(false);
+    });
+    expect((await pending!).status).toBe(201);
+  });
+
+  it('refuses text that redaction makes too long, with a validation error', async () => {
+    const marker = `x${randomUUID().slice(0, 7)}`;
+    secrets.add(marker);
+    const project = await createProject(test.api);
+    await setMode(project, 'auto');
+    const text = `${marker} ${'a'.repeat(2000 - marker.length - 1)}`;
+    const created = await test.api.request('POST', projectMemoryPath(project.id), {
+      text,
+      kind: 'other',
+    });
+    expect(created.status).toBe(400);
+    expect(((await created.json()) as { code: string }).code).toBe('memory_text_too_long');
+    const entry = await test.api.json<MemoryEntry>('POST', projectMemoryPath(project.id), {
+      text: 'Short',
+      kind: 'other',
+    });
+    expect(
+      (await test.api.request('PATCH', projectMemoryPath(project.id, entry.id), { text })).status,
+    ).toBe(400);
+    const { session } = await startSession(project);
+    expect((await runner(session, add(text))).status).toBe(400);
   });
 });
