@@ -253,6 +253,12 @@ async function desktop() {
   const settingsNav = page.getByRole('navigation', { name: 'Settings sections' });
   await settingsNav.getByRole('link', { name: 'Source control', exact: true }).click();
   await expect(page).toHaveURL(new URL('/settings/source-control', baseUrl).href);
+  // An Admin page: the main sidebar (its Admin group) replaces the settings navigation.
+  await expect(settingsNav).toBeHidden();
+  await expect(nav.getByRole('link', { name: 'Source control', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   const settingsMain = page.getByRole('main');
   await expect(
     settingsMain.getByRole('heading', { name: 'Source control', exact: true }),
@@ -263,16 +269,19 @@ async function desktop() {
       .or(button(settingsMain, 'Connect GitHub')),
   ).toBeVisible();
 
-  step('open the audit log beside it and find this login');
-  await settingsNav.getByRole('link', { name: 'Audit log', exact: true }).click();
+  step('open the audit log from the Admin group and find this login');
+  await nav.getByRole('link', { name: 'Audit log', exact: true }).click();
   await expect(page).toHaveURL(new URL('/settings/audit-log', baseUrl).href);
+  await expect(nav.getByRole('link', { name: 'Audit log', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await expect(settingsMain.getByRole('heading', { name: 'Audit log', exact: true })).toBeVisible();
   await expect(
     settingsMain.getByRole('cell', { name: 'Login', exact: true }).first(),
   ).toBeVisible();
 
   step('log out and visit a protected URL');
-  await button(settingsNav, 'Back').click();
   await nav.getByRole('button', { name: /^Account: / }).click();
   await button(page.getByRole('dialog', { name: 'Account', exact: true }), 'Log out').click();
   const loginHeading = page.getByRole('heading', { name: 'Log in', exact: true });

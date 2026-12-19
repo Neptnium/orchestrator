@@ -136,9 +136,10 @@ describe('projects in the sidebar', () => {
     const groups = Array.from(nav().querySelectorAll('section'));
     expect(groups.map((group) => group.querySelector('h2')?.textContent)).toEqual([
       'Sessions',
+      'Admin',
       'Projects',
     ]);
-    const [sessions, projects] = groups;
+    const [sessions, , projects] = groups;
     expect(hasText('Liste des challenges', sessions)).toBe(true);
     expect(hasText('(sleigh-bus)', sessions)).toBe(false);
     const sessionArchive = sessions?.querySelector('h2 + div a[aria-label="Archived sessions"]');
@@ -761,6 +762,7 @@ describe('a server without the projects API (before #18)', () => {
     expect(named('nav button', `Delete ${titleOf('elf-run')}`)).not.toBeNull();
     expect(Array.from(nav().querySelectorAll('h2')).map((h) => h.textContent)).toEqual([
       'Sessions',
+      'Admin',
     ]);
     expect(app.projectStreams).toHaveLength(0);
     expect(nav().querySelector('a[href="/archived"]')).toBeNull();
