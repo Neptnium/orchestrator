@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { BUDGETS_SETTINGS_PAGE_PATH, usageInsightsPath } from '@app/protocol';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, render } from '../../../test/dom';
@@ -280,6 +281,24 @@ describe('usage alerts', () => {
     click(link);
     await waitFor(() => router.state.location.pathname === BUDGETS_SETTINGS_PAGE_PATH);
     await waitFor(() => queries.at(-1)?.get('accountId') === usageAccounts[1]?.id);
+  });
+});
+
+describe('usage alert links on an open usage page', () => {
+  it('apply the linked scope without leaving the page', async () => {
+    const { app, last } = await renderUsage();
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    expect(last()?.get('accountId')).toBeNull();
+    const account = usageAccounts[1]?.id ?? '';
+    await act(async () => {
+      await app.router.navigate({ href: `${BUDGETS_SETTINGS_PAGE_PATH}?account=${account}` });
+    });
+    await waitFor(() => last()?.get('accountId') === account);
+    const project = usageProjects[0].id;
+    await act(async () => {
+      await app.router.navigate({ href: `${BUDGETS_SETTINGS_PAGE_PATH}?project=${project}` });
+    });
+    await waitFor(() => last()?.get('projectId') === project && last()?.get('accountId') === null);
   });
 });
 

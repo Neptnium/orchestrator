@@ -112,18 +112,42 @@ export function AdminUsagePage({
   initialMemberId,
 }: AdminUsagePageProps) {
   // `?member=`, `?account=` and `?project=` (alert links) pre-select a filter.
+  // The view is keyed on them: following another alert while the page is open
+  // starts a fresh view on the linked scope.
   const location: Record<string, unknown> = useSearch({ strict: false });
-  const [linked] = useState<Partial<Record<LinkedFilter, string>>>(() => {
-    const id = (value: unknown) => IdSchema.safeParse(value).data;
-    const member = initialMemberId ?? id(location.member);
-    const accountId = id(location.account);
-    const projectId = id(location.project);
-    return {
-      ...(member === undefined ? {} : { memberId: member }),
-      ...(accountId === undefined ? {} : { accountId }),
-      ...(projectId === undefined ? {} : { projectId }),
-    };
-  });
+  const id = (value: unknown) => IdSchema.safeParse(value).data;
+  const member = initialMemberId ?? id(location.member);
+  const accountId = id(location.account);
+  const projectId = id(location.project);
+  const linked: Partial<Record<LinkedFilter, string>> = {
+    ...(member === undefined ? {} : { memberId: member }),
+    ...(accountId === undefined ? {} : { accountId }),
+    ...(projectId === undefined ? {} : { projectId }),
+  };
+  return (
+    <UsageView
+      key={JSON.stringify(linked)}
+      organizationId={organizationId}
+      mayManage={mayManage}
+      linked={linked}
+    />
+  );
+}
+
+/**
+ * The page's body for one set of linked filters.
+ * @param props - Organization, permission and the filters a link selected.
+ * @returns The page body.
+ */
+function UsageView({
+  organizationId,
+  mayManage,
+  linked,
+}: {
+  organizationId: string;
+  mayManage: boolean;
+  linked: Partial<Record<LinkedFilter, string>>;
+}) {
   const [state, setState] = useState<UsageViewState>(() => ({
     ...initialUsageView(),
     filters: { ...linked },

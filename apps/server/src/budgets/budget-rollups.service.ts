@@ -170,27 +170,26 @@ export class BudgetRollups {
    * Alerts organization owners and admins about forecasts and spikes.
    *
    * @remarks
-   * For each organization with usage today (UTC): a scope whose month-end
+   * For each organization: a scope whose month-end
    * forecast passes its monthly token or USD limit raises `usage_forecast`
    * once per scope and month; a scope whose day is a spike raises
    * `usage_spike` once per scope and day ({@link usageTrends}). Receipts make
    * it idempotent across job runs and server instances.
+   *
+   * @param now - Current time; the database clock by default.
    */
-  async alert(): Promise<void> {
+  async alert(now?: Date): Promise<void> {
+    // Every organization: a forecast can pass a limit before the day's first
+    // usage (the trailing week at the start of a month); the trends decide.
     const { rows: organizations } = await sql<{ organization_id: string }>`
-      select organization_id from budget_usage_daily
-      where day = (clock_timestamp() at time zone 'UTC')::date and organization_id is not null
-      union
-      select organization_id from usage_facts
-      where bucket >= date_trunc('day', clock_timestamp() at time zone 'UTC') at time zone 'UTC'
-      order by organization_id
+      select id as organization_id from organizations order by id
     `.execute(this.db);
     for (const { organization_id: organizationId } of organizations) {
       const { rows: policies } = await sql<StoredBudget>`
         select scope, scope_id, settings from budget_limits where organization_id = ${organizationId}
       `.execute(this.db);
       const rates = policies.find(({ scope }) => scope === 'organization')?.settings.rates ?? null;
-      const { calendar, trends } = await usageTrends(this.db, organizationId, rates);
+      const { calendar, trends } = await usageTrends(this.db, organizationId, rates, now);
       const month = calendar.month.slice(0, 7);
       for (const [target, trend] of trends) {
         const [scope, id] = target.split('/') as [BudgetScope, string];

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   BUDGETS_SETTINGS_PAGE_PATH,
   budgetUsagePath,
@@ -7,11 +7,13 @@ import {
   type UpdateBudget,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BudgetRollups } from '../src/budgets/budget-rollups.service.js';
 import { usageAlertDeliverable } from '../src/budgets/usage-alert-delivery.js';
 import { usageTrends } from '../src/budgets/usage-forecast.js';
 import { monthForecast } from '../src/budgets/usage-insights.js';
+import { PushService } from '../src/notifications/push.service.js';
+import { PushTransport } from '../src/notifications/push-transport.js';
 import {
   startSettingsServer,
   stopSettingsServer,
@@ -34,7 +36,10 @@ let owner: Me;
 let member: Me;
 
 beforeEach(async () => {
-  test = await startSettingsServer({ ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64') });
+  test = await startSettingsServer({
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
+  });
   owner = await test.api.json('GET', '/api/auth/me');
   member = await test.other.json('GET', '/api/auth/me');
   const current = owner.currentOrganization;
@@ -232,4 +237,71 @@ it('never alerts deactivated admins, and stops their queued alerts', async () =>
     ).length;
   expect(await deliverable(member.id)).toBe(0);
   expect(await deliverable(owner.id)).toBe(ownerAlerts.length);
+});
+
+it('delivers a queued usage alert by push to an active admin only', async () => {
+  await sql`update organization_members set role = 'admin'
+    where organization_id = ${organization} and user_id = ${member.id}`.execute(test.db);
+  const today = new Date().toISOString().slice(0, 10);
+  const back = (days: number) =>
+    new Date(Date.parse(`${today}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+  await ledger([...[1, 2, 3, 4, 5, 6, 7].map((days): [string, number] => [back(days), 10_000])]);
+  await ledger([[today, 200_000]]);
+  await test.server.app.get(BudgetRollups).alert();
+  const alert = await test.db
+    .selectFrom('notifications')
+    .select('id')
+    .where('user_id', '=', member.id)
+    .where('type', '=', 'usage_spike')
+    .executeTakeFirstOrThrow();
+  const subscription = {
+    id: randomUUID(),
+    user_id: member.id,
+    endpoint: 'https://push.example.test/admin',
+    p256dh: 'BPdummy',
+    auth: 'dummy',
+    revision: randomUUID(),
+  };
+  await test.db.insertInto('push_subscriptions').values(subscription).execute();
+  const transport = test.server.app.get(PushTransport);
+  const send = vi.spyOn(transport, 'send').mockResolvedValue(201);
+  // The worker's job handler, as the queue runs it.
+  const service: unknown = test.server.app.get(PushService);
+  const push = service as {
+    deliver(
+      data: { notificationId: string; subscriptionId: string; revision: string },
+      signal: AbortSignal,
+    ): Promise<void>;
+  };
+  const job = {
+    notificationId: alert.id,
+    subscriptionId: subscription.id,
+    revision: subscription.revision,
+  };
+  await push.deliver(job, new AbortController().signal);
+  expect(send).toHaveBeenCalledTimes(1);
+
+  // Deactivated before the queued job runs: nothing is sent.
+  await sql`update users set disabled_at = now() where id = ${member.id}`.execute(test.db);
+  await push.deliver(job, new AbortController().signal);
+  expect(send).toHaveBeenCalledTimes(1);
+  send.mockRestore();
+});
+
+it('alerts a forecast before the first usage of the day', async () => {
+  // 100k a day over February's last week, nothing yet on March 1st.
+  await ledger(range(22, 28, '2026-02', 100_000));
+  const limited = await test.api.request(
+    'PUT',
+    `${budgetUsagePath(organization)}/limits/organization/${organization}`,
+    { ...blank, monthlyTokens: 1_000_000 },
+  );
+  expect(limited.status).toBe(204);
+  await test.server.app.get(BudgetRollups).alert(new Date('2026-03-01T00:30:00Z'));
+  const { rows } = await sql<{ dedupe_key: string }>`
+    select dedupe_key from notifications where user_id = ${owner.id} and type = 'usage_forecast'
+  `.execute(test.db);
+  expect(rows.map(({ dedupe_key }) => JSON.parse(dedupe_key) as unknown)).toEqual([
+    [organization, 'organization', organization, '2026-03', 'forecast'],
+  ]);
 });
