@@ -65,6 +65,7 @@ interface Row {
   owner_name: string | null;
   session_count: number;
   injected_secrets: number;
+  unpushed_changes: boolean | null;
   cpu_cores: number | null;
   memory_bytes: string | null;
   memory_limit_bytes: string | null;
@@ -130,7 +131,7 @@ export class AdminSandboxesService {
     query: AdminSandboxListQuery,
   ): Promise<AdminSandboxList> {
     const [rows, reachable] = await Promise.all([
-      this.select(organizationId, null),
+      this.select(organizationId, null, query.changesFor ?? []),
       this.reachable(),
     ]);
     const layers = new Map<string, Promise<PolicyLayers>>();
@@ -163,7 +164,7 @@ export class AdminSandboxesService {
   }
 
   /**
-   * Suspends, wakes or stops one sandbox of an organization, and audits it.
+   * Suspends, wakes, stops or resets one sandbox of an organization, and audits it.
    *
    * @param user - The administrator (authorized by the route).
    * @param organizationId - Organization of the route.
@@ -171,7 +172,8 @@ export class AdminSandboxesService {
    * @param action - What to do.
    * @param origin - Where the request came from, for the audit log.
    * @throws HttpException 404 when the sandbox is not a live sandbox of the
-   *   organization; 409 when its state does not allow the action.
+   *   organization; 409 when its state does not allow the action; 503
+   *   `provider_unavailable` when the provider fails (audited as a failure).
    */
   async act(
     user: Me,
@@ -182,7 +184,25 @@ export class AdminSandboxesService {
   ): Promise<void> {
     const [row] = await this.select(organizationId, sandboxId);
     if (row === undefined) throw apiError(404, 'Sandbox not found', { code: 'not_found' });
-    const refusal = await this.apply(row, action);
+    let refusal: Refusal | null;
+    try {
+      refusal = await this.apply(user, row, action);
+    } catch (error) {
+      await this.audit.record({
+        action: AUDIT_ACTION[action],
+        actor: userActor(user),
+        target: { kind: 'sandbox', id: sandboxId },
+        outcome: 'failure',
+        origin,
+        organizationId,
+        projectId: row.project_id,
+        metadata: { via: 'admin', sessionId: row.session_id ?? undefined, status: row.status },
+      });
+      this.logger.warn('admin sandbox action failed', { sandboxId, action, error: String(error) });
+      throw apiError(503, 'The sandbox provider did not complete the action; try again', {
+        code: 'provider_unavailable',
+      });
+    }
     await this.audit.record({
       action: AUDIT_ACTION[action],
       actor: userActor(user),
@@ -199,14 +219,31 @@ export class AdminSandboxesService {
         ...(refusal === null ? {} : { reason: refusal.code }),
       },
     });
-    if (refusal !== null) throw apiError(409, refusal.message, { code: refusal.code });
+    if (refusal !== null)
+      throw apiError(refusal.status ?? 409, refusal.message, { code: refusal.code });
   }
 
-  private async apply(
-    row: Row,
-    action: AdminSandboxAction,
-  ): Promise<{ code: string; message: string } | null> {
+  private async apply(user: Me, row: Row, action: AdminSandboxAction): Promise<Refusal | null> {
     switch (action) {
+      case 'reset': {
+        const admin = user.displayName ?? user.email;
+        const outcome = await this.sandboxes.resetToCleanImage(
+          row.id,
+          `The sandbox was reset to a clean image by ${admin}. Uncommitted and unpushed work in it was lost; the agent starts a new conversation on a fresh clone. Resend any unfinished prompts.`,
+        );
+        if (outcome === 'requested') return null;
+        if (typeof outcome === 'object')
+          return { code: 'quota', message: outcome.quota, status: 429 };
+        return {
+          code: outcome === 'shared' ? 'shared_workspace' : outcome,
+          message:
+            outcome === 'busy'
+              ? 'The sandbox is changing state, a session is stopping, or a handoff is open; try again once it settles'
+              : outcome === 'shared'
+                ? 'Sessions in this sandbox share one workspace (a worker joined it): resetting it is not available yet'
+                : 'The sandbox has no live session to reset',
+        };
+      }
       case 'sleep': {
         const outcome = await this.sandboxes.requestSleep(row.id);
         if (outcome === 'requested') return null;
@@ -274,7 +311,11 @@ export class AdminSandboxesService {
     }
   }
 
-  private async select(organizationId: string | null, sandboxId: string | null): Promise<Row[]> {
+  private async select(
+    organizationId: string | null,
+    sandboxId: string | null,
+    changesFor: readonly string[] = [],
+  ): Promise<Row[]> {
     const statuses = [...ADMIN_SANDBOX_STATUSES.running, ...ADMIN_SANDBOX_STATUSES.paused];
     const terminal = sql.join([...TERMINAL_SESSION_STATUSES]);
     const result = await sql<Row>`
@@ -289,6 +330,14 @@ export class AdminSandboxesService {
           where l.sandbox_id = b.id and l.status not in (${terminal})) as session_count,
         (select count(distinct r.name)::int from sandbox_environment_redactions r
           where r.sandbox_id = b.id) as injected_secrets,
+        case when b.id = any(${[...changesFor]}::uuid[]) then exists (
+          select 1 from sessions c
+          where c.sandbox_id = b.id and c.status not in (${terminal})
+            and coalesce((select max(e.seq) from session_events e
+              where e.session_id = c.id and e.type = 'files.changed'), 0)
+              > coalesce((select max(e.seq) from session_events e
+              where e.session_id = c.id and e.type = 'branch.pushed'), 0)
+        ) end as unpushed_changes,
         usage.cpu_cores, usage.memory_bytes, usage.memory_limit_bytes, usage.cpu_limit_cores,
         usage.sampled_at
       from sandboxes b
@@ -379,9 +428,17 @@ export class AdminSandboxesService {
       },
       dockerAccess: 'none',
       injectedSecrets: row.injected_secrets,
+      ...(row.unpushed_changes === null ? {} : { unpushedChanges: row.unpushed_changes }),
       startedAt: row.started_at?.toISOString() ?? null,
     };
   }
+}
+
+/** Why an admin action was refused, and the HTTP status of the answer (409 by default). */
+interface Refusal {
+  code: string;
+  message: string;
+  status?: number;
 }
 
 /** Audit action of each admin action. */
@@ -389,4 +446,5 @@ const AUDIT_ACTION = {
   sleep: 'sandbox.sleep',
   wake: 'sandbox.wake',
   stop: 'sandbox.stop',
+  reset: 'sandbox.reset',
 } as const satisfies Record<AdminSandboxAction, string>;

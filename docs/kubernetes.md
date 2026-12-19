@@ -79,6 +79,16 @@ credential-sealing key travel in the Pod environment, so restrict Pod reads,
 writes and API audit request bodies to trusted infrastructure operators. Use
 a namespace where untrusted users cannot create or relabel resources.
 
+## Resetting a sandbox
+
+Resetting a sandbox to a clean image (docs/protocol.md, "Admin sandboxes")
+deletes its Pod, NetworkPolicy and workspace PersistentVolumeClaim, then the
+provisioning job creates new ones; the agent credential claim is kept. The
+role above already allows these calls. A claim whose deletion is still
+waiting (a finalizer, a storage driver detaching the volume) is never
+reused: creation refuses it as terminating, and the job retries until it is
+gone.
+
 ## Manual smoke test with kind
 
 Use a disposable cluster and the fake driver. The commands below use the

@@ -38,6 +38,7 @@ export const ACTION_TEXT: Record<AdminSandboxAction, { verb: string; done: strin
   sleep: { verb: 'Suspend', done: 'suspension requested' },
   wake: { verb: 'Wake', done: 'wake requested' },
   stop: { verb: 'Stop', done: 'stop requested' },
+  reset: { verb: 'Reset', done: 'reset to a clean image requested' },
 };
 
 /**
@@ -161,8 +162,8 @@ export function rowName(row: AdminSandboxRow): string {
  * @returns The actions, in menu order.
  */
 export function allowedActions(row: AdminSandboxRow): AdminSandboxAction[] {
-  if (row.status === 'running') return ['sleep', 'stop'];
-  if (row.status === 'sleeping' || row.status === 'wake_failed') return ['wake', 'stop'];
+  if (row.status === 'running') return ['sleep', 'stop', 'reset'];
+  if (row.status === 'sleeping' || row.status === 'wake_failed') return ['wake', 'stop', 'reset'];
   if (row.status === 'stopping') return [];
   return ['stop'];
 }

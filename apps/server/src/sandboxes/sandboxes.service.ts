@@ -23,6 +23,8 @@ import {
   AGENT_HOME_DIR,
   AGENT_HOME_ENV,
   AgentDriverIdSchema,
+  type RunnerCommand,
+  RunnerCommandSchema,
   isAgentAccountAgent,
   MODEL_GATEWAY_API_OF_DRIVER,
   isTerminalSessionStatus,
@@ -76,6 +78,7 @@ import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { sessionMembership } from '../organizations/resource-membership.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import { readRestartContext } from '../orchestrator/restart-context.js';
 import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
 import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
 import { RunnerTls } from '../runner-tls/runner-tls.service.js';
@@ -177,6 +180,7 @@ export class SandboxesService {
       customImages ? Math.min(3, this.config.sandbox.maxActive) : 1,
     );
     await this.jobs.work('sandbox.sleep', (data, job) => this.sleepSandbox(data, job));
+    await this.jobs.work('sandbox.reset', (data, job) => this.startAfterReset(data.sandboxId, job));
     // Every active sandbox can be waiting for its own cleanup at once.
     await this.jobs.work(
       'sandbox.stop',
@@ -1403,6 +1407,221 @@ export class SandboxesService {
     });
   }
 
+  /**
+   * Resets a sandbox to a clean image, for an administrator: ends its
+   * current compute and workspace, then provisions a fresh sandbox from its
+   * image for the same sessions, which clone their repository again.
+   *
+   * @remarks
+   * Under the sandbox and runner-token locks (`lockForEnd`), in one
+   * transaction: each live session gets a `session.recovering` boundary
+   * carrying the notice (its pending commands, queued prompts included, are
+   * cancelled, as after a lost runner buffer) and a fresh `session.attach`
+   * at its next sequence number, without `recovery`, so the new runner
+   * clones and runs Setup. The sandbox moves to a new generation in
+   * `provisioning`, which refuses every runner token, and a `sandbox.reset`
+   * job commits with it (its own queue: a server that does not know resets
+   * never claims it): the job removes the container and workspace volume
+   * (the agent's credential volume is kept), retried, then starts the
+   * replacement (`startAfterReset`). A running turn
+   * ends with its container; the conversation history stays in Postgres,
+   * uncommitted and unpushed work in the sandbox is lost.
+   *
+   * @param sandboxId - The sandbox.
+   * @param notice - Timeline text of the boundary, naming the administrator.
+   * @returns `requested`; `busy` while it is provisioning, starting,
+   *   suspending or waking, while one of its sessions is stopping, or while
+   *   a handoff, transfer or continuation is open; `not_running` when it has
+   *   no live session; `shared` when a session works in a linked worktree
+   *   of a common checkout; `{ quota }` when starting a suspended sandbox
+   *   again would exceed a concurrency quota (its message).
+   */
+  async resetToCleanImage(
+    sandboxId: string,
+    notice: string,
+  ): Promise<'requested' | 'busy' | 'not_running' | 'shared' | { quota: string }> {
+    const outcome = await this.db.transaction().execute(async (tx) => {
+      // The capacity lock before the sandbox lock, as a wake takes them: a
+      // reset of a suspended sandbox starts compute like a wake does.
+      await lockSandboxCapacity(tx);
+      const sandbox = await this.lockForEnd(tx, sandboxId);
+      if (sandbox === undefined) return 'not_running' as const;
+      if (!['running', 'sleeping', 'wake_failed'].includes(sandbox.status)) return 'busy' as const;
+      const sessions = await tx
+        .selectFrom('sessions')
+        .selectAll()
+        .where('sandbox_id', '=', sandboxId)
+        .where('status', 'not in', TERMINAL_STATUSES)
+        .orderBy('id')
+        .forUpdate()
+        .execute();
+      if (sessions.length === 0) return 'not_running' as const;
+      // A stopping session's detach must reach the runner that holds it: the
+      // stop finishes first, then the sandbox can be reset.
+      const stopping = await this.stoppingSessions(tx)
+        .where('sandbox_id', '=', sandboxId)
+        .select('id')
+        .executeTakeFirst();
+      if (stopping !== undefined) return 'busy' as const;
+      const ids = sessions.map((session) => session.id);
+      const moving = await tx
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('sandbox_id', '=', sandboxId)
+        .where('kind', 'in', ['session.transfer', 'session.handoff'])
+        .where('status', '=', 'pending')
+        .executeTakeFirst();
+      const handoff = await tx
+        .selectFrom('session_handoff_requests')
+        .select('id')
+        .where('session_id', 'in', ids)
+        .where('closed_at', 'is', null)
+        .executeTakeFirst();
+      const continuing = await tx
+        .selectFrom('session_continuations')
+        .select('source_id')
+        .where('source_id', 'in', ids)
+        .where('status', 'in', ['writing', 'starting'])
+        .executeTakeFirst();
+      if (moving !== undefined || handoff !== undefined || continuing !== undefined)
+        return 'busy' as const;
+      const attaches: { sessionId: string; attach: RunnerCommand }[] = [];
+      for (const session of sessions) {
+        const previous = await tx
+          .selectFrom('runner_commands')
+          .select('command')
+          .where('sandbox_id', '=', sandboxId)
+          .where('session_id', '=', session.id)
+          .where('kind', '=', 'session.attach')
+          .orderBy('position', 'desc')
+          .executeTakeFirst();
+        const parsed = RunnerCommandSchema.safeParse(previous?.command);
+        if (!parsed.success || parsed.data.kind !== 'session.attach') return 'busy' as const;
+        attaches.push({ sessionId: session.id, attach: parsed.data });
+      }
+      // A worker that joined the sandbox works in a linked worktree of the
+      // common checkout, which a fresh runner does not have yet: refused
+      // until the runner can seed it before linking.
+      if (
+        attaches.some(
+          ({ attach }) => attach.kind === 'session.attach' && attach.sharedWorkspace === true,
+        )
+      )
+        return 'shared' as const;
+      if (sandbox.status !== 'running') {
+        try {
+          await checkQuotas(
+            tx,
+            {
+              organizationId: sandbox.organization_id,
+              projectId: sandbox.project_id,
+              userId: sandbox.owner_id,
+            },
+            await this.policies.layers(tx, sandbox.organization_id, true),
+            this.config.sandbox.maxActive,
+            'wake',
+          );
+        } catch (error) {
+          if (!(error instanceof HttpException) || error.getStatus() !== 429) throw error;
+          return { quota: error.message };
+        }
+      }
+      for (const session of sessions) {
+        const found = attaches.find((entry) => entry.sessionId === session.id);
+        if (found?.attach.kind !== 'session.attach') continue;
+        await this.commands.cancelPendingForSession(tx, session.id, 'sandbox reset');
+        const marker = await this.eventLog.appendServerEvent(tx, session.id, {
+          type: 'session.recovering',
+          payload: { lastStoredSeq: session.last_seq, message: notice },
+        });
+        const {
+          commandId: _commandId,
+          conversationContext: _oldContext,
+          handoffPauseId: _oldPause,
+          recoveryBranch: _oldBranch,
+          recovery: _oldRecovery,
+          ...body
+        } = found.attach;
+        const conversationContext =
+          session.role === 'orchestrator' ? await readRestartContext(tx, session.id) : undefined;
+        await this.commands.enqueue(tx, sandboxId, {
+          ...body,
+          driver: AgentDriverIdSchema.parse(session.driver),
+          model: session.model,
+          effort: session.effort,
+          approvalMode: session.approval_mode,
+          ...(conversationContext === undefined ? {} : { conversationContext }),
+          nextSeq: (marker?.seq ?? session.last_seq) + 1,
+        });
+      }
+      await tx
+        .updateTable('sandboxes')
+        .set({
+          status: 'provisioning',
+          status_reason: null,
+          runner_connected: false,
+          runner_server_id: null,
+          runner_connection_id: null,
+          volume_ref: null,
+          idle_command_id: null,
+          wake_attempt_id: null,
+          wake_session_id: null,
+          idle_access_session_id: null,
+          idle_activity_at: null,
+          preview_ports: [],
+          generation: nextGeneration(),
+          updated_at: sql<Date>`clock_timestamp()`,
+        })
+        .where('id', '=', sandboxId)
+        .execute();
+      // The intent commits before anything is deleted: the job removes the old
+      // container and workspace (retried), then provisions the replacement.
+      await this.jobs.send('sandbox.reset', { sandboxId }, { db: tx, singletonKey: sandboxId });
+      return 'requested' as const;
+    });
+    if (outcome === 'requested') {
+      this.bus.publish('sandbox.ended', { sandboxId });
+      await this.notifySessions(sandboxId);
+    }
+    return outcome;
+  }
+
+  /**
+   * Job `sandbox.reset`: removes a reset sandbox's old container and
+   * workspace volume, then starts the replacement as a new sandbox would,
+   * under this same job.
+   *
+   * @remarks
+   * The reset committed before this runs, so a crash at any point leaves the
+   * job to run again: removal is idempotent, and the replacement is created
+   * only once the old volume is gone (Docker and Kubernetes would otherwise
+   * hand back the volume of the same name). When removal fails on the last
+   * attempt, the sandbox fails with the reason instead of waiting forever.
+   *
+   * @param sandboxId - The sandbox, in `provisioning`.
+   * @param job - The active provisioning attempt.
+   */
+  private async startAfterReset(sandboxId: string, job: JobWithMetadata<unknown>): Promise<void> {
+    const sandbox = await this.find(sandboxId);
+    if (sandbox?.status !== 'provisioning') return;
+    const signal = await this.jobs.attemptSignal(this.db, job);
+    try {
+      await this.provider.remove(sandboxId, { removeVolume: true }, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (job.retryCount < job.retryLimit) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn('sandbox reset could not remove the old workspace', { sandboxId, message });
+      await this.fail(
+        sandboxId,
+        'provision_failed',
+        `The sandbox reset could not remove the old container and workspace: ${message}`,
+      );
+      return;
+    }
+    await this.startSandbox(sandboxId, false, job);
+  }
+
   private async reconcileIdle(): Promise<void> {
     const rotation = await this.db
       .selectFrom('session_handoff_requests as handoff')
@@ -1902,14 +2121,16 @@ export class SandboxesService {
         await this.cleanupFailed(id);
       } else if (
         status === 'provisioning' &&
-        !(await this.jobs.hasPending(this.db, 'sandbox.provision', id))
+        !(await this.jobs.hasPending(this.db, 'sandbox.provision', id)) &&
+        !(await this.jobs.hasPending(this.db, 'sandbox.reset', id))
       ) {
         const ended = await this.db.transaction().execute(async (tx) => {
           const sandbox = await this.lockForEnd(tx, id);
           if (
             sandbox?.status !== 'provisioning' ||
             (await this.onlyStoppingSessions(tx, id)) ||
-            (await this.jobs.hasPending(tx, 'sandbox.provision', id))
+            (await this.jobs.hasPending(tx, 'sandbox.provision', id)) ||
+            (await this.jobs.hasPending(tx, 'sandbox.reset', id))
           )
             return null;
           return this.markFailed(

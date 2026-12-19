@@ -23,6 +23,11 @@ export interface JobPayloads {
   'notifications.retain': Record<string, never>;
   /** Create and start the container of a sandbox. */
   'sandbox.provision': { sandboxId: string; resume?: boolean };
+  /**
+   * Removes a reset sandbox's old container and workspace, then provisions
+   * it. Its own queue: only servers that know resets claim it.
+   */
+  'sandbox.reset': { sandboxId: string };
   /** Applies a granted resize or settles an unattended request. */
   'sandbox.resources': {
     requestId: string;
@@ -133,6 +138,7 @@ const QUEUES: Record<
   'automations.retain': { retryLimit: 3, expireInSeconds: 120 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
   'sandbox.resources': { retryLimit: 4, expireInSeconds: 45 },
+  'sandbox.reset': { retryLimit: 3, expireInSeconds: 300 },
   'sandbox.sleep': { retryLimit: 3, expireInSeconds: 60 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
   'session.continue': { retryLimit: 5, expireInSeconds: 60 },

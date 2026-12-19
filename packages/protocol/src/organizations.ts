@@ -1215,7 +1215,7 @@ export interface ActionRule {
  * - The instance admin governs every organization (reads it and its
  *   members, renames, deletes an empty one, manages members and
  *   invitations, including the `owner` role, reads the audit log, lists,
- *   suspends, wakes and stops sandboxes), creates
+ *   suspends, wakes, stops and resets sandboxes), creates
  *   organizations, manages source control connections and grants
  *   organizations the repositories they may use through them
  *   ({@link RepositoryGrantSchema}), but reads or works in a project only
@@ -1566,7 +1566,7 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     minimumRole: 'admin',
     instanceAdmin: true,
     writes: true,
-    summary: "Suspend, wake or stop any of the organization's sandboxes",
+    summary: "Suspend, wake, stop or reset to a clean image any of the organization's sandboxes",
   },
   'audit_log.read': {
     scope: 'organization',
@@ -2192,6 +2192,13 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route(
     'POST',
     '/api/organizations/:id/sandboxes/:sandboxId/stop',
+    'organization',
+    'sandboxes.manage',
+    'new',
+  ),
+  route(
+    'POST',
+    '/api/organizations/:id/sandboxes/:sandboxId/reset',
     'organization',
     'sandboxes.manage',
     'new',

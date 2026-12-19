@@ -65,6 +65,9 @@ export function adminSandboxRow(n: number, fields: Partial<AdminSandboxRow> = {}
   });
 }
 
+/** Sandboxes whose sessions reported changes after their last push (the long backfill). */
+export const unpushedSandboxIds: readonly string[] = [fixtureId(97, 3)];
+
 /** The sample sandboxes: every state the page draws. */
 export const adminSandboxRows: AdminSandboxRow[] = [
   adminSandboxRow(1),

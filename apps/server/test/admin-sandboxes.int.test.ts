@@ -518,3 +518,287 @@ it('keeps an accepted admin wake when the session it would use stops before the 
     return row.status === 'sleeping' ? undefined : row;
   }, 'sandbox waking through the remaining session');
 });
+
+it('resets a sandbox to a clean image: fresh workspace, timeline notice, fresh attach, audited', async () => {
+  const { session, sandboxId, runner } = await readySession(test.api);
+  const oldToken = test.provider.tokenOf(sandboxId);
+  await runner.emit(session.id, 3, [
+    {
+      type: 'files.changed',
+      payload: { turnId: 'turn-1', files: [], totalFiles: 1, linesAdded: 2, linesRemoved: 0 },
+    },
+  ]);
+  const flagged = await waitFor(async () => {
+    const answer = await list(test.api, `state=all&changesFor=${sandboxId}`);
+    const row = answer.rows.find((entry) => entry.sandboxId === sandboxId);
+    return row?.unpushedChanges === true ? row : undefined;
+  }, 'unpushed changes reported');
+  expect(flagged.unpushedChanges).toBe(true);
+  // Ordinary lists keep the shape older pages and replicas know: no key at all.
+  expect((await list(test.api)).rows[0]).not.toHaveProperty('unpushedChanges');
+  const { generation: before } = await test.db
+    .selectFrom('sandboxes')
+    .select('generation')
+    .where('id', '=', sandboxId)
+    .executeTakeFirstOrThrow();
+
+  const reset = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(reset.status).toBe(204);
+
+  // The timeline names the administrator.
+  const me = await test.api.json<Me>('GET', '/api/auth/me');
+  const notice = await waitFor(async () => {
+    const events = await test.db
+      .selectFrom('session_events')
+      .select(['seq', 'payload'])
+      .where('session_id', '=', session.id)
+      .where('type', '=', 'session.recovering')
+      .execute();
+    return events[0];
+  }, 'reset notice');
+  expect(JSON.stringify(notice.payload)).toContain(
+    `reset to a clean image by ${me.displayName ?? me.email}`,
+  );
+
+  // A new generation starts from the image; the old runner is refused.
+  const started = await waitFor(async () => {
+    const row = await test.db
+      .selectFrom('sandboxes')
+      .select(['status', 'generation', 'volume_ref'])
+      .where('id', '=', sandboxId)
+      .executeTakeFirstOrThrow();
+    return row.status === 'starting' ? row : undefined;
+  }, 'fresh sandbox starting');
+  // The provisioning job removed the old container and workspace first.
+  expect(test.provider.removed).toContainEqual({ sandboxId, removeVolume: true });
+  expect(started.generation).toBeGreaterThan(before);
+  expect(test.provider.specs.get(sandboxId)?.existingVolumeRef).toBeUndefined();
+  const newToken = test.provider.tokenOf(sandboxId);
+  expect(newToken).not.toBe(oldToken);
+  const stale = new FakeRunner(test.server.url, sandboxId, oldToken);
+  test.cleanups.push(() => stale.close());
+  await expect(stale.connect([], ['sandbox.sleep'])).rejects.toThrow();
+
+  const fresh = new FakeRunner(test.server.url, sandboxId, newToken);
+  test.cleanups.push(() => fresh.close());
+  await fresh.connect([], ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY]);
+  const attach = await fresh.nextCommand('session.attach');
+  expect(attach).toMatchObject({ sessionId: session.id, nextSeq: notice.seq + 1 });
+  expect(attach.recovery).toBeUndefined();
+  expect(attach.recoveryBranch).toBeUndefined();
+
+  const [entry] = await test.db
+    .selectFrom('audit_events')
+    .select(['outcome', 'actor_user_id', 'metadata'])
+    .where('action', '=', 'sandbox.reset')
+    .where('target_id', '=', sandboxId)
+    .execute();
+  expect(entry).toMatchObject({
+    outcome: 'success',
+    actor_user_id: me.id,
+    metadata: { via: 'admin', sessionId: session.id },
+  });
+});
+
+it('refuses to reset while a session is stopping, and lets only admins reset', async () => {
+  const primary = await readySession(test.api);
+  const joined = await joinSession(primary);
+  const member = await account('member', home);
+  expect(
+    (await member.request('POST', adminSandboxActionPath(home, primary.sandboxId, 'reset'), {}))
+      .status,
+  ).toBe(403);
+  await test.api.json('POST', `/api/sessions/${joined.id}/stop`, {});
+  const busy = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, primary.sandboxId, 'reset'),
+    {},
+  );
+  expect(busy.status).toBe(409);
+  expect(await busy.json()).toMatchObject({ code: 'busy' });
+  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
+  expect(await auditActions(primary.sandboxId)).toContain('sandbox.reset:denied');
+});
+
+it('finishes a reset whose removal was interrupted: the job runs again and the sessions resume', async () => {
+  const { session, sandboxId } = await readySession(test.api);
+  // The first attempt dies while removing (a crash or a lost engine); the
+  // committed job runs again.
+  const remove = vi
+    .spyOn(test.provider, 'remove')
+    .mockRejectedValueOnce(new Error('connection reset during removal'));
+  const reset = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(reset.status).toBe(204);
+  const started = await waitFor(
+    async () => {
+      const row = await test.db
+        .selectFrom('sandboxes')
+        .select(['status', 'status_reason'])
+        .where('id', '=', sandboxId)
+        .executeTakeFirstOrThrow();
+      return row.status === 'starting' ? row : undefined;
+    },
+    'fresh sandbox after the retried removal',
+    30_000,
+  );
+  expect(started.status_reason).toBeNull();
+  expect(remove.mock.calls.filter(([, options]) => options.removeVolume).length).toBeGreaterThan(1);
+  remove.mockRestore();
+  const row = await test.db
+    .selectFrom('sessions')
+    .select('status')
+    .where('id', '=', session.id)
+    .executeTakeFirstOrThrow();
+  expect(['stopped', 'crashed', 'failed']).not.toContain(row.status);
+  expect(await auditActions(sandboxId)).toEqual(['sandbox.reset:success']);
+});
+
+it('fails the sandbox with a clear reason when its old workspace cannot be removed', async () => {
+  const { sandboxId } = await readySession(test.api);
+  const remove = vi
+    .spyOn(test.provider, 'remove')
+    .mockRejectedValue(new Error('volume is in use by another container'));
+  const reset = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(reset.status).toBe(204);
+  const failed = await waitFor(
+    async () => {
+      const row = await test.db
+        .selectFrom('sandboxes')
+        .select(['status', 'status_reason'])
+        .where('id', '=', sandboxId)
+        .executeTakeFirstOrThrow();
+      return row.status === 'failed' ? row : undefined;
+    },
+    'sandbox failed after the last removal attempt',
+    60_000,
+  );
+  remove.mockRestore();
+  expect(failed.status_reason).toContain('could not remove the old container and workspace');
+  expect(failed.status_reason).toContain('volume is in use by another container');
+});
+
+it('refuses to reset a sandbox whose sessions share one workspace', async () => {
+  const primary = await readySession(test.api);
+  await joinSession(primary);
+  const shared = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, primary.sandboxId, 'reset'),
+    {},
+  );
+  expect(shared.status).toBe(409);
+  expect(await shared.json()).toMatchObject({ code: 'shared_workspace' });
+  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
+  expect(await sandboxStatus(primary.sandboxId)).toEqual({ status: 'running' });
+  expect(await auditActions(primary.sandboxId)).toEqual(['sandbox.reset:denied']);
+});
+
+it('refuses to reset a suspended sandbox when restarting it would exceed a quota', async () => {
+  const { session, sandboxId, runner } = await readySession(test.api);
+  expect(
+    (await test.api.request('POST', adminSandboxActionPath(home, sandboxId, 'sleep'), {})).status,
+  ).toBe(204);
+  const command = await runner.nextCommand('sandbox.sleep');
+  await runner.emit(session.id, 3, [
+    { type: 'session.sleeping', payload: { commandId: command.commandId } },
+  ]);
+  const sandboxes = test.server.app.get(SandboxesService);
+  await waitFor(async () => {
+    await sandboxes.monitorTick();
+    const row = await sandboxStatus(sandboxId);
+    return row.status === 'sleeping' ? row : undefined;
+  }, 'sandbox asleep');
+  // One sandbox per user, and the owner's other session holds it.
+  await test.api.json('PUT', '/api/settings/policy-defaults', {
+    sandboxConcurrency: { perUser: 1 },
+  });
+  await readySession(test.api);
+  const capped = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(capped.status).toBe(429);
+  expect(await capped.json()).toMatchObject({ code: 'quota' });
+  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
+  expect(await sandboxStatus(sandboxId)).toEqual({ status: 'sleeping' });
+});
+
+it('queues a reset on its own job queue, which only servers that know resets claim', async () => {
+  const { sandboxId } = await readySession(test.api);
+  // Removal waits, so the reset job stays active while the queues are read.
+  let release: (() => void) | undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const remove = vi.spyOn(test.provider, 'remove').mockImplementation(async () => {
+    await held;
+  });
+  const reset = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(reset.status).toBe(204);
+  const { rows } = await sql<{ name: string; state: string }>`
+    select name, state from pgboss.job
+    where singleton_key = ${sandboxId} and name in ('sandbox.provision', 'sandbox.reset')
+      and state in ('created', 'retry', 'active')
+  `.execute(test.db);
+  // An older server consumes sandbox.provision only: nothing there to claim.
+  expect(rows.map((row) => row.name)).toEqual(['sandbox.reset']);
+  // The pending reset job keeps provisioning reconciliation from failing it.
+  await test.server.app.get(SandboxesService).monitorTick();
+  expect(await sandboxStatus(sandboxId)).toEqual({ status: 'provisioning' });
+  release?.();
+  remove.mockRestore();
+  await waitFor(async () => {
+    const row = await sandboxStatus(sandboxId);
+    return row.status === 'starting' ? row : undefined;
+  }, 'fresh sandbox starting');
+});
+
+it('does not leave a reset sandbox in provisioning when its reset job ended without running', async () => {
+  const { session, sandboxId } = await readySession(test.api);
+  // No server claims the job here (as if none knew resets), then it is failed.
+  const sandboxes = test.server.app.get(SandboxesService);
+  const handler = vi
+    .spyOn(sandboxes as unknown as { startAfterReset: () => Promise<void> }, 'startAfterReset')
+    .mockRejectedValue(new Error('not claimed'));
+  const reset = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(reset.status).toBe(204);
+  await sql`
+    update pgboss.job set state = 'failed', completed_on = clock_timestamp()
+    where name = 'sandbox.reset' and singleton_key = ${sandboxId}
+  `.execute(test.db);
+  await sandboxes.monitorTick();
+  const row = await test.db
+    .selectFrom('sandboxes')
+    .select(['status', 'status_reason'])
+    .where('id', '=', sandboxId)
+    .executeTakeFirstOrThrow();
+  handler.mockRestore();
+  expect(row.status).toBe('failed');
+  expect(row.status_reason).toContain('Provisioning job exhausted its attempts');
+  const ended = await test.db
+    .selectFrom('sessions')
+    .select('status')
+    .where('id', '=', session.id)
+    .executeTakeFirstOrThrow();
+  expect(ended.status).not.toBe('provisioning');
+});

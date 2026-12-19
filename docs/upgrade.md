@@ -50,6 +50,12 @@ replicas can serve during startup. Apply the same compatibility rule to
 persisted jobs and events. A release that cannot follow this rule must
 document a maintenance window and upgrade with all old servers stopped.
 
+Sandbox resets (docs/protocol.md, "Admin sandboxes") run as `sandbox.reset`
+jobs, which only servers that know resets claim. While an older replica is
+still serving, its provisioning check does not see that job and can mark a
+sandbox in the middle of a reset as failed: nothing stale is reused, but the
+reset does not finish. Reset such a sandbox again once the rollout is done.
+
 For a deployed replica set, keep the same Postgres, Redis event bus, shared
 blob store, and installation identity. Replace one replica at a time in the
 load balancer. Let it pass readiness and verify runner connections before

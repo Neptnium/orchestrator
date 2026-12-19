@@ -5,7 +5,12 @@ import {
 } from '@app/protocol';
 import type { FixtureContribution } from '../contracts.ts';
 import { error, json, noContent } from '../responses.ts';
-import { adminSandboxList, adminSandboxRows, adminSandboxSamples } from './data.ts';
+import {
+  adminSandboxList,
+  adminSandboxRows,
+  adminSandboxSamples,
+  unpushedSandboxIds,
+} from './data.ts';
 
 declare module '../contracts.ts' {
   interface MockApiOptions {
@@ -15,10 +20,12 @@ declare module '../contracts.ts' {
     adminSandboxesUnreachable?: boolean;
     /** A server state: `forbidden` (not an admin), `error` (the list fails). */
     adminSandboxesState?: 'forbidden' | 'error';
+    /** Sandboxes with unpushed changes, for `changesFor`; the long backfill by default. */
+    adminSandboxUnpushed?: readonly string[];
   }
 }
 
-const ACTION_PATH = /^\/api\/organizations\/[^/]+\/sandboxes\/[^/]+\/(sleep|wake|stop)$/;
+const ACTION_PATH = /^\/api\/organizations\/[^/]+\/sandboxes\/[^/]+\/(sleep|wake|stop|reset)$/;
 
 export default {
   samples: adminSandboxSamples,
@@ -44,9 +51,14 @@ export default {
         const admin = me?.admin === true;
         const organizationId =
           parsed.data.organizationId ?? (admin ? undefined : me?.currentOrganization?.id);
-        const rows = (options.adminSandboxRows ?? adminSandboxRows).filter(
-          (row) => organizationId === undefined || row.organization?.id === organizationId,
-        );
+        const asked = new Set(parsed.data.changesFor ?? []);
+        const unpushed = new Set(options.adminSandboxUnpushed ?? unpushedSandboxIds);
+        const rows = (options.adminSandboxRows ?? adminSandboxRows)
+          .filter((row) => organizationId === undefined || row.organization?.id === organizationId)
+          .map((row) => ({
+            ...row,
+            ...(asked.has(row.sandboxId) ? { unpushedChanges: unpushed.has(row.sandboxId) } : {}),
+          }));
         return json(
           200,
           adminSandboxList(

@@ -19,6 +19,7 @@ import { IconButton } from '../../ui/IconButton';
 import { Menu } from '../../ui/Menu';
 import { Modal } from '../../ui/Modal';
 import { SegmentedControl } from '../../ui/SegmentedControl';
+import { TextField } from '../../ui/TextField';
 import { Spinner } from '../../ui/Spinner';
 import { useShellLayout } from '../../shell/layout';
 import { meQuery } from '../auth/queries';
@@ -140,7 +141,14 @@ function SandboxesContent({
   const { isMobile } = useShellLayout();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const [confirming, setConfirming] = useState<AdminSandboxAction | null>(null);
+  const [confirming, setConfirming] = useState<{
+    action: AdminSandboxAction;
+    rows: AdminSandboxRow[];
+  } | null>(null);
+  const resetOne = (row: AdminSandboxRow) => {
+    setOutcome(null);
+    setConfirming({ action: 'reset', rows: [row] });
+  };
   const [outcome, setOutcome] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
   const rows = useMemo(() => list?.rows ?? [], [list]);
 
@@ -186,6 +194,9 @@ function SandboxesContent({
             onSelect={() => {
               setSelected((current) => toggle(current, row.sandboxId));
             }}
+            onReset={() => {
+              resetOne(row);
+            }}
           />
         ))}
       </ul>
@@ -208,6 +219,7 @@ function SandboxesContent({
         onExpand={(id) => {
           setExpanded((current) => toggle(current, id));
         }}
+        onReset={resetOne}
       />
     );
   }
@@ -234,14 +246,17 @@ function SandboxesContent({
           chosen={chosen}
           onAction={(action) => {
             setOutcome(null);
-            setConfirming(action);
+            setConfirming({
+              action,
+              rows: chosen.filter((row) => allowedActions(row).includes(action)),
+            });
           }}
         />
       )}
       {confirming !== null && (
         <ConfirmAction
-          action={confirming}
-          rows={chosen.filter((row) => allowedActions(row).includes(confirming))}
+          action={confirming.action}
+          rows={confirming.rows}
           onClose={() => {
             setConfirming(null);
           }}
@@ -368,6 +383,8 @@ interface TableProps {
   onSelect: (id: string) => void;
   onSelectAll: (all: boolean) => void;
   onExpand: (id: string) => void;
+  /** Opens the reset confirmation for one row. */
+  onReset: (row: AdminSandboxRow) => void;
 }
 
 function SandboxTable({
@@ -380,6 +397,7 @@ function SandboxTable({
   onSelect,
   onSelectAll,
   onExpand,
+  onReset,
 }: TableProps) {
   const all = rows.length > 0 && rows.every((row) => selected.has(row.sandboxId));
   const columns = [
@@ -480,7 +498,7 @@ function SandboxTable({
                 {open && (
                   <tr className="border-b border-line bg-hover">
                     <td colSpan={columns.length + 2} className="px-3 pt-1 pb-3">
-                      <Details row={row} />
+                      <Details row={row} onReset={onReset} />
                     </td>
                   </tr>
                 )}
@@ -592,7 +610,13 @@ function UsageCell({ row, now }: { row: AdminSandboxRow; now: number }) {
   );
 }
 
-function Details({ row }: { row: AdminSandboxRow }) {
+function Details({
+  row,
+  onReset,
+}: {
+  row: AdminSandboxRow;
+  onReset: (row: AdminSandboxRow) => void;
+}) {
   const cards = [
     {
       label: 'Isolation',
@@ -613,17 +637,33 @@ function Details({ row }: { row: AdminSandboxRow }) {
     },
   ];
   return (
-    <ul className="m-0 grid list-none grid-cols-4 gap-3 p-0 mobile:grid-cols-1">
-      {cards.map((card) => (
-        <Card as="li" key={card.label} className="flex min-w-0 flex-col gap-0.5 px-3 py-2.5">
-          <span className="text-meta text-ink-3">{card.label}</span>
-          <span className="truncate text-secondary text-ink" title={card.value}>
-            {card.value}{' '}
-            {card.meta !== undefined && <span className="text-ink-3">{card.meta}</span>}
-          </span>
-        </Card>
-      ))}
-    </ul>
+    <div className="flex flex-col gap-3">
+      <ul className="m-0 grid list-none grid-cols-4 gap-3 p-0 mobile:grid-cols-1">
+        {cards.map((card) => (
+          <Card as="li" key={card.label} className="flex min-w-0 flex-col gap-0.5 px-3 py-2.5">
+            <span className="text-meta text-ink-3">{card.label}</span>
+            <span className="truncate text-secondary text-ink" title={card.value}>
+              {card.value}{' '}
+              {card.meta !== undefined && <span className="text-ink-3">{card.meta}</span>}
+            </span>
+          </Card>
+        ))}
+      </ul>
+      {allowedActions(row).includes('reset') && (
+        <div className="flex justify-end">
+          <Button
+            size="sm"
+            icon="refresh"
+            aria-label={`Reset ${rowName(row)} to a clean image`}
+            onClick={() => {
+              onReset(row);
+            }}
+          >
+            Reset to clean image
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -633,12 +673,14 @@ function SandboxCard({
   showOrganization,
   selected,
   onSelect,
+  onReset,
 }: {
   row: AdminSandboxRow;
   now: number;
   showOrganization: boolean;
   selected: boolean;
   onSelect: () => void;
+  onReset: () => void;
 }) {
   const name = rowName(row);
   const checkbox = useId();
@@ -694,6 +736,16 @@ function SandboxCard({
         <dt className="text-ink-3">Secrets</dt>
         <dd className="m-0">Injected: {String(row.injectedSecrets)}</dd>
       </dl>
+      {allowedActions(row).includes('reset') && (
+        <Button
+          icon="refresh"
+          touchTarget
+          aria-label={`Reset ${name} to a clean image`}
+          onClick={onReset}
+        >
+          Reset to clean image
+        </Button>
+      )}
     </Card>
   );
 }
@@ -710,15 +762,15 @@ function Footer({
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
       <p className="m-0 max-w-prose text-secondary text-ink-3">
-        A suspended sandbox keeps its workspace and wakes on the next prompt. Egress follows the
-        server&rsquo;s egress mode.
+        Reset any sandbox to a clean image: its sessions start again on a fresh clone. A suspended
+        sandbox keeps its workspace and wakes on the next prompt.
         {chosen.length > 0 && ` ${String(chosen.length)} selected.`}
       </p>
       <div className="flex flex-wrap gap-2">
-        {(['sleep', 'wake', 'stop'] as const).map((action) => (
+        {(['sleep', 'wake', 'stop', 'reset'] as const).map((action) => (
           <Button
             key={action}
-            variant={action === 'stop' ? 'destructive' : 'secondary'}
+            variant={action === 'stop' || action === 'reset' ? 'destructive' : 'secondary'}
             touchTarget
             disabled={count(action) === 0}
             onClick={() => {
@@ -748,6 +800,33 @@ function ConfirmAction({
   // The rows as they were when the dialog opened: a refresh while the
   // action runs may move or drop rows from the list.
   const [submitted] = useState(rows);
+  const reset = action === 'reset';
+  // What the server knows of unpushed work, asked afresh each time the
+  // dialog opens: a turn may have reported changes since the last check.
+  const [opening] = useState(() => (resetChecks += 1));
+  const changes = useQuery({
+    queryKey: [
+      ...adminSandboxesKeys.all,
+      'changes',
+      opening,
+      submitted.map((row) => row.sandboxId),
+    ] as const,
+    queryFn: ({ signal }) =>
+      fetchAdminSandboxes(
+        { state: 'all', changesFor: submitted.map((row) => row.sandboxId) },
+        signal,
+      ),
+    enabled: reset,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+  const unpushed = new Map(
+    (changes.data?.rows ?? []).map((row) => [row.sandboxId, row.unpushedChanges]),
+  );
+  const needsTyping =
+    reset && (changes.isError || submitted.some((row) => unpushed.get(row.sandboxId) === true));
+  const [typed, setTyped] = useState('');
+  const confirmed = !needsTyping || typed.trim().toLowerCase() === RESET_WORD;
   const run = useMutation({
     mutationFn: async (targets: readonly AdminSandboxRow[]) => {
       const failures: string[] = [];
@@ -791,24 +870,50 @@ function ConfirmAction({
             ? 'Each sandbox finishes its current work first; a busy one is refused and keeps running. Its workspace is kept.'
             : action === 'wake'
               ? 'Each sandbox starts again on its workspace within a few seconds, within the quotas.'
-              : 'Every session on these sandboxes stops, and their sandboxes end. The sessions can be resumed later.'}{' '}
+              : action === 'reset'
+                ? 'Each sandbox’s container and workspace are removed, and a fresh sandbox starts from its image for the same sessions. They clone their repository again and resume on the next prompt; the conversation history is kept. Uncommitted and unpushed work in the sandbox is lost, and queued prompts are cancelled.'
+                : 'Every session on these sandboxes stops, and their sandboxes end. The sessions can be resumed later.'}{' '}
           The action is recorded in the audit log.
         </p>
         <ul className="m-0 flex max-h-40 list-none flex-col gap-1 overflow-y-auto p-0 text-secondary">
           {submitted.map((row) => (
-            <li key={row.sandboxId} className="truncate">
-              {rowName(row)}
+            <li key={row.sandboxId} className="flex min-w-0 items-baseline justify-between gap-3">
+              <span className="truncate">{rowName(row)}</span>
+              {reset && <ChangesHint state={changesState(changes, unpushed, row.sandboxId)} />}
             </li>
           ))}
         </ul>
+        {reset && (
+          <p className="m-0 text-meta text-ink-3">
+            Only changes reported at the end of an agent turn are known; edits made otherwise are
+            not.
+          </p>
+        )}
+        {needsTyping && (
+          <TextField
+            label={`Type ${RESET_WORD} to confirm`}
+            hint={
+              changes.isError
+                ? 'The server could not tell whether these sandboxes hold unpushed work.'
+                : 'Some of these sandboxes hold changes that were not pushed.'
+            }
+            value={typed}
+            autoComplete="off"
+            onChange={(event) => {
+              setTyped(event.target.value);
+            }}
+          />
+        )}
         <div className="flex justify-end gap-2">
           <Button variant="secondary" touchTarget disabled={run.isPending} onClick={onClose}>
             Cancel
           </Button>
           <Button
-            variant={action === 'stop' ? 'destructive' : 'primary'}
+            variant={action === 'stop' || reset ? 'destructive' : 'primary'}
             touchTarget
-            disabled={run.isPending || submitted.length === 0}
+            disabled={
+              run.isPending || submitted.length === 0 || !confirmed || (reset && changes.isPending)
+            }
             onClick={() => {
               run.mutate(submitted);
             }}
@@ -818,5 +923,52 @@ function ConfirmAction({
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** Number of reset confirmations opened: each one checks unpushed work again. */
+let resetChecks = 0;
+
+/** The word typed to confirm a reset that loses reported work. */
+const RESET_WORD = 'reset';
+
+type ChangesState = 'checking' | 'unpushed' | 'clean' | 'unknown';
+
+/**
+ * What the reset dialog knows of one sandbox's unpushed work.
+ *
+ * @param changes - The dialog's query: whether it is still loading or failed.
+ * @param unpushed - Flags by sandbox id.
+ * @param sandboxId - The sandbox.
+ * @returns The state to show.
+ */
+function changesState(
+  changes: { isPending: boolean; isError: boolean },
+  unpushed: ReadonlyMap<string, boolean | undefined>,
+  sandboxId: string,
+): ChangesState {
+  if (changes.isPending) return 'checking';
+  const flag = unpushed.get(sandboxId);
+  if (changes.isError || flag === undefined) return 'unknown';
+  return flag ? 'unpushed' : 'clean';
+}
+
+const CHANGES_TEXT: Record<ChangesState, string> = {
+  checking: 'Checking…',
+  unpushed: 'Unpushed changes',
+  clean: 'No unpushed changes reported',
+  unknown: 'Changes unknown',
+};
+
+function ChangesHint({ state }: { state: ChangesState }) {
+  return (
+    <span
+      className={cx(
+        'shrink-0 text-meta',
+        state === 'unpushed' || state === 'unknown' ? 'text-orange' : 'text-ink-3',
+      )}
+    >
+      {CHANGES_TEXT[state]}
+    </span>
   );
 }

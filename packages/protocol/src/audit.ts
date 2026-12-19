@@ -192,6 +192,7 @@ export const AUDIT_ACTIONS = [
   'sandbox.wake',
   'sandbox.sleep',
   'sandbox.stop',
+  'sandbox.reset',
   ...GIT_TOKEN_AUDIT_ACTIONS,
   'sandbox.resources.request',
   'sandbox.resources.decide',
