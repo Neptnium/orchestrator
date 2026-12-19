@@ -790,6 +790,7 @@ describe('composer on a session page', () => {
     const row = () => queueStrip()!.querySelectorAll('li')[2]!;
     const cancel = () => row().querySelector<HTMLButtonElement>('button')!;
     expect(row().textContent).toContain('Sending…');
+    expect(row().textContent).not.toContain('Queued');
     expect(cancel().disabled).toBe(true);
     expect(cancel().title).toBe('It can be cancelled once the agent has queued it');
 
@@ -800,6 +801,7 @@ describe('composer on a session page', () => {
       }),
     );
     await waitFor(() => !cancel().disabled);
+    expect(row().textContent).toContain('Queued');
     expect(row().textContent).not.toContain('Sending…');
     expect(status?.textContent).toBe('Message queued.');
     click(cancel());
@@ -838,9 +840,7 @@ describe('composer on a session page', () => {
     first.streams[0]!.emit(echoed);
     await settle();
     // Echoed but not started: still queued, not in the conversation.
-    expect(
-      queueStrip()?.querySelector('button[aria-label^="Cancel queued message"]:enabled'),
-    ).not.toBeNull();
+    expect(queueStrip()?.textContent).toContain('Queued');
     expect(document.body.textContent.split('Note aussi le débit').length).toBe(2);
 
     // Reload: the queue comes back from the events alone.
@@ -849,6 +849,7 @@ describe('composer on a session page', () => {
     streams[id] = { ...streams[id]!, events: [...streams[id]!.events, echoed] };
     const second = await renderApp({ route: `/sessions/${id}`, streams });
     await waitFor(() => queueStrip()?.getAttribute('aria-label') === '1 queued message');
+    expect(queueStrip()?.textContent).toContain('Queued');
     expect(hasText('Waiting for your answer')).toBe(true);
     expect(document.body.textContent.split('Note aussi le débit').length).toBe(2);
 

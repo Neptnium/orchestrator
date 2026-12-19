@@ -267,6 +267,7 @@ export function QueueStrip({
                   )}
                 </>
               )}
+              {!busy && !sending && <span className="v2-sr-only">Queued</span>}
             </li>
           );
         })}
