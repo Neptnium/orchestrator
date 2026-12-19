@@ -640,7 +640,9 @@ describe('with a key', () => {
             .map(([method]) => ({ method: method.toUpperCase(), path: layer.route?.path ?? '' })),
     );
     const gets = routes.filter((route) => route.method === 'GET' && route.path.startsWith('/api'));
+    const recoveryRoute = '/api/sessions/:id/agent-recovery/:turnId';
     expect(gets.map((route) => route.path)).toContain('/api/projects/:id/environment');
+    expect(gets.map((route) => route.path)).toContain(recoveryRoute);
     expect(gets.length).toBeGreaterThan(15);
 
     const idFor = (path: string): string => {
@@ -669,6 +671,7 @@ describe('with a key', () => {
       kind: () => 'Users',
       resourceId: () => randomUUID(),
       sessionId: () => session.id,
+      turnId: () => 'no-auth-failure',
       attachmentId: () => randomUUID(),
       exportId: () => randomUUID(),
       seq: () => String(seq),
@@ -689,6 +692,7 @@ describe('with a key', () => {
         signal: controller.signal,
       });
       if (
+        route.path === recoveryRoute ||
         url.startsWith('/api/automations') ||
         url.startsWith('/api/artifacts') ||
         url.startsWith(webhookPath) ||
