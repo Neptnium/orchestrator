@@ -226,7 +226,11 @@ function toItem(row: TaskSyncItemRow): TaskSyncItem {
   };
 }
 
-/** Delay before the next try of a failed write-back: doubling minutes, capped at an hour. */
+/**
+ * Delay before the next try of a failed write-back: doubling minutes, capped at an hour.
+ * @param attempts - Failed tries so far.
+ * @returns The delay in milliseconds.
+ */
 function backoff(attempts: number): number {
   return Math.min(MAX_BACKOFF_MS, 60_000 * 2 ** Math.min(attempts, 10));
 }
@@ -590,6 +594,10 @@ export class TaskSyncService {
   /**
    * Records `issue.opened` or `issue.labeled` from an issue read again from
    * GitHub; a label the issue no longer carries records nothing.
+   * @param projectId - Project linked to the repository.
+   * @param reference - GitHub issue reference (`number:id`).
+   * @param action - The delivery's action.
+   * @param label - The label of a `labeled` delivery, or null.
    */
   private async recordGitHubIssue(
     projectId: string,
@@ -627,7 +635,10 @@ export class TaskSyncService {
     );
   }
 
-  /** Polls the rules whose time came, leasing each until its next poll. */
+  /**
+   * Polls the rules whose time came, leasing each until its next poll.
+   * @param signal - Ends the pass when the server stops.
+   */
   private async pollDueRules(signal: AbortSignal): Promise<void> {
     const rules = await this.db
       .updateTable('task_sync_rules')
@@ -653,7 +664,11 @@ export class TaskSyncService {
     }
   }
 
-  /** Lists a rule's issues and takes in the new ones. */
+  /**
+   * Lists a rule's issues and takes in the new ones.
+   * @param rule - The leased rule.
+   * @param signal - Ends the poll when the server stops.
+   */
   private async pollRule(rule: TaskSyncRuleRow, signal: AbortSignal): Promise<void> {
     const link = await this.trackerOf(rule.project_id);
     if (link === null) {
@@ -766,7 +781,10 @@ export class TaskSyncService {
       .execute();
   }
 
-  /** Creates the session of a queued issue, through the usual session creation. */
+  /**
+   * Creates the session of a queued issue, through the usual session creation.
+   * @param item - The leased synced issue.
+   */
   private async launch(item: TaskSyncItemRow): Promise<void> {
     const rule = await this.db
       .selectFrom('task_sync_rules')
@@ -870,7 +888,10 @@ export class TaskSyncService {
     }
   }
 
-  /** Follows started issues: the start comment, the pull request, the merge. */
+  /**
+   * Follows started issues: the start comment, the pull request, the merge.
+   * @param signal - Ends the pass when the server stops.
+   */
   private async followStarted(signal: AbortSignal): Promise<void> {
     const items = await this.lease(
       (eb) =>
@@ -998,7 +1019,11 @@ export class TaskSyncService {
       .execute();
   }
 
-  /** The project's tracker row and the project fields its provider needs. */
+  /**
+   * The project's tracker row and the project fields its provider needs.
+   * @param projectId - Project id.
+   * @returns The link, or null when the project has none.
+   */
   private async trackerOf(projectId: string): Promise<{
     tracker: ProjectIssueTrackerRow;
     project: { repo_url: string; organization_id: string };

@@ -159,6 +159,7 @@ export default defineConfig({
           { text: 'Orchestrator', link: '/docs/orchestrator.html' },
           { text: 'Project memory', link: '/docs/memory.html' },
           { text: 'Issue trackers', link: '/docs/issue-trackers.html' },
+          { text: 'Task Sync', link: '/docs/task-sync.html' },
           { text: 'Chat notifications', link: '/docs/chat-notifications.html' },
         ],
       },

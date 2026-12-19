@@ -410,7 +410,7 @@ it('Jira lists by label in a quoted JQL value, refuses other labels, and transit
   });
   const [issue] = await tracker.listLabeled!('agent', signal);
   expect(issue).toMatchObject({ id: '10', key: 'OPS-10', labels: ['agent'], assignees: ['Ada'] });
-  const body = JSON.parse(String(fetch.mock.calls[0]![1]!.body)) as { jql: string };
+  const body = JSON.parse(fetch.mock.calls[0]![1]!.body as string) as { jql: string };
   expect(body.jql).toBe(
     'project = "OPS" AND labels = "agent" AND statusCategory != Done ORDER BY updated DESC',
   );
@@ -430,7 +430,7 @@ it('Jira lists by label in a quoted JQL value, refuses other labels, and transit
     )
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   await tracker.closeIssue!('10', null, signal);
-  expect(JSON.parse(String(fetch.mock.calls[2]![1]!.body))).toEqual({ transition: { id: '31' } });
+  expect(JSON.parse(fetch.mock.calls[2]![1]!.body as string)).toEqual({ transition: { id: '31' } });
 });
 
 it('Linear lists by label as a GraphQL variable and moves an issue to the named state', async () => {
@@ -474,14 +474,14 @@ it('Linear lists by label as a GraphQL variable and moves an issue to the named 
   const tracker = linearIssues({ teamId: TEAM_ID, token: 'fixture-linear-credential' });
   const issues = await tracker.listLabeled!('agent"}', signal);
   expect(issues).toMatchObject([{ key: 'ENG-1', body: 'Do it', labels: ['Agent'], assignees: [] }]);
-  const listed = JSON.parse(String(fetch.mock.calls[0]![1]!.body)) as {
+  const listed = JSON.parse(fetch.mock.calls[0]![1]!.body as string) as {
     query: string;
     variables: { filter: { labels: unknown } };
   };
   expect(listed.query).not.toContain('agent');
   expect(listed.variables.filter.labels).toEqual({ name: { eqIgnoreCase: 'agent"}' } });
   await tracker.closeIssue!(ISSUE_ID, 'shipped', signal);
-  const update = JSON.parse(String(fetch.mock.calls[2]![1]!.body)) as {
+  const update = JSON.parse(fetch.mock.calls[2]![1]!.body as string) as {
     variables: { input: { stateId: string } };
   };
   expect(update.variables.input.stateId).toBe(ISSUE_ID);

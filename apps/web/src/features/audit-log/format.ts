@@ -65,6 +65,9 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'automation.create': 'Automation created',
   'automation.update': 'Automation changed',
   'automation.delete': 'Automation deleted',
+  'task_sync.rule_create': 'Task Sync rule created',
+  'task_sync.rule_update': 'Task Sync rule changed',
+  'task_sync.rule_delete': 'Task Sync rule deleted',
   'runner.token_refused': 'Runner token refused',
   'attachment.delete': 'Attachment deleted',
   'budget.update': 'Budget or quota updated',
@@ -286,7 +289,15 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
   },
   {
     label: 'Automations',
-    actions: ['automation.create', 'automation.update', 'automation.delete', 'automation.run'],
+    actions: [
+      'automation.create',
+      'automation.update',
+      'automation.delete',
+      'automation.run',
+      'task_sync.rule_create',
+      'task_sync.rule_update',
+      'task_sync.rule_delete',
+    ],
   },
   {
     label: 'Organization',

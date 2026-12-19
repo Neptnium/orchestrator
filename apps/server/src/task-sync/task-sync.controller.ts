@@ -100,9 +100,7 @@ export class TaskSyncController {
     const projectId = parseInput(IdSchema, id);
     const rule = parseInput(IdSchema, ruleId);
     const input = parseInput(UpdateTaskSyncRuleSchema, body);
-    const fields = Object.entries(input)
-      .filter(([, value]) => value !== undefined)
-      .map(([field]) => field);
+    const fields = Object.keys(input);
     return this.audit.audited(
       {
         action: 'task_sync.rule_update',

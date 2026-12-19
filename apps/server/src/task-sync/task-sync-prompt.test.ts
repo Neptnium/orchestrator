@@ -58,6 +58,7 @@ describe('taskSyncPrompt', () => {
     });
     expect(prompt.split('\n')[0]).toBe('Do line one {{unknown}}');
     expect(prompt).toContain('> a\n> bc');
+    // eslint-disable-next-line no-control-regex
     expect(prompt).not.toMatch(/[\u0000\u0007\u202e\r]/);
   });
 
