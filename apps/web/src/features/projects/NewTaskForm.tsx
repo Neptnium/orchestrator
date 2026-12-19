@@ -2,7 +2,9 @@ import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
   modelProvider,
   CreateSessionRequestSchema,
+  MAX_PROMPT_LENGTH,
   MAX_SESSION_TITLE_LENGTH,
+  PromptRequestSchema,
   sessionSlug,
   workerBranchName,
   type CreateSessionRequest,
@@ -23,19 +25,60 @@ import { useId, useState, type RefObject, type SubmitEvent } from 'react';
 import { errorMessage } from '../../lib/http';
 import { meQuery } from '../auth/queries';
 import { Button } from '../../ui/Button';
-import { TextField } from '../../ui/TextField';
+import { Textarea } from '../../ui/Textarea';
 import { IssuePicker } from '../issue-trackers/IssuePicker';
 import { createProjectSession } from './api';
 import { upsertActiveSession } from './project-stream';
 import { ProjectAvatar } from './ProjectAvatar';
 import { projectKeys, scopeSessionsQuery } from './queries';
+import { sendPrompt } from '../session/api';
 import { driversQuery } from '../session/queries';
 import { agentChoices } from '../session/composer/catalog';
 import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
 import { useProjectStreamHub } from './use-project-stream';
 
+/** A task to create: the session, and the first prompt to send to it (none for an issue). */
+export interface NewProjectTask {
+  /** The session to create. */
+  request: CreateSessionRequest;
+  /** What the agent should do, sent as the first prompt; null when the server sends one. */
+  prompt: string | null;
+}
+
 /** The creation of a worker in a project, see {@link useCreateProjectTask}. */
-export type CreateProjectTaskMutation = UseMutationResult<CreatedTask, Error, CreateSessionRequest>;
+export type CreateProjectTaskMutation = UseMutationResult<CreatedTask, Error, NewProjectTask>;
+
+/**
+ * The task was created but its first prompt was not: the form keeps the text
+ * and offers to open the task instead of creating it again.
+ */
+export class TaskPromptNotSent extends Error {
+  /**
+   * Records the created task and why its prompt was refused.
+   * @param session - The created task.
+   * @param cause - Why the prompt was refused.
+   */
+  constructor(
+    readonly session: SessionDetail,
+    cause: unknown,
+  ) {
+    super(`The task was created, but its instructions were not sent: ${errorMessage(cause)}`);
+  }
+}
+
+/**
+ * Names a task after what it should do: the first non-empty line, on one
+ * line, cut to the title's maximum length.
+ * @param text - What the agent should do.
+ * @returns The title; empty for blank text.
+ */
+export function taskTitle(text: string): string {
+  const line = (text.split('\n').find((part) => part.trim() !== '') ?? '').replace(/\s+/g, ' ');
+  const title = line.trim();
+  return title.length > MAX_SESSION_TITLE_LENGTH
+    ? `${title.slice(0, MAX_SESSION_TITLE_LENGTH - 1)}…`
+    : title;
+}
 
 /** What a task creation resolves to: the new session, and the stream mark when it started. */
 export interface CreatedTask {
@@ -46,9 +89,12 @@ export interface CreatedTask {
 }
 
 /**
- * Creates a worker in a project (`POST /api/sessions`): on success the new
- * session shows in the project's list at once, `onCreated` runs and its page
- * opens. Held by the dialog, so it can refuse to close while the request runs.
+ * Creates a worker in a project (`POST /api/sessions`), then sends what it
+ * should do as its first prompt (`POST /api/sessions/:id/prompts`, as the
+ * project-less chat does): on success the new session shows in the project's
+ * list at once, `onCreated` runs and its page opens. Held by the dialog, so
+ * it can refuse to close while the request runs. A refused prompt fails with
+ * {@link TaskPromptNotSent}, after the session is listed.
  *
  * @param projectId - The project.
  * @param onCreated - Closes the dialog.
@@ -61,21 +107,32 @@ export function useCreateProjectTask(
   const queryClient = useQueryClient();
   const hub = useProjectStreamHub();
   const navigate = useNavigate();
+  const remember = (detail: SessionDetail, since: number) => {
+    const { sandbox: _sandbox, sandboxSharing: _sandboxSharing, ...summary } = detail;
+    // A snapshot newer than the request that lacks it: the stream sends it.
+    hub.applySession(summary, since);
+    // The sidebar polls this list on the session page it opens next.
+    queryClient.setQueryData<readonly SessionSummary[]>(projectKeys.sessions(projectId), (list) =>
+      list === undefined ? list : upsertActiveSession(list, summary),
+    );
+    void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) });
+  };
   return useMutation({
-    mutationFn: async (request: CreateSessionRequest): Promise<CreatedTask> => {
+    mutationFn: async ({ request, prompt }: NewProjectTask): Promise<CreatedTask> => {
       const since = hub.mark();
-      return { detail: await createProjectSession(request), since };
+      const detail = await createProjectSession(request);
+      if (prompt !== null) {
+        try {
+          await sendPrompt(detail.id, prompt);
+        } catch (error) {
+          remember(detail, since);
+          throw new TaskPromptNotSent(detail, error);
+        }
+      }
+      return { detail, since };
     },
     onSuccess: async ({ detail, since }) => {
-      const { sandbox: _sandbox, sandboxSharing: _sandboxSharing, ...summary } = detail;
-      // A snapshot newer than the request that lacks it: the stream sends it.
-      hub.applySession(summary, since);
-      // The sidebar polls this list on the session page it opens next.
-      queryClient.setQueryData<readonly SessionSummary[]>(
-        projectKeys.sessions(projectId),
-        (list) => (list === undefined ? list : upsertActiveSession(list, summary)),
-      );
-      void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) });
+      remember(detail, since);
       onCreated();
       await navigate({ to: '/sessions/$sessionId', params: { sessionId: detail.id } });
     },
@@ -86,8 +143,8 @@ export function useCreateProjectTask(
 export interface NewTaskFormProps {
   /** Project the worker belongs to. */
   project: Project;
-  /** Receives the title input, the dialog's first focus. */
-  titleRef: RefObject<HTMLInputElement | null>;
+  /** Receives the task field, the dialog's first focus. */
+  titleRef: RefObject<HTMLTextAreaElement | null>;
   /** The creation, held by the dialog ({@link useCreateProjectTask}). */
   mutation: CreateProjectTaskMutation;
   /** Called by the Cancel button. */
@@ -95,16 +152,20 @@ export interface NewTaskFormProps {
 }
 
 /**
- * The form of the "+ Task" dialog: what the worker should do (its title; its
- * name and branch are derived from it) and the agent. Validated with
- * `CreateSessionRequestSchema`; the new session shows in the project's list
- * at once and its page opens.
+ * The form of the "+ Task" dialog: what the worker should do (sent as its
+ * first prompt; its title, name and branch come from the first line; from an
+ * issue, the text is only the title and the server sends the issue) and the
+ * agent, among the connected ones. Validated with `CreateSessionRequestSchema`
+ * and `PromptRequestSchema`; the new session shows in the project's list at
+ * once and its page opens.
  *
  * @param props - Project, title ref, the creation and the cancel handler.
  * @returns The form.
  */
 export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFormProps) {
-  const [title, setTitle] = useState('');
+  const [text, setText] = useState('');
+  const navigate = useNavigate();
+  const fieldId = useId();
   const [shareWith, setShareWith] = useState('');
   const me = useQuery(meQuery()).data;
   const sessions = useQuery(scopeSessionsQuery(project.id)).data ?? [];
@@ -126,7 +187,10 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
   const [titleError, setTitleError] = useState<string | null>(null);
   const drivers = useQuery(driversQuery(project.id, accountId));
   const agentLabelId = useId();
+  // From an issue the text names the task and the server sends the issue.
+  const title = issue === null ? taskTitle(text) : text.trim();
   const slug = sessionSlug(title);
+  const unsent = mutation.error instanceof TaskPromptNotSent ? mutation.error : null;
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -143,23 +207,31 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
       issue: issue?.selection,
       shareSandboxWithSessionId: shareWith === '' ? undefined : shareWith,
     });
-    if (!parsed.success || title.trim() === '') {
-      setTitleError(`Describe the task (up to ${MAX_SESSION_TITLE_LENGTH} characters).`);
+    const prompt = PromptRequestSchema.safeParse({ text });
+    if (!parsed.success || title === '' || (issue === null && !prompt.success)) {
+      setTitleError(
+        issue === null
+          ? `Describe the task (up to ${String(MAX_PROMPT_LENGTH)} characters).`
+          : `Name the task (up to ${String(MAX_SESSION_TITLE_LENGTH)} characters).`,
+      );
       return;
     }
     setTitleError(null);
     const { name, title: validTitle, projectId, role } = parsed.data;
     mutation.mutate({
-      name,
-      title: validTitle,
-      projectId,
-      role,
-      ...choice,
-      ...(accountId === undefined ? {} : { accountId }),
-      ...(issue === null ? {} : { issue: issue.selection }),
-      ...(parsed.data.shareSandboxWithSessionId === undefined
-        ? {}
-        : { shareSandboxWithSessionId: parsed.data.shareSandboxWithSessionId }),
+      request: {
+        name,
+        title: validTitle,
+        projectId,
+        role,
+        ...choice,
+        ...(accountId === undefined ? {} : { accountId }),
+        ...(issue === null ? {} : { issue: issue.selection }),
+        ...(parsed.data.shareSandboxWithSessionId === undefined
+          ? {}
+          : { shareSandboxWithSessionId: parsed.data.shareSandboxWithSessionId }),
+      },
+      prompt: issue === null && prompt.success ? prompt.data.text : null,
     });
   };
 
@@ -175,7 +247,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
         disabled={mutation.isPending}
         onSelect={(selection, summary) => {
           setIssue({ selection, summary });
-          setTitle(summary.title.slice(0, MAX_SESSION_TITLE_LENGTH));
+          setText(summary.title.slice(0, MAX_SESSION_TITLE_LENGTH));
           setTitleError(null);
           titleRef.current?.focus();
         }}
@@ -184,25 +256,36 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
           titleRef.current?.focus();
         }}
       />
-      <TextField
-        ref={titleRef}
-        label="Task"
-        required
-        maxLength={MAX_SESSION_TITLE_LENGTH}
-        autoComplete="off"
-        placeholder="What should the agent do?"
-        value={title}
-        error={titleError}
-        hint={
-          title.trim() === ''
-            ? 'Its branch is named after it.'
-            : `Branch ${workerBranchName(project.branchPrefix, slug)}, from ${project.defaultBranch}.`
-        }
-        onChange={(event) => {
-          setTitle(event.target.value);
-        }}
-        className="[&_input]:h-10"
-      />
+      <div className="flex flex-col gap-1.5">
+        <Textarea
+          ref={titleRef}
+          id={fieldId}
+          label="Task"
+          required
+          rows={3}
+          maxLength={issue === null ? MAX_PROMPT_LENGTH : MAX_SESSION_TITLE_LENGTH}
+          autoComplete="off"
+          placeholder="What should the agent do?"
+          value={text}
+          aria-invalid={titleError === null ? undefined : true}
+          aria-describedby={`${fieldId}-hint${titleError === null ? '' : ` ${fieldId}-error`}`}
+          onChange={(event) => {
+            setText(event.target.value);
+          }}
+        />
+        <p id={`${fieldId}-hint`} className="m-0 text-meta text-ink-3">
+          {title === ''
+            ? issue === null
+              ? 'Sent to the agent as its first message. The first line names the task and its branch.'
+              : 'The issue is sent to the agent. This names the task and its branch.'
+            : `${issue === null ? 'Sent to the agent. ' : ''}Branch ${workerBranchName(project.branchPrefix, slug)}, from ${project.defaultBranch}.`}
+        </p>
+        {titleError !== null && (
+          <p id={`${fieldId}-error`} className="m-0 text-meta text-red">
+            {titleError}
+          </p>
+        )}
+      </div>
       <div className="flex flex-col gap-1.5">
         <span id={agentLabelId} className="text-secondary font-medium text-ink-2">
           Agent
@@ -224,6 +307,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
           }}
           placement="bottom-start"
           variant="field"
+          connectedOnly
           disabled={mutation.isPending}
         />
         {selection.driver === 'aider' && (
@@ -262,16 +346,34 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
       )}
       {mutation.isError && (
         <p role="alert" className="m-0 text-secondary text-red">
-          {errorMessage(mutation.error)}
+          {unsent === null
+            ? errorMessage(mutation.error)
+            : `${unsent.message} Open it and send them from its composer.`}
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2 pt-1">
         <Button touchTarget onClick={onCancel} disabled={mutation.isPending} className="px-3.5">
           Cancel
         </Button>
-        <Button touchTarget type="submit" variant="primary" disabled={mutation.isPending}>
-          {mutation.isPending ? 'Starting…' : 'Start task'}
-        </Button>
+        {unsent === null ? (
+          <Button touchTarget type="submit" variant="primary" disabled={mutation.isPending}>
+            {mutation.isPending ? 'Starting…' : 'Start task'}
+          </Button>
+        ) : (
+          <Button
+            touchTarget
+            variant="primary"
+            onClick={() => {
+              onCancel();
+              void navigate({
+                to: '/sessions/$sessionId',
+                params: { sessionId: unsent.session.id },
+              });
+            }}
+          >
+            Open the task
+          </Button>
+        )}
       </div>
     </form>
   );

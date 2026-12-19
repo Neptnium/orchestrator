@@ -29,7 +29,7 @@ export interface ProjectTaskDialogProps {
  */
 export function ProjectTaskDialog({ open, onClose, projectId }: ProjectTaskDialogProps) {
   const hub = useProjectStreamHub();
-  const titleRef = useRef<HTMLInputElement>(null);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
   const query = useQuery({
     ...projectQuery(projectId),
     enabled: open,

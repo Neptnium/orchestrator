@@ -64,6 +64,11 @@ export interface ModelPickerProps {
   onChange: (next: ModelSelection) => void;
   /** Trigger look; `pill` by default. */
   variant?: ModelPickerVariant;
+  /**
+   * Offer only connected providers and fall back to the first one, for a new
+   * session (the chat and the New task form). Defaults to true for `pill`.
+   */
+  connectedOnly?: boolean;
   /** Where the picker opens; above the trigger by default (the composer). */
   placement?: Placement;
   /** Disables the trigger. */
@@ -284,6 +289,7 @@ export function ModelPicker({
   value: selection,
   onChange,
   variant = 'pill',
+  connectedOnly = variant === 'pill',
   placement = 'top-start',
   disabled = false,
   disabledReason,
@@ -321,9 +327,9 @@ export function ModelPicker({
   const baseId = useId();
   const listId = `${baseId}-models`;
 
-  const agents = variant === 'pill' ? connectedAgentChoices(choices) : choices;
+  const agents = connectedOnly ? connectedAgentChoices(choices) : choices;
   const fallback =
-    variant !== 'pill' || agents.some((agent) => agent.id === selection.driver)
+    !connectedOnly || agents.some((agent) => agent.id === selection.driver)
       ? undefined
       : agents.find((agent) => agent.disabledReason === null);
   const fallbackDriver = fallback?.id;
@@ -332,7 +338,7 @@ export function ModelPicker({
     fallbackDriver === undefined
       ? selection
       : { driver: fallbackDriver, model: fallbackModel, effort: null };
-  const noConnectedAgent = variant === 'pill' && !agents.some((agent) => agent.id === value.driver);
+  const noConnectedAgent = connectedOnly && !agents.some((agent) => agent.id === value.driver);
 
   useEffect(() => {
     if (fallbackDriver !== undefined && !disabled && !pending) {
@@ -473,13 +479,19 @@ export function ModelPicker({
         <DropdownTrigger
           {...triggerProps}
           aria-labelledby={labelId === undefined ? undefined : `${labelId} ${baseId}-value`}
-          leading={<AgentBadge agent={value.driver} decorative />}
+          leading={noConnectedAgent ? undefined : <AgentBadge agent={value.driver} decorative />}
           className="h-10 max-w-full min-w-0 self-start"
         >
           <span id={`${baseId}-value`} className="clip min-w-0">
-            {agentLabel} · {modelLabel}
-            {value.effort !== null && (
-              <span className="text-ink-3"> · {effortLabel(value.effort)}</span>
+            {noConnectedAgent ? (
+              'Connect an agent'
+            ) : (
+              <>
+                {agentLabel} · {modelLabel}
+                {value.effort !== null && (
+                  <span className="text-ink-3"> · {effortLabel(value.effort)}</span>
+                )}
+              </>
             )}
           </span>
         </DropdownTrigger>
