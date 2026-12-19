@@ -42,6 +42,19 @@ export default [
         fullPage: false,
       },
       {
+        name: 'composer-manage-queue',
+        route: composerRoute('composer-manage-queue'),
+        waitFor: 'button[aria-label^="Edit queued message"]',
+        fullPage: false,
+      },
+      {
+        name: 'composer-edit-queued',
+        route: composerRoute('composer-manage-queue'),
+        clicks: ['button[aria-label^="Edit queued message"]'],
+        waitForAfter: 'textarea[aria-label="Edit queued message"], textarea:focus',
+        fullPage: false,
+      },
+      {
         name: 'composer-picker-claude',
         route: composerRoute('composer-queued'),
         viewports: ['desktop'],

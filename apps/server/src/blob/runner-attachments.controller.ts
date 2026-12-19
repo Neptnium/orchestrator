@@ -67,7 +67,7 @@ export class RunnerAttachmentsController {
   ) {}
 
   /**
-   * Streams a ready attachment named by one of the sandbox's session prompts.
+   * Streams a ready attachment named by a prompt or edit in the sandbox's session.
    * @param sessionId - Session that received the prompt.
    * @param attachmentId - Attachment named by the prompt.
    * @param request - HTTP request carrying the runner bearer token and the direct socket peer.
@@ -105,7 +105,7 @@ export class RunnerAttachmentsController {
         .selectFrom('runner_commands')
         .select('command')
         .where('session_id', '=', sessionId)
-        .where('kind', '=', 'session.prompt')
+        .where('kind', 'in', ['session.prompt', 'session.edit_prompt'])
         .where(
           sql<boolean>`command @> ${JSON.stringify({ attachments: [{ id: attachmentId }] })}::jsonb`,
         )
@@ -113,7 +113,7 @@ export class RunnerAttachmentsController {
       if (row === undefined) throw refusal('not_found');
       const command = RunnerCommandSchema.parse(row.command);
       const ref =
-        command.kind === 'session.prompt' &&
+        (command.kind === 'session.prompt' || command.kind === 'session.edit_prompt') &&
         command.attachments?.find(({ id }) => id === attachmentId);
       if (!ref) throw refusal('not_found');
 

@@ -39,6 +39,7 @@ import {
 import { CueErrorCodeSchema } from './cues.js';
 import { EnvironmentErrorCodeSchema, RunnerEnvironmentErrorCodeSchema } from './environment.js';
 import { SessionEventSchema } from './events.js';
+import { PromptQueueOrderSchema } from './prompt-queue.js';
 import { GitCredentialErrorCodeSchema } from './git.js';
 import { ModelGatewayApiSchema } from './model-gateway.js';
 import {
@@ -270,6 +271,22 @@ export const PromptRequestSchema = z.object({
 /** Body of `POST /api/sessions/:id/prompts`. */
 export type PromptRequest = z.infer<typeof PromptRequestSchema>;
 
+/** Body of `PATCH /api/sessions/:id/prompts/:commandId`; omitted files stay attached. */
+export const EditQueuedPromptRequestSchema = PromptRequestSchema.extend({
+  attachmentIds: PromptRequestSchema.shape.attachmentIds.unwrap().optional(),
+});
+
+/** Validated queued prompt edit. */
+export type EditQueuedPromptRequest = z.infer<typeof EditQueuedPromptRequestSchema>;
+
+/** Body of `PUT /api/sessions/:id/prompts/order`. */
+export const ReorderQueuedPromptsRequestSchema = z.object({
+  promptCommandIds: PromptQueueOrderSchema,
+});
+
+/** Validated replacement queue order. */
+export type ReorderQueuedPromptsRequest = z.infer<typeof ReorderQueuedPromptsRequestSchema>;
+
 /** Schema of `POST /api/sessions/:id/permissions/:requestId`. */
 export const PermissionAnswerRequestSchema = z.object({
   decision: z.enum(['allow', 'deny']),
@@ -401,6 +418,8 @@ export type SidebarPins = z.infer<typeof SidebarPinsSchema>;
 /** Schema of `GET /api/sessions/:id`: a session with its sandbox. */
 export const SessionDetailSchema = SessionSummarySchema.extend({
   accountSwitchable: z.boolean().optional(),
+  /** Whether the attached runner can edit and reorder prompts. */
+  supportsPromptQueueManagement: z.boolean().optional(),
   people: SessionPeopleSchema.optional(),
   promptAuthors: z.array(SessionPersonSchema).optional(),
   multipleWriters: z.boolean().optional(),

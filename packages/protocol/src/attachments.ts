@@ -126,8 +126,8 @@ export const MAX_STAGED_ATTACHMENT_BYTES = 2 * MAX_PROMPT_ATTACHMENT_BYTES;
  * is refused (see {@link RUNNER_AUTH_ERROR_CODES}); the route needs the
  * `events` scope. `not_found`: no such
  * session or attachment, the session is not attached to the token's
- * sandbox, or none of its `session.prompt` commands references the
- * attachment (one code for all, so a runner learns nothing about other
+ * sandbox, or none of its `session.prompt` or `session.edit_prompt` commands
+ * references the attachment (one code for all, so a runner learns nothing about other
  * sandboxes). `session_closed`: the session ended (stopped, crashed or
  * failed). `internal`: the bytes cannot be read.
  */

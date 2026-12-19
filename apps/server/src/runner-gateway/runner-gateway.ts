@@ -1147,6 +1147,17 @@ export class RunnerGateway {
             continue;
           }
           break;
+        case 'session.edit_prompt':
+        case 'session.reorder_prompts':
+          if (!supports('prompt.queue_management')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'prompt_queue_unsupported',
+            );
+            continue;
+          }
+          break;
         case 'session.stop_task':
           if (!supports('tasks')) {
             await this.commands.settle(

@@ -23,6 +23,14 @@ attached with `+`, paste or drop, uploaded with progress
 its way stay for the next message. The "New task" dialog uses the same picker and
 approval menu.
 
+With queue management enabled by the runner, authors can edit their own
+waiting messages. Enter saves the edit, Shift+Enter adds a line, and Escape
+closes the editor. Editing keeps the attached files. Any session writer
+can drag a handle or focus a row and press Alt+Up or Alt+Down to move it.
+Changes appear immediately and reconcile with the session stream. A conflict
+rolls back the preview, refreshes the queue, and shows a short status message.
+Rows marked Sending… are read-only until the runner echoes them.
+
 ## Gallery
 
 `/dev/composer` renders the real composer and pickers in each state shown by

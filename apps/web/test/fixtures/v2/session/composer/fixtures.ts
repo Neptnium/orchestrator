@@ -1,6 +1,8 @@
 import {
   AttachmentRefSchema,
   DriverInfoSchema,
+  EditQueuedPromptRequestSchema,
+  ReorderQueuedPromptsRequestSchema,
   PromptRequestSchema,
   queuedPrompts,
   type CommandAccepted,
@@ -92,6 +94,22 @@ export default {
         commandId: fixtureId(4, 97),
         mayBeCancelledOnStop: true,
       } satisfies CommandAccepted),
+    ),
+    sessionEndpoint('PATCH', /\/prompts\/([^/]+)/, (_session, { body }) =>
+      EditQueuedPromptRequestSchema.safeParse(body).success
+        ? json(202, {
+            commandId: fixtureId(4, 95),
+            mayBeCancelledOnStop: true,
+          } satisfies CommandAccepted)
+        : error(400, 'Bad Request', 'Invalid edit'),
+    ),
+    sessionEndpoint('PUT', /\/prompts\/order/, (_session, { body }) =>
+      ReorderQueuedPromptsRequestSchema.safeParse(body).success
+        ? json(202, {
+            commandId: fixtureId(4, 94),
+            mayBeCancelledOnStop: true,
+          } satisfies CommandAccepted)
+        : error(400, 'Bad Request', 'Invalid order'),
     ),
     sessionEndpoint('DELETE', /\/prompts\/(.*)/, (session, _request, match) => {
       // Like the server: 409 when the event log shows the prompt is not queued.

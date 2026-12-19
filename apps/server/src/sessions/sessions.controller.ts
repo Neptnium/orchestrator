@@ -33,6 +33,8 @@ import {
   type Me,
   PermissionAnswerRequestSchema,
   PromptRequestSchema,
+  EditQueuedPromptRequestSchema,
+  ReorderQueuedPromptsRequestSchema,
   SessionConfigRequestSchema,
   type SessionDetail,
   SessionListQuerySchema,
@@ -428,6 +430,51 @@ export class SessionsController {
       user,
       parseInput(IdSchema, id),
       parseInput(IdSchema, commandId),
+    );
+  }
+
+  /**
+   * Replaces a queued prompt's text and optionally its attachments.
+   * @param user - Authenticated account.
+   * @param id - Session id.
+   * @param commandId - Prompt command id.
+   * @param body - Replacement text and optional attachment ids.
+   * @returns The applied edit command id (202).
+   */
+  @Patch(':id/prompts/:commandId')
+  @HttpCode(202)
+  editQueuedPrompt(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('commandId') commandId: string,
+    @Body() body: unknown,
+  ): Promise<CommandAccepted> {
+    return this.sessions.editQueuedPrompt(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(IdSchema, commandId),
+      parseInput(EditQueuedPromptRequestSchema, body),
+    );
+  }
+
+  /**
+   * Changes the order of the queued prompts.
+   * @param user - Authenticated account.
+   * @param id - Session id.
+   * @param body - The complete new queue order.
+   * @returns The applied reorder command id (202).
+   */
+  @Put(':id/prompts/order')
+  @HttpCode(202)
+  reorderQueuedPrompts(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<CommandAccepted> {
+    return this.sessions.reorderQueuedPrompts(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(ReorderQueuedPromptsRequestSchema, body),
     );
   }
 

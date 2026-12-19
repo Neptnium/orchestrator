@@ -12,6 +12,7 @@ import {
 } from './agent.js';
 import { ArtifactRefSchema } from './artifacts.js';
 import { AttachmentListSchema } from './attachments.js';
+import { PromptQueueOrderSchema } from './prompt-queue.js';
 import { PromptSourceSchema } from './automation.js';
 import { WorkerActivityPayloadSchema, WorkerReportPayloadSchema } from './worker-reports.js';
 import {
@@ -215,6 +216,24 @@ export const EventPayloadSchemas = {
     /** Command id of the prompt (as in its `user.message`). */
     commandId: IdSchema,
     reason: z.enum(['user', 'detached', 'handoff', 'budget_exhausted', 'admission_unavailable']),
+    /** Account that requested cancellation; absent for older runners or automatic cancellation. */
+    actorId: IdSchema.optional(),
+  }),
+  /** Replaces a waiting prompt's text and attachments, preserving its original author. */
+  'prompt.edited': z.object({
+    /** Id of the edit command. */
+    commandId: IdSchema,
+    promptCommandId: IdSchema,
+    actorId: IdSchema,
+    text: z.string(),
+    attachments: AttachmentListSchema,
+  }),
+  /** Replaces the order of the waiting prompts. */
+  'prompts.reordered': z.object({
+    /** Id of the reorder command. */
+    commandId: IdSchema,
+    actorId: IdSchema,
+    promptCommandIds: PromptQueueOrderSchema,
   }),
   /** Written by the runner when the driver starts processing a prompt (the prompt leaves the queue). */
   'turn.started': z.object({

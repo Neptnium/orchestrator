@@ -79,6 +79,7 @@ interface ReplayCursor {
 const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'session.configure',
   'session.cancel_prompt',
+  'prompt.queue_management',
   'approval_modes',
   'agent.models',
   'workspace.rpc',

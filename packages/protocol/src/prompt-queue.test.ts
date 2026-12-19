@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type EventBody, queuedPrompts, type SessionEvent } from './index.js';
+import { type EventBody, parseSessionEvent, queuedPrompts, type SessionEvent } from './index.js';
 
 const A = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5a';
 const B = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5b';
@@ -76,6 +76,30 @@ describe('queuedPrompts', () => {
       payload: { commandId: B, text: 'Fix the build', source },
     });
     expect(queuedPrompts(events).map((prompt) => prompt.source)).toEqual([null, source]);
+  });
+
+  it('replays edits, order, and cancellations without replacing the original message', () => {
+    const attachments = [{ id: B, name: 'edited.txt', mediaType: 'text/plain', size: 3 }];
+    const events = log(
+      { type: 'user.message', payload: { commandId: A, authorId: C, text: 'original' } },
+      message(B),
+      {
+        type: 'prompt.edited',
+        payload: { commandId: C, promptCommandId: A, actorId: C, text: 'updated', attachments },
+      },
+      {
+        type: 'prompts.reordered',
+        payload: { commandId: C, actorId: B, promptCommandIds: [B, A] },
+      },
+    );
+    const persisted = JSON.parse(JSON.stringify(events)) as unknown[];
+    expect(queuedPrompts(persisted.map(parseSessionEvent))).toMatchObject([
+      { commandId: B, text: 'b' },
+      { commandId: A, authorId: C, text: 'updated', attachments, seq: 1 },
+    ]);
+    expect(events[0]?.payload).toMatchObject({ text: 'original' });
+    expect(texts([...events, ...log(cancelled(A))])).toEqual(['b']);
+    expect(texts([...events, ...log(started())])).toEqual(['updated']);
   });
 
   it('removes the prompt a turn names', () => {

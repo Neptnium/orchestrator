@@ -243,7 +243,7 @@ export class SessionRuntime {
   private closingAgent: Promise<void> | null = null;
   private readonly agentDeadlines: AgentDeadlines;
   private approvalMode: ApprovalMode | undefined;
-  private configurationWrite: Promise<void> | null = null;
+  private composerWrite: Promise<void> | null = null;
   private attemptedSettings: AgentSettings = { model: null, effort: null };
   private modelReportsEnabled = false;
   private lastModelReport: AgentModelCatalog | null = null;
@@ -427,7 +427,9 @@ export class SessionRuntime {
               ? recovered.configuredCommandIds.has(pending.payload.commandId)
               : pending.type === 'prompt.cancelled'
                 ? recovered.cancelledPromptIds.has(pending.payload.commandId)
-                : recovered.pullRequestCommandIds.has(pending.payload.commandId);
+                : pending.type === 'prompt.edited' || pending.type === 'prompts.reordered'
+                  ? recovered.queueMutationCommandIds.has(pending.payload.commandId)
+                  : recovered.pullRequestCommandIds.has(pending.payload.commandId);
       if (!written) await this.emit(pending);
     }
     state.pendingComposerEvent = undefined;
@@ -735,11 +737,11 @@ export class SessionRuntime {
           reply.reject('Session is detached');
           return;
         }
-        this.configurationWrite = this.configure(command, reply);
+        this.composerWrite = this.configure(command, reply);
         try {
-          await this.configurationWrite;
+          await this.composerWrite;
         } finally {
-          this.configurationWrite = null;
+          this.composerWrite = null;
         }
         return;
       }
@@ -759,12 +761,25 @@ export class SessionRuntime {
           command.commandId,
           {
             type: 'prompt.cancelled',
-            payload: { commandId: command.promptCommandId, reason: 'user' },
+            payload: {
+              commandId: command.promptCommandId,
+              reason: 'user',
+              ...(command.actorId === undefined ? {} : { actorId: command.actorId }),
+            },
           },
           reply,
         );
         return;
       }
+      case 'session.edit_prompt':
+      case 'session.reorder_prompts':
+        this.composerWrite = this.changePromptQueue(command, reply);
+        try {
+          await this.composerWrite;
+        } finally {
+          this.composerWrite = null;
+        }
+        return;
       case 'session.run_script':
         await this.startCue(command, reply);
         return;
@@ -1051,6 +1066,72 @@ export class SessionRuntime {
       () => {
         this.approvalMode = session.approvalMode;
       },
+    );
+  }
+
+  /**
+   * Applies a waiting prompt mutation and orders its event before the next turn.
+   * @param command - The edit or complete reorder to apply.
+   * @param reply - Acknowledges the change or reports a conflict.
+   */
+  private async changePromptQueue(
+    command: Extract<RunnerCommand, { kind: 'session.edit_prompt' | 'session.reorder_prompts' }>,
+    reply: CommandReply,
+  ): Promise<void> {
+    const { state } = this.store;
+    const unavailable = state.detached !== null || state.handoffPauseId !== undefined;
+    const { commandId, actorId } = command;
+    if (command.kind === 'session.edit_prompt') {
+      const { promptCommandId, text } = command;
+      const index = this.queue.findIndex((prompt) => prompt.commandId === promptCommandId);
+      const prompt = this.queue[index];
+      if (unavailable || prompt === undefined) {
+        reply.reject('prompt_already_started');
+        return;
+      }
+      if (prompt.authorId !== actorId) {
+        reply.reject('prompt_edit_forbidden');
+        return;
+      }
+      const attachments = command.attachments ?? prompt.attachments ?? [];
+      const edited = { ...prompt, text, attachments };
+      this.queue[index] = edited;
+      state.queuedPrompts = state.queuedPrompts.map((queued) =>
+        queued.commandId === promptCommandId ? edited : queued,
+      );
+      await this.commitComposerEvent(
+        commandId,
+        {
+          type: 'prompt.edited',
+          payload: { commandId, actorId, promptCommandId, text, attachments },
+        },
+        reply,
+      );
+      return;
+    }
+
+    const { promptCommandIds } = command;
+    const waiting = new Map(this.queue.map((prompt) => [prompt.commandId, prompt]));
+    const ordered = promptCommandIds.flatMap((id) => waiting.get(id) ?? []);
+    if (
+      unavailable ||
+      ordered.length !== waiting.size ||
+      ordered.length !== promptCommandIds.length ||
+      new Set(promptCommandIds).size !== ordered.length
+    ) {
+      reply.reject('queue_changed');
+      return;
+    }
+    this.queue.splice(0, this.queue.length, ...ordered);
+    // A turn can be writing its start event before removing its durable queue entry.
+    state.queuedPrompts = [
+      ...state.queuedPrompts.filter((prompt) => !waiting.has(prompt.commandId)),
+      ...ordered,
+    ];
+    await this.commitComposerEvent(
+      commandId,
+      { type: 'prompts.reordered', payload: { commandId, actorId, promptCommandIds } },
+      reply,
     );
   }
 
@@ -2204,11 +2285,7 @@ export class SessionRuntime {
     this.loop = (async () => {
       await this.ready;
       for (;;) {
-        for (
-          let pending = this.configurationWrite;
-          pending !== null;
-          pending = this.configurationWrite
-        ) {
+        for (let pending = this.composerWrite; pending !== null; pending = this.composerWrite) {
           await pending;
         }
         if (!this.canRunTurns()) return;
@@ -2225,7 +2302,7 @@ export class SessionRuntime {
                 AbortSignal.any([this.attachAbort.signal, this.handoffAdmission.signal]),
               )
             : null;
-        while (this.configurationWrite !== null) await this.configurationWrite;
+        while (this.composerWrite !== null) await this.composerWrite;
         if (refusal === 'aborted' || !this.canRunTurns()) return;
         if (this.queue[0] !== prompt) continue;
         this.queue.shift();

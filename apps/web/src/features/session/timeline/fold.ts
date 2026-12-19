@@ -1,3 +1,4 @@
+import type { EventPayload } from '@app/protocol';
 import {
   nextSessionStatus,
   trackSessionPermissions,
@@ -75,7 +76,7 @@ interface FoldState {
   /** The items; copied by the first change of a step, so a published array never changes. */
   items: TimelineItem[];
   /** Accepted prompts awaiting a turn, in acceptance order. */
-  prompts: Map<string, UserMessageItem>;
+  prompts: Map<string, UserMessageItem & Pick<EventPayload<'user.message'>, 'attachments'>>;
   /** Whether `items` is the current step's own copy (see {@link writableItems}). */
   itemsOwned: boolean;
   /** Objects created by the current step: the only ones it may change in place. */
@@ -811,6 +812,20 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
         ...event.payload,
       });
       return;
+    case 'prompt.edited': {
+      const { promptCommandId, text, attachments } = event.payload;
+      const prompt = state.prompts.get(promptCommandId);
+      if (prompt !== undefined)
+        state.prompts.set(promptCommandId, { ...prompt, text, attachments });
+      return;
+    }
+    case 'prompts.reordered': {
+      const prompts = event.payload.promptCommandIds.flatMap((id) => state.prompts.get(id) ?? []);
+      if (prompts.length === state.prompts.size) {
+        state.prompts = new Map(prompts.map((prompt) => [prompt.commandId, prompt]));
+      }
+      return;
+    }
     case 'prompt.cancelled':
       state.prompts.delete(event.payload.commandId);
       if (
