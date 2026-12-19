@@ -1,5 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { budgetUsagePath, type Me, type UpdateBudget } from '@app/protocol';
+import {
+  BUDGETS_SETTINGS_PAGE_PATH,
+  budgetUsagePath,
+  type Me,
+  NotificationListSchema,
+  type UpdateBudget,
+} from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { BudgetRollups } from '../src/budgets/budget-rollups.service.js';
@@ -164,4 +170,15 @@ it('alerts admins once per scope and period about forecasts and spikes', async (
   );
   // Members who are not admins are not alerted.
   expect(await alerts(member.id)).toEqual([]);
+  // Each alert opens the usage page filtered on its scope.
+  const listed = NotificationListSchema.parse(await test.api.json('GET', '/api/notifications'));
+  const links = listed.notifications
+    .filter(({ type }) => type === 'usage_forecast' || type === 'usage_spike')
+    .map(({ type, link }) => [type, link])
+    .sort();
+  expect(links).toEqual([
+    ['usage_forecast', `${BUDGETS_SETTINGS_PAGE_PATH}?member=${owner.id}`],
+    ['usage_spike', BUDGETS_SETTINGS_PAGE_PATH],
+    ['usage_spike', `${BUDGETS_SETTINGS_PAGE_PATH}?member=${owner.id}`],
+  ]);
 });

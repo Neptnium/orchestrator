@@ -81,7 +81,7 @@ export const MAX_NOTIFICATION_CONTEXT_LENGTH = 300;
  * @remarks
  * The texts are written by the server when the notification is created
  * ({@link notificationText}, {@link notificationContext}) and never change.
- * `sessionId` and `pullRequest` say where it leads
+ * `sessionId`, `pullRequest` and `link` say where it leads
  * ({@link notificationTarget}). `readAt` is the read state. Nothing here is
  * a secret, and a text never quotes a tool output or a prompt.
  */
@@ -102,6 +102,11 @@ export const NotificationSchema = z.object({
   pullRequest: z.object({ number: z.int().min(1), url: PullRequestUrlSchema }).nullable(),
   /** When the user read it, or null while unread. */
   readAt: TimestampSchema.nullable(),
+  /**
+   * Page of the app it opens when it is about no session or pull request
+   * (a usage alert opens the usage page filtered on its scope); else null or absent.
+   */
+  link: z.string().startsWith('/').nullable().optional(),
   createdAt: TimestampSchema,
 });
 
@@ -130,6 +135,12 @@ export type NotificationTarget =
       sessionId: string;
     }
   | {
+      /** Opens a page of the app (a usage alert's filtered usage page). */
+      kind: 'app';
+      /** Path of the page, with its query. */
+      path: string;
+    }
+  | {
       /** Leads nowhere. */
       kind: 'none';
     };
@@ -141,13 +152,15 @@ export type NotificationTarget =
  * @returns The pull request's page when it has one, else its session, else nothing.
  */
 export function notificationTarget(
-  notification: Pick<Notification, 'pullRequest' | 'sessionId'>,
+  notification: Pick<Notification, 'pullRequest' | 'sessionId'> &
+    Partial<Pick<Notification, 'link'>>,
 ): NotificationTarget {
   if (notification.pullRequest !== null) {
     return { kind: 'pull_request', url: notification.pullRequest.url };
   }
   if (notification.sessionId !== null)
     return { kind: 'session', sessionId: notification.sessionId };
+  if (notification.link != null) return { kind: 'app', path: notification.link };
   return { kind: 'none' };
 }
 

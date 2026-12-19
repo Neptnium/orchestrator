@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   ApprovalModeSchema,
+  BUDGETS_SETTINGS_PAGE_PATH,
   decideApproval,
   isTerminalSessionStatus,
   MAX_STORED_NOTIFICATIONS,
@@ -16,6 +17,7 @@ import {
   type SessionEvent,
   type SessionStatus,
   ToolKindSchema,
+  usageAlertLink,
 } from '@app/protocol';
 import { type Selectable, sql } from 'kysely';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
@@ -52,7 +54,13 @@ export interface RaiseNotification {
    */
   formerDedupeKeys?: readonly string[];
   subject:
-    | Exclude<NotificationSubject, { type: 'needs_input' | 'budget_threshold' | 'kill_switch' }>
+    | Exclude<
+        NotificationSubject,
+        {
+          type:
+            'needs_input' | 'budget_threshold' | 'kill_switch' | 'usage_forecast' | 'usage_spike';
+        }
+      >
     | { type: 'needs_input' };
   /** For `needs_input`: seq of the `permission.requested` that raises it (the alert's anchor). */
   requestSeq?: number;
@@ -137,7 +145,10 @@ export class NotificationsService {
       projectId: string | null;
       label: string;
       dedupeKey: string;
-      subject: Extract<NotificationSubject, { type: 'budget_threshold' | 'kill_switch' }>;
+      subject: Extract<
+        NotificationSubject,
+        { type: 'budget_threshold' | 'kill_switch' | 'usage_forecast' | 'usage_spike' }
+      >;
     },
   ): Promise<boolean> {
     const row = await this.insert(
@@ -550,7 +561,10 @@ export class NotificationsService {
     input: Omit<RaiseNotification, 'subject' | 'sessionId'> & {
       subject:
         | RaiseNotification['subject']
-        | Extract<NotificationSubject, { type: 'budget_threshold' | 'kill_switch' }>;
+        | Extract<
+            NotificationSubject,
+            { type: 'budget_threshold' | 'kill_switch' | 'usage_forecast' | 'usage_spike' }
+          >;
     },
   ): Promise<NotificationRow | null> {
     const userId = session.owner_id;
@@ -706,6 +720,8 @@ export function toNotification(row: NotificationRow): Notification {
         : { number: row.pull_request_number, url: row.pull_request_url },
     readAt: row.read_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
+    // Usage alerts open the usage page filtered on the scope their key names.
+    link: usageAlertLink(row.type, row.dedupe_key, BUDGETS_SETTINGS_PAGE_PATH),
   };
 }
 

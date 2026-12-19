@@ -165,7 +165,7 @@ export function AdminUsagePage({
         ...state,
         filters: Object.fromEntries(
           Object.entries(state.filters).filter(([key]) => !unknown.includes(key as LinkedFilter)),
-        ) as UsageFilters,
+        ),
       });
     }
   }

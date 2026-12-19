@@ -234,7 +234,14 @@ export class BudgetRollups {
     }
   }
 
-  /** Raises one usage alert for the organization's owners and admins not yet alerted. */
+  /**
+   * Raises one usage alert for the organization's owners and admins not yet alerted.
+   * @param organizationId - Tenant.
+   * @param scope - Scope the alert is about.
+   * @param scopeId - Its project, member, account or organization id.
+   * @param key - Dedupe key, from `usageAlertKey` (also the alert's link).
+   * @param subject - Forecast or spike.
+   */
   private async deliver(
     organizationId: string,
     scope: BudgetScope,

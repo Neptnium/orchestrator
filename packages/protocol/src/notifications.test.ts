@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  usageAlertKey,
+  usageAlertLink,
   MarkNotificationsReadRequestSchema,
   MAX_NOTIFICATION_CONTEXT_LENGTH,
   MAX_NOTIFICATION_DESCRIPTION_LENGTH,
@@ -77,6 +79,8 @@ describe('notifications', () => {
       'session_handoff_requested',
       'kill_switch',
       'merge_requested',
+      'usage_forecast',
+      'usage_spike',
     ]);
     expect(NOTIFICATION_TYPE_TONES).toEqual({
       needs_input: 'attention',
@@ -90,6 +94,8 @@ describe('notifications', () => {
       session_handoff_requested: 'attention',
       kill_switch: 'fixing',
       merge_requested: 'attention',
+      usage_forecast: 'attention',
+      usage_spike: 'attention',
     });
   });
 
@@ -472,5 +478,58 @@ describe('Web Push', () => {
     ]) {
       expect(PushMessageSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+});
+
+describe('usage alerts', () => {
+  const usage = '/settings/organization/usage';
+  const key = (scope: 'organization' | 'project' | 'member' | 'agent_account', id: string) =>
+    usageAlertKey({ organizationId: 'org', scope, id, period: '2026-12', kind: 'forecast' });
+
+  it('link to the usage page filtered on their scope', () => {
+    expect(usageAlertLink('usage_forecast', key('member', 'm-1'), usage)).toBe(
+      `${usage}?member=m-1`,
+    );
+    expect(usageAlertLink('usage_spike', key('agent_account', 'a 1'), usage)).toBe(
+      `${usage}?account=a%201`,
+    );
+    expect(usageAlertLink('usage_spike', key('project', 'p-1'), usage)).toBe(
+      `${usage}?project=p-1`,
+    );
+    expect(usageAlertLink('usage_spike', key('organization', 'org'), usage)).toBe(usage);
+    expect(usageAlertLink('usage_spike', 'not json', usage)).toBe(usage);
+    expect(usageAlertLink('budget_threshold', key('member', 'm-1'), usage)).toBeNull();
+  });
+
+  it('open their link when they are about no session or pull request', () => {
+    expect(
+      notificationTarget({ pullRequest: null, sessionId: null, link: `${usage}?member=m-1` }),
+    ).toEqual({ kind: 'app', path: `${usage}?member=m-1` });
+    expect(notificationTarget({ pullRequest: null, sessionId: null, link: null })).toEqual({
+      kind: 'none',
+    });
+  });
+
+  it('say what passes which limit, or how far a day is above its average', () => {
+    expect(
+      notificationText({
+        type: 'usage_forecast',
+        scope: 'agent_account',
+        month: '2026-12',
+        forecast: '$43.20',
+        limit: '$25.00',
+      }).description,
+    ).toBe(
+      'At the current pace, the agent account will reach $43.20 by the end of 2026-12 (UTC), over its limit of $25.00.',
+    );
+    expect(
+      notificationText({
+        type: 'usage_spike',
+        scope: 'project',
+        day: '2026-12-11',
+        tokens: '612K',
+        average: '150K',
+      }).title,
+    ).toBe('Usage spike');
   });
 });

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, render } from '../../../test/dom';
 import { limitStatus } from '../../../test/fixtures/v2/admin-usage/fixtures';
+import { usageAlerts } from '../../../test/fixtures/v2/notifications/fixtures';
+import { project } from '../../../test/fixtures/v2/shared/project';
 import type { MockRequest } from '../../../test/fixtures/v2/contracts';
 import {
   usageAccounts,
@@ -245,6 +247,39 @@ describe('organization usage page', () => {
     await renderUsage('admin', { usageInsights: 'empty' });
     await waitFor(() => document.querySelector('[data-usage-empty]'));
     expect(hasText('No usage in this period.')).toBe(true);
+  });
+});
+
+describe('usage alerts', () => {
+  it('open the usage page filtered on their scope from the notification centre', async () => {
+    const queries: URLSearchParams[] = [];
+    const { router } = await renderApp({
+      route: `/projects/${project.id}/board`,
+      mock: { organizationAccount: organizationAccount('admin'), notifications: 'usage' },
+      respond: (request: MockRequest) => {
+        if (request.pathname === path) queries.push(request.searchParams);
+        return undefined;
+      },
+    });
+    const bell = await waitFor(() =>
+      document.querySelector<HTMLButtonElement>('button[aria-label^="Notifications"]'),
+    );
+    click(bell);
+    const [forecast] = usageAlerts;
+    if (forecast === undefined) throw new Error('Missing usage alert');
+    const group = document.querySelector<HTMLButtonElement>(
+      `button[data-notification-row="${forecast.id}"]`,
+    );
+    if (group !== null) click(group);
+    const link = await waitFor(() =>
+      document.querySelector<HTMLAnchorElement>(`a[data-notification-row="${forecast.id}"]`),
+    );
+    expect(link.getAttribute('href')).toBe(
+      `${BUDGETS_SETTINGS_PAGE_PATH}?account=${usageAccounts[1]?.id ?? ''}`,
+    );
+    click(link);
+    await waitFor(() => router.state.location.pathname === BUDGETS_SETTINGS_PAGE_PATH);
+    await waitFor(() => queries.at(-1)?.get('accountId') === usageAccounts[1]?.id);
   });
 });
 

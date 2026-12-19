@@ -1,4 +1,5 @@
 import {
+  BUDGETS_SETTINGS_PAGE_PATH,
   MarkNotificationsReadRequestSchema,
   NotificationCountsSchema,
   NotificationFrameSchema,
@@ -13,12 +14,15 @@ import {
   notificationContext,
   notificationText,
   toPushMessage,
+  usageAlertKey,
+  usageAlertLink,
   type Notification,
   type NotificationSubject,
 } from '@app/protocol';
 import type { FixtureContribution, MockApiOptions } from '../contracts';
 import { error, json, noContent } from '../responses';
 import { FIXTURE_NOW, FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from '../shared/ids';
+import { team } from '../organizations/data';
 import { project } from '../shared/project';
 import { workerBySlug } from '../shared/sessions';
 
@@ -26,7 +30,7 @@ declare module '../contracts' {
   interface MockApiOptions {
     /** Notification list and stream scenario. */
     notifications?:
-      'empty' | 'error' | 'missing' | 'loading' | 'long' | 'paged' | 'live' | 'handoff';
+      'empty' | 'error' | 'missing' | 'loading' | 'long' | 'paged' | 'live' | 'handoff' | 'usage';
     /** Public-key route availability. */
     webPush?: 'configured' | 'missing';
   }
@@ -157,8 +161,69 @@ export const emptyNotifications = page([]);
  * @param options - Fixture options.
  * @returns The scenario's stored notifications.
  */
+/**
+ * Builds a usage alert: no session, a link to the filtered usage page.
+ * @param index - Stable notification index.
+ * @param subject - The forecast or spike.
+ * @param scopeId - Member, account or organization it is about.
+ * @returns A validated notification.
+ */
+function usageAlert(
+  index: number,
+  subject: Extract<NotificationSubject, { type: 'usage_forecast' | 'usage_spike' }>,
+  scopeId: string,
+) {
+  const period = subject.type === 'usage_forecast' ? subject.month : subject.day;
+  const key = usageAlertKey({
+    organizationId: team.id,
+    scope: subject.scope,
+    id: scopeId,
+    period,
+    kind: subject.type === 'usage_forecast' ? 'forecast' : 'spike',
+  });
+  return NotificationSchema.parse({
+    ...notificationText(subject),
+    context: team.name,
+    id: fixtureId(43, index),
+    type: subject.type,
+    projectId: null,
+    sessionId: null,
+    pullRequest: null,
+    link: usageAlertLink(subject.type, key, BUDGETS_SETTINGS_PAGE_PATH),
+    readAt: null,
+    createdAt: fixtureTime(FIXTURE_NOW_MINUTES - 1),
+  });
+}
+
+/** A shared key's forecast over its monthly limit, and an organization spike. */
+export const usageAlerts = [
+  usageAlert(
+    50,
+    {
+      type: 'usage_forecast',
+      scope: 'agent_account',
+      month: '2026-12',
+      forecast: '$43.20',
+      limit: '$25.00',
+    },
+    fixtureId(25, 3),
+  ),
+  usageAlert(
+    51,
+    {
+      type: 'usage_spike',
+      scope: 'organization',
+      day: '2026-12-11',
+      tokens: '612K',
+      average: '150K',
+    },
+    team.id,
+  ),
+];
+
 function scenarioRows(options: Readonly<MockApiOptions>) {
   if (options.notifications === 'empty') return [];
+  if (options.notifications === 'usage') return [...usageAlerts, ...rows];
   if (options.notifications === 'long') return [longText, ...rows.slice(1)];
   if (options.notifications === 'handoff')
     return [

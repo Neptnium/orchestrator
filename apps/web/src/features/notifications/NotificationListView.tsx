@@ -1,5 +1,5 @@
 import { NOTIFICATION_TYPE_TONES, notificationTarget, type Notification } from '@app/protocol';
-import { Link } from '@tanstack/react-router';
+import { Link, useRouter } from '@tanstack/react-router';
 import {
   useId,
   useLayoutEffect,
@@ -99,6 +99,7 @@ function NotificationRow({
   onSelect: () => void;
 }) {
   const target = notificationTarget(notification);
+  const router = useRouter();
   const unread = notification.readAt === null;
   const age = formatAge(notification.createdAt, now);
   const rowId = useId();
@@ -204,6 +205,21 @@ function NotificationRow({
         >
           {content}
         </Link>
+      ) : target.kind === 'app' ? (
+        <a
+          ref={setRow}
+          {...attributes}
+          href={target.path}
+          onClick={(event) => {
+            onSelect();
+            // A plain click stays in the app; a modified one opens the page as the browser does.
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+            event.preventDefault();
+            void router.navigate({ href: target.path });
+          }}
+        >
+          {content}
+        </a>
       ) : target.kind === 'pull_request' ? (
         <a ref={setRow} {...attributes} href={target.url} target="_blank" rel="noopener noreferrer">
           {content}
