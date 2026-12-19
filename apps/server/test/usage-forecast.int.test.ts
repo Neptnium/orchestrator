@@ -9,6 +9,7 @@ import {
 import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { BudgetRollups } from '../src/budgets/budget-rollups.service.js';
+import { usageAlertDeliverable } from '../src/budgets/usage-alert-delivery.js';
 import { usageTrends } from '../src/budgets/usage-forecast.js';
 import { monthForecast } from '../src/budgets/usage-insights.js';
 import {
@@ -181,4 +182,54 @@ it('alerts admins once per scope and period about forecasts and spikes', async (
     ['usage_spike', BUDGETS_SETTINGS_PAGE_PATH],
     ['usage_spike', `${BUDGETS_SETTINGS_PAGE_PATH}?member=${owner.id}`],
   ]);
+});
+
+it('never alerts deactivated admins, and stops their queued alerts', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const back = (days: number) =>
+    new Date(Date.parse(`${today}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+  const spikeOf = async (userId: string) => {
+    await ledger(
+      [...[1, 2, 3, 4, 5, 6, 7].map((days): [string, number] => [back(days), 10_000])],
+      userId,
+    );
+    await ledger([[today, 200_000]], userId);
+  };
+  await sql`update organization_members set role = 'admin'
+    where organization_id = ${organization} and user_id = ${member.id}`.execute(test.db);
+  await spikeOf(owner.id);
+  const rollups = test.server.app.get(BudgetRollups);
+  await rollups.alert();
+  const received = async (userId: string) =>
+    (
+      await sql<{ id: string; dedupe_key: string }>`
+        select id, dedupe_key from notifications
+        where user_id = ${userId} and type = 'usage_spike' order by dedupe_key
+      `.execute(test.db)
+    ).rows;
+  // An active admin is alerted like the owner.
+  expect(await received(member.id)).toHaveLength(2);
+
+  // Removing the admin deactivates the account and keeps the membership row.
+  await sql`update users set disabled_at = now() where id = ${member.id}`.execute(test.db);
+  await spikeOf(member.id);
+  await rollups.alert();
+  expect(await received(member.id)).toHaveLength(2);
+  const ownerAlerts = await received(owner.id);
+  expect(ownerAlerts.map(({ dedupe_key }) => (JSON.parse(dedupe_key) as string[])[2])).toContain(
+    member.id,
+  );
+
+  // Queued alerts already raised for them no longer pass the delivery check.
+  const deliverable = async (userId: string) =>
+    (
+      await test.db
+        .selectFrom('notifications')
+        .select('id')
+        .where('user_id', '=', userId)
+        .where(usageAlertDeliverable())
+        .execute()
+    ).length;
+  expect(await deliverable(member.id)).toBe(0);
+  expect(await deliverable(owner.id)).toBe(ownerAlerts.length);
 });

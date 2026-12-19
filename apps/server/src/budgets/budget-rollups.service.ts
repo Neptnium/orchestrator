@@ -123,6 +123,8 @@ export class BudgetRollups {
           p.id as project_id
         from organization_members m
         join organizations org on org.id = m.organization_id
+        -- Deactivated users keep their membership row: never alert them.
+        join users recipient on recipient.id = m.user_id and recipient.disabled_at is null
         left join projects p on ${budget.scope}::text = 'project'
           and p.id = ${budget.scopeId} and p.organization_id = org.id
         left join organization_members billed on ${budget.scope}::text = 'member'
@@ -256,6 +258,8 @@ export class BudgetRollups {
           p.id as project_id
         from organization_members m
         join organizations org on org.id = m.organization_id
+        -- Deactivated users keep their membership row: never alert them.
+        join users recipient on recipient.id = m.user_id and recipient.disabled_at is null
         left join projects p on ${scope}::text = 'project'
           and p.id = ${scopeId} and p.organization_id = org.id
         left join users payer on ${scope}::text = 'member' and payer.id = ${scopeId}
