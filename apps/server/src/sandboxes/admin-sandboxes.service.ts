@@ -242,11 +242,13 @@ export class AdminSandboxesService {
         if (typeof outcome === 'object')
           return { code: 'quota', message: outcome.quota, status: 429 };
         return {
-          code: outcome,
+          code: outcome === 'shared' ? 'shared_workspace' : outcome,
           message:
             outcome === 'busy'
               ? 'The sandbox is changing state, a session is stopping, or a handoff is open; try again once it settles'
-              : 'The sandbox has no live session to reset',
+              : outcome === 'shared'
+                ? 'Sessions in this sandbox share one workspace and its runner image cannot rebuild it; start new sessions on a current image'
+                : 'The sandbox has no live session to reset',
         };
       }
       case 'sleep': {

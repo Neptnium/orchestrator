@@ -25,6 +25,7 @@ import {
   AgentDriverIdSchema,
   type RunnerCommand,
   RunnerCommandSchema,
+  WORKSPACE_SEED_CAPABILITY,
   isAgentAccountAgent,
   MODEL_GATEWAY_API_OF_DRIVER,
   isTerminalSessionStatus,
@@ -1432,13 +1433,15 @@ export class SandboxesService {
    * @returns `requested`; `busy` while it is provisioning, starting,
    *   suspending or waking, while one of its sessions is stopping, or while
    *   a handoff, transfer or continuation is open; `not_running` when it has
-   *   no live session; `{ quota }` when starting a suspended sandbox
+   *   no live session; `shared` when sessions share a workspace and the
+   *   sandbox's runner image cannot seed it (no `workspace.seed`); `{ quota }`
+   *   when starting a suspended sandbox
    *   again would exceed a concurrency quota (its message).
    */
   async resetToCleanImage(
     sandboxId: string,
     notice: string,
-  ): Promise<'requested' | 'busy' | 'not_running' | { quota: string }> {
+  ): Promise<'requested' | 'busy' | 'not_running' | 'shared' | { quota: string }> {
     const outcome = await this.db.transaction().execute(async (tx) => {
       // The capacity lock before the sandbox lock, as a wake takes them: a
       // reset of a suspended sandbox starts compute like a wake does.
@@ -1499,17 +1502,17 @@ export class SandboxesService {
         attaches.push({ sessionId: session.id, attach: parsed.data });
       }
       // A worker that joined the sandbox works in a linked worktree of the
-      // common checkout, which the fresh workspace does not have: a session
-      // working in the checkout itself clones it, and the runner makes linked
-      // sessions wait for that clone. Without such a session left, the oldest
-      // joined worker clones it (its fresh attach is not linked).
-      const linked = (attach: RunnerCommand) =>
-        attach.kind === 'session.attach' && attach.sharedWorkspace === true;
-      const seeder = attaches.every(({ attach }) => linked(attach))
-        ? [...sessions].sort(
-            (a, b) => a.created_at.getTime() - b.created_at.getTime() || a.id.localeCompare(b.id),
-          )[0]?.id
-        : undefined;
+      // common checkout, which the fresh workspace does not have: whichever
+      // session prepares first clones it, a linked one included, if the
+      // sandbox's runner image can (`workspace.seed`). An older image would
+      // fail its linked sessions: refused before anything changes.
+      if (
+        attaches.some(
+          ({ attach }) => attach.kind === 'session.attach' && attach.sharedWorkspace === true,
+        ) &&
+        !sandbox.runner_capabilities.includes(WORKSPACE_SEED_CAPABILITY)
+      )
+        return 'shared' as const;
       if (sandbox.status !== 'running') {
         try {
           await checkQuotas(
@@ -1542,16 +1545,12 @@ export class SandboxesService {
           handoffPauseId: _oldPause,
           recoveryBranch: _oldBranch,
           recovery: _oldRecovery,
-          sharedWorkspace: _oldShared,
           ...body
         } = found.attach;
         const conversationContext =
           session.role === 'orchestrator' ? await readRestartContext(tx, session.id) : undefined;
         await this.commands.enqueue(tx, sandboxId, {
           ...body,
-          ...(found.attach.sharedWorkspace === true && session.id !== seeder
-            ? { sharedWorkspace: true as const }
-            : {}),
           driver: AgentDriverIdSchema.parse(session.driver),
           model: session.model,
           effort: session.effort,

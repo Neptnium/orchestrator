@@ -1310,6 +1310,7 @@ resent on every connection):
 | `agent_credential.fetch` | fetches the agent credential sealed to its sandbox's key before Setup, hands it to the agent process only         |
 | `model_gateway`          | applies a credential's `modelGateway`: points the agent CLI at the server's model gateway with the gateway token  |
 | `network.denied`         | handles `session.network_denied` and writes `network.denied`                                                      |
+| `workspace.seed`         | a linked (`sharedWorkspace`) session clones its common checkout when it is missing, so a shared sandbox can reset |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`, and `browser` when a
@@ -8371,16 +8372,17 @@ concurrency quota by starting again (the wake checks). Audited as
 `sandbox.reset`. The conversation history stays in Postgres; uncommitted and
 unpushed work in the sandbox is lost. A running turn ends with its container.
 
-A shared sandbox (workers joined it) resets too. Joined workers work in
-linked worktrees of the common checkout, which the fresh workspace does not
-have: a session working in that checkout clones it as a new session would,
-and when none is left, the oldest worker's fresh attach is not linked, so it
-clones it. On the runner, every clone registers while it runs and a linked
-session waits for its common checkout before creating its worktree, whatever
-the order the sessions attach in: up to 5 minutes for a clone to start, then
-`clone_failed` with "was not cloned in time"; if the clone fails, each linked
-session fails once with "could not be cloned; the session that clones it
-reports why", and the git error stays on that session.
+A shared sandbox (workers joined it) resets too, when its runner announced
+`workspace.seed` (otherwise 409 `shared_workspace`, before anything
+changes: an older image would fail its linked sessions). Joined workers work
+in linked worktrees of the common checkout, which the fresh workspace does
+not have. Every session keeps its kind of attach, and the runner prepares
+workspaces one at a time: whichever session prepares first clones the common
+checkout (a linked session included), and the others reuse it, so no single
+session is needed to seed it. If that clone fails, the session that cloned
+reports the git error, and each later linked session fails once at once with
+"could not be cloned; the session that cloned it first reports why", until
+another clone of the checkout succeeds.
 
 The list's `changesFor` (comma-separated sandbox ids, at most 100) fills
 `unpushedChanges` for those rows: true when one of the sandbox's live

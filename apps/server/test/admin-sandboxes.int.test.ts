@@ -7,6 +7,7 @@ import {
   type OrganizationRole,
   type SessionDetail,
   SHARED_SANDBOX_CAPABILITY,
+  WORKSPACE_SEED_CAPABILITY,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -81,14 +82,21 @@ async function account(role: OrganizationRole, organizationId: string): Promise<
 }
 
 /** Starts a project session whose runner announced sleep support and is ready. */
-async function readySession(api: ApiClient, organizationId?: string) {
+async function readySession(
+  api: ApiClient,
+  organizationId?: string,
+  capabilities: string[] = [WORKSPACE_SEED_CAPABILITY],
+) {
   const project = await createProject(api, organizationId === undefined ? {} : { organizationId });
   const session = await createSession(api, { projectId: project.id });
   const sandboxId = session.sandboxId ?? '';
   await waitForSandboxStart(api, session.id);
   const runner = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
   test.cleanups.push(() => runner.close());
-  await runner.connect([], ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY]);
+  await runner.connect(
+    [],
+    ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY, ...capabilities],
+  );
   await runner.nextCommand('session.attach');
   await runner.emit(session.id, 2, [
     {
@@ -703,7 +711,10 @@ async function resetAndAttach(sandboxId: string, count: number) {
   }, 'fresh sandbox starting');
   const fresh = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
   test.cleanups.push(() => fresh.close());
-  await fresh.connect([], ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY]);
+  await fresh.connect(
+    [],
+    ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY, WORKSPACE_SEED_CAPABILITY],
+  );
   const attaches = [];
   for (let index = 0; index < count; index += 1)
     attaches.push(await fresh.nextCommand('session.attach'));
@@ -720,7 +731,7 @@ it('resets a shared sandbox: the session in the common checkout clones it, the w
   expect(await auditActions(primary.sandboxId)).toEqual(['sandbox.reset:success']);
 });
 
-it('resets a shared sandbox whose only sessions joined it: the oldest worker clones the checkout', async () => {
+it('resets a shared sandbox whose only sessions joined it: their attaches stay linked, the first to prepare seeds', async () => {
   const primary = await readySession(test.api);
   const first = await joinSession(primary);
   const second = await joinSession(primary);
@@ -731,10 +742,25 @@ it('resets a shared sandbox whose only sessions joined it: the oldest worker clo
     .where('id', '=', primary.session.id)
     .execute();
   const attaches = await resetAndAttach(primary.sandboxId, 2);
-  const bySession = new Map(attaches.map((attach) => [attach.sessionId, attach]));
-  expect([...bySession.keys()].sort()).toEqual([first.id, second.id].sort());
-  expect(bySession.get(first.id)?.sharedWorkspace).toBeUndefined();
-  expect(bySession.get(second.id)?.sharedWorkspace).toBe(true);
+  expect(attaches.map((attach) => attach.sessionId).sort()).toEqual([first.id, second.id].sort());
+  // No session is singled out to clone, so none can stop and leave the others
+  // without a checkout: the runner seeds it from whichever prepares first.
+  expect(attaches.map((attach) => attach.sharedWorkspace)).toEqual([true, true]);
+});
+
+it('refuses to reset a shared sandbox whose runner image cannot seed the common checkout', async () => {
+  const primary = await readySession(test.api, undefined, []);
+  await joinSession(primary);
+  const refused = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, primary.sandboxId, 'reset'),
+    {},
+  );
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: 'shared_workspace' });
+  expect(await sandboxStatus(primary.sandboxId)).toEqual({ status: 'running' });
+  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
+  expect(await auditActions(primary.sandboxId)).toEqual(['sandbox.reset:denied']);
 });
 
 it('refuses to reset a suspended sandbox when restarting it would exceed a quota', async () => {
