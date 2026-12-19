@@ -33,6 +33,12 @@ const PERMISSION_BOUNDARIES = sql`(
   'session.created', 'session.ready', 'turn.started', 'turn.completed', 'session.recovering',
   'session.detached', 'session.stopped', 'session.crashed', 'session.failed'
 )`;
+/** How a merge request's method reads in its detail line. */
+const MERGE_LABELS: Record<string, string> = {
+  squash: 'squash and merge',
+  merge: 'merge',
+  rebase: 'rebase and merge',
+};
 /** Recent prompts per session scanned for the queue (the queue has no hard cap). */
 const QUEUE_SCAN = 50;
 const SCHEDULE_WINDOW_MS = 60 * 60_000;
@@ -267,7 +273,7 @@ export class AgentJobsService {
    * @returns Every group, each cut at {@link AGENT_JOBS_GROUP_LIMIT} rows.
    */
   async list(user: Me, organizationId: string): Promise<AgentJobs> {
-    const { live, queued, resources, automations, runs, reviews } = await this.db
+    const { live, queued, resources, merges, automations, runs, reviews } = await this.db
       .transaction()
       // One snapshot for every group: the queue is read by session id, so it
       // must see the same access and events as the session read before it.
@@ -283,12 +289,13 @@ export class AgentJobsService {
           // The queue is read only for the live sessions the first query selected.
           queued: await this.queuedPrompts(tx, user, current.queueSessions),
           resources: await this.resourceRequests(tx, user, organizationId),
+          merges: await this.mergeRequests(tx, user, organizationId),
           automations: await this.scheduledAutomations(tx, user, organizationId),
           runs: await this.automationRuns(tx, user, organizationId),
           reviews: await this.reviews(tx, user, organizationId),
         };
       });
-    const all = [...live, ...resources, ...queued, ...runs, ...automations, ...reviews];
+    const all = [...live, ...resources, ...merges, ...queued, ...runs, ...automations, ...reviews];
     const truncated = new Set<AgentJobGroup>();
     const kept: AgentJob[] = [];
     const perGroup = new Map<AgentJobGroup, number>();
@@ -312,7 +319,7 @@ export class AgentJobsService {
    */
   async summary(user: Me, organizationId: string): Promise<AgentJobsSummary> {
     const membership = sessionMembership(user.id, organizationId);
-    const [sessions, resources] = await Promise.all([
+    const [sessions, resources, merges] = await Promise.all([
       sql<{ running: string; waiting: string }>`
         select
           count(*) filter (where sessions.status = 'running' and sessions.activity <> 'needs_input') as running,
@@ -325,10 +332,19 @@ export class AgentJobsService {
         from resource_requests join sessions on sessions.id = resource_requests.session_id
         where resource_requests.state = 'pending' and ${membership}
       `.execute(this.db),
+      sql<{ waiting: string }>`
+        select count(*) as waiting
+        from pull_request_merge_requests as request
+        join sessions on sessions.id = request.session_id
+        where request.state = 'pending' and ${membership}
+      `.execute(this.db),
     ]);
     return {
       running: Number(sessions.rows[0]?.running ?? 0),
-      waiting: Number(sessions.rows[0]?.waiting ?? 0) + Number(resources.rows[0]?.waiting ?? 0),
+      waiting:
+        Number(sessions.rows[0]?.waiting ?? 0) +
+        Number(resources.rows[0]?.waiting ?? 0) +
+        Number(merges.rows[0]?.waiting ?? 0),
     };
   }
 
@@ -348,6 +364,7 @@ export class AgentJobsService {
       const base = {
         title: sessionTitle(row),
         ...sessionFields(row),
+        pullRequestNumber: null,
         commandId: null,
         automationId: null,
       };
@@ -419,10 +436,57 @@ export class AgentJobsService {
       detail: `Requests ${formatSandboxCompute({ cpus: row.cpus, memoryBytes: Number(row.memory_bytes) })}${row.reason === null ? '' : `: ${oneLine(row.reason) ?? ''}`}`,
       ...sessionFields(row),
       since: iso(row.created_at),
+      pullRequestNumber: null,
       commandId: null,
       automationId: null,
       actions: NO_ACTIONS,
     }));
+  }
+
+  private async mergeRequests(db: DbOrTx, user: Me, organizationId: string): Promise<AgentJob[]> {
+    const { rows } = await sql<
+      SessionColumns & {
+        id: string;
+        origin: 'person' | 'agent';
+        number: number;
+        method: string;
+        note: string | null;
+        created_at: Date;
+        pull_title: string | null;
+      }
+    >`
+      select ${SESSION_COLUMNS}, request.id, request.origin,
+        request.pull_request_number as number, request.method, request.note,
+        request.created_at, pull.title as pull_title,
+        requester.id as person_id, requester.display_name as person_name,
+        requester.email as person_email, false as can_prompt
+      from pull_request_merge_requests as request
+      join sessions on sessions.id = request.session_id
+      left join projects on projects.id = sessions.project_id
+      left join users as requester on requester.id = request.requester_id
+      left join pull_requests as pull
+        on pull.session_id = request.session_id and pull.number = request.pull_request_number
+      where request.state = 'pending' and ${sessionMembership(user.id, organizationId)}
+      order by request.created_at desc
+      limit ${AGENT_JOBS_GROUP_LIMIT + 1}
+    `.execute(db);
+    return rows.map((row) => {
+      const asker = row.origin === 'agent' ? 'The agent asks' : 'Asks';
+      const note = row.note === null ? '' : `: ${oneLine(row.note) ?? ''}`;
+      return {
+        id: `merge:${row.id}`,
+        group: 'waiting',
+        kind: 'merge',
+        title: `#${String(row.number)} ${oneLine(row.pull_title) ?? sessionTitle(row)}`,
+        detail: `${asker} to ${MERGE_LABELS[row.method] ?? 'merge'}${note}`,
+        ...sessionFields(row),
+        since: iso(row.created_at),
+        pullRequestNumber: row.number,
+        commandId: null,
+        automationId: null,
+        actions: NO_ACTIONS,
+      };
+    });
   }
 
   private async queuedPrompts(
@@ -440,6 +504,7 @@ export class AgentJobsService {
       detail: sessionTitle(row),
       ...sessionFields(row),
       since: iso(row.ts),
+      pullRequestNumber: null,
       commandId: row.command_id,
       automationId: null,
       actions: { ...NO_ACTIONS, cancelPrompt: row.can_prompt },
@@ -506,6 +571,7 @@ export class AgentJobsService {
         personId: row.person_id,
         personName: row.person_name ?? row.person_email,
         since: iso(next),
+        pullRequestNumber: null,
         commandId: null,
         automationId: row.id,
         actions: {
@@ -567,6 +633,7 @@ export class AgentJobsService {
       personId: row.person_id,
       personName: row.person_name ?? row.person_email,
       since: iso(row.started_at ?? row.scheduled_for ?? new Date()),
+      pullRequestNumber: null,
       commandId: null,
       automationId: row.automation_id,
       actions: {
@@ -610,6 +677,7 @@ export class AgentJobsService {
       ...sessionFields(row),
       driver: driverOf(row.reviewer) ?? driverOf(row.driver),
       since: iso(row.started_at ?? row.requested_at),
+      pullRequestNumber: row.pull_request_number,
       commandId: null,
       automationId: null,
       actions: NO_ACTIONS,

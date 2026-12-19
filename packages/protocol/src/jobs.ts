@@ -30,7 +30,7 @@ export function agentJobsSummaryPath(organizationId: string): string {
  * Groups of the jobs page, in display order:
  * - `running`: a turn in progress;
  * - `waiting`: a turn or session waiting for a human (a permission prompt, a
- *   question to the user, a resource request);
+ *   question to the user, a resource request, a merge request);
  * - `queued`: a prompt accepted by the runner whose turn has not started;
  * - `scheduled`: an automation run in progress or due within the next hour;
  * - `review`: a pull request review requested or running.
@@ -49,6 +49,7 @@ export type AgentJobGroup = z.infer<typeof AgentJobGroupSchema>;
  * - `permission`: a turn waiting for a permission answer;
  * - `input`: an agent waiting for the user's answer;
  * - `resource`: a pending sandbox resource request;
+ * - `merge`: a pending merge request (a person's or the agent's in `ask` mode);
  * - `prompt`: a queued prompt;
  * - `automation_run`: an automation run in progress;
  * - `automation_next`: an automation's next scheduled run;
@@ -59,6 +60,7 @@ export const AgentJobKindSchema = z.enum([
   'permission',
   'input',
   'resource',
+  'merge',
   'prompt',
   'automation_run',
   'automation_next',
@@ -104,6 +106,11 @@ export const AgentJobSchema = z.object({
   personName: z.string().nullable(),
   /** When the job entered its state: turn start, wait start, queue time, run or due time. */
   since: TimestampSchema,
+  /**
+   * Pull request of a merge request or review, opened at
+   * `/sessions/:sessionId/pull/:number`; null otherwise or from older servers.
+   */
+  pullRequestNumber: z.number().int().positive().nullable().default(null),
   /** Prompt command id of a queued prompt. */
   commandId: IdSchema.nullable(),
   /** Automation of an automation row. */

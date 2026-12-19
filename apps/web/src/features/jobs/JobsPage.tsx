@@ -296,6 +296,7 @@ function filterOptions(jobs: readonly AgentJob[]) {
 }
 
 const KIND_ICONS = {
+  merge: 'pull-request',
   automation_next: 'automations',
   automation_run: 'automations',
   review: 'review',
@@ -345,8 +346,21 @@ export function JobRow({
   const meta = [job.projectName ?? (job.sessionId === null ? null : 'No project'), job.personName]
     .filter((part) => part !== null)
     .join(' · ');
+  // A merge request opens the session's pull request view, where Approve and Decline live.
+  const pull =
+    job.kind === 'merge' && job.sessionId !== null && job.pullRequestNumber !== null
+      ? { sessionId: job.sessionId, number: String(job.pullRequestNumber) }
+      : null;
   const title =
-    job.sessionId !== null ? (
+    pull !== null ? (
+      <Link
+        to="/sessions/$sessionId/pull/$number"
+        params={pull}
+        className="clip min-w-0 text-ui font-medium text-ink hover:underline"
+      >
+        {job.title}
+      </Link>
+    ) : job.sessionId !== null ? (
       <Link
         to="/sessions/$sessionId"
         params={{ sessionId: job.sessionId }}
@@ -395,6 +409,16 @@ export function JobRow({
         {jobTiming(job, now)}
       </span>
       <div className="flex justify-end gap-1 mobile:col-start-3 mobile:row-start-2">
+        {pull !== null && (
+          <Link
+            to="/sessions/$sessionId/pull/$number"
+            params={pull}
+            aria-label={`Open the pull request: ${job.title}`}
+            className="hov inline-flex h-control-sm flex-none items-center justify-center rounded-control px-2.5 text-label whitespace-nowrap text-ink-2 mobile:min-h-10 mobile:min-w-10"
+          >
+            Open
+          </Link>
+        )}
         {buttons.map((button) => (
           <Button
             key={button.kind}
