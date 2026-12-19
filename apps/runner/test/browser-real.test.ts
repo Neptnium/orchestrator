@@ -258,6 +258,15 @@ if (executable !== null) beforeAll(() => warmUp(executable), WARM_UP_HOOK_TIMEOU
 // on a machine that runs other test suites at the same time.
 const REAL_BROWSER_TEST_TIMEOUT_MS = COLD_NAVIGATION_MS + 65_000;
 
+/**
+ * Longest wait for a screencast picture. Chromium's compositor produces it,
+ * not a runner timer (the title check plays no part): it arrives in a few
+ * milliseconds on an idle machine, but compositing can stall for more than
+ * 10 s on a merge-trial machine that builds images and runs every suite.
+ * Within the test's own budget.
+ */
+const FRAME_WAIT_MS = 45_000;
+
 describe.skipIf(executable === null)(
   'live browser with a real Chromium',
   { timeout: REAL_BROWSER_TEST_TIMEOUT_MS },
@@ -424,13 +433,16 @@ describe.skipIf(executable === null)(
 
     it('removes a known secret from the address in the event and in the frames', async () => {
       const streamId = randomUUID();
-      await h.server.browser(sessionId, { op: 'screencast_start', streamId });
+      expect(await h.server.browser(sessionId, { op: 'screencast_start', streamId })).toEqual({
+        status: 'ok',
+      });
       await navigate(`/keys?token=${SECRET}`);
       await waitFor(() => lastNavigated()?.url.includes('/keys') === true, 'the page');
       expect(lastNavigated()?.url).toBe(`${origin}/keys?token=[redacted]`);
       await waitFor(
         () => frameMetas().some((meta) => meta.url.includes('/keys')),
         'a frame of the page',
+        FRAME_WAIT_MS,
       );
       await h.server.browser(sessionId, { op: 'screencast_stop', streamId });
       expect(JSON.stringify(frameMetas())).not.toContain(SECRET);
@@ -447,7 +459,7 @@ describe.skipIf(executable === null)(
       expect(await h.server.browser(sessionId, { op: 'screencast_start', streamId })).toEqual({
         status: 'ok',
       });
-      await waitFor(() => h.server.binaryFrames.length >= 1, 'the first frame');
+      await waitFor(() => h.server.binaryFrames.length >= 1, 'the first frame', FRAME_WAIT_MS);
       await delay(700);
       // A page that does not change costs no more frames.
       expect(h.server.binaryFrames.length).toBeLessThanOrEqual(2);
@@ -480,8 +492,10 @@ describe.skipIf(executable === null)(
       await waitFor(() => lastNavigated()?.url === `${origin}/moving`, 'the page');
       h.server.binaryFrames.length = 0;
       const streamId = randomUUID();
-      await h.server.browser(sessionId, { op: 'screencast_start', streamId });
-      await waitFor(() => h.server.binaryFrames.length >= 1, 'the first frame');
+      expect(await h.server.browser(sessionId, { op: 'screencast_start', streamId })).toEqual({
+        status: 'ok',
+      });
+      await waitFor(() => h.server.binaryFrames.length >= 1, 'the first frame', FRAME_WAIT_MS);
       const windowMs = 2000;
       await delay(windowMs);
       await h.server.browser(sessionId, { op: 'screencast_stop', streamId });
