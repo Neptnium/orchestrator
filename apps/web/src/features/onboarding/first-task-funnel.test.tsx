@@ -67,6 +67,34 @@ it('tells a member without a visible project who can give them access', async ()
   expect(funnel()?.querySelectorAll('button, a')).toHaveLength(1);
 });
 
+it('shows only unfinished steps after a task has already run', async () => {
+  await renderApp({
+    route: '/',
+    respond: ({ pathname }) =>
+      pathname === ONBOARDING_PATH
+        ? json(200, {
+            dismissed: false,
+            steps: {
+              project: { status: 'done' },
+              repository: { status: 'done' },
+              agent: {
+                status: 'blocked',
+                reason: 'Connect an agent account so you can run a task.',
+                action: 'agent_accounts',
+              },
+              task: { status: 'done' },
+            },
+          })
+        : undefined,
+  });
+
+  await action('Open agent accounts');
+  expect(funnel()?.querySelector('h2')?.textContent).toBe('Finish setup');
+  const remaining = funnel()?.querySelectorAll('li');
+  expect(remaining).toHaveLength(1);
+  expect(remaining?.[0]?.textContent).toContain('Connect an agent account');
+});
+
 it('opens an editable example in New Chat without sending it', async () => {
   const { router, requests } = await renderApp({ route: '/', mock: { onboarding: 'ready' } });
   click(await action('Draft a task'));

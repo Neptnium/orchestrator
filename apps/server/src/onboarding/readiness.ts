@@ -3,6 +3,7 @@ import {
   grantableRepositoryAccess,
   isAllowed,
   modelProvider,
+  RepoUrlSchema,
   usesModelProvider,
   type Me,
   type OnboardingReadiness,
@@ -17,6 +18,7 @@ import { organizationActor, selectedOrganization } from '../organizations/organi
 import type { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { grantsByOrganization } from '../organizations/repository-grant-store.js';
 import { projectMembership } from '../organizations/resource-membership.js';
+import type { DefaultBranchResolver } from '../projects/default-branch.js';
 import { readDriverCatalog } from '../sessions/drivers.js';
 import {
   rankRecords,
@@ -29,9 +31,24 @@ const waiting: OnboardingStep = {
   reason: 'Finish the previous steps first.',
 };
 
+// Probe only after local evidence is exhausted. Bound concurrent remote requests.
+const PUBLIC_LOOKUP_CONCURRENCY = 4;
+
+async function hasPublicRepository(branches: DefaultBranchResolver, repoUrls: string[]) {
+  const urls = [...new Set(repoUrls)].filter((url) => RepoUrlSchema.safeParse(url).success);
+  for (let offset = 0; offset < urls.length; offset += PUBLIC_LOOKUP_CONCURRENCY) {
+    const results = await Promise.all(
+      urls.slice(offset, offset + PUBLIC_LOOKUP_CONCURRENCY).map((url) => branches.lookup(url)),
+    );
+    if (results.some((branch) => branch !== null)) return true;
+  }
+  return false;
+}
+
 async function projectReadiness(
   db: Db,
   registry: SourceControlRegistry,
+  branches: DefaultBranchResolver,
   userId: string,
   organizationId: string,
 ) {
@@ -39,6 +56,7 @@ async function projectReadiness(
     .selectFrom('projects')
     .leftJoin('project_repositories as checkout', 'checkout.project_id', 'projects.id')
     .select([
+      'projects.id as project_id',
       sql<string>`coalesce(checkout.repo_url, projects.repo_url)`.as('repo_url'),
       'checkout.connection_id',
       sql<string>`count(checkout.id) over (partition by projects.id)`.as('checkout_count'),
@@ -54,7 +72,7 @@ async function projectReadiness(
     grantsByOrganization(db, [organizationId]),
   ]);
   const rules = grants.get(organizationId) ?? [];
-  const repository = projects.some(({ repo_url, connection_id, checkout_count }) => {
+  const granted = projects.some(({ repo_url, connection_id, checkout_count }) => {
     if (connection_id === null && Number(checkout_count) > 1) return false;
     return rankRecords(repo_url, records, rules).some(
       ({ record, coverage }) =>
@@ -64,6 +82,40 @@ async function projectReadiness(
         grantableRepositoryAccess('read', record) !== null,
     );
   });
+  if (granted) return { project: true, repository: true };
+
+  const cloned = await startedSessions(db, userId, organizationId)
+    .where('sessions.project_id', 'in', [...new Set(projects.map(({ project_id }) => project_id))])
+    .where((eb) =>
+      eb.or([
+        eb('projects.repo_url', '=', eb.ref('sessions.repo_url')),
+        eb.exists(
+          eb
+            .selectFrom('project_repositories as current')
+            .select('current.id')
+            .whereRef('current.project_id', '=', 'sessions.project_id')
+            .whereRef('current.repo_url', '=', 'sessions.repo_url'),
+        ),
+      ]),
+    )
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('session_events as workspace')
+          .select('workspace.seq')
+          .whereRef('workspace.session_id', '=', 'sessions.id')
+          .where('workspace.type', '=', 'workspace.ready')
+          .where(sql<boolean>`workspace.payload->>'repoUrl' = sessions.repo_url`),
+      ),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  const repository =
+    cloned !== undefined ||
+    (await hasPublicRepository(
+      branches,
+      projects.map(({ repo_url }) => repo_url),
+    ));
   return { project: true, repository };
 }
 
@@ -106,51 +158,27 @@ async function agentReadiness(
   return available ? 'ready' : 'unavailable';
 }
 
-async function hasStartedSession(db: Db, userId: string, organizationId: string) {
-  const started = db
-    .selectFrom('sessions')
-    .leftJoin('projects', 'projects.id', 'sessions.project_id')
-    .innerJoin('session_events as creation', (join) =>
-      join
-        .onRef('creation.session_id', '=', 'sessions.id')
-        .on('creation.seq', '=', 1)
-        .on('creation.type', '=', 'session.created'),
-    )
-    .select('sessions.id')
-    .where((eb) =>
-      eb.or([
-        eb('projects.organization_id', '=', organizationId),
-        eb.and([
-          eb('sessions.project_id', 'is', null),
-          eb.or([
-            eb('sessions.agent_account_organization_id', '=', organizationId),
-            eb('sessions.agent_account_organization_id', 'is', null),
-          ]),
-        ]),
-      ]),
-    );
-
-  const stillOwned = await started
-    .where('sessions.owner_id', '=', userId)
+function startedSessions(db: Db, userId: string, organizationId: string) {
+  const stillOwned = db
+    .selectFrom('sessions as owned')
+    .select('owned.id')
+    .where('owned.owner_id', '=', userId)
     .where((eb) =>
       eb.not(
         eb.exists(
           eb
             .selectFrom('session_events as transfer')
             .select('transfer.seq')
-            .whereRef('transfer.session_id', '=', 'sessions.id')
+            .whereRef('transfer.session_id', '=', 'owned.id')
             .where(sql<boolean>`transfer.type = 'session.transferred'`),
         ),
       ),
-    )
-    .limit(1)
-    .executeTakeFirst();
-  if (stillOwned !== undefined) return true;
+    );
 
-  // Only outgoing transfers by this caller are candidates. The earliest
-  // transfer names the starter even if the session changed hands again.
-  const transferred = await started
-    .innerJoin('session_events as outgoing', 'outgoing.session_id', 'sessions.id')
+  // The first transfer names the starter even after subsequent transfers.
+  const transferred = db
+    .selectFrom('session_events as outgoing')
+    .select('outgoing.session_id as id')
     .where(sql<boolean>`outgoing.type = 'session.transferred'`)
     .where(sql<boolean>`outgoing.payload->>'fromUserId' = ${userId}`)
     .where((eb) =>
@@ -164,10 +192,57 @@ async function hasStartedSession(db: Db, userId: string, organizationId: string)
             .where(sql<boolean>`prior.type = 'session.transferred'`),
         ),
       ),
+    );
+
+  return db
+    .selectFrom(stillOwned.unionAll(transferred).as('starter'))
+    .innerJoin('sessions', 'sessions.id', 'starter.id')
+    .leftJoin('projects', 'projects.id', 'sessions.project_id')
+    .select('sessions.id')
+    .where((eb) =>
+      eb.or([
+        eb('projects.organization_id', '=', organizationId),
+        eb.and([
+          eb('sessions.project_id', 'is', null),
+          eb.or([
+            eb('sessions.agent_account_organization_id', '=', organizationId),
+            eb('sessions.agent_account_organization_id', 'is', null),
+          ]),
+        ]),
+      ]),
+    );
+}
+
+async function taskReadiness(db: Db, userId: string, organizationId: string) {
+  const started = startedSessions(db, userId, organizationId);
+  const completed = await started
+    .where('sessions.project_id', 'is not', null)
+    .where('sessions.role', '=', 'worker')
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('session_events as turn')
+          .select('turn.seq')
+          .whereRef('turn.session_id', '=', 'sessions.id')
+          .where('turn.type', '=', 'turn.completed')
+          .where(sql<boolean>`turn.payload->>'stopReason' = 'end_turn'`),
+      ),
     )
     .limit(1)
     .executeTakeFirst();
-  return transferred !== undefined;
+  if (completed !== undefined) return 'completed_project';
+
+  const standalone = await started
+    .where('sessions.project_id', 'is', null)
+    .innerJoin('session_events as creation', (join) =>
+      join
+        .onRef('creation.session_id', '=', 'sessions.id')
+        .on('creation.seq', '=', 1)
+        .on('creation.type', '=', 'session.created'),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  return standalone !== undefined ? 'started_chat' : 'pending';
 }
 
 /**
@@ -177,6 +252,7 @@ async function hasStartedSession(db: Db, userId: string, organizationId: string)
  * @param db - Connection to Postgres.
  * @param config - Server settings for driver availability.
  * @param registry - Source control connections, including environment-managed connections.
+ * @param branches - Anonymous Git lookup for repositories with no other readiness evidence.
  * @param policies - Policy resolver for the new-chat action.
  * @param user - Signed-in user and current organization.
  * @returns The dismissal flag and, while onboarding is active, the four readiness steps.
@@ -185,6 +261,7 @@ export async function readOnboarding(
   db: Db,
   config: AppConfig,
   registry: SourceControlRegistry,
+  branches: DefaultBranchResolver,
   policies: OrganizationPoliciesService,
   user: Me,
 ): Promise<OnboardingReadiness> {
@@ -208,11 +285,11 @@ export async function readOnboarding(
     .executeTakeFirst();
   if (dismissal !== undefined) return { dismissed: true };
 
-  const [actor, readiness, agent, started] = await Promise.all([
+  const [actor, readiness, connectedAgent, taskProgress] = await Promise.all([
     organizationActor(db, organizationId, user),
-    projectReadiness(db, registry, user.id, organizationId),
+    projectReadiness(db, registry, branches, user.id, organizationId),
     agentReadiness(db, config, policies, user.id, organizationId),
-    hasStartedSession(db, user.id, organizationId),
+    taskReadiness(db, user.id, organizationId),
   ]);
   const project = readiness.project
     ? done
@@ -236,6 +313,9 @@ export async function readOnboarding(
           };
   }
 
+  // A successful project turn also proves the user could run an agent
+  // with an instance credential or other configuration.
+  const agent = taskProgress === 'completed_project' ? 'ready' : connectedAgent;
   let agentStep: OnboardingStep = agent === 'ready' ? done : waiting;
   if (agent !== 'ready' && readiness.repository) {
     if (agent === 'unavailable') {
@@ -257,8 +337,8 @@ export async function readOnboarding(
     }
   }
 
-  let task: OnboardingStep = started ? done : waiting;
-  if (!started && readiness.repository && agent === 'ready') {
+  let task: OnboardingStep = taskProgress === 'pending' ? waiting : done;
+  if (taskProgress === 'pending' && readiness.repository && agent === 'ready') {
     task = isAllowed(actor, 'session.create')
       ? { status: 'next', action: 'start_task' }
       : {

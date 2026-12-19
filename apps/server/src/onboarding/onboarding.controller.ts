@@ -5,6 +5,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { organizationError, selectedOrganization } from '../organizations/organization-access.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { DefaultBranchResolver } from '../projects/default-branch.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
 import { readOnboarding } from './readiness.js';
 
@@ -15,6 +16,7 @@ export class OnboardingController {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(SourceControlRegistry) private readonly sourceControl: SourceControlRegistry,
+    @Inject(DefaultBranchResolver) private readonly branches: DefaultBranchResolver,
     @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
   ) {}
 
@@ -26,7 +28,14 @@ export class OnboardingController {
   @Get()
   @Header('Cache-Control', 'no-store')
   readiness(@CurrentUser() user: Me): Promise<OnboardingReadiness> {
-    return readOnboarding(this.db, this.config, this.sourceControl, this.policies, user);
+    return readOnboarding(
+      this.db,
+      this.config,
+      this.sourceControl,
+      this.branches,
+      this.policies,
+      user,
+    );
   }
 
   /**
