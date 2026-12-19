@@ -8392,8 +8392,10 @@ stopped is not a failure: the next session clones.
 
 The list's `changesFor` (comma-separated sandbox ids, at most 100) fills
 `unpushedChanges` for those rows: true when one of the sandbox's live
-sessions wrote `files.changed` after its last `branch.pushed`. Other rows,
-and lists without it, omit it. Those rows also list `sessions`, every live
+sessions wrote `files.changed` after its last `branch.pushed`. It is also
+omitted (unknown) when a live session has no Git checkout (no repository URL
+or snapshot), as no turn reports `files.changed` there. Other rows, and lists
+without it, omit it. Those rows also list `sessions`, every live
 session of the sandbox (title and owner, oldest first), which the reset
 confirmation shows as the sessions that lose their workspace; another
 account's orchestrator conversation has the title `Private session`, as only
