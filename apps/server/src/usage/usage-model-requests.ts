@@ -2,6 +2,7 @@ import type { ModelGatewayApi, ModelGatewayOperation, ModelGatewayOutcome } from
 import { type ColumnType, type Generated, sql } from 'kysely';
 import type { DbOrTx } from '../db/database.js';
 import type { Timestamp } from '../db/schema.js';
+import { addUsageFact } from './usage-facts.js';
 
 /** A `bigint` token count: read as text (exact), written as a number; null when not reported. */
 export type TokenCount = ColumnType<string | null, number | null, number | null>;
@@ -71,7 +72,8 @@ export interface ModelRequestRecord extends ModelRequestTokens {
 const MAX_MODEL_LENGTH = 200;
 
 /**
- * Records one relayed request.
+ * Records one relayed request and adds it to its organization's usage facts
+ * (call it before `addBudgetUsage`, see {@link addUsageFact}).
  *
  * @param db - Connection or transaction.
  * @param record - The request and its tokens.
@@ -97,6 +99,33 @@ export async function recordModelRequest(db: DbOrTx, record: ModelRequestRecord)
       finished_at: record.finishedAt,
     })
     .execute();
+  const session = await db
+    .selectFrom('sessions as s')
+    .innerJoin('projects as p', 'p.id', 's.project_id')
+    .select(['p.organization_id as organizationId', 's.project_id as projectId', 's.driver'])
+    .where('s.id', '=', record.sessionId)
+    .executeTakeFirst();
+  if (session?.organizationId == null) return;
+  const cacheRead = BigInt(record.cacheReadInputTokens ?? 0);
+  const cacheWrite = BigInt(record.cacheCreationInputTokens ?? 0);
+  await addUsageFact(db, {
+    source: 'request',
+    organizationId: session.organizationId,
+    projectId: session.projectId,
+    userId: record.userId,
+    sessionId: record.sessionId,
+    accountId: record.accountId,
+    driver: session.driver,
+    model: record.model,
+    // The same input budgets count: Anthropic reports cached input apart.
+    inputTokens:
+      BigInt(record.inputTokens ?? 0) + (record.api === 'anthropic' ? cacheRead + cacheWrite : 0n),
+    outputTokens: BigInt(record.outputTokens ?? 0),
+    cacheReadTokens: cacheRead,
+    cacheWriteTokens: cacheWrite,
+    turns: 0,
+    requests: 1,
+  });
 }
 
 /**

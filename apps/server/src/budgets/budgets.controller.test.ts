@@ -7,6 +7,7 @@ import type { BudgetsService } from './budgets.service.js';
 const organization = '00000018-0000-4000-8000-000000000001';
 const report: BudgetUsage = {
   rates: null,
+  timeZone: 'UTC',
   groupBy: 'scope',
   rows: [
     {

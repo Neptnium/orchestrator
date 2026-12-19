@@ -1804,6 +1804,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/projects/:id/teams/:teamId/impact', 'project', 'project.read', 'new'),
   route('DELETE', '/api/projects/:id/teams/:teamId', 'project', 'project.access.manage', 'new'),
   route('GET', '/api/sessions/:id/teams', 'session', 'session.read', 'new'),
+  route('GET', '/api/sessions/:id/usage-limits', 'session', 'session.read', 'new'),
   route('PUT', '/api/sessions/:id/teams', 'session', 'session.manage', 'new'),
   route('GET', '/api/sessions/:id/teams/:teamId/impact', 'session', 'session.read', 'new'),
   route('DELETE', '/api/sessions/:id/teams/:teamId', 'session', 'session.manage', 'new'),
@@ -2271,6 +2272,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   ),
   route('GET', '/api/organizations/:id/usage', 'organization', 'budgets.read', 'new'),
   route('GET', '/api/organizations/:id/usage/export', 'organization', 'budgets.read', 'new'),
+  route('GET', '/api/organizations/:id/usage/insights', 'organization', 'budgets.read', 'new'),
   route(
     'PUT',
     '/api/organizations/:id/usage/limits/:scope/:scopeId',
