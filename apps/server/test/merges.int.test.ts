@@ -1135,7 +1135,7 @@ describe('merging pull requests', () => {
       expect(refused.status).toBe(409);
       const message = ((await refused.json()) as MergeApiError).message;
       expect(message).not.toContain('Private team');
-      expect(message).toContain('set by a team');
+      expect(message).toContain('set by a team policy');
       const owned = await owner.json<MergeOptions>('GET', path);
       expect(owned.approvals?.sources[0]?.name).toBe('Private team');
     } finally {

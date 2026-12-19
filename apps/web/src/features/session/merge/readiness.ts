@@ -66,7 +66,9 @@ export function approvalsState(
     strictest === undefined
       ? ''
       : strictest.scope === 'team'
-        ? ` · set by the team ${strictest.name ?? ''}`
+        ? strictest.name === null
+          ? ' · set by a team policy'
+          : ` · set by the team ${strictest.name}`
         : ` · set by the ${strictest.scope}`;
   const noun = required === 1 ? 'approval' : 'approvals';
   if (current === null) return { line: `${String(required)} ${noun} needed${by}`, block: null };

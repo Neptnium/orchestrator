@@ -294,7 +294,7 @@ function approvalsShortfall(
         : strictest.scope === 'team'
           ? revealTeams && strictest.name !== null
             ? ` (set by the team ${strictest.name})`
-            : ' (set by a team)'
+            : ' (set by a team policy)'
           : ` (set by the ${strictest.scope})`;
     return new MergeFailure(
       'approvals_missing',
