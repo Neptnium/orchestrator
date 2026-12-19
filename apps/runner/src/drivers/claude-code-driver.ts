@@ -1087,11 +1087,14 @@ export class TurnState {
     const state = this.openTools.get(update.toolCallId);
     if (state === undefined) return;
     let output = outputOf(update);
-    // The adapter sends an AIR client (this driver declares `jetbrains.air`) a
-    // completed Read without its text: AIR reads the viewed file itself. So
-    // does this driver, with the Read's own offset and limit.
+    // The adapter sends an AIR client a completed Read without its text: AIR
+    // reads the viewed file itself. This driver must stay an AIR client (the
+    // adapter only reports async tasks and background subagents to one), so it
+    // does the same, with the Read's own offset and limit, and says so: the
+    // file may have changed since the agent read it.
     if (output === '' && update.status === 'completed' && state.kind === 'read') {
-      output = viewedFileText(state.details.input) ?? '';
+      const text = viewedFileText(state.details.input);
+      if (text !== null && text !== '') output = REBUILT_READ_NOTE + text;
     }
     this.emitResult(update.toolCallId, update.status, output);
   }
@@ -1208,6 +1211,12 @@ function resultText(block: acp.ContentBlock): string {
       return '';
   }
 }
+
+/**
+ * Heads a Read result the runner read back from the file ({@link viewedFileText})
+ * rather than received from the agent. First, so the output's size cap never cuts it.
+ */
+const REBUILT_READ_NOTE = '[read from the file by the runner after the tool finished]\n';
 
 /** Most bytes of a viewed file read back for a Read result (the log keeps far less). */
 const MAX_VIEWED_FILE_BYTES = 1024 * 1024;

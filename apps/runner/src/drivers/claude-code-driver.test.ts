@@ -1086,10 +1086,12 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
           readCall('read-4', join(dir, 'blob.bin'), {}),
           airReadDone('read-4'),
         ]);
+        // Labelled: the file may have changed since the agent read it.
+        const note = '[read from the file by the runner after the tool finished]\n';
         expect(results.map((event) => event.payload.output)).toEqual([
-          lines.slice(0, 15).join('\n'),
-          lines.slice(28).join('\n'),
-          lines.join('\n'),
+          note + lines.slice(0, 15).join('\n'),
+          note + lines.slice(28).join('\n'),
+          note + lines.join('\n'),
           '',
         ]);
       } finally {
