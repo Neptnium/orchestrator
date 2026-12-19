@@ -71,9 +71,9 @@ export default [
       },
       {
         name: 'create-session-picker',
-        route: '/',
+        route: '/chat/new',
         fullPage: false,
-        clicks: ['button[aria-label="New task"]', '[role="dialog"] button[aria-haspopup="dialog"]'],
+        clicks: [MODEL_PILL],
       },
       {
         name: 'composer-picker-long-search',
@@ -85,9 +85,9 @@ export default [
       },
       {
         name: 'create-session-picker-long-search',
-        route: '/',
+        route: '/chat/new',
         fullPage: false,
-        clicks: ['button[aria-label="New task"]', '[role="dialog"] button[aria-haspopup="dialog"]'],
+        clicks: [MODEL_PILL],
         fills: LONG_SEARCH,
         waitForAfter: 'text=No agent or model matches your search.',
       },

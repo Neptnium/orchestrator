@@ -1,6 +1,6 @@
 import type { FeatureRegistration } from '../../app/registration';
 import { SessionsGroup } from '../../app/sessions-section';
-import { NewTaskAction, NewTaskDialog } from './NewTaskButton';
+import { NewTaskAction } from './NewTaskButton';
 import { homeRoute, sessionRoute } from './routes';
 
 declare module '../../app/registration' {
@@ -16,5 +16,4 @@ export default {
   ],
   sidebarSections: [{ id: 'sessions', Component: SessionsGroup, order: 10 }],
   topBarActions: [{ id: 'new-task', Component: NewTaskAction, order: 10 }],
-  dialogs: [{ id: 'new-task', Component: NewTaskDialog, order: 10 }],
 } satisfies FeatureRegistration;

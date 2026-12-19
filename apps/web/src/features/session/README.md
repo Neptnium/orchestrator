@@ -1,9 +1,8 @@
 # Sessions
 
-The session feature owns the home and session routes, the sidebar session list,
-and the New task dialog. Every New task trigger opens the same
-dialog host registered in `register.ts`, so a request keeps running if a
-layout change removes its trigger.
+The session feature owns the home and session routes and the sidebar session
+list. Its New session controls open the project-less prompt page at `/chat/new`.
+Project boards open the projects feature's New task dialog.
 
 - `useLiveSession` (features/session) runs the session query and one
   `EventSource('/api/sessions/:id/stream')` through `useSessionStream`. The

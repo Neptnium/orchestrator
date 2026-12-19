@@ -219,14 +219,13 @@ describe('keyboard navigation', () => {
     expect(palette()?.querySelector('[role="option"]')?.getAttribute('aria-selected')).toBe('true');
   });
 
-  it('runs the selected action with Enter and closes the palette first', async () => {
-    await openPalette();
+  it('opens the new chat page with Enter and closes the palette', async () => {
+    const { router } = await openPalette();
     type('new chat');
     await waitFor(() => rowTitles()[0] === 'New chat');
     press(search(), 'Enter');
     await waitFor(() => palette() === null);
-    await waitFor(() => document.querySelector('[role="dialog"][aria-labelledby]'));
-    expect(hasText('New task')).toBe(true);
+    await waitFor(() => router.state.location.pathname === '/chat/new');
   });
 
   it('ignores Enter while an input method is composing', async () => {

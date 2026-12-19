@@ -333,6 +333,13 @@ Column header: `display: flex; align-items: center; gap: 10px; height: 52px; pad
 ### Hover card (session preview)
 Popover style, `width: 300px; padding: 14px 16px`, same content as a board card (title row, branch, PR) with the status line at the bottom, no inner border.
 
+### Starting sessions
+
+- Global New session actions open `/chat/new`, with a centred prompt composer and the same attachment, agent, model and effort controls as an existing chat.
+- Sending the first message creates a project-less session named from the prompt, then opens the conversation.
+- Project board actions open the New task dialog for task and repository settings.
+- When no agent can start a chat, the prompt page links to Agent accounts settings.
+
 ### Composer
 `background: #1e1f23; border: 1px solid rgba(255,255,255,.08); border-radius: 18px; padding: 14px 14px 10px 18px; box-shadow: 0 8px 30px rgba(0,0,0,.25)`.
 - Textarea area: `<textarea aria-label="Message" rows="2" placeholder="Ask anything about this project" style="width: 100%; resize: none; border: 0; outline: 0; background: transparent; color: #ececef; font-size: 15px; line-height: 24px"></textarea>`.

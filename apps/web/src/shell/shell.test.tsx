@@ -5,9 +5,9 @@ import { project as sampleProject } from '../../test/fixtures/v2/shared/project'
 import { act } from 'react';
 import { linkOptions } from '@tanstack/react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { field, hasText, named, renderApp, settle, typeInto, waitFor } from '../../test/app';
+import { hasText, named, renderApp, settle, waitFor } from '../../test/app';
 import { cleanup, click, focused, press } from '../../test/dom';
-import { CREATED_SESSION_ID, workerBySlug } from '../../test/fixtures/v2';
+import { workerBySlug } from '../../test/fixtures/v2';
 import { shellExtensions } from '../app/registry';
 import type { ShellExtensions, TopBarActionProps } from './extensions';
 
@@ -105,7 +105,7 @@ describe('screen shell', () => {
       [`${main} a`, 'Home'],
       [`${main} a`, 'Automations'],
       [`${main} a`, 'cctf-2'],
-      [`${main} button`, 'New task'],
+      [`${main} button`, 'New session'],
       [`${main} button`, 'Settings'],
     ] as const) {
       const control = await waitFor(() => named(selector, label));
@@ -288,22 +288,15 @@ describe('phone layout', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('closes the drawer when a task started from it opens its session', async () => {
+  it('closes the drawer when its new session action opens the chat page', async () => {
     const { router } = await renderApp({ route: '/', mobile: true });
     click(named<HTMLButtonElement>('button', 'Open navigation')!);
     const drawer = await waitFor(() =>
       document.querySelector('[role="dialog"][aria-label="Navigation"]'),
     );
-    click(named<HTMLButtonElement>('[aria-label="Navigation"] button', 'New task')!);
-    const dialog = await waitFor(() =>
-      Array.from(document.querySelectorAll('[role="dialog"]')).find((element) =>
-        element.textContent.includes('Start task'),
-      ),
-    );
-    typeInto(field<HTMLInputElement>('Name')!, 'Carte des pistes du traîneau');
-    click(named<HTMLButtonElement>('button', 'Start task')!);
-    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
-    await waitFor(() => !drawer.isConnected && !dialog.isConnected);
+    click(named<HTMLButtonElement>('[aria-label="Navigation"] button', 'New session')!);
+    await waitFor(() => router.state.location.pathname === '/chat/new');
+    await waitFor(() => !drawer.isConnected);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
