@@ -8262,3 +8262,37 @@ first and emits its own `session.resume_result`. Other ready members
 restore their drivers when addressed. Stopping a session signals
 `session.closed` for that runtime while the runner remains available to
 other members.
+
+## Artifact comments
+
+Each thread is on one immutable artifact ID. Readers of artifact metadata can
+read existing threads, create threads, reply, and resolve or reopen threads.
+An author can edit or delete their own comments. A session owner or
+organization owner can also delete other comments. A deleted comment retains
+its place in the thread with a null body. Hard deletion, artifact removal, and
+retention remove the associated threads and comments.
+
+- `GET /api/artifacts/:id/comments` returns the threads, the caller’s moderation
+  and send permissions, and the newest readable version ID when one exists
+  with the same filename in the same session.
+- `POST /api/artifacts/:id/comments` accepts `{ anchor, body }` and returns
+  `204`. An anchor is `{ kind: "artifact" }`, a 1-based inclusive range
+  `{ kind: "lines", start, end, quote }` on text or code, or normalized image
+  coordinates `{ kind: "image", x, y, region? }`. An optional region gives
+  the opposite corner as `{ right, bottom }`. Quotes are supplied by the
+  commenter. These routes never read or serve blob content.
+- `PATCH /api/artifacts/:id/comments/:threadId` returns `204` and accepts a
+  reply with `body`, an edit with `commentId` and `body`, a delete with
+  `commentId`, or a resolve or reopen operation. The `operation` field
+  identifies the action.
+- `POST /api/artifacts/:id/comments/:threadId/send` accepts an optional
+  `note` and the sender's approved `preview`. It returns the ordinary prompt
+  acknowledgement (`202`). The server composes the prompt from the artifact's
+  identity, anchor, live comments with their authors, and the note. If that
+  text differs from `preview`, it returns `409 artifact_thread_changed` so
+  the sender can refresh and review the message again. Session prompt access,
+  queueing and errors apply. A successful send records its time and sender on
+  the thread.
+
+Account and organization exports include the caller’s own surviving comments
+on readable artifact versions in scope.

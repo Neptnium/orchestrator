@@ -1,4 +1,4 @@
-import type { ProjectRepository, ResourceRequestState } from '@app/protocol';
+import type { ArtifactAnchor, ProjectRepository, ResourceRequestState } from '@app/protocol';
 import type { DataExport, DataRetention } from '@app/protocol';
 import type { AuditEventsTable } from '../audit/audit-tables.js';
 import type {
@@ -1460,6 +1460,8 @@ export interface Database extends NotificationTables {
   project_sandbox_registry_credentials: ProjectSandboxRegistryCredentialsTable;
   cues: CuesTable;
   audit_events: AuditEventsTable;
+  artifact_comment_threads: ArtifactCommentThreadsTable;
+  artifact_comments: ArtifactCommentsTable;
 }
 
 /** A selected `sessions` row. */
@@ -1479,3 +1481,24 @@ export type AgentLoginRow = Selectable<AgentLoginsTable>;
 
 /** A selected `sandboxes` row. */
 export type SandboxRow = Selectable<SandboxesTable>;
+
+/** Feedback and send provenance for an immutable artifact. */
+export interface ArtifactCommentThreadsTable {
+  id: Generated<string>;
+  artifact_id: string;
+  anchor: ColumnType<ArtifactAnchor, string, never>;
+  created_at: Generated<Date>;
+  resolved_at: Date | null;
+  sent_at: Date | null;
+  sent_by: string | null;
+}
+
+/** One contribution to an artifact thread. A null body is a deletion tombstone. */
+export interface ArtifactCommentsTable {
+  id: Generated<string>;
+  thread_id: string;
+  author_id: string | null;
+  body: string | null;
+  created_at: Generated<Date>;
+  edited_at: Date | null;
+}

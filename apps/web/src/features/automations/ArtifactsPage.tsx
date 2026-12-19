@@ -1,4 +1,5 @@
 import { useSessionAccess } from '../../lib/session-access';
+import { ArtifactPreview } from '../artifacts/ArtifactPreview';
 import { useOrganizationAccess } from '../organizations/access';
 import {
   sessionDisplayTitle,
@@ -25,9 +26,11 @@ function ArtifactRow({
   sessionName,
   compact,
   canDownload,
+  onPreview,
 }: {
   canDownload: boolean;
   artifact: Artifact;
+  onPreview?: () => void;
   sessionName?: string;
   compact: boolean;
 }) {
@@ -80,6 +83,11 @@ function ArtifactRow({
       >
         {formatDateTime(createdAt)}
       </time>
+      {onPreview && (
+        <Button size="sm" touchTarget aria-label={`Preview ${name}`} onClick={onPreview}>
+          Preview
+        </Button>
+      )}
       {canDownload && (
         <a
           href={artifactDownloadPath(id)}
@@ -109,6 +117,7 @@ function ArtifactList({
   sessionNames?: ReadonlyMap<string, string>;
   compact?: boolean;
 }) {
+  const [preview, setPreview] = useState<Artifact>();
   const query = useInfiniteQuery({
     queryKey: ['artifacts', projectId ?? null, sessionId ?? null],
     queryFn: ({ pageParam }) => fetchArtifacts({ projectId, sessionId, before: pageParam }),
@@ -167,9 +176,26 @@ function ArtifactList({
               sessionName={sessionNames?.get(artifact.sessionId)}
               compact={compact}
               canDownload={canDownload}
+              onPreview={
+                compact
+                  ? () => {
+                      setPreview(artifact);
+                    }
+                  : undefined
+              }
             />
           ))}
         </ul>
+      )}
+      {preview && (
+        <ArtifactPreview
+          key={preview.id}
+          artifact={preview}
+          canDownload={canDownload}
+          onClose={() => {
+            setPreview(undefined);
+          }}
+        />
       )}
       {searchingOlder && <Loading label="Searching older artifacts" />}
       {hasNextPage && search === '' && !query.isFetchNextPageError && (

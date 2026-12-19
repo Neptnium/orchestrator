@@ -1,6 +1,7 @@
 import {
   ARTIFACT_CATALOG_PATH,
   ArtifactCatalogPageSchema,
+  ArtifactSchema,
   MAX_ARTIFACT_NAME_LENGTH,
   SessionSummarySchema,
   sessionDisplayTitle,
@@ -8,6 +9,7 @@ import {
   type ProjectScope,
 } from '@app/protocol';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { formatDateTime } from '../../lib/format';
 import { apiJson, errorMessage } from '../../lib/http';
@@ -16,6 +18,7 @@ import { TopBar } from '../../shell/TopBar';
 import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
+import { Modal } from '../../ui/Modal';
 import { SearchField } from '../../ui/SearchField';
 import { artifactIcon } from '../automations/format';
 import { ChoiceMenu, Loading } from '../automations/PageLayout';
@@ -102,15 +105,17 @@ function CatalogError({ message, retry }: { message: string; retry: () => void }
 
 /**
  * Browses files from the user's current organization and readable personal sessions.
- * @param props - Optional filters carried in from a project or producing session.
+ * @param props - Optional scope and linked artifact version.
  * @returns The signed-in catalog page.
  */
 export function CatalogPage({
   initialProject,
   initialSession,
+  linkedArtifactId,
 }: {
   initialProject?: ProjectScope;
   initialSession?: string;
+  linkedArtifactId?: string;
 }) {
   const [project, setProject] = useState(initialProject ?? '');
   const [session, setSession] = useState(initialSession ?? '');
@@ -127,6 +132,17 @@ export function CatalogPage({
   }, [name]);
   const [gallery, setGallery] = useState(true);
   const [selected, setSelected] = useState<string>();
+  const navigate = useNavigate();
+  const closePreview = () => {
+    setSelected(undefined);
+    if (linkedArtifactId !== undefined) {
+      void navigate({
+        to: '/artifact-catalog',
+        search: (previous) => ({ ...previous, artifactId: undefined }),
+        replace: true,
+      });
+    }
+  };
   const organizationId = useCurrentOrganization()?.id;
   const canDownloadProject =
     useOrganizationAccess(undefined)('session.artifacts.download') === null;
@@ -177,7 +193,15 @@ export function CatalogPage({
   });
   const loadError = query.isError && !query.isFetchNextPageError;
   const artifacts = loadError ? [] : (query.data?.pages.flatMap((page) => page.artifacts) ?? []);
-  const preview = artifacts.find(({ id }) => id === selected);
+  const catalogPreview = artifacts.find(({ id }) => id === (linkedArtifactId ?? selected));
+  const linked = useQuery({
+    queryKey: ['artifact-preview', linkedArtifactId],
+    enabled: linkedArtifactId !== undefined && catalogPreview === undefined,
+    queryFn: ({ signal }) =>
+      apiJson('GET', `/api/artifacts/${linkedArtifactId}`, ArtifactSchema, undefined, signal),
+    retry: false,
+  });
+  const preview = catalogPreview ?? (linkedArtifactId === undefined ? undefined : linked.data);
   const sessionOptions = new Map(
     artifacts.map((artifact) => [artifact.sessionId, artifact.sessionName]),
   );
@@ -362,10 +386,21 @@ export function CatalogPage({
           key={preview.id}
           artifact={preview}
           canDownload={preview.projectId === null || canDownloadProject}
-          onClose={() => {
-            setSelected(undefined);
-          }}
+          source={catalogPreview && source(catalogPreview)}
+          onClose={closePreview}
         />
+      )}
+      {linkedArtifactId !== undefined && preview === undefined && (
+        <Modal open onClose={closePreview} title="Artifact preview" className="max-w-[520px]">
+          {linked.isError ? (
+            <CatalogError
+              message={errorMessage(linked.error)}
+              retry={() => void linked.refetch()}
+            />
+          ) : (
+            <Loading label="Loading artifact" />
+          )}
+        </Modal>
       )}
     </>
   );

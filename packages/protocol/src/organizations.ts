@@ -964,6 +964,7 @@ export const AUTHORIZATION_ACTIONS = [
   'session.preview',
   'session.workspace.read',
   'session.workspace.viewed',
+  'session.artifacts.comment',
   'session.artifacts.download',
   'session.browser.view',
   'session.browser.control',
@@ -1107,6 +1108,13 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: false,
     writes: true,
     summary: "Change the current user's workspace review progress",
+  },
+  'session.artifacts.comment': {
+    scope: 'project',
+    minimumRole: 'viewer',
+    instanceAdmin: false,
+    writes: true,
+    summary: 'Create or update feedback on an artifact you can read',
   },
   'session.artifacts.download': {
     scope: 'project',
@@ -2265,6 +2273,10 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
     'repository_grants.manage',
     'new',
   ),
+  route('GET', '/api/artifacts/:id/comments', 'artifact', 'session.read'),
+  route('POST', '/api/artifacts/:id/comments', 'artifact', 'session.artifacts.comment'),
+  route('PATCH', '/api/artifacts/:id/comments/:threadId', 'artifact', 'session.artifacts.comment'),
+  route('POST', '/api/artifacts/:id/comments/:threadId/send', 'artifact', 'session.prompt'),
 ];
 
 /*

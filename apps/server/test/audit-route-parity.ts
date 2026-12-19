@@ -76,6 +76,10 @@ const exceptions: Readonly<Record<string, string>> = {
   'PUT /api/pins/:kind/:id': 'Pins a sidebar item for the caller.',
   'DELETE /api/pins/:kind/:id': 'Unpins a sidebar item for the caller.',
   'PATCH /api/pins/order': 'Changes the caller’s sidebar pin order.',
+  'POST /api/artifacts/:id/comments': 'Stores feedback in the artifact comment history.',
+  'PATCH /api/artifacts/:id/comments/:threadId': 'Updates the artifact comment history.',
+  'POST /api/artifacts/:id/comments/:threadId/send':
+    'Queues an ordinary prompt in the session command history.',
 };
 
 const stateChangingGets = new Set([
