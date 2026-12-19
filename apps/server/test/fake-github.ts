@@ -118,6 +118,8 @@ export interface FakePullRequest {
   commits: FakeCommit[];
   reviews: FakeReview[];
   comments: FakeReviewComment[];
+  /** Changed files; `GET /pulls/{number}/files` answers an empty list when absent. */
+  files?: FakePullRequestFile[];
 }
 
 export interface FakeCheckRun {
@@ -150,6 +152,19 @@ export interface FakeIssue {
   body: string;
   state: 'open' | 'closed';
   comments: { id: number; body: string }[];
+  /** Label names (none when absent). */
+  labels?: string[];
+  /** Logins of the assignees (none when absent). */
+  assignees?: string[];
+}
+
+/** A file a fake pull request changes, as `GET /pulls/{number}/files` lists it. */
+export interface FakePullRequestFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  previousFilename?: string;
 }
 
 export interface FakeRepository {
@@ -1059,6 +1074,18 @@ export class FakeGitHub {
           ? { status: 200, body: this.issueJson(repository, issue) }
           : forbidden;
       }
+      if (method === 'GET' && match[2] === '/comments') {
+        if (!allowed('issues', 'read')) return forbidden;
+        return this.page(
+          call,
+          issue.comments.map((comment) => ({
+            id: comment.id,
+            body: comment.body,
+            user: { login: 'octocat' },
+            created_at: '2026-12-19T09:00:00Z',
+          })),
+        );
+      }
       if (method === 'POST' && match[2] === '/comments') {
         if (!allowed('issues', 'write')) return forbidden;
         const body = asRecord(call.request.body)?.body;
@@ -1093,7 +1120,7 @@ export class FakeGitHub {
       return this.createPull(call, repository);
     }
     if (
-      (match = /^\/pulls\/(\d+)(\/commits|\/reviews|\/comments)?$/.exec(rest)) &&
+      (match = /^\/pulls\/(\d+)(\/commits|\/reviews|\/comments|\/files)?$/.exec(rest)) &&
       method === 'GET'
     ) {
       if (!allowed('pull_requests', 'read')) return forbidden;
@@ -1114,6 +1141,19 @@ export class FakeGitHub {
           return this.page(
             call,
             pull.comments.map((comment) => this.commentJson(repository, pull, comment)),
+          );
+        case '/files':
+          return this.page(
+            call,
+            (pull.files ?? []).map((file) => ({
+              filename: file.filename,
+              status: file.status,
+              additions: file.additions,
+              deletions: file.deletions,
+              ...(file.previousFilename === undefined
+                ? {}
+                : { previous_filename: file.previousFilename }),
+            })),
           );
         default: {
           const body = this.pullJson(repository, pull, true);
@@ -1157,6 +1197,12 @@ export class FakeGitHub {
       body: issue.body,
       state: issue.state,
       html_url: `${this.web}/${repository.owner}/${repository.name}/issues/${String(issue.number)}`,
+      user: { login: 'octocat' },
+      labels: (issue.labels ?? []).map((name) => ({ name })),
+      assignees: (issue.assignees ?? []).map((login) => ({ login })),
+      comments: issue.comments.length,
+      created_at: '2026-12-18T09:00:00Z',
+      updated_at: '2026-12-19T09:00:00Z',
     };
   }
 

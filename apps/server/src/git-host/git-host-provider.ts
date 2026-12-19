@@ -310,6 +310,20 @@ export interface PullRequestCommit {
   url: string;
 }
 
+/** A file a pull request changes, as the host lists it. */
+export interface PullRequestFileChange {
+  /** Path after the change (the old path of a removed file). */
+  path: string;
+  /** Path before a rename; null otherwise. */
+  previousPath: string | null;
+  /** Kind of change; a copy counts as added, a mode change as modified. */
+  status: 'added' | 'modified' | 'removed' | 'renamed';
+  /** Lines added; null when the host does not say. */
+  additions: number | null;
+  /** Lines removed; null when the host does not say. */
+  deletions: number | null;
+}
+
 /** A check run: one CI job result reported on a commit. */
 export interface CheckRun {
   /** Host identifier. */
@@ -671,6 +685,16 @@ export interface GitHostProvider {
     input: NewPullRequest,
     options?: GitHostCallOptions,
   ): Promise<PullRequestDetails>;
+
+  /**
+   * Lists the files a pull request changes, in the host's order. Optional:
+   * a host without it leaves the pull request view's file list out.
+   */
+  listPullRequestFiles?(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestFileChange[]>;
 
   /** Lists the commits of a pull request, oldest first. */
   listPullRequestCommits(

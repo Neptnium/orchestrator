@@ -101,6 +101,8 @@ import { SourceControlRegistry } from './source-control/source-control-registry.
 import { SourceControlController } from './source-control/source-control.controller.js';
 import { SourceControlService } from './source-control/source-control.service.js';
 import { IssueCommentDelivery } from './issue-trackers/issue-comment-delivery.service.js';
+import { IssueDetailController } from './issue-trackers/issue-detail.controller.js';
+import { IssueDetailService } from './issue-trackers/issue-detail.service.js';
 import { IssueTrackersController } from './issue-trackers/issue-trackers.controller.js';
 import { IssueTrackersService } from './issue-trackers/issue-trackers.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
@@ -173,6 +175,8 @@ import { ReviewsController } from './reviews/reviews.controller.js';
 import { ReviewsService } from './reviews/reviews.service.js';
 import { GitHubWebhookController } from './pull-requests/github-webhook.controller.js';
 import { PullRequestSyncService } from './pull-requests/pull-request-sync.service.js';
+import { PullRequestDocumentController } from './pull-requests/pull-request-document.controller.js';
+import { PullRequestDocumentService } from './pull-requests/pull-request-document.service.js';
 import { PullRequestsController } from './pull-requests/pull-requests.controller.js';
 import {
   findLinkedPullRequest,
@@ -287,6 +291,7 @@ export class AppModule {
         PushController,
         ReviewsController,
         PullRequestsController,
+        PullRequestDocumentController,
         GitHubWebhookController,
         EnvironmentController,
         OrganizationSecretsController,
@@ -301,6 +306,7 @@ export class AppModule {
         SourceControlController,
         AuditController,
         IssueTrackersController,
+        IssueDetailController,
         GitHubAppController,
         EgressController,
         SsoLoginController,
@@ -353,6 +359,7 @@ export class AppModule {
         },
         SourceControlSecrets,
         IssueTrackersService,
+        IssueDetailService,
         IssueCommentDelivery,
         SourceControlRegistry,
         SourceControlService,
@@ -444,6 +451,7 @@ export class AppModule {
         WorkerWaitingService,
         WorkerReportsService,
         PullRequestsService,
+        PullRequestDocumentService,
         SessionActivityService,
         PullRequestSyncService,
         ServerInstances,

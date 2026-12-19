@@ -1,9 +1,10 @@
-import { IdSchema, TrackerIssueSummarySchema } from '@app/protocol';
+import { IdSchema, MAX_ISSUE_DOCUMENT_COMMENTS, TrackerIssueSummarySchema } from '@app/protocol';
 import { z } from 'zod';
 import {
   issueSummary,
   type IssueTrackerProvider,
   type TrackerIssue,
+  type TrackerIssueDetail,
   TrackerRequestError,
   trackerJson,
 } from './issue-tracker-provider.js';
@@ -19,6 +20,21 @@ const LinearIssue = z.object({
   state: z.object({ name: z.string() }),
 });
 const SearchResult = z.object({ nodes: z.array(LinearIssue) });
+const LinearName = z.object({ name: z.string() }).nullish();
+/** The fields of an issue its view shows besides the summary. */
+const LinearIssueDetail = LinearIssue.extend({
+  labels: z.object({ nodes: z.array(z.object({ name: z.string() })) }),
+  assignee: LinearName,
+  creator: LinearName,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  comments: z.object({
+    nodes: z.array(
+      z.object({ id: z.string(), body: z.string(), createdAt: z.string(), user: LinearName }),
+    ),
+  }),
+});
+const ISSUE_DETAIL = `${ISSUE_SUMMARY} description labels { nodes { name } } assignee { name } creator { name } createdAt updatedAt comments(first: ${String(MAX_ISSUE_DOCUMENT_COMMENTS)}, orderBy: createdAt) { nodes { id body createdAt user { name } } }`;
 const CommentPayload = z.object({
   success: z.literal(true),
   comment: z.object({ id: IdSchema }),
@@ -88,6 +104,41 @@ export function linearIssues(config: { teamId: string; token: string }): IssueTr
         .filter((issue) => issue !== null)
         .slice(0, 20)
         .map(issueSummary);
+    },
+    async detail(id, signal) {
+      if (!IdSchema.safeParse(id).success) return null;
+      const filter = { id: { eq: id }, team: { id: { eq: config.teamId } } };
+      const response = await gql(
+        `query IssueDetail($filter: IssueFilter!) {
+          issues(first: 1, filter: $filter) { nodes { ${ISSUE_DETAIL} } }
+        }`,
+        { filter },
+        signal,
+      );
+      const [raw] = z
+        .object({ issues: z.object({ nodes: z.array(LinearIssueDetail) }) })
+        .parse(response).issues.nodes;
+      const issue = raw === undefined ? null : normalize(raw);
+      if (raw === undefined || issue === null) return null;
+      // Linear sorts by createdAt newest first; the view reads oldest first.
+      const comments = [...raw.comments.nodes].sort((a, b) =>
+        a.createdAt.localeCompare(b.createdAt),
+      );
+      return {
+        ...issue,
+        labels: raw.labels.nodes.map((label) => label.name),
+        assignees: raw.assignee == null ? [] : [raw.assignee.name],
+        author: raw.creator?.name ?? null,
+        createdAt: raw.createdAt,
+        updatedAt: raw.updatedAt,
+        comments: comments.map((comment) => ({
+          id: comment.id,
+          author: comment.user?.name ?? null,
+          body: comment.body,
+          createdAt: comment.createdAt,
+        })),
+        commentCount: null,
+      } satisfies TrackerIssueDetail;
     },
     async get(id, signal) {
       if (!IdSchema.safeParse(id).success) return null;

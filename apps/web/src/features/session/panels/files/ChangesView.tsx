@@ -6,9 +6,12 @@ import type {
   WorkspaceSnapshot,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../../../../ui/Icon';
 import { Button } from '../../../../ui/Button';
+import { useShellLayout } from '../../../../shell/layout';
+import { IconButton } from '../../../../ui/IconButton';
+import { useDocumentNavigation } from '../../documents/open-documents';
 import { meQuery } from '../../../auth/queries';
 import {
   fetchReviewChanges,
@@ -19,6 +22,7 @@ import {
   saveReviewViewed,
 } from './api';
 import { DiffReviewPatch } from './DiffReviewPatch';
+import { useFilesView } from './files-view';
 import { reviewComparisonKey } from './diff-lines';
 import { OutdatedReviewThreads, type ReviewSendTarget } from './ReviewThreadCard';
 import { SendReviewThreadDialog } from './SendReviewThreadDialog';
@@ -71,7 +75,25 @@ function ReviewScope({
   const historical = scope.scope === 'commit' || scope.scope === 'range';
   const [shown, setShown] = useState<WorkspaceChanges>();
   const [refreshCount, setRefreshCount] = useState(0);
-  const [open, setOpen] = useState<string>();
+  const [{ reviewTarget }] = useFilesView(sessionId);
+  const documents = useDocumentNavigation(sessionId);
+  const { panelInline, setSheetOpen } = useShellLayout();
+  const [open, setOpen] = useState<string | undefined>(reviewTarget?.path);
+  // "Open in review diff" from a file document opens its diff, again each time.
+  const [seenTarget, setSeenTarget] = useState(reviewTarget);
+  if (reviewTarget !== seenTarget) {
+    setSeenTarget(reviewTarget);
+    if (reviewTarget !== null) setOpen(reviewTarget.path);
+  }
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (reviewTarget === null) return;
+    const sections = listRef.current?.querySelectorAll<HTMLElement>('[data-diff-path]') ?? [];
+    for (const section of sections) {
+      if (section.dataset['diffPath'] === reviewTarget.path)
+        section.scrollIntoView({ block: 'start' });
+    }
+  }, [reviewTarget, open]);
   const picker = useRef<HTMLSelectElement>(null);
   const scopeGeneration = useRef(0);
   const reviewKey = [...workspaceKeys.all(sessionId), 'review', repository];
@@ -283,7 +305,7 @@ function ReviewScope({
           Could not save viewed state. Try again.
         </p>
       )}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div ref={listRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {displayed === undefined ? (
           latest.isError ? (
             <PanelMessage
@@ -311,7 +333,11 @@ function ReviewScope({
               const threads = reviewByPath.get(file.path) ?? [];
               const [letter, label, tone] = statusLabels[file.status];
               return (
-                <section key={file.path} className="border-b border-line">
+                <section
+                  key={file.path}
+                  data-diff-path={file.path}
+                  className="border-b border-line"
+                >
                   <div className="flex min-h-10 min-w-0 items-center gap-2 bg-surface px-2">
                     <button
                       type="button"
@@ -344,6 +370,19 @@ function ReviewScope({
                     )}
                     {file.deletions !== null && (
                       <span className="num text-[12px] text-red">−{file.deletions}</span>
+                    )}
+                    {file.status !== 'deleted' && (
+                      <IconButton
+                        icon="file"
+                        size={24}
+                        iconSize={12}
+                        label={`Open ${file.path}`}
+                        onClick={() => {
+                          documents.open({ kind: 'file', path: file.path });
+                          if (!panelInline) setSheetOpen(false);
+                        }}
+                        className="shrink-0 mobile:size-10"
+                      />
                     )}
                     {threads.length > 0 && (
                       <span

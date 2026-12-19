@@ -6,12 +6,48 @@ export interface TrackerIssue extends TrackerIssueSummary {
   body: string;
 }
 
+/** A comment of a provider issue. */
+export interface TrackerIssueCommentEntry {
+  /** Provider comment id. */
+  id: string;
+  /** Display name or login; null when unknown. */
+  author: string | null;
+  /** Plain text or Markdown. */
+  body: string;
+  /** When it was written (ISO 8601). */
+  createdAt: string;
+}
+
+/** A provider issue with what its view shows besides the description. */
+export interface TrackerIssueDetail extends TrackerIssue {
+  /** Label names. */
+  labels: string[];
+  /** Display names or logins of the assignees. */
+  assignees: string[];
+  /** Who opened it; null when unknown. */
+  author: string | null;
+  /** When it was opened (ISO 8601); null when unknown. */
+  createdAt: string | null;
+  /** Last change (ISO 8601); null when unknown. */
+  updatedAt: string | null;
+  /** Oldest comments first, at most `MAX_ISSUE_DOCUMENT_COMMENTS`. */
+  comments: TrackerIssueCommentEntry[];
+  /** Comments the issue has in all; null when unknown. */
+  commentCount: number | null;
+}
+
 /** Operations scoped to one repository, project or team. */
 export interface IssueTrackerProvider {
   /** Returns recent issues or searches the linked scope, up to 20 results. */
   search(query: string, signal: AbortSignal): Promise<TrackerIssueSummary[]>;
   /** Reads the issue in the linked scope, or returns null when it is absent. */
   get(id: string, signal: AbortSignal): Promise<TrackerIssue | null>;
+  /**
+   * Reads the issue with its labels, assignees and first comments, for the
+   * session's issue view; null when it is absent. Optional: without it the
+   * view shows what {@link IssueTrackerProvider.get} returns.
+   */
+  detail?(id: string, signal: AbortSignal): Promise<TrackerIssueDetail | null>;
   /** Creates or updates the session's status comment and returns its provider id. */
   writeComment(
     issueId: string,

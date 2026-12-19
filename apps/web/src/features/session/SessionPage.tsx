@@ -32,6 +32,14 @@ import { SessionComposer } from './composer/SessionComposer';
 import { ViewerAvatars } from './presence/ViewerAvatars';
 import { useSessionPresence } from './presence/use-session-presence';
 import { NewTaskButton } from './NewTaskButton';
+import { DocumentPane } from './documents/DocumentPane';
+import {
+  ACTIVE_TAB_CLASSES,
+  DocumentTabs,
+  INACTIVE_TAB_CLASSES,
+  TAB_CLASSES,
+} from './documents/DocumentTabs';
+import { useActiveDocument } from './documents/open-documents';
 import { useOpenInFiles } from './panels/files/use-open-in-files';
 import { useWorkspaceAutoRefresh } from './panels/files/use-workspace-refresh';
 import { SessionHandoffMenu } from './SessionHandoffMenu';
@@ -126,9 +134,28 @@ function SessionTab({
   rename,
   agent,
   avatars,
-}: HeaderTitleProps & { agent: AgentKind | undefined; avatars: ReactNode }) {
+  active,
+}: HeaderTitleProps & { agent: AgentKind | undefined; avatars: ReactNode; active: boolean }) {
+  // Behind a document, the tab is the way back to the conversation.
+  if (!active) {
+    return (
+      <Link
+        to="/sessions/$sessionId"
+        params={{ sessionId }}
+        title={`Back to the conversation: ${title}`}
+        className={cx(
+          TAB_CLASSES,
+          INACTIVE_TAB_CLASSES,
+          'max-w-[260px] shrink-[4] px-2.5 no-underline',
+        )}
+      >
+        {agent !== undefined && <AgentBadge agent={agent} />}
+        <span className="clip block min-w-0">{title}</span>
+      </Link>
+    );
+  }
   return (
-    <div className="inline-flex h-[34px] max-w-[260px] min-w-0 items-center gap-2 rounded-[9px] border border-white/[0.06] bg-selected px-2.5 text-ui text-ink">
+    <div className={cx(TAB_CLASSES, ACTIVE_TAB_CLASSES, 'max-w-[260px] shrink-[4] px-2.5')}>
       {agent !== undefined && <AgentBadge agent={agent} />}
       <HeaderTitle sessionId={sessionId} title={title} rename={rename} />
       {avatars}
@@ -377,8 +404,9 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
   const onReview = useReviewTarget();
   const onOpenFile = useOpenInFiles(sessionId, {
     canRead: access('session.workspace.read') === null,
-    reveal: true,
   });
+  // The document the URL names, shown in the center pane instead of the chat.
+  const activeDoc = useActiveDocument();
   // The side panel reads the events the stream already received (Activity).
   const sessionEvents = useMemo(() => ({ sessionId, events }), [sessionId, events]);
 
@@ -434,7 +462,9 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
         rename={rename}
         avatars={avatars}
         agent={session?.role === 'orchestrator' ? 'orchestrator' : session?.driver}
+        active={activeDoc === null}
       />
+      <DocumentTabs sessionId={sessionId} active={activeDoc} />
       {access('session.create') === null && <NewTaskButton variant="tab" />}
     </TopBar>
   );
@@ -463,14 +493,19 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
   return (
     <SessionAccessContext value={access}>
       <SessionViewport mobile={isMobile}>
-        {topBar}
+        {/* On phones a document takes the screen under its own back header. */}
+        {isMobile && activeDoc !== null ? null : topBar}
         {rename.error !== null && (
           <p role="alert" className="m-0 px-3 py-1 text-secondary text-red">
             Could not rename session: {errorMessage(rename.error)}
           </p>
         )}
         <ContentPanel>
-          <div className="relative flex min-w-0 flex-1 flex-col">
+          {activeDoc !== null && (
+            <DocumentPane sessionId={sessionId} session={session} doc={activeDoc} />
+          )}
+          {/* Kept mounted behind a document: its scroll, stream and draft stay. */}
+          <div hidden={activeDoc !== null} className="relative flex min-w-0 flex-1 flex-col">
             <h1 className="sr-only">{title}</h1>
             <p aria-live="polite" className="sr-only">
               Session status: {SESSION_STATUS_LABELS[status]}

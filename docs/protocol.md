@@ -1476,6 +1476,8 @@ and access").
 | `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                                   |
 | `PATCH /api/sessions/:id`                        | `UpdateSessionRequest`              | `SessionDetail`                                                                   |
 | `GET /api/sessions/:id/pull-request`             |                                     | `PullRequestDetail`; 404 when the session has none, 501 when no host serves it    |
+| `GET /api/sessions/:id/pull-request/document`    |                                     | `PullRequestDocument` (description, changed files), live from the host, see below |
+| `GET /api/sessions/:id/issue`                    |                                     | `SessionIssueDocument`, live from the tracker; 404 when none, see below           |
 | `GET /api/sessions/:id/activity?limit=`          |                                     | `ActivityEntry[]`, see "Activity"                                                 |
 | `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                      |
 | `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                               |
@@ -2716,6 +2718,8 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `POST /api/sessions/:id/permissions/:requestId`            | `session`             | `session.approve_permission`       |
 | `POST /api/sessions/:id/stop`                              | `session`             | `session.manage`                   |
 | `GET /api/sessions/:id/pull-request`                       | `session`             | `session.read`                     |
+| `GET /api/sessions/:id/pull-request/document`              | `session`             | `session.read`                     |
+| `GET /api/sessions/:id/issue`                              | `session`             | `session.read`                     |
 | `POST /api/sessions/:id/pull-request`                      | `session`             | `session.manage`                   |
 | `GET /api/sessions/:id/reviews`                            | `session`             | `session.read`                     |
 | `POST /api/sessions/:id/reviews`                           | `session`             | `session.manage`                   |
@@ -3597,6 +3601,18 @@ server defaults the session title from the issue when the caller omits it.
 A stale link returns 409 and an unavailable issue in the current scope
 returns 404. The prompt keeps the title and URL when truncating a body to the
 prompt size limit.
+
+The session's document views read live: `GET /api/sessions/:id/issue`
+answers the issue the session was started from (`session_issues`) as a
+`SessionIssueDocument` (summary, body, labels, assignees, author, the first
+`MAX_ISSUE_DOCUMENT_COMMENTS` comments) and
+`GET /api/sessions/:id/pull-request/document` the description and changed
+files of its pull request (`PullRequestDocument`; `files` is null when the
+connection cannot list them). Both need the session's `session.read`, call
+the provider at most once per session every 30 seconds (a shared, rebuildable
+cache; never a source of truth), wait out a host's `Retry-After` (429), and
+answer 404 when the session has none or the provider lost it, 502/504 when
+the provider fails or does not answer.
 
 Pull request delivery reads the stored PR projection and writes its URL,
 state and check status to a comment on the originating issue. The server

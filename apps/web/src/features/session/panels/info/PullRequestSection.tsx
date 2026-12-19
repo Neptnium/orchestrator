@@ -15,6 +15,7 @@ import { Icon } from '../../../../ui/Icon';
 import { Pill } from '../../../../ui/Pill';
 import { Spinner } from '../../../../ui/Spinner';
 import { TONE_BG_CLASS, TONE_TEXT_CLASS } from '../../../../ui/tone';
+import { useDocumentNavigation } from '../../documents/open-documents';
 import type { PullRequestLookup } from './api';
 import { counted } from './format';
 import type { InfoLayout } from './layout';
@@ -147,6 +148,8 @@ interface PullRequestCardProps {
   branch: string | null;
   /** Where the panel is drawn. */
   layout: InfoLayout;
+  /** Session id, for the link to the pull request's view. */
+  sessionId: string;
 }
 
 /**
@@ -156,8 +159,14 @@ interface PullRequestCardProps {
  * @param props - See {@link PullRequestCardProps}.
  * @returns The card.
  */
-function PullRequestCard({ pr, detail, branch, layout }: PullRequestCardProps) {
+function PullRequestCard({ pr, detail, branch, layout, sessionId }: PullRequestCardProps) {
   const now = useNow(60_000);
+  const documents = useDocumentNavigation(sessionId);
+  const { setSheetOpen } = useShellLayout();
+  const openView = () => {
+    documents.open({ kind: 'pull', number: pr.number });
+    if (layout === 'sheet') setSheetOpen(false);
+  };
   const rows = pullRequestStatusRows(pr, detail, now);
   const first = [rows.checks, rows.review].filter((row) => row !== null);
   // The phone sheet (V2MobilePanel.html) has no merge row while it only says "checking".
@@ -173,7 +182,14 @@ function PullRequestCard({ pr, detail, branch, layout }: PullRequestCardProps) {
       <div className="flex flex-col gap-2">
         {detail !== null && (
           <h3 className="m-0 text-[15px]/[22px] font-semibold [overflow-wrap:anywhere] text-ink">
-            {detail.title}
+            <button
+              type="button"
+              onClick={openView}
+              title="Open the pull request"
+              className="m-0 border-0 bg-transparent p-0 text-left font-[inherit] text-inherit hover:underline hover:underline-offset-[3px] mobile:min-h-10"
+            >
+              {detail.title}
+            </button>
           </h3>
         )}
         <div className="flex items-center gap-2 text-ui">
@@ -188,6 +204,13 @@ function PullRequestCard({ pr, detail, branch, layout }: PullRequestCardProps) {
             <Icon name="external" size={12} />
           </a>
           <Pill>{pr.state}</Pill>
+          <button
+            type="button"
+            onClick={openView}
+            className="hov ml-auto inline-flex h-7 flex-none items-center rounded-control border border-line bg-transparent px-2.5 text-secondary text-ink-2 hover:text-ink mobile:h-10"
+          >
+            Open
+          </button>
         </div>
         {(refs !== null || counts !== null || (detail?.author != null && layout === 'inline')) && (
           <div className="mono flex flex-col gap-0.5 text-mono text-ink-2">
@@ -292,7 +315,15 @@ export function PullRequestSection({ session, lookup, layout }: PullRequestSecti
   const branch = session.branch;
   let body;
   if (pr !== null) {
-    body = <PullRequestCard pr={pr} detail={detail} branch={branch} layout={layout} />;
+    body = (
+      <PullRequestCard
+        pr={pr}
+        detail={detail}
+        branch={branch}
+        layout={layout}
+        sessionId={session.id}
+      />
+    );
   } else if (lookup.data === undefined && lookup.error === null) {
     body = <p className={QUIET}>Loading the pull request…</p>;
   } else if (lookup.data === undefined) {

@@ -61,6 +61,11 @@ export interface SourceControlProvider {
   readonly issueTracker?: (repository: RepositoryRef) => IssueTrackerProvider;
   /** Host-side approval verification when supported by this connection. */
   readonly requiresPullRequestReview?: NonNullable<GitHostProvider['requiresPullRequestReview']>;
+  /**
+   * Lists a pull request's changed files, when the host supports it and the
+   * connection declares `change_requests` (the pull request view).
+   */
+  readonly listPullRequestFiles?: NonNullable<GitHostProvider['listPullRequestFiles']>;
 
   /** Every connection: read a repository. */
   readonly repositories: SourceControlRepositoryOperations;
@@ -102,6 +107,9 @@ export function gitSourceControlProvider(
       : {
           requiresPullRequestReview: git.requiresPullRequestReview.bind(git),
         }),
+    ...(git.listPullRequestFiles === undefined || !has('change_requests')
+      ? {}
+      : { listPullRequestFiles: git.listPullRequestFiles.bind(git) }),
     repositories: { getRepository: (...args) => git.getRepository(...args) },
     credentials:
       has('repository_fetch') || has('repository_push')

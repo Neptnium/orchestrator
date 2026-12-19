@@ -2056,6 +2056,8 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/sessions/:id/handoff/continuation/start', 'session', 'session.handoff'),
   route('GET', '/api/sessions/:id/pull-request', 'session', 'session.read'),
   route('POST', '/api/sessions/:id/pull-request', 'session', 'session.manage'),
+  route('GET', '/api/sessions/:id/pull-request/document', 'session', 'session.read'),
+  route('GET', '/api/sessions/:id/issue', 'session', 'session.read'),
   route('GET', '/api/sessions/:id/reviews', 'session', 'session.read'),
   route('POST', '/api/sessions/:id/reviews', 'session', 'session.manage'),
   route('POST', '/api/reviews/:id/cancel', 'review', 'session.manage'),

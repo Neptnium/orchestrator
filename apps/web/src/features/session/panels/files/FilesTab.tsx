@@ -1,10 +1,10 @@
 import type { WorkspaceListing, WorkspacePath } from '@app/protocol';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
 import type { SidePanelTabProps } from '../../../../shell/extensions';
+import { useShellLayout } from '../../../../shell/layout';
 import { SegmentedControl } from '../../../../ui/SegmentedControl';
+import { useDocumentNavigation } from '../../documents/open-documents';
 import { ChangesView } from './ChangesView';
-import { FilePreview } from './FilePreview';
 import { FilesFooter } from './FilesFooter';
 import { filesTreeId } from './FilesToolbar';
 import { FileTree } from './FileTree';
@@ -27,8 +27,6 @@ interface TreeViewProps {
   view: FilesViewState;
   /** Its actions. */
   actions: FilesViewActions;
-  /** Focuses the tree when it appears (back from the preview). */
-  focusOnMount: boolean;
   /** Opens a file. */
   onOpen: (path: WorkspacePath) => void;
 }
@@ -41,15 +39,7 @@ interface TreeViewProps {
  * @param props - See {@link TreeViewProps}.
  * @returns The tree or the message.
  */
-function TreeView({
-  sessionId,
-  readable,
-  wakeOnMount,
-  view,
-  actions,
-  focusOnMount,
-  onOpen,
-}: TreeViewProps) {
+function TreeView({ sessionId, readable, wakeOnMount, view, actions, onOpen }: TreeViewProps) {
   const queryClient = useQueryClient();
   const root = useQuery({
     ...workspaceTreeQuery(sessionId, '', readable),
@@ -119,7 +109,7 @@ function TreeView({
           id={filesTreeId(sessionId)}
           rows={rows}
           selected={view.selected}
-          focusOnMount={focusOnMount}
+          focusOnMount={false}
           onToggle={actions.setExpanded}
           onOpen={onOpen}
           onRetry={(directory) => {
@@ -136,8 +126,8 @@ function TreeView({
 
 /**
  * The side panel's Files tab (V2WorkerFiles.html): the workspace tree read
- * from the runner, with git marks, filtered from the toolbar, a file preview
- * in place of the tree, and the git footer. The session page keeps its
+ * from the runner, with git marks, filtered from the toolbar, and the git
+ * footer. A file opens in the session's center pane (`documents/`). The session page keeps its
  * queries current (`useWorkspaceAutoRefresh`): they are read again when a
  * turn completes, the workspace becomes ready or the runner reconnects.
  *
@@ -152,7 +142,8 @@ export function FilesTab({ sessionId }: SidePanelTabProps) {
     sandboxStatus === 'idle_stopping' ||
     sandboxStatus === 'wake_failed';
   const [view, actions] = useFilesView(sessionId);
-  const [returning, setReturning] = useState(false);
+  const documents = useDocumentNavigation(sessionId);
+  const { panelInline, setSheetOpen } = useShellLayout();
 
   if (ended) {
     return (
@@ -192,30 +183,18 @@ export function FilesTab({ sessionId }: SidePanelTabProps) {
             readable={readable}
             filter={view.filter}
           />
-        ) : view.openFile === null ? (
+        ) : (
           <TreeView
             sessionId={sessionId}
             readable={readable}
             wakeOnMount={wakeOnMount}
             view={view}
             actions={actions}
-            focusOnMount={returning}
             onOpen={(path) => {
-              setReturning(false);
-              actions.openFile(path);
-            }}
-          />
-        ) : (
-          <FilePreview
-            key={view.openFile}
-            sessionId={sessionId}
-            path={view.openFile}
-            lineTarget={view.lineTarget}
-            readable={readable}
-            wakeOnMount={wakeOnMount}
-            onBack={() => {
-              setReturning(true);
-              actions.openFile(null);
+              actions.select(path);
+              documents.open({ kind: 'file', path });
+              // On phones the sheet covers the center pane the file opens in.
+              if (!panelInline) setSheetOpen(false);
             }}
           />
         )}

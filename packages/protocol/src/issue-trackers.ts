@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IdSchema } from './common.js';
+import { IdSchema, TimestampSchema } from './common.js';
 
 /** The supported project issue trackers. */
 export const IssueTrackerProviderSchema = z.enum(['github', 'jira', 'linear']);
@@ -121,3 +121,55 @@ export const SessionIssueSelectionSchema = z.object({
 
 /** Issue selection sent with session creation. */
 export type SessionIssueSelection = z.infer<typeof SessionIssueSelectionSchema>;
+
+/** Most comments a session issue document carries: the oldest ones, in order. */
+export const MAX_ISSUE_DOCUMENT_COMMENTS = 50;
+
+/** Longest issue body or comment body kept in a document; longer text is cut. */
+export const MAX_ISSUE_DOCUMENT_TEXT = 65_536;
+
+/** One comment of an issue, as its tracker shows it. */
+export const TrackerIssueCommentSchema = z.object({
+  /** Provider comment id. */
+  id: z.string().min(1).max(100),
+  /** Display name or login of its author; null when the account is gone. */
+  author: z.string().max(200).nullable(),
+  /** Plain text or Markdown. */
+  body: z.string().max(MAX_ISSUE_DOCUMENT_TEXT),
+  /** When it was written. */
+  createdAt: TimestampSchema,
+});
+
+/** A comment of a session issue document. */
+export type TrackerIssueComment = z.infer<typeof TrackerIssueCommentSchema>;
+
+/**
+ * The issue a session was started from, read live from its tracker for the
+ * session's issue view (`GET /api/sessions/:id/issue`): its summary, body,
+ * labels, assignees and first comments.
+ */
+export const SessionIssueDocumentSchema = TrackerIssueSummarySchema.extend({
+  /** Tracker kind, for the provider link's label. */
+  provider: IssueTrackerProviderSchema,
+  /** Plain text or Markdown description, cut at {@link MAX_ISSUE_DOCUMENT_TEXT}. */
+  body: z.string().max(MAX_ISSUE_DOCUMENT_TEXT),
+  /** Label names. */
+  labels: z.array(z.string().max(100)).max(50),
+  /** Display names or logins of the assignees. */
+  assignees: z.array(z.string().max(200)).max(20),
+  /** Who opened it; null when unknown. */
+  author: z.string().max(200).nullable(),
+  /** When it was opened; null when the tracker does not say. */
+  createdAt: TimestampSchema.nullable(),
+  /** Last change; null when the tracker does not say. */
+  updatedAt: TimestampSchema.nullable(),
+  /** Oldest comments first, at most {@link MAX_ISSUE_DOCUMENT_COMMENTS}. */
+  comments: z.array(TrackerIssueCommentSchema).max(MAX_ISSUE_DOCUMENT_COMMENTS),
+  /** Comments the tracker has in all; null when it does not say. */
+  commentCount: z.int().min(0).nullable(),
+  /** When the server read it from the tracker (reads are cached briefly). */
+  readAt: TimestampSchema,
+});
+
+/** Issue view of a session. */
+export type SessionIssueDocument = z.infer<typeof SessionIssueDocumentSchema>;

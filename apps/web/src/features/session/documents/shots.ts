@@ -1,0 +1,102 @@
+import type { ShotGroup } from '../../../../scripts/shots';
+import { fixtureSessionPath, workerBySlug } from '../../../../test/fixtures/v2/shared/sessions.ts';
+
+/**
+ * Opens the side panel on a tab, the Files tree with some folders expanded.
+ *
+ * @param tab - Panel tab id.
+ * @param expanded - Expanded folders of the sleigh-bus workspace.
+ * @returns The `localStorage` entries.
+ */
+function panel(tab: 'files' | 'info', expanded: readonly string[] = []): Record<string, string> {
+  return {
+    'shell.sidePanelTab': JSON.stringify(tab),
+    'shell.sidePanelOpen': 'true',
+    'files.expanded': JSON.stringify({
+      [workerBySlug('sleigh-bus').summary.id]: { paths: expanded, at: 1 },
+    }),
+  };
+}
+
+const bauble = fixtureSessionPath('christmas-bauble');
+const sleigh = fixtureSessionPath('sleigh-bus');
+
+/** Files, the pull request and the issue in the center pane (`documents/`). */
+export default [
+  {
+    order: 46,
+    shots: [
+      {
+        name: 'document-file-markdown',
+        route: `${sleigh}/files/README.md`,
+        fullPage: false,
+        storage: panel('files'),
+        waitForAfter: 'section[aria-label="File README.md"] h2',
+      },
+      {
+        name: 'document-file-source',
+        route: `${sleigh}/files/.github/workflows/ci.yml?line=6`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: panel('files', ['.github', '.github/workflows']),
+        waitForAfter: '.syntax-code .token',
+      },
+      {
+        name: 'document-file-binary',
+        route: `${sleigh}/files/challenges/forensics_medium_christmas-bauble_qr/files/bauble.png`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+      },
+      {
+        name: 'document-pull-request',
+        route: `${bauble}/pull/94`,
+        fullPage: false,
+        storage: panel('info'),
+        waitForAfter: 'section[aria-label="Pull request #94"] h2',
+      },
+      {
+        name: 'document-pull-request-files',
+        route: `${bauble}/pull/94`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        clicks: ['section button:has-text("Files 3")'],
+      },
+      {
+        name: 'document-pull-request-error',
+        route: `${bauble}/pull/94`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        mock: { documentPullRequest: 'error' },
+        waitForAfter: 'section[aria-label="Pull request #94"] [role="alert"]',
+      },
+      {
+        name: 'document-issue',
+        route: `${bauble}/issues/41`,
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        waitForAfter: 'section[aria-label="Comments"] li',
+      },
+      {
+        name: 'document-issue-long',
+        route: `${bauble}/issues/41`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        mock: { documentIssue: 'long' },
+        waitForAfter: 'section[aria-label="Comments"]',
+      },
+      {
+        name: 'document-issue-error',
+        route: `${bauble}/issues/41`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        mock: { documentIssue: 'error' },
+        waitForAfter: '[role="alert"]',
+      },
+    ],
+  },
+] satisfies readonly ShotGroup[];
