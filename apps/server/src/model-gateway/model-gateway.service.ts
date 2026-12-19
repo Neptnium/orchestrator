@@ -707,12 +707,18 @@ export class ModelGatewayService implements OnModuleDestroy {
             ? BigInt(tokens.cacheReadInputTokens ?? 0) +
               BigInt(tokens.cacheCreationInputTokens ?? 0)
             : 0n);
-        await addBudgetUsage(tx, access, {
-          inputTokens: String(inputTokens),
-          outputTokens: String(tokens.outputTokens ?? 0),
-          turns: 0,
-          requests: 1,
-        });
+        // The account the request billed: a standalone chat's usage counts in
+        // its organization when that is one of the organization's keys.
+        await addBudgetUsage(
+          tx,
+          { ...access, accountId },
+          {
+            inputTokens: String(inputTokens),
+            outputTokens: String(tokens.outputTokens ?? 0),
+            turns: 0,
+            requests: 1,
+          },
+        );
       });
     } catch (error) {
       this.logger.error('model request usage not recorded', {

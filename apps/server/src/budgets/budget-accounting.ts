@@ -68,8 +68,7 @@ export async function budgetSubject(
     .selectFrom('sessions as s')
     .leftJoin('projects as p', 'p.id', 's.project_id')
     .select([
-      'p.organization_id as projectOrganizationId',
-      's.agent_account_organization_id as sessionOrganizationId',
+      'p.organization_id as organizationId',
       's.project_id as projectId',
       's.owner_id as userId',
       's.agent_account_id',
@@ -83,22 +82,43 @@ export async function budgetSubject(
     agent_account_selected_by: row.agent_account_selected_by,
     owner_id: row.userId,
   });
-  const accountOrganizationId = await keyOrganization(db, accountId);
   return {
-    // A standalone chat spends its organization's budgets only when it bills
-    // one of that organization's keys; on a personal account it stays private.
-    organizationId:
-      row.projectOrganizationId ??
-      (accountOrganizationId !== null && accountOrganizationId === row.sessionOrganizationId
-        ? accountOrganizationId
-        : null),
+    // The project's organization, also the model routing scope. A standalone
+    // chat's budget organization depends on who pays: see budgetTenant.
+    organizationId: row.organizationId,
     projectId: row.projectId,
     userId: row.userId,
     sessionId,
     accountId,
     accountFromSelection: true,
-    accountOrganizationId,
+    accountOrganizationId: await keyOrganization(db, accountId),
   };
+}
+
+/**
+ * The organization whose budgets a standalone chat spends: the one it was
+ * started in, when the account that pays is a key of that organization. A
+ * chat on a personal account, or on the server's credentials, spends none.
+ * @param db - Connection or transaction.
+ * @param subject - Session, its project and the paying account.
+ * @param payer - The account that pays (after routing), or null for the server.
+ * @returns The organization, or null.
+ */
+async function standaloneBudgetOrganization(
+  db: DbOrTx,
+  subject: Pick<BudgetSubject, 'sessionId' | 'projectId'>,
+  payer: string | null,
+): Promise<string | null> {
+  if (subject.sessionId === undefined || subject.projectId !== null || payer === null) return null;
+  const keyOrganizationId = await keyOrganization(db, payer);
+  if (keyOrganizationId === null) return null;
+  const session = await db
+    .selectFrom('sessions')
+    .select('agent_account_organization_id')
+    .where('id', '=', subject.sessionId)
+    .where('project_id', 'is', null)
+    .executeTakeFirst();
+  return session?.agent_account_organization_id === keyOrganizationId ? keyOrganizationId : null;
 }
 
 /**
@@ -180,8 +200,8 @@ export interface BudgetTenant {
  *
  * @remarks
  * Sessions use their organization and every scope: a project session its
- * project's, a standalone chat billing a key of the organization it was
- * started in that organization's (see {@link budgetSubject}). Other sessions
+ * project's, a standalone chat that pays (after routing) with a key of the
+ * organization it was started in that organization's. Other sessions
  * without one that bill an organization key fall back to the key's
  * organization, for that key's limits only; a standalone chat on a personal
  * account is never limited by an organization's budgets.
@@ -204,6 +224,8 @@ export async function budgetTenant(
   if (subject.organizationId !== null) {
     return { organizationId: subject.organizationId, accountId, accountOnly: false };
   }
+  const standalone = await standaloneBudgetOrganization(db, subject, accountId);
+  if (standalone !== null) return { organizationId: standalone, accountId, accountOnly: false };
   accountOrganizationId ??= await keyOrganization(db, accountId);
   return accountOrganizationId === null
     ? null
@@ -232,7 +254,18 @@ export async function addBudgetUsage(
   subject: BudgetSubject,
   usage: DailyUsage,
 ): Promise<void> {
-  const { organizationId, projectId, userId } = subject;
+  const { projectId, userId } = subject;
+  // A standalone chat's usage counts in its organization when it pays with
+  // one of that organization's keys (the account the caller says paid).
+  const organizationId =
+    subject.organizationId ??
+    (await standaloneBudgetOrganization(
+      tx,
+      subject,
+      subject.accountId === undefined || subject.accountFromSelection === true
+        ? await billedAccount(tx, subject)
+        : subject.accountId,
+    ));
   if (organizationId !== null) await lockBudget(tx, organizationId);
   await sql`
     with recorded as (

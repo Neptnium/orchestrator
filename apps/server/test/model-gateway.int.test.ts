@@ -1394,6 +1394,105 @@ describe('regional model routing', () => {
     await sql`delete from usage_facts where account_id = ${account.id}`.execute(test.db);
   });
 
+  it('spends the organization budgets of a standalone chat billing its key, by the route', async () => {
+    await providerFakes();
+    const organizationId = (await createProject(test.api)).organizationId ?? '';
+    const key = await test.api.json<AgentAccount>(
+      'POST',
+      `/api/organizations/${organizationId}/agent-accounts`,
+      { agent: 'claude-code', secret: ACCOUNT_KEY },
+    );
+    restore.push(() => {
+      void test.api.request(
+        'DELETE',
+        `/api/organizations/${organizationId}/agent-accounts/${key.id}`,
+      );
+    });
+    await test.db
+      .updateTable('agent_accounts')
+      .set({ available_to_all: true })
+      .where('id', '=', key.id)
+      .execute();
+    const originalUpstreams = test.config.modelGateway.upstreams;
+    test.config.modelGateway.upstreams = {
+      ...originalUpstreams,
+      anthropic: 'https://anthropic.example.com/relay',
+    };
+    restore.push(() => {
+      test.config.modelGateway.upstreams = originalUpstreams;
+    });
+    const route = {
+      provider: 'anthropic' as const,
+      baseUrl: 'https://anthropic.example.com/relay',
+      regions: [],
+      modelMap: {},
+    };
+    await configure({ ...defaults, anthropic: route });
+    // A standalone chat started in the organization, billing the organization's key.
+    const session = await createSession(test.api, { driver: 'claude-code' });
+    expect(session.projectId).toBeNull();
+    await test.db
+      .updateTable('sessions')
+      .set({ agent_account_id: key.id, agent_account_selected_by: adminId })
+      .where('id', '=', session.id)
+      .execute();
+    const { runner } = await attach(test, session, CAPABILITIES);
+    await runner.emit(session.id, 2, READY);
+    const token = (await credentialOf(session))?.variables[0]?.value ?? '';
+    const body = { model: 'requested', stream: true };
+
+    // Its gateway usage reaches the organization's member ledger.
+    const accepted = await gateway('/anthropic/v1/messages', token, body);
+    expect(accepted.status).toBe(200);
+    await accepted.text();
+    const ledger = await waitFor(async () => {
+      const { rows } = await sql<{ requests: string }>`
+        select requests from budget_usage_daily
+        where organization_id = ${organizationId} and user_id = ${adminId}
+          and project_id is null
+      `.execute(test.db);
+      return rows[0];
+    }, 'gateway usage in the organization ledger');
+    expect(Number(ledger.requests)).toBeGreaterThan(0);
+
+    // The member budget applies at the gateway and to prompts.
+    const memberLimit = (monthlyTokens: number | null) =>
+      test.api.request('PUT', `${budgetUsagePath(organizationId)}/limits/member/${adminId}`, {
+        monthlyTokens,
+        monthlyUsd: null,
+        dailyTokens: null,
+        dailyUsd: null,
+        softPercent: 80,
+        concurrentSessions: null,
+        concurrentSandboxes: null,
+      });
+    restore.push(() => {
+      void memberLimit(null);
+    });
+    await sql`
+      insert into usage_facts (bucket, source, organization_id, user_id, account_id,
+        input_tokens, requests, last_at)
+      values (now(), 'request', ${organizationId}, ${adminId}, ${key.id}, 10, 1, now())
+    `.execute(test.db);
+    expect((await memberLimit(1)).status).toBe(204);
+    const refused = await gateway('/anthropic/v1/messages', token, body);
+    expect(refused.status).toBe(429);
+    expect(ModelGatewayAnthropicErrorSchema.parse(await refused.json())).toMatchObject({
+      code: 'budget_exhausted',
+    });
+    const prompt = () =>
+      test.api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'Continue' });
+    expect((await prompt()).status).toBe(429);
+
+    // The route now bills an operator credential: the chat no longer spends
+    // the organization's budgets.
+    await configure({ ...defaults, anthropic: { ...route, credentialAlias: 'EXAMPLE' } });
+    expect((await prompt()).status).toBe(202);
+    await sql`delete from usage_facts where account_id = ${key.id}`.execute(test.db);
+    await sql`delete from budget_usage_daily where organization_id = ${organizationId}
+      and user_id = ${adminId} and project_id is null`.execute(test.db);
+  });
+
   it('refuses to send a personal API key to an admin-configured base URL', async () => {
     const { targets } = await providerFakes();
     const account = await test.api.json<AgentAccount>('POST', '/api/agent-accounts', {

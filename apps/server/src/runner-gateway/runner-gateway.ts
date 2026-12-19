@@ -1009,7 +1009,7 @@ export class RunnerGateway {
     }
     const sessions = await this.db
       .selectFrom('sessions')
-      .select(['id', 'status', 'last_seq', 'role', 'project_id'])
+      .select(['id', 'status', 'last_seq', 'role', 'project_id', 'agent_account_organization_id'])
       .where('sandbox_id', '=', connection.sandboxId)
       .execute();
     const live = sessions.filter((session) => !isTerminalSessionStatus(session.status));
@@ -1033,7 +1033,13 @@ export class RunnerGateway {
       sandboxId: connection.sandboxId,
       acked: live.map((session) => ({ sessionId: session.id, lastSeq: session.last_seq })),
       closed,
-      ...(live.some((session) => session.project_id !== null) ? { turnAdmission: true } : {}),
+      // Sessions of an organization (a project's, or a standalone chat started
+      // in one) start turns only after admission: kill switch and budgets.
+      ...(live.some(
+        (session) => session.project_id !== null || session.agent_account_organization_id !== null,
+      )
+        ? { turnAdmission: true }
+        : {}),
       ...(connection.capabilities.has('preview') ? { preview: true } : {}),
       ...(connection.capabilities.has('command.receipts') ? { commandReceipts: true } : {}),
       ...(connection.capabilities.has('worker.updates') ? { workerUpdates: true } : {}),
