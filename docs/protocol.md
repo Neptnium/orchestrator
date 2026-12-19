@@ -6137,8 +6137,9 @@ frames include the same counts when the inbox spans more than one page.
   requests continue to use the existing `needs_input` path.
 - A visible tab on the destination session skips the toast and marks its
   new notices read. Its permission requests remain unread. The service
-  worker skips native display when a focused client is already on that
-  session's live route.
+  worker skips native display in Chromium when a focused client is already
+  on that session's live route. It requests quiet display on that route
+  when the browser's visible-tab exemption is unknown.
 
 ### Web Push
 
