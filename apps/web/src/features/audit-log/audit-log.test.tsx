@@ -109,39 +109,44 @@ function buttonNamed(name: string): HTMLButtonElement {
 }
 
 describe('opening the audit log', () => {
-  it('is a section of the instance settings, beside source control', async () => {
+  it('is an Admin page, beside source control', async () => {
     const app = await renderApp({ route: SOURCE_CONTROL_SETTINGS_PAGE_PATH });
-    const link = named<HTMLAnchorElement>('nav[aria-label="Settings sections"] a', 'Audit log');
+    expect(named('nav[aria-label="Main"] a', 'Source control')).not.toBeNull();
+    const link = named<HTMLAnchorElement>('nav[aria-label="Main"] a', 'Audit log');
     expect(link).not.toBeNull();
     if (link === null) return;
     click(link);
     await waitFor(() => app.router.state.location.pathname === PAGE);
     await waitFor(() => named('h2', 'Audit log') !== null);
-    expect(
-      named('nav[aria-label="Settings sections"] a', 'Audit log')?.getAttribute('aria-current'),
-    ).toBe('page');
+    expect(document.querySelector('h1')?.textContent).toBe('AdminAudit log');
+    expect(named('nav[aria-label="Main"] a', 'Audit log')?.getAttribute('aria-current')).toBe(
+      'page',
+    );
   });
 
   it('keeps every section reachable on a phone', async () => {
     await openPage({ mobile: true });
     click(named<HTMLButtonElement>('button', 'Open navigation')!);
-    await waitFor(() => document.querySelector('[role="dialog"][aria-label="Navigation"]'));
+    const drawer = await waitFor(() =>
+      document.querySelector('[role="dialog"][aria-label="Navigation"]'),
+    );
+    const admin = named<HTMLButtonElement>('nav[aria-label="Main"] h2 button', 'Admin');
     const links = Array.from(
-      document.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Settings sections"] a'),
+      document
+        .getElementById(admin?.getAttribute('aria-controls') ?? '')
+        ?.querySelectorAll<HTMLAnchorElement>('a') ?? [],
     ).map((link) => link.textContent.trim());
     expect(links).toEqual([
-      'Account',
-      'Agent accounts',
-      'Tokens',
-      'Notifications',
-      'Data',
-      'Source control',
-      'Audit log',
       'Sandboxes',
+      'Audit log',
+      'Source control',
       'Single sign-on',
       'Policy defaults',
       'Model routing',
     ]);
+    // Personal sections stay one tap away, in the settings the gear opens.
+    expect(named(`nav[aria-label="Main"] button`, 'Settings')).not.toBeNull();
+    expect(drawer?.contains(named('nav[aria-label="Main"] button', 'Settings'))).toBe(true);
   });
 });
 
