@@ -7,7 +7,7 @@ import {
   type SessionStatus,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useMemo, useState, type ReactNode } from 'react';
 import { mergeEvents } from '../../../lib/event-log';
 import { ApiRequestError, errorMessage } from '../../../lib/http';
 import { canSendPrompt, isTurnRunning } from '../../../lib/status';
@@ -37,6 +37,8 @@ import {
   type SentPrompt,
 } from './queue';
 import { QueueStrip } from './QueueStrip';
+import { SharedComposerNotice } from './SharedComposerNotice';
+import { useComposerLease } from './use-composer-lease';
 import { useAttachmentDrafts, type Uploader } from './use-attachment-drafts';
 import { useSessionSettings } from './use-session-settings';
 
@@ -133,6 +135,14 @@ export function SessionComposer({
   const [refetchedQueueEvents, setRefetchedQueueEvents] = useState<readonly SessionEvent[]>([]);
   const [queueNotice, setQueueNotice] = useState<{ message: string } | null>(null);
   const viewerId = useQuery(meQuery()).data?.id;
+  const enabled = canSendPrompt(status);
+  const composerLease = useComposerLease(
+    sessionId,
+    viewerId,
+    enabled,
+    session?.multipleWriters === true,
+    text,
+  );
   const drafts = useAttachmentDrafts(upload);
   const settings = useSessionSettings(sessionId, session, events);
   const drivers = useQuery(
@@ -151,12 +161,15 @@ export function SessionComposer({
   });
 
   const send = useMutation({
-    mutationFn: (prompt: OutgoingPrompt & { afterSeq: number }) =>
-      sendComposedPrompt(
+    mutationFn: async (prompt: OutgoingPrompt & { afterSeq: number }) => {
+      await composerLease.beforeSend();
+      return sendComposedPrompt(
         sessionId,
         prompt.text,
         prompt.attachments.map((ref) => ref.id),
-      ),
+      );
+    },
+    onError: composerLease.refreshOnConflict,
     onSuccess: ({ commandId }, { text: sentText, attachments, typed, draftKeys, afterSeq }) => {
       setSent((current) => [...current, { commandId, text: sentText, attachments, afterSeq }]);
       // Only what was sent: text typed and files added meanwhile stay for the next message.
@@ -246,13 +259,19 @@ export function SessionComposer({
       ? previewQueueChange(entries, changeQueue.variables)
       : entries;
   }, [terminal, queueEvents, sent, awaitingQueueChange, changeQueue.variables]);
-  const enabled = canSendPrompt(status);
+  const refreshSettingsConflict = useEffectEvent(() => {
+    composerLease.refreshOnConflict(settings.error);
+  });
+  useEffect(() => {
+    refreshSettingsConflict();
+  }, [settings.error]);
   const running = isTurnRunning(status);
   // The runner applies settings once it has started and announced them (the
   // server answers 409 before); after the session ended there is nothing to change.
-  const configurable = enabled;
-  const settingsReason =
-    status === 'provisioning'
+  const configurable = enabled && !composerLease.blocked;
+  const settingsReason = composerLease.blocked
+    ? 'Another writer is using the composer.'
+    : status === 'provisioning'
       ? 'Available once the agent has started.'
       : status === 'stopping'
         ? 'The session is stopping.'
@@ -263,6 +282,7 @@ export function SessionComposer({
   // turn under the old approval mode (or model): it waits for `session.configured`.
   const canSubmit =
     enabled &&
+    !composerLease.blocked &&
     parsed.success &&
     filesReady &&
     !settings.applying &&
@@ -321,13 +341,14 @@ export function SessionComposer({
       onTextChange={setText}
       placeholder={placeholderFor(status)}
       disabled={!enabled}
+      readOnly={composerLease.blocked}
       working={running}
       action={action}
       canSubmit={canSubmit}
       submitHint={submitHint}
       busy={action === 'stop' ? stop.isPending : send.isPending}
       onSubmit={() => {
-        if (!parsed.success) return;
+        if (!parsed.success || composerLease.blocked) return;
         const sentDrafts = drafts.drafts.filter((draft) => draft.ref !== null);
         send.mutate({
           text: parsed.data.text,
@@ -360,6 +381,16 @@ export function SessionComposer({
               </span>
             )}
           </div>
+          {composerLease.shared && (
+            <SharedComposerNotice
+              lease={composerLease.lease}
+              viewerId={viewerId}
+              canTakeOver={composerLease.canTakeOver}
+              takingOver={composerLease.takingOver}
+              error={composerLease.notice}
+              onTakeOver={composerLease.takeOver}
+            />
+          )}
           <QueueStrip
             entries={queue}
             cancelling={cancelling}
@@ -410,6 +441,7 @@ export function SessionComposer({
                 apiOnly
                 disabled={
                   status !== 'ready' ||
+                  composerLease.blocked ||
                   selectAccount.isPending ||
                   send.isPending ||
                   queue.length > 0

@@ -1,3 +1,4 @@
+import { presenceSessionPath } from '../../../test/fixtures/v2/session/presence/data.ts';
 import { sharedSessionPath } from '../../../test/fixtures/v2/session/people.ts';
 import type { ShotGroup } from '../../../scripts/shots';
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions.ts';
@@ -77,6 +78,20 @@ export default [
     order: 30,
     shots: [
       { name: 'home', route: '/', fullPage: false },
+      {
+        name: 'session-shared-composer',
+        route: presenceSessionPath,
+        mock: { sessionPresence: 'takeover' },
+        waitFor: 'button:has-text("Take over")',
+        fullPage: false,
+      },
+      {
+        name: 'session-shared-composer-held',
+        route: presenceSessionPath,
+        mock: { sessionPresence: 'held' },
+        waitFor: 'textarea[readonly]',
+        fullPage: false,
+      },
       { name: 'shared-session-viewer', route: sharedSessionPath('viewer'), fullPage: false },
       {
         name: 'shared-session-people',

@@ -30,6 +30,7 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'project.unarchive': 'Project restored',
   'project.settings_update': 'Project settings changed',
   'session.config_update': 'Session settings changed',
+  'session.composer_takeover': 'Composer taken over',
   'session.prompt': 'Prompt sent',
   'session.collaborator_add': 'Session collaborator added',
   'session.collaborator_remove': 'Session collaborator removed',

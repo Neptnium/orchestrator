@@ -114,6 +114,22 @@ export interface SessionTeamGrantsTable {
   added_at: GeneratedTimestamp;
 }
 
+/** Open session page, expired by the presence service. */
+export interface SessionViewersTable {
+  session_id: string;
+  user_id: string;
+  page_id: string;
+  expires_at: Date;
+}
+
+/** Latest writer lease per session. */
+export interface SessionComposerLeasesTable {
+  session_id: string;
+  user_id: string;
+  page_id: string;
+  expires_at: Date;
+}
+
 /** Table `session_collaborators`. */
 export interface SessionCollaboratorsTable {
   session_id: string;
@@ -1403,6 +1419,8 @@ export interface Database extends NotificationTables {
   agent_host_turns: AgentHostTurnsTable;
   sessions: SessionsTable;
   session_collaborators: SessionCollaboratorsTable;
+  session_viewers: SessionViewersTable;
+  session_composer_leases: SessionComposerLeasesTable;
   session_continuations: SessionContinuationsTable;
   session_handoff_requests: SessionHandoffRequestsTable;
   session_events: SessionEventsTable;

@@ -190,6 +190,8 @@ import { DriversController } from './sessions/drivers.controller.js';
 import { SessionHandoffController } from './sessions/session-handoff.controller.js';
 import { SessionHandoffService } from './sessions/session-handoff.service.js';
 import { SessionsController } from './sessions/sessions.controller.js';
+import { SessionPresenceController } from './sessions/presence/session-presence.controller.js';
+import { SessionPresenceService } from './sessions/presence/session-presence.service.js';
 import { WorkspaceController } from './sessions/workspace.controller.js';
 import { SessionsService } from './sessions/sessions.service.js';
 import { BudgetRollups } from './budgets/budget-rollups.service.js';
@@ -253,6 +255,7 @@ export class AppModule {
         ArtifactCommentsController,
         AutomationsController,
         SessionsController,
+        SessionPresenceController,
         SessionHandoffController,
         WorkspaceController,
         OnboardingController,
@@ -414,6 +417,7 @@ export class AppModule {
         ModelProviderTransport,
         AgentCredentialsService,
         SessionsService,
+        SessionPresenceService,
         SessionStreamService,
         DefaultBranchResolver,
         ProjectsService,
