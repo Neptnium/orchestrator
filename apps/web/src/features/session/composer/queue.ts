@@ -26,6 +26,8 @@ export interface QueueEntry {
   text: string;
   /** Attached files. */
   attachments: AttachmentRef[];
+  /** Original author, if recorded. */
+  authorId?: string;
   /** `sent`: accepted by the server, not echoed by the runner yet; `queued`: in the runner's queue. */
   state: 'sent' | 'queued';
 }
@@ -52,8 +54,9 @@ export function promptQueue(
     }
   }
   return [
-    ...queuedPrompts(events).map(({ commandId, text, attachments }): QueueEntry => ({
+    ...queuedPrompts(events).map(({ commandId, text, attachments, authorId }): QueueEntry => ({
       commandId,
+      ...(authorId === undefined ? {} : { authorId }),
       text,
       attachments,
       state: 'queued',
@@ -67,6 +70,33 @@ export function promptQueue(
         state: 'sent',
       })),
   ];
+}
+
+/** A change made locally while waiting for the runner's event. */
+export type QueueChange =
+  | { kind: 'edit'; commandId: string; text: string }
+  | { kind: 'reorder'; promptCommandIds: readonly string[] };
+
+/**
+ * Applies an optimistic change to the acknowledged rows only.
+ * @param entries - The live fold, including any unacknowledged sends.
+ * @param change - The edit or complete reorder to preview.
+ * @returns The displayed queue.
+ */
+export function previewQueueChange(entries: QueueEntry[], change: QueueChange): QueueEntry[] {
+  if (change.kind === 'edit')
+    return entries.map((entry) =>
+      entry.commandId === change.commandId && entry.state === 'queued'
+        ? { ...entry, text: change.text }
+        : entry,
+    );
+  const waiting = new Map(
+    entries.filter((entry) => entry.state === 'queued').map((entry) => [entry.commandId, entry]),
+  );
+  const reordered = change.promptCommandIds.flatMap((id) => waiting.get(id) ?? []);
+  return reordered.length === waiting.size && reordered.length === change.promptCommandIds.length
+    ? [...reordered, ...entries.filter((entry) => entry.state === 'sent')]
+    : entries;
 }
 
 /**
@@ -93,6 +123,12 @@ export function unstartedPrompts(events: readonly SessionEvent[]): Set<string> {
       case 'turn.started': {
         const { commandId } = event.payload;
         queue = commandId === undefined ? queue.slice(1) : queue.filter((id) => id !== commandId);
+        break;
+      }
+      case 'prompts.reordered': {
+        const ids = new Set(queue);
+        const ordered = event.payload.promptCommandIds.filter((id) => ids.has(id));
+        if (ordered.length === queue.length) queue = ordered;
         break;
       }
       case 'prompt.cancelled':

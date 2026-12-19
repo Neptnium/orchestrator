@@ -88,6 +88,8 @@ A session's history is an append-only list of events, stored in
 | `workspace.ready`            | runner | unchanged                              |
 | `user.message`               | runner | unchanged                              |
 | `prompt.cancelled`           | runner | unchanged                              |
+| `prompt.edited`              | runner | unchanged                              |
+| `prompts.reordered`          | runner | unchanged                              |
 | `turn.started`               | runner | running                                |
 | `assistant.delta`            | runner | unchanged                              |
 | `reasoning.delta`            | runner | unchanged                              |
@@ -1148,6 +1150,8 @@ Every command has `commandId`, `sessionId` and `kind`.
 | `session.permission`        | `requestId`, `decision`, `optionId`                                                                        | Resolve a pending permission request (see `choosePermissionOption`).                                                                                                                         |
 | `session.cancel`            | (none)                                                                                                     | Cancel the running turn only. Queued prompts stay queued and the next one starts after the turn ends.                                                                                        |
 | `session.cancel_prompt`     | `promptCommandId`                                                                                          | Drop a queued prompt (`prompt.cancelled`, reason `user`). Rejected when its turn started or it is unknown.                                                                                   |
+| `session.edit_prompt`       | `promptCommandId`, `actorId`, `text`, optional `attachments`                                               | Edit a waiting prompt. Omitting files preserves them. Writes `prompt.edited`.                                                                                                                |
+| `session.reorder_prompts`   | `actorId`, `promptCommandIds`                                                                              | Replace the complete queue order. Writes `prompts.reordered`.                                                                                                                                |
 | `session.configure`         | optional `model`, `effort`, `approvalMode`                                                                 | Change the agent settings (absent: unchanged, `null`: default), emit `session.configured`.                                                                                                   |
 | `session.detach`            | `reason`                                                                                                   | Abort startup or cancel the turn, drop queued prompts (`prompt.cancelled`, reason `detached`, from runners with `session.cancel_prompt`), close the driver and emit `session.detached` last. |
 | `session.stop_task`         | `taskId`                                                                                                   | Stop a running background task (`task.ended`, status `stopped`, naming the command). Rejected when unknown, ended or not stoppable.                                                          |
@@ -3003,7 +3007,31 @@ computes the queue from the events, each prompt with its `source` (null when
 the user typed it); the composer shows it, and while a turn runs its
 placeholder reads "Next message you send will be queued".
 `DELETE /api/sessions/:id/prompts/:commandId` drops a queued prompt
-(`session.cancel_prompt`).
+(`session.cancel_prompt`). A user cancellation includes the requesting
+account as `actorId` when the runner supports it.
+
+`PATCH /api/sessions/:id/prompts/:commandId` accepts `{text, attachmentIds?}`.
+Omitting `attachmentIds` keeps the files currently attached. An empty array
+removes them. Only the original author can edit a prompt, while anyone who
+can send a prompt in the session can cancel or reorder it.
+`PUT /api/sessions/:id/prompts/order` accepts `{promptCommandIds}`, with every
+waiting prompt id exactly once in the requested order.
+
+Both routes require `prompt.queue_management`, exposed as
+`supportsPromptQueueManagement` in the session detail once advertised. A
+runner without this capability produces a 409 with `prompt_queue_unsupported`.
+The routes return the command receipt (202) after the runner has recorded its
+event. A message that has left the queue returns 409 `prompt_already_started`
+on edit. A reorder whose ids differ from the live queue returns 409
+`queue_changed`. If confirmation takes longer than the HTTP wait, the route
+returns 504. The session stream still reports any later outcome.
+
+`prompt.edited` contains the edit command id, original prompt command id,
+actor id, replacement text, and resulting attachments. `prompts.reordered`
+contains the reorder command id, actor id, and complete prompt order. Replay
+keeps the original `user.message` as the prompt's identity and author.
+The runner persists the revised queue order and text before acknowledging the
+command.
 
 ### Cancelling the current turn
 

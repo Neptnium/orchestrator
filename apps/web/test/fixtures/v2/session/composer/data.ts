@@ -15,6 +15,7 @@ import {
 } from '@app/protocol';
 import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from '../../shared/ids.ts';
 import { project } from '../../shared/project.ts';
+import { account } from '../../auth/account.ts';
 
 /*
  * Sessions drawn by the composer's screenshots and tests (V2Composer.html):
@@ -80,6 +81,7 @@ interface ComposerInput {
   created: SettingsInput;
   configured: SettingsInput | null;
   idleMinutes: number;
+  supportsPromptQueueManagement?: boolean;
   /** Events after `session.ready` (and the configuration), seq and time assigned here. */
   history: { type: string; payload: unknown }[];
 }
@@ -147,6 +149,7 @@ function composerSession(input: ComposerInput): ComposerSessionFixture {
     repoUrl: project.repoUrl,
     sandboxId,
     lastSeq: events.length,
+    supportsPromptQueueManagement: input.supportsPromptQueueManagement,
     createdAt,
     updatedAt,
     projectId: project.id,
@@ -169,10 +172,9 @@ function composerSession(input: ComposerInput): ComposerSessionFixture {
   return { slug: input.slug, detail, events };
 }
 
-/** The composer fixture sessions. */
-export const composerSessions: readonly ComposerSessionFixture[] = [
-  // Working on Claude Code (Opus 5.5, Xhigh, Auto), two prompts queued behind the turn.
-  composerSession({
+/** Base scenarios for the composer fixtures. */
+const [queuedSession, idleSession] = [
+  {
     slug: 'composer-queued',
     index: 201,
     title: 'OSINT easy : carte des pistes du traîneau (sleigh-map)',
@@ -263,9 +265,9 @@ export const composerSessions: readonly ComposerSessionFixture[] = [
         },
       },
     ],
-  }),
+  },
   // Idle on Codex (GPT-6.2-Sol, Low, Auto), as "Codex selected" in V2Composer.html.
-  composerSession({
+  {
     slug: 'composer-codex',
     index: 202,
     title: 'OSINT multi : horaires du traîneau (sleigh-schedule)',
@@ -276,7 +278,30 @@ export const composerSessions: readonly ComposerSessionFixture[] = [
     configured: null,
     idleMinutes: 3,
     history: [],
+  },
+] satisfies [ComposerInput, ComposerInput];
+
+/** The composer fixture sessions. */
+export const composerSessions: readonly ComposerSessionFixture[] = [
+  composerSession(queuedSession),
+  composerSession({
+    ...queuedSession,
+    slug: 'composer-manage-queue',
+    index: 203,
+    supportsPromptQueueManagement: true,
+    history: queuedSession.history.map((body) => {
+      if (body.type !== 'user.message') return body;
+      const payload = body.payload as { commandId: string; text: string };
+      return {
+        ...body,
+        payload: {
+          ...payload,
+          authorId: payload.commandId === fixtureId(4, 2012) ? fixtureId(1, 2) : account.id,
+        },
+      };
+    }),
   }),
+  composerSession(idleSession),
 ];
 
 /**

@@ -3,13 +3,18 @@ import {
   attachmentPath,
   AttachmentRefSchema,
   CommandAcceptedSchema,
+  EditQueuedPromptRequestSchema,
+  EventsPageSchema,
+  ReorderQueuedPromptsRequestSchema,
   MAX_ATTACHMENT_NAME_LENGTH,
   MediaTypeSchema,
+  parseSessionEvent,
   PromptRequestSchema,
   SessionConfigRequestSchema,
   type AttachmentRef,
   type CommandAccepted,
   type SessionConfigRequest,
+  type SessionEvent,
 } from '@app/protocol';
 import { ApiRequestError, apiJson, apiVoid } from '../../../lib/http';
 
@@ -71,6 +76,58 @@ export function configureSession(
 export function cancelQueuedPrompt(sessionId: string, commandId: string): Promise<CommandAccepted> {
   const path = sessionPath(sessionId, `/prompts/${encodeURIComponent(commandId)}`);
   return apiJson('DELETE', path, CommandAcceptedSchema);
+}
+
+/**
+ * Edits a prompt, keeping the files currently attached to it.
+ * @param sessionId - Session containing the prompt.
+ * @param commandId - Original prompt command id.
+ * @param text - New text.
+ * @returns The id of the applied edit.
+ */
+export function editQueuedPrompt(
+  sessionId: string,
+  commandId: string,
+  text: string,
+): Promise<CommandAccepted> {
+  const path = sessionPath(sessionId, `/prompts/${encodeURIComponent(commandId)}`);
+  return apiJson(
+    'PATCH',
+    path,
+    CommandAcceptedSchema,
+    EditQueuedPromptRequestSchema.parse({ text }),
+  );
+}
+
+/**
+ * Sends the complete order of waiting prompts.
+ * @param sessionId - Session containing the queue.
+ * @param promptCommandIds - Prompt ids in the requested order.
+ * @returns The id of the applied reorder.
+ */
+export function reorderQueuedPrompts(
+  sessionId: string,
+  promptCommandIds: readonly string[],
+): Promise<CommandAccepted> {
+  const body = ReorderQueuedPromptsRequestSchema.parse({ promptCommandIds });
+  return apiJson('PUT', sessionPath(sessionId, '/prompts/order'), CommandAcceptedSchema, body);
+}
+
+/**
+ * Refills the queue fold with events the live stream may not have received yet.
+ * @param sessionId - Session containing the queue.
+ * @param after - Most recent known event sequence.
+ * @returns The events after that sequence, including all pages.
+ */
+export async function fetchQueueEvents(sessionId: string, after: number): Promise<SessionEvent[]> {
+  const events: SessionEvent[] = [];
+  let page;
+  do {
+    page = await apiJson('GET', sessionPath(sessionId, `/events?after=${after}`), EventsPageSchema);
+    events.push(...page.events.map(parseSessionEvent));
+    after = page.nextAfter;
+  } while (page.hasMore);
+  return events;
 }
 
 /**

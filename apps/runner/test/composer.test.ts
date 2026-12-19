@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { queuedPrompts } from '@app/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
-import { SessionStore } from '../src/store/session-store.js';
+import { SessionStore, sessionsRoot, STATE_FILE } from '../src/store/session-store.js';
 import { attachCommand, Harness, promptCommand, readBufferedEvents, waitFor } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
 
@@ -23,6 +25,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
   expect(h.storage.hellos[0]?.capabilities).toEqual([
     'session.configure',
     'session.cancel_prompt',
+    'prompt.queue_management',
     'approval_modes',
     'agent.models',
     'workspace.rpc',
@@ -105,6 +108,150 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
   ).toEqual([first.commandId, remaining.commandId]);
   expect(h.storage.ofType(sessionId, 'user.message')).toHaveLength(3);
   expect(h.storage.ofType(sessionId, 'prompt.cancelled')).toHaveLength(1);
+});
+
+it('persists edited prompts and their new order, and refuses commands racing a turn start', async () => {
+  const h = await Harness.create();
+  harness = h;
+  const runner = await h.startRunner();
+  const sessionId = randomUUID();
+  await h.attach(sessionId);
+
+  const first = promptCommand(sessionId, 'hold in a permission request');
+  const authorId = randomUUID();
+  const attachments = [{ id: randomUUID(), name: 'trace.txt', mediaType: 'text/plain', size: 12 }];
+  const edited = { ...promptCommand(sessionId, 'original'), authorId, attachments };
+  const moved = promptCommand(sessionId, 'move me first');
+  h.server.sendCommand(first);
+  await h.nth(sessionId, 'permission.requested');
+  h.server.sendCommand(edited);
+  h.server.sendCommand(moved);
+  await h.nth(sessionId, 'user.message', 3);
+
+  const edit = {
+    kind: 'session.edit_prompt' as const,
+    commandId: randomUUID(),
+    sessionId,
+    promptCommandId: edited.commandId,
+    actorId: authorId,
+    text: 'edited',
+  };
+  const startedEdit = { ...edit, commandId: randomUUID(), promptCommandId: first.commandId };
+  h.server.sendCommand(startedEdit);
+  await waitFor(
+    () => h.storage.commands.get(startedEdit.commandId)?.rejectMessage === 'prompt_already_started',
+    'edit of running prompt rejected',
+  );
+  h.server.sendCommand(edit);
+  expect((await h.nth(sessionId, 'prompt.edited')).payload).toMatchObject({
+    commandId: edit.commandId,
+    actorId: authorId,
+    attachments,
+    text: 'edited',
+  });
+
+  const reorder = {
+    kind: 'session.reorder_prompts' as const,
+    commandId: randomUUID(),
+    sessionId,
+    actorId: randomUUID(),
+    promptCommandIds: [moved.commandId, edited.commandId],
+  };
+  const stale = { ...reorder, commandId: randomUUID(), promptCommandIds: [moved.commandId] };
+  h.server.sendCommand(stale);
+  await waitFor(
+    () => h.storage.commands.get(stale.commandId)?.rejectMessage === 'queue_changed',
+    'stale order rejected',
+  );
+  h.server.sendCommand(reorder);
+  expect((await h.nth(sessionId, 'prompts.reordered')).payload).toMatchObject({
+    commandId: reorder.commandId,
+    actorId: reorder.actorId,
+    promptCommandIds: reorder.promptCommandIds,
+  });
+  const queued = queuedPrompts(h.storage.list(sessionId));
+  expect(queued.map((prompt) => prompt.commandId)).toEqual(reorder.promptCommandIds);
+  expect(queued[1]).toMatchObject({ authorId, text: 'edited', attachments });
+
+  await h.stopRunner(runner);
+  const state: unknown = JSON.parse(
+    await readFile(join(sessionsRoot(h.dataDir), sessionId, STATE_FILE), 'utf8'),
+  );
+  expect(state).toMatchObject({
+    queuedPrompts: [
+      { commandId: moved.commandId, text: moved.text },
+      { commandId: edited.commandId, authorId, text: 'edited', attachments },
+    ],
+  });
+  h.storage.forgetAck(edit.commandId);
+  h.storage.forgetAck(reorder.commandId);
+  await h.restartServer(10);
+  await h.startRunner();
+  expect((await h.nth(sessionId, 'turn.started', 2)).payload.commandId).toBe(moved.commandId);
+  const permission = await h.nth(sessionId, 'permission.requested', 2);
+  h.server.sendCommand({
+    kind: 'session.permission',
+    sessionId,
+    commandId: randomUUID(),
+    requestId: permission.payload.requestId,
+    decision: 'allow',
+    optionId: null,
+  });
+  expect((await h.nth(sessionId, 'turn.started', 3)).payload.commandId).toBe(edited.commandId);
+  await waitFor(
+    () => h.storage.commands.get(reorder.commandId)?.status === 'acked',
+    'reorder receipt replayed',
+  );
+  expect(h.storage.ofType(sessionId, 'prompt.edited')).toHaveLength(1);
+  expect(h.storage.ofType(sessionId, 'prompts.reordered')).toHaveLength(1);
+});
+
+it('replays a persisted queue mutation after its event write fails', async () => {
+  const h = await Harness.create();
+  harness = h;
+  await h.startRunner();
+  const sessionId = randomUUID();
+  await h.attach(sessionId);
+  h.server.sendCommand(promptCommand(sessionId, 'hold in a permission request'));
+  await h.nth(sessionId, 'permission.requested');
+  const prompt = { ...promptCommand(sessionId, 'before'), authorId: randomUUID() };
+  h.server.sendCommand(prompt);
+  await h.nth(sessionId, 'user.message', 2);
+
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as this
+  const append = SessionStore.prototype.append;
+  let failed = false;
+  vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+    this: SessionStore,
+    event,
+  ) {
+    if (!failed && event.type === 'prompt.edited') {
+      failed = true;
+      return Promise.reject(new Error('synthetic ENOSPC'));
+    }
+    return append.call(this, event);
+  });
+  const commandId = randomUUID();
+  h.server.sendCommand({
+    kind: 'session.edit_prompt',
+    commandId,
+    sessionId,
+    promptCommandId: prompt.commandId,
+    actorId: prompt.authorId,
+    text: 'after',
+    attachments: [],
+  });
+  expect((await h.nth(sessionId, 'prompt.edited')).payload).toMatchObject({
+    commandId,
+    text: 'after',
+  });
+  await waitFor(
+    () => h.storage.commands.get(commandId)?.status === 'acked',
+    'edit receipt replayed',
+  );
+  expect(failed).toBe(true);
+  expect((await h.nth(sessionId, 'turn.started', 2)).payload.commandId).toBe(prompt.commandId);
+  expect(h.storage.ofType(sessionId, 'prompt.edited')).toHaveLength(1);
 });
 
 it('replays a persisted configure command when its event write fails', async () => {

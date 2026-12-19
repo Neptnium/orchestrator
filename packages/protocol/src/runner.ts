@@ -33,6 +33,7 @@ import {
   SeqSchema,
 } from './common.js';
 import { SessionEventSchema } from './events.js';
+import { PromptQueueOrderSchema } from './prompt-queue.js';
 import { EventChunkMessageSchema } from './frames.js';
 import { GitRefNameSchema, GitRefTextSchema } from './git.js';
 import {
@@ -87,6 +88,7 @@ import { WorkerUpdateMessageSchema } from './worker-reports.js';
  *   `session.configured` event; also the agent settings of `session.attach`.
  * - `session.cancel_prompt`: the `session.cancel_prompt` command and the
  *   `prompt.cancelled` event.
+ * - `prompt.queue_management`: editing and reordering accepted prompts before they start.
  * - `prompt.attachments`: `attachments` on `session.prompt`; the runner
  *   downloads their bytes ({@link runnerAttachmentPath}) and checks them
  *   ({@link checkAttachmentDownload}) before the prompt's turn.
@@ -164,6 +166,7 @@ export const RUNNER_CAPABILITIES = [
   SHARED_SANDBOX_CAPABILITY,
   'session.configure',
   'session.cancel_prompt',
+  'prompt.queue_management',
   'prompt.attachments',
   'approval_modes',
   'agent.models',
@@ -335,6 +338,23 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     kind: z.literal('session.cancel_prompt'),
     /** Command id of the `session.prompt` to drop. */
     promptCommandId: IdSchema,
+    actorId: IdSchema.optional(),
+  }),
+  /** Changes a queued prompt before it starts. Omitted attachments keep the current files. */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.edit_prompt'),
+    promptCommandId: IdSchema,
+    actorId: IdSchema,
+    text: z.string().min(1).max(MAX_PROMPT_LENGTH),
+    attachments: AttachmentListSchema.optional(),
+  }),
+  /** Sets the complete queue order, provided the same prompts are still waiting. */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.reorder_prompts'),
+    actorId: IdSchema,
+    promptCommandIds: PromptQueueOrderSchema,
   }),
   /**
    * Changes the agent settings of a running session. Absent fields keep

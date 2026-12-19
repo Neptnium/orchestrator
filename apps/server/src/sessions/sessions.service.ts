@@ -33,6 +33,7 @@ import {
 } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import {
   BadRequestException,
@@ -48,6 +49,8 @@ import {
   type CommandAccepted,
   type CreateSessionRequestSchema,
   type DriverInfo,
+  type EditQueuedPromptRequest,
+  type ReorderQueuedPromptsRequest,
   modelProvider,
   type ModelGatewayApi,
   usesModelProvider,
@@ -1515,45 +1518,13 @@ export class SessionsService {
         text,
         authorId: actor.id,
       });
-    const rows = await this.db
-      .selectFrom('attachments')
-      .selectAll()
-      .where('owner_id', '=', actor.id)
-      .where('id', 'in', attachmentIds)
-      .execute();
-    const refs = new Map(
-      rows.map(({ id, name, size, media_type, sha256, state }) => [
-        id,
-        { ref: { id, name, size, mediaType: media_type, sha256 }, state },
-      ]),
-    );
-    const attachments = attachmentIds.map((id) => {
-      const found = refs.get(id);
-      if (found === undefined) throw new NotFoundException('Attachment not found');
-      // A pending row's bytes are not written yet: a prompt never names them.
-      if (found.state !== 'ready')
-        throw new ConflictException(
-          'Attachment is still uploading: send the prompt once its upload has finished',
-        );
-      return found.ref;
-    });
+    const attachments = await this.promptAttachments(actor.id, attachmentIds);
     await this.requireCapability(session, 'prompt.attachments');
-    // Keep the attachment use marks and the prompt in the same transaction.
     return this.send(
       actor,
       session,
       { kind: 'session.prompt', sessionId, text, attachments, authorId: actor.id },
-      async (tx) => {
-        const used = await tx
-          .updateTable('attachments')
-          .set({ referenced_at: sql<Date>`now()` })
-          .where('owner_id', '=', actor.id)
-          .where('id', 'in', attachmentIds)
-          .where('state', '=', 'ready')
-          .executeTakeFirstOrThrow();
-        if (used.numUpdatedRows !== BigInt(attachmentIds.length))
-          throw new NotFoundException('Attachment not found');
-      },
+      (tx) => this.markPromptAttachments(tx, actor.id, attachmentIds),
     );
   }
 
@@ -1723,6 +1694,136 @@ export class SessionsService {
   ): Promise<CommandAccepted> {
     const session = await this.requireAcceptingInput(actor, sessionId);
     await this.requireCapability(session, 'session.cancel_prompt');
+    const queue = await this.readPromptQueue(sessionId);
+    if (!queue.some((prompt) => prompt.commandId === promptCommandId))
+      throw new ConflictException('Prompt is not queued');
+    return this.send(actor, session, {
+      kind: 'session.cancel_prompt',
+      sessionId,
+      promptCommandId,
+      actorId: actor.id,
+    });
+  }
+
+  /**
+   * Edits a prompt authored by the requesting account before its turn starts.
+   *
+   * @param actor - Account requesting the edit.
+   * @param sessionId - Session containing the prompt.
+   * @param promptCommandId - Command id of the queued prompt.
+   * @param request - Replacement text and optional replacement attachment ids.
+   * @returns The applied edit command id.
+   */
+  async editQueuedPrompt(
+    actor: Actor,
+    sessionId: string,
+    promptCommandId: string,
+    { text, attachmentIds }: EditQueuedPromptRequest,
+  ): Promise<CommandAccepted> {
+    const session = await this.requireAcceptingInput(actor, sessionId);
+    await this.requirePromptQueueManagement(session);
+    const prompt = (await this.readPromptQueue(sessionId)).find(
+      (entry) => entry.commandId === promptCommandId,
+    );
+    if (prompt === undefined)
+      throw apiError(409, 'This message is no longer queued', { code: 'prompt_already_started' });
+    if (prompt.authorId !== actor.id)
+      throw new ForbiddenException('Only the author can edit a queued message');
+
+    const attachments =
+      attachmentIds === undefined
+        ? undefined
+        : await this.promptAttachments(actor.id, attachmentIds);
+    const result = await this.send(
+      actor,
+      session,
+      {
+        kind: 'session.edit_prompt',
+        sessionId,
+        promptCommandId,
+        actorId: actor.id,
+        text,
+        ...(attachments === undefined ? {} : { attachments }),
+      },
+      attachmentIds === undefined
+        ? undefined
+        : (tx) => this.markPromptAttachments(tx, actor.id, attachmentIds),
+    );
+    return this.waitForPromptQueueChange(result);
+  }
+
+  /**
+   * Replaces the order of the waiting prompts if the runner has the same queue.
+   *
+   * @param actor - Account requesting the reorder.
+   * @param sessionId - Session containing the queue.
+   * @param request - All waiting prompt ids in the requested order.
+   * @returns The applied reorder command id.
+   */
+  async reorderQueuedPrompts(
+    actor: Actor,
+    sessionId: string,
+    { promptCommandIds }: ReorderQueuedPromptsRequest,
+  ): Promise<CommandAccepted> {
+    const session = await this.requireAcceptingInput(actor, sessionId);
+    await this.requirePromptQueueManagement(session);
+    const result = await this.send(actor, session, {
+      kind: 'session.reorder_prompts',
+      sessionId,
+      promptCommandIds,
+      actorId: actor.id,
+    });
+    return this.waitForPromptQueueChange(result);
+  }
+
+  private async requirePromptQueueManagement(session: SessionSummaryRow): Promise<void> {
+    const sandbox =
+      session.sandbox_id === null ? undefined : await this.sandboxes.find(session.sandbox_id);
+    if (sandbox?.runner_capabilities.includes('prompt.queue_management') !== true) {
+      throw apiError(409, 'The runner does not support editing or reordering queued messages', {
+        code: 'prompt_queue_unsupported',
+      });
+    }
+  }
+
+  private async waitForPromptQueueChange(result: CommandAccepted): Promise<CommandAccepted> {
+    // The durable receipt is visible across server instances and survives runner reconnects.
+    const deadline = performance.now() + 10_000;
+    do {
+      const row = await this.db
+        .selectFrom('runner_commands')
+        .select(['status', 'error'])
+        .where('id', '=', result.commandId)
+        .executeTakeFirst();
+      if (row?.status === 'acked') return result;
+      if (row?.status === 'rejected') {
+        switch (row.error) {
+          case 'prompt_edit_forbidden':
+            throw new ForbiddenException('Only the author can edit a queued message');
+          case 'prompt_already_started':
+            throw apiError(409, 'This message is no longer queued', { code: row.error });
+          case 'queue_changed':
+            throw apiError(409, 'The queue changed. Try moving the message again', {
+              code: row.error,
+            });
+          case 'prompt_queue_unsupported':
+            throw apiError(
+              409,
+              'The runner does not support editing or reordering queued messages',
+              {
+                code: row.error,
+              },
+            );
+          default:
+            throw new ConflictException('The runner could not update the queue');
+        }
+      }
+      await delay(100);
+    } while (performance.now() < deadline);
+    throw apiError(504, 'The runner has not confirmed the queue update yet');
+  }
+
+  private async readPromptQueue(sessionId: string) {
     const rows = await this.db
       .selectFrom('session_events')
       .selectAll()
@@ -1731,6 +1832,8 @@ export class SessionsService {
         'user.message',
         'turn.started',
         'prompt.cancelled',
+        'prompt.edited',
+        'prompts.reordered',
         'session.recovering',
         'session.detached',
         'session.stopped',
@@ -1739,7 +1842,7 @@ export class SessionsService {
       ])
       .orderBy('seq')
       .execute();
-    const queue = queuedPrompts(
+    return queuedPrompts(
       rows.map((row) =>
         parseSessionEvent({
           seq: row.seq,
@@ -1749,9 +1852,49 @@ export class SessionsService {
         }),
       ),
     );
-    if (!queue.some((prompt) => prompt.commandId === promptCommandId))
-      throw new ConflictException('Prompt is not queued');
-    return this.send(actor, session, { kind: 'session.cancel_prompt', sessionId, promptCommandId });
+  }
+
+  private async promptAttachments(userId: string, attachmentIds: string[]) {
+    if (attachmentIds.length === 0) return [];
+    const rows = await this.db
+      .selectFrom('attachments')
+      .selectAll()
+      .where('owner_id', '=', userId)
+      .where('id', 'in', attachmentIds)
+      .execute();
+    const refs = new Map(
+      rows.map(({ id, name, size, media_type, sha256, state }) => [
+        id,
+        { ref: { id, name, size, mediaType: media_type, sha256 }, state },
+      ]),
+    );
+    return attachmentIds.map((id) => {
+      const found = refs.get(id);
+      if (found === undefined) throw new NotFoundException('Attachment not found');
+      // A pending row's bytes are not written yet: a prompt never names them.
+      if (found.state !== 'ready')
+        throw new ConflictException(
+          'Attachment is still uploading: send the prompt once its upload has finished',
+        );
+      return found.ref;
+    });
+  }
+
+  private async markPromptAttachments(
+    tx: Tx,
+    userId: string,
+    attachmentIds: string[],
+  ): Promise<void> {
+    if (attachmentIds.length === 0) return;
+    const used = await tx
+      .updateTable('attachments')
+      .set({ referenced_at: sql<Date>`now()` })
+      .where('owner_id', '=', userId)
+      .where('id', 'in', attachmentIds)
+      .where('state', '=', 'ready')
+      .executeTakeFirstOrThrow();
+    if (used.numUpdatedRows !== BigInt(attachmentIds.length))
+      throw new NotFoundException('Attachment not found');
   }
 
   /**
@@ -2355,6 +2498,9 @@ export class SessionsService {
     const resourceRequests = await listResourceRequests(this.db, session.id);
     const detail: SessionDetail = {
       ...toSessionDetail(session, sandbox),
+      ...(sandbox?.runner_capabilities.includes('prompt.queue_management') === true
+        ? { supportsPromptQueueManagement: true }
+        : {}),
       ...(resourceRequests.length === 0 ? {} : { resourceRequests }),
     };
     if (viewerId !== undefined) {

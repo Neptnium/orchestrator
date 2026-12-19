@@ -385,6 +385,7 @@ describe('capabilities', () => {
       'sandbox.shared',
       'session.configure',
       'session.cancel_prompt',
+      'prompt.queue_management',
       'prompt.attachments',
       'approval_modes',
       'agent.models',

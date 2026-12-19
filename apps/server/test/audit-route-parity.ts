@@ -51,6 +51,8 @@ const exceptions: Readonly<Record<string, string>> = {
   'PATCH /api/sessions/:id': 'Changes session metadata or per-session workflow toggles.',
   'POST /api/sessions/:id/prompts': 'Queues work in the session command history.',
   'DELETE /api/sessions/:id/prompts/:commandId': 'Withdraws a pending session command.',
+  'PATCH /api/sessions/:id/prompts/:commandId': 'Edits author-owned work in the session history.',
+  'PUT /api/sessions/:id/prompts/order': 'Reorders pending work in the session history.',
   'POST /api/sessions/:id/tasks/:taskId/stop': 'Stops a task via the session command history.',
   'POST /api/sessions/:id/cancel': 'Cancels a turn via the session command history.',
   'POST /api/sessions/:id/stop': 'Requests the ordinary sandbox lifecycle stop.',

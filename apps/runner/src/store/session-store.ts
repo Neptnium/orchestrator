@@ -115,7 +115,7 @@ export const SessionStateSchema = z.object({
   ),
   /**
    * A command persisted with its state change before appending its event
-   * (composer settings, a cancelled prompt, a pull request linked or failed),
+   * (composer settings, a queue change, a pull request linked or failed),
    * so a restart in between writes the event once.
    */
   pendingComposerEvent: z
@@ -135,6 +135,14 @@ export const SessionStateSchema = z.object({
       z.object({
         type: z.literal('prompt.cancelled'),
         payload: EventPayloadSchemas['prompt.cancelled'],
+      }),
+      z.object({
+        type: z.literal('prompt.edited'),
+        payload: EventPayloadSchemas['prompt.edited'],
+      }),
+      z.object({
+        type: z.literal('prompts.reordered'),
+        payload: EventPayloadSchemas['prompts.reordered'],
       }),
       z.object({
         type: z.literal('pull_request.linked'),
@@ -161,6 +169,7 @@ export const SessionStateSchema = z.object({
       userMessageCommandIds: z.array(z.string()),
       cancelledPromptIds: z.array(z.string()).optional(),
       configuredCommandIds: z.array(z.string()).optional(),
+      queueMutationCommandId: IdSchema.optional(),
       transferredCommandId: IdSchema.optional(),
       handoffCommandId: IdSchema.optional(),
       lastModelReport: EventPayloadSchemas['agent.models'].nullable().optional(),
@@ -231,6 +240,8 @@ export interface LogSummary {
   cancelledPromptIds: Set<string>;
   /** Configure command ids already applied in the log. */
   configuredCommandIds: Set<string>;
+  /** Edit and reorder command ids already applied in the log. */
+  queueMutationCommandIds: Set<string>;
   /** Most recent driver model report, if any. */
   lastModelReport: EventPayload<'agent.models'> | null;
   /** Background tasks with a start and no end in the log. */
@@ -671,6 +682,10 @@ export class SessionStore {
         ...(pending?.type === 'session.handoff' &&
         pending.payload.commandId === summary.handoffCommandId
           ? { handoffCommandId: pending.payload.commandId }
+          : {}),
+        ...((pending?.type === 'prompt.edited' || pending?.type === 'prompts.reordered') &&
+        summary.queueMutationCommandIds.has(pending.payload.commandId)
+          ? { queueMutationCommandId: pending.payload.commandId }
           : {}),
         lastModelReport: summary.lastModelReport,
         openTaskIds: [...summary.openTaskIds],
@@ -1123,6 +1138,9 @@ function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary 
     userMessageCommandIds: new Set(checkpoint?.userMessageCommandIds),
     cancelledPromptIds: new Set(checkpoint?.cancelledPromptIds),
     configuredCommandIds: new Set(checkpoint?.configuredCommandIds),
+    queueMutationCommandIds: new Set(
+      checkpoint?.queueMutationCommandId === undefined ? [] : [checkpoint.queueMutationCommandId],
+    ),
     lastModelReport: checkpoint?.lastModelReport ?? null,
     openTaskIds: new Set(checkpoint?.openTaskIds),
     browserOpen: checkpoint?.browserOpen ?? false,
@@ -1171,6 +1189,10 @@ function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
       break;
     case 'prompt.cancelled':
       summary.cancelledPromptIds.add(event.payload.commandId);
+      break;
+    case 'prompt.edited':
+    case 'prompts.reordered':
+      summary.queueMutationCommandIds.add(event.payload.commandId);
       break;
     case 'session.configured':
       summary.configuredCommandIds.add(event.payload.commandId);

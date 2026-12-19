@@ -408,6 +408,42 @@ describe('buildTimeline', () => {
     },
   );
 
+  it('shows the edited text, files, and original author when the queued prompt starts', () => {
+    const attachments = [
+      { id: COMMAND_ID, name: 'updated.txt', mediaType: 'text/plain', size: 12 },
+    ];
+    const queued = [
+      ...preamble,
+      makeEvent(7, 'user.message', {
+        commandId: COMMAND_ID_2,
+        authorId: COMMAND_ID,
+        text: 'Before',
+      }),
+      makeEvent(8, 'prompt.edited', {
+        commandId: COMMAND_ID,
+        promptCommandId: COMMAND_ID_2,
+        actorId: COMMAND_ID,
+        text: 'After',
+        attachments,
+      }),
+    ];
+    const waiting = foldTimeline(null, queued);
+    const events = [
+      ...queued,
+      makeEvent(9, 'turn.completed', { turnId: 't-1', stopReason: 'end_turn' }),
+      makeEvent(10, 'turn.started', { turnId: 't-2', commandId: COMMAND_ID_2 }),
+    ];
+    expect(waiting.timeline.items.filter((item) => item.kind === 'user-message')).toHaveLength(1);
+    expect(foldTimeline(waiting, events).timeline.items).toContainEqual(
+      expect.objectContaining({
+        commandId: COMMAND_ID_2,
+        authorId: COMMAND_ID,
+        text: 'After',
+        attachments,
+      }),
+    );
+  });
+
   it('discards a cancelled prompt before pairing the next legacy turn', () => {
     const timeline = buildTimeline([
       ...preamble,

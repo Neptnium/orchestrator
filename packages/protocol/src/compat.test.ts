@@ -159,6 +159,7 @@ const ORCHESTRATOR_BROWSER_EVENT_TYPES: readonly string[] = [
 /** Events added for runner recovery. */
 const RECOVERY_EVENT_TYPES = ['session.recovering'];
 const WORKER_UPDATE_EVENT_TYPES = ['worker.activity', 'worker.report'];
+const PROMPT_QUEUE_EVENT_TYPES = ['prompt.edited', 'prompts.reordered'];
 
 /** Event types of the project settings, automations and artifacts additions. */
 const SETTINGS_ARTIFACTS_EVENT_TYPES: readonly string[] = [
@@ -393,6 +394,7 @@ describe("today's events, commands and bodies, before the git, pull request, rev
       ...SANDBOX_IDLE_EVENT_TYPES,
       ...HANDOFF_EVENT_TYPES,
       ...WORKER_UPDATE_EVENT_TYPES,
+      ...PROMPT_QUEUE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -631,6 +633,7 @@ describe("today's events, commands and bodies, before the orchestrator agent and
       ...SANDBOX_IDLE_EVENT_TYPES,
       ...HANDOFF_EVENT_TYPES,
       ...WORKER_UPDATE_EVENT_TYPES,
+      ...PROMPT_QUEUE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -952,6 +955,7 @@ describe("today's events, commands and bodies, before the project settings, auto
       ...SANDBOX_IDLE_EVENT_TYPES,
       ...HANDOFF_EVENT_TYPES,
       ...WORKER_UPDATE_EVENT_TYPES,
+      ...PROMPT_QUEUE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(

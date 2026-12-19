@@ -7,13 +7,21 @@ import {
   type SessionStatus,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState, type ReactNode } from 'react';
-import { errorMessage } from '../../../lib/http';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { mergeEvents } from '../../../lib/event-log';
+import { ApiRequestError, errorMessage } from '../../../lib/http';
 import { canSendPrompt, isTurnRunning } from '../../../lib/status';
 import { AccountPicker } from '../../agent-accounts/AccountPicker';
+import { meQuery } from '../../auth/queries';
 import { cancelTurn, selectSessionAccount } from '../api';
 import { driversQuery, sessionKeys } from '../queries';
-import { cancelQueuedPrompt, sendComposedPrompt } from './api';
+import {
+  cancelQueuedPrompt,
+  editQueuedPrompt,
+  fetchQueueEvents,
+  reorderQueuedPrompts,
+  sendComposedPrompt,
+} from './api';
 import { ApprovalMenu } from './ApprovalMenu';
 import { AttachmentChips } from './AttachmentChips';
 import { draftsReady } from './attachments';
@@ -21,7 +29,13 @@ import { agentChoices, latestModelReport } from './catalog';
 import { Composer, type ComposerAction } from './Composer';
 import { ComposerStatus } from './ComposerStatus';
 import { ModelPicker } from './ModelPicker';
-import { promptQueue, promptStarted, type SentPrompt } from './queue';
+import {
+  previewQueueChange,
+  promptQueue,
+  promptStarted,
+  type QueueChange,
+  type SentPrompt,
+} from './queue';
 import { QueueStrip } from './QueueStrip';
 import { useAttachmentDrafts, type Uploader } from './use-attachment-drafts';
 import { useSessionSettings } from './use-session-settings';
@@ -116,6 +130,9 @@ export function SessionComposer({
   const [text, setText] = useState('');
   const [sent, setSent] = useState<SentPrompt[]>([]);
   const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
+  const [refetchedQueueEvents, setRefetchedQueueEvents] = useState<readonly SessionEvent[]>([]);
+  const [queueNotice, setQueueNotice] = useState<{ message: string } | null>(null);
+  const viewerId = useQuery(meQuery()).data?.id;
   const drafts = useAttachmentDrafts(upload);
   const settings = useSessionSettings(sessionId, session, events);
   const drivers = useQuery(
@@ -168,6 +185,38 @@ export function SessionComposer({
     },
   });
 
+  const queueEvents = useMemo(
+    () => mergeEvents(events, refetchedQueueEvents),
+    [events, refetchedQueueEvents],
+  );
+  const changeQueue = useMutation({
+    mutationFn: (change: QueueChange) =>
+      change.kind === 'edit'
+        ? editQueuedPrompt(sessionId, change.commandId, change.text)
+        : reorderQueuedPrompts(sessionId, change.promptCommandIds),
+    onError: (error) => {
+      setQueueNotice({ message: errorMessage(error) });
+      if (!(error instanceof ApiRequestError) || error.status !== 409) return;
+      void client.invalidateQueries({ queryKey: sessionKeys.session(sessionId) });
+      void fetchQueueEvents(sessionId, queueEvents.at(-1)?.seq ?? 0)
+        .then((fresh) => {
+          setRefetchedQueueEvents((previous) => mergeEvents(previous, fresh));
+        })
+        .catch(() => {
+          // The live stream still reconciles the queue when it reconnects.
+        });
+    },
+  });
+  useEffect(() => {
+    if (queueNotice === null) return;
+    const timeout = setTimeout(() => {
+      setQueueNotice(null);
+    }, 4000);
+    return () => {
+      clearTimeout(timeout);
+    };
+  }, [queueNotice]);
+
   const driver = session?.driver;
   const selectionSeq = session?.accountSelectionSeq ?? 0;
   const report = useMemo(
@@ -181,10 +230,22 @@ export function SessionComposer({
     [events, driver, selectionSeq],
   );
   const terminal = isTerminalSessionStatus(status);
-  const queue = useMemo(
-    () => (terminal ? [] : promptQueue(events, sent)),
-    [terminal, events, sent],
-  );
+  const changeId = changeQueue.data?.commandId;
+  const awaitingQueueChange =
+    changeQueue.isPending ||
+    (changeId !== undefined &&
+      !queueEvents.some(
+        (event) =>
+          (event.type === 'prompt.edited' || event.type === 'prompts.reordered') &&
+          event.payload.commandId === changeId,
+      ));
+  const queue = useMemo(() => {
+    if (terminal) return [];
+    const entries = promptQueue(queueEvents, sent);
+    return awaitingQueueChange && changeQueue.variables !== undefined
+      ? previewQueueChange(entries, changeQueue.variables)
+      : entries;
+  }, [terminal, queueEvents, sent, awaitingQueueChange, changeQueue.variables]);
   const enabled = canSendPrompt(status);
   const running = isTurnRunning(status);
   // The runner applies settings once it has started and announced them (the
@@ -291,14 +352,30 @@ export function SessionComposer({
         />
       }
       above={
-        <QueueStrip
-          entries={queue}
-          cancelling={cancelling}
-          canCancel={enabled}
-          onCancel={(commandId) => {
-            cancelPrompt.mutate(commandId);
-          }}
-        />
+        <div className="relative">
+          <div role="status" className="pointer-events-none absolute right-4 bottom-full z-10 mb-2">
+            {queueNotice !== null && (
+              <span className="block rounded-control bg-surface-2 px-3 py-2 text-secondary text-ink shadow-popover">
+                {queueNotice.message}
+              </span>
+            )}
+          </div>
+          <QueueStrip
+            entries={queue}
+            cancelling={cancelling}
+            canCancel={enabled}
+            canManage={enabled && session?.supportsPromptQueueManagement === true}
+            updating={awaitingQueueChange}
+            viewerId={viewerId}
+            onChange={(change) => {
+              setQueueNotice(null);
+              changeQueue.mutate(change);
+            }}
+            onCancel={(commandId) => {
+              cancelPrompt.mutate(commandId);
+            }}
+          />
+        </div>
       }
       modelControl={
         driver !== undefined && (

@@ -554,6 +554,145 @@ describe('composer on a session page', () => {
     },
   );
 
+  it('edits only the viewer’s queued message, preserves its files, and returns focus', async () => {
+    const { events } = composerSessionBySlug('composer-manage-queue');
+    const { requests, streams } = await renderApp({ route: routeOf('composer-manage-queue') });
+    const edit = await waitFor(() =>
+      queueStrip()?.querySelector<HTMLButtonElement>('button[aria-label^="Edit queued message"]'),
+    );
+    expect(
+      queueStrip()?.querySelectorAll('button[aria-label^="Edit queued message"]'),
+    ).toHaveLength(1);
+    click(edit);
+    const editor = () => queueStrip()!.querySelector<HTMLTextAreaElement>('textarea')!;
+    expect(document.activeElement).toBe(editor());
+    expect(queueStrip()?.textContent).toContain(queuedAttachment.name);
+    typeInto(editor(), 'Discard this draft');
+    press(editor(), 'Escape');
+    expect(document.activeElement).toBe(queueStrip()?.querySelectorAll('li')[1]);
+    expect(requests.some(({ method }) => method === 'PATCH')).toBe(false);
+
+    click(
+      await waitFor(() =>
+        queueStrip()?.querySelector<HTMLButtonElement>('button[aria-label^="Edit queued message"]'),
+      ),
+    );
+    typeInto(editor(), 'Check the attached trace again.');
+    press(editor(), 'Enter');
+    await waitFor(() => queueStrip()?.textContent.includes('Check the attached trace again.'));
+    expect(await waitFor(() => requests.find(({ method }) => method === 'PATCH'))).toMatchObject({
+      body: { text: 'Check the attached trace again.' },
+    });
+    const accepted = fixtureId(4, 95);
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'prompt.edited', {
+        commandId: accepted,
+        promptCommandId: fixtureId(4, 2013),
+        actorId: fixtureId(1, 1),
+        text: 'Check the attached trace again.',
+        attachments: [queuedAttachment],
+      }),
+    );
+    await waitFor(() =>
+      queueStrip()?.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Edit queued message"]:enabled',
+      ),
+    );
+    expect(queueStrip()?.textContent).toContain('1file');
+  });
+
+  it('reorders focused rows with Alt+Arrow and rolls back a conflict while refreshing the log', async () => {
+    let reject: (() => void) | undefined;
+    const { requests } = await renderApp({
+      route: routeOf('composer-manage-queue'),
+      respond: ({ method, pathname }) =>
+        method === 'PUT' && pathname.endsWith('/prompts/order')
+          ? new Promise((resolve) => {
+              reject = () => {
+                resolve(conflict('The queue changed. Try moving the message again'));
+              };
+            })
+          : undefined,
+    });
+    const rows = () => Array.from(queueStrip()?.querySelectorAll<HTMLLIElement>('li') ?? []);
+    const first = await waitFor(() => (rows()[0]?.tabIndex === 0 ? rows()[0] : undefined));
+    const second = rows()[1];
+    first.focus();
+    press(first, 'ArrowDown', { altKey: true });
+    await waitFor(() => rows()[0] === second);
+    expect(document.activeElement).toBe(first);
+    expect(await waitFor(() => requests.find(({ method }) => method === 'PUT'))).toMatchObject({
+      body: { promptCommandIds: [fixtureId(4, 2013), fixtureId(4, 2012)] },
+    });
+    await waitFor(() => reject);
+    reject!();
+    await waitFor(() => rows()[0] === first);
+    expect(document.activeElement).toBe(first);
+    await waitFor(() => hasText('The queue changed. Try moving the message again'));
+    expect(
+      await waitFor(() =>
+        requests.find(({ method, path }) => method === 'GET' && path.endsWith('/events')),
+      ),
+    ).toBeDefined();
+  });
+
+  it('reorders from the drag handle and sends the full order', async () => {
+    const { requests } = await renderApp({ route: routeOf('composer-manage-queue') });
+    const handle = await waitFor(() =>
+      queueStrip()?.querySelector<HTMLButtonElement>('button[aria-label^="Move queued message"]'),
+    );
+    const first = handle.closest('li');
+    const second = first?.nextElementSibling;
+    expect(second).toBeDefined();
+    Object.defineProperty(handle, 'setPointerCapture', { value: vi.fn() });
+    Object.defineProperty(document, 'elementFromPoint', {
+      value: () => second,
+      configurable: true,
+    });
+    try {
+      act(() => {
+        handle.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 1 }),
+        );
+      });
+      act(() => {
+        handle.dispatchEvent(
+          new PointerEvent('pointermove', { bubbles: true, isPrimary: true, pointerId: 1 }),
+        );
+        handle.dispatchEvent(
+          new PointerEvent('pointerup', { bubbles: true, isPrimary: true, pointerId: 1 }),
+        );
+      });
+      await waitFor(() => queueStrip()?.querySelector('li') === second);
+      expect(await waitFor(() => requests.find(({ method }) => method === 'PUT'))).toMatchObject({
+        body: { promptCommandIds: [fixtureId(4, 2013), fixtureId(4, 2012)] },
+      });
+    } finally {
+      Reflect.deleteProperty(document, 'elementFromPoint');
+    }
+  });
+
+  it('keeps mutation controls hidden on older runners and off unacknowledged sends', async () => {
+    await renderApp({ route: routeOf('composer-queued') });
+    await waitFor(queueStrip);
+    expect(queueStrip()?.querySelector('button[aria-label^="Edit queued message"]')).toBeNull();
+    expect(queueStrip()?.querySelector('button[aria-label^="Move queued message"]')).toBeNull();
+    cleanup();
+    await renderApp({ route: routeOf('composer-manage-queue') });
+    await waitFor(() =>
+      queueStrip()?.querySelector<HTMLButtonElement>('button[aria-label^="Edit queued message"]'),
+    );
+    typeInto(messageBox(), 'Just sent');
+    press(messageBox(), 'Enter');
+    const sentRow = await waitFor(() =>
+      Array.from(queueStrip()?.querySelectorAll('li') ?? []).find((row) =>
+        row.textContent.includes('Sending…'),
+      ),
+    );
+    expect(sentRow.querySelector('button:not(:disabled)')).toBeNull();
+    expect(sentRow.tabIndex).toBe(-1);
+  });
+
   it('keeps queue replay quiet even when the last replay batch includes a live turn', async () => {
     const { detail, events } = composerSessionBySlug('composer-queued');
     const firstQueued = fixtureId(4, 2012);
@@ -597,7 +736,7 @@ describe('composer on a session page', () => {
     const texts = Array.from(queueStrip()!.querySelectorAll('li')).map((row) =>
       row.textContent.slice(0, 22),
     );
-    expect(texts).toEqual(['1Ajoute aussi un indic', '2Puis vérifie la trace']);
+    expect(texts).toEqual(['Ajoute aussi un indice', 'Puis vérifie la trace ']);
     // Each queued text is shown once: in the strip, not as a chat bubble.
     expect(document.body.textContent.split('Ajoute aussi un indice').length).toBe(2);
     expect(hasText('Ajoute un sixième challenge OSINT')).toBe(true);
@@ -661,7 +800,7 @@ describe('composer on a session page', () => {
       }),
     );
     await waitFor(() => !cancel().disabled);
-    expect(row().textContent).toContain('Queued');
+    expect(row().textContent).not.toContain('Sending…');
     expect(status?.textContent).toBe('Message queued.');
     click(cancel());
     await waitFor(() =>
@@ -699,7 +838,9 @@ describe('composer on a session page', () => {
     first.streams[0]!.emit(echoed);
     await settle();
     // Echoed but not started: still queued, not in the conversation.
-    expect(queueStrip()?.textContent).toContain('Queued');
+    expect(
+      queueStrip()?.querySelector('button[aria-label^="Cancel queued message"]:enabled'),
+    ).not.toBeNull();
     expect(document.body.textContent.split('Note aussi le débit').length).toBe(2);
 
     // Reload: the queue comes back from the events alone.
