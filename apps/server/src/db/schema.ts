@@ -71,6 +71,12 @@ import type {
 
 import type { ReviewRunsTable } from '../reviews/review-row.js';
 import type {
+  OrganizationMemoryPoliciesTable,
+  ProjectMemoryEntriesTable,
+  ProjectMemoryReceiptsTable,
+  ProjectMemorySettingsTable,
+} from '../memory/memory-tables.js';
+import type {
   OrchestratorRequestsTable,
   OrchestratorWorkerCursorsTable,
 } from '../orchestrator/orchestrator-tables.js';
@@ -1516,6 +1522,10 @@ export interface Database extends NotificationTables {
   orchestrator_requests: OrchestratorRequestsTable;
   orchestrator_worker_cursors: OrchestratorWorkerCursorsTable;
   worker_reports: WorkerReportsTable;
+  project_memory_entries: ProjectMemoryEntriesTable;
+  project_memory_receipts: ProjectMemoryReceiptsTable;
+  project_memory_settings: ProjectMemorySettingsTable;
+  organization_memory_policies: OrganizationMemoryPoliciesTable;
   pull_requests: PullRequestsTable;
   project_issue_trackers: ProjectIssueTrackersTable;
   session_issues: SessionIssuesTable;

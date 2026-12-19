@@ -1,3 +1,11 @@
+import {
+  MEMORY_ROUTE,
+  ORGANIZATION_MEMORY_POLICY_ROUTE,
+  PROJECT_MEMORY_ENTRY_ROUTE,
+  PROJECT_MEMORY_ROUTE,
+  PROJECT_MEMORY_SETTINGS_ROUTE,
+  RUNNER_MEMORY_ROUTE,
+} from './memory.js';
 import { RUNNER_RESOURCES_ROUTE } from './resource-requests.js';
 import { PREVIEW_GRANT_PATH } from './preview.js';
 import { z } from 'zod';
@@ -1118,6 +1126,8 @@ export const AUTHORIZATION_ACTIONS = [
   'source_control.manage',
   'project.integration.read',
   'project.issues.read',
+  'project.memory.read',
+  'project.memory.manage',
   'instance.sso.read',
   'instance.sso.manage',
   'instance.model_routing.read',
@@ -1557,6 +1567,21 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     writes: false,
     summary: 'Look up tracker issues to link to a project session',
   },
+  'project.memory.read': {
+    scope: 'project',
+    minimumRole: 'member',
+    instanceAdmin: false,
+    writes: false,
+    summary: "Read a project's agent memory entries and memory setting",
+  },
+  'project.memory.manage': {
+    scope: 'project',
+    minimumRole: 'member',
+    instanceAdmin: false,
+    writes: true,
+    summary:
+      "Add, edit, pin, archive, delete a project's memory entries and review agent proposals",
+  },
   'instance.sso.read': {
     scope: 'instance',
     minimumRole: null,
@@ -1897,6 +1922,7 @@ function sourceControlCallback(path: string): RouteAccess {
 export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', RUNNER_RESOURCES_ROUTE, 'runner_token', null, 'new'),
   route('POST', RUNNER_RESOURCES_ROUTE, 'runner_token', null, 'new'),
+  route('POST', RUNNER_MEMORY_ROUTE, 'runner_token', null, 'new'),
   route('POST', '/api/runner/sessions/:sessionId/turn-admission', 'runner_token', null, 'new'),
   // Team directory and sharing.
   route('GET', '/api/organizations/:id/teams', 'organization', 'organization.read', 'new'),
@@ -2069,6 +2095,20 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/projects/:id/orchestrator/open', 'project', 'session.create'),
   route('POST', '/api/projects/:id/orchestrator/clear', 'project', 'session.manage'),
   route('GET', '/api/projects/:id/orchestrator/archive', 'project', 'project.read'),
+  route('GET', MEMORY_ROUTE, 'project_filter', 'project.memory.read', 'new'),
+  route('POST', PROJECT_MEMORY_ROUTE, 'project', 'project.memory.manage', 'new'),
+  route('PATCH', PROJECT_MEMORY_ENTRY_ROUTE, 'project', 'project.memory.manage', 'new'),
+  route('DELETE', PROJECT_MEMORY_ENTRY_ROUTE, 'project', 'project.memory.manage', 'new'),
+  route('GET', PROJECT_MEMORY_SETTINGS_ROUTE, 'project', 'project.memory.read', 'new'),
+  route('PUT', PROJECT_MEMORY_SETTINGS_ROUTE, 'project', 'project.settings.edit', 'new'),
+  route('GET', ORGANIZATION_MEMORY_POLICY_ROUTE, 'organization', 'organization.read', 'new'),
+  route(
+    'PUT',
+    ORGANIZATION_MEMORY_POLICY_ROUTE,
+    'organization',
+    'organization.policies.manage',
+    'new',
+  ),
   route('GET', '/api/audit/events', 'audit_filter', 'audit_log.read'),
   route('GET', '/api/audit/events/export', 'audit_filter', 'audit_log.read'),
   route('GET', '/api/admin/sandboxes', 'audit_filter', 'sandboxes.read', 'new'),

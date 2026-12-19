@@ -1,6 +1,7 @@
 import { RESOURCE_TOOL_HELP } from './resources/cli.js';
 import { runResourceTool } from './resources/resource-tool.js';
 import { ResourceUsageReporter } from './resources/cgroup-usage.js';
+import { runMemoryTool } from './tools/memory-tool.js';
 import {
   AGENT_HOST_CAPABILITY,
   isCompatibleProtocol,
@@ -10,6 +11,7 @@ import {
   SESSION_RECOVERY_CAPABILITY,
   SHARED_SANDBOX_CAPABILITY,
   WORKER_REPORT_COMMAND,
+  PROJECT_MEMORY_COMMAND,
   type RunnerCapability,
   type BrowserRequestMessage,
   type RunnerCommand,
@@ -418,6 +420,7 @@ export class Runner {
       await installPullRequestCommand(tools);
       await installToolCommand(tools, SUBMIT_REVIEW_TOOL_NAME, 'submit-review');
       await installToolCommand(tools, WORKER_REPORT_COMMAND, 'report');
+      await installToolCommand(tools, PROJECT_MEMORY_COMMAND, 'memory');
       await installToolCommand(tools, 'gh', 'gh');
       await installToolCommand(tools, 'glab', 'glab');
       this.toolServer = await ToolServer.listen(
@@ -517,6 +520,15 @@ export class Runner {
     }
     if (request.tool === 'submit-review') return runtime.submitReview(request.document);
     if (request.tool === 'report') return runtime.recordWorkerReport(request.report);
+    if (request.tool === 'memory') {
+      const { serverUrl, runnerToken } = this.options.config;
+      return runMemoryTool(
+        { serverUrl: serverHttpUrl(serverUrl), token: runnerToken },
+        request.sessionId,
+        request.request,
+        signal,
+      );
+    }
     if (request.tool === 'resources') {
       const { serverUrl, runnerToken } = this.options.config;
       return runResourceTool(

@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { builtInAgentInstructions, type SessionRole } from '@app/protocol';
+import { builtInAgentInstructions, splitProjectMemory, type SessionRole } from '@app/protocol';
 
 /**
  * Renders the file shared by both agents.
  * @param role - Session role.
- * @param custom - Organization Markdown captured on first start.
+ * @param custom - Organization Markdown captured on first start, then
+ *   optionally the project memory block, which gets its own section last.
  * @param workerToolAvailable - Whether the sandbox has the worker command.
- * @returns The built-in instructions followed by any organization rules.
+ * @returns The built-in instructions, any organization rules, then any project memory.
  */
 export function agentInstructionsMarkdown(
   role: SessionRole,
@@ -16,9 +17,11 @@ export function agentInstructionsMarkdown(
   workerToolAvailable: boolean,
 ): string {
   const builtIn = builtInAgentInstructions(role, workerToolAvailable);
-  return custom === ''
-    ? `${builtIn}\n`
-    : `${builtIn}\n\n## Organization instructions\n\n${custom}\n`;
+  const { organization, memory } = splitProjectMemory(custom);
+  const sections = [builtIn];
+  if (organization !== '') sections.push(`## Organization instructions\n\n${organization}`);
+  if (memory !== '') sections.push(memory);
+  return `${sections.join('\n\n')}\n`;
 }
 
 /**
