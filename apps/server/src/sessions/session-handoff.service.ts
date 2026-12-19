@@ -40,7 +40,10 @@ import { EventLogService } from '../events/event-log.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { readRestartContext } from '../orchestrator/restart-context.js';
-import { projectMembership } from '../organizations/resource-membership.js';
+import {
+  projectMembership,
+  projectMembershipWithoutLink,
+} from '../organizations/resource-membership.js';
 import { CommandsService } from './commands.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import {
@@ -378,7 +381,7 @@ export class SessionHandoffService {
       .selectFrom('projects')
       .select('organization_id')
       .where('id', '=', source.project_id)
-      .where(projectMembership(row.to_user_id))
+      .where(projectMembershipWithoutLink(row.to_user_id))
       .forShare()
       .executeTakeFirst();
     if (project === undefined || source.project_id === null)
@@ -670,7 +673,7 @@ export class SessionHandoffService {
       .innerJoin('projects', 'projects.organization_id', 'organization_members.organization_id')
       .select(['users.id', 'users.email'])
       .where('projects.id', '=', source.project_id)
-      .where((eb) => projectMembership(eb.ref('users.id')))
+      .where((eb) => projectMembershipWithoutLink(eb.ref('users.id')))
       .where('users.id', '<>', source.owner_id);
   }
 

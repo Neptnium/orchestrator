@@ -15,6 +15,20 @@ export function projectMembership(userId: string | Expression<string>, project =
 }
 
 /**
+ * Checks project access that can sustain a lasting assignment after share links end.
+ *
+ * @param userId - Account id or a reference to the account in the outer query.
+ * @param project - Project table or alias in the outer query.
+ * @returns SQL predicate for a query over projects.
+ */
+export function projectMembershipWithoutLink(
+  userId: string | Expression<string>,
+  project = 'projects',
+) {
+  return effectiveAccess(userId, { kind: 'project', alias: project }).readWithoutLink;
+}
+
+/**
  * Allows project-less rows and checks the caller's access to rows backed by a project.
  *
  * @param userId - Account id or a reference in the outer query.

@@ -120,7 +120,7 @@ export function ShareLinkDialog({
               description={
                 resource.kind === 'session'
                   ? undefined
-                  : 'Write access lets people start and write in their own sessions'
+                  : 'Organization members with the Member role or higher can start sessions. Write access applies to sessions people own.'
               }
               control={({ labelId, descriptionId }) => (
                 <select

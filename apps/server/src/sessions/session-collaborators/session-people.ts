@@ -16,6 +16,7 @@ import { apiError } from '../../common/api-error.js';
 import type { Db, DbOrTx } from '../../db/database.js';
 import {
   projectMembership,
+  projectMembershipWithoutLink,
   sessionManageCollaborators,
   sessionMembership,
 } from '../../organizations/resource-membership.js';
@@ -217,9 +218,7 @@ function candidates(db: DbOrTx, sessionId: string) {
     .where('sessions.role', '!=', 'orchestrator')
     .whereRef('users.id', '!=', 'sessions.owner_id')
     .where('invitation.user_id', 'is', null)
-    .where(
-      effectiveAccess(sql.ref('users.id'), { kind: 'project', alias: 'projects' }).readWithoutLink,
-    );
+    .where(projectMembershipWithoutLink(sql.ref('users.id')));
 }
 
 /**

@@ -4,6 +4,8 @@ import {
   shareLinksPath,
   type CommandAccepted,
   type CreatedShareLink,
+  type HandoffReceiver,
+  type HandoffRequest,
   type Me,
   type OrganizationRole,
   type SessionDetail,
@@ -20,8 +22,10 @@ import {
   attach,
   createProject,
   createSession,
+  READY,
   startSettingsServer,
   stopSettingsServer,
+  waitForStatus,
 } from './settings-harness.js';
 
 let test: Awaited<ReturnType<typeof startSettingsServer>>;
@@ -270,6 +274,46 @@ it('lets project write links start ordinary work without sharing other owners’
   expect(
     await reader.api.json<SessionDetail>('GET', `/api/sessions/${personalWork.id}`),
   ).toMatchObject({ canWrite: true });
+});
+
+it('requires independent project access to receive and accept a handoff', async () => {
+  const receiver = await account();
+  const project = await createProject(test.api, { visibility: 'private' });
+  const session = await createSession(test.api, { projectId: project.id });
+  const { runner, command } = await attach(test, session, ['session.handoff']);
+  await runner.emit(session.id, command.nextSeq, READY);
+  const ready = await waitForStatus(test.api, session.id, 'ready');
+  const path = `/api/sessions/${session.id}`;
+  const handoff = `${path}/handoff`;
+  const projectAccess = `/api/projects/${project.id}/access`;
+  const links = shareLinksPath({ kind: 'project', resourceId: project.id });
+  const watch = await test.api.json<CreatedShareLink>('POST', links, {
+    role: 'watch',
+    scope: 'organization',
+  });
+  expect((await redeem(receiver.api, watch.token)).status).toBe(200);
+  expect((await receiver.api.request('GET', path)).status).toBe(200);
+
+  const receivers = await test.api.json<HandoffReceiver[]>('GET', `${handoff}/receivers`);
+  expect(receivers.map(({ id }) => id)).not.toContain(receiver.id);
+  const input = { receiverId: receiver.id };
+  expect((await test.api.request('POST', `${handoff}/transfer`, input)).status).toBe(403);
+
+  await test.api.json('PATCH', projectAccess, { memberIds: [receiver.id] });
+  const { handoffId } = await test.api.json<HandoffRequest>('POST', `${handoff}/transfer`, input);
+  const { transition, commandId } = await runner.nextCommand('session.handoff');
+  await runner.emit(session.id, ready.lastSeq + 1, [
+    { type: 'session.handoff', payload: { ...transition, commandId } },
+  ]);
+  await test.api.json('PATCH', projectAccess, { memberIds: [] });
+  const refused = await receiver.api.request('POST', `${handoff}/accept`, { handoffId });
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toMatchObject({
+    message: 'The recipient cannot access this project',
+  });
+  expect(await test.api.json<SessionDetail>('GET', path)).toMatchObject({
+    ownerId: session.ownerId,
+  });
 });
 
 it('refuses personal sessions and orchestrator conversations and rates all missing tokens alike', async () => {
