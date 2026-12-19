@@ -8311,7 +8311,7 @@ and provider behavior.
 
 ## Merging a pull request
 
-Migration `0999-merge-requests` (final number at merge) stores merge
+Migration `0929-merge-requests` stores merge
 requests. Schemas: `packages/protocol/src/merge-requests.ts`. Server:
 `apps/server/src/pull-requests/merge.service.ts`. Host calls: github.md and
 gitlab.md, "Merging".
