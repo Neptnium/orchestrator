@@ -1747,7 +1747,7 @@ export class SessionsService {
       },
       attachmentIds === undefined
         ? undefined
-        : (tx) => this.markPromptAttachments(tx, actor.id, attachmentIds),
+        : (tx) => this.markEditedPromptAttachments(tx, actor.id, sessionId, attachmentIds),
     );
     return this.waitForPromptQueueChange(result);
   }
@@ -1895,6 +1895,45 @@ export class SessionsService {
       .executeTakeFirstOrThrow();
     if (used.numUpdatedRows !== BigInt(attachmentIds.length))
       throw new NotFoundException('Attachment not found');
+  }
+
+  private async markEditedPromptAttachments(
+    tx: Tx,
+    userId: string,
+    sessionId: string,
+    attachmentIds: string[],
+  ): Promise<void> {
+    if (attachmentIds.length === 0) return;
+    await this.markPromptAttachments(tx, userId, attachmentIds);
+
+    // lifecycle_track_attachments records new prompts. Give edits the same
+    // references for retention, account deletion, and export.
+    await tx
+      .insertInto('session_attachments')
+      .values(attachmentIds.map((id) => ({ session_id: sessionId, attachment_id: id })))
+      .onConflict((conflict) => conflict.columns(['session_id', 'attachment_id']).doNothing())
+      .execute();
+    const project = await tx
+      .selectFrom('sessions')
+      .innerJoin('projects', 'projects.id', 'sessions.project_id')
+      .select('projects.organization_id')
+      .where('sessions.id', '=', sessionId)
+      .executeTakeFirst();
+    if (project === undefined) return;
+    await tx
+      .insertInto('attachment_organization_usage')
+      .values(
+        attachmentIds.map((id) => ({
+          attachment_id: id,
+          organization_id: project.organization_id,
+        })),
+      )
+      .onConflict((conflict) =>
+        conflict
+          .columns(['attachment_id', 'organization_id'])
+          .doUpdateSet({ last_used_at: sql<Date>`now()` }),
+      )
+      .execute();
   }
 
   /**

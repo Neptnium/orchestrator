@@ -228,8 +228,29 @@ it('serves edited attachments only to runners for the session whose command refe
     return attachment;
   };
 
-  const session = await createSession(test.api);
+  const project = await createProject(test.api, { visibility: 'public' });
+  const session = await createSession(test.api, { projectId: project.id });
   const own = await addEditedAttachment(session, 'Notes for this session');
+  expect(
+    await test.db
+      .selectFrom('session_attachments')
+      .selectAll()
+      .where('session_id', '=', session.id)
+      .where('attachment_id', '=', own.id)
+      .executeTakeFirst(),
+  ).toEqual({ session_id: session.id, attachment_id: own.id });
+  expect(
+    await test.db
+      .selectFrom('attachment_organization_usage')
+      .selectAll()
+      .where('attachment_id', '=', own.id)
+      .where('organization_id', '=', author.currentOrganization!.id)
+      .executeTakeFirst(),
+  ).toMatchObject({
+    attachment_id: own.id,
+    organization_id: author.currentOrganization!.id,
+    last_used_at: expect.any(Date),
+  });
   const unreferenced = await upload('Unsent notes');
   const otherSession = await createSession(test.api);
   const other = await addEditedAttachment(otherSession, 'Notes for the other session');
