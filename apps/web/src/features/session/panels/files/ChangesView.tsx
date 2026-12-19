@@ -28,13 +28,13 @@ const statusLabels = {
   type_changed: ['T', 'Type changed', 'text-orange'],
 } as const;
 
-function sameSnapshot(a: WorkspaceSnapshot, b: WorkspaceSnapshot): boolean {
-  return a.head === b.head && a.workingTree === b.workingTree;
+function sameSnapshot(a: WorkspaceSnapshot, b: WorkspaceSnapshot, historical: boolean): boolean {
+  return a.head === b.head && (historical || a.workingTree === b.workingTree);
 }
 
-function sameChanges(a: WorkspaceChanges, b: WorkspaceChanges): boolean {
+function sameChanges(a: WorkspaceChanges, b: WorkspaceChanges, historical: boolean): boolean {
   return (
-    sameSnapshot(a.snapshot, b.snapshot) &&
+    sameSnapshot(a.snapshot, b.snapshot, historical) &&
     a.truncated === b.truncated &&
     a.files.length === b.files.length &&
     a.files.every((file, i) => file.identity === b.files[i]?.identity)
@@ -102,6 +102,7 @@ function ReviewScope({
 }: ReviewProps & { repository: string }) {
   const client = useQueryClient();
   const [scope, setScope] = useState<WorkspaceReviewScope>({ scope: 'uncommitted' });
+  const historical = scope.scope === 'commit' || scope.scope === 'range';
   const [shown, setShown] = useState<WorkspaceChanges>();
   const [refreshCount, setRefreshCount] = useState(0);
   const [open, setOpen] = useState<string>();
@@ -143,11 +144,11 @@ function ReviewScope({
   const patchMatches =
     patch.data !== undefined &&
     shown !== undefined &&
-    sameSnapshot(shown.snapshot, patch.data.snapshot) &&
+    sameSnapshot(shown.snapshot, patch.data.snapshot, historical) &&
     selected?.identity === patch.data.identity;
   const stale =
     shown !== undefined &&
-    ((latest.data !== undefined && !sameChanges(shown, latest.data)) ||
+    ((latest.data !== undefined && !sameChanges(shown, latest.data, historical)) ||
       (patch.data !== undefined && !patchMatches));
 
   const viewed = useMutation({

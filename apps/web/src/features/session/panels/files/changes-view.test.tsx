@@ -65,9 +65,20 @@ it('opens and collapses patches and only changes viewed progress on an explicit 
 
 it('switches to a commit and an independent repository', async () => {
   const scopes: (string | null)[] = [];
+  const renamed = reviewChanges.files[1]!;
   await openChanges(({ pathname, searchParams }) => {
     if (pathname.endsWith('/workspace/changes') && searchParams.get('scope') === 'commit') {
       scopes.push(searchParams.get('commit'));
+    }
+    if (pathname.endsWith('/workspace/patch') && searchParams.get('scope') === 'commit') {
+      return json(200, {
+        repository: 'root',
+        snapshot: { ...reviewChanges.snapshot, workingTree: '9'.repeat(64) },
+        path: renamed.path,
+        identity: renamed.identity,
+        kind: 'text',
+        patch: 'rename from src/queue.ts\nrename to src/delivery/queue.ts\n',
+      });
     }
     return undefined;
   });
@@ -80,6 +91,9 @@ it('switches to a commit and an independent repository', async () => {
   await waitFor(() => hasText('1 of 1 viewed'));
   expect(toggle()).toBeNull();
   expect(scopes).toEqual([reviewCommit]);
+  click(named('button', `Diff for ${renamed.path}`)!);
+  await waitFor(() => named('[role="region"]', `Unified diff for ${renamed.path}`));
+  expect(named<HTMLInputElement>('input', `Viewed ${renamed.path}`)?.disabled).toBe(false);
 
   const repo = named<HTMLSelectElement>('select', 'Repository')!;
   act(() => {

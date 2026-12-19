@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import {
   isWorkspacePath,
@@ -15,7 +16,7 @@ import { workspaceGit } from './git.js';
 
 type Change = Extract<WorkspaceResponse, { op: 'review_changes' }>['files'][number];
 type Git = (args: string[], maxBuffer?: number) => Promise<string>;
-type OpenFile = (path: string) => Promise<FileHandle | Buffer>;
+type OpenFile = (path: string) => Promise<FileHandle | Buffer | null>;
 type FileSample = {
   oid: string;
   mode: string;
@@ -24,6 +25,7 @@ type FileSample = {
   prefix: Buffer;
   size: number;
 };
+type SampleCache = Map<string, { stamp: string | null; sample: FileSample }>;
 type DiffEntry = {
   path: string;
   source: string | null;
@@ -186,24 +188,37 @@ async function compare(git: Git, pair: Comparison): Promise<DiffEntry[]> {
   return [...entries.values()];
 }
 
+function sampleStamp(stat: Stats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+}
+
 async function sampleFile(
   open: OpenFile,
   path: string,
   format: ObjectFormat,
   signal: AbortSignal,
-  preview = false,
-): Promise<FileSample> {
+  cache: SampleCache,
+  preview: boolean,
+): Promise<FileSample | null> {
+  signal.throwIfAborted();
   const file = await open(path);
+  if (file === null) return null;
+  const cached = cache.get(path);
   if (Buffer.isBuffer(file)) {
     // Git stores the link's literal target as the blob. Never open that target.
+    if (cached?.stamp === null && cached.sample.prefix.equals(file)) return cached.sample;
     const oid = createHash(format).update(`blob ${file.length}\0`).update(file).digest('hex');
     const text = file.toString('utf8');
     const lines = text.split('\n').length - Number(text.endsWith('\n'));
-    return { oid, mode: '120000', lines, binary: false, prefix: file, size: file.length };
+    const sample = { oid, mode: '120000', lines, binary: false, prefix: file, size: file.length };
+    cache.set(path, { stamp: null, sample });
+    return sample;
   }
   try {
     const stat = await file.stat();
-    if (!stat.isFile()) throw new Error('Review entry is not a regular file');
+    if (!stat.isFile()) return null;
+    const stamp = sampleStamp(stat);
+    if (cached?.stamp === stamp) return cached.sample;
     const hash = createHash(format).update(`blob ${stat.size}\0`);
     const prefix = Buffer.alloc(Math.min(stat.size, preview ? MAX_WORKSPACE_PATCH_BYTES : 8000));
     const buffer = Buffer.alloc(64 * 1024);
@@ -227,8 +242,7 @@ async function sampleFile(
       last = chunk[chunk.length - 1] ?? 10;
       read += bytesRead;
     }
-    const end = await file.stat();
-    if (stat.size !== end.size || stat.mtimeMs !== end.mtimeMs || stat.ctimeMs !== end.ctimeMs) {
+    if (stamp !== sampleStamp(await file.stat())) {
       throw new Error('Review file changed while reading');
     }
     let binary = prefix.subarray(0, 8000).includes(0);
@@ -237,14 +251,16 @@ async function sampleFile(
     } catch {
       binary = true;
     }
-    return {
+    const sample = {
       oid: hash.digest('hex'),
       mode: stat.mode & 0o100 ? '100755' : '100644',
       lines: lines + Number(last !== 10),
       binary,
-      prefix,
+      prefix: preview ? prefix : Buffer.alloc(0),
       size: read,
     };
+    cache.set(path, { stamp, sample });
+    return sample;
   } finally {
     await file.close();
   }
@@ -278,10 +294,8 @@ function reviewFile(entry: DiffEntry, untracked?: FileSample): ReviewFile {
 
 async function workingFiles(
   git: Git,
-  open: OpenFile,
+  sample: (path: string) => Promise<FileSample | null>,
   base: string,
-  format: ObjectFormat,
-  signal: AbortSignal,
   previewPath?: string,
 ): Promise<ReviewFile[]> {
   const [tracked, names] = await Promise.all([
@@ -293,19 +307,22 @@ async function workingFiles(
   // Batch reads to bound open descriptors and retain only patch-sized previews when needed.
   async function addTracked(entry: DiffEntry): Promise<ReviewFile> {
     if (zeros.test(entry.after) && (entry.mode.startsWith('100') || entry.mode === '120000')) {
-      const file = await sampleFile(open, entry.path, format, signal);
+      const file = await sample(entry.path);
+      if (file === null) throw new Error('Review entry is not a regular file');
       entry.after = file.oid;
     }
     return reviewFile(entry);
   }
   async function addUntracked(path: string): Promise<ReviewFile | null> {
-    const file = await sampleFile(open, path, format, signal, path === previewPath).catch(
-      (error: unknown) => {
-        if (['ELOOP', 'ENOTDIR', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? ''))
-          return null;
-        throw error;
-      },
-    );
+    const file = await sample(path).catch((error: unknown) => {
+      if (
+        ['ELOOP', 'ENOTDIR', 'ENOENT', 'ENXIO'].includes(
+          (error as NodeJS.ErrnoException).code ?? '',
+        )
+      )
+        return null;
+      throw error;
+    });
     if (file === null) return null;
     return reviewFile(
       {
@@ -404,7 +421,7 @@ function unavailable(message: string): WorkspaceRpcResult {
  * Computes repository-scoped review data without writing the index or worktree.
  * @param cwd - Descriptor-anchored repository checkout.
  * @param gitDir - Verified Git metadata location.
- * @param open - Workspace path checker and descriptor-anchored file opener.
+ * @param open - Descriptor-anchored opener, returning null for unsupported file types.
  * @param request - Review request with the authorized repository target.
  * @param signal - Shared deadline.
  * @returns Snapshot and the requested review data.
@@ -412,7 +429,7 @@ function unavailable(message: string): WorkspaceRpcResult {
 export async function reviewWorkspace(
   cwd: string,
   gitDir: string,
-  open: (path: string) => Promise<FileHandle | Buffer>,
+  open: (path: string) => Promise<FileHandle | Buffer | null>,
   request: Extract<WorkspaceRequest, { repository: string }>,
   signal: AbortSignal,
 ): Promise<WorkspaceRpcResult> {
@@ -430,14 +447,13 @@ export async function reviewWorkspace(
   const git: Git = (args, maxBuffer) => run([...filterOverrides, ...args], maxBuffer);
   const head = await resolveCommit(git, 'HEAD');
   const previewPath = request.op === 'review_patch' ? request.path : undefined;
-  const working = await workingFiles(
-    git,
-    open,
-    head ?? emptyTree(format),
-    format,
-    signal,
-    previewPath,
-  );
+  const cachedSamples: SampleCache = new Map();
+  // Patch verification rechecks Git metadata and file stamps. Unchanged bytes
+  // are read once across the snapshot, scoped comparison and consistency check.
+  const sample = (path: string): Promise<FileSample | null> =>
+    sampleFile(open, path, format, signal, cachedSamples, path === previewPath);
+  const workingBase = head ?? emptyTree(format);
+  const working = await workingFiles(git, sample, workingBase, previewPath);
   const snapshot: WorkspaceSnapshot = {
     head,
     workingTree: identity(working.map(({ change }) => change.identity)),
@@ -477,7 +493,7 @@ export async function reviewWorkspace(
   }
 
   const scope = request.comparison;
-  let pair: Comparison = { from: head ?? emptyTree(format) };
+  let pair: Comparison = { from: workingBase };
   if (scope.scope === 'branch' && head !== null) {
     const from = await baseOf(git, head, request.baseBranch);
     if (from === null && request.baseBranch !== null)
@@ -499,10 +515,10 @@ export async function reviewWorkspace(
     };
   }
   const files =
-    scope.scope === 'uncommitted' || (pair.to === undefined && pair.from === head)
+    pair.to === undefined && pair.from === workingBase
       ? working
       : pair.to === undefined
-        ? await workingFiles(git, open, pair.from, format, signal, previewPath)
+        ? await workingFiles(git, sample, pair.from, previewPath)
         : (await compare(git, pair)).map((entry) => reviewFile(entry));
   if (request.op === 'review_changes') {
     return {
@@ -519,7 +535,7 @@ export async function reviewWorkspace(
   if (file === undefined) return unavailable('File is not changed in this scope');
   const patch = await readPatch(git, pair, file);
   if (pair.to === undefined) {
-    const latest = (await workingFiles(git, open, pair.from, format, signal)).find(
+    const latest = (await workingFiles(git, sample, pair.from)).find(
       ({ change }) => change.path === request.path,
     );
     if (latest?.change.identity !== file.change.identity) {

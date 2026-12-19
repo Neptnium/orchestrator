@@ -137,12 +137,14 @@ async function openReviewEntry(
   cwd: string,
   path: string,
   signal: AbortSignal,
-): Promise<FileHandle | Buffer> {
+): Promise<FileHandle | Buffer | null> {
   const parentPath = dirname(path);
   const parent = await openUnder(cwd, parentPath === '.' ? '' : parentPath, DIRECTORY, signal);
   try {
     const directory = descriptorPath(parent, join(cwd, parentPath));
     const file = join(directory, basename(path));
+    const type = await lstat(file);
+    if (!type.isFile() && !type.isSymbolicLink()) return null;
     try {
       return await open(file, LEAF);
     } catch (error) {

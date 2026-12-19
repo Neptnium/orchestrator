@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, mkdtemp, open, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -10,7 +11,8 @@ import {
   type WorkspaceRequest,
   type WorkspaceResponse,
 } from '@app/protocol';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { reviewWorkspace } from './diff.js';
 import { workspaceRpc } from './rpc.js';
 
 let data: string;
@@ -234,4 +236,85 @@ it('changes the diff identity when a symbolic link is retargeted', async () => {
   expect(firstVersion.files).toMatchObject([{ path: 'pointer', status: 'modified' }]);
   expect(secondVersion.files[0]?.identity).not.toBe(firstVersion.files[0]?.identity);
   expect(secondVersion.snapshot.workingTree).not.toBe(firstVersion.snapshot.workingTree);
+});
+
+it.each(['main', 'feature'])(
+  'samples working files once during a branch patch from %s',
+  async (baseBranch) => {
+    await write('file.ts', 'const value = 2;\n');
+    await write('untracked.txt', 'untracked\n');
+    const reads: { path: string; count: () => number }[] = [];
+    const response = await reviewWorkspace(
+      checkout,
+      '.git',
+      async (path) => {
+        const file = await open(join(checkout, path), 'r');
+        const read = vi.spyOn(file, 'read');
+        reads.push({ path, count: () => read.mock.calls.length });
+        return file;
+      },
+      {
+        ...target,
+        baseBranch,
+        op: 'review_patch',
+        comparison: { scope: 'branch' },
+        path: 'untracked.txt',
+      },
+      AbortSignal.timeout(5000),
+    );
+    if (response.status !== 'ok' || response.response.op !== 'review_patch') {
+      throw new Error(JSON.stringify(response));
+    }
+    expect(response.response.kind).toBe('text');
+    expect(response.response.patch).toContain('+untracked\n');
+    const count = (path: string) =>
+      reads
+        .filter((sample) => sample.path === path)
+        .reduce((total, sample) => total + sample.count(), 0);
+    expect(count('file.ts')).toBe(1);
+    expect(count('untracked.txt')).toBe(1);
+  },
+);
+
+it('skips an untracked file that becomes a FIFO after Git enumerates it', async () => {
+  await write('untracked.pipe', 'regular before enumeration\n');
+  await write('untracked.txt', 'visible\n');
+  const response = await reviewWorkspace(
+    checkout,
+    '.git',
+    async (path) => {
+      const file = join(checkout, path);
+      if (path === 'untracked.pipe') {
+        await rm(file);
+        execFileSync('mkfifo', [file]);
+      }
+      return open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    },
+    { ...target, op: 'review_changes', comparison: { scope: 'uncommitted' } },
+    AbortSignal.timeout(5000),
+  );
+  expect(response).toMatchObject({
+    status: 'ok',
+    response: { files: [{ path: 'untracked.txt' }] },
+  });
+});
+
+it('resamples a file replaced during patch generation', async () => {
+  await write('untracked.txt', 'before\n');
+  let opened = false;
+  const response = await reviewWorkspace(
+    checkout,
+    '.git',
+    async (path) => {
+      if (opened) {
+        await write('replacement.tmp', 'after!\n');
+        await rename(join(checkout, 'replacement.tmp'), join(checkout, path));
+      }
+      opened = true;
+      return open(join(checkout, path), 'r');
+    },
+    { ...target, op: 'review_patch', comparison: { scope: 'uncommitted' }, path: 'untracked.txt' },
+    AbortSignal.timeout(5000),
+  );
+  expect(response).toMatchObject({ status: 'error', error: { code: 'busy' } });
 });
