@@ -8476,12 +8476,14 @@ after a lost answer.
   `MergeOptions`: `canMerge`, the `methods` the repository allows (null when
   the host does not say) and the project's `defaultMethod`.
 - `POST /api/sessions/:id/pull-request/merge` takes
-  `{ method, expectedHeadSha }` and returns `{ merged: true, sha }`.
+  `{ method, expectedHeadSha, pullRequestNumber }` (the pull request and head
+  the person saw) and returns `{ merged: true, sha }`. A session that now
+  follows another pull request answers `pull_request_changed`.
 - Refusals answer a `MergeApiError` (`{ statusCode, error, message, code }`)
   with the status of `MERGE_ERROR_HTTP_STATUS`: `forbidden` 403,
   `no_pull_request` 404, `not_configured` 501, `not_mergeable`,
   `checks_not_passed`, `review_required`, `head_moved`,
-  `request_closed` 409, `method_not_allowed` 422, `host_forbidden` 403,
+  `pull_request_changed`, `request_closed` 409, `method_not_allowed` 422, `host_forbidden` 403,
   `agent_merges_off` 403, `host_unavailable` 502.
 
 **Merge requests.** A member who reads the session through its project
@@ -8498,9 +8500,12 @@ session they cannot see.
   merge (at most 50) gets one `merge_requested` notification per request.
 - `POST /api/sessions/:id/merge-requests/:requestId` (write access) takes
   `{ decision: "approve", method? }` or `{ decision: "decline", reason }`.
-  An approval merges the request's head as above; a head that moved expires
-  the request, any other refusal leaves it pending and answers the error.
-  A decided request answers `request_closed`.
+  An approval first claims the request (`claim_id`), so a decline or an
+  expiry waits until the merge ends (a claim older than two minutes is
+  ignored). It merges the request's pull request at its head, as above. A
+  head that moved, or a session that now follows another pull request,
+  expires the request; any other refusal leaves it pending and answers the
+  error. A decided request, or one being merged, answers `request_closed`.
 - States: `pending`, `merged`, `declined` (with the reason), `expired` (the
   head moved or the pull request closed, set by the pull request sync), and
   `failed`. Session details include `mergeRequests` (the latest 50); each
@@ -8517,10 +8522,16 @@ The agent runs `orch-merge [--method <m>] [--sha <head>]`. The runner sends
 `{ id, method?, expectedHeadSha? }` and its `events`-scoped token. The server
 answers a `RunnerMergeOutcome` (`merged`, `pending` with the request id, or
 `refused` with the code), decided by the setting of the moment: `off`
-refuses; `ask` records a merge request (origin `agent`; the same `id` returns
-the same request); `auto` merges like a person, and with
-`requireApprovedReview` only when a review approved the head (host reviews,
-and built-in reviews of that commit). The tool exits 0, 3 or 1.
+refuses; `ask` records a merge request (origin `agent`), or answers the one
+already pending for the head; each `id` keeps the request it got
+(`pull_request_merge_request_keys`), so a retry answers the same one;
+`auto` merges like a person, with two more conditions. With
+`requireApprovedReview`, the deciding review of each reviewer must include an
+approval of the very head being merged: a host approval of an older commit
+does not count. And the organization and instance review policy
+(`requirePullRequestReview`) must hold on the pull request's base, as for
+opening it (`workerReviewRefusal`); otherwise `review_required`. The tool
+exits 0, 3 or 1.
 
 **Audit.** `pull_request.merge` for every merge and refusal (actor the
 person, or the runner for the agent), `pull_request.merge_request` and

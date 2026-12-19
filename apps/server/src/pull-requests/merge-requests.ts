@@ -12,6 +12,24 @@ import type { PullRequestMergeRequestsTable } from '../db/schema.js';
 /** A stored merge request. */
 export type MergeRequestRow = Selectable<PullRequestMergeRequestsTable>;
 
+/**
+ * How long an approval's claim on a request holds, in seconds: longer than a
+ * merge may take (30 s), so only a server that died while merging leaves one
+ * to expire.
+ */
+export const MERGE_CLAIM_SECONDS = 120;
+
+/**
+ * Matches a request no approval is merging now: no claim, or a stale one.
+ * Declines and expiries wait for a merge in flight.
+ *
+ * @returns The SQL condition on `pull_request_merge_requests`.
+ */
+export function unclaimed() {
+  return sql<boolean>`(pull_request_merge_requests.claim_id is null
+    or pull_request_merge_requests.claimed_at < clock_timestamp() - make_interval(secs => ${MERGE_CLAIM_SECONDS}))`;
+}
+
 /** Merge requests shown in a session's timeline, newest kept. */
 const MAX_LISTED_REQUESTS = 50;
 
@@ -103,7 +121,8 @@ export async function expireMergeRequests(
       decided_at: sql<Date>`clock_timestamp()`,
     })
     .where('session_id', '=', sessionId)
-    .where('state', '=', 'pending');
+    .where('state', '=', 'pending')
+    .where(unclaimed());
   if (open) query = query.where('head_sha', '!=', pullRequest.headSha ?? '');
   const expired = await query.returning('id').execute();
   if (expired.length > 0)
