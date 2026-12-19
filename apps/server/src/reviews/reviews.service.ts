@@ -196,7 +196,11 @@ export class ReviewsService {
                 .where(sessionVisibility(actor.id))
                 .executeTakeFirst()
             : session;
-        const reviewer = await this.reviewerAgent(tx, session.project_id, worker ?? session);
+        const { agent: reviewer } = await this.reviewerAgent(
+          tx,
+          session.project_id,
+          worker ?? session,
+        );
         return { reviewer, runs: runs.map(toReviewRun) };
       });
   }
@@ -600,7 +604,8 @@ export class ReviewsService {
     });
     if (!decision.allowed) return { code: decision.code };
     if (pr === null) throw new Error('Review request allowed without a pull request');
-    const agent = options.agent ?? (await this.reviewerAgent(tx, worker.project_id, worker, true));
+    const own = await this.reviewerAgent(tx, worker.project_id, worker, true);
+    const agent = options.agent ?? own.agent;
     if (requestedBy === 'auto') {
       // A sync records host changes even if automatic review cannot start.
       // Keep the budget lock through creation and the enqueue below.
@@ -642,7 +647,9 @@ export class ReviewsService {
           repoUrl: worker.project_id === null ? worker.repo_url : null,
         }),
         {
-          ...reviewRunChoice(options.agent ?? (worker.project_id === null ? agent : null)),
+          // A project's chosen reviewer role resolves in createIn (with its approval
+          // mode); an inherited one (no project, or none chosen) is passed as is.
+          ...reviewRunChoice(options.agent ?? (own.chosen ? null : agent)),
           ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
         },
       );
@@ -678,19 +685,31 @@ export class ReviewsService {
     this.notifyChanged(run);
   }
 
+  /**
+   * The reviewer of a worker's runs: the project's reviewer role when the
+   * project chose one, else the worker's own driver.
+   *
+   * @param tx - Transaction.
+   * @param projectId - The worker's project, or null.
+   * @param fallback - The worker, whose driver is inherited.
+   * @param lock - Lock the project row (share) until the transaction ends.
+   * @returns The agent, and whether it is the project's chosen role.
+   */
   private async reviewerAgent(
     tx: Tx,
     projectId: string | null,
     fallback: Pick<SessionRow, 'driver'>,
     lock = false,
-  ): Promise<ReviewerAgent> {
-    if (projectId === null) return defaultReviewer(fallback);
+  ): Promise<{ agent: ReviewerAgent; chosen: boolean }> {
+    if (projectId === null) return { agent: defaultReviewer(fallback), chosen: false };
     const query = tx.selectFrom('projects').select('settings').where('id', '=', projectId);
     const project = await (lock ? query.forShare() : query).executeTakeFirstOrThrow();
     // A project that never chose a reviewer reviews with the session's own driver.
-    if (!choseReviewer(project.settings)) return defaultReviewer(fallback);
+    if (!choseReviewer(project.settings)) {
+      return { agent: defaultReviewer(fallback), chosen: false };
+    }
     const { driver, model, effort } = projectSettingsOf(project).agents.reviewer;
-    return { driver, model, effort };
+    return { agent: { driver, model, effort }, chosen: true };
   }
 
   private cancelIn(tx: Tx, run: ReviewRow, reason: string): Promise<ReviewRow | null> {

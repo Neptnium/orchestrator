@@ -544,11 +544,13 @@ it("reviews with the session's driver when the project never chose a reviewer (Q
   });
   snapshots.set(worker.id, PR);
   const snapshot = await api.json('GET', requestPath(worker.id));
-  expect(SessionReviewsSchema.parse(snapshot).reviewer).toEqual({
-    driver: 'codex',
-    model: null,
-    effort: null,
-  });
+  const inherited = { driver: 'codex', model: null, effort: null };
+  expect(SessionReviewsSchema.parse(snapshot).reviewer).toEqual(inherited);
+  // The run records the inherited driver, and its reviewer session runs it.
+  const run = await request(worker);
+  expect(run.agent).toEqual(inherited);
+  const reviewer = await api.json<SessionDetail>('GET', `/api/sessions/${run.reviewerSessionId!}`);
+  expect(reviewer.driver).toBe('codex');
 });
 
 it('serializes competing requests and exposes snapshots on the worker and reviewer streams', async () => {
