@@ -1086,7 +1086,9 @@ describe('orchestrator tools', () => {
         status: 'error',
         error: {
           code: 'limit_reached',
-          message: 'The project monthly usage budget has been reached',
+          message: expect.stringMatching(
+            /^The project ".+" monthly token limit \([\d,]+\) has been reached\. It resets at \d{4}-\d\d-01 00:00 UTC\.$/,
+          ) as string,
         },
       };
       expect({ create, message }).toEqual({ create: refusal, message: refusal });

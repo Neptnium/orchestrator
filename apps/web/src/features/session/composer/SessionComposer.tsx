@@ -41,6 +41,7 @@ import { SharedComposerNotice } from './SharedComposerNotice';
 import { useComposerLease } from './use-composer-lease';
 import { useAttachmentDrafts, type Uploader } from './use-attachment-drafts';
 import { useSessionSettings } from './use-session-settings';
+import { UsageLimitBanner } from '../../admin-usage/UsageLimitBanner';
 
 /**
  * Placeholder of the message box, which also explains why it is disabled.
@@ -385,6 +386,7 @@ export function SessionComposer({
               </span>
             )}
           </div>
+          <UsageLimitBanner sessionId={sessionId} />
           {composerLease.shared && (
             <SharedComposerNotice
               lease={composerLease.lease}

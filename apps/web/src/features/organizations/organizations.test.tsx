@@ -17,6 +17,7 @@ import {
   organizationPath,
   scimSettingsPath,
   organizationSecretsPath,
+  usageInsightsPath,
 } from '@app/protocol';
 import { defaultScheduler, notifyManager } from '@tanstack/react-query';
 import { act } from 'react';
@@ -24,6 +25,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, focused, press } from '../../../test/dom';
 import { workerBySlug } from '../../../test/fixtures/v2';
+import { usageInsights } from '../../../test/fixtures/v2/admin-usage/data';
 import { account } from '../../../test/fixtures/v2/auth/account';
 import {
   organizationAccount,
@@ -648,30 +650,21 @@ describe('settings permissions', () => {
     const limits = {
       monthlyTokens: 100,
       monthlyUsd: null,
+      dailyTokens: null,
+      dailyUsd: null,
       softPercent: 80,
       concurrentSessions: 4,
       concurrentSandboxes: 4,
     };
+    const insights = usageInsights({ preset: '30d' });
     const app = await renderApp({
       route: BUDGETS_SETTINGS_PAGE_PATH,
       mock: { organizationAccount: organizationAccount('admin') },
       respond: ({ pathname, method }) => {
-        if (pathname === path && method === 'GET')
+        if (pathname === usageInsightsPath(team.id) && method === 'GET')
           return json(200, {
+            ...insights,
             rates: null,
-            rows: [
-              {
-                scope: 'organization',
-                date: '2026-12-01',
-                id: team.id,
-                label: team.name,
-                inputTokens: '60',
-                outputTokens: '40',
-                turns: '1',
-                requests: '0',
-                estimatedUsd: null,
-              },
-            ],
             targets: [
               {
                 scope: 'organization',
@@ -680,6 +673,7 @@ describe('settings permissions', () => {
                 limits,
                 activeSessions: 1,
                 activeSandboxes: 1,
+                windows: null,
               },
             ],
           });
@@ -687,12 +681,10 @@ describe('settings permissions', () => {
         return undefined;
       },
     });
-    await waitFor(() => field('Monthly tokens') !== null);
-    expect(hasText('1 active session')).toBe(true);
-    expect(named('a', 'Export all scopes as CSV')?.getAttribute('href')).toContain(
-      `${path}/export`,
-    );
-    typeInto(input('Monthly tokens'), '125');
+    await waitFor(() => field('Tokens a month') !== null);
+    expect(hasText('1 active session · 1 active sandbox')).toBe(true);
+    expect(named('a', 'Monthly ledger')?.getAttribute('href')).toContain(`${path}/export`);
+    typeInto(input('Tokens a month'), '125');
     click(button('Save limits'));
     await waitFor(() =>
       app.requests.some(({ path, method }) => path === saved && method === 'PUT'),
@@ -700,7 +692,7 @@ describe('settings permissions', () => {
     expect(app.requests).toContainEqual({
       path: saved,
       method: 'PUT',
-      body: { ...limits, monthlyTokens: 125, rates: null },
+      body: { ...limits, monthlyTokens: 125, rates: null, timeZone: insights.timeZone },
     });
   });
 

@@ -164,7 +164,14 @@ export function useSettingsSections() {
         path: BUDGETS_SETTINGS_PAGE_PATH,
         label: 'Usage and budgets',
         icon: 'list',
-        rows: ['Monthly tokens', 'Monthly cost', 'Concurrent sessions'],
+        rows: [
+          'Usage by member',
+          'Agent account usage',
+          'Daily limits',
+          'Monthly tokens',
+          'Monthly cost',
+          'Concurrent sessions',
+        ],
       });
     }
   }

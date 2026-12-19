@@ -16,6 +16,8 @@ import {
   BudgetUsageQuerySchema,
   type Me,
   UpdateBudgetSchema,
+  type UsageInsights,
+  UsageInsightsQuerySchema,
 } from '@app/protocol';
 import type { Request } from 'express';
 import { csvCell } from '../audit/audit.controller.js';
@@ -50,6 +52,23 @@ export class BudgetsController {
   }
 
   /**
+   * Reads the organization usage insights: totals, chart, breakdowns and limits.
+   * @param user - Authenticated administrator.
+   * @param id - Organization.
+   * @param query - Range, stacking and filters.
+   * @returns The insights.
+   */
+  @Get('insights')
+  @Header('Cache-Control', 'private, no-store')
+  insights(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query() query: unknown,
+  ): Promise<UsageInsights> {
+    return this.budgets.insights(user, id, parseInput(UsageInsightsQuerySchema, query));
+  }
+
+  /**
    * Exports the same organization report to CSV, in the requested grouping and filters.
    * @param user - Authenticated administrator.
    * @param id - Organization.
@@ -74,7 +93,7 @@ export class BudgetsController {
   }
 
   /**
-   * Replaces one organization, project or member's limits.
+   * Replaces one organization, project, member or agent account's limits.
    * @param user - Authenticated administrator.
    * @param id - Organization.
    * @param scope - Target category.
