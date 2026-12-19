@@ -45,7 +45,12 @@ export function InstanceSettingsLayout({
       <TopBar
         page={{ kind: 'page' }}
         leading={isMobile || admin ? undefined : <></>}
-        end={<span className="text-meta text-ink-3">Version {PRODUCT_VERSION}</span>}
+        // No room on phones: the title and the actions come first.
+        end={
+          isMobile ? undefined : (
+            <span className="text-meta text-ink-3">Version {PRODUCT_VERSION}</span>
+          )
+        }
       >
         {admin ? (
           <h1 className="flex min-w-0 items-center gap-1.5 text-[18px] font-semibold">

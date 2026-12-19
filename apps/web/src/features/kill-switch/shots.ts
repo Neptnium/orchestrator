@@ -13,6 +13,8 @@ export default [
     order: 146,
     shots: [
       { route, name: 'kill-switch-button', fullPage: false, mock: owner, waitFor: button },
+      // Home on a phone: the compact control leaves the wordmark its room.
+      { route: '/', name: 'kill-switch-home', fullPage: false, mock: owner, waitFor: button },
       {
         route,
         name: 'kill-switch-dialog',

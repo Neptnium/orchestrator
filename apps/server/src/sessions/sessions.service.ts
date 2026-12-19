@@ -4,6 +4,10 @@ import {
   sessionPeople,
   sessionPromptPeople,
 } from './session-collaborators/session-people.js';
+import {
+  assertTurnAllowed,
+  assertTurnAllowedLocked,
+} from '../kill-switch/kill-switch-admission.js';
 import type { SessionPeople, SessionPerson } from '@app/protocol';
 import {
   SANDBOX_TOKEN_REVOCATIONS,
@@ -1561,7 +1565,8 @@ export class SessionsService {
    * @param request - Validated prompt.
    * @returns The command id (it appears in the `user.message` event).
    * @throws NotFoundException when an attachment is not the actor's (or was deleted);
-   *   ConflictException when one is still uploading.
+   *   ConflictException when one is still uploading; HttpException 409
+   *   `kill_switch_engaged` while the organization's kill switch is on.
    */
   async prompt(
     actor: Actor,
@@ -1569,7 +1574,13 @@ export class SessionsService {
     { text, attachmentIds }: z.output<typeof PromptRequestSchema>,
   ): Promise<CommandAccepted> {
     const session = await this.requireAcceptingInput(actor, sessionId, true);
-    const requireComposer = (tx: Tx) => this.presence.requireComposer(tx, sessionId, actor.id);
+    // Refused before it is queued: a queued prompt would wake the sandbox into a refusal.
+    await assertTurnAllowed(this.db, sessionId);
+    const requireComposer = async (tx: Tx) => {
+      // Again where the prompt is inserted, serialized with an engagement.
+      await assertTurnAllowedLocked(tx, sessionId);
+      await this.presence.requireComposer(tx, sessionId, actor.id);
+    };
     if (attachmentIds.length === 0)
       return this.send(
         actor,

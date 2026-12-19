@@ -91,7 +91,16 @@ export function TopBar({ page, children, leading, end }: TopBarProps) {
         )}
       >
         {leading ?? <SidebarButton />}
-        <div className="flex min-w-0 flex-1 items-center gap-1">{children}</div>
+        {/* On phones the content clips instead of running under the actions, 4px
+            out so a focused title keeps its outline (2px at a 2px offset). */}
+        <div
+          className={cx(
+            'flex min-w-0 flex-1 items-center gap-1',
+            isMobile && '-mx-1 overflow-hidden p-1',
+          )}
+        >
+          {children}
+        </div>
         <div
           className={cx(
             'flex flex-none items-center',
