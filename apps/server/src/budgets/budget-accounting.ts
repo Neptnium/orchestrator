@@ -610,17 +610,47 @@ const SCOPE_NAMES: Readonly<Record<BudgetScope, string>> = {
  *   token limit (1,000,000) has been reached. It resets at 2026-12-20 00:00 UTC.
  */
 export function budgetRefusalMessage(refusal: BudgetRefusal): string {
+  return limitSentence(refusal, `"${refusal.label}" `);
+}
+
+function limitSentence(
+  refusal: Pick<BudgetRefusal, 'scope' | 'window' | 'unit' | 'limit' | 'resetsAt'>,
+  name: string,
+): string {
   const amount =
     refusal.unit === 'usd'
       ? `$${refusal.limit.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
       : refusal.limit.toLocaleString('en-US');
   const reset = refusal.resetsAt.replace('T', ' ').replace(/:\d\dZ$/, ' UTC');
   return (
-    `The ${SCOPE_NAMES[refusal.scope]} "${refusal.label}" ` +
+    `The ${SCOPE_NAMES[refusal.scope]} ${name}` +
     `${refusal.window === 'day' ? 'daily' : 'monthly'} ` +
     `${refusal.unit === 'usd' ? 'estimated cost' : 'token'} limit (${amount}) has been reached. ` +
     `It resets at ${reset}.`
   );
+}
+
+/**
+ * Writes the refusal sentence without the scope's name, for callers that may
+ * not own the billed account or know the project (the model gateway's agent).
+ * @param response - Response body of a {@link budgetRefusalError}.
+ * @returns For example: The agent account daily token limit (1,000) has been
+ *   reached. It resets at 2026-12-20 00:00 UTC. Null when the body is not a
+ *   budget refusal.
+ */
+export function budgetRefusalNotice(response: unknown): string | null {
+  if (typeof response !== 'object' || response === null) return null;
+  const { scope, window, unit, limit, resetsAt } = response as Partial<BudgetRefusal>;
+  if (
+    scope === undefined ||
+    !(scope in SCOPE_NAMES) ||
+    (window !== 'day' && window !== 'month') ||
+    (unit !== 'tokens' && unit !== 'usd') ||
+    typeof limit !== 'number' ||
+    typeof resetsAt !== 'string'
+  )
+    return null;
+  return limitSentence({ scope, window, unit, limit, resetsAt }, '');
 }
 
 /**

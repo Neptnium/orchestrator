@@ -1370,11 +1370,18 @@ describe('regional model routing', () => {
       values (now(), 'request', ${organizationId}, ${adminId}, ${account.id}, 10, 1, now())
     `.execute(test.db);
     const body = { model: 'requested', stream: true };
-    await anthropicRefusal(
-      await gateway('/anthropic/v1/messages', token, body),
-      429,
-      'budget_exhausted',
-    );
+    const refused = await gateway('/anthropic/v1/messages', token, body);
+    expect(refused.status).toBe(429);
+    const error = ModelGatewayAnthropicErrorSchema.parse(await refused.json());
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    // The limit, its window and its reset, never the billed key's name.
+    expect(error).toMatchObject({
+      code: 'budget_exhausted',
+      error: {
+        message: `The agent account daily token limit (1) has been reached. It resets at ${tomorrow} 00:00 UTC.`,
+      },
+    });
+    expect(JSON.stringify(error)).not.toContain(account.label);
     expect((await prompt()).status).toBe(429);
 
     // The route now bills an operator credential: the saved key's limit no longer applies.

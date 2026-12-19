@@ -32,7 +32,7 @@ import {
   type AgentCredentialProvider,
   AgentCredentialNotConfigured,
 } from '../agent-credentials/agent-credential-provider.js';
-import { addBudgetUsage, checkBudget } from '../budgets/budget-accounting.js';
+import { addBudgetUsage, budgetRefusalNotice, checkBudget } from '../budgets/budget-accounting.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { secrets } from '../common/secrets.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -61,7 +61,7 @@ const MESSAGES: Readonly<Record<ModelGatewayErrorCode, string>> = {
   payload_too_large: 'The request body is too large',
   request_timeout: 'The request body did not arrive in time',
   too_many_requests: 'Too many model requests in flight for this session',
-  budget_exhausted: 'A monthly usage budget for this session has been reached',
+  budget_exhausted: 'A usage limit for this session has been reached',
   key_not_configured: 'The selected model provider has no API credential',
   residency_denied: 'The model upstream is outside the allowed processing regions',
   invalid_request: 'Expected a supported JSON model request',
@@ -347,7 +347,8 @@ export class ModelGatewayService implements OnModuleDestroy {
       await this.db.transaction().execute((tx) => checkBudget(tx, subject));
     } catch (error) {
       if (error instanceof HttpException && error.getStatus() === 429) {
-        refuse(req, res, shape, 'budget_exhausted');
+        // The limit, its window and reset, without the billed account's name.
+        refuse(req, res, shape, 'budget_exhausted', budgetRefusalNotice(error.getResponse()));
       } else {
         this.logger.error('model gateway budget check failed');
         refuse(req, res, shape, 'internal');
@@ -924,18 +925,20 @@ async function openHttp(
  * @param res - The response.
  * @param api - Which error shape to use.
  * @param code - The refusal.
+ * @param detail - Message in place of the code's, when it says more (a limit's reset).
  */
 function refuse(
   req: IncomingMessage,
   res: ServerResponse,
   api: ModelGatewayApi,
   code: ModelGatewayErrorCode,
+  detail: string | null = null,
 ): void {
   if (res.headersSent) {
     res.destroy();
     return;
   }
-  const message = MESSAGES[code];
+  const message = detail ?? MESSAGES[code];
   const status = MODEL_GATEWAY_HTTP_STATUS[code];
   const body: ModelGatewayAnthropicError | ModelGatewayOpenAiError =
     api === 'anthropic'
