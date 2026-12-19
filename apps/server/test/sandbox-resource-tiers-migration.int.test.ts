@@ -15,7 +15,7 @@ import {
   waitForSandboxStart,
 } from './harness.js';
 
-const tiers = '0999-sandbox-resource-tiers';
+const tiers = '0922-sandbox-resource-tiers';
 const GIB = 1024 ** 3;
 
 it('maps existing CPU and memory limits to the tiers that keep their behaviour', async () => {
@@ -120,7 +120,7 @@ it('keeps an organization cap below the wake floor readable and starts fresh ses
       values (${randomUUID()}, 'Legacy', 'legacy', true,
         ${JSON.stringify({ sandboxResources: { cpus: 0.05 } })}::jsonb)`.execute(db);
 
-    // The server applies 0999 at startup.
+    // The server applies 0922 at startup.
     const config = testConfig(database.url);
     blobDir = config.blob.dir;
     server = await startTestServer(config, provider);

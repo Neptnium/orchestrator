@@ -89,7 +89,7 @@ beforeAll(async () => {
     );
   }
   const me = await api.json<Me>('GET', '/api/auth/me');
-  // The tiers the 0999 migration writes for the former single values.
+  // The tiers the 0922 migration writes for the former single values.
   await api.json('PUT', '/api/settings/policy-defaults', {
     sandboxResources: { autoApproveMax: { cpus: 5, memoryBytes: 7 * GIB } },
   });

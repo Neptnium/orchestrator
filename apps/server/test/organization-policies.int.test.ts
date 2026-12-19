@@ -209,7 +209,7 @@ it('validates sandbox resource tiers against the ceiling, the inherited tiers an
 });
 
 it('keeps a migrated approval maximum below the wake floor readable and enforced', async () => {
-  // Migration 0999 copies an old organization cap such as `cpus: 0.05` into `approvalMax`.
+  // Migration 0922 copies an old organization cap such as `cpus: 0.05` into `approvalMax`.
   const migrated = { sandboxResources: { approvalMax: { cpus: 0.05 } } };
   await test.db
     .updateTable('organizations')

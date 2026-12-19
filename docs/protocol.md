@@ -8243,7 +8243,7 @@ See [Idle sandboxes](sandbox-idle.md) for the idle policy and operational behavi
 ## Sandbox resource requests
 
 Migration `0059-resource-requests` stores requests and the granted sandbox limits.
-Migration `0999-sandbox-resource-tiers` adds `tiers`, the tiers in force at
+Migration `0922-sandbox-resource-tiers` adds `tiers`, the tiers in force at
 submission, and moves the CPU and memory policy values into tiers.
 
 The agent calls `orch-resources` in the sandbox. The command uses the local
