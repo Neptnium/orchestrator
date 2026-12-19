@@ -7,7 +7,7 @@ import type {
   WorkspaceSnapshot,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DropdownTrigger } from '../../../../ui/DropdownTrigger';
 import { Icon } from '../../../../ui/Icon';
 import { Menu, type MenuItem } from '../../../../ui/Menu';
@@ -511,6 +511,26 @@ function ReviewScope({
 }
 
 /**
+ * The checkout a workspace path belongs to, by its folder prefix (the longest
+ * one), and the path relative to it.
+ *
+ * @param choices - The review repositories, when loaded.
+ * @param path - A workspace path, as a files card lists it.
+ * @returns The repository and relative path, or undefined when no checkout folder prefixes it.
+ */
+function checkoutOf(
+  choices: readonly { id: string; folder: string }[] | undefined,
+  path: WorkspacePath,
+): { repository: string; path: WorkspacePath } | undefined {
+  const match = (choices ?? [])
+    .filter(({ folder }) => folder !== '' && path.startsWith(`${folder}/`))
+    .sort((a, b) => b.folder.length - a.folder.length)[0];
+  return match === undefined
+    ? undefined
+    : { repository: match.id, path: path.slice(match.folder.length + 1) };
+}
+
+/**
  * Browses changed files and records the viewer's reviewed versions by repository.
  * @param props - Session, workspace readability and file filter.
  * @returns The Changes view.
@@ -534,7 +554,16 @@ export function ChangesView({ sessionId, readable, filter, target }: ReviewProps
   });
   const choices =
     repositories.data ?? (repositories.isError ? discussion.data?.repositories : undefined);
-  const repository = selected ?? choices?.[0]?.id;
+  // A files card's path carries its checkout folder in a multi-repository
+  // session: open that checkout, at the path relative to it.
+  const isDocument = target !== undefined;
+  const checkout = target == null ? undefined : checkoutOf(choices, target.path);
+  const relative = target == null ? null : (checkout?.path ?? target.path);
+  const scopedTarget = useMemo<DocumentTarget | undefined>(
+    () => (!isDocument ? undefined : relative === null ? null : { path: relative }),
+    [isDocument, relative],
+  );
+  const repository = selected ?? checkout?.repository ?? choices?.[0]?.id;
   const repositoryName = choices?.find(({ id }) => id === repository)?.name ?? repository ?? '';
   if (repository === undefined) {
     if (repositories.isError) {
@@ -588,7 +617,7 @@ export function ChangesView({ sessionId, readable, filter, target }: ReviewProps
         repository={repository}
         readable={readable}
         filter={filter}
-        {...(target === undefined ? {} : { target })}
+        {...(scopedTarget === undefined ? {} : { target: scopedTarget })}
         panel={discussion.data}
         viewerId={viewer.data?.id}
         onChanged={() => {

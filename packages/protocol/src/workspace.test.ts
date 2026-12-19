@@ -25,6 +25,7 @@ import {
   WorkspaceResponseSchema,
   WorkspaceRpcResultSchema,
   WorkspaceTreeQuerySchema,
+  WorkspaceReviewRepositoriesSchema,
 } from './index.js';
 
 const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';
@@ -356,5 +357,13 @@ describe('workspace errors', () => {
     };
     expect(WorkspaceApiErrorSchema.parse(body)).toEqual(body);
     expect(WorkspaceApiErrorSchema.safeParse({ ...body, code: undefined }).success).toBe(false);
+  });
+});
+
+describe('workspace review repositories', () => {
+  it("reads an older server's item without a folder as the workspace root's", () => {
+    expect(WorkspaceReviewRepositoriesSchema.parse([{ id: 'root', name: 'Workspace' }])).toEqual([
+      { id: 'root', name: 'Workspace', folder: '' },
+    ]);
   });
 });

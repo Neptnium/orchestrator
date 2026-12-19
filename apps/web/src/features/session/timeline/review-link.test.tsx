@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderApp, waitFor } from '../../../../test/app';
+import { json } from '../../../../test/fixtures/v2/responses';
 import { cleanup, click } from '../../../../test/dom';
 import { workerBySlug } from '../../../../test/fixtures/v2';
 import { fixtureSessionPath } from '../../../../test/fixtures/v2/shared/sessions';
@@ -133,5 +134,30 @@ describe('files changed card (QA3)', () => {
   it('scrolls a deep-linked file into view once the changes load', async () => {
     await renderApp({ route: `${fixtureSessionPath('sleigh-bus')}/changes/src/dispatch.ts` });
     await waitFor(() => scrolled.includes('src/dispatch.ts'));
+  });
+
+  it('opens a multi-repository path in its checkout, relative to it', async () => {
+    const second = 'ee000000-0000-4000-8000-000000000022';
+    const repositories = [
+      { id: 'root', name: 'example/sleigh-bus', folder: 'sleigh-bus' },
+      { id: second, name: 'example/route-planner', folder: 'route-planner' },
+    ];
+    const respond = ({ pathname }: { pathname: string }) =>
+      pathname.endsWith('/workspace/repositories') ? json(200, repositories) : undefined;
+    const sleigh = fixtureSessionPath('sleigh-bus');
+    const first = await renderApp({
+      route: `${sleigh}/changes/sleigh-bus/src/dispatch.ts`,
+      respond,
+    });
+    await waitFor(() =>
+      document.querySelector('button[aria-label="Repository: example/sleigh-bus"]'),
+    );
+    await waitFor(() =>
+      document.querySelector('[role="region"][aria-label="Unified diff for src/dispatch.ts"]'),
+    );
+    await first.router.navigate({ to: `${sleigh}/changes/route-planner/src/plan.ts` });
+    await waitFor(() =>
+      document.querySelector('button[aria-label="Repository: example/route-planner"]'),
+    );
   });
 });
