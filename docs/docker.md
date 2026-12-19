@@ -575,6 +575,10 @@ is only in the proxy's log.
 ## Endpoints the provider calls
 
 Agents can request different CPU and memory limits on a running sandbox.
+Admins set three tiers per resource in the policy pages: the default of a new
+sandbox, the automatic approval maximum and the approval maximum.
+`ORCH_SANDBOX_CPUS` and `ORCH_SANDBOX_MEMORY_MB` seed the default, and
+`ORCH_SANDBOX_RESOURCE_MAX` is the installation ceiling no tier can exceed.
 See [Sandbox resource requests](sandbox-resources.md) for ceilings and approvals.
 
 All addressed by name, unversioned paths (dockerode's default):

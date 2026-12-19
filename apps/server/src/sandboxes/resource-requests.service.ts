@@ -484,6 +484,10 @@ export class ResourceRequestsService {
 
   /**
    * Checks who may decide: session writers, then admins of the project's organization.
+   * @param tx - Decision transaction.
+   * @param sessionId - Session of the request.
+   * @param user - Signed-in user.
+   * @returns The role the user decides with, recorded in the audit entry.
    * @throws The session write refusal when the user is neither.
    */
   private async approverRole(

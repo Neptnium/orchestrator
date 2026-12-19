@@ -132,7 +132,8 @@ export type PolicyViolation = z.infer<typeof PolicyViolationSchema>;
 export const PolicySettingsSchema = z.object({
   policy: OrganizationPolicySchema,
   instanceDefaults: OrganizationPolicySchema,
-  sandboxResourceBounds: SandboxResourceBoundsSchema,
+  /** Always sent by current servers; optional so older responses still parse. */
+  sandboxResourceBounds: SandboxResourceBoundsSchema.optional(),
   affectedProjects: z.array(
     z.object({
       id: IdSchema,
