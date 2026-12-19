@@ -16,7 +16,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
-import * as killSwitchMigration from '../src/db/migrations/0924-kill-switch.js';
+import * as killSwitchMigration from '../src/db/migrations/0929-kill-switch.js';
 import { KillSwitchService } from '../src/kill-switch/kill-switch.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import { FakeRunner, waitFor, waitForSandboxStart } from './harness.js';
