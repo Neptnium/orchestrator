@@ -550,8 +550,13 @@ it('counts and limits project-less sessions that bill an organization key', asyn
 
   const prompt = () =>
     test.api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'Run the fake agent' });
-  // Project-based budgets keep their scope: a member budget does not apply here.
+  // A standalone chat billing a key of its organization spends that
+  // organization's budgets: its member budget applies too.
   expect((await limit('member', owner.id, { monthlyTokens: 1 })).status).toBe(204);
+  const overMember = await prompt();
+  expect(overMember.status).toBe(429);
+  expect(await overMember.json()).toMatchObject({ scope: 'member', scopeId: owner.id });
+  expect((await limit('member', owner.id, {})).status).toBe(204);
   expect((await prompt()).status).toBe(202);
 
   expect((await limit('agent_account', shared, { dailyTokens: 1000 })).status).toBe(204);

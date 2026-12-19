@@ -64,37 +64,41 @@ export async function budgetSubject(
   db: DbOrTx,
   sessionId: string,
 ): Promise<BudgetSubject | undefined> {
-  return db
+  const row = await db
     .selectFrom('sessions as s')
     .leftJoin('projects as p', 'p.id', 's.project_id')
     .select([
-      // A standalone chat belongs to the organization it was started in.
-      sql<string | null>`coalesce(p.organization_id, s.agent_account_organization_id)`.as(
-        'organizationId',
-      ),
+      'p.organization_id as projectOrganizationId',
+      's.agent_account_organization_id as sessionOrganizationId',
       's.project_id as projectId',
       's.owner_id as userId',
       's.agent_account_id',
       's.agent_account_selected_by',
     ])
     .where('s.id', '=', sessionId)
-    .executeTakeFirst()
-    .then(async (row) => {
-      if (row === undefined) return undefined;
-      const { agent_account_id, agent_account_selected_by, ...subject } = row;
-      const accountId = turnAccountId({
-        agent_account_id,
-        agent_account_selected_by,
-        owner_id: subject.userId,
-      });
-      return {
-        ...subject,
-        sessionId,
-        accountId,
-        accountFromSelection: true,
-        accountOrganizationId: await keyOrganization(db, accountId),
-      };
-    });
+    .executeTakeFirst();
+  if (row === undefined) return undefined;
+  const accountId = turnAccountId({
+    agent_account_id: row.agent_account_id,
+    agent_account_selected_by: row.agent_account_selected_by,
+    owner_id: row.userId,
+  });
+  const accountOrganizationId = await keyOrganization(db, accountId);
+  return {
+    // A standalone chat spends its organization's budgets only when it bills
+    // one of that organization's keys; on a personal account it stays private.
+    organizationId:
+      row.projectOrganizationId ??
+      (accountOrganizationId !== null && accountOrganizationId === row.sessionOrganizationId
+        ? accountOrganizationId
+        : null),
+    projectId: row.projectId,
+    userId: row.userId,
+    sessionId,
+    accountId,
+    accountFromSelection: true,
+    accountOrganizationId,
+  };
 }
 
 /**
@@ -176,10 +180,11 @@ export interface BudgetTenant {
  *
  * @remarks
  * Sessions use their organization and every scope: a project session its
- * project's, a standalone chat the one it was started in (see
- * {@link budgetSubject}). Legacy sessions without either that bill an
- * organization key fall back to the key's organization, for that key's
- * limits only.
+ * project's, a standalone chat billing a key of the organization it was
+ * started in that organization's (see {@link budgetSubject}). Other sessions
+ * without one that bill an organization key fall back to the key's
+ * organization, for that key's limits only; a standalone chat on a personal
+ * account is never limited by an organization's budgets.
  *
  * @param db - Connection or transaction.
  * @param subject - Payer, with the account or the session to read it from.

@@ -101,6 +101,39 @@ function admit(session: SessionDetail, commandId: string, throughSeq: number) {
 }
 
 /**
+ * Adds an agent account owned by the organization (an organization key).
+ * @returns Its id.
+ */
+async function organizationKey(): Promise<string> {
+  const key = randomUUID();
+  await test.db
+    .insertInto('agent_accounts')
+    .values({
+      id: key,
+      organization_id: organization.id,
+      agent: 'claude-code',
+      kind: 'cli_login',
+      label: 'Shared key',
+      signed_in: true,
+    })
+    .execute();
+  return key;
+}
+
+/**
+ * Makes a session bill an agent account.
+ * @param sessionId - Session.
+ * @param accountId - Account.
+ */
+async function bill(sessionId: string, accountId: string): Promise<void> {
+  await test.db
+    .updateTable('sessions')
+    .set({ agent_account_id: accountId, agent_account_selected_by: owner.id })
+    .where('id', '=', sessionId)
+    .execute();
+}
+
+/**
  * A ready standalone chat with a connected runner.
  * @param api - Its owner's client.
  * @returns The session, its runner and the runner's next event seq.
@@ -194,8 +227,9 @@ it('applies member concurrency limits to standalone chats', async () => {
   });
 });
 
-it('applies member token limits at the turn admission of a standalone chat', async () => {
+it('applies member token limits to a standalone chat that bills an organization key', async () => {
   const { session, runner, seq } = await readyChat();
+  await bill(session.id, await organizationKey());
   const first = await test.api.json<CommandAccepted>(
     'POST',
     `/api/sessions/${session.id}/prompts`,
@@ -238,24 +272,9 @@ it('applies member token limits at the turn admission of a standalone chat', asy
 });
 
 it('applies the limits of an organization key to a standalone chat that bills it', async () => {
-  const key = randomUUID();
-  await test.db
-    .insertInto('agent_accounts')
-    .values({
-      id: key,
-      organization_id: organization.id,
-      agent: 'claude-code',
-      kind: 'cli_login',
-      label: 'Shared key',
-      signed_in: true,
-    })
-    .execute();
+  const key = await organizationKey();
   const { session, runner, seq } = await readyChat();
-  await test.db
-    .updateTable('sessions')
-    .set({ agent_account_id: key, agent_account_selected_by: owner.id })
-    .where('id', '=', session.id)
-    .execute();
+  await bill(session.id, key);
   await runner.emit(session.id, seq, [
     { type: 'turn.started', payload: { turnId: 'key-turn' } },
     {
