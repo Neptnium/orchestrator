@@ -141,7 +141,7 @@ export function JobsBoard({ organizationId }: { organizationId: string }) {
         <div
           role="group"
           aria-label="Job groups"
-          className="grid grid-cols-5 gap-3 mobile:grid-cols-3 mobile:gap-2"
+          className="grid grid-cols-5 gap-3 mobile:-mx-4 mobile:flex mobile:gap-2 mobile:overflow-x-auto mobile:px-4"
         >
           {AGENT_JOB_GROUPS.map((group) => {
             const selected = filters.group === group;
@@ -154,27 +154,27 @@ export function JobsBoard({ organizationId }: { organizationId: string }) {
                   setFilters((current) => ({ ...current, group: selected ? '' : group }));
                 }}
                 className={cx(
-                  'hov flex min-w-0 flex-col items-start gap-1 rounded-card border px-4 py-3 text-left mobile:px-3 mobile:py-2',
+                  'hov flex min-w-0 flex-col items-start gap-1 rounded-card border px-4 py-3 text-left mobile:min-h-10 mobile:flex-none mobile:flex-row mobile:items-center mobile:gap-2 mobile:px-3 mobile:py-1.5',
                   selected ? 'border-accent bg-selected' : 'border-line bg-surface',
                 )}
               >
-                <span className="clip w-full text-secondary text-ink-3">
+                <span className="clip w-full text-secondary text-ink-3 mobile:w-auto">
                   {GROUP_SHORT_LABELS[group]}
                 </span>
-                <span className="num text-[24px]/8 font-semibold text-ink mobile:text-[20px]/7">
+                <span className="num text-[24px]/8 font-semibold text-ink mobile:text-ui mobile:font-semibold">
                   {counts[group]}
                 </span>
               </button>
             );
           })}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 mobile:grid mobile:grid-cols-3">
           <SearchField
             label="Search jobs"
             placeholder="Search jobs"
             value={filters.search}
             onChange={set('search')}
-            className="mobile:h-10 mobile:w-full"
+            className="mobile:col-span-3 mobile:h-10 mobile:w-full"
           />
           <select
             aria-label="Project"
@@ -373,7 +373,7 @@ export function JobRow({
     },
   ].filter((button) => button !== false);
   return (
-    <div className="hov grid h-full grid-cols-[18px_minmax(0,1fr)_minmax(0,220px)_72px_auto] items-center gap-x-3 border-b border-line px-6 mobile:grid-cols-[18px_minmax(0,1fr)_auto] mobile:grid-rows-[auto_auto] mobile:content-center mobile:gap-y-1 mobile:px-4">
+    <div className="hov grid h-full grid-cols-[18px_minmax(0,1fr)_minmax(0,220px)_72px_88px] items-center gap-x-3 border-b border-line px-6 mobile:grid-cols-[18px_minmax(0,1fr)_auto] mobile:grid-rows-[auto_auto] mobile:content-center mobile:gap-y-1 mobile:px-4">
       <span className="flex items-center justify-center text-ink-3 mobile:row-span-2 mobile:self-start mobile:pt-0.5">
         {agent !== null ? (
           <AgentBadge agent={agent} size={18} />

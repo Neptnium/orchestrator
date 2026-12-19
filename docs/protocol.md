@@ -8293,6 +8293,30 @@ session and is marked read when the request is settled.
 See [Sandbox resource requests](sandbox-resources.md) for policy precedence
 and provider behavior.
 
+## Organization jobs
+
+`GET /api/organizations/:id/jobs` (`organization.jobs.read`, every member)
+lists what the organization's agents are doing now, as `AgentJobs`: rows in
+the groups `running` (turns in progress), `waiting` (permission prompts,
+questions to the user, pending resource requests), `queued` (prompts the
+runner accepted whose turn has not started), `scheduled` (automation runs in
+progress and runs due within the hour) and `review` (reviews requested or
+running), newest first. Session rows use the session read predicate, so an
+admin does not see another member's orchestrator conversation; automation
+rows need project read access. Each group is one query, cut at
+`AGENT_JOBS_GROUP_LIMIT` rows (`truncated` names the cut groups). The queue
+scan reads the 50 most recent prompts of each live session.
+
+Each row carries `actions`, the existing routes the caller may use:
+`stopTurn` (`POST /api/sessions/:id/cancel`), `cancelPrompt`
+(`DELETE /api/sessions/:id/prompts/:commandId`) and `pauseAutomation`
+(`PATCH /api/automations/:id` with `{ "enabled": false }`). The routes keep
+their own checks.
+
+`GET /api/organizations/:id/jobs/summary` returns `{ running, waiting }` for
+the sidebar count. The web refreshes both every 5 seconds while the tab is
+visible.
+
 ## Shared sandboxes
 
 Migration `0060-shared-sandboxes` stores shared membership history and wake targets.
