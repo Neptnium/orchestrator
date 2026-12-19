@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { TopBar } from '../../shell/TopBar';
 import { useShellLayout } from '../../shell/layout';
+import { Icon } from '../../ui/Icon';
+import { useIsAdminPage } from '../admin-nav/admin-sections';
 import { SettingsGroup } from './SettingsGroup';
 import { SettingsSearchResults } from './SettingsSearchResults';
 import { useSettingsNavigation } from './settings-navigation';
@@ -35,14 +37,25 @@ export function InstanceSettingsLayout({
   const { isMobile } = useShellLayout();
   const { query } = useSettingsNavigation();
   const searching = query.trim().length > 0;
+  // An Admin page keeps the main sidebar, so the top bar keeps its default
+  // leading control and names the page under "Admin", as the reference does.
+  const admin = useIsAdminPage();
   return (
     <>
       <TopBar
         page={{ kind: 'page' }}
-        leading={isMobile ? undefined : <></>}
+        leading={isMobile || admin ? undefined : <></>}
         end={<span className="text-meta text-ink-3">Version {PRODUCT_VERSION}</span>}
       >
-        <h1 className="text-[18px] font-semibold">Settings</h1>
+        {admin ? (
+          <h1 className="flex min-w-0 items-center gap-1.5 text-[18px] font-semibold">
+            <span className="flex-none font-normal text-ink-3">Admin</span>
+            <Icon name="chevron-right" size={12} className="flex-none text-ink-3" />
+            <span className="clip">{title}</span>
+          </h1>
+        ) : (
+          <h1 className="text-[18px] font-semibold">Settings</h1>
+        )}
       </TopBar>
       <ContentPanel className="ml-0!">
         <div className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
