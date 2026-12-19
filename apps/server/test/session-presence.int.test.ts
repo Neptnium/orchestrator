@@ -168,6 +168,51 @@ it('serializes competing writers and gates prompts and settings until release or
   expect((await waiting.request('POST', path.takeover(waitingPage))).status).toBe(200);
 });
 
+it('rejects account selection while another writer holds the composer lease', async () => {
+  const { collaborator, path } = await sharedSession();
+  expect((await test.other.request('PUT', path.lease(randomUUID()))).status).toBe(200);
+  const lease = (await presence(test.api, path.presence)).lease;
+  expect(lease).toMatchObject({ userId: collaborator.id, active: true });
+
+  const blocked = await test.api.request('PUT', `${path.session}/agent-account`, {
+    accountId: null,
+  });
+  expect(blocked.status).toBe(409);
+  expect(await blocked.json()).toMatchObject({
+    code: 'composer_leased',
+    holderName: lease?.name,
+  });
+});
+
+it('treats takeovers without another live holder as unaudited claims', async () => {
+  const { owner, session, path } = await sharedSession();
+  const ownerPage = randomUUID();
+  const claim = () => test.api.request('POST', path.takeover(ownerPage));
+
+  expect((await claim()).status).toBe(200);
+  expect((await claim()).status).toBe(200);
+  expect((await test.api.request('DELETE', path.lease(ownerPage))).status).toBe(204);
+  expect((await test.other.request('PUT', path.lease(randomUUID()))).status).toBe(200);
+  await test.db
+    .updateTable('session_composer_leases')
+    .set({ expires_at: new Date(0) })
+    .where('session_id', '=', session.id)
+    .execute();
+  expect((await claim()).status).toBe(200);
+  expect((await presence(test.api, path.presence)).lease).toMatchObject({
+    userId: owner.id,
+    active: true,
+  });
+  expect(
+    await test.db
+      .selectFrom('audit_events')
+      .select('id')
+      .where('action', '=', 'session.composer_takeover')
+      .where('target_id', '=', session.id)
+      .execute(),
+  ).toEqual([]);
+});
+
 it('lets the owner take over immediately and audits the previous holder', async () => {
   const { owner, collaborator, session, path } = await sharedSession();
   const ownerPage = randomUUID();

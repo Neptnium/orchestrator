@@ -3128,12 +3128,12 @@ In a session with multiple eligible writers, `PUT
 The page acquires while typing and `DELETE` of that path releases it on
 send or clear. `POST /api/sessions/:id/composer-lease/:pageId/takeover` lets the
 session owner and organization owners replace an active lease, and other
-writers claim it once expired. A successful takeover records
-`session.composer_takeover` in the same transaction. Heartbeats, acquisition,
+writers claim it once expired. Replacing another writer's live lease records
+`session.composer_takeover` in the same transaction. Heartbeats, ordinary claims,
 renewal and release are temporary operational writes.
 
-Interactive prompt and settings commands check the lease in their enqueue
-transaction. An active lease held by another writer yields 409
+Interactive prompts and settings changes, including account selection, check
+the lease in their write transaction. An active lease held by another writer yields 409
 `composer_leased` with `holderName`. Handoff keeps its own authorization and
 idle checks. A lease belongs to its session and does not follow a handoff
 successor.

@@ -152,28 +152,24 @@ export class SessionPresenceService {
    * @param sessionId - Session id.
    * @param userId - Authenticated writer.
    * @param pageId - Browser page id.
-   * @param takeover - Audit write for a successful explicit takeover, in the same transaction.
+   * @param takeover - Audit write when replacing another writer’s live lease.
    * @returns The requesting account's updated snapshot.
    */
   async claim(
     sessionId: string,
     userId: string,
     pageId: string,
-    takeover?: (tx: Tx, previousUserId: string | null) => Promise<unknown>,
+    takeover?: (tx: Tx, previousUserId: string) => Promise<unknown>,
   ): Promise<SessionPresence> {
     await this.db.transaction().execute(async (tx) => {
       await this.lockSession(tx, sessionId);
       const session = await this.scope(tx, sessionId, userId);
       if (!session.canWrite) throw sessionWriteForbidden();
       if (!session.sharedComposer) return;
-      const current = await this.lease(tx, sessionId);
-      if (
-        current !== undefined &&
-        current.expiresAt > session.asOf &&
-        current.userId !== userId &&
-        (takeover === undefined || !session.canOverride)
-      ) {
-        throw leased(current.name);
+      const current = await this.lease(tx, sessionId, true);
+      const other = current?.userId === userId ? undefined : current;
+      if (other !== undefined && (takeover === undefined || !session.canOverride)) {
+        throw leased(other.name);
       }
       await tx
         .insertInto('session_composer_leases')
@@ -191,7 +187,7 @@ export class SessionPresenceService {
           }),
         )
         .execute();
-      await takeover?.(tx, current?.userId ?? null);
+      if (other !== undefined) await takeover?.(tx, other.userId);
     });
     this.changed(sessionId);
     return this.snapshot(sessionId, userId);

@@ -1585,6 +1585,7 @@ export class SessionsService {
         .forUpdate()
         .executeTakeFirst();
       if (session === undefined) throw new NotFoundException('Session not found');
+      await this.presence.requireComposer(tx, sessionId, actor.id);
       if (
         session.status !== 'ready' ||
         session.sandbox_id === null ||
