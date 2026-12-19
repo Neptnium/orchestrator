@@ -18,6 +18,7 @@ through the socket proxy.
 | `src/auth/`              | `AuthService` (seeded admin, scrypt, cookie sessions), global guard,                                                                                                                        |
 |                          | `SetupService` (first-run setup token, first admin)                                                                                                                                         |
 | `src/sessions/`          | Sessions API, collaborator access, SSE stream, commands                                                                                                                                     |
+| `src/sessions/presence/` | Viewer heartbeats, presence refresh signals and shared composer leases                                                                                                                      |
 | `src/teams/`             | Organization teams, resource grants, effective access and removal impact                                                                                                                    |
 | `src/onboarding/`        | First-task readiness and per-user Home dismissal                                                                                                                                            |
 | `src/projects/`          | Projects API, board, project stream, default branch lookup                                                                                                                                  |

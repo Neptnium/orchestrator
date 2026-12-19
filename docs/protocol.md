@@ -3110,6 +3110,34 @@ keeps the original `user.message` as the prompt's identity and author.
 The runner persists the revised queue order and text before acknowledging the
 command.
 
+### Session presence and the shared composer
+
+A signed-in session reader fetches `GET /api/sessions/:id/presence` for the
+viewer list, composer lease and takeover eligibility. Read access is checked
+on every fetch. `GET /api/sessions/:id/presence/stream` emits `refresh` signals
+with an empty object, and the client refetches. The server rechecks the
+credential and session read access on the stream.
+
+The page renews `PUT /api/sessions/:id/presence/:pageId` every 20 seconds and
+on focus. Viewer pages expire after 45 seconds. Multiple pages by the same
+reader count as one viewer. `DELETE` of that path removes the page and
+releases any composer lease it owns.
+
+In a session with multiple eligible writers, `PUT
+/api/sessions/:id/composer-lease/:pageId` acquires or renews a 30-second lease.
+The page acquires while typing and `DELETE` of that path releases it on
+send or clear. `POST /api/sessions/:id/composer-lease/:pageId/takeover` lets the
+session owner and organization owners replace an active lease, and other
+writers claim it once expired. Replacing another writer's live lease records
+`session.composer_takeover` in the same transaction. Heartbeats, ordinary claims,
+renewal and release are temporary operational writes.
+
+Interactive prompts and settings changes, including account selection, check
+the lease in their write transaction. An active lease held by another writer yields 409
+`composer_leased` with `holderName`. Handoff keeps its own authorization and
+idle checks. A lease belongs to its session and does not follow a handoff
+successor.
+
 ### Cancelling the current turn
 
 `POST /api/sessions/:id/cancel` (existing, `session.cancel`) cancels the

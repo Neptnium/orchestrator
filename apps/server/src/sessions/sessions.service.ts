@@ -146,6 +146,7 @@ import {
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService, recoveryCommandId, type NewRunnerCommand } from './commands.service.js';
+import { SessionPresenceService } from './presence/session-presence.service.js';
 import {
   driverAvailabilityFor,
   readDriverCatalog,
@@ -292,6 +293,7 @@ export class SessionsService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(CommandsService) private readonly commands: CommandsService,
+    @Inject(SessionPresenceService) private readonly presence: SessionPresenceService,
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
@@ -1540,20 +1542,24 @@ export class SessionsService {
     { text, attachmentIds }: z.output<typeof PromptRequestSchema>,
   ): Promise<CommandAccepted> {
     const session = await this.requireAcceptingInput(actor, sessionId);
+    const requireComposer = (tx: Tx) => this.presence.requireComposer(tx, sessionId, actor.id);
     if (attachmentIds.length === 0)
-      return this.send(actor, session, {
-        kind: 'session.prompt',
-        sessionId,
-        text,
-        authorId: actor.id,
-      });
+      return this.send(
+        actor,
+        session,
+        { kind: 'session.prompt', sessionId, text, authorId: actor.id },
+        requireComposer,
+      );
     const attachments = await this.promptAttachments(actor.id, attachmentIds);
     await this.requireCapability(session, 'prompt.attachments');
     return this.send(
       actor,
       session,
       { kind: 'session.prompt', sessionId, text, attachments, authorId: actor.id },
-      (tx) => this.markPromptAttachments(tx, actor.id, attachmentIds),
+      async (tx) => {
+        await requireComposer(tx);
+        await this.markPromptAttachments(tx, actor.id, attachmentIds);
+      },
     );
   }
 
@@ -1579,6 +1585,7 @@ export class SessionsService {
         .forUpdate()
         .executeTakeFirst();
       if (session === undefined) throw new NotFoundException('Session not found');
+      await this.presence.requireComposer(tx, sessionId, actor.id);
       if (
         session.status !== 'ready' ||
         session.sandbox_id === null ||
@@ -1689,6 +1696,7 @@ export class SessionsService {
       session,
       { kind: 'session.configure', sessionId, ...settings },
       async (tx) => {
+        await this.presence.requireComposer(tx, sessionId, actor.id);
         const project =
           session.project_id === null
             ? undefined

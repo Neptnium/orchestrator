@@ -462,6 +462,12 @@ export const ApiErrorSchema = z.object({
   message: z.string(),
 });
 
+/** A prompt or settings conflict caused by another account's active composer lease. */
+export const ComposerLeasedApiErrorSchema = ApiErrorSchema.extend({
+  code: z.literal('composer_leased'),
+  holderName: z.string().min(1),
+});
+
 /** An API error body. */
 export type ApiError = z.infer<typeof ApiErrorSchema>;
 

@@ -676,6 +676,7 @@ describe('with a key', () => {
       kind: () => 'Users',
       resourceId: () => randomUUID(),
       sessionId: () => session.id,
+      pageId: () => randomUUID(),
       turnId: () => 'no-auth-failure',
       attachmentId: () => randomUUID(),
       exportId: () => randomUUID(),

@@ -29,6 +29,8 @@ import { Spinner } from '../../ui/Spinner';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
 import { unstartedPrompts } from './composer/queue';
 import { SessionComposer } from './composer/SessionComposer';
+import { ViewerAvatars } from './presence/ViewerAvatars';
+import { useSessionPresence } from './presence/use-session-presence';
 import { NewTaskButton } from './NewTaskButton';
 import { useOpenInFiles } from './panels/files/use-open-in-files';
 import { useWorkspaceAutoRefresh } from './panels/files/use-workspace-refresh';
@@ -123,11 +125,13 @@ function SessionTab({
   title,
   rename,
   agent,
-}: HeaderTitleProps & { agent: AgentKind | undefined }) {
+  avatars,
+}: HeaderTitleProps & { agent: AgentKind | undefined; avatars: ReactNode }) {
   return (
     <div className="inline-flex h-[34px] max-w-[260px] min-w-0 items-center gap-2 rounded-[9px] border border-white/[0.06] bg-selected px-2.5 text-ui text-ink">
       {agent !== undefined && <AgentBadge agent={agent} />}
       <HeaderTitle sessionId={sessionId} title={title} rename={rename} />
+      {avatars}
     </div>
   );
 }
@@ -166,6 +170,8 @@ interface PhoneHeaderProps {
   title: string;
   /** Inline session title editor. */
   rename: TitleEditor;
+  /** Viewer avatars beside the title. */
+  avatars: ReactNode;
   /** Status to show under it. */
   status: SessionStatus;
   /** Activity state, for the icon. */
@@ -193,6 +199,7 @@ function PhoneHeader({
   sessionId,
   title,
   rename,
+  avatars,
   status,
   activity,
   driver,
@@ -226,21 +233,24 @@ function PhoneHeader({
         </>
       }
     >
-      <div className="min-w-0 flex-1">
-        <HeaderTitle sessionId={sessionId} title={title} rename={rename} mobile>
-          <span className="flex min-w-0 items-center gap-1.5 text-meta">
-            <SessionActivityIcon activity={activity} size={12} />
-            <span className={cx('font-medium', TONE_TEXT_CLASS[SESSION_STATUS_TONES[status]])}>
-              {SESSION_STATUS_LABELS[status]}
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <HeaderTitle sessionId={sessionId} title={title} rename={rename} mobile>
+            <span className="flex min-w-0 items-center gap-1.5 text-meta">
+              <SessionActivityIcon activity={activity} size={12} />
+              <span className={cx('font-medium', TONE_TEXT_CLASS[SESSION_STATUS_TONES[status]])}>
+                {SESSION_STATUS_LABELS[status]}
+              </span>
+              {driver !== undefined && (
+                <>
+                  <span className="text-ink-3">·</span>
+                  <span className="clip text-ink-3">{AGENT_LABELS[driver]}</span>
+                </>
+              )}
             </span>
-            {driver !== undefined && (
-              <>
-                <span className="text-ink-3">·</span>
-                <span className="clip text-ink-3">{AGENT_LABELS[driver]}</span>
-              </>
-            )}
-          </span>
-        </HeaderTitle>
+          </HeaderTitle>
+        </div>
+        {avatars}
       </div>
     </TopBar>
   );
@@ -384,11 +394,14 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
     (session.ownerId === user?.id || user?.currentOrganization?.role === 'owner') ? (
       <SessionHandoffMenu session={session} status={controlStatus} />
     ) : null;
+  const presence = useSessionPresence(sessionId, session !== undefined);
+  const avatars = <ViewerAvatars presence={presence.isError ? undefined : presence.data} />;
   const topBar = isMobile ? (
     <PhoneHeader
       sessionId={sessionId}
       title={title}
       rename={rename}
+      avatars={avatars}
       status={status}
       activity={activity}
       driver={session?.driver}
@@ -419,6 +432,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
         sessionId={sessionId}
         title={title}
         rename={rename}
+        avatars={avatars}
         agent={session?.role === 'orchestrator' ? 'orchestrator' : session?.driver}
       />
       {access('session.create') === null && <NewTaskButton variant="tab" />}

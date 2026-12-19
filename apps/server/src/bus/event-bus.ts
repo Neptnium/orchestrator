@@ -12,6 +12,8 @@ export interface BusSignals {
   'notifications.changed': { userId: string };
   /** New rows were appended to `session_events` for the session. */
   'session.events': { sessionId: string };
+  /** Presence or a composer lease changed. Re-read the session's presence snapshot. */
+  'session.presence': { sessionId: string };
   /** The session's review snapshot changed. */
   'session.reviews': { sessionId: string };
   /** A built-in review completed. Re-read the pull request projection. */
@@ -61,6 +63,7 @@ const id = z.string().min(1).max(128);
 export const BUS_SIGNAL_SCHEMAS: { readonly [T in BusTopic]: z.ZodType<BusSignals[T]> } = {
   'notifications.changed': z.object({ userId: id }),
   'session.events': z.object({ sessionId: id }),
+  'session.presence': z.object({ sessionId: id }),
   'session.reviews': z.object({ sessionId: id }),
   'session.review_completed': z.object({ sessionId: id }),
   'session.changed': z.object({ sessionId: id }),

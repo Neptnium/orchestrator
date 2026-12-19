@@ -80,6 +80,12 @@ const exceptions: Readonly<Record<string, string>> = {
   'PATCH /api/artifacts/:id/comments/:threadId': 'Updates the artifact comment history.',
   'POST /api/artifacts/:id/comments/:threadId/send':
     'Queues an ordinary prompt in the session command history.',
+  'PUT /api/sessions/:id/presence/:pageId': 'Refreshes an expiring viewer heartbeat.',
+  'DELETE /api/sessions/:id/presence/:pageId':
+    'Removes the caller’s viewer heartbeat and page lease.',
+  'PUT /api/sessions/:id/composer-lease/:pageId': 'Acquires or renews an expiring composer lease.',
+  'DELETE /api/sessions/:id/composer-lease/:pageId':
+    'Releases the caller’s temporary composer lease.',
 };
 
 const stateChangingGets = new Set([

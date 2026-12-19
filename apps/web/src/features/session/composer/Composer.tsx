@@ -31,6 +31,8 @@ export interface ComposerProps {
   placeholder: string;
   /** Disables the message box and attachments. */
   disabled?: boolean;
+  /** Keeps the draft readable while another session writer holds the composer. */
+  readOnly?: boolean;
   /** A turn runs: shows the working spinner. */
   working?: boolean;
   /** What the round button does: send, queue (send while a turn runs) or stop the turn. */
@@ -111,6 +113,7 @@ export function Composer({
   onTextChange,
   placeholder,
   disabled = false,
+  readOnly = false,
   working = false,
   action,
   canSubmit,
@@ -130,7 +133,7 @@ export function Composer({
 }: ComposerProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  const attach = disabled ? undefined : onFiles;
+  const attach = disabled || readOnly ? undefined : onFiles;
 
   const submit = (): void => {
     if (canSubmit && !busy && action !== 'stop') onSubmit();
@@ -221,6 +224,7 @@ export function Composer({
             maxLength={MAX_PROMPT_LENGTH}
             placeholder={placeholder}
             disabled={disabled}
+            readOnly={readOnly}
             value={text}
             onChange={(event) => {
               onTextChange(event.target.value);

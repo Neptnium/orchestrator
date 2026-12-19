@@ -66,6 +66,7 @@ export const AUDIT_ACTIONS = [
   'project.unarchive',
   'project.settings_update',
   'session.config_update',
+  'session.composer_takeover',
   'session.prompt',
   'session.collaborator_add',
   'session.collaborator_remove',
