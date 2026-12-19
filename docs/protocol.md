@@ -8365,19 +8365,33 @@ like any provisioning attempt, then starts the sandbox from its image; a
 crash at any point leaves the job to run again. When removal fails on the
 last attempt, the sandbox fails with the reason. Refusals: 409 `busy` while
 the sandbox is in another state, a session is stopping, or a handoff,
-transfer or continuation is open; 409 `shared_workspace` when a session works
-in a linked worktree of the sandbox's common checkout (a joined worker: the
-fresh runner cannot seed that checkout first yet); 409 `not_running` without
+transfer or continuation is open; 409 `not_running` without
 a live session; 429 `quota` when a suspended sandbox would exceed a
 concurrency quota by starting again (the wake checks). Audited as
 `sandbox.reset`. The conversation history stays in Postgres; uncommitted and
 unpushed work in the sandbox is lost. A running turn ends with its container.
 
+A shared sandbox (workers joined it) resets too. Joined workers work in
+linked worktrees of the common checkout, which the fresh workspace does not
+have: a session working in that checkout clones it as a new session would,
+and when none is left, the oldest worker's fresh attach is not linked, so it
+clones it. On the runner, every clone registers while it runs and a linked
+session waits for its common checkout before creating its worktree, whatever
+the order the sessions attach in: up to 5 minutes for a clone to start, then
+`clone_failed` with "was not cloned in time"; if the clone fails, each linked
+session fails once with "could not be cloned; the session that clones it
+reports why", and the git error stays on that session.
+
 The list's `changesFor` (comma-separated sandbox ids, at most 100) fills
 `unpushedChanges` for those rows: true when one of the sandbox's live
 sessions wrote `files.changed` after its last `branch.pushed`. Other rows,
-and lists without it, report null; the reset confirmation asks for its rows
-and requires typing `reset` when one is true or the check fails.
+and lists without it, omit it. Those rows also list `sessions`, every live
+session of the sandbox (title and owner, oldest first), which the reset
+confirmation shows as the sessions that lose their workspace; another
+account's orchestrator conversation has the title `Private session`, as only
+its owner reads it (the row's `session` follows the same rule). The reset
+confirmation asks for its rows and requires typing `reset` when one is true
+or the check fails.
 
 ## Sandbox resource requests
 

@@ -260,6 +260,24 @@ describe('admin sandboxes page', () => {
     ).toHaveLength(4);
   });
 
+  it('lists every session that loses its workspace, with private conversations masked', async () => {
+    await openPage();
+    const backfill = document.querySelector<HTMLInputElement>(
+      'input[aria-label^="Select Migrate"]',
+    );
+    if (backfill === null) throw new Error('No backfill row');
+    click(backfill);
+    await settle();
+    click(buttonNamed('Reset selected'));
+    const list = await waitFor(() =>
+      document.querySelector('ul[aria-label^="Sessions that lose the workspace of"]'),
+    );
+    expect(Array.from(list.querySelectorAll('li')).map((item) => item.textContent)).toEqual([
+      `${adminSandboxRows[2]?.session?.title ?? ''} · Priya Raman`,
+      'Private session · alex@example.com',
+    ]);
+  });
+
   it('requires typing reset when the server cannot tell about unpushed work', async () => {
     await renderApp({
       route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
