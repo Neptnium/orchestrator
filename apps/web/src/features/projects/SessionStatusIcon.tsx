@@ -17,8 +17,8 @@ export interface SessionStatusIconProps {
 /**
  * The 14px status icon of a session row (SPEC.md "Sidebar", session row), in
  * the state's hue: the dotted spinner while something runs, a hollow circle
- * when it rests (ink-3 when idle, orange while a review waits), the message
- * icon when it needs input, a check once ready, a cross when it failed and a
+ * when it rests (ink-3 when idle, orange while a review waits), an amber
+ * question mark (no circle) when it needs input, a check once ready, a cross when it failed and a
  * square once stopped. Decorative: the row names the state in text.
  *
  * @param props - State, size, extra classes.
@@ -32,7 +32,7 @@ export function SessionStatusIcon({ state, size = 14, className }: SessionStatus
     case 'message':
       return (
         <Icon
-          name="message"
+          name="question"
           size={size}
           strokeWidth={2}
           className={cx('flex-none', hue, className)}

@@ -73,6 +73,48 @@ export default [
         storage: INFO_PANEL,
         waitFor: 'section[aria-label="Account"] [role="img"]',
       },
+      // A project-less chat: no pull request, commits or pull request controls (QA3).
+      {
+        name: 'chat-info',
+        route: fixtureSessionPath('challenge-list'),
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: INFO_PANEL,
+        waitFor: 'section[aria-label="Session"]',
+      },
+      {
+        name: 'chat-info-mobile',
+        route: fixtureSessionPath('challenge-list'),
+        viewports: ['mobile'],
+        fullPage: false,
+        storage: { 'shell.sidePanelTab': '"info"' },
+        waitFor: 'button[aria-label="Show the session panel"]',
+        clicks: ['button[aria-label="Show the session panel"]'],
+        waitForAfter: 'section[aria-label="Session"]',
+      },
+      // What the agent was told: the Instructions section, its project memory opened (QA3).
+      {
+        name: 'info-instructions',
+        route: INFO_ROUTE,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: INFO_PANEL,
+        waitFor: 'section[aria-label="Instructions"] details',
+        clicks: ['section[aria-label="Instructions"] summary:has-text("Project memory")'],
+      },
+      {
+        name: 'info-instructions-mobile',
+        route: INFO_ROUTE,
+        viewports: ['mobile'],
+        fullPage: false,
+        storage: { 'shell.sidePanelTab': '"info"' },
+        waitFor: 'button[aria-label="Show the session panel"]',
+        clicks: [
+          'button[aria-label="Show the session panel"]',
+          'section[aria-label="Instructions"] summary:has-text("Project memory")',
+        ],
+        waitForAfter: 'section[aria-label="Instructions"] details[open]',
+      },
       // Every status combination of V2Panels.html's "Pull request card".
       { ...pullRequestShot('approved'), mockup: 'V2Panels.html' },
       pullRequestShot('checks-failing'),

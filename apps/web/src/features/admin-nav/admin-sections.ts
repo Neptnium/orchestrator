@@ -1,4 +1,17 @@
+import {
+  ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+  AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
+  AUDIT_LOG_SETTINGS_PAGE_PATH,
+  BUDGETS_SETTINGS_PAGE_PATH,
+  CONTEXT_SETTINGS_PAGE_PATH,
+  MEMORY_SETTINGS_PAGE_PATH,
+  MODEL_ROUTING_SETTINGS_PAGE_PATH,
+  ORGANIZATION_DATA_SETTINGS_PATH,
+  SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+  SSO_SETTINGS_PAGE_PATH,
+} from '@app/protocol';
 import { useLocation } from '@tanstack/react-router';
+import type { IconName } from '../../ui/Icon';
 import { type SettingsSection, useSettingsSections } from '../instance-settings/sections';
 
 /**
@@ -16,6 +29,31 @@ const REFERENCE_ORDER = [
   'usage',
   'budgets',
 ] as const;
+
+/**
+ * The Admin group's own icon for each page, so no two entries (nor the Jobs
+ * entry, `list`) share a glyph. A page missing here keeps its settings icon.
+ */
+const ADMIN_ICONS: Readonly<Record<string, IconName>> = {
+  [CONTEXT_SETTINGS_PAGE_PATH]: 'book',
+  [MEMORY_SETTINGS_PAGE_PATH]: 'pin',
+  '/settings/organization': 'gear',
+  '/settings/organization/members': 'users',
+  '/settings/organization/teams': 'teams',
+  '/settings/organization/invitations': 'mail',
+  '/settings/organization/policies': 'shield',
+  [AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH]: 'file',
+  '/settings/organization/provisioning': 'refresh',
+  [ORGANIZATION_DATA_SETTINGS_PATH]: 'database',
+  '/settings/organization/secrets': 'key',
+  [BUDGETS_SETTINGS_PAGE_PATH]: 'chart',
+  [SOURCE_CONTROL_SETTINGS_PAGE_PATH]: 'branch',
+  [ADMIN_SANDBOXES_SETTINGS_PAGE_PATH]: 'monitor',
+  [AUDIT_LOG_SETTINGS_PAGE_PATH]: 'scan',
+  [SSO_SETTINGS_PAGE_PATH]: 'sign-in',
+  '/settings/policy-defaults': 'sliders',
+  [MODEL_ROUTING_SETTINGS_PAGE_PATH]: 'route',
+};
 
 /** An entry of the Admin group: a settings section that manages the organization or instance. */
 export interface AdminSection extends SettingsSection {
@@ -48,7 +86,7 @@ function rank(section: SettingsSection, overview: boolean): number {
  *
  * @remarks
  * Pure, so tests can feed it any section list. Sections keep their path,
- * label, icon and access rules. The overview (the section other sections sit
+ * label and access rules, and take the Admin group's own icon ({@link ADMIN_ICONS}). The overview (the section other sections sit
  * under) comes first, then the reference entries in the reference order: these
  * are the main entries. Every other section follows in the settings order,
  * folded under "Show more", so a section added later is still listed.
@@ -65,6 +103,7 @@ export function toAdminSections(sections: readonly SettingsSection[]): AdminSect
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map(({ section, exact, rank: order }) => ({
       ...section,
+      icon: ADMIN_ICONS[section.path] ?? section.icon,
       exact,
       primary: order < REFERENCE_ORDER.length,
     }));

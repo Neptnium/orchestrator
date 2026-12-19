@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 import { apiJson, apiVoid, errorMessage } from '../../../lib/http';
 import { Button } from '../../../ui/Button';
+import { Select } from '../../../ui/Select';
 import { TextField } from '../../../ui/TextField';
 import { FieldMessage, SectionTitle } from '../layout';
 import { sameValue, useProjectPatch } from '../project-patch';
@@ -143,8 +144,7 @@ export function SandboxImageSection({ project }: { project: Project }) {
       >
         <label className="flex flex-wrap items-center gap-2 text-secondary">
           Image source
-          <select
-            className="rounded border border-line bg-panel px-2 py-1 text-ink-1"
+          <Select
             value={kind}
             disabled={patch.isPending}
             onChange={(event) => {
@@ -157,7 +157,7 @@ export function SandboxImageSection({ project }: { project: Project }) {
             <option value="default">Server default</option>
             <option value="image">Registry image</option>
             <option value="dockerfile">Repository Dockerfile</option>
-          </select>
+          </Select>
         </label>
         {kind !== 'default' && (
           <TextField

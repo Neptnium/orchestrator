@@ -234,6 +234,60 @@ const ICONS = {
       </>
     ),
   },
+  // A session waiting on the user: a question mark with no circle (DESIGN.md, status glyphs).
+  question: { body: <path d="M8.8 8.6a3.3 3.3 0 0 1 6.4 1.1c0 2.2-3.2 2.7-3.2 5M12 19h.01" /> },
+  book: {
+    body: (
+      <>
+        <path d="M3 5h6a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2.5H3z" />
+        <path d="M21 5h-6a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2.5H21z" />
+      </>
+    ),
+  },
+  users: {
+    body: (
+      <>
+        <circle cx="9" cy="8" r="3.5" />
+        <path d="M3 20a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a5 5 0 0 1 3 4.5" />
+      </>
+    ),
+  },
+  teams: {
+    body: (
+      <>
+        <circle cx="12" cy="7" r="3" />
+        <circle cx="5" cy="10" r="2" />
+        <circle cx="19" cy="10" r="2" />
+        <path d="M7 20a5 5 0 0 1 10 0M2 19a3 3 0 0 1 4-2.8M22 19a3 3 0 0 0-4-2.8" />
+      </>
+    ),
+  },
+  mail: {
+    body: (
+      <>
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="m3.5 7 8.5 6 8.5-6" />
+      </>
+    ),
+  },
+  database: {
+    body: (
+      <>
+        <ellipse cx="12" cy="5.5" rx="7.5" ry="2.5" />
+        <path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5" />
+      </>
+    ),
+  },
+  chart: { body: <path d="M4 20h16M7 16v-5M12 16V6M17 16v-8" /> },
+  sliders: {
+    body: (
+      <>
+        <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+        <circle cx="15" cy="7" r="2" />
+        <circle cx="9" cy="17" r="2" />
+      </>
+    ),
+  },
   trash: { body: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /> },
   key: {
     body: (
@@ -380,6 +434,7 @@ export function Icon({ name, size = 16, strokeWidth, title, ...rest }: IconProps
       role={labelled ? 'img' : undefined}
       aria-label={title}
       focusable="false"
+      data-icon={name}
       {...rest}
     >
       {shape.body}

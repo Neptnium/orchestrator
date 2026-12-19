@@ -185,7 +185,7 @@ export default [
         mock: SETTINGS_MOCK,
         fullPage: false,
         waitFor: READY,
-        clicks: ['[role="tablist"][aria-label="Agent merges"] [role="tab"]:has-text("Auto")'],
+        clicks: ['[role="radiogroup"][aria-label="Agent merges"] [role="radio"]:has-text("Auto")'],
       },
       {
         name: 'settings-danger-zone',

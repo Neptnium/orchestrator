@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { parseSessionEvent, type SessionDetail } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, settle, waitFor } from '../../../../../test/app';
@@ -806,5 +807,111 @@ describe('Info tab', () => {
     // Nor a merge row that only says "checking" (V2MobilePanel.html).
     expect(hasText('Checks running', pr)).toBe(true);
     expect(hasText('Checking merge readiness', pr)).toBe(false);
+  });
+});
+
+describe('Info tab of a project-less chat', () => {
+  it('shows no pull request, commits or pull request controls', async () => {
+    await renderApp({ route: routeOf('challenge-list') });
+    const panel = await waitFor(() => {
+      const aside = document.querySelector<HTMLElement>('aside[aria-label="Info"]');
+      return aside?.querySelector('section[aria-label="Session"]') ? aside : null;
+    });
+    expect(panel.querySelector('section[aria-label="Pull request"]')).toBeNull();
+    expect(panel.querySelector('section[aria-label="Session controls"]')).toBeNull();
+    expect(hasText('Automatically fix CI failures', panel)).toBe(false);
+    expect(hasText('Archive on merge', panel)).toBe(false);
+    expect(panel.querySelector('section[aria-label="Activity"]')).not.toBeNull();
+  });
+});
+
+describe('Instructions section', () => {
+  async function instructions(): Promise<HTMLElement> {
+    const panel = await infoPanel();
+    return waitFor(() =>
+      panel.querySelector<HTMLElement>('section[aria-label="Instructions"] details') !== null
+        ? section(panel, 'Instructions')
+        : null,
+    );
+  }
+
+  it('lists what the agent received beyond the built-in instructions, read-only', async () => {
+    await renderApp({ route: INFO_ROUTE });
+    const part = await instructions();
+    const parts = [...part.querySelectorAll('details > summary')].map((summary) =>
+      summary.textContent.trim(),
+    );
+    expect(parts).toEqual([
+      'Built-in instructions (role template)',
+      'Organization instructions',
+      'Organization context',
+      'Project memory',
+    ]);
+    expect(
+      hasText('Run `pnpm lint` before every commit.', part) || hasText('pnpm lint', part),
+    ).toBe(true);
+    expect(hasText('lua test/test.lua', part)).toBe(true);
+    expect(part.querySelector('textarea, input, [contenteditable="true"]')).toBeNull();
+    expect(
+      hasText(
+        'The runner adds the merge and orchestrator lines it had when the session started.',
+        part,
+      ),
+    ).toBe(true);
+  });
+
+  it('reads the parts again on focus, and drops them when the read is refused', async () => {
+    let reads = 0;
+    await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) => {
+        if (!request.pathname.endsWith('/instructions')) return undefined;
+        reads++;
+        if (reads === 1) return undefined;
+        if (reads === 2) {
+          return json(200, {
+            role: 'worker',
+            organization: null,
+            context: '',
+            memory: '',
+            hidden: ['organization'],
+          });
+        }
+        return error(404, 'Not Found', 'Session not found');
+      },
+    });
+    const part = await instructions();
+    expect(hasText('pnpm lint', part)).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+    });
+    await waitFor(() => hasText('Only organization admins can read these.', part));
+    expect(hasText('pnpm lint', part)).toBe(false);
+    await act(async () => {
+      window.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+    });
+    await waitFor(() => hasText('Could not load the instructions', part));
+    expect(part.querySelector('details')).toBeNull();
+  });
+
+  it('says which parts the reader may not see, and which the agent did not get', async () => {
+    await renderApp({
+      route: INFO_ROUTE,
+      mock: {
+        sessionInstructions: {
+          role: 'worker',
+          organization: null,
+          context: '',
+          memory: null,
+          hidden: ['organization', 'memory'],
+        },
+      },
+    });
+    const part = await instructions();
+    expect(hasText('Only organization admins can read these.', part)).toBe(true);
+    expect(hasText('Only project members can read it.', part)).toBe(true);
+    expect(hasText('This session received none.', part)).toBe(true);
   });
 });

@@ -217,7 +217,7 @@ describe('project settings Memory tab', () => {
     expect(listed()).not.toContain(memoryEntries[3]!.text);
     expect(listed()).toContain(memoryEntries[0]!.text);
     const automatic = await waitFor(() =>
-      Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+      Array.from(document.querySelectorAll<HTMLElement>('[role="radio"]')).find(
         (option) => option.textContent.trim() === 'Automatic',
       ),
     );

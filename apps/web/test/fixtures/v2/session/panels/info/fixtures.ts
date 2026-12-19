@@ -2,8 +2,10 @@ import {
   PullRequestApiErrorSchema,
   PullRequestDetailSchema,
   SessionDetailSchema,
+  SessionInstructionsSchema,
   UsageReportSchema,
   type PullRequestApiError,
+  type SessionInstructions,
 } from '@app/protocol';
 import type { FixtureContribution, MockResponse } from '../../../contracts.ts';
 import { error, json } from '../../../responses.ts';
@@ -16,6 +18,7 @@ import {
   infoSessionHistory,
   pullRequestVariants,
   samplePullRequests,
+  sessionInstructions,
   usageScenarios,
   type PullRequestScenario,
   type UsageScenario,
@@ -23,6 +26,8 @@ import {
 
 declare module '../../../contracts.ts' {
   interface MockApiOptions {
+    /** What `GET /api/sessions/:id/instructions` answers; the sample when absent. */
+    sessionInstructions?: SessionInstructions;
     /**
      * What `GET /api/sessions/:id/pull-request` answers for the Info
      * sessions; their own pull request (or none) when absent.
@@ -110,6 +115,7 @@ export default {
       value: infoSession,
     },
     { name: 'empty Info session', schema: SessionDetailSchema, value: infoEmptySession },
+    { name: 'session instructions', schema: SessionInstructionsSchema, value: sessionInstructions },
   ],
   sessionStreams: () => ({
     [INFO_SESSION_ID]: { status: infoSession, events: [...infoSessionHistory] },
@@ -124,6 +130,12 @@ export default {
       ),
       respond: (_request, options, match) =>
         pullRequestResponse(decodeURIComponent(match[1]!), options.infoPullRequest),
+    },
+    {
+      // Every session's captured instructions (the Info panel's Instructions section).
+      method: 'GET',
+      path: /^\/api\/sessions\/[^/]+\/instructions$/,
+      respond: (_request, options) => json(200, options.sessionInstructions ?? sessionInstructions),
     },
     {
       method: 'GET',
