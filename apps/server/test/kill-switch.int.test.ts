@@ -229,6 +229,7 @@ it('stops turns and sandboxes, refuses new work, keeps queued prompts, and lifts
     async () => ((await sandbox(sandboxId)).status === 'sleeping' ? true : undefined),
     'suspended',
   );
+  await killSwitch().drain();
   expect((await test.provider.inspect(sandboxId)).status).toBe('missing');
   expect(test.provider.removed.at(-1)).toEqual({ sandboxId, removeVolume: false });
   const asleep = await sandbox(sandboxId);
@@ -350,6 +351,8 @@ it('finishes the job on boot when the server stopped right after engaging', asyn
     }, 'settled on boot');
   } finally {
     await stopSettingsServer(restarted, true);
+    // Later tests rely on this server's sweep again.
+    killSwitch().onApplicationBootstrap();
   }
 });
 
@@ -369,10 +372,36 @@ it('does nothing for an organization whose switch is off', async () => {
  * @returns The session.
  */
 async function runningSession(turnId: string): Promise<SessionDetail> {
+  return (await runningTurn(turnId)).session;
+}
+
+/**
+ * A ready session whose turn is running, with its runner.
+ * @param turnId - Turn id.
+ * @returns The session, its runner and the runner's next event seq.
+ */
+async function runningTurn(turnId: string) {
   const { session, runner, seq } = await readySession();
   await runner.emit(session.id, seq, [{ type: 'turn.started', payload: { turnId } }]);
   await waitForStatus(test.api, session.id, 'running');
-  return session;
+  return { session, runner, seq: seq + 1 };
+}
+
+async function settling(): Promise<boolean> {
+  return (await test.api.json<KillSwitchState>('GET', killSwitchPath(organization.id))).settling;
+}
+
+/** Waits until a statement of this database waits on a lock, or 2 s pass. */
+async function someoneWaitsOnALock(): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    const { rows } = await sql<{ count: string }>`
+      select count(*)::text as count from pg_stat_activity
+      where datname = current_database() and wait_event_type = 'Lock'
+    `.execute(test.db);
+    if (rows[0]?.count !== '0') return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
 function sleeping(sandboxId: string) {
@@ -409,6 +438,7 @@ it('suspends each sandbox independently of a slow provider stop', async () => {
     expect(stopped.has(slowId)).toBe(false);
     release();
     await pass;
+    await killSwitch().drain();
     expect(stopped.has(slowId)).toBe(true);
   } finally {
     release();
@@ -431,6 +461,7 @@ it('does not suspend a sandbox once the switch is lifted mid-sweep', async () =>
   };
   try {
     await killSwitch().sweep(new Date(Date.now() + 16_000));
+    await killSwitch().drain();
   } finally {
     test.provider.inspect = inspect;
   }
@@ -447,6 +478,7 @@ it('keeps settling while a suspended sandbox still has compute', async () => {
     id === sandboxId ? Promise.reject(new Error('provider unavailable')) : stop(id);
   try {
     await killSwitch().sweep(new Date(Date.now() + 16_000));
+    await killSwitch().drain();
   } finally {
     test.provider.stop = stop;
   }
@@ -470,6 +502,7 @@ it('does not wake a suspended sandbox for work queued before the lift', async ()
   const sandboxId = session.sandboxId ?? '';
   expect((await engage()).status).toBe(200);
   await killSwitch().sweep(new Date(Date.now() + 16_000));
+  await killSwitch().drain();
   await sleeping(sandboxId);
   // Queued while stopped; the monitor has not run since.
   await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Later' }, [202]);
@@ -507,6 +540,7 @@ it('keeps the lift cutoff for a sandbox whose provider stop was still running', 
     expect((await test.api.request('DELETE', killSwitchPath(organization.id))).status).toBe(200);
     release();
     await pass;
+    await killSwitch().drain();
   } finally {
     release();
     test.provider.stop = stop;
@@ -532,4 +566,107 @@ it('rolls its migration back and forward', async () => {
   expect((await trigger()).rows[0]?.count).toBe('0');
   await killSwitchMigration.up(test.db);
   expect((await trigger()).rows[0]?.count).toBe('1');
+});
+
+it('lifts without deadlocking a writer that references the sandbox and the organization', async () => {
+  const session = await runningSession('lock-turn');
+  const sandboxId = session.sandboxId ?? '';
+  expect((await engage()).status).toBe(200);
+  await killSwitch().sweep(new Date(Date.now() + 16_000));
+  await killSwitch().drain();
+  await sleeping(sandboxId);
+  let lift: Promise<number> = Promise.resolve(0);
+  // A prompt with an attachment: foreign keys to the sandbox, then the organization.
+  await test.db.transaction().execute(async (tx) => {
+    await tx
+      .selectFrom('sandboxes')
+      .select('id')
+      .where('id', '=', sandboxId)
+      .forKeyShare()
+      .execute();
+    lift = test.api
+      .request('DELETE', killSwitchPath(organization.id))
+      .then((response) => response.status);
+    await Promise.race([lift, someoneWaitsOnALock()]);
+    await tx
+      .selectFrom('organizations')
+      .select('id')
+      .where('id', '=', organization.id)
+      .forKeyShare()
+      .execute();
+  });
+  expect(await lift).toBe(200);
+});
+
+it('keeps settling while a stop or a failed-start cleanup is unfinished', async () => {
+  const session = await runningSession('cleanup-turn');
+  const sandboxId = session.sandboxId ?? '';
+  expect((await engage()).status).toBe(200);
+  const sweepUntilSettled = () =>
+    waitFor(async () => {
+      await killSwitch().sweep(new Date(Date.now() + 16_000));
+      return (await settling()) ? undefined : true;
+    }, 'settled');
+  await sweepUntilSettled();
+  const before = await sandbox(sandboxId);
+  // A user's stop whose provider call failed: still `stopping`, compute may live.
+  await test.db
+    .updateTable('sandboxes')
+    .set({ status: 'stopping', provider_ref: `stub-${sandboxId}` })
+    .where('id', '=', sandboxId)
+    .execute();
+  await killSwitch().sweep(new Date(Date.now() + 16_000));
+  expect(await settling()).toBe(true);
+  // A failed wake whose cleanup is pending.
+  await test.db
+    .updateTable('sandboxes')
+    .set({ status: 'wake_failed', provider_ref: before.provider_ref, cleanup_pending: true })
+    .where('id', '=', sandboxId)
+    .execute();
+  await killSwitch().sweep(new Date(Date.now() + 16_000));
+  expect(await settling()).toBe(true);
+  await test.db
+    .updateTable('sandboxes')
+    .set({ status: before.status, cleanup_pending: false })
+    .where('id', '=', sandboxId)
+    .execute();
+  await sweepUntilSettled();
+});
+
+it('suspends a sandbox that becomes eligible while an earlier stop is still running', async () => {
+  const idle = await readySession();
+  const busy = await runningTurn('late-turn');
+  const idleId = idle.session.sandboxId ?? '';
+  const busyId = busy.session.sandboxId ?? '';
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const stop = test.provider.stop.bind(test.provider);
+  test.provider.stop = async (id: string) => {
+    if (id === idleId) await gate;
+    return stop(id);
+  };
+  try {
+    // The engage's own pass suspends the idle sandbox, whose stop hangs, and
+    // leaves the busy one its grace period.
+    expect((await engage()).status).toBe(200);
+    await sleeping(idleId);
+    expect((await sandbox(busyId)).status).toBe('running');
+    // The busy turn ends: a later pass suspends it though the first stop hangs.
+    await busy.runner.emit(busy.session.id, busy.seq, [
+      {
+        type: 'turn.completed',
+        payload: { turnId: 'late-turn', stopReason: 'cancelled', usage: null },
+      },
+    ]);
+    await waitFor(
+      async () => ((await sandbox(busyId)).status === 'sleeping' ? true : undefined),
+      'busy sandbox suspended while the idle stop hangs',
+      15_000,
+    );
+  } finally {
+    release();
+    test.provider.stop = stop;
+  }
 });
