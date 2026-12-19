@@ -1,6 +1,11 @@
 import { useMatches, useNavigate } from '@tanstack/react-router';
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
-import { fileDocumentRoute, issueDocumentRoute, pullDocumentRoute } from '../routes';
+import {
+  diffDocumentRoute,
+  fileDocumentRoute,
+  issueDocumentRoute,
+  pullDocumentRoute,
+} from '../routes';
 import { documentFromKey, documentKey, documentLocation, type DocumentRef } from './document-ref';
 
 /** `sessionStorage` key of the open documents of every session of the tab. */
@@ -126,6 +131,10 @@ export function useActiveDocument(): DocumentRef | null {
           const path = params._splat ?? '';
           if (path === '') return null;
           return `${String(search.line ?? '')}\u0000file:${path}`;
+        }
+        if (match.routeId === diffDocumentRoute.id) {
+          const path = (match.params as { _splat?: string })._splat ?? '';
+          return `\u0000diff:${path === '' ? '.' : path}`;
         }
         if (match.routeId === pullDocumentRoute.id) {
           return `\u0000pull:${(match.params as { number?: string }).number ?? ''}`;

@@ -40,6 +40,16 @@ export const fileDocumentRoute = createRoute({
   },
 });
 
+/**
+ * `/sessions/$sessionId/changes/$`: the workspace's changes in the center
+ * pane (a turn's "Review"), opened on one file when the splat is its
+ * workspace path.
+ */
+export const diffDocumentRoute = createRoute({
+  getParentRoute: () => sessionPageRoute,
+  path: 'changes/$',
+});
+
 /** `/sessions/$sessionId/pull/$number`: the session's pull request in the center pane. */
 export const pullDocumentRoute = createRoute({
   getParentRoute: () => sessionPageRoute,
@@ -58,6 +68,7 @@ export const issueDocumentRoute = createRoute({
 /** The session page with its document routes. */
 export const sessionRoute = sessionPageRoute.addChildren([
   fileDocumentRoute,
+  diffDocumentRoute,
   pullDocumentRoute,
   issueDocumentRoute,
 ]);

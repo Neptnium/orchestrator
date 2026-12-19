@@ -23,6 +23,7 @@ import { PermissionCard } from './PermissionCard';
 import { PlanCard } from './PlanCard';
 import { ToolCallLine } from './ToolCallLine';
 import { ToolGroup } from './ToolGroup';
+import type { OpenTurnDiff } from './review-target';
 import { UserBubble, type PromptSender } from './UserBubble';
 
 /** Token counts with thousands separators ("18,420"). */
@@ -321,8 +322,8 @@ export interface TimelineRowProps {
   expanded?: boolean;
   /** For a turn head: shows or hides the steps of a turn. */
   onToggleTurn?: (turnId: string) => void;
-  /** For a files card: opens the Review panel, or null when there is none. */
-  onReview?: (() => void) | null;
+  /** For a files card: opens its diff in the center pane, or null when the workspace cannot be read. */
+  onReview?: OpenTurnDiff | null;
 }
 
 /**

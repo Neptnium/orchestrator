@@ -7,7 +7,9 @@ import type {
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import { DropdownTrigger } from '../../../../ui/DropdownTrigger';
 import { Icon } from '../../../../ui/Icon';
+import { Menu, type MenuItem } from '../../../../ui/Menu';
 import { Button } from '../../../../ui/Button';
 import { useShellLayout } from '../../../../shell/layout';
 import { IconButton } from '../../../../ui/IconButton';
@@ -31,8 +33,6 @@ import { retryWorkspaceRequest, workspaceKeys } from './queries';
 
 type Change = WorkspaceChanges['files'][number];
 type ReviewProps = { sessionId: string; readable: boolean; filter: string };
-const selectClass =
-  'h-8 min-w-0 max-w-full rounded-md border border-line bg-surface px-2 text-ui text-ink mobile:min-h-10';
 const statusLabels = {
   added: ['A', 'Added', 'text-green'],
   modified: ['M', 'Modified', 'text-orange'],
@@ -101,7 +101,7 @@ function ReviewScope({
         section.scrollIntoView({ block: 'start' });
     }
   }, [reviewTarget, open]);
-  const picker = useRef<HTMLSelectElement>(null);
+  const picker = useRef<HTMLButtonElement | null>(null);
   const scopeGeneration = useRef(0);
   // A comparison switched by a target makes a refresh still in flight stale.
   useEffect(() => {
@@ -219,6 +219,16 @@ function ReviewScope({
     onSend: setSendTarget,
   };
 
+  // The scope menu: the two workspace comparisons, then each known commit or range.
+  const scopeItems: MenuItem<string>[] = [
+    { value: 'uncommitted', label: 'Uncommitted' },
+    { value: 'branch', label: 'Branch' },
+    ...(chosen !== scope.scope && !revisions.has(chosen)
+      ? [{ value: chosen, label: chosen.slice(0, 7), description: 'Commit' }]
+      : []),
+    ...[...revisions].map(([value, { label }]) => ({ value, label, description: 'Commit' })),
+  ];
+  const scopeLabel = scopeItems.find(({ value }) => value === chosen)?.label ?? chosen.slice(0, 7);
   return (
     <>
       {sendTarget !== undefined && (
@@ -238,13 +248,12 @@ function ReviewScope({
         />
       )}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface px-2 py-1.5">
-        <select
-          ref={picker}
-          className={selectClass}
-          aria-label="Change scope"
+        <Menu<string>
+          label="Change scope"
+          items={scopeItems}
           value={chosen}
-          onChange={(event) => {
-            const value = event.currentTarget.value;
+          className="min-w-[220px]"
+          onSelect={(value) => {
             scopeGeneration.current++;
             setOpen(undefined);
             setShown(undefined);
@@ -255,22 +264,20 @@ function ReviewScope({
                 : (revisions.get(value)?.comparison ?? scope),
             );
           }}
-        >
-          <option value="uncommitted">Uncommitted</option>
-          <option value="branch">Branch</option>
-          {chosen !== scope.scope && !revisions.has(chosen) && (
-            <option value={chosen}>{chosen.slice(0, 7)}</option>
+          renderTrigger={({ ref, ...props }) => (
+            <DropdownTrigger
+              {...props}
+              ref={(node) => {
+                ref.current = node;
+                picker.current = node;
+              }}
+              aria-label={`Change scope: ${scopeLabel}`}
+              className="h-8 min-w-0 max-w-full mobile:h-10"
+            >
+              <span className="clip">{scopeLabel}</span>
+            </DropdownTrigger>
           )}
-          {revisions.size > 0 && (
-            <optgroup label="Commits">
-              {[...revisions].map(([key, { label }]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </select>
+        />
         {displayed !== undefined && (
           <span className="ml-auto text-[12px] text-ink-3" role="status">
             {progress} of {displayed.files.length} viewed
@@ -507,6 +514,7 @@ export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
   const choices =
     repositories.data ?? (repositories.isError ? discussion.data?.repositories : undefined);
   const repository = selected ?? choices?.[0]?.id;
+  const repositoryName = choices?.find(({ id }) => id === repository)?.name ?? repository ?? '';
   if (repository === undefined) {
     if (repositories.isError) {
       return (
@@ -527,20 +535,22 @@ export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
     <>
       {(choices?.length ?? 0) > 1 && (
         <div className="border-b border-line bg-surface px-2 py-1.5">
-          <select
-            className={selectClass}
-            aria-label="Repository"
+          <Menu<string>
+            label="Repository"
+            items={choices?.map(({ id, name }) => ({ value: id, label: name })) ?? []}
             value={repository}
-            onChange={(event) => {
-              setSelected(event.currentTarget.value);
-            }}
-          >
-            {choices?.map(({ id, name }) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
+            className="min-w-[220px]"
+            onSelect={setSelected}
+            renderTrigger={(props) => (
+              <DropdownTrigger
+                {...props}
+                aria-label={`Repository: ${repositoryName}`}
+                className="h-8 min-w-0 max-w-full mobile:h-10"
+              >
+                <span className="clip">{repositoryName}</span>
+              </DropdownTrigger>
+            )}
+          />
         </div>
       )}
       {discussion.isError && (

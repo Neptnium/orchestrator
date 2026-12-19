@@ -1,13 +1,14 @@
 import type { SidePanelTab } from '../../../../shell/extensions';
-import { REVIEW_TAB_ID } from '../../timeline/review-target';
 import { ReviewTab } from './ReviewTab';
 import { useReviewBadge } from './use-review-badge';
+
+/** Id of the side panel's Review tab. */
+export const REVIEW_TAB_ID = 'review';
 
 /**
  * The Review tab of the session side panel, as registered with the shell
  * (`src/app/registry.ts`): the review switch (check-circle icon) with the
- * count of comments waiting to be sent, and the panel's sections. Its id is
- * the one the chat's "Review" links open (`timeline/review-target.ts`).
+ * count of comments waiting to be sent, and the panel's sections.
  */
 export const reviewPanelTab: SidePanelTab = {
   id: REVIEW_TAB_ID,

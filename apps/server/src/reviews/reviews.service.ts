@@ -83,6 +83,24 @@ function defaultReviewer(session: Pick<SessionRow, 'driver'>): ReviewerAgent {
   return { driver: session.driver as ReviewerAgent['driver'], model: null, effort: null };
 }
 
+/**
+ * Whether a project's stored settings name a reviewer agent. The settings
+ * schema fills an unset role with the legacy fallback (the fake driver), so
+ * the stored JSON is read before that default applies.
+ *
+ * @param settings - The project's stored settings.
+ * @returns True when `agents.reviewer` was set.
+ */
+function choseReviewer(settings: unknown): boolean {
+  if (typeof settings !== 'object' || settings === null) return false;
+  const agents = (settings as { agents?: unknown }).agents;
+  return (
+    typeof agents === 'object' &&
+    agents !== null &&
+    (agents as { reviewer?: unknown }).reviewer !== undefined
+  );
+}
+
 type Creation = Awaited<ReturnType<SessionsService['createIn']>>;
 type ReviewDecision =
   { code: ReviewErrorCode } | BudgetRefusal | { run: ReviewRow; created: Creation | null };
@@ -669,6 +687,8 @@ export class ReviewsService {
     if (projectId === null) return defaultReviewer(fallback);
     const query = tx.selectFrom('projects').select('settings').where('id', '=', projectId);
     const project = await (lock ? query.forShare() : query).executeTakeFirstOrThrow();
+    // A project that never chose a reviewer reviews with the session's own driver.
+    if (!choseReviewer(project.settings)) return defaultReviewer(fallback);
     const { driver, model, effort } = projectSettingsOf(project).agents.reviewer;
     return { driver, model, effort };
   }

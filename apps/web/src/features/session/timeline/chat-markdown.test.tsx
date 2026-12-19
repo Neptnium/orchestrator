@@ -64,6 +64,22 @@ describe('chat Markdown', () => {
     }
   });
 
+  it('leaves bare file names as text and keeps real web links (QA3)', () => {
+    const text =
+      'Edit README.md, src/app.ts and docs/guide.md; see https://example.com/a, www.example.com or me@example.com.';
+    for (const ui of [
+      <UserBubble key="user" text={text} />,
+      <AgentText key="agent" text={text} />,
+    ]) {
+      const { container } = render(ui);
+      expect(
+        Array.from(container.querySelectorAll('a'), (link) => link.getAttribute('href')),
+      ).toEqual(['https://example.com/a', 'http://www.example.com', 'mailto:me@example.com']);
+      expect(container.textContent).toContain('Edit README.md, src/app.ts and docs/guide.md;');
+      cleanup();
+    }
+  });
+
   it('shows raw markup as text and drops javascript, data and relative link destinations', () => {
     const img = '<img src=x onerror=alert(1)>';
     const script = '<script>alert(1)</script>';

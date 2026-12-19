@@ -93,6 +93,20 @@ export default [
     order: 60,
     shots: [
       ...changesShots(false),
+      // A turn's diff in the center pane (the files card's Review, a file row), and on phones.
+      {
+        name: 'turn-diff',
+        route: `${fixtureSessionPath('sleigh-bus')}/changes/src/dispatch.ts`,
+        fullPage: false,
+        waitFor: '[aria-label="Unified diff for src/dispatch.ts"]',
+      },
+      {
+        name: 'turn-changes',
+        route: `${fixtureSessionPath('sleigh-bus')}/changes`,
+        viewports: ['desktop'],
+        fullPage: false,
+        waitFor: 'section[aria-label="Changes"] button[aria-label^="Change scope"]',
+      },
       // Files tab (desktop): the tree as in the mockup, previews, long names, empty and error states.
       {
         name: 'worker-files',

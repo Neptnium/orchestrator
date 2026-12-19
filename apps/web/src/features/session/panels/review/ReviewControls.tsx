@@ -67,33 +67,42 @@ function ReviewerRow({ sessionId, reviewer }: ReviewerRowProps) {
   const [key, choose] = useReviewerChoice(sessionId);
   const choices = reviewerChoices(reviewer, drivers);
   const chosen = choices.find((choice) => choice.key === key) ?? choices[0];
+  const { unavailable } = choices[0];
   return (
-    <div className={ROW}>
-      <span className="text-ui text-ink">Reviewer</span>
-      <Menu
-        label="Reviewer"
-        value={chosen.key}
-        items={choices.map((choice) => ({
-          value: choice.key,
-          label: choice.label,
-          description: choice.description,
-          leading: <AgentBadge agent={choice.driver} decorative />,
-        }))}
-        onSelect={choose}
-        placement="bottom-end"
-        className="min-w-[260px]"
-        renderTrigger={(trigger) => (
-          <DropdownTrigger
-            {...trigger}
-            aria-label={`Reviewer: ${chosen.label}`}
-            leading={<AgentBadge agent={chosen.driver} />}
-            className="ml-auto max-w-[240px] mobile:h-10"
-          >
-            <span className="clip">{chosen.label}</span>
-          </DropdownTrigger>
-        )}
-      />
-    </div>
+    <>
+      <div className={ROW}>
+        <span className="text-ui text-ink">Reviewer</span>
+        <Menu
+          label="Reviewer"
+          value={chosen.key}
+          items={choices.map((choice) => ({
+            value: choice.key,
+            label: choice.label,
+            description: choice.description,
+            leading: <AgentBadge agent={choice.driver} decorative />,
+          }))}
+          onSelect={choose}
+          placement="bottom-end"
+          className="min-w-[260px]"
+          renderTrigger={(trigger) => (
+            <DropdownTrigger
+              {...trigger}
+              aria-label={`Reviewer: ${chosen.label}`}
+              leading={<AgentBadge agent={chosen.driver} />}
+              className="ml-auto max-w-[240px] mobile:h-10"
+            >
+              <span className="clip">{chosen.label}</span>
+            </DropdownTrigger>
+          )}
+        />
+      </div>
+      {unavailable !== null && (
+        <p className="m-0 pb-2 text-secondary text-ink-3">
+          {`${unavailable.driver} is not connected, so the default reviewer is ${unavailable.instead}.`}
+          {unavailable.reason !== null && ` ${unavailable.reason.replace(/\.$/, '')}.`}
+        </p>
+      )}
+    </>
   );
 }
 

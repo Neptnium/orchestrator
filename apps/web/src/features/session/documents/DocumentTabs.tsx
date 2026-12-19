@@ -54,7 +54,11 @@ export function IssueGlyph({ size = 14, className }: { size?: number; className?
 export function DocumentIcon({ doc }: { doc: DocumentRef }): ReactNode {
   if (doc.kind === 'issue') return <IssueGlyph />;
   return (
-    <Icon name={doc.kind === 'pull' ? 'pull-request' : 'file'} size={14} className="flex-none" />
+    <Icon
+      name={doc.kind === 'pull' ? 'pull-request' : doc.kind === 'diff' ? 'review' : 'file'}
+      size={14}
+      className="flex-none"
+    />
   );
 }
 

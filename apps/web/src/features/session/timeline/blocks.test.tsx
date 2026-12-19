@@ -587,7 +587,17 @@ describe('ChatTimeline', () => {
     expect(text).toContain('Ran ls');
     expect(text).toContain('Tout est prêt.');
     expect(text).not.toContain('Worked for');
+    // The agent's last message is still streaming: it is writing, not thinking (QA3).
+    expect(text).toContain('Writing');
+    expect(text).not.toContain('Thinking');
+  });
+
+  it('says Thinking while the running turn is between messages', () => {
+    chat(opening.slice(0, 6));
+    const text = document.body.textContent;
+    expect(text).toContain('Ran ls');
     expect(text).toContain('Thinking');
+    expect(text).not.toContain('Writing');
   });
 
   it('folds a completed turn under "Worked for", keeping its last message and files', () => {

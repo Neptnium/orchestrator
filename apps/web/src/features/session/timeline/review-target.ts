@@ -1,28 +1,30 @@
+import type { WorkspacePath } from '@app/protocol';
+import { useParams } from '@tanstack/react-router';
 import { useMemo } from 'react';
-import { useShellExtensions } from '../../../shell/extensions';
-import { useShellLayout } from '../../../shell/layout';
+import { useSessionAccess } from '../../../lib/session-access';
+import { useDocumentNavigation } from '../documents/open-documents';
 
-/** Id of the side panel tab the files card's "Review" link opens. */
-export const REVIEW_TAB_ID = 'review';
+/** Opens the workspace's changes, or one file's diff, in the session's center pane. */
+export type OpenTurnDiff = (path?: WorkspacePath) => void;
 
 /**
- * Where the files card's "Review" link leads: the Review tab of the side
- * panel, when a feature registered one (`sidePanelTabs` in
- * `app/registry.ts`). Without it the card shows no link.
+ * Where the files card leads: its "Review" opens the workspace's changes in
+ * the session's center pane, like a file or a pull request; a file row opens
+ * that file's diff there. Each is a history entry with its own URL
+ * (`/sessions/:id/changes/*`), so Back and deep links work.
  *
- * @returns A function opening the Review tab (in the inline panel, or the
- *   sheet when the panel does not fit), or null when there is none.
+ * @returns The opener, or null outside a session page or when the viewer
+ *   may not read the workspace (the card then shows no link).
  */
-export function useReviewTarget(): (() => void) | null {
-  const { sidePanelTabs } = useShellExtensions();
-  const { panelInline, setPanelOpen, setSheetOpen, setPanelTab } = useShellLayout();
-  const exists = sidePanelTabs.some((tab) => tab.id === REVIEW_TAB_ID);
+export function useReviewTarget(): OpenTurnDiff | null {
+  const sessionId = useParams({ strict: false, select: (params) => params.sessionId });
+  const access = useSessionAccess();
+  const readable = access('session.workspace.read') === null;
+  const { open } = useDocumentNavigation(sessionId ?? '');
   return useMemo(() => {
-    if (!exists) return null;
-    return () => {
-      setPanelTab(REVIEW_TAB_ID);
-      if (panelInline) setPanelOpen(true);
-      else setSheetOpen(true);
+    if (sessionId === undefined || !readable) return null;
+    return (path?: WorkspacePath) => {
+      open({ kind: 'diff', path: path ?? null });
     };
-  }, [exists, panelInline, setPanelOpen, setSheetOpen, setPanelTab]);
+  }, [open, readable, sessionId]);
 }

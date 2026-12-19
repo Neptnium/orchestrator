@@ -14,6 +14,7 @@ import { useNow } from '../../../lib/use-now';
 import { cx } from '../../../ui/cx';
 import { ThinkingIndicator } from '../../../ui/ThinkingIndicator';
 import type { Timeline, TimelineItem } from './items';
+import type { OpenTurnDiff } from './review-target';
 import { TimelineAnnouncements, type TimelineAnnouncementsProps } from './TimelineAnnouncements';
 import { TimelineRow } from './TimelineRow';
 import { isEmptyItem, isTurnStep, turnFolds, type TurnFold } from './turn-fold';
@@ -26,20 +27,32 @@ export interface QueuedPrompt {
   text: string;
 }
 
+/** What a running turn is doing, as its indicator says it. */
+type TurnState = 'waiting' | 'writing' | 'thinking';
+
+/** The indicator's text for each {@link TurnState}. */
+const TURN_STATE_LABELS: Record<TurnState, string> = {
+  waiting: 'Waiting for your answer',
+  writing: 'Writing',
+  thinking: 'Thinking',
+};
+
 /**
- * Thinking indicator of a running turn, with the time since the turn
- * started. The elapsed time sits outside the indicator's live region so
- * screen readers do not hear it every second.
+ * Activity indicator of a running turn, with the time since the turn
+ * started: "Writing" while the agent's message streams, "Waiting for your
+ * answer" on a pending request, "Thinking" otherwise. The elapsed time sits
+ * outside the indicator's live region so screen readers do not hear it every
+ * second.
  *
- * @param props - Whether the agent waits for a permission answer, and when the turn started.
+ * @param props - What the turn is doing, and when it started.
  * @returns The indicator.
  */
-function TurnActivity({ waiting, startedAt }: { waiting: boolean; startedAt: string | null }) {
+function TurnActivity({ state, startedAt }: { state: TurnState; startedAt: string | null }) {
   const now = useNow();
   const started = startedAt === null ? Number.NaN : Date.parse(startedAt);
   return (
     <div className="flex items-center gap-2.5">
-      <ThinkingIndicator label={waiting ? 'Waiting for your answer' : 'Thinking'} />
+      <ThinkingIndicator label={TURN_STATE_LABELS[state]} />
       {!Number.isNaN(started) && (
         <span aria-hidden="true" className="num text-[15px] text-ink-3">
           · {formatDuration(now - started)}
@@ -47,6 +60,18 @@ function TurnActivity({ waiting, startedAt }: { waiting: boolean; startedAt: str
       )}
     </div>
   );
+}
+
+/**
+ * What a running turn is doing.
+ *
+ * @param waiting - Whether a permission or resource request waits for the user.
+ * @param last - The timeline's last item.
+ * @returns Waiting first, writing while the agent's message streams, else thinking.
+ */
+function turnState(waiting: boolean, last: TimelineItem | undefined): TurnState {
+  if (waiting) return 'waiting';
+  return last?.kind === 'assistant-message' && last.streaming ? 'writing' : 'thinking';
 }
 
 /**
@@ -152,8 +177,8 @@ export interface ChatTimelineProps {
   canDecideMergeRequests?: boolean;
   /** Live stream context, supplied by the session page to skip announcements during replay. */
   live?: Omit<TimelineAnnouncementsProps, 'items'>;
-  /** Opens the Review panel from a files card; null (or absent) when there is none. */
-  onReview?: (() => void) | null;
+  /** Opens a files card's diff in the center pane; null (or absent) when the workspace cannot be read. */
+  onReview?: OpenTurnDiff | null;
   /** Opens a file referenced by a message, when the workspace is available. */
   onOpenFile?: OpenWorkspaceFile | null;
 }
@@ -284,10 +309,11 @@ export function ChatTimeline({
           {timeline.activeTurnId !== null && (
             <li className="min-w-0 pt-1">
               <TurnActivity
-                waiting={
+                state={turnState(
                   status === 'waiting_permission' ||
-                  resourceRequests.some(({ state }) => state === 'pending')
-                }
+                    resourceRequests.some(({ state }) => state === 'pending'),
+                  timeline.items.at(-1),
+                )}
                 startedAt={timeline.activeTurnStartedAt}
               />
             </li>
