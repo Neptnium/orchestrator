@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, Patch, Put, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Inject, Param, Patch, Put, Req } from '@nestjs/common';
 import {
   IdSchema,
   OrganizationAgentInstructionsSchema,
@@ -12,12 +12,14 @@ import {
   type OrganizationMember,
   type OrganizationMemberList,
   type OrganizationSummary,
+  type RemoveMemberResult,
 } from '@app/protocol';
 import type { Request } from 'express';
 import { userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
-import { CurrentUser } from '../auth/auth.guard.js';
+import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { SessionsService } from '../sessions/sessions.service.js';
 import { OrganizationsService } from './organizations.service.js';
 
 /** Organization and membership management. */
@@ -26,6 +28,7 @@ export class OrganizationsController {
   constructor(
     @Inject(OrganizationsService) private readonly organizations: OrganizationsService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(SessionsService) private readonly sessions: SessionsService,
   ) {}
 
   /**
@@ -152,6 +155,35 @@ export class OrganizationsController {
     @Param('userId') userId: string,
   ): Promise<MemberDetail> {
     return this.organizations.member(user, id, userId);
+  }
+
+  /**
+   * Removes a member from the organization (deactivates the account).
+   *
+   * @param user - Authenticated caller.
+   * @param id - Organization id.
+   * @param userId - Member account id.
+   * @param request - HTTP request for audit attribution.
+   * @returns What the removal did.
+   */
+  @Delete('organizations/:id/members/:userId')
+  @BodylessMutation()
+  removeMember(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('userId') userId: string,
+    @Req() request: Request,
+  ): Promise<RemoveMemberResult> {
+    return this.audit.audited(
+      {
+        action: 'organization.member_remove',
+        actor: userActor(user),
+        target: { kind: 'user', id: IdSchema.safeParse(userId).data ?? null },
+        origin: this.audit.origin(request),
+        organizationId: IdSchema.safeParse(id).data ?? null,
+      },
+      () => this.organizations.removeMember(user, id, userId, this.sessions),
+    );
   }
 
   /**

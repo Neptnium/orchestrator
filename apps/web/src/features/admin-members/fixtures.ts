@@ -239,6 +239,34 @@ export default {
   ],
   routes: [
     {
+      method: 'DELETE',
+      path: organizationPath('/members/([^/]+)'),
+      respond: (_request, options, match) => {
+        const roster =
+          options.organizationMembers ?? sampleMembers(options.organizationAccount ?? account);
+        return roster.some((person) => person.userId === match[2])
+          ? json(200, {
+              stoppedSessions: 0,
+              transferredProjects: [],
+              newOwnerId: null,
+              removedTeams: 0,
+              revokedInvitations: 0,
+            })
+          : organizationFailure('not_found');
+      },
+      update: (response, request, options) => {
+        if (response.status >= 300) return {};
+        const userId = request.pathname.split('/').at(-1);
+        const roster =
+          options.organizationMembers ?? sampleMembers(options.organizationAccount ?? account);
+        return {
+          organizationMembers: roster.map((person) =>
+            person.userId === userId ? { ...person, disabled: true, teams: [] } : person,
+          ),
+        };
+      },
+    },
+    {
       method: 'GET',
       path: organizationPath('/directory-status'),
       respond: (_request, options) =>

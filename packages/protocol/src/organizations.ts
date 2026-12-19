@@ -350,6 +350,32 @@ export const UpdateMemberRequestSchema = z.object({
 /** Body of `PATCH /api/organizations/:id/members/:userId`. */
 export type UpdateMemberRequest = z.infer<typeof UpdateMemberRequestSchema>;
 
+/**
+ * Schema of the answer of `DELETE /api/organizations/:id/members/:userId`:
+ * what the removal did.
+ *
+ * @remarks
+ * The organization has one membership per account, so removing a member
+ * deactivates the account like SCIM deprovisioning: sign-in sessions and
+ * personal API tokens end, running sessions stop, source-control tokens
+ * are revoked. The member's team memberships, direct project and session
+ * grants, and the pending invitations they sent are removed. Projects they
+ * own move to the caller (to the longest-standing other owner when members
+ * remove themselves). Sessions, projects and personal agent accounts are
+ * kept.
+ */
+export const RemoveMemberResultSchema = z.object({
+  stoppedSessions: z.number().int().nonnegative(),
+  transferredProjects: z.array(z.object({ id: IdSchema, name: z.string() })),
+  /** Account that now owns the transferred projects, or null when none moved. */
+  newOwnerId: IdSchema.nullable(),
+  removedTeams: z.number().int().nonnegative(),
+  revokedInvitations: z.number().int().nonnegative(),
+});
+
+/** Answer of `DELETE /api/organizations/:id/members/:userId`. */
+export type RemoveMemberResult = z.infer<typeof RemoveMemberResultSchema>;
+
 /** The most rows of each list in {@link MemberDetailSchema}. */
 export const MEMBER_DETAIL_LIMIT = 20;
 
@@ -1016,6 +1042,7 @@ export const ORGANIZATION_ERROR_CODES = [
   'invitation_email_mismatch',
   'grant_exists',
   'limit_reached',
+  'instance_admin_member',
 ] as const;
 
 /** Schema of an organization error code. */
@@ -1039,6 +1066,7 @@ export const ORGANIZATION_ERROR_HTTP_STATUS: Readonly<Record<OrganizationErrorCo
   invitation_email_mismatch: 403,
   grant_exists: 409,
   limit_reached: 409,
+  instance_admin_member: 409,
 };
 
 /*
@@ -1670,6 +1698,23 @@ export function mayChangeRole(
   if (!isAllowed(actor, 'members.manage')) return false;
   if (actor.instanceAdmin || actor.role === 'owner') return true;
   return from !== 'owner' && to !== 'owner';
+}
+
+/**
+ * Tells whether an actor may remove a member from the organization
+ * (`DELETE /api/organizations/:id/members/:userId`).
+ *
+ * @remarks
+ * Needs `members.manage`. Only an owner or an instance administrator may
+ * remove an owner. The server also refuses the last owner (`last_owner`)
+ * and an instance administrator's account (`instance_admin_member`).
+ *
+ * @param actor - The caller's role and instance privilege.
+ * @param role - The member's role.
+ * @returns Whether the removal is allowed by role.
+ */
+export function mayRemoveMember(actor: AuthorizationActor, role: OrganizationRole): boolean {
+  return mayChangeRole(actor, role, null);
 }
 
 /**
@@ -2391,6 +2436,13 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('PATCH', '/api/organizations/:id/members/:userId', 'organization', 'members.manage', 'new'),
   route('GET', '/api/organizations/:id/members/:userId', 'organization', 'audit_log.read', 'new'),
   route(
+    'DELETE',
+    '/api/organizations/:id/members/:userId',
+    'organization',
+    'members.manage',
+    'new',
+  ),
+  route(
     'GET',
     '/api/organizations/:id/directory-status',
     'organization',
@@ -2526,7 +2578,7 @@ export function organizationPath(organizationId: string): string {
 }
 
 /**
- * Path of the organization's members (`GET`), or of one member (`PATCH`) when `userId` is given.
+ * Path of the organization's members (`GET`), or of one member (`GET`, `PATCH`, `DELETE`) when `userId` is given.
  *
  * @param organizationId - Organization id.
  * @param userId - Member's account id, for one member.

@@ -37,7 +37,7 @@ export function InviteDialog({
       onClose={onClose}
       dismissible={!pending}
       title={draft?.email === undefined ? 'Invite people' : `Resend invitation to ${draft.email}`}
-      className="w-[min(560px,100%-32px)]"
+      className="w-[min(560px,100%)]!"
     >
       {draft !== null && (
         <div className="flex flex-col gap-3 [&_form]:border-0 [&_form]:bg-transparent [&_form]:p-0 [&_section]:border-0 [&_section]:bg-transparent [&_section]:p-0">
