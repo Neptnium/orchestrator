@@ -44,10 +44,16 @@ const nightly = schedule('Nightly triage');
 const previewPath = '/api/automations/preview';
 const createPath = `/api/projects/${project.id}/automations`;
 
-function openEditor() {
+function openMenu() {
   const trigger = button('New automation');
   trigger.focus();
   click(trigger);
+  return trigger;
+}
+
+function openEditor() {
+  const trigger = openMenu();
+  click(named('[role="menuitem"]', 'Blank automation') as HTMLElement);
   return trigger;
 }
 
@@ -411,6 +417,28 @@ describe('Automations', () => {
     });
     expect((await waitFor(() => button('New automation'))).disabled).toBe(true);
     expect(hasText('limit of 20 automations')).toBe(true);
+  });
+});
+
+describe('Pages without a project', () => {
+  it.each([
+    ['/automations', 'Create a project to use automations.'],
+    ['/artifacts', 'Create a project to use artifacts.'],
+  ])('%s offers "New project", which opens the create-project dialog', async (route, text) => {
+    await renderApp({
+      route,
+      respond: ({ pathname, method }) =>
+        pathname === '/api/projects' && method === 'GET' ? json(200, []) : undefined,
+    });
+    await waitFor(() => hasText(text));
+    const create = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('main button');
+      return found?.textContent.trim() === 'New project' ? found : null;
+    });
+    create.focus();
+    click(create);
+    const dialog = await waitFor(() => queryByRole('dialog'));
+    expect(dialog.textContent).toContain('New project');
   });
 });
 

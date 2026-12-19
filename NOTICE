@@ -14,3 +14,21 @@ https://github.com/OrchestratorInc/agent-orchestrator/tree/0f10e47ad2fc0d7409067
 - Aider: aider.svg
 
 The glyphs render in one color. The OpenCode inset is transparent.
+
+Automation starters adapted from agent-orchestrator
+Copyright 2026 Untrivial
+Licensed under the Apache License, Version 2.0. See
+apps/web/src/assets/agents/LICENSE-agent-orchestrator.txt.
+
+Source: https://github.com/OrchestratorInc/agent-orchestrator
+
+- apps/web/src/features/automations/starters.ts: the idea of bundled,
+  editable starter prompts with a default schedule, and the wording of the
+  daily pull request, issue triage and weekly release notes prompts, rewritten
+  for this product (from frontend/src/renderer/lib/automation-templates.ts).
+- apps/web/src/features/automations/StarterPicker.tsx: the layout of the
+  starter tiles and of the "New automation" menu, reimplemented with this
+  product's components and tokens (from
+  frontend/src/renderer/components/AutomationsView.tsx).
+
+No product name, mascot or brand mark of that project is used.

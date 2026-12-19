@@ -1,5 +1,7 @@
 import type { Project } from '@app/protocol';
 import { useState, type ReactNode } from 'react';
+import { useOrganizationAccess } from '../organizations/access';
+import { openCreateProject } from '../projects/project-dialogs';
 import { useProjects } from '../projects/queries';
 import { errorMessage } from '../../lib/http';
 import { ContentPanel } from '../../shell/ContentPanel';
@@ -23,6 +25,7 @@ export function PageLayout({
   children: (project: Project) => ReactNode;
 }) {
   const query = useProjects();
+  const createReason = useOrganizationAccess(undefined)('project.create');
   const [selected, setSelected] = useState<string>();
   const projects = query.data ?? [];
   const project =
@@ -42,9 +45,22 @@ export function PageLayout({
             <LoadError error={query.error} feature={title} retry={() => void query.refetch()} />
           )}
           {query.isSuccess && project === undefined && (
-            <p className="text-secondary text-ink-3">
-              Create a project to use {title.toLowerCase()}.
-            </p>
+            <div className="flex flex-col items-start gap-3">
+              <p className="text-secondary text-ink-3">
+                Create a project to use {title.toLowerCase()}.
+              </p>
+              <Button
+                variant="primary"
+                icon="plus"
+                disabled={createReason !== null}
+                title={createReason ?? undefined}
+                aria-haspopup="dialog"
+                className="mobile:min-h-10"
+                onClick={openCreateProject}
+              >
+                New project
+              </Button>
+            </div>
           )}
           {project !== undefined && (
             <>
