@@ -6,7 +6,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import type { Tx } from '../db/database.js';
-import { documentsInScope } from './context-store.js';
+import { documentIndexInScope } from './context-store.js';
 
 /** Documents read for the index: more than its budget can list. */
 const INDEX_CANDIDATES = 300;
@@ -41,7 +41,7 @@ export async function appendOrganizationContext(
     .where('sessions.id', '=', sessionId)
     .executeTakeFirst();
   if (session === undefined) return captured;
-  const documents = await documentsInScope(tx, session.organization_id, session.project_id)
+  const documents = await documentIndexInScope(tx, session.organization_id, session.project_id)
     .limit(INDEX_CANDIDATES)
     .execute();
   const block = renderContextBlock(

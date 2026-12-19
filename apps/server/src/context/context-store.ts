@@ -94,6 +94,33 @@ export function documentsInScope(db: DbOrTx, organizationId: string, projectId: 
 }
 
 /**
+ * The documents a new session's index lists, in the order of
+ * {@link documentsInScope}, with the body of "always include" documents
+ * only (an empty body for the others, which the index never prints).
+ *
+ * @param db - Connection or transaction.
+ * @param organizationId - The project's organization.
+ * @param projectId - Project.
+ * @returns The query.
+ */
+export function documentIndexInScope(db: DbOrTx, organizationId: string, projectId: string) {
+  return db
+    .selectFrom('context_documents as document')
+    .select([
+      'document.id',
+      'document.title',
+      'document.tags',
+      'document.always_include',
+      sql<string>`case when document.always_include then document.body else '' end`.as('body'),
+    ])
+    .where('document.organization_id', '=', organizationId)
+    .where(inProjectScope(projectId))
+    .orderBy('document.always_include', 'desc')
+    .orderBy('document.updated_at', 'desc')
+    .orderBy('document.id');
+}
+
+/**
  * Records an agent read and prunes the document's old reads.
  *
  * @param db - Connection or transaction.

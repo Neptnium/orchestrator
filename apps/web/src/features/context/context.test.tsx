@@ -199,3 +199,34 @@ describe('Context page', () => {
     await waitFor(() => hasText('Service temporarily unavailable'));
   });
 });
+
+describe('review round 1', () => {
+  it('saves against the version the draft was opened at, even after a refetch', async () => {
+    const original = contextDocuments[1]!;
+    let reads = 0;
+    const app = await openPage({
+      respond: (request) => {
+        if (request.method !== 'GET' || !request.pathname.endsWith(`/context/${original.id}`)) {
+          return undefined;
+        }
+        reads++;
+        return json(200, reads === 1 ? original : { ...original, version: 8 });
+      },
+    });
+    await openDocument('Architecture overview');
+    await act(async () => {
+      typeInto(field<HTMLInputElement>('Title')!, 'Architecture (draft)');
+      await settle();
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+    });
+    await waitFor(() => reads >= 2);
+    await press(document, 'Save');
+    expect(app.requests.find((request) => request.method === 'PUT')?.body).toMatchObject({
+      expectedVersion: 7,
+      document: { title: 'Architecture (draft)' },
+    });
+  });
+});

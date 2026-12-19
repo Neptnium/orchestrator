@@ -22,6 +22,7 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { secrets } from '../src/common/secrets.js';
+import { documentIndexInScope } from '../src/context/context-store.js';
 import { ApiClient } from './harness.js';
 import {
   attach,
@@ -347,5 +348,57 @@ describe('agents', () => {
     expect(context).not.toContain('Not inlined.');
     expect(context.match(/<\/organization-context>/g)).toHaveLength(1);
     expect(context).not.toContain('<!-- organization context x');
+  });
+});
+
+describe('review round 1', () => {
+  it('applies each version’s own scope to members’ history reads, not to admins', async () => {
+    const hidden = await createProject(test.api, { visibility: 'private' });
+    const created = await create({
+      title: 'Private incident notes',
+      body: 'Private body',
+      scope: { kind: 'projects', projectIds: [hidden.id] },
+    });
+    const path = contextPath(organizationId, created.id);
+    await test.api.json('PUT', path, {
+      document: input({ title: 'Public summary', body: 'Sanitized body' }),
+      expectedVersion: 1,
+    });
+    const member = await addAccount('member');
+    expect((await member.json<ContextDocument>('GET', path)).body).toBe('Sanitized body');
+    const history = await member.json<ContextVersionList>('GET', `${path}/versions`);
+    expect(history.versions.map((version) => version.title)).toEqual(['Public summary']);
+    expect((await member.request('GET', `${path}/versions/1`)).status).toBe(404);
+    const admin = await test.api.json<ContextVersionList>('GET', `${path}/versions`);
+    expect(admin.versions.map((version) => version.version)).toEqual([2, 1]);
+    expect((await test.api.json<ContextVersion>('GET', `${path}/versions/1`)).body).toBe(
+      'Private body',
+    );
+  });
+
+  it('reads no ordinary document body to build a session’s index', async () => {
+    const project = await createProject(test.api);
+    await create({ title: 'Always', body: 'Inline me', alwaysInclude: true });
+    await create({ title: 'Big', body: 'Do not load me' });
+    const rows = await documentIndexInScope(test.db, organizationId, project.id).execute();
+    expect(rows.map((row) => [row.title, row.body])).toEqual([
+      ['Always', 'Inline me'],
+      ['Big', ''],
+    ]);
+  });
+
+  it('accepts a valid 50 KB document however its JSON escapes the text', async () => {
+    const body = 'é'.repeat(25 * 1024);
+    const json = JSON.stringify(input({ body })).replace(
+      /[\u0080-￿]/g,
+      (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    );
+    expect(json.length).toBeGreaterThan(100 * 1024);
+    const response = await fetch(`${test.server.url}${contextPath(organizationId)}`, {
+      method: 'POST',
+      headers: { cookie: test.api.cookieHeader, 'content-type': 'application/json' },
+      body: json,
+    });
+    expect(response.status).toBe(201);
   });
 });

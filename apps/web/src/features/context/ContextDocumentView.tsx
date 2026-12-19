@@ -51,6 +51,8 @@ interface Draft {
   projectIds: string[];
   alwaysInclude: boolean;
   body: string;
+  /** Version the draft was opened at; a save is refused if another landed since. */
+  baseVersion: number | null;
 }
 
 const EMPTY: Draft = {
@@ -60,6 +62,7 @@ const EMPTY: Draft = {
   projectIds: [],
   alwaysInclude: false,
   body: '',
+  baseVersion: null,
 };
 
 /**
@@ -79,6 +82,7 @@ function draftOf(document: ContextDocument): Draft {
         : [],
     alwaysInclude: document.alwaysInclude,
     body: document.body,
+    baseVersion: document.version,
   };
 }
 
@@ -155,10 +159,16 @@ export function ContextDocumentView({
   const scopeLabelId = useId();
   const refresh = () => client.invalidateQueries({ queryKey: CONTEXT_QUERY_KEY });
   const save = useMutation({
-    mutationFn: (input: ContextDocumentInput) =>
-      documentId === null || query.data === undefined
+    mutationFn: ({
+      input,
+      baseVersion,
+    }: {
+      input: ContextDocumentInput;
+      baseVersion: number | null;
+    }) =>
+      documentId === null || baseVersion === null
         ? createContextDocument(organizationId, input)
-        : updateContextDocument(organizationId, documentId, input, query.data.version),
+        : updateContextDocument(organizationId, documentId, input, baseVersion),
     onSuccess: async (saved) => {
       client.setQueryData(contextDocumentQuery(organizationId, saved.id).queryKey, saved);
       setDraft(draftOf(saved));
@@ -226,7 +236,8 @@ export function ContextDocumentView({
         onSubmit={(event) => {
           event.preventDefault();
           setTouched(true);
-          if (valid.success) save.mutate(valid.data);
+          // The draft's own base version: a refetch of a newer one must not hide the conflict.
+          if (valid.success) save.mutate({ input: valid.data, baseVersion: current.baseVersion });
         }}
       >
         <TextField

@@ -50,6 +50,8 @@ interface DocumentRow {
   updated_at: Date;
   updated_by: string | null;
   updated_by_name: string | null;
+  /** The scope's projects, read in the same statement as the body. */
+  scope_project_ids: string[];
 }
 
 /** What the caller may see of the organization's projects. */
@@ -341,7 +343,11 @@ export class ContextService {
     const reader = await this.reader(this.db, user, organizationId, 'organization.context.read');
     await this.visible(this.db, organizationId, documentId, reader);
     const rows = await this.versionRows(this.db, documentId).execute();
-    return { versions: rows.map((row) => this.versionSummary(row)) };
+    return {
+      versions: rows
+        .filter((row) => this.mayReadVersion(row, reader))
+        .map((row) => this.versionSummary(row)),
+    };
   }
 
   /**
@@ -365,7 +371,9 @@ export class ContextService {
     const row = await this.versionRows(this.db, documentId)
       .where('version.version', '=', version)
       .executeTakeFirst();
-    if (row === undefined) throw new NotFoundException('No such version');
+    if (row === undefined || !this.mayReadVersion(row, reader)) {
+      throw new NotFoundException('No such version');
+    }
     return {
       ...this.versionSummary(row),
       body: row.body,
@@ -486,6 +494,13 @@ export class ContextService {
         'document.updated_at',
         'document.updated_by',
         sql<string | null>`coalesce(editor.display_name, editor.email)`.as('updated_by_name'),
+        // One statement for the body and its scope: an edit that lands between two
+        // statements cannot pair a new scope with an old body.
+        sql<string[]>`coalesce(
+          (select array_agg(scoped.project_id) from context_document_projects as scoped
+           where scoped.document_id = document.id),
+          '{}'
+        )`.as('scope_project_ids'),
       ])
       .where('document.organization_id', '=', organizationId)
       .$if(documentId !== undefined, (q) => q.where('document.id', '=', documentId ?? ''))
@@ -502,14 +517,17 @@ export class ContextService {
   ): Promise<ContextDocument[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
-    const [scopes, reads] = await Promise.all([
-      db
-        .selectFrom('context_document_projects as scoped')
-        .innerJoin('projects', 'projects.id', 'scoped.project_id')
-        .select(['scoped.document_id', 'projects.id', 'projects.name'])
-        .where('scoped.document_id', 'in', ids)
-        .orderBy('projects.name')
-        .execute(),
+    const projectIds = [...new Set(rows.flatMap((row) => row.scope_project_ids))];
+    const [names, reads] = await Promise.all([
+      // Names only, for display; visibility uses each row's own scope.
+      projectIds.length === 0
+        ? Promise.resolve([])
+        : db
+            .selectFrom('projects')
+            .select(['id', 'name'])
+            .where('id', 'in', projectIds)
+            .orderBy('name')
+            .execute(),
       db
         .selectFrom('context_document_reads')
         .select(['document_id', (eb) => eb.fn.countAll<string>().as('count')])
@@ -521,8 +539,10 @@ export class ContextService {
     const readCounts = new Map(reads.map((row) => [row.document_id, Number(row.count)]));
     const views: ContextDocument[] = [];
     for (const row of rows) {
-      const projects = scopes.filter((scope) => scope.document_id === row.id);
-      const shown = projects.filter((project) => reader.readable.has(project.id));
+      const scope = new Set(row.scope_project_ids);
+      const shown = names.filter(
+        (project) => scope.has(project.id) && reader.readable.has(project.id),
+      );
       if (row.scope_kind === 'projects' && !reader.manager && shown.length === 0) continue;
       const summary: ContextDocumentSummary = {
         id: row.id,
@@ -534,7 +554,7 @@ export class ContextService {
             : {
                 kind: 'projects',
                 projects: shown.map(({ id, name }) => ({ id, name })),
-                hiddenCount: projects.length - shown.length,
+                hiddenCount: scope.size - shown.length,
               },
         alwaysInclude: row.always_include,
         version: row.version,
@@ -673,6 +693,18 @@ export class ContextService {
       .where('document_id', '=', documentId)
       .where('version', '<=', version - CONTEXT_VERSIONS_KEPT)
       .execute();
+  }
+
+  // A member reads a version only under that version's own scope; admins read every one.
+  private mayReadVersion(
+    row: { scope_kind: 'all' | 'projects'; project_ids: string[] },
+    reader: Reader,
+  ): boolean {
+    return (
+      reader.manager ||
+      row.scope_kind === 'all' ||
+      row.project_ids.some((id) => reader.readable.has(id))
+    );
   }
 
   private versionRows(db: DbOrTx, documentId: string) {
