@@ -699,3 +699,66 @@ it("records the driver's default model when the session has none", async () => {
   const report = await insights({ projectId: project.id });
   expect(report.models.map(({ model }) => model)).toEqual(['fake-default']);
 });
+
+it("takes the model from the completing session's own report, not a shared catalog", async () => {
+  const project = await createProject(test.api, { organizationId: organization });
+  const started = async (defaultModel: string | null) => {
+    const session = await createSession(test.api, { projectId: project.id });
+    const { runner, command } = await attach(test, session);
+    await runner.emit(session.id, command.nextSeq, READY);
+    let seq = command.nextSeq + READY.length;
+    if (defaultModel !== null) {
+      await runner.emit(session.id, seq++, [
+        {
+          type: 'agent.models',
+          payload: {
+            driver: session.driver,
+            models: [
+              { id: defaultModel, label: defaultModel, isDefault: true, supportedEfforts: [] },
+            ],
+            currentModelId: defaultModel,
+          },
+        },
+      ]);
+    }
+    return {
+      session,
+      turn: async (turnId: string) => {
+        await runner.emit(session.id, seq, [
+          { type: 'turn.started', payload: { turnId } },
+          {
+            type: 'turn.completed',
+            payload: {
+              turnId,
+              stopReason: 'end_turn',
+              usage: { inputTokens: 10, outputTokens: 5 },
+            },
+          },
+        ]);
+        seq += 2;
+      },
+    };
+  };
+  // Same owner and driver: the second report overwrites the shared catalog.
+  const first = await started('thread-a-default');
+  const second = await started('thread-b-default');
+  const silent = await started(null);
+  await first.turn('a');
+  await second.turn('b');
+  await silent.turn('c');
+  const report = await insights({ projectId: project.id });
+  const bySession = new Map(
+    (
+      await sql<{ session_id: string; model: string | null }>`
+        select session_id::text, model from usage_facts where project_id = ${project.id}
+      `.execute(test.db)
+    ).rows.map(({ session_id, model }) => [session_id, model]),
+  );
+  expect(bySession.get(first.session.id)).toBe('thread-a-default');
+  expect(bySession.get(second.session.id)).toBe('thread-b-default');
+  expect(bySession.get(silent.session.id)).toBeNull();
+  expect(report.models.map(({ model }) => model)).toHaveLength(3);
+  expect(report.models.map(({ model }) => model)).toEqual(
+    expect.arrayContaining(['thread-a-default', 'thread-b-default', null]),
+  );
+});

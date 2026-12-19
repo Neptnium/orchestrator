@@ -34,9 +34,8 @@ export interface UsageFact {
  *
  * @remarks
  * A turn of a session that runs the driver's default model carries no model:
- * the fact takes the default of the model catalog the runner last reported
- * (the billed account's, else the owner's for that driver), so the Models
- * breakdown names it.
+ * the fact takes what that session's runner last reported it runs
+ * (its latest `agent.models` event), so the Models breakdown names it.
  *
  * Call it in the transaction that records the source. Turn rows are written
  * under the session's row lock and request rows only by the gateway, before
@@ -48,7 +47,7 @@ export interface UsageFact {
  * @param fact - Dimensions and counters.
  */
 export async function addUsageFact(db: DbOrTx, fact: UsageFact): Promise<void> {
-  const model = fact.model ?? (fact.source === 'turn' ? await defaultModel(db, fact) : null);
+  const model = fact.model ?? (fact.source === 'turn' ? await sessionModel(db, fact) : null);
   await sql`
     insert into usage_facts as f (bucket, source, organization_id, project_id, user_id, session_id,
       account_id, driver, model, input_tokens, output_tokens, cache_read_tokens,
@@ -74,26 +73,33 @@ export async function addUsageFact(db: DbOrTx, fact: UsageFact): Promise<void> {
 }
 
 /**
- * Reads the driver's default model from the catalog the runner last reported.
+ * Reads the model the completing session runs, from its own latest
+ * `agent.models` report.
+ *
+ * @remarks
+ * The runner reports what the session's default resolved to
+ * (`currentModelId`), else the catalog it lists marks the default. Catalogs
+ * stored per account or per owner and driver are shared by sessions and
+ * overwritten, so they are not used: without a report of its own, the model
+ * stays unknown.
+ *
  * @param db - Transaction recording the turn.
- * @param fact - The turn's account, owner and driver.
- * @returns The default model's id, or null when no catalog names one.
+ * @param fact - The turn's session.
+ * @returns The model's id, or null when the session reported none.
  */
-async function defaultModel(db: DbOrTx, fact: UsageFact): Promise<string | null> {
-  if (fact.driver === null) return null;
-  const catalog =
-    fact.accountId === null
-      ? await db
-          .selectFrom('driver_model_catalogs')
-          .select('models')
-          .where('user_id', '=', fact.userId)
-          .where('driver', '=', fact.driver)
-          .executeTakeFirst()
-      : await db
-          .selectFrom('agent_account_model_catalogs')
-          .select('models')
-          .where('account_id', '=', fact.accountId)
-          .executeTakeFirst();
-  const models = z.array(AgentModelSchema).safeParse(catalog?.models).data ?? [];
-  return models.find(({ isDefault }) => isDefault)?.id ?? null;
+async function sessionModel(db: DbOrTx, fact: UsageFact): Promise<string | null> {
+  if (fact.sessionId === null) return null;
+  const { rows } = await sql<{ payload: unknown }>`
+    select payload from session_events
+    where session_id = ${fact.sessionId} and type = 'agent.models'
+    order by seq desc limit 1
+  `.execute(db);
+  const report = AgentModelsReportSchema.safeParse(rows[0]?.payload).data;
+  if (report === undefined) return null;
+  return report.currentModelId ?? report.models.find(({ isDefault }) => isDefault)?.id ?? null;
 }
+
+const AgentModelsReportSchema = z.object({
+  currentModelId: z.string().nullable().optional(),
+  models: z.array(AgentModelSchema).default([]),
+});
