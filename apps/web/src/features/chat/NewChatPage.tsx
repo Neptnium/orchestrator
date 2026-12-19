@@ -13,6 +13,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
+import { useOnboardingExample } from '../onboarding/example-task';
 import { errorMessage } from '../../lib/http';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { useShellLayout } from '../../shell/layout';
@@ -53,12 +54,13 @@ async function waitForAttachmentRunner(session: SessionDetail): Promise<SessionD
  * @returns The new chat page.
  */
 export function NewChatPage() {
+  const exampleTask = useOnboardingExample();
   const { isMobile } = useShellLayout();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const composer = useRef<HTMLDivElement>(null);
   const sending = useRef(false);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(exampleTask);
   const [choice, setChoice] = useState<ModelSelection>();
   const [created, setCreated] = useState<SessionDetail>();
   const drafts = useAttachmentDrafts();

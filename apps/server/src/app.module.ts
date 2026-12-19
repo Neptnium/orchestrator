@@ -157,6 +157,7 @@ import { RepositoryGrantMigration } from './organizations/repository-grant-migra
 import { RepositoryGrantsController } from './organizations/repository-grants.controller.js';
 import { RepositoryGrantsService } from './organizations/repository-grants.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
+import { OnboardingController } from './onboarding/onboarding.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
 import { REVIEW_PULL_REQUESTS, type ReviewInputs } from './reviews/review-inputs.js';
 import { ReviewProjection } from './reviews/review-projection.js';
@@ -249,6 +250,7 @@ export class AppModule {
         SessionsController,
         SessionHandoffController,
         WorkspaceController,
+        OnboardingController,
         ProjectsController,
         OrchestratorController,
         BrowserController,

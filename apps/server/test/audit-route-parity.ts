@@ -45,6 +45,7 @@ const exceptions: Readonly<Record<string, string>> = {
   'POST /api/egress/decisions': 'Evaluates network policy without changing it.',
   'POST /api/attachments': 'Stages user input for a session, subject to ownership and quotas.',
   'DELETE /api/artifacts/:id': 'Deletes an output of a session the caller can manage.',
+  'POST /api/onboarding/dismiss': 'Saves the caller’s Home onboarding preference.',
   'POST /api/notifications/read': 'Changes the caller’s inbox read markers.',
   'DELETE /api/notifications': 'Clears the caller’s inbox.',
   'POST /api/automations/preview':

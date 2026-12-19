@@ -435,3 +435,12 @@ Starters are templates that prefill the editor: when the project has no automati
 - The command palette opens Artifacts across the current organization and readable personal sessions. The project Artifacts page links to the catalog with its current project and session filters.
 - The toolbar has filename search, project, session and type filters, and a gallery/list switch. Gallery cards use 16:9 thumbnails above a clipped filename and source, with two columns at 390 px.
 - Activating a card opens a focus-managed preview with the producing session link. Images display as images, text formats show a plain-text excerpt, and other files show an icon and size. Escape returns focus to the card.
+
+## First task funnel
+
+On Home, a bordered stepper card guides the user through project access,
+repository access, agent sign-in and a first task. Show one action for the
+current step, plus a secondary Skip. Where someone else must act, say who
+the user should ask. Completed and dismissed funnels leave Home. The last
+action opens an editable example in New Chat. Keep the card and its
+sentence-case controls readable at 390 px, with 40 px touch targets.

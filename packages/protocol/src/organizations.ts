@@ -1788,6 +1788,8 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/auth/me/data/exports', 'personal', null, 'new'),
   route('POST', '/api/auth/me/data/exports/:exportId/link', 'personal', null, 'new'),
   route('GET', '/api/auth/me/data/downloads/:exportId', 'personal', null, 'new'),
+  route('GET', '/api/onboarding', 'personal', null),
+  route('POST', '/api/onboarding/dismiss', 'personal', null),
   route('GET', '/api/drivers', 'personal', null),
   route('GET', '/api/usage', 'personal', null),
   route('GET', '/api/agent-accounts', 'personal', null),
