@@ -1,6 +1,6 @@
 import type { MergeRequest } from '@app/protocol';
 import { sql, type Selectable } from 'kysely';
-import type { DbOrTx } from '../db/database.js';
+import type { Db, DbOrTx } from '../db/database.js';
 import type { PullRequestMergeRequestsTable } from '../db/schema.js';
 
 /*
@@ -93,45 +93,89 @@ export async function listMergeRequests(db: DbOrTx, sessionId: string): Promise<
 }
 
 /**
- * Expires the pending merge request of a session once its head moved or its
- * pull request is no longer open. Called by the pull request sync in the
- * transaction that stores the new copy.
+ * Expires the pending merge requests of a session that no longer match its
+ * pull request: another pull request is linked, its head moved, or it is no
+ * longer open. A request an approval is merging now is left alone; the
+ * approval reconciles it when it ends ({@link reconcileMergeRequests}).
  *
- * @param db - The sync's transaction.
+ * @remarks
+ * Called by the pull request sync in the transaction that stores the new
+ * copy, after it took the `pull_requests` row: the same lock order as
+ * every other writer of both tables.
+ *
+ * @param db - The caller's transaction.
  * @param sessionId - Session.
- * @param pullRequest - The new head and state of its pull request.
+ * @param pullRequest - The number, head and state of its pull request now.
  * @returns True when a request expired (the caller publishes `session.changed`).
  */
 export async function expireMergeRequests(
   db: DbOrTx,
   sessionId: string,
-  pullRequest: { headSha: string | null; state: 'open' | 'closed' | 'merged' | null },
+  pullRequest: {
+    number: number | null;
+    headSha: string | null;
+    state: 'open' | 'closed' | 'merged' | null;
+  },
 ): Promise<boolean> {
-  const open = pullRequest.state === 'open' && pullRequest.headSha !== null;
-  let query = db
-    .updateTable('pull_request_merge_requests')
-    .set({
-      state: 'expired',
-      message:
+  const open =
+    pullRequest.state === 'open' && pullRequest.headSha !== null && pullRequest.number !== null;
+  const number = pullRequest.number ?? 0;
+  const head = pullRequest.headSha ?? '';
+  const message = !open
+    ? sql<string>`${
         pullRequest.state === 'merged'
           ? 'The pull request was merged.'
-          : open
-            ? 'New commits were pushed after this request.'
-            : 'The pull request is no longer open.',
-      decided_at: sql<Date>`clock_timestamp()`,
-    })
+          : 'The pull request is no longer open.'
+      }::text`
+    : sql<string>`case when pull_request_merge_requests.pull_request_number <> ${number}
+        then 'The session now follows another pull request.'
+        else 'New commits were pushed after this request.' end`;
+  let query = db
+    .updateTable('pull_request_merge_requests')
+    .set({ state: 'expired', message, decided_at: sql<Date>`clock_timestamp()` })
     .where('session_id', '=', sessionId)
     .where('state', '=', 'pending')
     .where(unclaimed());
-  if (open) query = query.where('head_sha', '!=', pullRequest.headSha ?? '');
+  if (open) {
+    query = query.where((eb) =>
+      eb.or([eb('pull_request_number', '<>', number), eb('head_sha', '<>', head)]),
+    );
+  }
   const expired = await query.returning('id').execute();
-  if (expired.length > 0)
+  if (expired.length > 0) {
     await readNotifications(
       db,
       sessionId,
       expired.map(({ id }) => id),
     );
+  }
   return expired.length > 0;
+}
+
+/**
+ * Expires what the stored copy of a session's pull request no longer
+ * matches, after an approval released its claim: an expiry the sync skipped
+ * meanwhile (a closed pull request is not synced again) is applied now.
+ *
+ * @param db - Connection.
+ * @param sessionId - Session.
+ * @returns True when a request expired.
+ */
+export async function reconcileMergeRequests(db: Db, sessionId: string): Promise<boolean> {
+  return db.transaction().execute(async (tx) => {
+    // The sync's lock order: the pull request row, then the requests.
+    const stored = await tx
+      .selectFrom('pull_requests')
+      .select(['number', 'head_sha', 'host_state'])
+      .where('session_id', '=', sessionId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    return expireMergeRequests(tx, sessionId, {
+      number: stored?.number ?? null,
+      headSha: stored?.head_sha ?? null,
+      state: stored?.host_state ?? null,
+    });
+  });
 }
 
 /**

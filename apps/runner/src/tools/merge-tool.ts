@@ -19,23 +19,31 @@ import {
  * "Agent merges" setting; this only relays its answer.
  */
 
-/** How many times a merge command is sent when the server cannot be reached. */
-const MAX_ATTEMPTS = 3;
+/** How many times in a row the server may be unreachable before the tool gives up. */
+const MAX_UNREACHABLE = 3;
+
+/** How long the tool waits before asking again about a merge still running, in milliseconds. */
+const IN_PROGRESS_POLL_MS = 1000;
 
 /**
  * Sends the agent's merge command to the server and turns its answer into
  * what `orch-merge` prints.
  *
  * @remarks
- * One idempotency key for every attempt. Only a request that never reached
- * the server is sent again: a 5xx answer may follow a merge, so it is
- * reported, not repeated.
+ * Every attempt carries the same idempotency key, and the server answers a
+ * key it has seen with that key's outcome (the merge it made, the request it
+ * recorded), or `merge_in_progress` while that merge runs. So a request
+ * whose answer was lost is sent again, and a running merge is asked about
+ * again until it ends: the agent never reads "already merged" for its own
+ * merge. When the server stays unreachable, the tool says it cannot tell
+ * whether the merge happened. A 5xx answer is reported as it is.
  *
  * @param endpoint - Server base URL and the runner's token.
  * @param sessionId - The agent's session.
  * @param input - Optional method and expected head.
  * @param disconnected - Aborts when the tool's connection closes.
  * @param fetchImpl - `fetch`, replaced in tests.
+ * @param wait - Waits between attempts, replaced in tests.
  * @returns Exit code 0 merged, 3 pending, 1 refused or failed.
  */
 export async function runMergeTool(
@@ -44,6 +52,8 @@ export async function runMergeTool(
   input: { method?: MergeMethod; expectedHeadSha?: string },
   disconnected: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  wait: (ms: number, signal: AbortSignal) => Promise<unknown> = (ms, signal) =>
+    sleep(ms, undefined, { signal }).catch(() => undefined),
 ): Promise<ToolResponse> {
   const signal = AbortSignal.any([disconnected, AbortSignal.timeout(MERGE_TOOL_WAIT_MS - 1000)]);
   const body = JSON.stringify({ id: randomUUID(), ...input });
@@ -52,7 +62,9 @@ export async function runMergeTool(
     stdout: '',
     stderr: `${MERGE_TOOL_NAME}: ${message}\n`,
   });
-  for (let attempt = 1; ; attempt++) {
+  let unreachable = 0;
+  let sent = false;
+  for (;;) {
     let response: Response;
     try {
       response = await fetchImpl(`${endpoint.serverUrl}${runnerMergePath(sessionId)}`, {
@@ -67,12 +79,17 @@ export async function runMergeTool(
         signal,
       });
     } catch {
-      if (attempt === MAX_ATTEMPTS || signal.aborted) {
-        return fail('the server could not be reached. Try again later.');
+      unreachable += 1;
+      sent = true;
+      if (unreachable >= MAX_UNREACHABLE || signal.aborted) {
+        return fail(
+          'could not tell whether the merge happened: the server did not answer. Check the pull request before running the command again.',
+        );
       }
-      await sleep(500 * attempt, undefined, { signal }).catch(() => undefined);
+      await wait(500 * unreachable, signal);
       continue;
     }
+    unreachable = 0;
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       const message = (payload as { message?: unknown } | null)?.message;
@@ -84,6 +101,18 @@ export async function runMergeTool(
     }
     const parsed = RunnerMergeOutcomeSchema.safeParse(payload);
     if (!parsed.success) return fail('the server answered something this runner cannot read.');
+    if (parsed.data.code === 'merge_in_progress') {
+      if (signal.aborted) {
+        return fail(
+          sent
+            ? 'could not tell whether the merge happened: it was still running. Check the pull request before running the command again.'
+            : parsed.data.message,
+        );
+      }
+      sent = true;
+      await wait(IN_PROGRESS_POLL_MS, signal);
+      continue;
+    }
     return toolAnswer(parsed.data);
   }
 }

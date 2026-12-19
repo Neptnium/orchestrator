@@ -445,11 +445,20 @@ export interface PullRequestMergeRequestsTable {
   claimed_at: NullableTimestamp;
 }
 
-/** Table `pull_request_merge_request_keys`: the request each agent idempotency key got. */
+/**
+ * Table `pull_request_merge_request_keys`: what each idempotency key of the
+ * agent's merge command got, a request (ask) or an auto merge.
+ */
 export interface PullRequestMergeRequestKeysTable {
   session_id: string;
   runner_request_id: string;
-  request_id: string;
+  /** The request it got under ask; null for an auto merge. */
+  request_id: string | null;
+  /** True once its auto merge succeeded; false while it runs. */
+  merged: Generated<boolean>;
+  /** The merge commit of that merge, when the host named it. */
+  merge_sha: string | null;
+  created_at: GeneratedTimestamp;
 }
 
 /** Table `sandboxes`. */

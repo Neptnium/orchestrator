@@ -32,12 +32,16 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       on pull_request_merge_requests (session_id) where state = 'pending';
     create index pull_request_merge_requests_timeline
       on pull_request_merge_requests (session_id, created_at desc, id desc);
-    -- Each idempotency key of the agent's merge command, and the request it got
-    -- (its own, or a request already pending for the same head).
+    -- Each idempotency key of the agent's merge command and what it got: a
+    -- request (its own, or one already pending for the same pull request and
+    -- head) under ask, or an auto merge (running, then merged) under auto.
     create table pull_request_merge_request_keys (
       session_id uuid not null references sessions(id) on delete cascade,
       runner_request_id uuid not null,
-      request_id uuid not null references pull_request_merge_requests(id) on delete cascade,
+      request_id uuid references pull_request_merge_requests(id) on delete cascade,
+      merged boolean not null default false,
+      merge_sha text,
+      created_at timestamptz not null default clock_timestamp(),
       primary key (session_id, runner_request_id)
     );
   `.execute(db);
