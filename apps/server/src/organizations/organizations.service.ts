@@ -6,13 +6,17 @@ import {
 import {
   mayChangeRole,
   type Me,
+  type DirectoryStatus,
+  type MemberDetail,
   type OrganizationAgentInstructions,
+  type OrganizationMemberView,
   type OrganizationMember,
   type OrganizationRole,
   type OrganizationSummary,
   type UpdateOrganizationRequest,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { directoryStatus, memberDetail, memberViews } from './members-view.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import {
@@ -146,29 +150,37 @@ export class OrganizationsService {
   }
 
   /**
-   * Lists members in role order and by email within each role.
+   * Lists members in role order and by email within each role, with their
+   * teams, running sessions, agent accounts and last activity.
    *
    * @param id - Authorized organization id.
    * @returns The organization’s members.
    */
-  async members(id: string): Promise<OrganizationMember[]> {
-    const rows = await this.db
-      .selectFrom('organization_members as membership')
-      .innerJoin('users', 'users.id', 'membership.user_id')
-      .select([
-        'membership.user_id',
-        'membership.role',
-        'membership.created_at',
-        'users.email',
-        'users.disabled_at',
-      ])
-      .where('membership.organization_id', '=', resourceId(id))
-      .orderBy(
-        sql`case membership.role when 'owner' then 0 when 'admin' then 1 when 'member' then 2 else 3 end`,
-      )
-      .orderBy('users.email')
-      .execute();
-    return rows.map(toMember);
+  members(id: string): Promise<OrganizationMemberView[]> {
+    return memberViews(this.db, resourceId(id));
+  }
+
+  /**
+   * Reads one member for administrators.
+   *
+   * @param user - Authenticated administrator; only what they may read is listed.
+   * @param id - Authorized organization id.
+   * @param userId - Member's account id.
+   * @returns The member, their projects, sessions, agent accounts and activity.
+   * @throws HttpException `not_found` when the account is not a member.
+   */
+  member(user: Me, id: string, userId: string): Promise<MemberDetail> {
+    return memberDetail(this.db, resourceId(id), resourceId(userId), user.id);
+  }
+
+  /**
+   * Reads whether single sign-on and SCIM are set up, and the last directory write.
+   *
+   * @param id - Authorized organization id.
+   * @returns The directory status.
+   */
+  directory(id: string): Promise<DirectoryStatus> {
+    return directoryStatus(this.db, resourceId(id));
   }
 
   /**

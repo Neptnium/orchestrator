@@ -361,8 +361,9 @@ describe('members', () => {
       },
     });
     const rows = await waitFor(() => {
-      const roster = document.querySelectorAll('ul[aria-label="Members"] > li');
-      return roster.length === 2 ? Array.from(roster) : undefined;
+      const roster = document.querySelectorAll('table[aria-label="Members"] tbody tr');
+      // Members come first, then the pending invitation of the fixtures.
+      return roster.length >= 2 ? Array.from(roster).slice(0, 2) : undefined;
     });
     const [active, disabled] = rows;
     expect(active?.textContent).not.toContain('Disabled');

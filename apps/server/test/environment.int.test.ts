@@ -667,6 +667,7 @@ describe('with a key', () => {
       if (path.startsWith('/api/agent-accounts')) return randomUUID();
       throw new Error(`No id for ${path}`);
     };
+    const caller = await test.api.json<Me>('GET', '/api/auth/me');
     const params: Record<string, (path: string) => string> = {
       id: idFor,
       scope: idFor,
@@ -687,6 +688,7 @@ describe('with a key', () => {
       slug: () => 'nobody',
       threadId: () => randomUUID(),
       shareLinkId: () => randomUUID(),
+      userId: () => caller.id,
     };
     for (const route of gets) {
       const url = route.path.replace(/:(\w+)/g, (_, name: string) => {

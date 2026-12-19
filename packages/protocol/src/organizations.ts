@@ -294,8 +294,44 @@ export const OrganizationMemberSchema = z.object({
 /** A member of an organization. */
 export type OrganizationMember = z.infer<typeof OrganizationMemberSchema>;
 
+/** Schema of a team as a member row names it. */
+export const MemberTeamSchema = z.object({ id: IdSchema, name: z.string() });
+
+/** A team as a member row names it. */
+export type MemberTeam = z.infer<typeof MemberTeamSchema>;
+
+/**
+ * Schema of a member as the member list shows it: the membership and
+ * read-only facts about the account.
+ *
+ * @remarks
+ * The extra fields have defaults so an older server's list still parses.
+ * `runningSessions` counts the member's sessions in the organization's
+ * projects that have not ended and hold or are getting a sandbox
+ * (`provisioning`, `ready`, `running`, `waiting_permission`).
+ * `agentAccounts` counts the member's personal agent accounts (never a
+ * secret or hint). `lastActiveAt` is the latest of the member's session
+ * activity and sign-in.
+ */
+export const OrganizationMemberViewSchema = OrganizationMemberSchema.extend({
+  /** Display name, or null to show the email. */
+  displayName: z.string().nullable().default(null),
+  lastActiveAt: TimestampSchema.nullable().default(null),
+  /** The member's teams, by name. */
+  teams: z.array(MemberTeamSchema).default([]),
+  runningSessions: z.number().int().nonnegative().default(0),
+  agentAccounts: z.number().int().nonnegative().default(0),
+  /** Whether the account has signed in with an identity provider (OIDC or SAML). */
+  sso: z.boolean().default(false),
+  /** Whether the organization's SCIM directory manages the account. */
+  scim: z.boolean().default(false),
+});
+
+/** A member as the member list shows it. */
+export type OrganizationMemberView = z.infer<typeof OrganizationMemberViewSchema>;
+
 /** Schema of `GET /api/organizations/:id/members`: by role (owners first), then email. */
-export const OrganizationMemberListSchema = z.array(OrganizationMemberSchema);
+export const OrganizationMemberListSchema = z.array(OrganizationMemberViewSchema);
 
 /** Response of `GET /api/organizations/:id/members`. */
 export type OrganizationMemberList = z.infer<typeof OrganizationMemberListSchema>;
@@ -313,6 +349,77 @@ export const UpdateMemberRequestSchema = z.object({
 
 /** Body of `PATCH /api/organizations/:id/members/:userId`. */
 export type UpdateMemberRequest = z.infer<typeof UpdateMemberRequestSchema>;
+
+/** The most rows of each list in {@link MemberDetailSchema}. */
+export const MEMBER_DETAIL_LIMIT = 20;
+
+/**
+ * Schema of `GET /api/organizations/:id/members/:userId`: one member for
+ * administrators (`audit_log.read`, since it shows the member's audit events).
+ *
+ * @remarks
+ * Lists hold at most {@link MEMBER_DETAIL_LIMIT} rows, newest first.
+ * `projects` are the organization's projects the member owns or was added
+ * to. `sessions` are the member's sessions in those projects. `agentAccounts`
+ * are the member's personal agent accounts, without secret or hint.
+ * `activity` is the member's latest audit events in the organization.
+ */
+export const MemberDetailSchema = z.object({
+  member: OrganizationMemberViewSchema,
+  projects: z.array(
+    z.object({ id: IdSchema, name: z.string(), relation: z.enum(['owner', 'member']) }),
+  ),
+  sessions: z.array(
+    z.object({
+      id: IdSchema,
+      title: z.string(),
+      status: z.string(),
+      projectId: IdSchema.nullable(),
+      projectName: z.string().nullable(),
+      lastActivityAt: TimestampSchema,
+      endedAt: TimestampSchema.nullable(),
+    }),
+  ),
+  agentAccounts: z.array(
+    z.object({
+      id: IdSchema,
+      agent: z.string(),
+      kind: z.string(),
+      label: z.string(),
+      createdAt: TimestampSchema,
+      lastSignInAt: TimestampSchema.nullable(),
+    }),
+  ),
+  activity: z.array(
+    z.object({
+      id: z.string(),
+      action: z.string(),
+      targetKind: z.string(),
+      outcome: z.string(),
+      occurredAt: TimestampSchema,
+    }),
+  ),
+});
+
+/** Answer of `GET /api/organizations/:id/members/:userId`. */
+export type MemberDetail = z.infer<typeof MemberDetailSchema>;
+
+/**
+ * Schema of `GET /api/organizations/:id/directory-status`: whether single
+ * sign-on and SCIM provisioning are set up, and the last directory write.
+ *
+ * @remarks
+ * `lastSyncAt` is the time of the latest successful SCIM user or group
+ * write recorded in the audit log, or null when none happened.
+ */
+export const DirectoryStatusSchema = z.object({
+  sso: z.boolean(),
+  scim: z.boolean(),
+  lastSyncAt: TimestampSchema.nullable(),
+});
+
+/** Answer of `GET /api/organizations/:id/directory-status`. */
+export type DirectoryStatus = z.infer<typeof DirectoryStatusSchema>;
 
 /*
  * Invitations.
@@ -2280,6 +2387,14 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   ),
   route('GET', '/api/organizations/:id/members', 'organization', 'organization.read', 'new'),
   route('PATCH', '/api/organizations/:id/members/:userId', 'organization', 'members.manage', 'new'),
+  route('GET', '/api/organizations/:id/members/:userId', 'organization', 'audit_log.read', 'new'),
+  route(
+    'GET',
+    '/api/organizations/:id/directory-status',
+    'organization',
+    'organization.read',
+    'new',
+  ),
   route('GET', '/api/organizations/:id/invitations', 'organization', 'invitations.read', 'new'),
   route('POST', '/api/organizations/:id/invitations', 'organization', 'invitations.manage', 'new'),
   route(
@@ -2419,6 +2534,17 @@ export function organizationPath(organizationId: string): string {
 export function organizationMembersPath(organizationId: string, userId?: string): string {
   const members = `${organizationPath(organizationId)}/members`;
   return userId === undefined ? members : `${members}/${IdSchema.parse(userId)}`;
+}
+
+/**
+ * Path of an organization's directory status (`GET`).
+ *
+ * @param organizationId - Organization id.
+ * @returns The path, for example `/api/organizations/<id>/directory-status`.
+ * @throws ZodError when the id is not a UUID.
+ */
+export function organizationDirectoryStatusPath(organizationId: string): string {
+  return `${organizationPath(organizationId)}/directory-status`;
 }
 
 /**
