@@ -8342,7 +8342,9 @@ message names the administrator ("The sandbox was reset to a clean image by
 `session.attach` without `recovery` is queued at its next sequence number, so
 the new runner clones the repository and runs Setup again; the sandbox moves
 to a new generation in `provisioning` (every runner token of the old one is
-refused) with a `sandbox.provision` job marked `reset`. That job removes the
+refused) with a `sandbox.reset` job (its own queue, so a server that does not
+know resets never claims it; provisioning reconciliation counts it as
+pending). That job removes the
 container and workspace volume (the agent's credential volume stays), retried
 like any provisioning attempt, then starts the sandbox from its image; a
 crash at any point leaves the job to run again. When removal fails on the

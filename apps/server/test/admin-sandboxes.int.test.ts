@@ -534,7 +534,8 @@ it('resets a sandbox to a clean image: fresh workspace, timeline notice, fresh a
     return row?.unpushedChanges === true ? row : undefined;
   }, 'unpushed changes reported');
   expect(flagged.unpushedChanges).toBe(true);
-  expect((await list(test.api)).rows[0]?.unpushedChanges).toBeNull();
+  // Ordinary lists keep the shape older pages and replicas know: no key at all.
+  expect((await list(test.api)).rows[0]).not.toHaveProperty('unpushedChanges');
   const { generation: before } = await test.db
     .selectFrom('sandboxes')
     .select('generation')
@@ -732,4 +733,72 @@ it('refuses to reset a suspended sandbox when restarting it would exceed a quota
   expect(await capped.json()).toMatchObject({ code: 'quota' });
   expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
   expect(await sandboxStatus(sandboxId)).toEqual({ status: 'sleeping' });
+});
+
+it('queues a reset on its own job queue, which only servers that know resets claim', async () => {
+  const { sandboxId } = await readySession(test.api);
+  // Removal waits, so the reset job stays active while the queues are read.
+  let release: (() => void) | undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const remove = vi.spyOn(test.provider, 'remove').mockImplementation(async () => {
+    await held;
+  });
+  const reset = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(reset.status).toBe(204);
+  const { rows } = await sql<{ name: string; state: string }>`
+    select name, state from pgboss.job
+    where singleton_key = ${sandboxId} and name in ('sandbox.provision', 'sandbox.reset')
+      and state in ('created', 'retry', 'active')
+  `.execute(test.db);
+  // An older server consumes sandbox.provision only: nothing there to claim.
+  expect(rows.map((row) => row.name)).toEqual(['sandbox.reset']);
+  // The pending reset job keeps provisioning reconciliation from failing it.
+  await test.server.app.get(SandboxesService).monitorTick();
+  expect(await sandboxStatus(sandboxId)).toEqual({ status: 'provisioning' });
+  release?.();
+  remove.mockRestore();
+  await waitFor(async () => {
+    const row = await sandboxStatus(sandboxId);
+    return row.status === 'starting' ? row : undefined;
+  }, 'fresh sandbox starting');
+});
+
+it('does not leave a reset sandbox in provisioning when its reset job ended without running', async () => {
+  const { session, sandboxId } = await readySession(test.api);
+  // No server claims the job here (as if none knew resets), then it is failed.
+  const sandboxes = test.server.app.get(SandboxesService);
+  const handler = vi
+    .spyOn(sandboxes as unknown as { startAfterReset: () => Promise<void> }, 'startAfterReset')
+    .mockRejectedValue(new Error('not claimed'));
+  const reset = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(reset.status).toBe(204);
+  await sql`
+    update pgboss.job set state = 'failed', completed_on = clock_timestamp()
+    where name = 'sandbox.reset' and singleton_key = ${sandboxId}
+  `.execute(test.db);
+  await sandboxes.monitorTick();
+  const row = await test.db
+    .selectFrom('sandboxes')
+    .select(['status', 'status_reason'])
+    .where('id', '=', sandboxId)
+    .executeTakeFirstOrThrow();
+  handler.mockRestore();
+  expect(row.status).toBe('failed');
+  expect(row.status_reason).toContain('Provisioning job exhausted its attempts');
+  const ended = await test.db
+    .selectFrom('sessions')
+    .select('status')
+    .where('id', '=', session.id)
+    .executeTakeFirstOrThrow();
+  expect(ended.status).not.toBe('provisioning');
 });

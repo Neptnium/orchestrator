@@ -179,6 +179,7 @@ export class SandboxesService {
       customImages ? Math.min(3, this.config.sandbox.maxActive) : 1,
     );
     await this.jobs.work('sandbox.sleep', (data, job) => this.sleepSandbox(data, job));
+    await this.jobs.work('sandbox.reset', (data, job) => this.startAfterReset(data.sandboxId, job));
     // Every active sandbox can be waiting for its own cleanup at once.
     await this.jobs.work(
       'sandbox.stop',
@@ -349,9 +350,7 @@ export class SandboxesService {
   ): Promise<void> {
     return data.resume === true
       ? this.resumeOnExistingVolume(data.sandboxId, job)
-      : data.reset === true
-        ? this.startAfterReset(data.sandboxId, job)
-        : this.startSandbox(data.sandboxId, false, job);
+      : this.startSandbox(data.sandboxId, false, job);
   }
 
   /**
@@ -1374,10 +1373,11 @@ export class SandboxesService {
    * cancelled, as after a lost runner buffer) and a fresh `session.attach`
    * at its next sequence number, without `recovery`, so the new runner
    * clones and runs Setup. The sandbox moves to a new generation in
-   * `provisioning`, which refuses every runner token, and a provisioning
-   * job with `reset` commits with it: the job removes the container and
-   * workspace volume (the agent's credential volume is kept), retried until
-   * it succeeds, then starts the replacement (`startAfterReset`). A running turn
+   * `provisioning`, which refuses every runner token, and a `sandbox.reset`
+   * job commits with it (its own queue: a server that does not know resets
+   * never claims it): the job removes the container and workspace volume
+   * (the agent's credential volume is kept), retried, then starts the
+   * replacement (`startAfterReset`). A running turn
    * ends with its container; the conversation history stays in Postgres,
    * uncommitted and unpushed work in the sandbox is lost.
    *
@@ -1530,11 +1530,7 @@ export class SandboxesService {
         .execute();
       // The intent commits before anything is deleted: the job removes the old
       // container and workspace (retried), then provisions the replacement.
-      await this.jobs.send(
-        'sandbox.provision',
-        { sandboxId, reset: true },
-        { db: tx, singletonKey: sandboxId },
-      );
+      await this.jobs.send('sandbox.reset', { sandboxId }, { db: tx, singletonKey: sandboxId });
       return 'requested' as const;
     });
     if (outcome === 'requested') {
@@ -1545,8 +1541,9 @@ export class SandboxesService {
   }
 
   /**
-   * Provisioning job of a reset sandbox: removes its old container and
-   * workspace volume, then starts the replacement as a new sandbox would.
+   * Job `sandbox.reset`: removes a reset sandbox's old container and
+   * workspace volume, then starts the replacement as a new sandbox would,
+   * under this same job.
    *
    * @remarks
    * The reset committed before this runs, so a crash at any point leaves the
@@ -2076,14 +2073,16 @@ export class SandboxesService {
         await this.cleanupFailed(id);
       } else if (
         status === 'provisioning' &&
-        !(await this.jobs.hasPending(this.db, 'sandbox.provision', id))
+        !(await this.jobs.hasPending(this.db, 'sandbox.provision', id)) &&
+        !(await this.jobs.hasPending(this.db, 'sandbox.reset', id))
       ) {
         const ended = await this.db.transaction().execute(async (tx) => {
           const sandbox = await this.lockForEnd(tx, id);
           if (
             sandbox?.status !== 'provisioning' ||
             (await this.onlyStoppingSessions(tx, id)) ||
-            (await this.jobs.hasPending(tx, 'sandbox.provision', id))
+            (await this.jobs.hasPending(tx, 'sandbox.provision', id)) ||
+            (await this.jobs.hasPending(tx, 'sandbox.reset', id))
           )
             return null;
           return this.markFailed(
