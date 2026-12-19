@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {
   BUDGETS_SETTINGS_PAGE_PATH,
+  usageInsightsPath,
   instanceRepositoryGrantPath,
   organizationInvitationsPath,
   organizationMembersPath,
@@ -14,6 +15,7 @@ import { account } from '../../../test/fixtures/v2/auth/account';
 import {
   organizationAccount,
   sampleInvitation,
+  sampleMembers,
   team,
 } from '../../../test/fixtures/v2/organizations/data';
 import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
@@ -321,14 +323,8 @@ describe('member detail', () => {
     expect(hasText('payments-api')).toBe(true);
     expect(hasText('Work subscription')).toBe(true);
     expect(hasText('Team member added')).toBe(true);
-    const usage = [...document.querySelectorAll('a')].find((link) =>
-      link.textContent.includes('Organization usage'),
-    );
-    // The usage page has no member filter yet: the link must not promise one.
-    expect(usage?.textContent).toBe('Organization usage');
-    // Kept for the usage page's member filter, which lands separately.
+    const usage = named<HTMLAnchorElement>('a', "Open Omar's usage");
     expect(usage?.getAttribute('href')).toBe(`${BUDGETS_SETTINGS_PAGE_PATH}?member=${omar.userId}`);
-    expect(hasText('not split by member yet')).toBe(true);
     const teamsPath = organizationTeamsPath(team.id);
     const teams = app.requests.some(({ path }) => path === teamsPath);
     expect(teams).toBe(true);
@@ -340,6 +336,27 @@ describe('member detail', () => {
           path === `${teamsPath}/${memberTeams.payments.id}/members/${omar.userId}`,
       ),
     );
+  });
+
+  it("opens the usage page with the member's filter selected", async () => {
+    const alex = sampleMembers(organizationAccount())[1]!;
+    const insights: URLSearchParams[] = [];
+    await renderApp({
+      route: `${members}/${alex.userId}`,
+      mock: { organizationAccount: organizationAccount() },
+      respond: (request) => {
+        if (request.pathname === usageInsightsPath(team.id)) insights.push(request.searchParams);
+        return undefined;
+      },
+    });
+    const link = await waitFor(() => named<HTMLAnchorElement>('a', "Open alex's usage"));
+    click(link);
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    expect(insights[0]?.get('memberId')).toBe(alex.userId);
+    const filter = [...document.querySelectorAll('label')]
+      .find((label) => label.querySelector('span')?.textContent === 'Member')
+      ?.querySelector('select');
+    expect(filter?.value).toBe(alex.userId);
   });
 
   it('refuses the detail to a member', async () => {
