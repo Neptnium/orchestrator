@@ -823,6 +823,9 @@ function ConfirmAction({
   const unpushed = new Map(
     (changes.data?.rows ?? []).map((row) => [row.sandboxId, row.unpushedChanges]),
   );
+  const sessionsOf = new Map(
+    (changes.data?.rows ?? []).map((row) => [row.sandboxId, row.sessions]),
+  );
   const needsTyping =
     reset && (changes.isError || submitted.some((row) => unpushed.get(row.sandboxId) === true));
   const [typed, setTyped] = useState('');
@@ -875,13 +878,30 @@ function ConfirmAction({
                 : 'Every session on these sandboxes stops, and their sandboxes end. The sessions can be resumed later.'}{' '}
           The action is recorded in the audit log.
         </p>
-        <ul className="m-0 flex max-h-40 list-none flex-col gap-1 overflow-y-auto p-0 text-secondary">
-          {submitted.map((row) => (
-            <li key={row.sandboxId} className="flex min-w-0 items-baseline justify-between gap-3">
-              <span className="truncate">{rowName(row)}</span>
-              {reset && <ChangesHint state={changesState(changes, unpushed, row.sandboxId)} />}
-            </li>
-          ))}
+        <ul className="m-0 flex max-h-56 list-none flex-col gap-2 overflow-y-auto p-0 text-secondary">
+          {submitted.map((row) => {
+            const sessions = sessionsOf.get(row.sandboxId);
+            return (
+              <li key={row.sandboxId} className="flex min-w-0 flex-col gap-0.5">
+                <div className="flex min-w-0 items-baseline justify-between gap-3">
+                  <span className="truncate">{rowName(row)}</span>
+                  {reset && <ChangesHint state={changesState(changes, unpushed, row.sandboxId)} />}
+                </div>
+                {reset && sessions !== undefined && sessions.length > 0 && (
+                  <ul
+                    className="m-0 flex list-none flex-col p-0 pl-3 text-meta text-ink-3"
+                    aria-label={`Sessions that lose the workspace of ${rowName(row)}`}
+                  >
+                    {sessions.map((session) => (
+                      <li key={session.id} className="truncate" title={session.title}>
+                        {session.title} · {session.owner}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            );
+          })}
         </ul>
         {reset && (
           <p className="m-0 text-meta text-ink-3">

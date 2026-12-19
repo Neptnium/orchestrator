@@ -80,6 +80,12 @@ import { RunnerResourceUsageMessageSchema } from './sandbox-admin.js';
  */
 
 /**
+ * Capability of a runner whose linked sessions clone their common checkout
+ * when it is missing (after a reset); see {@link RUNNER_CAPABILITIES}.
+ */
+export const WORKSPACE_SEED_CAPABILITY = 'workspace.seed';
+
+/**
  * Features a runner may announce in `hello.capabilities`.
  *
  * @remarks
@@ -158,6 +164,9 @@ import { RunnerResourceUsageMessageSchema } from './sandbox-admin.js';
  *   a gateway credential to no other runner.
  * - `network.denied`: the runner handles the `session.network_denied`
  *   command and writes `network.denied`.
+ * - `workspace.seed` ({@link WORKSPACE_SEED_CAPABILITY}): a linked
+ *   (`sharedWorkspace`) session clones its common checkout when it is
+ *   missing, so a shared sandbox can be reset to a clean image.
  *
  * Capabilities are plain strings on the wire, so a newer runner's unknown
  * ones are ignored, not refused.
@@ -199,6 +208,7 @@ export const RUNNER_CAPABILITIES = [
   'agent_credential.fetch',
   'model_gateway',
   'network.denied',
+  WORKSPACE_SEED_CAPABILITY,
   SESSION_RECOVERY_CAPABILITY,
   AGENT_HOST_CAPABILITY,
   'git.repositories',

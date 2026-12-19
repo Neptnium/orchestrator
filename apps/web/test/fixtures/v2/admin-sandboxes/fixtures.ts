@@ -1,10 +1,12 @@
 import {
   ADMIN_SANDBOXES_PATH,
   AdminSandboxListQuerySchema,
+  PRIVATE_SESSION_TITLE,
   type AdminSandboxRow,
 } from '@app/protocol';
 import type { FixtureContribution } from '../contracts.ts';
 import { error, json, noContent } from '../responses.ts';
+import { fixtureId } from '../shared/ids.ts';
 import {
   adminSandboxList,
   adminSandboxRows,
@@ -23,6 +25,20 @@ declare module '../contracts.ts' {
     /** Sandboxes with unpushed changes, for `changesFor`; the long backfill by default. */
     adminSandboxUnpushed?: readonly string[];
   }
+}
+
+/**
+ * The live sessions a changes check lists for a sample row: its session,
+ * and for a shared sample another member's private conversation.
+ *
+ * @param row - The sample row.
+ * @returns The sessions, oldest first.
+ */
+function sessionsOfRow(row: AdminSandboxRow): { id: string; title: string; owner: string }[] {
+  if (row.session === null) return [];
+  const own = { id: row.session.id, title: row.session.title, owner: row.session.owner.name };
+  if (row.sessionCount < 2) return [own];
+  return [own, { id: fixtureId(97, 401), title: PRIVATE_SESSION_TITLE, owner: 'alex@example.com' }];
 }
 
 const ACTION_PATH = /^\/api\/organizations\/[^/]+\/sandboxes\/[^/]+\/(sleep|wake|stop|reset)$/;
@@ -57,7 +73,12 @@ export default {
           .filter((row) => organizationId === undefined || row.organization?.id === organizationId)
           .map((row) => ({
             ...row,
-            ...(asked.has(row.sandboxId) ? { unpushedChanges: unpushed.has(row.sandboxId) } : {}),
+            ...(asked.has(row.sandboxId)
+              ? {
+                  unpushedChanges: unpushed.has(row.sandboxId),
+                  sessions: sessionsOfRow(row),
+                }
+              : {}),
           }));
         return json(
           200,

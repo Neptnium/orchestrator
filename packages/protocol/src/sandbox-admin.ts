@@ -4,6 +4,9 @@ import { IdSchema } from './common.js';
 import { SandboxProfileSchema } from './sandbox-profile.js';
 import { SandboxStatusSchema } from './status.js';
 
+/** Title shown for another account's private conversation (an orchestrator session). */
+export const PRIVATE_SESSION_TITLE = 'Private session';
+
 /** Settings page of the admin sandboxes screen. */
 export const ADMIN_SANDBOXES_SETTINGS_PAGE_PATH = '/settings/sandboxes';
 
@@ -163,6 +166,16 @@ export const AdminSandboxRowSchema = z.strictObject({
    * pages and servers know.
    */
   unpushedChanges: z.boolean().optional(),
+  /**
+   * Every live session of the sandbox, oldest first: those a reset sends
+   * back to a fresh clone. Present only for `changesFor` rows. A private
+   * conversation of another account (an orchestrator session) has the
+   * title {@link PRIVATE_SESSION_TITLE}.
+   */
+  sessions: z
+    .array(z.strictObject({ id: IdSchema, title: z.string(), owner: z.string() }))
+    .max(200)
+    .optional(),
   /** When the current compute unit started, or null when it has not. */
   startedAt: z.iso.datetime({ offset: true }).nullable(),
 });

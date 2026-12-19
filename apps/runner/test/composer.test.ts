@@ -53,6 +53,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'agent_credential.fetch',
     'model_gateway',
     'network.denied',
+    'workspace.seed',
     'session.recovery',
     'agent_host',
     'git.repositories',

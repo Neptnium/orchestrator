@@ -7,6 +7,7 @@ import {
   type OrganizationRole,
   type SessionDetail,
   SHARED_SANDBOX_CAPABILITY,
+  WORKSPACE_SEED_CAPABILITY,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -81,14 +82,21 @@ async function account(role: OrganizationRole, organizationId: string): Promise<
 }
 
 /** Starts a project session whose runner announced sleep support and is ready. */
-async function readySession(api: ApiClient, organizationId?: string) {
+async function readySession(
+  api: ApiClient,
+  organizationId?: string,
+  capabilities: string[] = [WORKSPACE_SEED_CAPABILITY],
+) {
   const project = await createProject(api, organizationId === undefined ? {} : { organizationId });
   const session = await createSession(api, { projectId: project.id });
   const sandboxId = session.sandboxId ?? '';
   await waitForSandboxStart(api, session.id);
   const runner = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
   test.cleanups.push(() => runner.close());
-  await runner.connect([], ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY]);
+  await runner.connect(
+    [],
+    ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY, ...capabilities],
+  );
   await runner.nextCommand('session.attach');
   await runner.emit(session.id, 2, [
     {
@@ -689,18 +697,69 @@ it('fails the sandbox with a clear reason when its old workspace cannot be remov
   expect(failed.status_reason).toContain('volume is in use by another container');
 });
 
-it('refuses to reset a sandbox whose sessions share one workspace', async () => {
+/** Resets a sandbox, then connects a fresh runner and collects the attaches it receives. */
+async function resetAndAttach(sandboxId: string, count: number) {
+  const reset = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(reset.status).toBe(204);
+  await waitFor(async () => {
+    const row = await sandboxStatus(sandboxId);
+    return row.status === 'starting' ? row : undefined;
+  }, 'fresh sandbox starting');
+  const fresh = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
+  test.cleanups.push(() => fresh.close());
+  await fresh.connect(
+    [],
+    ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY, WORKSPACE_SEED_CAPABILITY],
+  );
+  const attaches = [];
+  for (let index = 0; index < count; index += 1)
+    attaches.push(await fresh.nextCommand('session.attach'));
+  return attaches;
+}
+
+it('resets a shared sandbox: the session in the common checkout clones it, the worker links', async () => {
   const primary = await readySession(test.api);
+  const joined = await joinSession(primary);
+  const attaches = await resetAndAttach(primary.sandboxId, 2);
+  const bySession = new Map(attaches.map((attach) => [attach.sessionId, attach]));
+  expect(bySession.get(primary.session.id)?.sharedWorkspace).toBeUndefined();
+  expect(bySession.get(joined.id)?.sharedWorkspace).toBe(true);
+  expect(await auditActions(primary.sandboxId)).toEqual(['sandbox.reset:success']);
+});
+
+it('resets a shared sandbox whose only sessions joined it: their attaches stay linked, the first to prepare seeds', async () => {
+  const primary = await readySession(test.api);
+  const first = await joinSession(primary);
+  const second = await joinSession(primary);
+  // The session that cloned the checkout has ended; its workers remain.
+  await test.db
+    .updateTable('sessions')
+    .set({ status: 'stopped' })
+    .where('id', '=', primary.session.id)
+    .execute();
+  const attaches = await resetAndAttach(primary.sandboxId, 2);
+  expect(attaches.map((attach) => attach.sessionId).sort()).toEqual([first.id, second.id].sort());
+  // No session is singled out to clone, so none can stop and leave the others
+  // without a checkout: the runner seeds it from whichever prepares first.
+  expect(attaches.map((attach) => attach.sharedWorkspace)).toEqual([true, true]);
+});
+
+it('refuses to reset a shared sandbox whose runner image cannot seed the common checkout', async () => {
+  const primary = await readySession(test.api, undefined, []);
   await joinSession(primary);
-  const shared = await test.api.request(
+  const refused = await test.api.request(
     'POST',
     adminSandboxActionPath(home, primary.sandboxId, 'reset'),
     {},
   );
-  expect(shared.status).toBe(409);
-  expect(await shared.json()).toMatchObject({ code: 'shared_workspace' });
-  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: 'shared_workspace' });
   expect(await sandboxStatus(primary.sandboxId)).toEqual({ status: 'running' });
+  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
   expect(await auditActions(primary.sandboxId)).toEqual(['sandbox.reset:denied']);
 });
 
@@ -801,4 +860,60 @@ it('does not leave a reset sandbox in provisioning when its reset job ended with
     .where('id', '=', session.id)
     .executeTakeFirstOrThrow();
   expect(ended.status).not.toBe('provisioning');
+});
+
+it("lists every session a reset sends back to a fresh clone, hiding other accounts' private conversations", async () => {
+  const primary = await readySession(test.api);
+  const joined = await joinSession(primary);
+  const plain = await list(test.api);
+  expect(plain.rows[0]).not.toHaveProperty('sessions');
+  const asked = await list(test.api, `state=all&changesFor=${primary.sandboxId}`);
+  expect(asked.rows[0]?.sessions?.map((session) => session.id)).toEqual([
+    primary.session.id,
+    joined.id,
+  ]);
+
+  // Another member's orchestrator conversation: only its owner reads it.
+  const member = await account('admin', home);
+  const theirs = await readySession(member);
+  await test.db
+    .updateTable('sessions')
+    .set({ role: 'orchestrator' })
+    .where('id', '=', theirs.session.id)
+    .execute();
+  const hidden = await list(test.api, `state=all&changesFor=${theirs.sandboxId}`);
+  const row = hidden.rows.find((entry) => entry.sandboxId === theirs.sandboxId);
+  expect(row?.sessions?.map((session) => session.title)).toEqual(['Private session']);
+  expect(row?.session?.title).toBe('Private session');
+  // Its owner sees the title.
+  const own = await list(member, `state=all&changesFor=${theirs.sandboxId}`);
+  expect(
+    own.rows.find((entry) => entry.sandboxId === theirs.sandboxId)?.sessions?.[0]?.title,
+  ).not.toBe('Private session');
+});
+
+it('refuses a shared reset onto a project image tag the provider does not verify, and accepts a digest', async () => {
+  const primary = await readySession(test.api);
+  await joinSession(primary);
+  // The stub provider, like Kubernetes, pulls a tag as it is: the replacement
+  // runner could be older than the one that announced workspace.seed.
+  const useImage = (reference: string) =>
+    sql`update sandboxes set image_source = ${JSON.stringify({ kind: 'image', reference })}::jsonb
+      where id = ${primary.sandboxId}`.execute(test.db);
+  await useImage('registry.example.test/team/app:latest');
+  const tagged = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, primary.sandboxId, 'reset'),
+    {},
+  );
+  expect(tagged.status).toBe(409);
+  expect(await tagged.json()).toMatchObject({ code: 'shared_workspace' });
+  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
+  await useImage(`registry.example.test/team/app@sha256:${'a'.repeat(64)}`);
+  const pinned = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, primary.sandboxId, 'reset'),
+    {},
+  );
+  expect(pinned.status).toBe(204);
 });

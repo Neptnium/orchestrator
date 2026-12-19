@@ -25,6 +25,7 @@ import {
   AgentDriverIdSchema,
   type RunnerCommand,
   RunnerCommandSchema,
+  WORKSPACE_SEED_CAPABILITY,
   isAgentAccountAgent,
   MODEL_GATEWAY_API_OF_DRIVER,
   isTerminalSessionStatus,
@@ -1432,8 +1433,10 @@ export class SandboxesService {
    * @returns `requested`; `busy` while it is provisioning, starting,
    *   suspending or waking, while one of its sessions is stopping, or while
    *   a handoff, transfer or continuation is open; `not_running` when it has
-   *   no live session; `shared` when a session works in a linked worktree
-   *   of a common checkout; `{ quota }` when starting a suspended sandbox
+   *   no live session; `shared` when sessions share a workspace and the
+   *   replacement runner may not seed it (no `workspace.seed`, or a project
+   *   image tag the provider does not verify); `{ quota }`
+   *   when starting a suspended sandbox
    *   again would exceed a concurrency quota (its message).
    */
   async resetToCleanImage(
@@ -1500,12 +1503,25 @@ export class SandboxesService {
         attaches.push({ sessionId: session.id, attach: parsed.data });
       }
       // A worker that joined the sandbox works in a linked worktree of the
-      // common checkout, which a fresh runner does not have yet: refused
-      // until the runner can seed it before linking.
+      // common checkout, which the fresh workspace does not have: whichever
+      // session prepares first clones it, a linked one included, if the
+      // replacement runner can (`workspace.seed`). The current runner tells
+      // for the same image. Docker verifies a project image against the
+      // installed official base (its runner is the installation's); another
+      // provider pulls a tag as it is, which may hold an older runner, so
+      // only a digest-pinned project image is trusted there. An image that
+      // cannot seed would fail the linked sessions: refused before anything
+      // changes.
+      const source = sandbox.image_source;
+      const unverifiedTag =
+        source?.kind === 'image' &&
+        this.provider.name !== 'docker' &&
+        !source.reference.includes('@sha256:');
       if (
         attaches.some(
           ({ attach }) => attach.kind === 'session.attach' && attach.sharedWorkspace === true,
-        )
+        ) &&
+        (!sandbox.runner_capabilities.includes(WORKSPACE_SEED_CAPABILITY) || unverifiedTag)
       )
         return 'shared' as const;
       if (sandbox.status !== 'running') {

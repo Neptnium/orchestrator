@@ -53,7 +53,7 @@ export class AdminSandboxesController {
           code: 'admin_required',
         });
     }
-    return this.sandboxes.list(organizationId, filter);
+    return this.sandboxes.list(user.id, organizationId, filter);
   }
 
   /**

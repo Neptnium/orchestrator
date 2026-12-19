@@ -1310,6 +1310,7 @@ resent on every connection):
 | `agent_credential.fetch` | fetches the agent credential sealed to its sandbox's key before Setup, hands it to the agent process only         |
 | `model_gateway`          | applies a credential's `modelGateway`: points the agent CLI at the server's model gateway with the gateway token  |
 | `network.denied`         | handles `session.network_denied` and writes `network.denied`                                                      |
+| `workspace.seed`         | a linked (`sharedWorkspace`) session clones its common checkout when it is missing, so a shared sandbox can reset |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`, and `browser` when a
@@ -8365,19 +8366,38 @@ like any provisioning attempt, then starts the sandbox from its image; a
 crash at any point leaves the job to run again. When removal fails on the
 last attempt, the sandbox fails with the reason. Refusals: 409 `busy` while
 the sandbox is in another state, a session is stopping, or a handoff,
-transfer or continuation is open; 409 `shared_workspace` when a session works
-in a linked worktree of the sandbox's common checkout (a joined worker: the
-fresh runner cannot seed that checkout first yet); 409 `not_running` without
+transfer or continuation is open; 409 `not_running` without
 a live session; 429 `quota` when a suspended sandbox would exceed a
 concurrency quota by starting again (the wake checks). Audited as
 `sandbox.reset`. The conversation history stays in Postgres; uncommitted and
 unpushed work in the sandbox is lost. A running turn ends with its container.
 
+A shared sandbox (workers joined it) resets too, when its runner announced
+`workspace.seed` (otherwise 409 `shared_workspace`, before anything
+changes: an older image would fail its linked sessions). The replacement
+starts from the same image; a project image given by tag is trusted only on
+Docker, which verifies it against the installed official base, and must be
+pinned by digest on other providers (else 409 `shared_workspace`). Joined workers work
+in linked worktrees of the common checkout, which the fresh workspace does
+not have. Every session keeps its kind of attach, and the runner prepares
+workspaces one at a time: whichever session prepares first clones the common
+checkout (a linked session included), and the others reuse it, so no single
+session is needed to seed it. If that clone fails, the session that cloned
+reports the git error, and each later linked session fails once at once with
+"could not be cloned; the session that cloned it first reports why", until
+another clone of the checkout succeeds. A clone cancelled because its session
+stopped is not a failure: the next session clones.
+
 The list's `changesFor` (comma-separated sandbox ids, at most 100) fills
 `unpushedChanges` for those rows: true when one of the sandbox's live
 sessions wrote `files.changed` after its last `branch.pushed`. Other rows,
-and lists without it, report null; the reset confirmation asks for its rows
-and requires typing `reset` when one is true or the check fails.
+and lists without it, omit it. Those rows also list `sessions`, every live
+session of the sandbox (title and owner, oldest first), which the reset
+confirmation shows as the sessions that lose their workspace; another
+account's orchestrator conversation has the title `Private session`, as only
+its owner reads it (the row's `session` follows the same rule). The reset
+confirmation asks for its rows and requires typing `reset` when one is true
+or the check fails.
 
 ## Sandbox resource requests
 
