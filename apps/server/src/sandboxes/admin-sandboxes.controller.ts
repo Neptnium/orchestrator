@@ -119,6 +119,29 @@ export class AdminSandboxesController {
     return this.act(user, id, sandboxId, 'stop', request);
   }
 
+  /**
+   * Resets a sandbox to a clean image: its container and workspace are
+   * replaced by a fresh sandbox from its image for the same sessions, which
+   * clone their repository again. Uncommitted and unpushed work is lost.
+   *
+   * @param user - Authenticated administrator.
+   * @param id - Organization.
+   * @param sandboxId - Sandbox.
+   * @param request - For the audit origin.
+   * @returns Nothing (204) once requested and audited.
+   * @throws HttpException 404, 409 `busy` or `not_running`, 503 `provider_unavailable`.
+   */
+  @Post('api/organizations/:id/sandboxes/:sandboxId/reset')
+  @HttpCode(204)
+  reset(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('sandboxId') sandboxId: string,
+    @Req() request: Request,
+  ): Promise<void> {
+    return this.act(user, id, sandboxId, 'reset', request);
+  }
+
   private act(
     user: Me,
     id: string,

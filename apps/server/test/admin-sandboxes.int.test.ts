@@ -518,3 +518,136 @@ it('keeps an accepted admin wake when the session it would use stops before the 
     return row.status === 'sleeping' ? undefined : row;
   }, 'sandbox waking through the remaining session');
 });
+
+it('resets a sandbox to a clean image: fresh workspace, timeline notice, fresh attach, audited', async () => {
+  const { session, sandboxId, runner } = await readySession(test.api);
+  const oldToken = test.provider.tokenOf(sandboxId);
+  await runner.emit(session.id, 3, [
+    {
+      type: 'files.changed',
+      payload: { turnId: 'turn-1', files: [], totalFiles: 1, linesAdded: 2, linesRemoved: 0 },
+    },
+  ]);
+  const flagged = await waitFor(async () => {
+    const answer = await list(test.api, `state=all&changesFor=${sandboxId}`);
+    const row = answer.rows.find((entry) => entry.sandboxId === sandboxId);
+    return row?.unpushedChanges === true ? row : undefined;
+  }, 'unpushed changes reported');
+  expect(flagged.unpushedChanges).toBe(true);
+  expect((await list(test.api)).rows[0]?.unpushedChanges).toBeNull();
+  const { generation: before } = await test.db
+    .selectFrom('sandboxes')
+    .select('generation')
+    .where('id', '=', sandboxId)
+    .executeTakeFirstOrThrow();
+
+  const reset = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(reset.status).toBe(204);
+  expect(test.provider.removed).toContainEqual({ sandboxId, removeVolume: true });
+
+  // The timeline names the administrator.
+  const me = await test.api.json<Me>('GET', '/api/auth/me');
+  const notice = await waitFor(async () => {
+    const events = await test.db
+      .selectFrom('session_events')
+      .select(['seq', 'payload'])
+      .where('session_id', '=', session.id)
+      .where('type', '=', 'session.recovering')
+      .execute();
+    return events[0];
+  }, 'reset notice');
+  expect(JSON.stringify(notice.payload)).toContain(
+    `reset to a clean image by ${me.displayName ?? me.email}`,
+  );
+
+  // A new generation starts from the image; the old runner is refused.
+  const started = await waitFor(async () => {
+    const row = await test.db
+      .selectFrom('sandboxes')
+      .select(['status', 'generation', 'volume_ref'])
+      .where('id', '=', sandboxId)
+      .executeTakeFirstOrThrow();
+    return row.status === 'starting' ? row : undefined;
+  }, 'fresh sandbox starting');
+  expect(started.generation).toBeGreaterThan(before);
+  expect(test.provider.specs.get(sandboxId)?.existingVolumeRef).toBeUndefined();
+  const newToken = test.provider.tokenOf(sandboxId);
+  expect(newToken).not.toBe(oldToken);
+  const stale = new FakeRunner(test.server.url, sandboxId, oldToken);
+  test.cleanups.push(() => stale.close());
+  await expect(stale.connect([], ['sandbox.sleep'])).rejects.toThrow();
+
+  const fresh = new FakeRunner(test.server.url, sandboxId, newToken);
+  test.cleanups.push(() => fresh.close());
+  await fresh.connect([], ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY]);
+  const attach = await fresh.nextCommand('session.attach');
+  expect(attach).toMatchObject({ sessionId: session.id, nextSeq: notice.seq + 1 });
+  expect(attach.recovery).toBeUndefined();
+  expect(attach.recoveryBranch).toBeUndefined();
+
+  const [entry] = await test.db
+    .selectFrom('audit_events')
+    .select(['outcome', 'actor_user_id', 'metadata'])
+    .where('action', '=', 'sandbox.reset')
+    .where('target_id', '=', sandboxId)
+    .execute();
+  expect(entry).toMatchObject({
+    outcome: 'success',
+    actor_user_id: me.id,
+    metadata: { via: 'admin', sessionId: session.id },
+  });
+});
+
+it('refuses to reset while a session is stopping, and lets only admins reset', async () => {
+  const primary = await readySession(test.api);
+  const joined = await joinSession(primary);
+  const member = await account('member', home);
+  expect(
+    (await member.request('POST', adminSandboxActionPath(home, primary.sandboxId, 'reset'), {}))
+      .status,
+  ).toBe(403);
+  await test.api.json('POST', `/api/sessions/${joined.id}/stop`, {});
+  const busy = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, primary.sandboxId, 'reset'),
+    {},
+  );
+  expect(busy.status).toBe(409);
+  expect(await busy.json()).toMatchObject({ code: 'busy' });
+  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
+  expect(await auditActions(primary.sandboxId)).toContain('sandbox.reset:denied');
+});
+
+it('audits a reset the provider could not complete, and changes nothing', async () => {
+  const { session, sandboxId } = await readySession(test.api);
+  const remove = vi
+    .spyOn(test.provider, 'remove')
+    .mockRejectedValueOnce(new Error('engine unavailable'));
+  const failed = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, sandboxId, 'reset'),
+    {},
+  );
+  expect(failed.status).toBe(503);
+  expect(await failed.json()).toMatchObject({ code: 'provider_unavailable' });
+  remove.mockRestore();
+  const row = await test.db
+    .selectFrom('sandboxes')
+    .select(['status', 'volume_ref'])
+    .where('id', '=', sandboxId)
+    .executeTakeFirstOrThrow();
+  expect(row.status).toBe('running');
+  expect(row.volume_ref).not.toBeNull();
+  const recovering = await test.db
+    .selectFrom('session_events')
+    .select('seq')
+    .where('session_id', '=', session.id)
+    .where('type', '=', 'session.recovering')
+    .execute();
+  expect(recovering).toEqual([]);
+  expect(await auditActions(sandboxId)).toEqual(['sandbox.reset:failure']);
+});

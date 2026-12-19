@@ -360,6 +360,27 @@ describe('KubernetesSandboxProvider over HTTP', () => {
     expect((await provider.inspect(sandboxId)).status).toBe('missing');
   });
 
+  it('creates a fresh claim after a reset and never reuses one still terminating', async () => {
+    const { volumeRef } = await provider.create(spec);
+    const resources = api.store(namespace);
+    const before = resources.persistentvolumeclaims.get(volumeRef)?.metadata?.uid;
+    // The reset sequence of SandboxesService.resetToCleanImage, then provisioning.
+    await provider.remove(sandboxId, { removeVolume: true });
+    await provider.create({ ...spec, env: { ORCH_RUNNER_TOKEN: 'after-reset' } });
+    const after = resources.persistentvolumeclaims.get(volumeRef)?.metadata?.uid;
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
+
+    // A claim whose deletion waits on a finalizer is refused: the provisioning
+    // job fails and retries until it is gone.
+    await provider.remove(sandboxId, { removeVolume: false });
+    const claim = resources.persistentvolumeclaims.get(volumeRef);
+    if (claim?.metadata === undefined) throw new Error('missing claim');
+    claim.metadata.deletionTimestamp = new Date();
+    await expect(provider.create(spec)).rejects.toThrow(/terminating/);
+    expect(resources.pods.size).toBe(0);
+  });
+
   it('refuses to wake when the workspace claim is missing', async () => {
     const { volumeRef } = await provider.create(spec);
     await provider.remove(sandboxId, { removeVolume: true });

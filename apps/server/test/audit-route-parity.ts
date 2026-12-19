@@ -306,7 +306,7 @@ const delegated = new Map<string, AuditDelegate>([
     'PUT /api/organizations/:id/usage/limits/:scope/:scopeId',
     { call: 'this.budgets.update(', target: BudgetsService.prototype, method: 'update' },
   ],
-  ...(['sleep', 'wake', 'stop'] as const).map(
+  ...(['sleep', 'wake', 'stop', 'reset'] as const).map(
     (action) =>
       [
         `POST /api/organizations/:id/sandboxes/:sandboxId/${action}`,

@@ -23,6 +23,8 @@ import {
   AGENT_HOME_DIR,
   AGENT_HOME_ENV,
   AgentDriverIdSchema,
+  type RunnerCommand,
+  RunnerCommandSchema,
   isAgentAccountAgent,
   MODEL_GATEWAY_API_OF_DRIVER,
   isTerminalSessionStatus,
@@ -75,6 +77,7 @@ import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { sessionMembership } from '../organizations/resource-membership.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import { readRestartContext } from '../orchestrator/restart-context.js';
 import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
 import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
 import { RunnerTls } from '../runner-tls/runner-tls.service.js';
@@ -1355,6 +1358,155 @@ export class SandboxesService {
         .execute();
       return 'requested' as const;
     });
+  }
+
+  /**
+   * Resets a sandbox to a clean image, for an administrator: ends its
+   * current compute and workspace, then provisions a fresh sandbox from its
+   * image for the same sessions, which clone their repository again.
+   *
+   * @remarks
+   * Under the sandbox and runner-token locks (`lockForEnd`), in one
+   * transaction: each live session gets a `session.recovering` boundary
+   * carrying the notice (its pending commands, queued prompts included, are
+   * cancelled, as after a lost runner buffer) and a fresh `session.attach`
+   * at its next sequence number, without `recovery`, so the new runner
+   * clones and runs Setup. The sandbox moves to a new generation in
+   * `provisioning`, which refuses every runner token, its container and
+   * workspace volume are removed (the agent's credential volume is kept),
+   * and an ordinary provisioning job starts the replacement. A running turn
+   * ends with its container; the conversation history stays in Postgres,
+   * uncommitted and unpushed work in the sandbox is lost.
+   *
+   * @param sandboxId - The sandbox.
+   * @param notice - Timeline text of the boundary, naming the administrator.
+   * @returns `requested`; `busy` while it is provisioning, starting,
+   *   suspending or waking, while one of its sessions is stopping, or while
+   *   a handoff, transfer or continuation is open; `not_running` when it has
+   *   no live session.
+   * @throws Error when the provider cannot remove the container or volume
+   *   (nothing is committed then).
+   */
+  async resetToCleanImage(
+    sandboxId: string,
+    notice: string,
+  ): Promise<'requested' | 'busy' | 'not_running'> {
+    const outcome = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockForEnd(tx, sandboxId);
+      if (sandbox === undefined) return 'not_running' as const;
+      if (!['running', 'sleeping', 'wake_failed'].includes(sandbox.status)) return 'busy' as const;
+      const sessions = await tx
+        .selectFrom('sessions')
+        .selectAll()
+        .where('sandbox_id', '=', sandboxId)
+        .where('status', 'not in', TERMINAL_STATUSES)
+        .orderBy('id')
+        .forUpdate()
+        .execute();
+      if (sessions.length === 0) return 'not_running' as const;
+      // A stopping session's detach must reach the runner that holds it: the
+      // stop finishes first, then the sandbox can be reset.
+      const stopping = await this.stoppingSessions(tx)
+        .where('sandbox_id', '=', sandboxId)
+        .select('id')
+        .executeTakeFirst();
+      if (stopping !== undefined) return 'busy' as const;
+      const ids = sessions.map((session) => session.id);
+      const moving = await tx
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('sandbox_id', '=', sandboxId)
+        .where('kind', 'in', ['session.transfer', 'session.handoff'])
+        .where('status', '=', 'pending')
+        .executeTakeFirst();
+      const handoff = await tx
+        .selectFrom('session_handoff_requests')
+        .select('id')
+        .where('session_id', 'in', ids)
+        .where('closed_at', 'is', null)
+        .executeTakeFirst();
+      const continuing = await tx
+        .selectFrom('session_continuations')
+        .select('source_id')
+        .where('source_id', 'in', ids)
+        .where('status', 'in', ['writing', 'starting'])
+        .executeTakeFirst();
+      if (moving !== undefined || handoff !== undefined || continuing !== undefined)
+        return 'busy' as const;
+      const attaches: { sessionId: string; attach: RunnerCommand }[] = [];
+      for (const session of sessions) {
+        const previous = await tx
+          .selectFrom('runner_commands')
+          .select('command')
+          .where('sandbox_id', '=', sandboxId)
+          .where('session_id', '=', session.id)
+          .where('kind', '=', 'session.attach')
+          .orderBy('position', 'desc')
+          .executeTakeFirst();
+        const parsed = RunnerCommandSchema.safeParse(previous?.command);
+        if (!parsed.success || parsed.data.kind !== 'session.attach') return 'busy' as const;
+        attaches.push({ sessionId: session.id, attach: parsed.data });
+      }
+      for (const session of sessions) {
+        const found = attaches.find((entry) => entry.sessionId === session.id);
+        if (found?.attach.kind !== 'session.attach') continue;
+        await this.commands.cancelPendingForSession(tx, session.id, 'sandbox reset');
+        const marker = await this.eventLog.appendServerEvent(tx, session.id, {
+          type: 'session.recovering',
+          payload: { lastStoredSeq: session.last_seq, message: notice },
+        });
+        const {
+          commandId: _commandId,
+          conversationContext: _oldContext,
+          handoffPauseId: _oldPause,
+          recoveryBranch: _oldBranch,
+          recovery: _oldRecovery,
+          ...body
+        } = found.attach;
+        const conversationContext =
+          session.role === 'orchestrator' ? await readRestartContext(tx, session.id) : undefined;
+        await this.commands.enqueue(tx, sandboxId, {
+          ...body,
+          driver: AgentDriverIdSchema.parse(session.driver),
+          model: session.model,
+          effort: session.effort,
+          approvalMode: session.approval_mode,
+          ...(conversationContext === undefined ? {} : { conversationContext }),
+          nextSeq: (marker?.seq ?? session.last_seq) + 1,
+        });
+      }
+      await tx
+        .updateTable('sandboxes')
+        .set({
+          status: 'provisioning',
+          status_reason: null,
+          runner_connected: false,
+          runner_server_id: null,
+          runner_connection_id: null,
+          volume_ref: null,
+          idle_command_id: null,
+          wake_attempt_id: null,
+          wake_session_id: null,
+          idle_access_session_id: null,
+          idle_activity_at: null,
+          preview_ports: [],
+          generation: nextGeneration(),
+          updated_at: sql<Date>`clock_timestamp()`,
+        })
+        .where('id', '=', sandboxId)
+        .execute();
+      // Inside the transaction: on failure nothing is committed and the old
+      // sandbox stays as it was (its container may already be gone; the
+      // monitor then records the exit).
+      await this.provider.remove(sandboxId, { removeVolume: true });
+      await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
+      return 'requested' as const;
+    });
+    if (outcome === 'requested') {
+      this.bus.publish('sandbox.ended', { sandboxId });
+      await this.notifySessions(sandboxId);
+    }
+    return outcome;
   }
 
   private async reconcileIdle(): Promise<void> {

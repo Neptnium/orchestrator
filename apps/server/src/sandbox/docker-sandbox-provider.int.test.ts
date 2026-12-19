@@ -359,6 +359,18 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
     expect(state.exitCode).toBe(0);
   });
 
+  it('starts from an empty workspace after a reset (container and volume removed, then created)', async () => {
+    const s = spec({ command: ['sh', '-c', 'echo old > /data/marker && sleep 3600'] });
+    await provider.create(s);
+    await provider.start(s.sandboxId);
+    // The reset sequence of SandboxesService.resetToCleanImage, then provisioning.
+    await provider.remove(s.sandboxId, { removeVolume: true });
+    await provider.create({ ...s, command: ['sh', '-c', 'test ! -e /data/marker'] });
+    await provider.start(s.sandboxId);
+    const state = await waitForState(provider, s.sandboxId, (st) => st.status === 'exited');
+    expect(state.exitCode).toBe(0);
+  });
+
   it('reports a non-zero exit', async () => {
     const s = spec({ command: ['node', '-e', 'process.exit(3)'] });
     await provider.create(s);
