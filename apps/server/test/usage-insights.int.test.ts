@@ -181,9 +181,10 @@ it('aggregates usage per member, agent account, project, model and session, with
   expect((await insights({ memberId: member.id })).totals.turns).toBe('0');
   expect((await insights({ provider: 'codex' })).members).toEqual([]);
 
-  const week = await insights({ from: new Date(Date.now() - 6 * 86_400_000).toISOString().slice(0, 10) });
-  expect(week.granularity).toBe('day');
+  const week = await insights({ preset: '7d' });
+  expect(week).toMatchObject({ preset: '7d', granularity: 'day', to: today() });
   expect(week.buckets).toHaveLength(7);
+  expect(week.totals.turns).toBe('1');
 });
 
 it('groups periods at the boundaries of the organization time zone', async () => {

@@ -344,20 +344,31 @@ export type UsageStack = z.infer<typeof UsageStackSchema>;
 
 const CalendarDateSchema = z.iso.date();
 
+/** Ranges the usage insights resolve in the organization's time zone. */
+export const USAGE_PRESETS = ['today', '7d', '30d', 'month'] as const;
+
+/** Schema of a usage range preset, see {@link USAGE_PRESETS}. */
+export const UsagePresetSchema = z.enum(USAGE_PRESETS);
+
+/** A usage range preset: today, the last 7 or 30 days (today included), or this month. */
+export type UsagePreset = z.infer<typeof UsagePresetSchema>;
+
 /**
  * Query of the organization usage insights.
  *
  * @remarks
- * `from` and `to` are calendar dates, both included, in the organization's
- * report time zone. One day is reported by hour, longer ranges by day.
- * Filters combine with "and": `projectId`, `memberId` (the session owner),
+ * Either a `preset`, resolved by the server in the organization's report
+ * time zone, or `from` and `to`: calendar dates, both included, in that
+ * time zone. One day is reported by hour, longer ranges by day. Filters
+ * combine with "and": `projectId`, `memberId` (the session owner),
  * `accountId` (an agent account, or {@link BUDGET_USAGE_NO_ACCOUNT}),
  * `provider` (the agent driver) and `model` (exact name).
  */
 export const UsageInsightsQuerySchema = z
   .strictObject({
-    from: CalendarDateSchema,
-    to: CalendarDateSchema,
+    preset: UsagePresetSchema.optional(),
+    from: CalendarDateSchema.optional(),
+    to: CalendarDateSchema.optional(),
     stackBy: UsageStackSchema.default('provider'),
     projectId: IdSchema.optional(),
     memberId: IdSchema.optional(),
@@ -365,9 +376,18 @@ export const UsageInsightsQuerySchema = z
     provider: AgentDriverIdSchema.optional(),
     model: z.string().min(1).max(MAX_BUDGET_USAGE_MODEL_LENGTH).optional(),
   })
-  .refine(({ from, to }) => from <= to, { message: 'from must not be after to', path: ['to'] })
+  .refine(
+    ({ preset, from, to }) => preset !== undefined || (from !== undefined && to !== undefined),
+    { message: 'Give a preset, or from and to', path: ['from'] },
+  )
+  .refine(({ from, to }) => from === undefined || to === undefined || from <= to, {
+    message: 'from must not be after to',
+    path: ['to'],
+  })
   .refine(
     ({ from, to }) =>
+      from === undefined ||
+      to === undefined ||
       (Date.parse(to) - Date.parse(from)) / 86_400_000 < MAX_USAGE_INSIGHTS_DAYS,
     { message: `The range is limited to ${String(MAX_USAGE_INSIGHTS_DAYS)} days`, path: ['to'] },
   );
@@ -549,6 +569,8 @@ export type UsageInsightsFacets = z.infer<typeof UsageInsightsFacetsSchema>;
  */
 export const UsageInsightsSchema = z.object({
   timeZone: z.string(),
+  /** The preset the range came from, or null for a custom range. */
+  preset: UsagePresetSchema.nullable(),
   from: CalendarDateSchema,
   to: CalendarDateSchema,
   granularity: z.enum(['hour', 'day']),
@@ -581,14 +603,23 @@ export function usageInsightsPath(organizationId: string): string {
 }
 
 /**
- * Builds the query string of the usage insights, leaving out unset filters.
+ * Builds the query string of the usage insights, leaving out unset fields.
  * @param query - Range, stacking and filters.
  * @returns URL search parameters, without the leading `?`.
  */
 export function usageInsightsSearch(query: UsageInsightsQueryInput): string {
-  const params = new URLSearchParams({ from: query.from, to: query.to });
+  const params = new URLSearchParams();
   if (query.stackBy !== undefined) params.set('stackBy', query.stackBy);
-  for (const key of ['projectId', 'memberId', 'accountId', 'provider', 'model'] as const) {
+  for (const key of [
+    'preset',
+    'from',
+    'to',
+    'projectId',
+    'memberId',
+    'accountId',
+    'provider',
+    'model',
+  ] as const) {
     const value = query[key];
     if (value !== undefined) params.set(key, value);
   }

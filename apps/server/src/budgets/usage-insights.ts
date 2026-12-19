@@ -58,6 +58,40 @@ const stackKeys: Readonly<Record<UsageStack, RawBuilder<string>>> = {
 };
 
 /**
+ * Resolves a query's range to calendar dates in the report time zone.
+ * @param query - Parsed query, with a preset or dates.
+ * @param timeZone - Report time zone.
+ * @param now - Current time.
+ * @returns The first and last dates, both included.
+ */
+export function usageRange(
+  query: Pick<UsageInsightsQuery, 'preset' | 'from' | 'to'>,
+  timeZone: string,
+  now = new Date(),
+): { from: string; to: string } {
+  if (query.preset === undefined && query.from !== undefined && query.to !== undefined) {
+    return { from: query.from, to: query.to };
+  }
+  // en-CA writes dates as YYYY-MM-DD.
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  switch (query.preset) {
+    case '7d':
+      return { from: shiftDate(today, -6), to: today };
+    case '30d':
+      return { from: shiftDate(today, -29), to: today };
+    case 'month':
+      return { from: `${today.slice(0, 7)}-01`, to: today };
+    default:
+      return { from: today, to: today };
+  }
+}
+
+/**
  * Aggregates an organization's usage facts over a range in its report time zone.
  *
  * @remarks
@@ -71,7 +105,7 @@ const stackKeys: Readonly<Record<UsageStack, RawBuilder<string>>> = {
  *
  * @param db - The report's repeatable-read transaction.
  * @param organizationId - Tenant.
- * @param query - Range, stacking and filters.
+ * @param input - Range (a preset or dates), stacking and filters.
  * @param rates - Organization rates for the estimated cost, or null.
  * @param timeZone - Report time zone (IANA name or `UTC`).
  * @param viewerId - User whose personal accounts' plan meters are visible.
@@ -80,11 +114,12 @@ const stackKeys: Readonly<Record<UsageStack, RawBuilder<string>>> = {
 export async function usageInsights(
   db: DbOrTx,
   organizationId: string,
-  query: UsageInsightsQuery,
+  input: UsageInsightsQuery,
   rates: BudgetRates | null,
   timeZone: string,
   viewerId: string,
 ): Promise<UsageInsightsReport> {
+  const query = { ...input, ...usageRange(input, timeZone) };
   const granularity = query.from === query.to ? 'hour' : 'day';
   const days = usageBuckets(query.from, query.to).length;
   const length = granularity === 'hour' ? 1 : days;
@@ -263,6 +298,7 @@ export async function usageInsights(
   );
   return ReportSchema.parse({
     timeZone,
+    preset: input.preset ?? null,
     from: query.from,
     to: query.to,
     granularity,

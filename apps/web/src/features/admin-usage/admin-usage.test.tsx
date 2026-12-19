@@ -1,0 +1,192 @@
+// @vitest-environment jsdom
+import { BUDGETS_SETTINGS_PAGE_PATH, usageInsightsPath } from '@app/protocol';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
+import { button, cleanup, click, render } from '../../../test/dom';
+import { limitStatus } from '../../../test/fixtures/v2/admin-usage/fixtures';
+import type { MockRequest } from '../../../test/fixtures/v2/contracts';
+import { usageMembers } from '../../../test/fixtures/v2/organization-usage/data';
+import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
+import { UsageLimitBanner } from './UsageLimitBanner';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const path = usageInsightsPath(team.id);
+const alex = usageMembers[1];
+
+/** Renders the usage page and records the insights queries and limit updates. */
+async function renderUsage(
+  role: 'owner' | 'admin' | 'member' = 'admin',
+  mock: Parameters<typeof renderApp>[0]['mock'] = {},
+) {
+  const queries: URLSearchParams[] = [];
+  const updates: MockRequest[] = [];
+  const app = await renderApp({
+    route: BUDGETS_SETTINGS_PAGE_PATH,
+    mock: { organizationAccount: organizationAccount(role), ...mock },
+    respond: (request: MockRequest) => {
+      if (request.pathname === path) queries.push(request.searchParams);
+      if (request.method === 'PUT') updates.push(request);
+      return undefined;
+    },
+  });
+  return { app, queries, updates, last: () => queries.at(-1) };
+}
+
+function tab(name: string): HTMLElement {
+  const found = named('[role="tab"]', name);
+  if (found === null) throw new Error(`No tab named "${name}"`);
+  return found;
+}
+
+function rows(): string[] {
+  return Array.from(document.querySelectorAll('#usage-breakdown-table tbody th')).map(
+    (cell) => cell.textContent ?? '',
+  );
+}
+
+describe('organization usage page', () => {
+  it('opens on the last 30 days with tiles, chart and the members table', async () => {
+    const { last } = await renderUsage();
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    expect(last()?.get('preset')).toBe('30d');
+    expect(last()?.get('stackBy')).toBe('provider');
+    for (const tile of ['Tokens', 'Cache', 'Estimated cost', 'Turns', 'Sessions', 'Active members'])
+      expect(hasText(tile)).toBe(true);
+    expect(document.querySelector('svg[role="img"][aria-label^="Usage per day"]')).not.toBeNull();
+    expect(rows().join('|')).toContain('Alex Moreau');
+    expect(hasText('2026-11-12 to 2026-12-11')).toBe(true);
+  });
+
+  it('changes the period, the stacking and the table', async () => {
+    const { last } = await renderUsage();
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    click(tab('7 days'));
+    await waitFor(() => last()?.get('preset') === '7d');
+    click(tab('Model'));
+    await waitFor(() => last()?.get('stackBy') === 'model');
+    click(tab('Agent accounts'));
+    await waitFor(() => document.querySelector('[data-usage-plan]'));
+    expect(rows().join('|')).toContain('Team Max');
+    click(tab('Custom'));
+    const from = await waitFor(() =>
+      document.querySelector<HTMLInputElement>('input[type="date"]'),
+    );
+    typeInto(from, '2026-12-20');
+    await waitFor(() => named('[role="alert"]', 'The start date is after the end date.'));
+  });
+
+  it('drills down from a member and clears the filter', async () => {
+    const { last } = await renderUsage();
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    click(button('Alex Moreau'));
+    await waitFor(() => last()?.get('memberId') === alex?.id);
+    expect(tab('Projects').getAttribute('aria-selected')).toBe('true');
+    click(button('Clear filters'));
+    await waitFor(() => last()?.get('memberId') === null);
+  });
+
+  it('sorts a table by a column', async () => {
+    await renderUsage();
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    const header = () => named('th', 'Member');
+    const sortButton = () => {
+      const found = header()?.querySelector('button');
+      if (found == null) throw new Error('Missing Member header button');
+      return found;
+    };
+    click(sortButton());
+    await waitFor(() => header()?.getAttribute('aria-sort') === 'ascending');
+    expect(rows()[0]).toContain('Alex Moreau');
+    click(sortButton());
+    await waitFor(() => header()?.getAttribute('aria-sort') === 'descending');
+    expect(rows()[0]).toContain('Sam Rivera');
+  });
+
+  it('edits a member limit inline and saves it', async () => {
+    const { updates } = await renderUsage();
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    expect(hasText('87% of 400K tokens a day')).toBe(true);
+    click(button('Edit limits of Alex Moreau'));
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
+    const daily = dialog.querySelector<HTMLInputElement>('input[name="dailyTokens"]');
+    if (daily === null) throw new Error('Missing daily tokens field');
+    typeInto(daily, '600000');
+    const save = Array.from(dialog.querySelectorAll('button')).find(
+      (candidate) => candidate.textContent === 'Save limits',
+    );
+    if (save === undefined) throw new Error('Missing Save limits');
+    click(save);
+    await waitFor(() => updates.length === 1);
+    expect(updates[0]?.pathname).toMatch(new RegExp(`/limits/member/${alex?.id ?? ''}$`));
+    expect(updates[0]?.body).toMatchObject({ dailyTokens: 600000, softPercent: 80 });
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+  });
+
+  it('closes the limit dialog with Cancel without saving', async () => {
+    const { updates } = await renderUsage();
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    click(button('Edit limits of Alex Moreau'));
+    await waitFor(() => document.querySelector('[role="dialog"]'));
+    click(button('Cancel'));
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    expect(updates).toEqual([]);
+  });
+
+  it('hides limit editing from viewers who cannot manage budgets', async () => {
+    const { queries } = await renderUsage('member');
+    await waitFor(() => hasText('Organization admins and owners can view usage and limits.'));
+    expect(queries).toEqual([]);
+  });
+
+  it('shows an error with a retry and an empty state', async () => {
+    await renderUsage('admin', { usageInsights: 'error' });
+    await waitFor(() => named('[role="alert"]', 'Could not load usage: The usage report is temporarily unavailable'));
+    expect(button('Retry')).toBeDefined();
+    cleanup();
+    await renderUsage('admin', { usageInsights: 'empty' });
+    await waitFor(() => document.querySelector('[data-usage-empty]'));
+    expect(hasText('No usage in this period.')).toBe(true);
+  });
+});
+
+describe('usage limit banner', () => {
+  function renderBanner(body: unknown) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } }),
+        ),
+      ),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <UsageLimitBanner sessionId="00000001-0000-4000-8000-000000000001" />
+      </QueryClientProvider>,
+    );
+  }
+
+  it('warns near a limit and names the exceeded one', async () => {
+    renderBanner(limitStatus('warning'));
+    const banner = await waitFor(() => document.querySelector('[data-usage-limit-banner]'));
+    expect(banner.textContent).toContain('The agent account "Team API key" daily limit of 1M tokens is 86% used.');
+    cleanup();
+    renderBanner(limitStatus('exceeded'));
+    const exceeded = await waitFor(() => document.querySelector('[data-usage-limit-banner]'));
+    expect(exceeded.textContent).toContain('is reached: new messages are refused until');
+  });
+
+  it('renders nothing without a warned limit', async () => {
+    renderBanner({ limits: [] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.querySelector('[data-usage-limit-banner]')).toBeNull();
+  });
+});
