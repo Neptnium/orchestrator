@@ -8334,22 +8334,27 @@ them suspend, wake or stop selected sandboxes. Schemas:
 
 `POST /api/organizations/:id/sandboxes/:sandboxId/reset` (same rule, body
 `{}`, answer 204) resets a sandbox to a clean image, from `running`,
-`sleeping` or `wake_failed`. In one transaction under the sandbox and
-runner-token locks: each live session gets a `session.recovering` event whose
+`sleeping` or `wake_failed`. One transaction, under the sandbox-capacity
+lock and the sandbox and runner-token locks, commits the whole intent and
+deletes nothing: each live session gets a `session.recovering` event whose
 message names the administrator ("The sandbox was reset to a clean image by
 …"), its pending commands (queued prompts included) are cancelled, and a new
 `session.attach` without `recovery` is queued at its next sequence number, so
 the new runner clones the repository and runs Setup again; the sandbox moves
 to a new generation in `provisioning` (every runner token of the old one is
-refused), the provider removes its container and workspace volume (the
-agent's credential volume stays), and an ordinary `sandbox.provision` job
-starts it from its image. If the provider fails, nothing is committed (503
-`provider_unavailable`). 409 `busy` while the sandbox is in another state, a
-session is stopping, or a handoff, transfer or continuation is open; 409
-`not_running` without a live session. Audited as `sandbox.reset` (outcome
-`failure` when the provider failed). The conversation history stays in
-Postgres; uncommitted and unpushed work in the sandbox is lost. A running
-turn ends with its container.
+refused) with a `sandbox.provision` job marked `reset`. That job removes the
+container and workspace volume (the agent's credential volume stays), retried
+like any provisioning attempt, then starts the sandbox from its image; a
+crash at any point leaves the job to run again. When removal fails on the
+last attempt, the sandbox fails with the reason. Refusals: 409 `busy` while
+the sandbox is in another state, a session is stopping, or a handoff,
+transfer or continuation is open; 409 `shared_workspace` when a session works
+in a linked worktree of the sandbox's common checkout (a joined worker: the
+fresh runner cannot seed that checkout first yet); 409 `not_running` without
+a live session; 429 `quota` when a suspended sandbox would exceed a
+concurrency quota by starting again (the wake checks). Audited as
+`sandbox.reset`. The conversation history stays in Postgres; uncommitted and
+unpushed work in the sandbox is lost. A running turn ends with its container.
 
 The list's `changesFor` (comma-separated sandbox ids, at most 100) fills
 `unpushedChanges` for those rows: true when one of the sandbox's live

@@ -22,7 +22,7 @@ export interface JobPayloads {
   /** Repair notification counts above the retention limit. */
   'notifications.retain': Record<string, never>;
   /** Create and start the container of a sandbox. */
-  'sandbox.provision': { sandboxId: string; resume?: boolean };
+  'sandbox.provision': { sandboxId: string; resume?: boolean; reset?: boolean };
   /** Applies a granted resize or settles an unattended request. */
   'sandbox.resources': {
     requestId: string;

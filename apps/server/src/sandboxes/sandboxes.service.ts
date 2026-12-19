@@ -349,7 +349,9 @@ export class SandboxesService {
   ): Promise<void> {
     return data.resume === true
       ? this.resumeOnExistingVolume(data.sandboxId, job)
-      : this.startSandbox(data.sandboxId, false, job);
+      : data.reset === true
+        ? this.startAfterReset(data.sandboxId, job)
+        : this.startSandbox(data.sandboxId, false, job);
   }
 
   /**
@@ -1372,9 +1374,10 @@ export class SandboxesService {
    * cancelled, as after a lost runner buffer) and a fresh `session.attach`
    * at its next sequence number, without `recovery`, so the new runner
    * clones and runs Setup. The sandbox moves to a new generation in
-   * `provisioning`, which refuses every runner token, its container and
-   * workspace volume are removed (the agent's credential volume is kept),
-   * and an ordinary provisioning job starts the replacement. A running turn
+   * `provisioning`, which refuses every runner token, and a provisioning
+   * job with `reset` commits with it: the job removes the container and
+   * workspace volume (the agent's credential volume is kept), retried until
+   * it succeeds, then starts the replacement (`startAfterReset`). A running turn
    * ends with its container; the conversation history stays in Postgres,
    * uncommitted and unpushed work in the sandbox is lost.
    *
@@ -1383,15 +1386,18 @@ export class SandboxesService {
    * @returns `requested`; `busy` while it is provisioning, starting,
    *   suspending or waking, while one of its sessions is stopping, or while
    *   a handoff, transfer or continuation is open; `not_running` when it has
-   *   no live session.
-   * @throws Error when the provider cannot remove the container or volume
-   *   (nothing is committed then).
+   *   no live session; `shared` when a session works in a linked worktree
+   *   of a common checkout; `{ quota }` when starting a suspended sandbox
+   *   again would exceed a concurrency quota (its message).
    */
   async resetToCleanImage(
     sandboxId: string,
     notice: string,
-  ): Promise<'requested' | 'busy' | 'not_running'> {
+  ): Promise<'requested' | 'busy' | 'not_running' | 'shared' | { quota: string }> {
     const outcome = await this.db.transaction().execute(async (tx) => {
+      // The capacity lock before the sandbox lock, as a wake takes them: a
+      // reset of a suspended sandbox starts compute like a wake does.
+      await lockSandboxCapacity(tx);
       const sandbox = await this.lockForEnd(tx, sandboxId);
       if (sandbox === undefined) return 'not_running' as const;
       if (!['running', 'sleeping', 'wake_failed'].includes(sandbox.status)) return 'busy' as const;
@@ -1447,6 +1453,33 @@ export class SandboxesService {
         if (!parsed.success || parsed.data.kind !== 'session.attach') return 'busy' as const;
         attaches.push({ sessionId: session.id, attach: parsed.data });
       }
+      // A worker that joined the sandbox works in a linked worktree of the
+      // common checkout, which a fresh runner does not have yet: refused
+      // until the runner can seed it before linking.
+      if (
+        attaches.some(
+          ({ attach }) => attach.kind === 'session.attach' && attach.sharedWorkspace === true,
+        )
+      )
+        return 'shared' as const;
+      if (sandbox.status !== 'running') {
+        try {
+          await checkQuotas(
+            tx,
+            {
+              organizationId: sandbox.organization_id,
+              projectId: sandbox.project_id,
+              userId: sandbox.owner_id,
+            },
+            await this.policies.layers(tx, sandbox.organization_id, true),
+            this.config.sandbox.maxActive,
+            'wake',
+          );
+        } catch (error) {
+          if (!(error instanceof HttpException) || error.getStatus() !== 429) throw error;
+          return { quota: error.message };
+        }
+      }
       for (const session of sessions) {
         const found = attaches.find((entry) => entry.sessionId === session.id);
         if (found?.attach.kind !== 'session.attach') continue;
@@ -1495,11 +1528,13 @@ export class SandboxesService {
         })
         .where('id', '=', sandboxId)
         .execute();
-      // Inside the transaction: on failure nothing is committed and the old
-      // sandbox stays as it was (its container may already be gone; the
-      // monitor then records the exit).
-      await this.provider.remove(sandboxId, { removeVolume: true });
-      await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
+      // The intent commits before anything is deleted: the job removes the old
+      // container and workspace (retried), then provisions the replacement.
+      await this.jobs.send(
+        'sandbox.provision',
+        { sandboxId, reset: true },
+        { db: tx, singletonKey: sandboxId },
+      );
       return 'requested' as const;
     });
     if (outcome === 'requested') {
@@ -1507,6 +1542,41 @@ export class SandboxesService {
       await this.notifySessions(sandboxId);
     }
     return outcome;
+  }
+
+  /**
+   * Provisioning job of a reset sandbox: removes its old container and
+   * workspace volume, then starts the replacement as a new sandbox would.
+   *
+   * @remarks
+   * The reset committed before this runs, so a crash at any point leaves the
+   * job to run again: removal is idempotent, and the replacement is created
+   * only once the old volume is gone (Docker and Kubernetes would otherwise
+   * hand back the volume of the same name). When removal fails on the last
+   * attempt, the sandbox fails with the reason instead of waiting forever.
+   *
+   * @param sandboxId - The sandbox, in `provisioning`.
+   * @param job - The active provisioning attempt.
+   */
+  private async startAfterReset(sandboxId: string, job: JobWithMetadata<unknown>): Promise<void> {
+    const sandbox = await this.find(sandboxId);
+    if (sandbox?.status !== 'provisioning') return;
+    const signal = await this.jobs.attemptSignal(this.db, job);
+    try {
+      await this.provider.remove(sandboxId, { removeVolume: true }, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (job.retryCount < job.retryLimit) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn('sandbox reset could not remove the old workspace', { sandboxId, message });
+      await this.fail(
+        sandboxId,
+        'provision_failed',
+        `The sandbox reset could not remove the old container and workspace: ${message}`,
+      );
+      return;
+    }
+    await this.startSandbox(sandboxId, false, job);
   }
 
   private async reconcileIdle(): Promise<void> {

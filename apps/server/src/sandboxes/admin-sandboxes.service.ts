@@ -184,7 +184,7 @@ export class AdminSandboxesService {
   ): Promise<void> {
     const [row] = await this.select(organizationId, sandboxId);
     if (row === undefined) throw apiError(404, 'Sandbox not found', { code: 'not_found' });
-    let refusal: { code: string; message: string } | null;
+    let refusal: Refusal | null;
     try {
       refusal = await this.apply(user, row, action);
     } catch (error) {
@@ -219,14 +219,11 @@ export class AdminSandboxesService {
         ...(refusal === null ? {} : { reason: refusal.code }),
       },
     });
-    if (refusal !== null) throw apiError(409, refusal.message, { code: refusal.code });
+    if (refusal !== null)
+      throw apiError(refusal.status ?? 409, refusal.message, { code: refusal.code });
   }
 
-  private async apply(
-    user: Me,
-    row: Row,
-    action: AdminSandboxAction,
-  ): Promise<{ code: string; message: string } | null> {
+  private async apply(user: Me, row: Row, action: AdminSandboxAction): Promise<Refusal | null> {
     switch (action) {
       case 'reset': {
         const admin = user.displayName ?? user.email;
@@ -235,12 +232,16 @@ export class AdminSandboxesService {
           `The sandbox was reset to a clean image by ${admin}. Uncommitted and unpushed work in it was lost; the agent starts a new conversation on a fresh clone. Resend any unfinished prompts.`,
         );
         if (outcome === 'requested') return null;
+        if (typeof outcome === 'object')
+          return { code: 'quota', message: outcome.quota, status: 429 };
         return {
-          code: outcome,
+          code: outcome === 'shared' ? 'shared_workspace' : outcome,
           message:
             outcome === 'busy'
               ? 'The sandbox is changing state, a session is stopping, or a handoff is open; try again once it settles'
-              : 'The sandbox has no live session to reset',
+              : outcome === 'shared'
+                ? 'Sessions in this sandbox share one workspace (a worker joined it): resetting it is not available yet'
+                : 'The sandbox has no live session to reset',
         };
       }
       case 'sleep': {
@@ -431,6 +432,13 @@ export class AdminSandboxesService {
       startedAt: row.started_at?.toISOString() ?? null,
     };
   }
+}
+
+/** Why an admin action was refused, and the HTTP status of the answer (409 by default). */
+interface Refusal {
+  code: string;
+  message: string;
+  status?: number;
 }
 
 /** Audit action of each admin action. */
