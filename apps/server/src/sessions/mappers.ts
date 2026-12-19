@@ -49,8 +49,9 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
  * Converts a session row to its API shape.
  *
  * @remarks
- * `activity` and `lastActivityAt` are the stored projection (see
- * `EventLogService`). `pullRequest` comes from the session's row in
+ * `activity` and `lastActivityAt` start with the event log projection.
+ * Sandbox liveness can replace live activity while failures and stops
+ * retain their event-log state. `pullRequest` comes from the session's row in
  * `pull_requests`, joined by `selectSessions` (null while none is linked).
  *
  * @param row - Row read by `selectSessions`.

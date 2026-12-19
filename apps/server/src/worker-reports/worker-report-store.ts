@@ -71,7 +71,7 @@ export function toWorkerReport(row: WorkerReportRow): WorkerReport {
 export const RUNNER_STALE_MS = 45_000;
 
 /**
- * Applies the current sandbox state over the agent's last activity projection.
+ * Applies sandbox liveness to activity while preserving failures and stops from the event log.
  * @param activity - Last agent activity from the event log.
  * @param status - Sandbox lifecycle status, or null before a sandbox is allocated.
  * @param connected - Whether the runner has a recorded connection.
@@ -86,7 +86,14 @@ export function activityWithSandbox(
   lastSeen: Date | null,
   now: number,
 ): SessionActivity {
-  if (activity === 'stopped' || activity === 'stopping' || status === null) return activity;
+  if (
+    activity === 'failed' ||
+    activity === 'stopped' ||
+    activity === 'stopping' ||
+    status === null
+  ) {
+    return activity;
+  }
   switch (status) {
     case 'stopped':
       return 'stopped';
@@ -99,7 +106,7 @@ export function activityWithSandbox(
     case 'provisioning':
     case 'starting':
     case 'waking':
-      return activity === 'failed' ? 'failed' : 'starting';
+      return 'starting';
     case 'idle_stopping':
     case 'sleeping':
       return 'idle';
