@@ -2242,13 +2242,15 @@ provenance and require a fresh request.
 (`members.manage`; only an owner or an instance administrator removes an
 owner) and answers `RemoveMemberResult`. Every account belongs to the
 deployment organization, so removal deactivates the account like SCIM
-deprovisioning: sign-in sessions and personal API tokens end, running
+deprovisioning: the member can no longer sign in, sign-in sessions and
+personal API tokens end, running
 sessions stop, source-control tokens are revoked. Team memberships, direct
 project and session grants and the pending invitations the member sent are
 removed; projects they own move to the caller (to the longest-standing other
 owner when members remove themselves). Sessions, projects and personal agent
 accounts are kept. Refusals: 403 `role_required`, 409 `last_owner`, 409
-`instance_admin_member`, 404 `not_found`.
+`instance_admin_member`, 404 `not_found`. Only SCIM reactivates an account, and only one
+it manages (`active: true`); other removed accounts cannot be reactivated yet.
 
 `organizationPath`, `organizationMembersPath` and
 `organizationInvitationsPath` build the scoped paths. The current

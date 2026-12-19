@@ -359,13 +359,16 @@ function MemberDetailView({
         <Panel title="Remove from organization">
           {member.disabled ? (
             <p className="m-0 text-ink-2">
-              This account is deactivated. Only your identity provider (SCIM) can reactivate it.
+              {member.scim
+                ? 'This account is deactivated. Your identity provider (SCIM) can reactivate it.'
+                : 'This account is deactivated. It cannot be reactivated yet.'}
             </p>
           ) : (
             <>
               <p className="m-0 text-ink-2">
-                Deactivates the account, stops its running sessions and moves the projects it owns
-                to you. Sessions, projects and personal agent accounts are kept.
+                Deactivates the account: they can no longer sign in. Their running sessions stop and
+                the projects they own move to you. Sessions, projects and personal agent accounts
+                are kept.
               </p>
               {canRemove ? (
                 <Button

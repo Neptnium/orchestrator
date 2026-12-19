@@ -83,7 +83,7 @@ export function RemoveMemberDialog({
       title={self ? 'Leave the organization?' : `Remove ${name} from the organization?`}
       dismissible={!remove.isPending}
       initialFocusRef={field}
-      className="w-[min(520px,100%)]"
+      className="w-[min(520px,100%)]!"
     >
       <form
         className="flex flex-col gap-3"
@@ -94,8 +94,9 @@ export function RemoveMemberDialog({
       >
         <ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-ink-2">
           <li>
-            {self ? 'Your' : 'Their'} account is deactivated: {self ? 'you are' : 'they are'} signed
-            out and personal API tokens stop working.
+            {self
+              ? 'Your account is deactivated: you can no longer sign in, and your personal API tokens stop working.'
+              : 'Their account is deactivated: they can no longer sign in, and their personal API tokens stop working.'}
           </li>
           <li>
             {member.runningSessions === 0
@@ -107,7 +108,11 @@ export function RemoveMemberDialog({
             Team memberships, project and session grants, and pending invitations sent are removed.
           </li>
           <li>Sessions, projects and personal agent accounts are kept.</li>
-          <li>Only your identity provider (SCIM) can reactivate the account.</li>
+          <li>
+            {member.scim
+              ? 'Your identity provider (SCIM) can reactivate the account.'
+              : 'It cannot be reactivated later: removal is final for now.'}
+          </li>
         </ul>
         <TextField
           ref={field}

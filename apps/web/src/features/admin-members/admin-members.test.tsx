@@ -373,6 +373,9 @@ describe('remove from organization', () => {
     click(menuItem('Remove from organization'));
     await waitFor(() => hasText('Remove Sam from the organization?'));
     expect(hasText('1 running session is stopped.')).toBe(true);
+    expect(hasText('Their account is deactivated: they can no longer sign in')).toBe(true);
+    // Sam is managed by SCIM: only the identity provider can bring the account back.
+    expect(hasText('Your identity provider (SCIM) can reactivate the account.')).toBe(true);
     expect(hasText('Sessions, projects and personal agent accounts are kept.')).toBe(true);
     const confirm = button('Remove from organization');
     expect(confirm.disabled).toBe(true);
@@ -389,6 +392,23 @@ describe('remove from organization', () => {
       }),
     );
     await waitFor(() => named('button', `Actions for ${sam.email}`) === null);
+  });
+
+  it('says when a removed account cannot be reactivated', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        organizationInvitations: [],
+      },
+    });
+    await waitFor(() => hasText('lena@example.com'));
+    click(button('Actions for lena@example.com'));
+    click(menuItem('Remove from organization'));
+    await waitFor(() => hasText('Remove Lena from the organization?'));
+    expect(hasText('It cannot be reactivated later: removal is final for now.')).toBe(true);
   });
 
   it('offers no removal of the last owner', async () => {

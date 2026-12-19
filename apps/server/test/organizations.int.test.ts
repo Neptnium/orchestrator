@@ -167,7 +167,6 @@ it('keeps the registered Nest routes and authorization table in sync', () => {
 });
 
 it('discovers and renames the deployment organization and retires its lifecycle routes', async () => {
-  const account = await owner.json<Me>('GET', '/api/auth/me');
   const path = `/api/organizations/${defaultOrg}`;
   expect(await owner.json<OrganizationSummary[]>('GET', '/api/organizations')).toMatchObject([
     { id: defaultOrg, role: 'owner' },
