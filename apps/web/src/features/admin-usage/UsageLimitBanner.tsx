@@ -4,8 +4,10 @@ import {
   UsageLimitStatusSchema,
   usageLimitStatusPath,
 } from '@app/protocol';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { ApiRequestError, apiJson } from '../../lib/http';
+import { useNow } from '../../lib/use-now';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { formatTokens, formatUsd } from './model';
@@ -67,23 +69,44 @@ export interface UsageLimitBannerProps {
  * next turn is near or reached.
  *
  * @remarks
- * Reads `GET /api/sessions/:id/usage-limits` once a minute; a refused send
- * (`refusal`) wins over that reading, so a reached limit is said once. The
- * reset is a date and time in the viewer's time zone. Renders nothing while
+ * Reads `GET /api/sessions/:id/usage-limits` once a minute. A refused send
+ * (`refusal`) speaks instead until a status fetched after it arrives (it asks
+ * for one at once) and never past its reset: a limit raised or reset since
+ * clears it. A reached limit is said once. The reset is a date and time in
+ * the viewer's time zone. Renders nothing while
  * no limit is at its warning threshold, or when the request fails.
  *
  * @param props - Session and the last send's error.
  * @returns The banner, or null.
  */
 export function UsageLimitBanner({ sessionId, refusal = null }: UsageLimitBannerProps) {
-  const { data } = useQuery({
+  const queryClient = useQueryClient();
+  const { data, dataUpdatedAt } = useQuery({
     queryKey: ['usage-limits', sessionId],
     queryFn: ({ signal }) =>
       apiJson('GET', usageLimitStatusPath(sessionId), UsageLimitStatusSchema, undefined, signal),
     refetchInterval: 60_000,
     retry: false,
   });
-  const limit = refusedLimit(refusal) ?? data?.limits[0];
+  // The status reading the refusal arrived over: a status fetched after it
+  // (asked for at once, not at the next poll) replaces the refusal.
+  const [seen, setSeen] = useState<{ refusal: unknown; statusAt: number } | null>(null);
+  if (refusal !== (seen?.refusal ?? null)) {
+    setSeen(refusal === null ? null : { refusal, statusAt: dataUpdatedAt });
+  }
+  useEffect(() => {
+    if (refusedLimit(refusal) !== null)
+      void queryClient.invalidateQueries({ queryKey: ['usage-limits', sessionId] });
+  }, [refusal, queryClient, sessionId]);
+  const now = useNow(60_000);
+  const refused = refusedLimit(refusal);
+  const current =
+    refused !== null &&
+    Date.parse(refused.resetsAt) > now &&
+    (seen === null || seen.refusal !== refusal || dataUpdatedAt <= seen.statusAt)
+      ? refused
+      : null;
+  const limit = current ?? data?.limits[0];
   if (limit === undefined) return null;
   const amount =
     limit.unit === 'usd' ? formatUsd(limit.limit) : `${formatTokens(limit.limit)} tokens`;
