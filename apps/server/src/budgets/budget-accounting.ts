@@ -144,11 +144,13 @@ export async function keyOrganization(
  * Names the agent account a session's next turn bills.
  *
  * @remarks
- * The saved selection (the `agent_account_turn_usage` rule). A subscription
- * account is billed directly. An API key account is billed through the model
- * gateway, only while the active route uses the built-in vendor upstream with
- * the agent's key: a route to an operator credential (a credential alias, a
- * cloud provider) bills the server, as the gateway's own check does.
+ * The saved selection (the `agent_account_turn_usage` rule), unless the
+ * active route bills the server. A route to an operator credential (a
+ * credential alias, a cloud provider) sends the agent through the model
+ * gateway on the server's credential whatever account is saved, an API key
+ * or a subscription (the credential grant of a woken sandbox does the same).
+ * With no route, a subscription is billed directly; an API key is billed
+ * while the route is the built-in vendor upstream with the agent's key.
  *
  * @param db - Connection or transaction.
  * @param subject - Payer, with the session and its project organization.
@@ -171,7 +173,7 @@ async function billedAccount(db: DbOrTx, subject: BudgetSubject): Promise<string
     .executeTakeFirst();
   if (session === undefined) return null;
   const saved = turnAccountId(session);
-  if (saved === null || session.kind !== 'api_key') return saved;
+  if (saved === null) return saved;
   const api =
     session.provider ??
     (AgentDriverIdSchema.safeParse(session.driver).success
