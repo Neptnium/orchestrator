@@ -240,165 +240,173 @@ export function ContextDocumentView({
           if (valid.success) save.mutate({ input: valid.data, baseVersion: current.baseVersion });
         }}
       >
-        <TextField
-          label="Title"
-          value={current.title}
-          maxLength={120}
-          onChange={(event) => {
-            set({ title: event.currentTarget.value });
-          }}
-        />
-        <TextField
-          label="Tags"
-          hint="Separate tags with commas."
-          placeholder="architecture, runbook"
-          value={current.tags}
-          onChange={(event) => {
-            set({ tags: event.currentTarget.value });
-          }}
-        />
-        <div className="flex flex-col gap-2">
-          <span id={scopeLabelId} className="text-secondary font-medium text-ink-2">
-            Projects
-          </span>
-          <SegmentedControl
-            label="Projects"
-            value={current.scope}
-            options={[
-              { value: 'all', label: 'All projects' },
-              { value: 'projects', label: 'Selected projects' },
-            ]}
-            onChange={(scope) => {
-              set({ scope });
+        {/* Locked while a save runs: an edit made meanwhile would be replaced by the answer. */}
+        <fieldset
+          disabled={save.isPending}
+          className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0"
+        >
+          <TextField
+            label="Title"
+            value={current.title}
+            maxLength={120}
+            onChange={(event) => {
+              set({ title: event.currentTarget.value });
             }}
-            className="self-start"
           />
-          {current.scope === 'projects' && (
-            <fieldset
-              aria-labelledby={scopeLabelId}
-              className="m-0 flex flex-col gap-1 rounded-card border-0 bg-surface px-4 py-2.5"
-            >
-              {(projects.data ?? []).length === 0 && (
-                <p className="m-0 text-secondary text-ink-3">No projects yet.</p>
-              )}
-              {(projects.data ?? []).map((project) => (
-                <label
-                  key={project.id}
-                  className="flex items-center gap-2 text-ui text-ink mobile:min-h-10"
-                >
-                  <input
-                    type="checkbox"
-                    checked={current.projectIds.includes(project.id)}
-                    onChange={(event) => {
-                      set({
-                        projectIds: event.currentTarget.checked
-                          ? [...current.projectIds, project.id]
-                          : current.projectIds.filter((id) => id !== project.id),
-                      });
-                    }}
-                  />
-                  {project.name}
-                </label>
-              ))}
-            </fieldset>
-          )}
-        </div>
-        <SettingsRow
-          label="Always include in new sessions"
-          description={`Agents get every title, and the full text of always-included documents (up to ${sizeText(MAX_ALWAYS_INCLUDE_BYTES)}). They read the others when they need them.`}
-          className="rounded-card border-b-0 bg-surface px-4"
-          control={({ labelId, descriptionId }) => (
-            <Toggle
-              aria-labelledby={labelId}
-              aria-describedby={descriptionId}
-              checked={current.alwaysInclude}
-              onCheckedChange={(alwaysInclude) => {
-                set({ alwaysInclude });
-              }}
-              touchTarget
-            />
-          )}
-        />
-        <div className="flex flex-col gap-2">
-          <SegmentedControl
-            label="Document"
-            value={mode}
-            options={[
-              { value: 'write', label: 'Write' },
-              { value: 'preview', label: 'Preview' },
-            ]}
-            onChange={setMode}
-            className="self-start"
+          <TextField
+            label="Tags"
+            hint="Separate tags with commas."
+            placeholder="architecture, runbook"
+            value={current.tags}
+            onChange={(event) => {
+              set({ tags: event.currentTarget.value });
+            }}
           />
-          {mode === 'write' ? (
-            <Textarea
-              label="Markdown"
-              hideLabel
-              className="mono"
-              value={current.body}
-              rows={16}
-              onChange={(event) => {
-                set({ body: event.currentTarget.value });
+          <div className="flex flex-col gap-2">
+            <span id={scopeLabelId} className="text-secondary font-medium text-ink-2">
+              Projects
+            </span>
+            <SegmentedControl
+              label="Projects"
+              value={current.scope}
+              options={[
+                { value: 'all', label: 'All projects' },
+                { value: 'projects', label: 'Selected projects' },
+              ]}
+              onChange={(scope) => {
+                set({ scope });
               }}
+              className="self-start"
             />
-          ) : (
-            <div className="min-h-40 min-w-0 rounded-card bg-surface px-4 py-3">
-              {current.body.trim() === '' ? (
-                <p className="m-0 text-ink-3">Nothing to preview.</p>
-              ) : (
-                <AgentText text={current.body} />
-              )}
-            </div>
-          )}
-          <p
-            className={
-              bytes > limit ? 'm-0 text-meta text-destructive' : 'm-0 text-meta text-ink-3'
-            }
-          >
-            {sizeText(bytes)} of {sizeText(limit)}
-          </p>
-        </div>
-        {touched && !valid.success && <FieldMessage>{valid.error.issues[0]?.message}</FieldMessage>}
-        {save.isError && (
-          <FieldMessage>
-            {errorMessage(save.error)}
-            {conflict && (
-              <>
-                {' '}
-                <Button
-                  size="xs"
-                  onClick={() => {
-                    setDraft(null);
-                    save.reset();
-                    void refresh();
-                  }}
-                >
-                  Reload
-                </Button>
-              </>
+            {current.scope === 'projects' && (
+              <fieldset
+                aria-labelledby={scopeLabelId}
+                className="m-0 flex flex-col gap-1 rounded-card border-0 bg-surface px-4 py-2.5"
+              >
+                {(projects.data ?? []).length === 0 && (
+                  <p className="m-0 text-secondary text-ink-3">No projects yet.</p>
+                )}
+                {(projects.data ?? []).map((project) => (
+                  <label
+                    key={project.id}
+                    className="flex items-center gap-2 text-ui text-ink mobile:min-h-10"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={current.projectIds.includes(project.id)}
+                      onChange={(event) => {
+                        set({
+                          projectIds: event.currentTarget.checked
+                            ? [...current.projectIds, project.id]
+                            : current.projectIds.filter((id) => id !== project.id),
+                        });
+                      }}
+                    />
+                    {project.name}
+                  </label>
+                ))}
+              </fieldset>
             )}
-          </FieldMessage>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" variant="primary" touchTarget disabled={save.isPending}>
-            {save.isPending ? 'Saving' : document === undefined ? 'Create document' : 'Save'}
-          </Button>
-          <Button variant="secondary" touchTarget onClick={onClose}>
-            Cancel
-          </Button>
-          {document !== undefined && (
-            <Button
-              icon="trash"
-              touchTarget
-              className="ml-auto"
-              onClick={() => {
-                setConfirmingDelete(true);
-              }}
+          </div>
+          <SettingsRow
+            label="Always include in new sessions"
+            description={`Agents get every title, and the full text of always-included documents (up to ${sizeText(MAX_ALWAYS_INCLUDE_BYTES)}). They read the others when they need them.`}
+            className="rounded-card border-b-0 bg-surface px-4"
+            control={({ labelId, descriptionId }) => (
+              <Toggle
+                aria-labelledby={labelId}
+                aria-describedby={descriptionId}
+                checked={current.alwaysInclude}
+                onCheckedChange={(alwaysInclude) => {
+                  set({ alwaysInclude });
+                }}
+                touchTarget
+              />
+            )}
+          />
+          <div className="flex flex-col gap-2">
+            <SegmentedControl
+              label="Document"
+              value={mode}
+              options={[
+                { value: 'write', label: 'Write' },
+                { value: 'preview', label: 'Preview' },
+              ]}
+              onChange={setMode}
+              className="self-start"
+            />
+            {mode === 'write' ? (
+              <Textarea
+                label="Markdown"
+                hideLabel
+                className="mono"
+                value={current.body}
+                rows={16}
+                onChange={(event) => {
+                  set({ body: event.currentTarget.value });
+                }}
+              />
+            ) : (
+              <div className="min-h-40 min-w-0 rounded-card bg-surface px-4 py-3">
+                {current.body.trim() === '' ? (
+                  <p className="m-0 text-ink-3">Nothing to preview.</p>
+                ) : (
+                  <AgentText text={current.body} />
+                )}
+              </div>
+            )}
+            <p
+              className={
+                bytes > limit ? 'm-0 text-meta text-destructive' : 'm-0 text-meta text-ink-3'
+              }
             >
-              Delete
-            </Button>
+              {sizeText(bytes)} of {sizeText(limit)}
+            </p>
+          </div>
+          {touched && !valid.success && (
+            <FieldMessage>{valid.error.issues[0]?.message}</FieldMessage>
           )}
-        </div>
+          {save.isError && (
+            <FieldMessage>
+              {errorMessage(save.error)}
+              {conflict && (
+                <>
+                  {' '}
+                  <Button
+                    size="xs"
+                    onClick={() => {
+                      setDraft(null);
+                      save.reset();
+                      void refresh();
+                    }}
+                  >
+                    Reload
+                  </Button>
+                </>
+              )}
+            </FieldMessage>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" variant="primary" touchTarget disabled={save.isPending}>
+              {save.isPending ? 'Saving' : document === undefined ? 'Create document' : 'Save'}
+            </Button>
+            <Button variant="secondary" touchTarget onClick={onClose}>
+              Cancel
+            </Button>
+            {document !== undefined && (
+              <Button
+                icon="trash"
+                touchTarget
+                className="ml-auto"
+                onClick={() => {
+                  setConfirmingDelete(true);
+                }}
+              >
+                Delete
+              </Button>
+            )}
+          </div>
+        </fieldset>
       </form>
       {document !== undefined && (
         <VersionHistory

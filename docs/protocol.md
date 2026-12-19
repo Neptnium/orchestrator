@@ -8741,7 +8741,7 @@ runner renders as its own section after the organization's instructions. Schemas
 
 ## Organization context
 
-Migration `0999-context` (temporary name) stores an organization's context
+Migration `0933-context` stores an organization's context
 documents, the projects of a selected scope, the last versions and agent
 reads. People use `/api/organizations/:id/context[/:documentId[/versions[/:version]|/restore]]`;
 the agent's `orch-context` command goes through the runner tool socket to

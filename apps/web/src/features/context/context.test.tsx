@@ -230,3 +230,41 @@ describe('review round 1', () => {
     });
   });
 });
+
+describe('review round 2', () => {
+  it('locks the editor while a save is pending, so no later edit is lost', async () => {
+    let release: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await openPage({
+      respond: async (request) => {
+        if (request.method === 'PUT') await pending;
+        return undefined;
+      },
+    });
+    await openDocument('Architecture overview');
+    await act(async () => {
+      typeInto(field<HTMLInputElement>('Title')!, 'Architecture v2');
+      await settle();
+    });
+    await act(async () => {
+      click(buttonIn(document, 'Save'));
+      await settle();
+    });
+    const form = document.querySelector('form')!;
+    const editable = Array.from(
+      form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>(
+        'input, textarea, [role="switch"], [role="tab"]',
+      ),
+    );
+    expect(editable.length).toBeGreaterThan(3);
+    expect(editable.filter((element) => !element.matches(':disabled'))).toEqual([]);
+    await act(async () => {
+      release?.();
+      await settle();
+    });
+    await waitFor(() => !field<HTMLInputElement>('Title')!.matches(':disabled'));
+    expect(field<HTMLInputElement>('Title')!.value).toBe('Architecture v2');
+  });
+});
