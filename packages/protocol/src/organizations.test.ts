@@ -154,8 +154,8 @@ describe('authorization matrix', () => {
     }
   });
 
-  it('limits viewer writes to artifact comments and personally authorized handoff decisions', () => {
-    const viewerWrites = ['session.artifacts.comment', 'session.handoff.decide'];
+  it('limits viewer writes to artifact and workspace discussions and personally authorized handoff decisions', () => {
+    const viewerWrites = ['session.artifacts.comment', 'session.review.comment', 'session.handoff.decide'];
     for (const action of AUTHORIZATION_ACTIONS) {
       const rule = AUTHORIZATION_MATRIX[action];
       if (rule.writes && !viewerWrites.includes(action)) {
@@ -393,6 +393,8 @@ describe('route access', () => {
       'POST /api/sessions/:id/handoff/accept',
       'POST /api/sessions/:id/handoff/decline',
       'POST /api/sessions/:id/handoff/cancel',
+      'POST /api/sessions/:id/workspace/threads',
+      'PATCH /api/sessions/:id/workspace/threads/:threadId',
       'POST /api/artifacts/:id/comments',
       'PATCH /api/artifacts/:id/comments/:threadId',
     ]);

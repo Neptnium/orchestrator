@@ -63,6 +63,7 @@ import { WorkerReportSchema } from './worker-reports.js';
 import { SourceControlErrorCodeSchema } from './source-control.js';
 import { SandboxSharingSchema, ShareSandboxWithSessionSchema } from './shared-sandboxes.js';
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
+import { REVIEW_THREAD_CHANGED } from './review-threads.js';
 import { WorkspaceErrorCodeSchema } from './workspace.js';
 
 /** URL of the signed-in artifact catalog API. */
@@ -483,6 +484,12 @@ export type WorkspaceApiError = z.infer<typeof WorkspaceApiErrorSchema>;
 
 /** Result of changing the signed-in user's workspace viewed mark. */
 export const WorkspaceViewedResultSchema = z.object({ viewed: z.boolean() });
+
+/** Conflict returned when a workspace review send preview has changed. */
+export const ReviewThreadConflictSchema = ApiErrorSchema.extend({
+  statusCode: z.literal(409),
+  code: z.literal(REVIEW_THREAD_CHANGED),
+});
 
 /**
  * Schema of the error body of the runner's attachment download route

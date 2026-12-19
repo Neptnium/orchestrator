@@ -86,6 +86,12 @@ const exceptions: Readonly<Record<string, string>> = {
   'PUT /api/sessions/:id/composer-lease/:pageId': 'Acquires or renews an expiring composer lease.',
   'DELETE /api/sessions/:id/composer-lease/:pageId':
     'Releases the caller’s temporary composer lease.',
+  'POST /api/sessions/:id/workspace/threads': 'Stores feedback in the workspace review discussion.',
+  'PATCH /api/sessions/:id/workspace/threads/:threadId': 'Updates the workspace review discussion.',
+  'POST /api/sessions/:id/workspace/threads/:threadId/send':
+    'Queues an ordinary prompt in the session command history.',
+  'POST /api/sessions/:id/workspace/threads/send-selection':
+    'Queues a selection as an ordinary prompt in the session command history.',
 };
 
 const stateChangingGets = new Set([

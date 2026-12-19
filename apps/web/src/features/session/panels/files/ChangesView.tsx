@@ -1,17 +1,27 @@
-import type { WorkspaceChanges, WorkspaceReviewScope, WorkspaceSnapshot } from '@app/protocol';
+import type {
+  ReviewThread,
+  ReviewThreads,
+  WorkspaceChanges,
+  WorkspaceReviewScope,
+  WorkspaceSnapshot,
+} from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Icon } from '../../../../ui/Icon';
 import { Button } from '../../../../ui/Button';
-import { HighlightedCode } from '../../code/HighlightedCode';
-import { fileLanguage } from '../../code/languages';
+import { meQuery } from '../../../auth/queries';
 import {
   fetchReviewChanges,
   fetchReviewCommits,
   fetchReviewPatch,
   fetchReviewRepositories,
+  fetchReviewThreads,
   saveReviewViewed,
 } from './api';
+import { DiffReviewPatch } from './DiffReviewPatch';
+import { reviewComparisonKey } from './diff-lines';
+import { OutdatedReviewThreads, type ReviewSendTarget } from './ReviewThreadCard';
+import { SendReviewThreadDialog } from './SendReviewThreadDialog';
 import { PanelMessage } from './PanelMessage';
 import { retryWorkspaceRequest, workspaceKeys } from './queries';
 
@@ -41,67 +51,23 @@ function sameChanges(a: WorkspaceChanges, b: WorkspaceChanges, historical: boole
   );
 }
 
-type PatchRun = { start: number; marker: string; lines: string[] };
-
-function patchRuns(patch: string): PatchRun[] {
-  const runs: PatchRun[] = [];
-  let inHunk = false;
-  const lines = patch.replace(/\n$/, '').split('\n');
-  for (const [index, line] of lines.entries()) {
-    if (line.startsWith('@@ ')) inHunk = true;
-    const first = line.charAt(0);
-    const marker = inHunk && ['+', '-', ' '].includes(first) ? first : '';
-    const previous = runs.at(-1);
-    const text = marker === '' ? line : line.slice(1);
-    if (previous?.marker === marker) previous.lines.push(text);
-    else runs.push({ start: index, marker, lines: [text] });
-  }
-  return runs;
-}
-
-function UnifiedPatch({ path, patch }: { path: string; patch: string }) {
-  const language = patch.length < 32_000 ? fileLanguage(path.split('/').at(-1) ?? path) : null;
-  return (
-    <div
-      role="region"
-      tabIndex={0}
-      aria-label={`Unified diff for ${path}`}
-      className="mono overflow-x-auto bg-panel text-[12px] leading-5"
-    >
-      {patchRuns(patch).map(({ start, marker, lines }) => (
-        <pre
-          key={start}
-          className={[
-            'm-0 flex min-w-max px-2',
-            marker === '+'
-              ? 'bg-green/10 text-green'
-              : marker === '-'
-                ? 'bg-red/10 text-red'
-                : 'text-ink-3',
-          ].join(' ')}
-        >
-          {marker !== '' && (
-            <span className="mr-2 select-none">{lines.map(() => marker).join('\n')}</span>
-          )}
-          {marker === '' ? (
-            <code>{lines.join('\n')}</code>
-          ) : (
-            <HighlightedCode text={lines.join('\n') + '\n'} language={language} />
-          )}
-        </pre>
-      ))}
-    </div>
-  );
-}
-
 function ReviewScope({
   sessionId,
   repository,
   readable,
   filter,
-}: ReviewProps & { repository: string }) {
+  panel,
+  viewerId,
+  onChanged,
+}: ReviewProps & {
+  repository: string;
+  panel: ReviewThreads | undefined;
+  viewerId: string | undefined;
+  onChanged: () => void;
+}) {
   const client = useQueryClient();
   const [scope, setScope] = useState<WorkspaceReviewScope>({ scope: 'uncommitted' });
+  const [sendTarget, setSendTarget] = useState<ReviewSendTarget>();
   const historical = scope.scope === 'commit' || scope.scope === 'range';
   const [shown, setShown] = useState<WorkspaceChanges>();
   const [refreshCount, setRefreshCount] = useState(0);
@@ -180,10 +146,63 @@ function ReviewScope({
       file.previousPath?.toLowerCase().includes(normalized),
   );
   const progress = displayed?.files.filter((file) => file.viewed).length ?? 0;
-  const chosen = scope.scope === 'commit' ? scope.commit : scope.scope;
+  const chosen = reviewComparisonKey(scope);
+  const reviewByPath = new Map<string, ReviewThread[]>();
+  const revisions = new Map<string, { comparison: WorkspaceReviewScope; label: string }>();
+  for (const { sha, subject } of commits.data?.commits ?? []) {
+    revisions.set(sha, {
+      comparison: { scope: 'commit', commit: sha },
+      label: `${sha.slice(0, 7)} · ${subject.slice(0, 75)}`,
+    });
+  }
+  for (const thread of panel?.threads ?? []) {
+    if (thread.anchor.repository !== repository) continue;
+    const { comparison, path } = thread.anchor;
+    const key = reviewComparisonKey(comparison);
+    if (!revisions.has(key) && (comparison.scope === 'commit' || comparison.scope === 'range')) {
+      const label =
+        comparison.scope === 'commit'
+          ? key.slice(0, 7)
+          : `${comparison.from.slice(0, 7)}…${comparison.to.slice(0, 7)}`;
+      revisions.set(key, { comparison, label });
+    }
+    if (key !== chosen) continue;
+    const current = reviewByPath.get(path);
+    if (current === undefined) reviewByPath.set(path, [thread]);
+    else current.push(thread);
+  }
+  const inDiff = new Set(displayed?.files.map(({ path }) => path));
+  const detached =
+    latest.isPending && displayed === undefined
+      ? []
+      : [...reviewByPath.entries()].flatMap(([path, threads]) => (inDiff.has(path) ? [] : threads));
+  const controls = {
+    sessionId,
+    viewerId,
+    canModerate: panel?.canModerate ?? false,
+    canSend: panel?.canSend ?? false,
+    onChanged,
+    onSend: setSendTarget,
+  };
 
   return (
     <>
+      {sendTarget !== undefined && (
+        <SendReviewThreadDialog
+          sessionId={sessionId}
+          target={sendTarget}
+          repositoryName={
+            panel?.repositories.find(({ id }) => id === repository)?.name ?? repository
+          }
+          onClose={() => {
+            setSendTarget(undefined);
+          }}
+          onSent={() => {
+            setSendTarget(undefined);
+            onChanged();
+          }}
+        />
+      )}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface px-2 py-1.5">
         <select
           ref={picker}
@@ -199,21 +218,20 @@ function ReviewScope({
             setScope(
               value === 'uncommitted' || value === 'branch'
                 ? { scope: value }
-                : { scope: 'commit', commit: value },
+                : (revisions.get(value)?.comparison ?? scope),
             );
           }}
         >
           <option value="uncommitted">Uncommitted</option>
           <option value="branch">Branch</option>
-          {chosen === scope.scope ||
-          commits.data?.commits.some(({ sha }) => sha === chosen) ? null : (
+          {chosen !== scope.scope && !revisions.has(chosen) && (
             <option value={chosen}>{chosen.slice(0, 7)}</option>
           )}
-          {commits.data !== undefined && commits.data.commits.length > 0 && (
+          {revisions.size > 0 && (
             <optgroup label="Commits">
-              {commits.data.commits.map(({ sha, subject }) => (
-                <option key={sha} value={sha}>
-                  {sha.slice(0, 7)} · {subject.slice(0, 75)}
+              {[...revisions].map(([key, { label }]) => (
+                <option key={key} value={key}>
+                  {label}
                 </option>
               ))}
             </optgroup>
@@ -265,114 +283,150 @@ function ReviewScope({
           Could not save viewed state. Try again.
         </p>
       )}
-      {displayed === undefined ? (
-        latest.isError ? (
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {displayed === undefined ? (
+          latest.isError ? (
+            <PanelMessage
+              alert
+              title="Could not load changes"
+              onRetry={() => void latest.refetch()}
+            />
+          ) : (
+            <PanelMessage busy title="Loading changes…" />
+          )
+        ) : files?.length === 0 ? (
           <PanelMessage
-            alert
-            title="Could not load changes"
-            onRetry={() => void latest.refetch()}
+            icon="file"
+            title={normalized === '' ? 'No changes in this scope' : 'No matching changes'}
           />
         ) : (
-          <PanelMessage busy title="Loading changes…" />
-        )
-      ) : files?.length === 0 ? (
-        <PanelMessage
-          icon="file"
-          title={normalized === '' ? 'No changes in this scope' : 'No matching changes'}
-        />
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {displayed.truncated && (
-            <p className="border-b border-line px-2 py-1 text-[12px] text-ink-3">
-              Showing the first {displayed.files.length} changed files
-            </p>
-          )}
-          {files?.map((file) => {
-            const opened = selected?.path === file.path;
-            const [letter, label, tone] = statusLabels[file.status];
-            return (
-              <section key={file.path} className="border-b border-line">
-                <div className="flex min-h-10 min-w-0 items-center gap-2 bg-surface px-2">
-                  <button
-                    type="button"
-                    className="hov flex min-h-9 min-w-0 flex-1 items-center gap-2 text-left mobile:min-h-10"
-                    aria-expanded={opened}
-                    aria-label={`Diff for ${file.path}`}
-                    disabled={stale && !opened}
-                    onClick={() => {
-                      setOpen(opened ? undefined : file.path);
-                    }}
-                  >
-                    <Icon
-                      name={opened ? 'chevron-down' : 'chevron-right'}
-                      size={14}
-                      className="shrink-0 text-ink-3"
-                    />
-                    <span
-                      title={label}
-                      aria-label={label}
-                      className={`mono shrink-0 text-[12px] ${tone}`}
-                    >
-                      {letter}
-                    </span>
-                    <span className="mono min-w-0 truncate text-[12px]" title={file.path}>
-                      {file.path}
-                    </span>
-                  </button>
-                  {file.additions !== null && (
-                    <span className="num text-[12px] text-green">+{file.additions}</span>
-                  )}
-                  {file.deletions !== null && (
-                    <span className="num text-[12px] text-red">−{file.deletions}</span>
-                  )}
-                  <label className="flex h-9 w-8 shrink-0 items-center justify-center mobile:h-10 mobile:w-10">
-                    <input
-                      type="checkbox"
-                      className="size-4"
-                      aria-label={`Viewed ${file.path}`}
-                      checked={file.viewed}
-                      disabled={stale || viewed.isPending}
-                      onChange={(event) => {
-                        viewed.mutate({ file, next: event.currentTarget.checked });
+          <>
+            {displayed.truncated && (
+              <p className="border-b border-line px-2 py-1 text-[12px] text-ink-3">
+                Showing the first {displayed.files.length} changed files
+              </p>
+            )}
+            {files?.map((file) => {
+              const opened = selected?.path === file.path;
+              const threads = reviewByPath.get(file.path) ?? [];
+              const [letter, label, tone] = statusLabels[file.status];
+              return (
+                <section key={file.path} className="border-b border-line">
+                  <div className="flex min-h-10 min-w-0 items-center gap-2 bg-surface px-2">
+                    <button
+                      type="button"
+                      className="hov flex min-h-9 min-w-0 flex-1 items-center gap-2 text-left mobile:min-h-10"
+                      aria-expanded={opened}
+                      aria-label={`Diff for ${file.path}`}
+                      disabled={stale && !opened}
+                      onClick={() => {
+                        setOpen(opened ? undefined : file.path);
                       }}
-                    />
-                  </label>
-                </div>
-                {opened && (
-                  <>
-                    {file.previousPath !== null && (
-                      <p className="mono break-all px-2 py-1 text-[12px] text-ink-3">
-                        From {file.previousPath}
-                      </p>
+                    >
+                      <Icon
+                        name={opened ? 'chevron-down' : 'chevron-right'}
+                        size={14}
+                        className="shrink-0 text-ink-3"
+                      />
+                      <span
+                        title={label}
+                        aria-label={label}
+                        className={`mono shrink-0 text-[12px] ${tone}`}
+                      >
+                        {letter}
+                      </span>
+                      <span className="mono min-w-0 truncate text-[12px]" title={file.path}>
+                        {file.path}
+                      </span>
+                    </button>
+                    {file.additions !== null && (
+                      <span className="num text-[12px] text-green">+{file.additions}</span>
                     )}
-                    {patchMatches && patch.data.kind === 'text' && patch.data.patch !== null ? (
-                      <UnifiedPatch path={file.path} patch={patch.data.patch} />
-                    ) : (
-                      <div className="px-2 py-2 text-[12px] text-ink-3" role="status">
-                        {patchMatches ? (
-                          patch.data.kind === 'binary' ? (
-                            'Binary file'
+                    {file.deletions !== null && (
+                      <span className="num text-[12px] text-red">−{file.deletions}</span>
+                    )}
+                    {threads.length > 0 && (
+                      <span
+                        className="flex shrink-0 items-center gap-1 text-[12px] text-ink-3"
+                        aria-label={`${threads.length} review ${threads.length === 1 ? 'thread' : 'threads'}`}
+                      >
+                        <Icon name="message" size={12} />
+                        {threads.length}
+                      </span>
+                    )}
+                    <label className="flex h-9 w-8 shrink-0 items-center justify-center mobile:h-10 mobile:w-10">
+                      <input
+                        type="checkbox"
+                        className="size-4"
+                        aria-label={`Viewed ${file.path}`}
+                        checked={file.viewed}
+                        disabled={stale || viewed.isPending}
+                        onChange={(event) => {
+                          viewed.mutate({ file, next: event.currentTarget.checked });
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {opened && (
+                    <>
+                      {file.previousPath !== null && (
+                        <p className="mono break-all px-2 py-1 text-[12px] text-ink-3">
+                          From {file.previousPath}
+                        </p>
+                      )}
+                      {patchMatches && patch.data.kind === 'text' && patch.data.patch !== null ? (
+                        <DiffReviewPatch
+                          key={file.identity}
+                          patch={patch.data.patch}
+                          threads={threads}
+                          version={{
+                            repository,
+                            path: file.path,
+                            comparison: scope,
+                            identity: file.identity,
+                          }}
+                          controls={controls}
+                          stale={stale}
+                        />
+                      ) : (
+                        <div className="px-2 py-2 text-[12px] text-ink-3" role="status">
+                          {patchMatches ? (
+                            patch.data.kind === 'binary' ? (
+                              'Binary file'
+                            ) : (
+                              'Patch is too large to display'
+                            )
+                          ) : stale ? (
+                            'Refresh to load this patch'
+                          ) : patch.isError ? (
+                            <Button
+                              touchTarget
+                              variant="ghost"
+                              onClick={() => void patch.refetch()}
+                            >
+                              Retry patch
+                            </Button>
                           ) : (
-                            'Patch is too large to display'
-                          )
-                        ) : stale ? (
-                          'Refresh to load this patch'
-                        ) : patch.isError ? (
-                          <Button touchTarget variant="ghost" onClick={() => void patch.refetch()}>
-                            Retry patch
-                          </Button>
-                        ) : (
-                          'Loading patch…'
-                        )}
-                      </div>
-                    )}
-                  </>
-                )}
-              </section>
-            );
-          })}
-        </div>
-      )}
+                            'Loading patch…'
+                          )}
+                        </div>
+                      )}
+                      {((patchMatches && patch.data.kind !== 'text') || patch.isError) && (
+                        <OutdatedReviewThreads threads={threads} controls={controls} />
+                      )}
+                    </>
+                  )}
+                </section>
+              );
+            })}
+          </>
+        )}
+        <OutdatedReviewThreads
+          threads={detached}
+          controls={controls}
+          title={displayed === undefined ? 'Review threads' : 'Outdated'}
+        />
+      </div>
     </>
   );
 }
@@ -384,13 +438,24 @@ function ReviewScope({
  */
 export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
   const [selected, setSelected] = useState<string>();
+  const client = useQueryClient();
+  const viewer = useQuery(meQuery());
+  const threadsKey = [...workspaceKeys.all(sessionId), 'review-threads'];
+  const discussion = useQuery({
+    queryKey: threadsKey,
+    queryFn: () => fetchReviewThreads(sessionId),
+    enabled: readable,
+    refetchInterval: 15_000,
+  });
   const repositories = useQuery({
     queryKey: [...workspaceKeys.all(sessionId), 'review-repositories'],
     queryFn: () => fetchReviewRepositories(sessionId),
     enabled: readable,
     retry: retryWorkspaceRequest,
   });
-  const repository = selected ?? repositories.data?.[0]?.id;
+  const choices =
+    repositories.data ?? (repositories.isError ? discussion.data?.repositories : undefined);
+  const repository = selected ?? choices?.[0]?.id;
   if (repository === undefined) {
     if (repositories.isError) {
       return (
@@ -409,7 +474,7 @@ export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
   }
   return (
     <>
-      {(repositories.data?.length ?? 0) > 1 && (
+      {(choices?.length ?? 0) > 1 && (
         <div className="border-b border-line bg-surface px-2 py-1.5">
           <select
             className={selectClass}
@@ -419,12 +484,20 @@ export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
               setSelected(event.currentTarget.value);
             }}
           >
-            {repositories.data?.map(({ id, name }) => (
+            {choices?.map(({ id, name }) => (
               <option key={id} value={id}>
                 {name}
               </option>
             ))}
           </select>
+        </div>
+      )}
+      {discussion.isError && (
+        <div className="flex shrink-0 items-center justify-between border-b border-line px-2 text-secondary text-ink-3">
+          <span role="alert">Could not load review threads</span>
+          <Button touchTarget onClick={() => void discussion.refetch()}>
+            Retry
+          </Button>
         </div>
       )}
       <ReviewScope
@@ -433,6 +506,11 @@ export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
         repository={repository}
         readable={readable}
         filter={filter}
+        panel={discussion.data}
+        viewerId={viewer.data?.id}
+        onChanged={() => {
+          void client.invalidateQueries({ queryKey: threadsKey });
+        }}
       />
     </>
   );

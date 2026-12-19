@@ -59,6 +59,28 @@ function changesShots(mobile: boolean) {
     },
     {
       ...base,
+      name: `${prefix}-changes-thread`,
+      mock: { workspaceReviewDiscussion: 'inline' },
+      waitForAfter: 'article[aria-label^="Review thread on"]',
+    },
+    {
+      ...base,
+      name: `${prefix}-changes-outdated`,
+      mock: { workspaceReviewDiscussion: 'outdated' },
+      waitForAfter: 'section[aria-label="Outdated"]',
+    },
+    {
+      ...base,
+      name: `${prefix}-changes-ask`,
+      clicks: [
+        ...base.clicks,
+        'button[aria-label="Select new line 5"]',
+        'button:text-is("Ask the agent about this selection")',
+      ],
+      waitForAfter: '[role="dialog"]',
+    },
+    {
+      ...base,
       name: `${prefix}-changes-stale`,
       mock: { workspaceReviewStale: true },
       waitForAfter: 'text=Workspace changed',

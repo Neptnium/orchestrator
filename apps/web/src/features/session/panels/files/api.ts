@@ -1,4 +1,8 @@
 import {
+  CommandAcceptedSchema,
+  ReviewThreadsSchema,
+  type ReviewAnchor,
+  type UpdateReviewThread,
   WorkspaceApiErrorSchema,
   WorkspaceChangesSchema,
   WorkspaceCommitsSchema,
@@ -15,7 +19,7 @@ import {
   type WorkspaceListing,
   type WorkspacePath,
 } from '@app/protocol';
-import { ApiRequestError, apiJson } from '../../../../lib/http';
+import { ApiRequestError, apiJson, apiVoid } from '../../../../lib/http';
 
 /*
  * Workspace routes of the REST API (docs/protocol.md, "Workspace RPC"): one
@@ -233,4 +237,64 @@ export function saveReviewViewed(
     WorkspaceViewedResultSchema,
     identity === null ? undefined : { identity },
   );
+}
+
+function threadsRoute(sessionId: string): string {
+  return `/api/sessions/${encodeURIComponent(sessionId)}/workspace/threads`;
+}
+
+/**
+ * Loads the workspace discussion panel.
+ * @param sessionId - Session under review.
+ * @returns Discussions and permissions for the caller.
+ */
+export function fetchReviewThreads(sessionId: string) {
+  return apiJson('GET', threadsRoute(sessionId), ReviewThreadsSchema);
+}
+
+/**
+ * Creates a diff thread and its first comment.
+ * @param sessionId - Session under review.
+ * @param anchor - Original version and selected lines.
+ * @param body - First comment.
+ * @returns A promise that resolves when the discussion is stored.
+ */
+export function createReviewThread(sessionId: string, anchor: ReviewAnchor, body: string) {
+  return apiVoid('POST', threadsRoute(sessionId), { anchor, body });
+}
+
+/**
+ * Changes an existing review discussion.
+ * @param sessionId - Session under review.
+ * @param threadId - Discussion id.
+ * @param input - Requested operation.
+ * @returns A promise that resolves when the change is stored.
+ */
+export function updateReviewThread(sessionId: string, threadId: string, input: UpdateReviewThread) {
+  return apiVoid('PATCH', `${threadsRoute(sessionId)}/${encodeURIComponent(threadId)}`, input);
+}
+
+/**
+ * Queues the exact preview approved by the sender.
+ * @param sessionId - Session under review.
+ * @param target - Existing thread id or a fresh selection.
+ * @param confirmation - Approved text and optional note.
+ * @returns The queued prompt acknowledgement.
+ */
+export function sendReviewThread(
+  sessionId: string,
+  target: { id: string } | { anchor: ReviewAnchor },
+  confirmation: { preview: string; note: string },
+) {
+  return 'id' in target
+    ? apiJson(
+        'POST',
+        `${threadsRoute(sessionId)}/${encodeURIComponent(target.id)}/send`,
+        CommandAcceptedSchema,
+        confirmation,
+      )
+    : apiJson('POST', `${threadsRoute(sessionId)}/send-selection`, CommandAcceptedSchema, {
+        ...confirmation,
+        anchor: target.anchor,
+      });
 }
