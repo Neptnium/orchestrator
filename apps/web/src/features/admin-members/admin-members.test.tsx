@@ -1,0 +1,290 @@
+// @vitest-environment jsdom
+import {
+  instanceRepositoryGrantPath,
+  organizationInvitationsPath,
+  organizationMembersPath,
+  organizationTeamsPath,
+} from '@app/protocol';
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
+import { button, cleanup, click } from '../../../test/dom';
+import { account } from '../../../test/fixtures/v2/auth/account';
+import {
+  organizationAccount,
+  sampleInvitation,
+  team,
+} from '../../../test/fixtures/v2/organizations/data';
+import { memberTeams, richRoster, sampleGrants, syncedDirectory } from './fixtures';
+
+const members = '/settings/organization/members';
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function choose(label: string, value: string) {
+  const id = [...document.querySelectorAll('label')].find(
+    (item) => item.textContent === label,
+  )?.htmlFor;
+  const control = id === undefined ? null : document.getElementById(id);
+  if (!(control instanceof HTMLSelectElement)) throw new Error(`Missing select: ${label}`);
+  act(() => {
+    control.value = value;
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function search(value: string) {
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Search members"]');
+  if (input === null) throw new Error('Missing search');
+  typeInto(input, value);
+}
+
+function rowNames(): string[] {
+  return [...document.querySelectorAll('table[aria-label="Members"] tbody tr')].map(
+    (row) => row.querySelector('td')?.textContent ?? '',
+  );
+}
+
+describe('members table', () => {
+  it('shows teams, running agents, last activity, counts and the directory status', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        directoryStatus: syncedDirectory,
+      },
+    });
+    await waitFor(() => hasText('SSO · SCIM synced'));
+    expect(hasText('6 people')).toBe(true);
+    const omar = [...document.querySelectorAll('tbody tr')].find((row) =>
+      row.textContent.includes('omar@example.com'),
+    );
+    expect(omar?.textContent).toContain('Payments');
+    expect(omar?.textContent).toContain('Platform');
+    expect(omar?.querySelector('time')?.getAttribute('datetime')).toBe(
+      richRoster(me)[1]?.lastActiveAt,
+    );
+    expect(omar?.querySelector('a')?.getAttribute('href')).toBe(
+      `${members}/${richRoster(me)[1]?.userId ?? ''}`,
+    );
+  });
+
+  it('hides the directory pill when nothing is set up', async () => {
+    await renderApp({ route: members, mock: { organizationAccount: organizationAccount() } });
+    await waitFor(() => hasText('alex@example.com'));
+    expect(hasText('SCIM')).toBe(false);
+  });
+
+  it('searches, filters by role and team, sorts and clears', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        organizationInvitations: [],
+      },
+    });
+    await waitFor(() => hasText('lena@example.com'));
+    search('platform');
+    await waitFor(() => rowNames().length === 2);
+    expect(rowNames().join(' ')).toContain('Omar');
+    expect(rowNames().join(' ')).toContain('Sam');
+    search('');
+    choose('Filter by role', 'viewer');
+    await waitFor(() => rowNames().length === 2);
+    expect(rowNames().join(' ')).toContain('Dana');
+    choose('Filter by role', 'all');
+    choose('Filter by team', memberTeams.finance.id);
+    await waitFor(() => rowNames().length === 1);
+    choose('Filter by team', memberTeams.data.id);
+    choose('Filter by role', 'admin');
+    await waitFor(() => hasText('No members match these filters.'));
+    click(button('Clear filters'));
+    await waitFor(() => rowNames().length === 6);
+    click(button('Name'));
+    expect(rowNames()[0]).toContain('Ahmed');
+    expect(document.querySelector('th[aria-sort]')?.getAttribute('aria-sort')).toBe('ascending');
+    click(button('Last active'));
+    expect(rowNames()[0]).toContain('Priya');
+  });
+
+  it('changes a role inline with confirmation', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me);
+    const app = await renderApp({
+      route: members,
+      mock: { organizationAccount: me, organizationMembers: roster },
+    });
+    await waitFor(() => hasText('sam@example.com'));
+    choose('Role for sam@example.com', 'admin');
+    click(button('Change role'));
+    await waitFor(() => hasText('Role saved for sam@example.com.'));
+    expect(app.requests).toContainEqual({
+      method: 'PATCH',
+      path: organizationMembersPath(team.id, roster[3]?.userId ?? ''),
+      body: { role: 'admin' },
+    });
+  });
+
+  it('pages through 500 members fifty at a time', async () => {
+    const me = organizationAccount();
+    const many = Array.from({ length: 500 }, (_, index) => ({
+      ...richRoster(me)[2]!,
+      userId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      email: `person${String(index).padStart(3, '0')}@example.com`,
+      displayName: null,
+    }));
+    await renderApp({
+      route: members,
+      mock: { organizationAccount: me, organizationMembers: many, organizationInvitations: [] },
+    });
+    await waitFor(() => hasText('1–50 of 500'));
+    expect(rowNames()).toHaveLength(50);
+    click(button('Next'));
+    expect(hasText('51–100 of 500')).toBe(true);
+    expect(rowNames()[0]).toContain('person050');
+  });
+});
+
+describe('invitations in the member table', () => {
+  it('invites from the dialog and shows the link once', async () => {
+    const app = await renderApp({
+      route: members,
+      mock: { organizationAccount: organizationAccount() },
+    });
+    await waitFor(() => hasText('alex@example.com'));
+    click(button('Invite'));
+    await waitFor(() => field('Email') !== null);
+    typeInto(field<HTMLInputElement>('Email')!, 'sam@example.com');
+    click(button('Create invitation'));
+    await waitFor(() => field('Invitation link') !== null);
+    expect(app.requests).toContainEqual({
+      method: 'POST',
+      path: organizationInvitationsPath(team.id),
+      body: { email: 'sam@example.com', role: 'member', expiresInHours: 168 },
+    });
+    click(button('Done'));
+    await waitFor(() => field('Invitation link') === null);
+  });
+
+  it('lists a pending invitation with resend and revoke', async () => {
+    const app = await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: organizationAccount(),
+        organizationInvitations: [sampleInvitation],
+      },
+    });
+    await waitFor(() => hasText('Pending'));
+    click(button(`Resend invitation to ${sampleInvitation.email}`));
+    await waitFor(() => field<HTMLInputElement>('Email')?.value === sampleInvitation.email);
+    expect(hasText('A new link replaces the pending one')).toBe(true);
+    click(button('Cancel'));
+    click(button(`Revoke invitation for ${sampleInvitation.email}`));
+    click(button('Revoke invitation'));
+    await waitFor(() => hasText('Invitation revoked.'));
+    expect(app.requests).toContainEqual(
+      expect.objectContaining({
+        method: 'DELETE',
+        path: organizationInvitationsPath(team.id, sampleInvitation.id),
+      }),
+    );
+  });
+
+  it('hides invitations and the Invite button from members', async () => {
+    const app = await renderApp({
+      route: members,
+      mock: { organizationAccount: organizationAccount('member') },
+    });
+    await waitFor(() => hasText('alex@example.com'));
+    expect(named('button', 'Invite')).toBeNull();
+    expect(app.requests.some(({ path }) => path === organizationInvitationsPath(team.id))).toBe(
+      false,
+    );
+    expect(document.querySelector('table a')).toBeNull();
+  });
+});
+
+describe('agent identities', () => {
+  it('revokes a repository grant as an instance administrator', async () => {
+    const app = await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: organizationAccount('owner', true),
+        repositoryGrants: sampleGrants,
+      },
+    });
+    const grant = sampleGrants[0]!;
+    await waitFor(() => hasText('Agent identities'));
+    click(button(`Revoke ${grant.connectionIdentity}`));
+    click(button('Revoke'));
+    await waitFor(() => hasText(`${grant.connectionIdentity} revoked.`));
+    expect(app.requests).toContainEqual(
+      expect.objectContaining({ method: 'DELETE', path: instanceRepositoryGrantPath(grant.id) }),
+    );
+  });
+
+  it('lists identities and members with agent accounts in the Agents tab', async () => {
+    const me = organizationAccount('owner', true);
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        repositoryGrants: sampleGrants,
+      },
+    });
+    await waitFor(() => hasText('omar@example.com'));
+    click(button('Agents'));
+    await waitFor(() => hasText('Repository grants'));
+    expect(hasText(sampleGrants[1]!.pattern)).toBe(true);
+    expect(hasText('No organization provider keys.')).toBe(true);
+    expect(hasText('2 accounts')).toBe(true);
+  });
+});
+
+describe('member detail', () => {
+  it('shows projects, sessions, accounts and activity, and edits teams', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me);
+    const omar = roster[1]!;
+    const app = await renderApp({
+      route: `${members}/${omar.userId}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+    });
+    await waitFor(() => hasText('Retry failed webhooks'));
+    expect(hasText('payments-api')).toBe(true);
+    expect(hasText('Work subscription')).toBe(true);
+    expect(hasText('Team member added')).toBe(true);
+    const usage = [...document.querySelectorAll('a')].find((link) =>
+      link.textContent.includes('Open usage'),
+    );
+    expect(usage?.getAttribute('href')).toContain(`member=${omar.userId}`);
+    const teamsPath = organizationTeamsPath(team.id);
+    const teams = app.requests.some(({ path }) => path === teamsPath);
+    expect(teams).toBe(true);
+    click(button('Remove from Payments'));
+    await waitFor(() =>
+      app.requests.some(
+        ({ method, path }) =>
+          method === 'DELETE' &&
+          path === `${teamsPath}/${memberTeams.payments.id}/members/${omar.userId}`,
+      ),
+    );
+  });
+
+  it('refuses the detail to a member', async () => {
+    await renderApp({
+      route: `${members}/${account.id}`,
+      mock: { organizationAccount: organizationAccount('member') },
+    });
+    await waitFor(() => hasText('Admin access or higher is required.'));
+  });
+});

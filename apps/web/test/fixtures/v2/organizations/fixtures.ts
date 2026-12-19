@@ -11,7 +11,7 @@ import {
   ORGANIZATIONS_API_PATH,
   OrganizationListSchema,
   OrganizationMemberListSchema,
-  OrganizationMemberSchema,
+  OrganizationMemberViewSchema,
   RegisterWithInvitationRequestSchema,
   UpdateMemberRequestSchema,
   UpdateOrganizationRequestSchema,
@@ -25,6 +25,7 @@ import {
   type Me,
   type OrganizationErrorCode,
   type OrganizationMember,
+  type OrganizationMemberView,
   type OrganizationSummary,
 } from '@app/protocol';
 import { account } from '../auth/account.ts';
@@ -51,7 +52,7 @@ declare module '../contracts.ts' {
     /** The account returned by auth routes in an organization scenario. */
     organizationAccount?: Me;
     /** Memberships in the primary fixture organization. */
-    organizationMembers?: OrganizationMember[];
+    organizationMembers?: (OrganizationMember & Partial<OrganizationMemberView>)[];
     /** Invitations in the primary fixture organization. */
     organizationInvitations?: Invitation[];
     /** Optional invitation preview override for new-account and mismatch flows. */
@@ -253,7 +254,7 @@ export default {
     {
       name: 'organization members',
       schema: OrganizationMemberListSchema,
-      value: sampleMembers(account),
+      value: sampleMembers(account).map((member) => OrganizationMemberViewSchema.parse(member)),
     },
     { name: 'invitation preview', schema: InvitationPreviewSchema, value: sampleInvitationPreview },
   ],
@@ -289,7 +290,7 @@ export default {
     organizationRoute('GET', '/members', (_request, options) => ({
       response: json(
         200,
-        roster(options).map((member) => OrganizationMemberSchema.parse(member)),
+        roster(options).map((member) => OrganizationMemberViewSchema.parse(member)),
       ),
     })),
     memberRoute(),

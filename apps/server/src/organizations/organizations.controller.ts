@@ -4,7 +4,9 @@ import {
   OrganizationAgentInstructionsSchema,
   UpdateMemberRequestSchema,
   UpdateOrganizationRequestSchema,
+  type DirectoryStatus,
   type Me,
+  type MemberDetail,
   type OrganizationAgentInstructions,
   type OrganizationList,
   type OrganizationMember,
@@ -132,6 +134,30 @@ export class OrganizationsController {
   @Get('organizations/:id/members')
   members(@Param('id') id: string): Promise<OrganizationMemberList> {
     return this.organizations.members(id);
+  }
+
+  /**
+   * Reads one member for administrators: projects, sessions, agent accounts
+   * and recent activity.
+   *
+   * @param id - Organization id.
+   * @param userId - Member account id.
+   * @returns The member detail.
+   */
+  @Get('organizations/:id/members/:userId')
+  member(@Param('id') id: string, @Param('userId') userId: string): Promise<MemberDetail> {
+    return this.organizations.member(id, userId);
+  }
+
+  /**
+   * Reads whether single sign-on and SCIM are set up, and the last directory write.
+   *
+   * @param id - Organization id.
+   * @returns The directory status.
+   */
+  @Get('organizations/:id/directory-status')
+  directory(@Param('id') id: string): Promise<DirectoryStatus> {
+    return this.organizations.directory(id);
   }
 
   /**

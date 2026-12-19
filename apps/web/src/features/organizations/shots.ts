@@ -41,7 +41,7 @@ export default [
         name: 'organization-members',
         route: `${base}/members`,
         mock: owner,
-        waitFor: 'ul[aria-label="Members"]',
+        waitFor: 'table[aria-label="Members"]',
       },
       {
         name: 'organization-teams',
