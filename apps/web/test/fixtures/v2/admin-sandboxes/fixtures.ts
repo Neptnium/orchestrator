@@ -1,0 +1,64 @@
+import {
+  ADMIN_SANDBOXES_PATH,
+  AdminSandboxListQuerySchema,
+  type AdminSandboxRow,
+} from '@app/protocol';
+import type { FixtureContribution } from '../contracts.ts';
+import { error, json, noContent } from '../responses.ts';
+import { adminSandboxList, adminSandboxRows, adminSandboxSamples } from './data.ts';
+
+declare module '../contracts.ts' {
+  interface MockApiOptions {
+    /** The live sandboxes the server holds; the samples by default. */
+    adminSandboxRows?: AdminSandboxRow[];
+    /** True when the provider does not answer. */
+    adminSandboxesUnreachable?: boolean;
+    /** A server state: `forbidden` (not an admin), `error` (the list fails). */
+    adminSandboxesState?: 'forbidden' | 'error';
+  }
+}
+
+const ACTION_PATH = /^\/api\/organizations\/[^/]+\/sandboxes\/[^/]+\/(sleep|wake|stop)$/;
+
+export default {
+  samples: adminSandboxSamples,
+  routes: [
+    {
+      method: 'GET',
+      path: ADMIN_SANDBOXES_PATH,
+      respond: (request, options) => {
+        if (options.adminSandboxesState === 'forbidden')
+          return json(403, {
+            statusCode: 403,
+            error: 'Forbidden',
+            message: 'An organization administrator must list sandboxes',
+            code: 'admin_required',
+          });
+        if (options.adminSandboxesState === 'error')
+          return error(500, 'Internal Server Error', 'Service temporarily unavailable');
+        const parsed = AdminSandboxListQuerySchema.safeParse(
+          Object.fromEntries(request.searchParams),
+        );
+        if (!parsed.success) return error(400, 'Bad Request', parsed.error.message);
+        const me = options.organizationAccount;
+        const admin = me?.admin === true;
+        const organizationId =
+          parsed.data.organizationId ?? (admin ? undefined : me?.currentOrganization?.id);
+        const rows = (options.adminSandboxRows ?? adminSandboxRows).filter(
+          (row) => organizationId === undefined || row.organization?.id === organizationId,
+        );
+        return json(
+          200,
+          adminSandboxList(
+            rows,
+            parsed.data.state,
+            parsed.data.location,
+            organizationId === undefined,
+            options.adminSandboxesUnreachable !== true,
+          ),
+        );
+      },
+    },
+    { method: 'POST', path: ACTION_PATH, respond: () => noContent() },
+  ],
+} satisfies FixtureContribution;

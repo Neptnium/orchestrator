@@ -1,5 +1,6 @@
 import {
   ACCOUNT_DATA_SETTINGS_PATH,
+  ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
   AUDIT_LOG_SETTINGS_PAGE_PATH,
@@ -181,6 +182,17 @@ export function useSettingsSections() {
     (current != null && access('members.manage') === null && access('audit_log.read') === null)
   ) {
     organization.push(audit);
+  }
+  if (
+    actionReason(instance, 'sandboxes.read') === null ||
+    (current != null && access('sandboxes.read') === null)
+  ) {
+    organization.push({
+      path: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+      label: 'Sandboxes',
+      icon: 'monitor',
+      rows: ['Running', 'Paused', 'Location', 'CPU and memory'],
+    });
   }
   if (actionReason(instance, 'instance.sso.read') === null) {
     organization.push({

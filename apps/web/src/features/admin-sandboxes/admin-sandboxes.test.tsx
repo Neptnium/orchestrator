@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+import { ADMIN_SANDBOXES_PATH, ADMIN_SANDBOXES_SETTINGS_PAGE_PATH } from '@app/protocol';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  hasText,
+  named,
+  renderApp,
+  settle,
+  waitFor,
+  type RenderAppOptions,
+} from '../../../test/app';
+import { cleanup, click } from '../../../test/dom';
+import {
+  adminSandboxRow,
+  adminSandboxRows,
+  otherOrganization,
+} from '../../../test/fixtures/v2/admin-sandboxes/data.ts';
+import type { MockRequest } from '../../../test/fixtures/v2/contracts.ts';
+import { organizationAccount } from '../../../test/fixtures/v2/organizations/data';
+import { ADMIN_REQUIRED_TEXT } from './AdminSandboxesPage';
+import { gigabytes, uptime, usageView } from './format';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.restoreAllMocks();
+});
+
+const NOW = Date.parse(adminSandboxRows[0]?.usage?.sampledAt ?? '') + 5000;
+
+async function openPage(mock: RenderAppOptions['mock'] = {}) {
+  const requests: MockRequest[] = [];
+  const app = await renderApp({
+    route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+    mock: { organizationAccount: organizationAccount('owner', true), ...mock },
+    respond: (request: MockRequest) => {
+      if (request.pathname.startsWith('/api/admin/') || request.method === 'POST')
+        requests.push(request);
+      return undefined;
+    },
+  });
+  await waitFor(() => !hasText('Loading sandboxes…'));
+  return { app, requests };
+}
+
+function lists(requests: MockRequest[]): URLSearchParams[] {
+  return requests
+    .filter((request) => request.pathname === ADMIN_SANDBOXES_PATH)
+    .map((request) => request.searchParams);
+}
+
+function buttonNamed(name: string): HTMLButtonElement {
+  const found = named<HTMLButtonElement>('button', name);
+  if (found === null) throw new Error(`No button ${name}`);
+  return found;
+}
+
+function rowNames(): string[] {
+  return Array.from(document.querySelectorAll('tbody tr td:nth-child(2) span[title]')).map(
+    (cell) => cell.getAttribute('title') ?? '',
+  );
+}
+
+describe('admin sandboxes page', () => {
+  it('lists the running sandboxes of every organization for the instance admin', async () => {
+    const { requests } = await openPage();
+    expect(lists(requests)[0]?.get('state')).toBe('running');
+    expect(lists(requests)[0]?.has('organizationId')).toBe(false);
+    expect(rowNames()).toHaveLength(4);
+    expect(rowNames()).toContain('receipts-rounding');
+    expect(hasText('Organization')).toBe(true);
+    expect(hasText(otherOrganization.name)).toBe(true);
+    const tiles = document.querySelector('ul[aria-label="Sandbox counts"]')?.textContent ?? '';
+    expect(tiles).toContain('Running4');
+    expect(tiles).toContain('Paused1');
+    expect(tiles).toContain('Docker · this host4');
+    // A long title stays whole in its tooltip.
+    expect(rowNames().some((name) => name.startsWith('Migrate the settlement backfill'))).toBe(
+      true,
+    );
+    // Open egress and the autonomous mode stand out; a row without a sample says so.
+    expect(hasText('Open')).toBe(true);
+    expect(hasText('Auto-approve')).toBe(true);
+    expect(document.body.innerHTML).toContain('No live data.');
+  });
+
+  it('filters by state through the server', async () => {
+    const { requests } = await openPage();
+    click(buttonNamed('Paused 1'));
+    await waitFor(() => lists(requests).some((search) => search.get('state') === 'paused'));
+    await waitFor(() => rowNames().length === 1);
+    expect(rowNames()).toEqual(['flaky-payout-test']);
+  });
+
+  it('shows an organization admin only their organization, without the organization column', async () => {
+    await openPage({ organizationAccount: organizationAccount('admin', false) });
+    expect(rowNames()).not.toContain('receipts-rounding');
+    expect(rowNames()).toHaveLength(3);
+    expect(named('th', 'Organization')).toBeNull();
+  });
+
+  it('tells a member the screen is for admins, without requesting the list', async () => {
+    const { requests } = await openPage({
+      organizationAccount: organizationAccount('member', false),
+    });
+    expect(hasText(ADMIN_REQUIRED_TEXT)).toBe(true);
+    expect(lists(requests)).toHaveLength(0);
+  });
+
+  it('says when there is no sandbox and when the provider does not answer', async () => {
+    await openPage({ adminSandboxRows: [] });
+    expect(hasText('No running sandboxes')).toBe(true);
+    cleanup();
+    await openPage({ adminSandboxesUnreachable: true });
+    expect(document.body.textContent).toContain('The Docker engine did not answer.');
+  });
+
+  it('expands a row into its isolation, Docker, egress and secrets cards', async () => {
+    await openPage();
+    click(buttonNamed('Show details of pay-482-idempotency'));
+    await settle();
+    expect(hasText('Isolation')).toBe(true);
+    expect(hasText('No Docker engine')).toBe(true);
+    expect(hasText('Allowlist (3 hosts)')).toBe(true);
+    expect(document.body.textContent).toContain('Injected: 2');
+    expect(buttonNamed('Hide details of pay-482-idempotency').getAttribute('aria-expanded')).toBe(
+      'true',
+    );
+  });
+
+  it('suspends the selected sandboxes after a confirmation, one request per sandbox', async () => {
+    const { requests } = await openPage();
+    expect(buttonNamed('Suspend selected').disabled).toBe(true);
+    const selectAll = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Select every sandbox"]',
+    );
+    if (selectAll === null) throw new Error('No select-all checkbox');
+    click(selectAll);
+    await settle();
+    click(buttonNamed('Suspend selected'));
+    await settle();
+    expect(hasText('Suspend 4 sandboxes?')).toBe(true);
+    expect(requests.filter((request) => request.method === 'POST')).toHaveLength(0);
+    click(buttonNamed('Suspend sandboxes'));
+    await waitFor(() => hasText('Suspend: suspension requested for 4 sandboxes.'));
+    const posts = requests.filter((request) => request.method === 'POST');
+    expect(posts.map((request) => request.pathname).sort()).toEqual(
+      adminSandboxRows
+        .filter((row) => row.status === 'running')
+        .map(
+          (row) =>
+            `/api/organizations/${row.organization?.id ?? ''}/sandboxes/${row.sandboxId}/sleep`,
+        )
+        .sort(),
+    );
+  });
+
+  it('cancels a confirmation without acting', async () => {
+    const { requests } = await openPage();
+    const first = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Select pay-482-idempotency"]',
+    );
+    if (first === null) throw new Error('No row checkbox');
+    click(first);
+    await settle();
+    click(buttonNamed('Stop selected'));
+    await settle();
+    click(buttonNamed('Cancel'));
+    await settle();
+    expect(hasText('Stop 1 sandbox?')).toBe(false);
+    expect(requests.filter((request) => request.method === 'POST')).toHaveLength(0);
+  });
+});
+
+describe('admin sandboxes formatting', () => {
+  it('turns the usage bar amber from 80 % of a limit and marks old samples', () => {
+    const busy = adminSandboxRows[2];
+    if (busy === undefined) throw new Error('Missing sample');
+    const view = usageView(busy, NOW);
+    expect(view).toMatchObject({ text: '8 vCPU · 13/16 GB', high: true, stale: false });
+    expect(usageView(busy, NOW + 60_000).stale).toBe(true);
+    const calm = usageView(adminSandboxRow(9), NOW);
+    expect(calm).toMatchObject({ text: '2 vCPU · 3.1/8 GB', high: false });
+    expect(calm.ratio).toBeCloseTo(3.1 / 8, 2);
+  });
+
+  it('shows granted limits and no bar without a sample', () => {
+    const view = usageView(adminSandboxRow(9, { usage: null }), NOW);
+    expect(view).toMatchObject({ text: '2 vCPU · 8 GB', ratio: null });
+    expect(view.detail).toContain('No live data');
+  });
+
+  it('formats sizes and uptimes', () => {
+    expect(gigabytes(3.14 * 1024 ** 3)).toBe('3.1');
+    expect(gigabytes(16 * 1024 ** 3)).toBe('16');
+    expect(gigabytes(1024)).toBe('<0.1');
+    const row = adminSandboxRow(9, { startedAt: new Date(NOW - 132 * 60_000).toISOString() });
+    expect(uptime(row, NOW)).toBe('2h 12m');
+    expect(uptime({ ...row, status: 'sleeping' }, NOW)).toBe('–');
+  });
+});
