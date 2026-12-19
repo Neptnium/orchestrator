@@ -225,25 +225,37 @@ export class AdminSandboxesService {
           ? null
           : { code: 'not_sleeping', message: 'Only a suspended sandbox can be woken' };
       case 'stop': {
-        const live = await this.db
-          .selectFrom('sessions')
-          .select('id')
-          .where('sandbox_id', '=', row.id)
-          .where('status', 'not in', TERMINAL_SESSION_STATUSES)
-          .where('status', '!=', 'stopping')
-          .execute();
-        let stopped = 0;
-        for (const { id } of live) {
-          // No actor: the route already authorized the administrator, who may
-          // not be a member of the session's project.
-          const sandboxId = await this.db
-            .transaction()
-            .execute((tx) => this.sessions.stopIn(tx, id));
-          if (sandboxId === null) continue;
-          this.sessions.notifyStopping(id, sandboxId);
-          stopped += 1;
-        }
-        return stopped > 0
+        // One transaction under the sandbox lock a join takes
+        // (`lockSharedSandbox`, FOR NO KEY UPDATE): a worker joining
+        // concurrently either commits first and is stopped here too, or
+        // waits and then finds its source stopping.
+        const stopped = await this.db.transaction().execute(async (tx) => {
+          await tx
+            .selectFrom('sandboxes')
+            .select('id')
+            .where('id', '=', row.id)
+            .forNoKeyUpdate()
+            .executeTakeFirst();
+          const live = await tx
+            .selectFrom('sessions')
+            .select('id')
+            .where('sandbox_id', '=', row.id)
+            .where('status', 'not in', TERMINAL_SESSION_STATUSES)
+            .where('status', '!=', 'stopping')
+            .orderBy('id')
+            .execute();
+          const ids: { sessionId: string; sandboxId: string }[] = [];
+          for (const { id } of live) {
+            // No actor: the route already authorized the administrator, who
+            // may not be a member of the session's project.
+            const sandboxId = await this.sessions.stopIn(tx, id);
+            if (sandboxId !== null) ids.push({ sessionId: id, sandboxId });
+          }
+          return ids;
+        });
+        for (const { sessionId, sandboxId } of stopped)
+          this.sessions.notifyStopping(sessionId, sandboxId);
+        return stopped.length > 0
           ? null
           : { code: 'not_running', message: 'The sandbox is already stopping' };
       }
@@ -251,15 +263,10 @@ export class AdminSandboxesService {
   }
 
   private async reachable(): Promise<boolean> {
+    // One bounded request per list: every open admin page polls this route.
+    if (this.provider.probe === undefined) return true;
     try {
-      await Promise.race([
-        this.provider.list(),
-        new Promise((_, reject) =>
-          setTimeout(() => {
-            reject(new Error('timed out'));
-          }, PROVIDER_CHECK_MS).unref(),
-        ),
-      ]);
+      await this.provider.probe(AbortSignal.timeout(PROVIDER_CHECK_MS));
       return true;
     } catch (error) {
       this.logger.warn('sandbox provider unreachable', { error: String(error) });

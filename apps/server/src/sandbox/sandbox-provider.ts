@@ -229,6 +229,14 @@ export interface SandboxProvider {
   location?(): SandboxProviderLocation;
 
   /**
+   * Checks with a single bounded request that the provider answers, for the
+   * admin screen. Never lists or inspects sandboxes.
+   * @param signal - Aborts the request (the caller's deadline).
+   * @throws Error when the provider does not answer before the signal.
+   */
+  probe?(signal: AbortSignal): Promise<void>;
+
+  /**
    * Checks a locally inspectable runner image and returns its immutable reference.
    * Providers without image metadata defer to the runner authentication check.
    */

@@ -280,6 +280,22 @@ export class DockerSandboxProvider implements SandboxProvider {
     return { host, label: `Docker · ${host}` };
   }
 
+  /**
+   * Sends one `GET /_ping`, aborted with the caller's signal.
+   * @param signal - The caller's deadline.
+   * @throws Error when Docker does not answer in time.
+   */
+  async probe(signal: AbortSignal): Promise<void> {
+    await this.request(
+      (abortSignal) =>
+        // dockerode 5 accepts abortSignal here, although its declaration omits it.
+        (this.docker.ping as (options: { abortSignal: AbortSignal }) => Promise<unknown>)({
+          abortSignal,
+        }),
+      signal,
+    );
+  }
+
   private readonly docker: Docker;
   private readonly endpoint: Docker.DockerOptions;
   private readonly requestTimeoutMs: number;

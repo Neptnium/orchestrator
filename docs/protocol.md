@@ -8283,7 +8283,9 @@ them suspend, wake or stop selected sandboxes. Schemas:
   policy selects), Docker access (always none) and the number of
   environment variables served to the sandbox (never names or values). The
   answer also has the counts per state, the locations with their running
-  count, and whether the provider answered a list call within 3 seconds.
+  count, and whether the provider answered one bounded probe within 3
+  seconds (Docker `GET /_ping`; Kubernetes one Pod list with `limit=1`),
+  never a scan of the sandboxes.
 - `POST /api/organizations/:id/sandboxes/:sandboxId/sleep|wake|stop`
   (`sandboxes.manage`, resolver `organization`), body `{}`, answer 204. The
   sandbox must be a live sandbox of a project of that organization (else
@@ -8292,11 +8294,14 @@ them suspend, wake or stop selected sandboxes. Schemas:
   is pending, `unsupported` without a connected runner announcing
   `sandbox.sleep` or a workspace volume, `not_running` otherwise); the
   runner still refuses a busy sandbox, which then returns to `running`.
-  `wake` records activity on the oldest live session, as an access would,
-  and the monitor wakes the sandbox within the usual quotas (409
-  `not_sleeping`). `stop` stops every live session as `POST
-/api/sessions/:id/stop` does (409 `not_running` when all are already
-  stopping). Each call is audited (`sandbox.sleep`, `sandbox.wake`,
+  `wake` records activity on the oldest session the monitor can resume (not
+  ended, not stopping, no detach request), as an access would, and the
+  monitor wakes the sandbox within the usual quotas (409 `not_sleeping`,
+  also when no session can be resumed). `stop` stops every live session as
+  `POST /api/sessions/:id/stop` does, in one transaction holding the sandbox
+  lock a shared-session join takes: a concurrent join either commits first
+  and is stopped too, or finds its source stopping (409 `not_running` when
+  all are already stopping). Each call is audited (`sandbox.sleep`, `sandbox.wake`,
   `sandbox.stop`, target `sandbox`, metadata `via: admin`), refusals with
   outcome `denied`.
 
