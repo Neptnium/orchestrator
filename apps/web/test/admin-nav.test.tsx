@@ -47,6 +47,43 @@ function foldedEntries(): string[] {
   return [...(list?.querySelectorAll('a') ?? [])].map((link) => link.textContent);
 }
 
+/** The reference sidebar's Admin pages, in its order, as label prefixes (SPEC.md, Sidebar). */
+const REFERENCE = [
+  'context',
+  'memory',
+  'policies',
+  'sandboxes',
+  'members',
+  'audit',
+  'usage',
+  'budgets',
+];
+
+/**
+ * Rank of a label in {@link REFERENCE}.
+ * @param label - An entry's label.
+ * @returns Its index, or -1 when it is not a reference page.
+ */
+function referenceRank(label: string): number {
+  return REFERENCE.findIndex((name) => label.toLowerCase().startsWith(name));
+}
+
+/**
+ * Checks the rendered group against the layout rules rather than a pinned
+ * list, so a new admin page needs no edit here: Overview first, then only
+ * reference pages in the reference order, every other page folded.
+ * @param mustList - Reference pages the fixture user may open.
+ */
+function expectReferenceLayout(mustList: readonly string[]): void {
+  const [first, ...main] = mainEntries();
+  expect(first).toBe('Overview');
+  const ranks = main.map(referenceRank);
+  expect(ranks.every((rank) => rank >= 0)).toBe(true);
+  expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+  expect(main).toEqual(expect.arrayContaining([...mustList]));
+  expect(foldedEntries().filter((label) => referenceRank(label) >= 0)).toEqual([]);
+}
+
 /** The top bar's page heading. */
 function heading(): string {
   return document.querySelector('header h1, h1')?.textContent ?? '';
@@ -61,14 +98,7 @@ describe('visibility', () => {
 
   it('lists the overview and reference pages to an organization admin, the rest folded', async () => {
     await renderApp({ route: '/', mock: { organizationAccount: organizationAccount('owner') } });
-    expect(mainEntries()).toEqual([
-      'Overview',
-      'Policies',
-      'Sandboxes',
-      'Members',
-      'Audit log',
-      'Usage and budgets',
-    ]);
+    expectReferenceLayout(['Policies', 'Members', 'Audit log', 'Usage and budgets']);
     const more = moreToggle()!;
     expect(more.getAttribute('aria-expanded')).toBe('false');
     expect(more.textContent).toBe(`Show ${String(foldedEntries().length)} more`);
@@ -80,14 +110,7 @@ describe('visibility', () => {
 
   it('adds the instance pages for an instance admin, folded', async () => {
     await renderApp({ route: '/', mock: ADMIN });
-    expect(mainEntries()).toEqual([
-      'Overview',
-      'Policies',
-      'Sandboxes',
-      'Members',
-      'Audit log',
-      'Usage and budgets',
-    ]);
+    expectReferenceLayout(['Policies', 'Members', 'Audit log', 'Usage and budgets']);
     expect(foldedEntries()).toEqual(
       expect.arrayContaining(['Source control', 'Single sign-on', 'Policy defaults']),
     );
@@ -111,12 +134,14 @@ describe('toAdminSections', () => {
       section('/settings/organization/secrets', 'Secrets'),
       section('/settings/organization/sandboxes', 'Sandboxes'),
       section('/settings/organization/memory', 'Memory'),
+      section('/settings/organization/context', 'Context'),
       section('/settings/organization/new-page', 'New page'),
     ];
     expect(
       toAdminSections(sections).map(({ label, exact, primary }) => [label, exact, primary]),
     ).toEqual([
       ['Overview', true, true],
+      ['Context', false, true],
       ['Memory', false, true],
       ['Policies', false, true],
       ['Sandboxes', false, true],

@@ -7,6 +7,7 @@ import { type SettingsSection, useSettingsSections } from '../instance-settings/
  * the others are folded under "Show more", in the settings order.
  */
 const REFERENCE_ORDER = [
+  'context',
   'memory',
   'policies',
   'sandboxes',

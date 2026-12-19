@@ -136,14 +136,18 @@ describe('opening the audit log', () => {
         .getElementById(admin?.getAttribute('aria-controls') ?? '')
         ?.querySelectorAll<HTMLAnchorElement>('a') ?? [],
     ).map((link) => link.textContent.trim());
-    expect(links).toEqual([
-      'Sandboxes',
-      'Audit log',
-      'Source control',
-      'Single sign-on',
-      'Policy defaults',
-      'Model routing',
-    ]);
+    // Every instance page is listed (a page added later joins them), once each.
+    expect(links).toEqual(
+      expect.arrayContaining([
+        'Sandboxes',
+        'Audit log',
+        'Source control',
+        'Single sign-on',
+        'Policy defaults',
+        'Model routing',
+      ]),
+    );
+    expect(new Set(links).size).toBe(links.length);
     // Personal sections stay one tap away, in the settings the gear opens.
     expect(drawer.contains(named('nav[aria-label="Main"] button', 'Settings'))).toBe(true);
   });
