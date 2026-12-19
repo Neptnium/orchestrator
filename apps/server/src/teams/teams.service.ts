@@ -269,6 +269,11 @@ export class TeamsService {
 
   /**
    * Creates or edits a team, or removes a membership or grant.
+   *
+   * @remarks
+   * Sandbox credential revocation for affected project grants is intentionally
+   * project-wide, as it is for project visibility changes.
+   *
    * @param user - Account making the change.
    * @param scope - Organization directory or sharing surface that initiated the change.
    * @param teamId - Team being changed, null for a new team.

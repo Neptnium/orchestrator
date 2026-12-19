@@ -2250,6 +2250,8 @@ Other members can list their own teams and see grants on resources they can read
 A project team grant follows each member's organization role and grants
 baseline watch access to the project's ordinary sessions. A session team
 grant reaches that session directly without opening the rest of the project.
+A session write grant allows an active team member with the viewer organization
+role to submit prompts in that session.
 The stronger of independent grants applies. For example, removing a
 write grant leaves watch access when another team grants watch. Organization
 owners keep their existing access. Personal and orchestrator sessions are

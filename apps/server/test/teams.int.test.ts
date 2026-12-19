@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import {
   organizationTeamsPath,
   resourceTeamsPath,
+  type CommandAccepted,
   type Me,
+  type OrganizationRole,
   type ResourceTeams,
   type SessionDetail,
   type TeamIdentity,
@@ -9,11 +12,14 @@ import {
   type TeamList,
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { ProjectSseReader, SseReader, waitFor } from './harness.js';
+import { hashPassword } from '../src/auth/password.js';
+import { ApiClient, ProjectSseReader, SseReader, waitFor } from './harness.js';
 import {
   attach,
   createProject,
   createSession,
+  history,
+  READY,
   startSettingsServer,
   stopSettingsServer,
 } from './settings-harness.js';
@@ -51,6 +57,35 @@ async function addMember(team: TeamIdentity, user: Me) {
   const path = `${directory}/${team.id}/members/${user.id}`;
   expect((await test.api.request('PUT', path)).status).toBe(204);
   return path;
+}
+
+async function addAccount(role: OrganizationRole, displayName: string) {
+  const id = randomUUID();
+  const email = `${id}@example.test`;
+  const password = 'sample teams test password';
+  await test.db
+    .insertInto('users')
+    .values({
+      id,
+      email,
+      password_hash: await hashPassword(password),
+      current_organization_id: organizationId,
+      display_name: displayName,
+    })
+    .execute();
+  await test.db
+    .insertInto('organization_members')
+    .values({ organization_id: organizationId, user_id: id, role })
+    .onConflict((conflict) =>
+      conflict.columns(['organization_id', 'user_id']).doUpdateSet({ role }),
+    )
+    .execute();
+  const api = new ApiClient(test.server.url);
+  expect((await api.login(email, password)).status).toBe(200);
+  const account = await api.json<Me>('GET', '/api/auth/me');
+  expect(account.currentOrganization?.role).toBe(role);
+  expect(account.admin).not.toBe(true);
+  return { api, account };
 }
 
 it('shares a private project through a team and closes both open streams on membership removal', async () => {
@@ -278,4 +313,99 @@ it('refuses non-admin directory mutations and preserves the last organization ow
       .where('user_id', '=', owner.id)
       .execute();
   }
+});
+
+it('lets an organization admin add and remove a grant on another account’s session', async () => {
+  const admin = await addAccount('admin', 'Organization administrator');
+  const project = await createProject(test.api, { visibility: 'private' });
+  const session = await createSession(test.api, { projectId: project.id });
+  const team = await addTeam('Session readers');
+  await addMember(team, member);
+  const sessionPath = `/api/sessions/${session.id}`;
+  const sharing = resourceTeamsPath('session', session.id);
+  const grant = `${sharing}/${team.id}`;
+
+  expect(session.ownerId).toBe(owner.id);
+  expect(session.ownerId).not.toBe(admin.account.id);
+  expect(await admin.api.json<ResourceTeams>('GET', sharing)).toMatchObject({ canManage: true });
+  expect((await test.other.request('GET', sessionPath)).status).toBe(404);
+  expect(
+    (await admin.api.request('PUT', sharing, { teamId: team.id, access: 'watch' })).status,
+  ).toBe(204);
+  expect((await test.other.request('GET', sessionPath)).status).toBe(200);
+
+  const refusal = await test.other.request('DELETE', grant);
+  expect(refusal.status).toBe(403);
+  expect(await refusal.json()).toMatchObject({
+    code: 'session_collaborator_manage_forbidden',
+    message: 'Only the session owner and organization owners and admins can manage team grants',
+  });
+  const impact = await admin.api.json<TeamImpact>('GET', `${grant}/impact`);
+  expect(impact.people).toMatchObject([
+    { id: member.id, resources: [{ resourceId: session.id, before: 'watch', after: null }] },
+  ]);
+  expect((await admin.api.request('DELETE', grant)).status).toBe(204);
+  expect((await test.other.request('GET', sessionPath)).status).toBe(404);
+
+  const audit = await test.db
+    .selectFrom('audit_events')
+    .select(['action', 'actor_user_id'])
+    .where('target_id', '=', team.id)
+    .where('action', 'in', ['team.grant_added', 'team.grant_removed'])
+    .orderBy('id')
+    .execute();
+  expect(audit).toEqual([
+    { action: 'team.grant_added', actor_user_id: admin.account.id },
+    { action: 'team.grant_removed', actor_user_id: admin.account.id },
+  ]);
+});
+
+it('lets a viewer with a team write grant prompt and attributes the prompt to that viewer', async () => {
+  const viewerName = 'Team writer';
+  const viewer = await addAccount('viewer', viewerName);
+  const project = await createProject(test.api, { visibility: 'private' });
+  const session = await createSession(test.api, { projectId: project.id });
+  const { runner, command } = await attach(test, session);
+  await runner.emit(session.id, command.nextSeq, READY);
+  const team = await addTeam('Scoped writers');
+  await addMember(team, viewer.account);
+  const sessionPath = `/api/sessions/${session.id}`;
+  const sharing = resourceTeamsPath('session', session.id);
+  expect(
+    (await viewer.api.request('POST', `${sessionPath}/prompts`, { text: 'Before sharing' })).status,
+  ).toBe(404);
+
+  expect(
+    (await test.api.request('PUT', sharing, { teamId: team.id, access: 'write' })).status,
+  ).toBe(204);
+  expect(await viewer.api.json<SessionDetail>('GET', sessionPath)).toMatchObject({
+    canWrite: true,
+    multipleWriters: true,
+    people: { readAccess: [] },
+  });
+  const text = 'Review the task notes';
+  const { commandId } = await viewer.api.json<CommandAccepted>(
+    'POST',
+    `${sessionPath}/prompts`,
+    { text },
+    [202],
+  );
+  const prompt = await runner.nextCommand('session.prompt');
+  expect(prompt).toMatchObject({ commandId, text, authorId: viewer.account.id });
+
+  // Script the same user.message event that the runner emits for the prompt.
+  await runner.emit(session.id, command.nextSeq + READY.length, [
+    {
+      type: 'user.message',
+      payload: { commandId: prompt.commandId, text: prompt.text, authorId: prompt.authorId },
+    },
+  ]);
+  const event = (await history(viewer.api, session.id)).find(
+    (entry) => entry.type === 'user.message' && entry.payload.commandId === commandId,
+  );
+  expect(event).toMatchObject({ payload: { authorId: viewer.account.id, text } });
+  expect(await test.api.json<SessionDetail>('GET', sessionPath)).toMatchObject({
+    multipleWriters: true,
+    promptAuthors: [{ id: viewer.account.id, name: viewerName }],
+  });
 });

@@ -147,9 +147,13 @@ export function resourceTeams(db: Db, resource: TeamResource, actor: Me): Promis
 export function requireTeamResourceManager(resource: TeamResource, scope: ResourceScope): void {
   if (scope.canManage) return;
   if (resource.kind === 'session') {
-    throw apiError(403, 'Only the session owner and organization owners can manage invitations', {
-      code: 'session_collaborator_manage_forbidden',
-    });
+    throw apiError(
+      403,
+      'Only the session owner and organization owners and admins can manage team grants',
+      {
+        code: 'session_collaborator_manage_forbidden',
+      },
+    );
   }
   throw organizationError('role_required', 'admin');
 }
