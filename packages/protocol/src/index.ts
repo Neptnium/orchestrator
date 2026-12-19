@@ -98,3 +98,4 @@ export * from './presence.js';
 export * from './review-threads.js';
 export * from './share-links.js';
 export * from './artifact-publications.js';
+export * from './kill-switch.js';
