@@ -237,6 +237,9 @@ describe('top bar on phones', () => {
     await waitFor(() => killSwitchButton());
     const title = document.querySelector('header')?.children[1];
     expect(title?.className).toContain('overflow-hidden');
+    // It clips 4px out from its content, so a focused title keeps its 2px
+    // outline at a 2px offset (a project switcher filling the slot).
+    expect(title?.className.split(' ')).toEqual(expect.arrayContaining(['p-1', '-mx-1']));
     const wordmark = document.querySelector<HTMLAnchorElement>('header a[href="/"]');
     expect(wordmark?.className).toContain('min-w-0');
   });
