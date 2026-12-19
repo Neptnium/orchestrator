@@ -170,6 +170,8 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'memory.delete': 'Memory entry deleted',
   'memory.settings_update': 'Project memory setting changed',
   'memory.policy_update': 'Organization memory policy changed',
+  'organization.kill_switch.engage': 'Kill switch engaged',
+  'organization.kill_switch.lift': 'Kill switch lifted',
 };
 
 /** The actions by group, as the action filter lists them. */

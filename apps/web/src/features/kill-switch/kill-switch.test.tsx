@@ -25,7 +25,9 @@ afterEach(() => {
  * @returns The button.
  */
 function killSwitchButton(): HTMLButtonElement | null {
-  return document.querySelector<HTMLButtonElement>('header button[aria-haspopup="dialog"].v2-raised');
+  return document.querySelector<HTMLButtonElement>(
+    'header button[aria-haspopup="dialog"].v2-raised',
+  );
 }
 
 describe('kill switch button', () => {
@@ -111,5 +113,74 @@ describe('kill switch button', () => {
     await waitFor(() => none.requests.some((r) => r.path === '/api/auth/me'));
     expect(killSwitchButton()).toBeNull();
     expect(none.requests.some((r) => r.path.endsWith('/kill-switch'))).toBe(false);
+  });
+});
+
+/**
+ * The kill switch banner, if shown.
+ * @returns The banner.
+ */
+function banner(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('section[aria-label="Agents stopped"]');
+}
+
+describe('kill switch banner', () => {
+  it('tells members who stopped the agents, since when and why, without controls', async () => {
+    await renderApp({
+      route: '/',
+      mock: { organizationAccount: killSwitchMember, killSwitch: 'engaged' },
+    });
+    const shown = await waitFor(() => banner());
+    expect(shown.textContent).toContain('All agents are stopped by Ada Lovelace since');
+    expect(shown.textContent).toContain('A deploy key leaked in a public log: rotating it.');
+    expect(shown.querySelector('button')).toBeNull();
+    expect(killSwitchButton()).toBeNull();
+  });
+
+  it('lets an owner resume agents after confirming, then hides itself', async () => {
+    const app = await renderApp({
+      route: '/',
+      mock: { organizationAccount: killSwitchOwner, killSwitch: 'engaged' },
+    });
+    await waitFor(() => banner());
+    click(button('Resume agents'));
+    await waitFor(() => hasText('Nothing restarts on its own'));
+    const confirm = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).filter(
+      (candidate) => candidate.textContent === 'Resume agents',
+    );
+    click(confirm[confirm.length - 1]!);
+    await waitFor(() => banner() === null);
+    expect(app.requests.some((r) => r.method === 'DELETE' && r.path === path)).toBe(true);
+    // Lifted: the button is back for the next emergency.
+    await waitFor(() => killSwitchButton());
+  });
+
+  it('says work is still being stopped while the server settles', async () => {
+    await renderApp({
+      route: '/',
+      mock: { organizationAccount: killSwitchMember, killSwitch: 'settling' },
+    });
+    await waitFor(() => banner());
+    expect(hasText('Stopping running work…')).toBe(true);
+  });
+
+  it('wraps a long reason and a long name on phones, with a full-width resume button', async () => {
+    await renderApp({
+      route: '/',
+      mobile: true,
+      mock: { organizationAccount: killSwitchOwner, killSwitch: 'long' },
+    });
+    const shown = await waitFor(() => banner());
+    expect(shown.textContent).toContain('Ada Lovelace, Platform Engineering Lead');
+    expect(button('Resume agents').className).toContain('w-full');
+  });
+
+  it('keeps the kill switch available to admins when its state cannot be read', async () => {
+    await renderApp({
+      route: '/',
+      mock: { organizationAccount: killSwitchOwner, killSwitch: 'error' },
+    });
+    await waitFor(() => killSwitchButton(), 8000);
+    expect(banner()).toBeNull();
   });
 });

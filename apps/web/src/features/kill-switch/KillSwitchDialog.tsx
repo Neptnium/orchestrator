@@ -139,7 +139,9 @@ export function KillSwitchDialog({ open, organization, onClose }: KillSwitchDial
             onClick={() => {
               close();
             }}
-            disabled={engage.isPending} className="px-3.5">
+            disabled={engage.isPending}
+            className="px-3.5"
+          >
             Cancel
           </Button>
           <Button

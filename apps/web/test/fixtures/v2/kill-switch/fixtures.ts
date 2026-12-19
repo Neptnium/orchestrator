@@ -66,10 +66,11 @@ export const killSwitchSettling: KillSwitchState = { ...killSwitchEngaged, settl
 export const killSwitchLong: KillSwitchState = KillSwitchStateSchema.parse({
   ...killSwitchEngaged,
   engagedBy: { id: admin.id, name: 'Ada Lovelace, Platform Engineering Lead' },
-  reason: `Runaway automation opened hundreds of pull requests overnight. ${'Investigating the trigger and the prompt that caused it before anything runs again. '.repeat(5)}`.slice(
-    0,
-    500,
-  ),
+  reason:
+    `Runaway automation opened hundreds of pull requests overnight. ${'Investigating the trigger and the prompt that caused it before anything runs again. '.repeat(5)}`.slice(
+      0,
+      500,
+    ),
 });
 
 /** Lifted after being engaged. */
@@ -142,7 +143,8 @@ export default {
     {
       method: 'DELETE',
       path,
-      respond: (_request, _options, [, id]) => json(200, { ...killSwitchLifted, organizationId: id }),
+      respond: (_request, _options, [, id]) =>
+        json(200, { ...killSwitchLifted, organizationId: id }),
       update: ({ status }) => (status === 200 ? { killSwitch: 'lifted' } : {}),
     },
   ],

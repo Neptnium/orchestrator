@@ -73,7 +73,10 @@ export function killSwitchRefusal(killSwitch: EngagedKillSwitch, status: 409 | 4
  * @param organizationId - Organization of the work, or null.
  * @throws HttpException 429 with code {@link KILL_SWITCH_ERROR_CODE} while engaged.
  */
-export async function assertAgentsAllowed(db: DbOrTx, organizationId: string | null): Promise<void> {
+export async function assertAgentsAllowed(
+  db: DbOrTx,
+  organizationId: string | null,
+): Promise<void> {
   const killSwitch = await engagedKillSwitch(db, organizationId);
   if (killSwitch !== undefined) throw killSwitchRefusal(killSwitch, 429);
 }

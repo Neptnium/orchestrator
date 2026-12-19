@@ -52,7 +52,7 @@ export interface RaiseNotification {
    */
   formerDedupeKeys?: readonly string[];
   subject:
-    | Exclude<NotificationSubject, { type: 'needs_input' | 'budget_threshold' }>
+    | Exclude<NotificationSubject, { type: 'needs_input' | 'budget_threshold' | 'kill_switch' }>
     | { type: 'needs_input' };
   /** For `needs_input`: seq of the `permission.requested` that raises it (the alert's anchor). */
   requestSeq?: number;
@@ -124,7 +124,8 @@ export class NotificationsService {
   }
 
   /**
-   * Adds a budget alert for one eligible recipient, using the existing delivery queues.
+   * Adds an organization alert (a budget warning, the kill switch) for one
+   * eligible recipient, using the existing delivery queues.
    * @param tx - Transaction holding the recipient's membership.
    * @param input - Recipient, notification text and period dedupe key.
    * @returns Whether a notification was inserted.
@@ -136,7 +137,7 @@ export class NotificationsService {
       projectId: string | null;
       label: string;
       dedupeKey: string;
-      subject: Extract<NotificationSubject, { type: 'budget_threshold' }>;
+      subject: Extract<NotificationSubject, { type: 'budget_threshold' | 'kill_switch' }>;
     },
   ): Promise<boolean> {
     const row = await this.insert(
@@ -548,7 +549,8 @@ export class NotificationsService {
     session: NotificationSession,
     input: Omit<RaiseNotification, 'subject' | 'sessionId'> & {
       subject:
-        RaiseNotification['subject'] | Extract<NotificationSubject, { type: 'budget_threshold' }>;
+        | RaiseNotification['subject']
+        | Extract<NotificationSubject, { type: 'budget_threshold' | 'kill_switch' }>;
     },
   ): Promise<NotificationRow | null> {
     const userId = session.owner_id;

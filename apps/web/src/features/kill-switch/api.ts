@@ -56,6 +56,8 @@ export interface KillSwitchContext {
   state: KillSwitchState | undefined;
   /** Whether the account may engage and lift it (owner, admin or instance admin). */
   canManage: boolean;
+  /** True when the switch could not be read (the button stays available to admins). */
+  failed: boolean;
 }
 
 /**
@@ -67,9 +69,14 @@ export function useKillSwitch(): KillSwitchContext {
   const { data: me } = useQuery(meQuery());
   const organization = me?.currentOrganization ?? null;
   const reason = useOrganizationAccess(organization?.id ?? null)('members.manage');
-  const { data: state } = useQuery({
+  const { data: state, isError } = useQuery({
     ...killSwitchQuery(organization?.id ?? ''),
     enabled: organization !== null,
   });
-  return { organization, state, canManage: organization !== null && reason === null };
+  return {
+    organization,
+    state,
+    canManage: organization !== null && reason === null,
+    failed: isError && state === undefined,
+  };
 }

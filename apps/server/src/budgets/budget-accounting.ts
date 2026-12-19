@@ -15,6 +15,7 @@ import { type RawBuilder, sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
 import type { DbOrTx, Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
+import { assertAgentsAllowed } from '../kill-switch/kill-switch-admission.js';
 import { readModelRouting } from '../model-gateway/model-routing-settings.js';
 import { addUsageFact } from '../usage/usage-facts.js';
 
@@ -752,6 +753,7 @@ export async function checkQuotas(
   active = true,
 ): Promise<void> {
   if (organizationId !== null) await lockBudget(tx, organizationId);
+  if (operation === 'create' || operation === 'wake') await assertAgentsAllowed(tx, organizationId);
   const transfers = operation === 'transfer';
   const allocatesSandbox = operation !== 'join' && active;
   if (!transfers && allocatesSandbox) {

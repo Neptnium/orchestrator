@@ -68,47 +68,52 @@ function SidebarButton() {
  * The 52px top bar of SPEC.md, on the ground above the content panel (on
  * phones: full width with a hairline under it, under the notch). Left: the
  * sidebar button and the page's content; right: the registered actions, then
- * `end`.
+ * `end`. The registered banners follow it, outside the landmark.
  *
  * @param props - Page, left content, leading override and right-most content.
- * @returns The `header` landmark.
+ * @returns The `header` landmark and the banners.
  */
 export function TopBar({ page, children, leading, end }: TopBarProps) {
   const { isMobile } = useShellLayout();
-  const { topBarActions } = useShellExtensions();
+  const { topBarActions, banners = [] } = useShellExtensions();
   const before = isMobile
     ? topBarActions
     : topBarActions.filter(({ placement }) => placement !== 'after-end');
   const after = isMobile ? [] : topBarActions.filter(({ placement }) => placement === 'after-end');
   return (
-    <header
-      className={cx(
-        'box-content flex h-topbar min-w-0 flex-none items-center',
-        isMobile
-          ? 'gap-1 border-b border-line bg-ground px-1 pt-[env(safe-area-inset-top)]'
-          : 'gap-2 pr-3 pl-2',
-      )}
-    >
-      {leading ?? <SidebarButton />}
-      <div className="flex min-w-0 flex-1 items-center gap-1">{children}</div>
-      <div
+    <>
+      <header
         className={cx(
-          'flex flex-none items-center',
-          isMobile ? 'gap-1 pr-1' : end === undefined ? 'gap-2' : 'gap-4',
+          'box-content flex h-topbar min-w-0 flex-none items-center',
+          isMobile
+            ? 'gap-1 border-b border-line bg-ground px-1 pt-[env(safe-area-inset-top)]'
+            : 'gap-2 pr-3 pl-2',
         )}
       >
-        {before.length > 0 && (
-          <div className="flex items-center gap-1">
-            {before.map(({ id, Component }) => (
-              <Component key={id} page={page} compact={isMobile} />
-            ))}
-          </div>
-        )}
-        {end}
-        {after.map(({ id, Component }) => (
-          <Component key={id} page={page} compact={isMobile} />
-        ))}
-      </div>
-    </header>
+        {leading ?? <SidebarButton />}
+        <div className="flex min-w-0 flex-1 items-center gap-1">{children}</div>
+        <div
+          className={cx(
+            'flex flex-none items-center',
+            isMobile ? 'gap-1 pr-1' : end === undefined ? 'gap-2' : 'gap-4',
+          )}
+        >
+          {before.length > 0 && (
+            <div className="flex items-center gap-1">
+              {before.map(({ id, Component }) => (
+                <Component key={id} page={page} compact={isMobile} />
+              ))}
+            </div>
+          )}
+          {end}
+          {after.map(({ id, Component }) => (
+            <Component key={id} page={page} compact={isMobile} />
+          ))}
+        </div>
+      </header>
+      {banners.map(({ id, Component }) => (
+        <Component key={id} compact={isMobile} />
+      ))}
+    </>
   );
 }
