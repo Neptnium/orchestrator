@@ -2,6 +2,7 @@ import type { ModelGatewayApi, ModelGatewayOperation, ModelGatewayOutcome } from
 import { type ColumnType, type Generated, sql } from 'kysely';
 import type { DbOrTx } from '../db/database.js';
 import type { Timestamp } from '../db/schema.js';
+import { keyOrganization } from '../budgets/budget-accounting.js';
 import { addUsageFact } from './usage-facts.js';
 
 /** A `bigint` token count: read as text (exact), written as a number; null when not reported. */
@@ -101,16 +102,20 @@ export async function recordModelRequest(db: DbOrTx, record: ModelRequestRecord)
     .execute();
   const session = await db
     .selectFrom('sessions as s')
-    .innerJoin('projects as p', 'p.id', 's.project_id')
+    .leftJoin('projects as p', 'p.id', 's.project_id')
     .select(['p.organization_id as organizationId', 's.project_id as projectId', 's.driver'])
     .where('s.id', '=', record.sessionId)
     .executeTakeFirst();
-  if (session?.organizationId == null) return;
+  if (session === undefined) return;
+  // A session without a project organization is counted under the
+  // organization key it bills, if any.
+  const organizationId = session.organizationId ?? (await keyOrganization(db, record.accountId));
+  if (organizationId === null) return;
   const cacheRead = BigInt(record.cacheReadInputTokens ?? 0);
   const cacheWrite = BigInt(record.cacheCreationInputTokens ?? 0);
   await addUsageFact(db, {
     source: 'request',
-    organizationId: session.organizationId,
+    organizationId,
     projectId: session.projectId,
     userId: record.userId,
     sessionId: record.sessionId,

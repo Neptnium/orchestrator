@@ -88,7 +88,8 @@ export async function backfillUsageFacts(db: Kysely<unknown>): Promise<void> {
       sum(f.input_tokens), sum(f.output_tokens), sum(f.cache_read), sum(f.cache_write),
       sum(f.turns), sum(f.requests), max(f.at)
     from (
-      select e.created_at as at, 'turn' as source, p.organization_id::uuid,
+      select e.created_at as at, 'turn' as source,
+        coalesce(p.organization_id::uuid, key.organization_id::uuid) as organization_id,
         s.project_id::uuid, s.owner_id::uuid as user_id, s.id::uuid as session_id,
         t.account_id::uuid, s.driver::text, s.model::text,
         case when gateway.metered then 0
@@ -98,8 +99,11 @@ export async function backfillUsageFacts(db: Kysely<unknown>): Promise<void> {
         0 as cache_read, 0 as cache_write, 1 as turns, 0 as requests
       from session_events e
       join sessions s on s.id = e.session_id
-      join projects p on p.id = s.project_id
+      left join projects p on p.id::text = s.project_id::text
       left join agent_account_turn_usage t on t.session_id = e.session_id and t.seq = e.seq
+      -- Sessions without a project organization count under the organization
+      -- key they billed.
+      left join agent_accounts key on key.id::text = t.account_id::text and key.user_id is null
       -- Migration 0049's rule, with the request looked up first: sessions
       -- without a metered gateway request never scan their earlier events.
       cross join lateral (
@@ -116,9 +120,11 @@ export async function backfillUsageFacts(db: Kysely<unknown>): Promise<void> {
             )
         )) as metered
       ) gateway
-      where e.type = 'turn.completed' and p.organization_id is not null
+      where e.type = 'turn.completed'
+        and coalesce(p.organization_id::uuid, key.organization_id::uuid) is not null
       union all
-      select r.finished_at, 'request', r.organization_id::uuid, s.project_id::uuid,
+      select r.finished_at, 'request',
+        coalesce(r.organization_id::uuid, key.organization_id::uuid), s.project_id::uuid,
         r.user_id::uuid, r.session_id::uuid, r.account_id::uuid, s.driver::text,
         left(r.model, 200)::text,
         coalesce(r.input_tokens, 0)::numeric + case when r.api = 'anthropic'
@@ -129,7 +135,8 @@ export async function backfillUsageFacts(db: Kysely<unknown>): Promise<void> {
         coalesce(r.cache_creation_input_tokens, 0)::numeric, 0, 1
       from usage_model_requests r
       left join sessions s on s.id = r.session_id
-      where r.organization_id is not null
+      left join agent_accounts key on key.id::text = r.account_id::text and key.user_id is null
+      where coalesce(r.organization_id::uuid, key.organization_id::uuid) is not null
     ) f
     group by 1, f.source, f.organization_id, f.project_id, f.user_id, f.session_id, f.account_id,
       f.driver, f.model;

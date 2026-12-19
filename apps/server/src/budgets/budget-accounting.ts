@@ -23,6 +23,13 @@ export interface BudgetSubject {
   accountId?: string | null;
   /** Session whose account selection names the billed agent account. */
   sessionId?: string;
+  /**
+   * Organization owning the billed agent account when it is an organization
+   * key; with `accountId`, read from `sessionId` when undefined. Sessions
+   * without a project organization are counted and limited under it, for
+   * agent account limits only.
+   */
+  accountOrganizationId?: string | null;
 }
 
 /** Token and source counts accepted for one UTC accounting date. */
@@ -55,19 +62,90 @@ export async function budgetSubject(
     ])
     .where('s.id', '=', sessionId)
     .executeTakeFirst()
-    .then((row) => {
+    .then(async (row) => {
       if (row === undefined) return undefined;
       const { agent_account_id, agent_account_selected_by, ...subject } = row;
+      const accountId = turnAccountId({
+        agent_account_id,
+        agent_account_selected_by,
+        owner_id: subject.userId,
+      });
       return {
         ...subject,
         sessionId,
-        accountId: turnAccountId({
-          agent_account_id,
-          agent_account_selected_by,
-          owner_id: subject.userId,
-        }),
+        accountId,
+        accountOrganizationId: await keyOrganization(db, accountId),
       };
     });
+}
+
+/**
+ * Reads the organization that owns an organization key.
+ * @param db - Connection or transaction.
+ * @param accountId - Billed agent account, or null.
+ * @returns The key's organization, or null for a personal account or none.
+ */
+export async function keyOrganization(
+  db: DbOrTx,
+  accountId: string | null,
+): Promise<string | null> {
+  if (accountId === null) return null;
+  const account = await db
+    .selectFrom('agent_accounts')
+    .select(['organization_id', 'user_id'])
+    .where('id', '=', accountId)
+    .executeTakeFirst();
+  return account?.user_id === null ? (account.organization_id ?? null) : null;
+}
+
+/** Where a subject's limits are read: the organization and the billed account. */
+export interface BudgetTenant {
+  organizationId: string;
+  accountId: string | null;
+  /**
+   * True when the session has no project organization: only the limits of
+   * the organization key it bills apply.
+   */
+  accountOnly: boolean;
+}
+
+/**
+ * Resolves the organization whose limits apply to a subject's next turn.
+ *
+ * @remarks
+ * Project sessions use their project's organization and every scope.
+ * Sessions without one that bill an organization key fall back to the key's
+ * organization, for that key's limits only: organization, project and
+ * member budgets keep their project-based scope.
+ *
+ * @param db - Connection or transaction.
+ * @param subject - Payer, with the account or the session to read it from.
+ * @returns The tenant, or null when no organization's limits apply.
+ */
+export async function budgetTenant(
+  db: DbOrTx,
+  subject: BudgetSubject,
+): Promise<BudgetTenant | null> {
+  let accountId = subject.accountId;
+  let accountOrganizationId = subject.accountOrganizationId;
+  if (accountId === undefined) {
+    const session =
+      subject.sessionId === undefined
+        ? undefined
+        : await db
+            .selectFrom('sessions')
+            .select(['agent_account_id', 'agent_account_selected_by', 'owner_id'])
+            .where('id', '=', subject.sessionId)
+            .executeTakeFirst();
+    accountId = session === undefined ? null : turnAccountId(session);
+  }
+  if (subject.organizationId !== null) {
+    return { organizationId: subject.organizationId, accountId, accountOnly: false };
+  }
+  accountOrganizationId ??= await keyOrganization(db, accountId);
+  return accountOrganizationId === null
+    ? null
+    : { organizationId: accountOrganizationId, accountId, accountOnly: true };
 }
 
 /**
@@ -150,10 +228,11 @@ export async function recordBudgetTurns(
     inputTokens += BigInt(payload.usage.inputTokens);
     outputTokens += BigInt(payload.usage.outputTokens);
   }
-  if (subject.organizationId !== null) {
+  const factOrganization = subject.organizationId ?? subject.accountOrganizationId ?? null;
+  if (factOrganization !== null) {
     await addUsageFact(tx, {
       source: 'turn',
-      organizationId: subject.organizationId,
+      organizationId: factOrganization,
       projectId: subject.projectId,
       userId: subject.userId,
       sessionId: session.id,
@@ -331,6 +410,8 @@ export async function windowUsage(
  * @param db - Connection or transaction, holding the budget lock for admission checks.
  * @param organizationId - Tenant.
  * @param subject - When present, only the limits that apply to its next turn.
+ * @param accountOnly - Only the agent account's limits (a session without a
+ *   project organization, see {@link budgetTenant}).
  * @returns The configured limits with their usage, in check order (scope,
  *   then the monthly window before the daily one).
  */
@@ -338,6 +419,7 @@ export async function budgetLimitStates(
   db: DbOrTx,
   organizationId: string,
   subject?: BudgetSubject & { accountId: string | null },
+  accountOnly = false,
 ): Promise<BudgetLimitState[]> {
   const { rows: limits } = await sql<StoredBudget & { label: string | null }>`
     select b.scope, b.scope_id, b.settings,
@@ -357,10 +439,12 @@ export async function budgetLimitStates(
         or (b.scope = 'agent_account' and b.scope_id = ${subject.accountId}))`
       }
   `.execute(db);
-  const configured = limits.filter(({ settings }) =>
-    [settings.monthlyTokens, settings.monthlyUsd, settings.dailyTokens, settings.dailyUsd].some(
-      (value) => value != null,
-    ),
+  const configured = limits.filter(
+    ({ scope, settings }) =>
+      (!accountOnly || scope === 'agent_account') &&
+      [settings.monthlyTokens, settings.monthlyUsd, settings.dailyTokens, settings.dailyUsd].some(
+        (value) => value != null,
+      ),
   );
   if (configured.length === 0) return [];
   const rates = limits.find(({ scope }) => scope === 'organization')?.settings.rates ?? null;
@@ -428,23 +512,6 @@ export interface BudgetRefusal {
 }
 
 /**
- * Resolves the agent account a subject's next turn bills.
- * @param db - Connection or transaction.
- * @param subject - Payer, with the account when known or the session to read it from.
- * @returns The account, or null for the server's environment.
- */
-async function subjectAccount(db: DbOrTx, subject: BudgetSubject): Promise<string | null> {
-  if (subject.accountId !== undefined) return subject.accountId;
-  if (subject.sessionId === undefined) return null;
-  const session = await db
-    .selectFrom('sessions')
-    .select(['agent_account_id', 'agent_account_selected_by', 'owner_id'])
-    .where('id', '=', subject.sessionId)
-    .executeTakeFirst();
-  return session === undefined ? null : turnAccountId(session);
-}
-
-/**
  * Reads the current limits under the lock that serializes admission and accounting.
  * @param tx - Admission transaction.
  * @param subject - Persisted payer and tenant, and the session or account it bills.
@@ -454,10 +521,15 @@ export async function findBudgetRefusal(
   tx: Tx,
   subject: BudgetSubject,
 ): Promise<BudgetRefusal | null> {
-  if (subject.organizationId === null) return null;
-  await lockBudget(tx, subject.organizationId);
-  const accountId = await subjectAccount(tx, subject);
-  const states = await budgetLimitStates(tx, subject.organizationId, { ...subject, accountId });
+  const tenant = await budgetTenant(tx, subject);
+  if (tenant === null) return null;
+  await lockBudget(tx, tenant.organizationId);
+  const states = await budgetLimitStates(
+    tx,
+    tenant.organizationId,
+    { ...subject, accountId: tenant.accountId },
+    tenant.accountOnly,
+  );
   const reached = states.find(({ hard }) => hard);
   if (reached === undefined) return null;
   return {

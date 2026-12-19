@@ -13,6 +13,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { checkBudget } from '../src/budgets/budget-accounting.js';
 import { backfillUsageFacts } from '../src/db/migrations/0999-usage-limits.js';
 import { recordModelRequest } from '../src/usage/usage-model-requests.js';
 import {
@@ -447,4 +448,88 @@ it('backfills 100k turns from the retained events in one statement', async () =>
   expect(rows[0]).toEqual({ turns: '100000', requests: '1', input: '10000005' });
   console.info(`backfill of 100k turns: ${elapsed.toFixed(0)} ms`);
   expect(elapsed).toBeLessThan(30_000);
+});
+
+it('counts and limits project-less sessions that bill an organization key', async () => {
+  const shared = await account('Org key');
+  const session = await createSession(test.api);
+  expect(session.projectId).toBeNull();
+  await test.db
+    .updateTable('sessions')
+    .set({
+      model: 'model-a',
+      agent_account_id: shared,
+      agent_account_selected_by: owner.id,
+      agent_account_organization_id: organization,
+    })
+    .where('id', '=', session.id)
+    .execute();
+  const { runner, command } = await attach(test, session);
+  await runner.emit(session.id, command.nextSeq, READY);
+  const seq = command.nextSeq + READY.length;
+  await runner.emit(session.id, seq, [
+    { type: 'turn.started', payload: { turnId: 'solo' } },
+    {
+      type: 'turn.completed',
+      payload: {
+        turnId: 'solo',
+        stopReason: 'end_turn',
+        usage: { inputTokens: 700, outputTokens: 300 },
+      },
+    },
+  ]);
+  await recordModelRequest(test.db, {
+    userId: owner.id,
+    sessionId: session.id,
+    accountId: shared,
+    api: 'anthropic',
+    operation: 'messages',
+    model: 'model-a',
+    status: 200,
+    outcome: 'completed',
+    inputTokens: 10,
+    outputTokens: 5,
+    cacheReadInputTokens: null,
+    cacheCreationInputTokens: null,
+    startedAt: new Date(),
+    finishedAt: new Date(),
+  });
+  const report = await insights({ accountId: shared });
+  expect(report.totals).toMatchObject({ inputTokens: '710', turns: '1', requests: '1' });
+  expect(report.sessions).toEqual([expect.objectContaining({ id: session.id, projectId: null })]);
+
+  const prompt = () =>
+    test.api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'Run the fake agent' });
+  // Project-based budgets keep their scope: a member budget does not apply here.
+  expect((await limit('member', owner.id, { monthlyTokens: 1 })).status).toBe(204);
+  expect((await prompt()).status).toBe(202);
+
+  expect((await limit('agent_account', shared, { dailyTokens: 1000 })).status).toBe(204);
+  const refused = await prompt();
+  expect(refused.status).toBe(429);
+  expect(await refused.json()).toMatchObject({ scope: 'agent_account', scopeId: shared });
+  // The gateway checks with the session's tenant, which has no project organization.
+  await expect(
+    test.db.transaction().execute((tx) =>
+      checkBudget(tx, {
+        organizationId: null,
+        projectId: null,
+        userId: owner.id,
+        sessionId: session.id,
+      }),
+    ),
+  ).rejects.toMatchObject({ status: 429 });
+  expect(
+    UsageLimitStatusSchema.parse(await test.api.json('GET', usageLimitStatusPath(session.id)))
+      .limits,
+  ).toEqual([expect.objectContaining({ scope: 'agent_account', exceeded: true })]);
+
+  // The backfill counts them under the key's organization too.
+  await sql`delete from usage_facts`.execute(test.db);
+  await backfillUsageFacts(test.db as never);
+  expect((await insights({ accountId: shared })).totals).toMatchObject({
+    inputTokens: '710',
+    turns: '1',
+    requests: '1',
+  });
 });

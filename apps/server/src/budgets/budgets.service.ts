@@ -29,6 +29,7 @@ import {
   activeBudgetUsage,
   budgetLimitStates,
   budgetSubject,
+  budgetTenant,
   budgetWindows,
   estimatedCost,
   lockBudget,
@@ -178,11 +179,14 @@ export class BudgetsService {
       .executeTakeFirst();
     if (member === undefined) return { limits: [] };
     const subject = await budgetSubject(this.db, sessionId);
-    if (subject?.organizationId == null) return { limits: [] };
-    const states = await budgetLimitStates(this.db, subject.organizationId, {
-      ...subject,
-      accountId: subject.accountId ?? null,
-    });
+    const tenant = subject === undefined ? null : await budgetTenant(this.db, subject);
+    if (subject === undefined || tenant === null) return { limits: [] };
+    const states = await budgetLimitStates(
+      this.db,
+      tenant.organizationId,
+      { ...subject, accountId: tenant.accountId },
+      tenant.accountOnly,
+    );
     return {
       limits: states
         .filter(({ soft, hard }) => soft || hard)
