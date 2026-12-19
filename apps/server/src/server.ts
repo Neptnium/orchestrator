@@ -289,7 +289,7 @@ export async function startServer(
   const issueComments = app.get(IssueCommentDelivery);
   issueComments.start();
   const taskSync = app.get(TaskSyncService);
-  taskSync.start();
+  await taskSync.start();
   const webhookDispatcher = app.get(WebhookDispatcher);
   webhookDispatcher.start();
   const address = server.address() as AddressInfo;

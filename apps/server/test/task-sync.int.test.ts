@@ -349,6 +349,47 @@ describe('ingestion', () => {
     });
   });
 
+  it('keeps an issue.opened delivery as a retried job until GitHub answers', async () => {
+    const project = await linkedProject();
+    await api.json('POST', `/api/projects/${project.id}/automations`, {
+      name: 'On opened issues',
+      prompt: 'Look at {{issue.key}}.',
+      event: { events: ['issue.opened'] },
+      agent: { driver: 'fake' },
+    });
+    const opened = issue({ labels: [] });
+    const trackers = server.app.get(IssueTrackersService);
+    const down = vi.spyOn(trackers, 'use').mockRejectedValue(new TrackerRequestError(503));
+    const response = await deliver('issues', {
+      action: 'opened',
+      repository: { name: 'widgets', owner: { login: 'acme' } },
+      issue: { number: opened.number, id: opened.id },
+    });
+    expect(response.status).toBe(202);
+    const job = async () =>
+      (
+        await sql<{ state: string }>`select state from pgboss.job
+          where name = 'task_sync.issue_event' and data->>'projectId' = ${project.id}`.execute(db)
+      ).rows[0];
+    await waitFor(async () => ((await job())?.state === 'retry' ? true : undefined), 'a retry');
+    down.mockRestore();
+    await sql`update pgboss.job set start_after = clock_timestamp()
+      where name = 'task_sync.issue_event' and data->>'projectId' = ${project.id}`.execute(db);
+    await waitFor(
+      async () => {
+        const events = await db
+          .selectFrom('automation_events')
+          .select('detail')
+          .where('project_id', '=', project.id)
+          .where('kind', '=', 'issue.opened')
+          .execute();
+        return events.length === 1 ? events : undefined;
+      },
+      'the issue.opened event',
+      20_000,
+    );
+  });
+
   it('answers a webhook with one update, keeps the signature check, and ignores other actions', async () => {
     const project = await linkedProject();
     const created = await rule(project.id);
@@ -607,6 +648,46 @@ describe('write-back', () => {
       error: { code: 'write_back_denied' },
     });
     expect(left!.error!.message).toContain('no longer in the project');
+  });
+
+  it('delivers the final pull request comment on Retry after a refusal at the merge', async () => {
+    const project = await linkedProject();
+    const target = issue();
+    await rule(project.id, { writeBack: { commentOnStart: false, commentOnPullRequest: true } });
+    await settle();
+    const [started] = await items(project.id);
+    await sql`insert into pull_requests(session_id, host, number, state, url)
+      values (${started!.sessionId!}, 'github', 12, 'open', ${`${REPO}/pull/12`})`.execute(db);
+    await dueNow(project.id);
+    await settle();
+    expect(target.comments.map(({ body }) => body)).toEqual([
+      `Pull request status: open\n${REPO}/pull/12`,
+    ]);
+    const trackers = server.app.get(IssueTrackersService);
+    const original = trackers.use.bind(trackers);
+    const refusing = vi.spyOn(trackers, 'use').mockImplementation((row, owner, operation) =>
+      original(row, owner, (client) =>
+        operation({
+          ...client,
+          writeComment: () => Promise.reject(new TrackerRequestError(403)),
+        }),
+      ),
+    );
+    await db
+      .updateTable('pull_requests')
+      .set({ state: 'merged' })
+      .where('session_id', '=', started!.sessionId!)
+      .execute();
+    await dueNow(project.id);
+    await settle();
+    const [refused] = await items(project.id);
+    expect(refused).toMatchObject({ status: 'merged', readOnly: true });
+    refusing.mockRestore();
+    await api.json('POST', taskSyncItemRetryPath(project.id, refused!.id));
+    expect(target.comments.map(({ body }) => body)).toEqual([
+      `Pull request status: merged\n${REPO}/pull/12`,
+    ]);
+    expect((await items(project.id))[0]).toMatchObject({ readOnly: false, error: null });
   });
 
   it('follows an issue read-only when the tracker refuses writes, and retries on demand', async () => {

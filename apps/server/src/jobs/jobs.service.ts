@@ -42,6 +42,17 @@ export interface JobPayloads {
   /** Offer an observed event to the event automations of its project (`automation_events` row). */
   'automation.event': { projectId: string; eventId: string };
   /**
+   * Read a GitHub issue named by a signed `issues` delivery and record
+   * `issue.opened` or `issue.labeled` for the project (`TaskSyncService`).
+   */
+  'task_sync.issue_event': {
+    projectId: string;
+    /** GitHub issue reference, `number:id`. */
+    reference: string;
+    action: 'opened' | 'labeled';
+    label: string | null;
+  };
+  /**
    * Delete firing receipts no delivery can still need, and old observed events
    * with their receipts (`AutomationRunsService.pruneFirings`, `AutomationEventsService.prune`).
    */
@@ -135,6 +146,13 @@ const QUEUES: Record<
   'automation.run': { retryLimit: 5, expireInSeconds: 30 },
   'automation.launch': { retryLimit: 5, expireInSeconds: 30 },
   'automation.event': { retryLimit: 5, expireInSeconds: 60 },
+  // Until GitHub answers again: 30 s doubling to 15 minutes, about 5 hours.
+  'task_sync.issue_event': {
+    retryLimit: 20,
+    expireInSeconds: 60,
+    retryDelay: 30,
+    retryDelayMax: 900,
+  },
   'automations.retain': { retryLimit: 3, expireInSeconds: 120 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
   'sandbox.resources': { retryLimit: 4, expireInSeconds: 45 },

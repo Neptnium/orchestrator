@@ -27,6 +27,7 @@ import { z } from 'zod';
 import { AutomationEventsService } from '../automations/automation-events.service.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { GitHostError } from '../git-host/git-host-provider.js';
+import { JobsService } from '../jobs/jobs.service.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
@@ -276,13 +277,22 @@ export class TaskSyncService {
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(AutomationEventsService) private readonly events: AutomationEventsService,
+    @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('task-sync');
   }
 
-  /** Starts polling after server startup. */
-  start(): void {
+  /**
+   * Starts polling after server startup, and the worker of the GitHub issue
+   * events the webhook queued.
+   * @returns When the worker is registered.
+   */
+  async start(): Promise<void> {
+    await this.jobs.work('task_sync.issue_event', async (data) => {
+      // Throws while GitHub does not answer: pg-boss tries the job again.
+      await this.recordGitHubIssue(data.projectId, data.reference, data.action, data.label);
+    });
     this.timer ??= setInterval(() => {
       void this.tick().catch((error: unknown) => {
         this.logger.warn('task sync pass failed', { error: String(error) });
@@ -588,19 +598,26 @@ export class TaskSyncService {
       .where('project_id', 'in', ids)
       .returning('id')
       .execute();
-    // After the response: the issue is read again from GitHub for the
-    // automation event, and due rules are polled.
-    void (async () => {
-      if (hint.issue !== undefined && hint.action !== 'reopened') {
-        const reference = `${String(hint.issue.number)}:${String(hint.issue.id)}`;
-        for (const projectId of ids) {
-          await this.recordGitHubIssue(projectId, reference, hint.action, hint.label?.name ?? null);
-        }
+    // Durable before the delivery is accepted: a job per project reads the
+    // issue again from GitHub and records the automation event, retried
+    // while GitHub fails.
+    const action = hint.action;
+    if (hint.issue !== undefined && (action === 'opened' || action === 'labeled')) {
+      const reference = `${String(hint.issue.number)}:${String(hint.issue.id)}`;
+      for (const projectId of ids) {
+        await this.jobs.send('task_sync.issue_event', {
+          projectId,
+          reference,
+          action,
+          label: hint.label?.name ?? null,
+        });
       }
-      if (due.length > 0) await this.tick();
-    })().catch((error: unknown) => {
-      this.logger.warn('task sync webhook follow-up failed', { error: String(error) });
-    });
+    }
+    if (due.length > 0) {
+      void this.tick().catch((error: unknown) => {
+        this.logger.warn('task sync pass failed', { error: String(error) });
+      });
+    }
     return due.length;
   }
 
@@ -946,11 +963,30 @@ export class TaskSyncService {
             eb('task_sync_rules.close_on_merge', '=', true),
             eb('task_sync_items.read_only', '=', false),
           ]),
-          // A last comment that failed is tried again.
+          // A write still owed after the merge, whatever error the page
+          // shows (Retry clears it): the final pull request comment, or a
+          // start comment never written.
           eb.and([
             eb('task_sync_items.status', 'in', ['merged', 'closed']),
-            eb('task_sync_items.error_code', '=', 'write_back_failed'),
             eb('task_sync_items.read_only', '=', false),
+            eb.or([
+              eb.and([
+                eb('task_sync_rules.comment_on_pull_request', '=', true),
+                eb.or([
+                  eb('task_sync_items.pr_comment_status', 'is', null),
+                  eb(
+                    'task_sync_items.pr_comment_status',
+                    'not like',
+                    'Pull request status: merged%',
+                  ),
+                ]),
+              ]),
+              eb.and([
+                eb('task_sync_rules.comment_on_start', '=', true),
+                eb('task_sync_items.start_comment_id', 'is', null),
+                eb('task_sync_items.session_id', 'is not', null),
+              ]),
+            ]),
           ]),
         ]),
       LEASE_MS,
