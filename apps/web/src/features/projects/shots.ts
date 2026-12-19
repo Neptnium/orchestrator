@@ -1,5 +1,9 @@
 import { exampleSidebarPins } from '../../../test/fixtures/v2/pins/fixtures.ts';
 import type { ShotGroup } from '../../../scripts/shots';
+import {
+  projectCreationMock,
+  projectRepositoryUrl,
+} from '../../../test/fixtures/v2/projects/creation.ts';
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions.ts';
 import { archivedProject } from '../../../test/fixtures/v2/projects/archive-data.ts';
 import { project } from '../../../test/fixtures/v2/shared/project.ts';
@@ -47,6 +51,29 @@ export default [
         mock: { sidebarPins: exampleSidebarPins },
         waitFor: 'nav a[aria-label="cctf-2"] [data-project-pin]',
       },
+      ...(['desktop', 'mobile'] as const).flatMap((viewport) => {
+        const suffix = viewport === 'mobile' ? '-touch' : '';
+        const clicks = [
+          ...(viewport === 'mobile' ? ['button[aria-label="Open navigation"]'] : []),
+          'button[aria-label="Add project"]',
+        ];
+        const shot = {
+          route: '/',
+          viewports: [viewport],
+          fullPage: false,
+          mock: projectCreationMock,
+          clicks,
+          fills: [['[role="dialog"] input[type="url"]', projectRepositoryUrl]] as const,
+        };
+        return [
+          { ...shot, name: `create-project-repository${suffix}` },
+          {
+            ...shot,
+            name: `create-project-more-options${suffix}`,
+            clicks: [...clicks, '[role="dialog"] button:text-is("More options")'],
+          },
+        ];
+      }),
       // Projects in the sidebar: SPEC's ten sessions (one selected, one hovered with its card).
       {
         name: 'projects-sidebar',

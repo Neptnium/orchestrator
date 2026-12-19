@@ -1,4 +1,5 @@
 import type { Shot, ShotGroup } from '../../../scripts/shots';
+import { projectAccessMock } from '../../../test/fixtures/v2/projects/creation.ts';
 import {
   LONG_COMMAND,
   PASTED_ENV,
@@ -55,6 +56,13 @@ export default [
   {
     order: 130,
     shots: [
+      {
+        name: 'settings-project-access',
+        route: `${settingsUrl()}&settingsTab=access`,
+        mock: projectAccessMock,
+        fullPage: false,
+        waitFor: '[role="dialog"] input[value="public"]',
+      },
       // The five tabs over the speed-trap session, each next to its mockup.
       desktopTab('general', 'V2Settings-General.html'),
       desktopTab('agents', 'V2Settings-Agents.html'),

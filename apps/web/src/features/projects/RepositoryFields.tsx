@@ -3,7 +3,8 @@ import {
   type ProjectRepositoryOption,
   repositoryFromPath,
 } from '@app/protocol';
-import { useId } from 'react';
+import { useId, type ReactNode, type RefObject } from 'react';
+import { cx } from '../../ui/cx';
 import { TextField } from '../../ui/TextField';
 
 /** Editable fields for a new checkout. */
@@ -61,6 +62,12 @@ interface RepositoryFieldsProps {
   onChange: (draft: RepositoryDraft) => void;
   error?: string | undefined;
   disabled?: boolean | undefined;
+  addressRef?: RefObject<HTMLInputElement | null> | undefined;
+  afterAddress?: ReactNode;
+  branchError?: string | undefined;
+  folderError?: string | undefined;
+  hideFolder?: boolean;
+  touchTargets?: boolean;
 }
 
 /**
@@ -74,6 +81,12 @@ export function RepositoryFields({
   onChange,
   error,
   disabled,
+  addressRef,
+  afterAddress,
+  branchError,
+  folderError,
+  hideFolder = false,
+  touchTargets = false,
 }: RepositoryFieldsProps) {
   const listId = useId();
   const connection = options.find(({ connectionId }) => connectionId === draft.connectionId);
@@ -84,7 +97,10 @@ export function RepositoryFields({
         <label className="flex flex-col gap-1.5 text-secondary">
           Source control
           <select
-            className="h-9 rounded-control border border-line bg-surface px-2.5 text-ink"
+            className={cx(
+              'h-9 min-w-0 rounded-control border border-line bg-surface px-2.5 text-ink',
+              touchTargets && 'mobile:h-10',
+            )}
             value={draft.connectionId}
             disabled={disabled}
             onChange={(event) => {
@@ -101,6 +117,7 @@ export function RepositoryFields({
         </label>
       )}
       <TextField
+        ref={addressRef}
         label={connected ? 'Repository full name' : 'Repository'}
         required
         type={connected ? 'text' : 'url'}
@@ -111,7 +128,9 @@ export function RepositoryFields({
         autoCapitalize="off"
         spellCheck={false}
         autoCorrect="off"
+        autoComplete="off"
         disabled={disabled}
+        className={touchTargets ? 'mobile:[&_input]:h-10' : undefined}
         placeholder={connected ? 'owner/repository' : 'https://github.com/owner/repository.git'}
         onChange={(event) => {
           onChange({ ...draft, address: event.target.value });
@@ -124,7 +143,8 @@ export function RepositoryFields({
           ))}
         </datalist>
       )}
-      <div className="grid grid-cols-2 gap-3 mobile:grid-cols-1">
+      {afterAddress}
+      <div className={hideFolder ? undefined : 'grid grid-cols-2 gap-3 mobile:grid-cols-1'}>
         <TextField
           label="Default branch (optional)"
           value={draft.defaultBranch}
@@ -132,22 +152,62 @@ export function RepositoryFields({
           autoCapitalize="off"
           spellCheck={false}
           disabled={disabled}
+          error={branchError ?? null}
+          className={touchTargets ? 'mobile:[&_input]:h-10' : undefined}
           onChange={(event) => {
             onChange({ ...draft, defaultBranch: event.target.value });
           }}
         />
-        <TextField
-          label="Workspace folder (optional)"
-          value={draft.folderName}
-          placeholder="Repository name"
-          autoCapitalize="off"
-          spellCheck={false}
-          disabled={disabled}
-          onChange={(event) => {
-            onChange({ ...draft, folderName: event.target.value });
-          }}
-        />
+        {!hideFolder && (
+          <RepositoryFolderField
+            value={draft.folderName}
+            disabled={disabled}
+            error={folderError}
+            touchTarget={touchTargets}
+            onChange={(folderName) => {
+              onChange({ ...draft, folderName });
+            }}
+          />
+        )}
       </div>
     </div>
+  );
+}
+
+/** Props of the workspace folder input. */
+interface RepositoryFolderFieldProps {
+  value: string;
+  onChange: (value: string) => void;
+  error?: string | undefined;
+  disabled?: boolean | undefined;
+  touchTarget?: boolean;
+}
+
+/**
+ * Renders the workspace folder override, which can sit apart from the repository source.
+ * @param props - Folder name, change handler and validation state.
+ * @returns The workspace folder input.
+ */
+export function RepositoryFolderField({
+  value,
+  onChange,
+  error,
+  disabled,
+  touchTarget = false,
+}: RepositoryFolderFieldProps) {
+  return (
+    <TextField
+      label="Workspace folder (optional)"
+      value={value}
+      placeholder="Repository name"
+      autoCapitalize="off"
+      spellCheck={false}
+      disabled={disabled}
+      error={error ?? null}
+      className={touchTarget ? 'mobile:[&_input]:h-10' : undefined}
+      onChange={(event) => {
+        onChange(event.target.value);
+      }}
+    />
   );
 }

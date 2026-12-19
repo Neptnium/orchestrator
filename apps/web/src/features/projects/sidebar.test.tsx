@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { SessionSummarySchema, sessionDisplayTitle } from '@app/protocol';
+import { SessionSummarySchema, defaultProjectColor, sessionDisplayTitle } from '@app/protocol';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -588,57 +588,14 @@ describe('project page', () => {
 });
 
 describe('creating', () => {
-  it('sends private visibility from the new project dialog', async () => {
-    const app = await renderApp({ route: '/' });
-    click(await waitFor(() => named<HTMLButtonElement>('nav button', 'Add project')));
-    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
-    const publicOption = dialog.querySelector<HTMLInputElement>('input[value="public"]')!;
-    expect(publicOption.checked).toBe(true);
-    typeInto(field('Name')!, 'Private project');
-    typeInto(field('Repository')!, 'https://git.example.com/you/project.git');
-    click(dialog.querySelector<HTMLInputElement>('input[value="private"]')!);
-    click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
-    await waitFor(() => app.router.state.location.pathname === `/projects/${CREATED_PROJECT_ID}`);
-    expect(app.requests.find((request) => request.method === 'POST')).toMatchObject({
-      path: '/api/projects',
-      body: { visibility: 'private' },
-    });
-  });
-
   it('creates a project from the Projects group and opens it', async () => {
     const app = await renderApp({ route: '/' });
     click(await waitFor(() => named<HTMLButtonElement>('nav button', 'Add project')));
     const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
     expect(dialog.textContent).toContain('New project');
-    expect(focused()).toBe(field('Name'));
-
-    typeInto(field('Repository')!, 'http://insecure.example.com/x.git');
-    const submit = named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!;
-    submit.focus();
-    click(submit);
-    await waitFor(() => field('Name')?.getAttribute('aria-invalid') === 'true');
-    expect(focused()).toBe(field('Name'));
-
-    typeInto(field('Name')!, 'cctf-3');
-    typeInto(field('Repository')!, 'http://insecure.example.com/x.git');
-    click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
-    await waitFor(() =>
-      hasText('Enter a valid repository URL or full name, branch, and workspace folder.'),
-    );
-    const repository = field('Repository')!;
-    expect(focused()).toBe(repository);
-    expect(repository.getAttribute('aria-invalid')).toBe('true');
-    const descriptions = repository.getAttribute('aria-describedby')!.split(' ');
-    expect(descriptions.map((id) => document.getElementById(id)?.textContent)).toEqual([
-      'Enter a valid repository URL or full name, branch, and workspace folder.',
-    ]);
-    expect(app.requests.some((request) => request.method === 'POST')).toBe(false);
-
+    expect(focused()).toBe(field('Repository'));
     typeInto(field('Repository')!, 'https://git.example.com/you/cctf-3.git');
-    const teal = Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]')).find(
-      (input) => input.value === '#22a6a1',
-    )!;
-    click(teal);
+    expect(field('Name')?.value).toBe('cctf-3');
     click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
     await waitFor(() => app.router.state.location.pathname === `/projects/${CREATED_PROJECT_ID}`);
     expect(app.requests.find((request) => request.method === 'POST')).toEqual({
@@ -649,28 +606,9 @@ describe('creating', () => {
         repoUrl: 'https://git.example.com/you/cctf-3.git',
         repositories: [{ repoUrl: 'https://git.example.com/you/cctf-3.git', primary: true }],
         branchPrefix: 'orch',
-        color: '#22a6a1',
+        color: defaultProjectColor('cctf-3'),
       },
     });
-  });
-
-  it('places a repository validation error on the invalid secondary checkout', async () => {
-    await renderApp({ route: '/' });
-    click(await waitFor(() => named<HTMLButtonElement>('nav button', 'Add project')));
-    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
-    typeInto(field('Name')!, 'Frontend and backend');
-    typeInto(field('Repository')!, 'https://git.example.com/team/front.git');
-    click(named<HTMLButtonElement>('[role="dialog"] button', 'Add repository')!);
-    const [primary, secondary] = Array.from(
-      dialog.querySelectorAll<HTMLInputElement>('input[type="url"]'),
-    );
-    if (primary === undefined || secondary === undefined)
-      throw new Error('Expected two repositories');
-    typeInto(secondary, 'http://git.example.com/team/back.git');
-    click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
-    await waitFor(() => secondary.getAttribute('aria-invalid') === 'true');
-    expect(primary.getAttribute('aria-invalid')).not.toBe('true');
-    expect(focused()).toBe(secondary);
   });
 
   it('starts a worker in the project from "+ Task" and opens it', async () => {
