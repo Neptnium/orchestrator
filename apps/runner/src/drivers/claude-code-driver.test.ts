@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { text as streamText } from 'node:stream/consumers';
 import { randomUUID } from 'node:crypto';
@@ -1088,11 +1088,32 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
         ]);
         // Labelled: the file may have changed since the agent read it.
         const note = '[read from the file by the runner after the tool finished]\n';
+        expect(results.map((event) => event.payload.toolCallId)).toEqual([
+          'read-1',
+          'read-2',
+          'read-3',
+          'read-4',
+        ]);
         expect(results.map((event) => event.payload.output)).toEqual([
           note + lines.slice(0, 15).join('\n'),
           note + lines.slice(28).join('\n'),
           note + lines.join('\n'),
           '',
+        ]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('never blocks on a Read whose path became a named pipe, and keeps the order of the turn', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'acp-read-fifo-'));
+      try {
+        const pipe = join(dir, 'replaced.lua');
+        // A FIFO without a writer: a blocking open would hold the runner's event loop.
+        execFileSync('mkfifo', [pipe]);
+        const results = await resultsOf([readCall('fifo', pipe, {}), airReadDone('fifo')]);
+        expect(results.map((event) => [event.payload.toolCallId, event.payload.output])).toEqual([
+          ['fifo', ''],
         ]);
       } finally {
         await rm(dir, { recursive: true, force: true });

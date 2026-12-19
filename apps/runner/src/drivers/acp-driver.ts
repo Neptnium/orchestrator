@@ -327,6 +327,7 @@ class AcpSession implements AgentSession {
       return reportAcpTurnError(turn, error, agentFailure(this.config.id, error, this.process));
     } finally {
       this.turn = null;
+      await state.settle();
       state.finishOpenTools(succeeded ? 'completed' : 'failed');
     }
   }

@@ -1,7 +1,7 @@
 import { addAbortListener } from 'node:events';
-import { closeSync, openSync, readSync } from 'node:fs';
+import { constants } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -847,12 +847,14 @@ class ClaudeCodeSession implements AgentSession {
       });
       this.throwIfFatal();
       const stopReason = mapStopReason(response.stopReason, turn.signal);
+      await state.settle();
       state.finishOpenTools(stopReason === 'end_turn' ? 'completed' : 'failed');
       return {
         stopReason,
         usage: stopReason === 'cancelled' ? null : parseClaudeUsage(response.usage),
       };
     } catch (error) {
+      await state.settle();
       state.finishOpenTools('failed');
       this.throwIfFatal();
       const failure = agentFailure('claude-code', error, this.process);
@@ -945,6 +947,7 @@ type ToolDetails = Pick<
 
 /** Maps ACP message and tool updates onto one product turn. */
 export class TurnState {
+  private pendingResults: Promise<void> = Promise.resolve();
   private messageIndex = 0;
   private currentMessage: string | null = null;
   private currentThought: string | null = null;
@@ -1086,21 +1089,42 @@ export class TurnState {
     if (update.status !== 'completed' && update.status !== 'failed') return;
     const state = this.openTools.get(update.toolCallId);
     if (state === undefined) return;
-    let output = outputOf(update);
+    const output = outputOf(update);
     // The adapter sends an AIR client a completed Read without its text: AIR
     // reads the viewed file itself. This driver must stay an AIR client (the
     // adapter only reports async tasks and background subagents to one), so it
     // does the same, with the Read's own offset and limit, and says so: the
     // file may have changed since the agent read it.
     if (output === '' && update.status === 'completed' && state.kind === 'read') {
+      const id = update.toolCallId;
+      // Read without blocking the runner; the turn waits for it ({@link settle})
+      // and the end of the turn no longer closes this tool.
+      this.openTools.delete(id);
+      // Chained: read back in parallel, emitted in the order the tools finished.
       const text = viewedFileText(state.details.input);
-      if (text !== null && text !== '') output = REBUILT_READ_NOTE + text;
+      this.pendingResults = this.pendingResults.then(async () => {
+        const lines = await text;
+        this.emitResult(id, 'completed', lines ? REBUILT_READ_NOTE + lines : '', state);
+      });
+      return;
     }
     this.emitResult(update.toolCallId, update.status, output);
   }
 
-  private emitResult(id: string, status: 'completed' | 'failed', output: string): void {
-    const state = this.openTools.get(id);
+  /**
+   * Waits for the results still being prepared (a Read read back from its
+   * file), so they are emitted before the turn ends.
+   */
+  async settle(): Promise<void> {
+    await this.pendingResults;
+  }
+
+  private emitResult(
+    id: string,
+    status: 'completed' | 'failed',
+    output: string,
+    state = this.openTools.get(id),
+  ): void {
     this.openTools.delete(id);
     const result = state?.output.result(output) ?? { output };
     // AIR terminal_exit uses fallback values. A Bash failure may name its actual exit code.
@@ -1238,24 +1262,33 @@ const ReadInput = z.object({
  * Plain lines, without the model's line numbers, so the timeline can colour
  * them like the file. Read when the tool completes, right after the agent read
  * it. Null for a relative path, a file that cannot be read, or binary content
- * (a NUL byte: images, PDFs and notebooks come back as other blocks).
+ * (a NUL byte: images, PDFs and notebooks come back as other blocks), and
+ * for anything but a regular file (opened without blocking, then checked).
  *
  * @param input - The Read's raw input (`file_path`, `offset`, `limit`).
  * @returns The lines, or null.
  */
-function viewedFileText(input: unknown): string | null {
+async function viewedFileText(input: unknown): Promise<string | null> {
   const read = ReadInput.safeParse(input);
   if (!read.success || !isAbsolute(read.data.file_path)) return null;
   let text: string;
   try {
-    const descriptor = openSync(read.data.file_path, 'r');
+    // Non-blocking: a path that became a FIFO or a device never holds the
+    // event loop; only a regular file is read.
+    const file = await open(read.data.file_path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
+      if (!(await file.stat()).isFile()) return null;
       const buffer = Buffer.alloc(MAX_VIEWED_FILE_BYTES);
-      const length = readSync(descriptor, buffer, 0, buffer.length, 0);
+      let length = 0;
+      while (length < buffer.length) {
+        const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);
+        if (bytesRead === 0) break;
+        length += bytesRead;
+      }
       if (buffer.subarray(0, length).includes(0)) return null;
       text = buffer.toString('utf8', 0, length);
     } finally {
-      closeSync(descriptor);
+      await file.close();
     }
   } catch {
     return null;
