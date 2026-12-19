@@ -94,6 +94,7 @@ export * from './preview.js';
 export * from './preview-flow.js';
 export * from './resource-requests.js';
 export * from './memory.js';
+export * from './context.js';
 export * from './onboarding.js';
 export * from './artifact-comments.js';
 export * from './presence.js';
