@@ -187,7 +187,7 @@ it('discovers and renames the deployment organization and retires its lifecycle 
     ['PUT', '/api/auth/me/organization', { organizationId: defaultOrg }],
     ['DELETE', path, undefined],
     ['POST', `${path}/leave`, {}],
-    ['DELETE', `${path}/members/${account.id}`, undefined],
+    // DELETE members/:userId is back as account deactivation (member-removal.int.test.ts).
   ] as const) {
     expect((await owner.request(method, route, body)).status, `${method} ${route}`).toBe(404);
   }

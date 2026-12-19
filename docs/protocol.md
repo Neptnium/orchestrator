@@ -2238,6 +2238,18 @@ provenance and require a fresh request.
 | `GET /api/organizations/:id/policies`          |                             | `PolicySettings`, including inherited defaults and affected projects            |
 | `PUT /api/organizations/:id/policies`          | `OrganizationPolicy`        | Updated `PolicySettings`                                                        |
 
+`DELETE /api/organizations/:id/members/:userId` removes a member
+(`members.manage`; only an owner or an instance administrator removes an
+owner) and answers `RemoveMemberResult`. Every account belongs to the
+deployment organization, so removal deactivates the account like SCIM
+deprovisioning: sign-in sessions and personal API tokens end, running
+sessions stop, source-control tokens are revoked. Team memberships, direct
+project and session grants and the pending invitations the member sent are
+removed; projects they own move to the caller (to the longest-standing other
+owner when members remove themselves). Sessions, projects and personal agent
+accounts are kept. Refusals: 403 `role_required`, 409 `last_owner`, 409
+`instance_admin_member`, 404 `not_found`.
+
 `organizationPath`, `organizationMembersPath` and
 `organizationInvitationsPath` build the scoped paths. The current
 deployment's id is available in `GET /api/auth/me` and organization
@@ -2766,6 +2778,7 @@ The new routes:
 | `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`            |
 | `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`               |
 | `GET /api/organizations/:id/members/:userId`              | `organization`     | `audit_log.read`               |
+| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`               |
 | `GET /api/organizations/:id/directory-status`             | `organization`     | `organization.read`            |
 | `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`             |
 | `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`           |

@@ -1,6 +1,7 @@
 import {
   ORGANIZATION_ROLES,
   mayChangeRole,
+  mayRemoveMember,
   mayRevokeInvitation,
   wouldLeaveNoOwner,
   type AuthorizationActor,
@@ -17,6 +18,8 @@ import { Button } from '../../ui/Button';
 import { Chip } from '../../ui/Chip';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
+import { IconButton } from '../../ui/IconButton';
+import { Menu } from '../../ui/Menu';
 import { Pill } from '../../ui/Pill';
 import { SearchField } from '../../ui/SearchField';
 import { SegmentedControl } from '../../ui/SegmentedControl';
@@ -31,6 +34,7 @@ import { adminMemberKeys, adminMembersApi } from './api';
 import { InheritanceCard } from './InheritanceCard';
 import { InviteDialog, type InviteDraft } from './InviteDialog';
 import { MemberAvatar, PeopleIcon } from './MemberAvatar';
+import { RemoveMemberDialog } from './RemoveMemberDialog';
 import {
   MEMBER_PAGE_SIZE,
   memberName,
@@ -96,6 +100,7 @@ export function AdminMembers({ organization, actor }: AdminMembersProps) {
   const [invite, setInvite] = useState<InviteDraft | null>(null);
   const [change, setChange] = useState<MemberChange | null>(null);
   const [revoking, setRevoking] = useState<Invitation | null>(null);
+  const [removing, setRemoving] = useState<OrganizationMemberView | null>(null);
   const [notice, setNotice] = useState('');
   const now = useNow(60_000);
 
@@ -202,6 +207,10 @@ export function AdminMembers({ organization, actor }: AdminMembersProps) {
                 setNotice('');
                 setRevoking(invitation);
               }}
+              onRemove={(member) => {
+                setNotice('');
+                setRemoving(member);
+              }}
             />
           )}
           {!canManage && (
@@ -223,6 +232,24 @@ export function AdminMembers({ organization, actor }: AdminMembersProps) {
       <p role="status" className="sr-only">
         {notice}
       </p>
+      <RemoveMemberDialog
+        organizationId={id}
+        member={removing}
+        self={removing !== null && removing.userId === me?.id}
+        onClose={() => {
+          setRemoving(null);
+        }}
+        onRemoved={(member, result) => {
+          setRemoving(null);
+          setNotice(
+            `${member.email} was removed from the organization.${
+              result.transferredProjects.length === 0
+                ? ''
+                : ` ${result.transferredProjects.length} ${result.transferredProjects.length === 1 ? 'project' : 'projects'} moved.`
+            }`,
+          );
+        }}
+      />
       <InviteDialog
         draft={invite}
         organizationId={id}
@@ -304,11 +331,11 @@ function directoryLabel(
 }
 
 const COLUMNS: readonly { key: MemberSortKey; label: string; className: string }[] = [
-  { key: 'name', label: 'Name', className: 'w-[40%]' },
+  { key: 'name', label: 'Name', className: 'w-[38%]' },
   { key: 'role', label: 'Role', className: 'w-[16%]' },
   { key: 'teams', label: 'Teams', className: 'w-[20%]' },
   { key: 'agents', label: 'Running agents', className: 'w-[12%]' },
-  { key: 'lastActive', label: 'Last active', className: 'w-[12%]' },
+  { key: 'lastActive', label: 'Last active', className: 'w-[10%]' },
 ];
 
 function PeopleTable({
@@ -323,6 +350,7 @@ function PeopleTable({
   onChangeRole,
   onResend,
   onRevoke,
+  onRemove,
 }: {
   members: readonly OrganizationMemberView[];
   invitations: readonly Invitation[];
@@ -335,6 +363,7 @@ function PeopleTable({
   onChangeRole: (change: MemberChange) => void;
   onResend: (invitation: Invitation) => void;
   onRevoke: (invitation: Invitation) => void;
+  onRemove: (member: OrganizationMemberView) => void;
 }) {
   const [filters, setFilters] = useState<MemberFilters>({ query: '', role: 'all', team: 'all' });
   const [sort, setSort] = useState<MemberSort | null>(null);
@@ -477,6 +506,9 @@ function PeopleTable({
                   </button>
                 </th>
               ))}
+              <th scope="col" className="w-12 px-2 py-2">
+                <span className="sr-only">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody className="mobile:block">
@@ -493,6 +525,7 @@ function PeopleTable({
                 onChangeRole={onChangeRole}
                 onResend={onResend}
                 onRevoke={onRevoke}
+                onRemove={onRemove}
               />
             ))}
           </tbody>
@@ -546,6 +579,7 @@ function TableRow({
   onChangeRole,
   onResend,
   onRevoke,
+  onRemove,
 }: {
   row: MemberRow;
   actor: AuthorizationActor;
@@ -557,6 +591,7 @@ function TableRow({
   onChangeRole: (change: MemberChange) => void;
   onResend: (invitation: Invitation) => void;
   onRevoke: (invitation: Invitation) => void;
+  onRemove: (member: OrganizationMemberView) => void;
 }) {
   const reasonId = useId();
   const rowClass =
@@ -572,7 +607,7 @@ function TableRow({
           </NameCell>
         </td>
         <td className={cx(CELL, 'text-ink-2')}>{roleLabels[invitation.role]}</td>
-        <td className={cx(CELL, 'mobile:flex-1')} colSpan={3}>
+        <td className={cx(CELL, 'mobile:flex-1')} colSpan={4}>
           <div className="flex flex-wrap items-center justify-end gap-2 mobile:justify-start">
             <span className="mr-auto text-meta text-ink-3">
               Expires{' '}
@@ -678,6 +713,32 @@ function TableRow({
           >
             {sinceLabel(member.lastActiveAt, now)}
           </time>
+        )}
+      </td>
+      <td className={cx(CELL, 'text-right mobile:ml-auto')}>
+        {canManage && !member.disabled && !locked && mayRemoveMember(actor, member.role) && (
+          <Menu
+            label={`Actions for ${member.email}`}
+            placement="bottom-end"
+            items={[
+              {
+                value: 'remove',
+                label: member.userId === meId ? 'Leave organization…' : 'Remove from organization…',
+                leading: <Icon name="trash" size={16} />,
+              },
+            ]}
+            onSelect={() => {
+              onRemove(member);
+            }}
+            renderTrigger={(props) => (
+              <IconButton
+                {...props}
+                icon="more-vertical"
+                label={`Actions for ${member.email}`}
+                muted
+              />
+            )}
+          />
         )}
       </td>
     </tr>
