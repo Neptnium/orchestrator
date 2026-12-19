@@ -1,5 +1,6 @@
 import { TeamsService } from '../src/teams/teams.service.js';
 import { ResourceRequestsService } from '../src/sandboxes/resource-requests.service.js';
+import { MergeService } from '../src/pull-requests/merge.service.js';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { ModulesContainer } from '@nestjs/core';
@@ -174,7 +175,33 @@ const resourceAudit = {
   method: 'writeAudit',
 };
 
+const mergeAudit = {
+  call: 'this.auditMerge(',
+  target: MergeService.prototype,
+  method: 'auditMerge',
+};
+
 const delegated = new Map<string, AuditDelegate>([
+  [
+    'POST /api/sessions/:id/pull-request/merge',
+    delegate('merges', 'merge', MergeService.prototype, mergeAudit),
+  ],
+  [
+    'POST /api/runner/sessions/:sessionId/merge',
+    delegate('merges', 'runnerMerge', MergeService.prototype, mergeAudit),
+  ],
+  [
+    'POST /api/sessions/:id/merge-requests',
+    delegate('merges', 'request', MergeService.prototype, {
+      call: 'this.createRequest(',
+      target: MergeService.prototype,
+      method: 'createRequest',
+    }),
+  ],
+  [
+    'POST /api/sessions/:id/merge-requests/:requestId',
+    delegate('merges', 'decide', MergeService.prototype),
+  ],
   ...[
     'POST /api/organizations/:id/teams',
     'PATCH /api/organizations/:id/teams/:teamId',

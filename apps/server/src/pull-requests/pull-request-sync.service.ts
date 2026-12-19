@@ -63,6 +63,7 @@ import {
   toPullRequestCopy,
   UnusablePullRequestError,
 } from './pull-request-mapping.js';
+import { expireMergeRequests } from './merge-requests.js';
 import { checksOccurrence, ciOccurrence } from './pull-request-events.js';
 import { errorBackoffMs, syncPeriodMs, unservedRetryMs } from './pull-request-schedule.js';
 import type { PullRequestPart, PullRequestRow, PullRequestsTable } from './pull-request-tables.js';
@@ -1044,6 +1045,12 @@ export class PullRequestSyncService {
         .set(stored)
         .where('session_id', '=', session.id)
         .execute();
+      // A merge request is for one head of an open pull request.
+      const expired = await expireMergeRequests(tx, session.id, {
+        headSha: copy.head_sha,
+        state: snapshot.pull.state,
+      });
+      if (expired) outcome.changed = true;
     }
     if (superseded) {
       patch.review_change_pending = row.review_change_pending || changes.length > 0;

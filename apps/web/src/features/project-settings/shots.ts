@@ -178,6 +178,15 @@ export default [
       // Phones: a full-screen page whose first screen is the navigation.
       mobileScreen(),
       mobileScreen('general'),
+      // The merge rows at the end of General, with "Agent merges" on Auto.
+      {
+        name: 'settings-general-merges',
+        route: settingsUrl('general'),
+        mock: SETTINGS_MOCK,
+        fullPage: false,
+        waitFor: READY,
+        clicks: ['[role="tablist"][aria-label="Agent merges"] [role="tab"]:has-text("Auto")'],
+      },
       {
         name: 'settings-danger-zone',
         route: settingsUrl('general'),

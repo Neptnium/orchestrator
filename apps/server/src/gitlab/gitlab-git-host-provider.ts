@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import {
   APP_SLUG,
+  MERGE_METHODS,
+  type MergeMethod,
   gitLabCheckSource,
   type GitLabPushConfinement,
   repositoryHostOf,
@@ -16,7 +18,10 @@ import {
   type CombinedStatus,
   type GitHostCallOptions,
   GitHostError,
+  GitHostMergeRefusal,
   type GitHostProvider,
+  type MergeOutcome,
+  type MergePullRequestInput,
   type NewPullRequest,
   type ProviderTokenRef,
   type ProviderTokenRevocation,
@@ -47,6 +52,7 @@ import {
   DeployTokenStateSchema,
   DiscussionSchema,
   JobSchema,
+  MergedMergeRequestSchema,
   MergeRequestSchema,
   parseGitLab,
   ProjectAccessTokenSchema,
@@ -577,6 +583,87 @@ export class GitLabGitHostProvider implements GitHostProvider {
   }
 
   /**
+   * Merges a merge request (`PUT /projects/:id/merge_requests/:iid/merge`
+   * with `sha`, so GitLab merges only the expected head).
+   *
+   * @remarks
+   * GitLab merges with the project's merge method; only squashing is chosen
+   * per merge. So the method is first checked against the project's
+   * ({@link readMergeMethods}). Never retried after a 5xx or a lost answer.
+   *
+   * @param repository - The project.
+   * @param number - The merge request's `iid`.
+   * @param input - Method, expected head commit, optional commit message.
+   * @param options - Abort signal.
+   * @returns The merge (or squash) commit.
+   * @throws GitHostMergeRefusal `method_not_allowed` before any write;
+   *   `head_moved` (409), `not_mergeable` (405, 406, 422), `forbidden` (403).
+   */
+  async mergePullRequest(
+    repository: RepositoryRef,
+    number: number,
+    input: MergePullRequestInput,
+    options?: GitHostCallOptions,
+  ): Promise<MergeOutcome> {
+    const path = `/projects/${projectPath(repository)}/merge_requests/${checkedNumber(number)}/merge`;
+    const sha = input.expectedHeadSha;
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)) {
+      throw new GitHostError('validation', 'Invalid commit SHA');
+    }
+    const allowed = await this.readMergeMethods(repository, options);
+    if (allowed !== null && !allowed.includes(input.method)) {
+      throw new GitHostMergeRefusal(
+        'method_not_allowed',
+        `This project does not allow the ${input.method} merge method`,
+      );
+    }
+    const squash = input.method === 'squash';
+    const message = input.message ?? input.title;
+    let body: unknown;
+    try {
+      body = await this.write('PUT', path, options?.signal, {
+        sha,
+        squash,
+        ...(message === undefined
+          ? {}
+          : squash
+            ? { squash_commit_message: message }
+            : { merge_commit_message: message }),
+      });
+    } catch (error) {
+      throw gitLabMergeRefusal(error);
+    }
+    const merged = parseGitLab(MergedMergeRequestSchema, body, 'merge');
+    return { sha: (squash ? merged.squash_commit_sha : null) ?? merged.merge_commit_sha ?? null };
+  }
+
+  /**
+   * Reads the merge methods the project allows: squash unless its squash
+   * option is `never`, and its merge method unless the option is `always`
+   * (`merge` and `rebase_merge` make a merge commit: `merge`; `ff` keeps a
+   * linear history: `rebase`).
+   *
+   * @param repository - The project.
+   * @param options - Abort signal.
+   * @returns The allowed methods, in `MERGE_METHODS` order, or null when
+   *   GitLab did not give the project's settings.
+   */
+  async readMergeMethods(
+    repository: RepositoryRef,
+    options?: GitHostCallOptions,
+  ): Promise<MergeMethod[] | null> {
+    const body = await this.read(`/projects/${projectPath(repository)}`, options?.signal);
+    const project = parseGitLab(ProjectSchema, body, 'project');
+    if (project.merge_method == null && project.squash_option == null) return null;
+    const methods = new Set<MergeMethod>();
+    if (project.squash_option !== 'never') methods.add('squash');
+    if (project.squash_option !== 'always') {
+      methods.add(project.merge_method === 'ff' ? 'rebase' : 'merge');
+    }
+    return MERGE_METHODS.filter((method) => methods.has(method));
+  }
+
+  /**
    * Lists the commits of a merge request, oldest first.
    *
    * @param repository - The project.
@@ -1093,6 +1180,28 @@ export class GitLabGitHostProvider implements GitHostProvider {
  * @param error - The failure.
  * @returns True for `forbidden`, `not_found`, `validation` and `unauthorized`.
  */
+/**
+ * Reads a refused merge as a {@link GitHostMergeRefusal}.
+ *
+ * @param error - What the merge call threw.
+ * @returns The refusal for a 403, 405, 406, 409 or 422 answer; any other error as it is.
+ */
+function gitLabMergeRefusal(error: unknown): unknown {
+  if (!(error instanceof GitHostError)) return error;
+  switch (error.status) {
+    case 409:
+      return new GitHostMergeRefusal('head_moved', error.message, 409);
+    case 405:
+    case 406:
+    case 422:
+      return new GitHostMergeRefusal('not_mergeable', error.message, error.status);
+    case 403:
+      return new GitHostMergeRefusal('forbidden', error.message, 403);
+    default:
+      return error;
+  }
+}
+
 function isRefusal(error: GitHostError): boolean {
   return (
     error.kind === 'forbidden' ||

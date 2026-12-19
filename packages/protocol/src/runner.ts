@@ -283,6 +283,12 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     /** Organization Markdown captured on first start. Absent for older sessions or empty rules. */
     agentInstructions: AgentInstructionsMarkdownSchema.optional(),
     /**
+     * The project's "Agent merges" when not `off`: the agent's instructions
+     * then mention the merge command. Only what to tell the agent: the
+     * server decides each merge.
+     */
+    agentMerges: z.enum(['ask', 'auto']).optional(),
+    /**
      * The project's enabled Setup and Cleanup steps when the session was
      * created; absent: none. Sent only to runners announcing `scripts`,
      * which run the setup once the workspace and the branch are ready and

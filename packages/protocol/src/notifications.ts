@@ -21,6 +21,8 @@ import type { ReviewVerdict } from './reviews.js';
  *   commit.
  * - `pr_opened`: a pull request was opened for a session through the
  *   product.
+ * - `merge_requested`: someone asked the people who can merge to merge a
+ *   session's pull request (each of them gets one).
  */
 export const NOTIFICATION_TYPES = [
   'needs_input',
@@ -32,6 +34,7 @@ export const NOTIFICATION_TYPES = [
   'resource_requested',
   'session_transferred',
   'session_handoff_requested',
+  'merge_requested',
 ] as const;
 
 /** Schema of a notification type. */
@@ -54,6 +57,7 @@ export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTon
   resource_requested: 'attention',
   session_transferred: 'progress',
   session_handoff_requested: 'attention',
+  merge_requested: 'attention',
 };
 
 /** Longest notification title, in characters. */
@@ -180,6 +184,14 @@ export type NotificationSubject =
     }
   | { type: 'resource_requested'; cpus: number; memoryBytes: number }
   | {
+      /** Someone asked the people who can merge to merge the session's pull request. */
+      type: 'merge_requested';
+      /** Number of the pull request. */
+      pullRequestNumber: number;
+      /** Who asked: a person's name, or "The agent". */
+      requester: string;
+    }
+  | {
       /** A monthly usage budget reached its warning threshold. */
       type: 'budget_threshold';
       /** Organization, project or member budget. */
@@ -241,6 +253,11 @@ export function notificationText(subject: NotificationSubject): {
       return text(
         'Sandbox resource approval requested',
         `The session requested ${String(subject.cpus)} CPU cores and ${String(subject.memoryBytes)} bytes of memory.`,
+      );
+    case 'merge_requested':
+      return text(
+        `Merge requested for PR #${String(subject.pullRequestNumber)}`,
+        `${subject.requester} asked to merge this pull request.`,
       );
     case 'budget_threshold':
       return text(

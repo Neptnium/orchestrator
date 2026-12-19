@@ -1,0 +1,1112 @@
+import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  type ChecksState,
+  DEFAULT_PROJECT_MERGE_SETTINGS,
+  type CreateMergeRequest,
+  isTerminalSessionStatus,
+  type Me,
+  type MergeErrorCode,
+  type MergeMethod,
+  type MergeOptions,
+  type MergePullRequestRequest,
+  type MergeRequest,
+  type MergeRequestDecision,
+  type MergeResult,
+  type ProjectMergeSettings,
+  ProjectSettingsSchema,
+  type PullRequestReview,
+  reviewStateOf,
+  RUNNER_AUTH_HTTP_STATUS,
+  type RunnerMergeInput,
+  type RunnerMergeOutcome,
+} from '@app/protocol';
+import { sql } from 'kysely';
+import { AuditService } from '../audit/audit.service.js';
+import {
+  type AuditActorInput,
+  type AuditEntry,
+  type AuditOrigin,
+  userActor,
+} from '../audit/audit-record.js';
+import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
+import {
+  GitHostError,
+  GitHostMergeRefusal,
+  type PullRequestDetails,
+  type RepositoryRef,
+} from '../git-host/git-host-provider.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
+import {
+  requireSessionWriteAccess,
+  sessionMembership,
+  sessionVisibility,
+  sessionWriteAccess,
+} from '../organizations/resource-membership.js';
+import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
+import type { SourceControlProvider } from '../source-control/source-control-provider.js';
+import { SourceControlRegistry } from '../source-control/source-control-registry.js';
+import { effectiveAccess } from '../teams/effective-access.js';
+import {
+  type MergeRequestRow,
+  personName,
+  readNotifications,
+  requestView,
+} from './merge-requests.js';
+import { checksOutcome, toReviews } from './pull-request-mapping.js';
+import { PullRequestsService } from './pull-requests.service.js';
+
+type RequestRow = MergeRequestRow;
+
+/** How long a merge may take on the git host, reads included. */
+const MERGE_TIMEOUT_MS = 30_000;
+
+/** Most people notified of one merge request. */
+const MAX_NOTIFIED_APPROVERS = 50;
+
+/** Merge requests shown in a session's timeline, newest kept. */
+/**
+ * A refused merge, merge request or decision, with the code the API answers.
+ *
+ * @remarks
+ * The message is for people: it names the reason, never a credential.
+ */
+export class MergeFailure extends Error {
+  /** Why; the HTTP status comes from `MERGE_ERROR_HTTP_STATUS`. */
+  readonly code: MergeErrorCode;
+
+  /**
+   * Creates the failure.
+   *
+   * @param code - Why.
+   * @param message - What to tell the person or the agent.
+   */
+  constructor(code: MergeErrorCode, message: string) {
+    super(message);
+    this.name = 'MergeFailure';
+    this.code = code;
+  }
+}
+
+/**
+ * Decides whether a pull request the host just described can merge now.
+ *
+ * @remarks
+ * Stricter than the host on purpose: the server merges only an open,
+ * non-draft pull request that the host reports `clean` (mergeable, no rule
+ * holding it), whose checks passed or that has none, at the head the caller
+ * saw. `unstable` (a check failed or runs) is refused even when the host
+ * would merge it.
+ *
+ * @param details - The pull request, read from the host now.
+ * @param checks - Combined state of its checks, read now.
+ * @param expectedHeadSha - The head the caller saw, or null for the current one.
+ * @returns The refusal, or null when it can merge.
+ */
+export function mergeRefusal(
+  details: Pick<PullRequestDetails, 'state' | 'draft' | 'head' | 'mergeability'>,
+  checks: ChecksState,
+  expectedHeadSha: string | null,
+): MergeFailure | null {
+  if (details.state === 'merged') {
+    return new MergeFailure('not_mergeable', 'The pull request is already merged.');
+  }
+  if (details.state === 'closed') {
+    return new MergeFailure('not_mergeable', 'The pull request is closed.');
+  }
+  if (
+    expectedHeadSha !== null &&
+    details.head.sha.toLowerCase() !== expectedHeadSha.toLowerCase()
+  ) {
+    return new MergeFailure(
+      'head_moved',
+      'New commits were pushed since this was checked. Review the latest head, then merge again.',
+    );
+  }
+  const { mergeable, state } = details.mergeability;
+  if (details.draft || state === 'draft') {
+    return new MergeFailure('not_mergeable', 'The pull request is a draft.');
+  }
+  if (mergeable === false || state === 'conflicting') {
+    return new MergeFailure('not_mergeable', 'The branch has conflicts with its base branch.');
+  }
+  if (checks === 'failing') return new MergeFailure('checks_not_passed', 'A check failed.');
+  if (checks === 'pending')
+    return new MergeFailure('checks_not_passed', 'Checks are still running.');
+  if (mergeable === null || state === 'unknown') {
+    return new MergeFailure(
+      'not_mergeable',
+      'The git host is still working out whether this pull request can merge. Try again in a moment.',
+    );
+  }
+  switch (state) {
+    case 'behind':
+      return new MergeFailure(
+        'not_mergeable',
+        'The branch must be updated with its base branch first.',
+      );
+    case 'blocked':
+      return new MergeFailure('not_mergeable', 'A rule of the repository blocks the merge.');
+    case 'unstable':
+      return new MergeFailure('checks_not_passed', 'A check failed or is still running.');
+    default:
+      return null;
+  }
+}
+
+/**
+ * Reads a git host failure as a {@link MergeFailure}.
+ *
+ * @param error - What the host call threw.
+ * @returns The failure; an unexpected error is rethrown by the caller.
+ */
+export function mergeFailureOf(error: unknown): MergeFailure | null {
+  if (error instanceof MergeFailure) return error;
+  if (!(error instanceof GitHostError)) return null;
+  const reason = error.message.replace(/^.*? answered \d{3}: /, '');
+  if (error instanceof GitHostMergeRefusal) {
+    switch (error.reason) {
+      case 'head_moved':
+        return new MergeFailure(
+          'head_moved',
+          'New commits were pushed since this was checked. Review the latest head, then merge again.',
+        );
+      case 'method_not_allowed':
+        return new MergeFailure('method_not_allowed', reason);
+      case 'forbidden':
+        return new MergeFailure('host_forbidden', `The git host refused the merge: ${reason}`);
+      case 'not_mergeable':
+        return new MergeFailure('not_mergeable', `The git host refused the merge: ${reason}`);
+    }
+  }
+  switch (error.kind) {
+    case 'not_configured':
+      return new MergeFailure('not_configured', 'No git host is configured on this server.');
+    case 'not_found':
+      return new MergeFailure(
+        'not_configured',
+        "The server's identity on the git host cannot see this repository.",
+      );
+    case 'forbidden':
+      return new MergeFailure('host_forbidden', `The git host refused: ${reason}`);
+    case 'validation':
+      return new MergeFailure('not_mergeable', `The git host refused the merge: ${reason}`);
+    case 'rate_limited':
+    case 'unauthorized':
+    case 'server':
+    case 'transport':
+    case 'timeout':
+      return new MergeFailure(
+        'host_unavailable',
+        'The git host failed or did not answer. Try again.',
+      );
+  }
+}
+
+/** What a merge acts on: a session, its project's settings and its pull request. */
+interface MergeTarget {
+  sessionId: string;
+  organizationId: string | null;
+  repoUrl: string;
+  settings: ProjectMergeSettings;
+  number: number;
+  /** Head and state of the stored copy (the last sync). */
+  storedHeadSha: string | null;
+  storedState: string | null;
+  /** Built-in reviews of the stored copy; they count for their commit only. */
+  builtInReviews: PullRequestReview[];
+  lastSeq: number;
+}
+
+/** What gates a merge: who asks, and what they need. */
+interface MergeGate {
+  method: MergeMethod;
+  /** The head the caller saw; null takes the current one (the agent without one). */
+  expectedHeadSha: string | null;
+  /** Wait for a review that approved the head (the agent under `auto` with the option). */
+  requireApprovedReview: boolean;
+}
+
+/**
+ * Merges session pull requests from the product: the merge button, merge
+ * requests and their decisions, and the agent's merge command under the
+ * project's "Agent merges" setting (docs/protocol.md, "Merging a pull
+ * request").
+ *
+ * @remarks
+ * Every merge re-reads the pull request, its checks (and, when required,
+ * its reviews) from the git host, then merges the head it checked, so the
+ * host refuses one that moved meanwhile. Every merge and every refusal is
+ * audited. Postgres keeps merge requests; nothing stays in memory.
+ */
+@Injectable()
+export class MergeService {
+  private readonly logger: JsonLogger;
+
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
+    @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
+    @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
+    @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(LOGGER) logger: JsonLogger,
+  ) {
+    this.logger = logger.child('merges');
+  }
+
+  /**
+   * Says what the merge control offers the caller.
+   *
+   * @param user - Signed-in reader of the session.
+   * @param sessionId - Session.
+   * @returns Whether the caller can merge, the allowed methods and the default.
+   * @throws NotFoundException when the session is not visible to the caller.
+   * @throws MergeFailure `no_pull_request`, `not_configured`.
+   */
+  async options(user: Pick<Me, 'id'>, sessionId: string): Promise<MergeOptions> {
+    const canMerge = await this.access(user.id, sessionId);
+    const target = await this.target(this.db, sessionId);
+    let methods: MergeMethod[] | null = null;
+    try {
+      methods = await this.onHost(target, async ({ provider, repository, signal }) =>
+        provider.changeRequests === null
+          ? null
+          : provider.changeRequests.readMergeMethods(repository, { signal }),
+      );
+    } catch (error) {
+      // The control still works with the project's default method.
+      this.logger.warn('merge methods not read', {
+        sessionId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return { canMerge, methods, defaultMethod: target.settings.defaultMethod };
+  }
+
+  /**
+   * Merges a session's pull request for a person with write access.
+   *
+   * @param user - Signed-in person.
+   * @param sessionId - Session.
+   * @param input - Method and the head the person saw.
+   * @param origin - Request audit context.
+   * @returns The merge commit.
+   * @throws NotFoundException when the session is not visible to the caller.
+   * @throws MergeFailure with the refusal; `forbidden` for read-only access.
+   */
+  async merge(
+    user: Me,
+    sessionId: string,
+    input: MergePullRequestRequest,
+    origin: AuditOrigin,
+  ): Promise<MergeResult> {
+    const actor = userActor(user);
+    const canMerge = await this.access(user.id, sessionId);
+    const target = await this.target(this.db, sessionId);
+    const audit = { actor, origin, target, via: 'button', method: input.method } as const;
+    if (!canMerge) {
+      const failure = new MergeFailure(
+        'forbidden',
+        'Only people who can write in this session can merge. Request a merge instead.',
+      );
+      await this.auditMerge({ ...audit, failure, headSha: input.expectedHeadSha });
+      throw failure;
+    }
+    const sha = await this.mergeAudited(audit, {
+      method: input.method,
+      expectedHeadSha: input.expectedHeadSha,
+      requireApprovedReview: false,
+    });
+    await this.settleAfterMerge(sessionId, input.expectedHeadSha, user.id);
+    return { merged: true, sha };
+  }
+
+  /**
+   * Records a person's merge request: a card in the timeline and a
+   * notification for each person who can merge.
+   *
+   * @remarks
+   * Checked against the stored copy, not the host: a reader asking does not
+   * make the server call the host. Only a member who reads the session
+   * through the project (not a share link visitor). One pending request per
+   * session: asking again for the same head, whoever asks, returns it
+   * without notifying anyone again.
+   *
+   * @param user - Signed-in reader of the session.
+   * @param sessionId - Session.
+   * @param input - Method, head the person saw, optional note.
+   * @param origin - Request audit context.
+   * @returns The card.
+   * @throws NotFoundException when the session is not visible to the caller.
+   * @throws MergeFailure `no_pull_request`, `not_mergeable`, `head_moved`.
+   */
+  async request(
+    user: Me,
+    sessionId: string,
+    input: CreateMergeRequest,
+    origin: AuditOrigin,
+  ): Promise<MergeRequest> {
+    await this.memberAccess(user.id, sessionId);
+    const note = input.note === undefined || input.note === '' ? null : secrets.redact(input.note);
+    const row = await this.createRequest({
+      sessionId,
+      origin: 'person',
+      requesterId: user.id,
+      runnerRequestId: null,
+      method: input.method,
+      expectedHeadSha: input.expectedHeadSha,
+      note,
+      actor: userActor(user),
+      auditOrigin: origin,
+    });
+    return row;
+  }
+
+  /**
+   * Approves (merges) or declines a pending merge request.
+   *
+   * @remarks
+   * An approval merges the request's head with the chosen method. When the
+   * head moved, the request expires. Any other refusal leaves it pending, so
+   * the person can try again once checks pass or with another method.
+   *
+   * @param user - Signed-in person with write access.
+   * @param sessionId - Session.
+   * @param requestId - Request.
+   * @param decision - Approve (optional method) or decline (reason).
+   * @param origin - Request audit context.
+   * @returns The request after the decision.
+   * @throws NotFoundException when the session or the request is not found.
+   * @throws HttpException 403 for read-only access.
+   * @throws MergeFailure `request_closed` once decided; a merge refusal.
+   */
+  async decide(
+    user: Me,
+    sessionId: string,
+    requestId: string,
+    decision: MergeRequestDecision,
+    origin: AuditOrigin,
+  ): Promise<MergeRequest> {
+    await requireSessionWriteAccess(this.db, sessionId, user.id);
+    const row = await this.findRequest(this.db, sessionId, requestId);
+    if (row.state !== 'pending') {
+      throw new MergeFailure('request_closed', 'This merge request was already decided.');
+    }
+    const actor = userActor(user);
+    if (decision.decision === 'decline') {
+      const reason = secrets.redact(decision.reason);
+      await this.db.transaction().execute(async (tx) => {
+        const updated = await this.settle(tx, row, 'declined', reason, user.id);
+        if (!updated)
+          throw new MergeFailure('request_closed', 'This merge request was already decided.');
+        await this.audit.recordIn(tx, {
+          action: 'pull_request.merge_decide',
+          actor,
+          origin,
+          outcome: 'success',
+          target: { kind: 'session', id: sessionId },
+          metadata: { requestId, decision: 'decline', pullRequestNumber: row.pull_request_number },
+        });
+      });
+      this.signal(sessionId);
+      return this.view(sessionId, requestId);
+    }
+    const target = await this.target(this.db, sessionId);
+    const method = decision.method ?? row.method;
+    try {
+      await this.mergeAudited(
+        { actor, origin, target, via: 'request', method, requestId },
+        { method, expectedHeadSha: row.head_sha, requireApprovedReview: false },
+      );
+    } catch (error) {
+      if (error instanceof MergeFailure && error.code === 'head_moved') {
+        await this.db.transaction().execute(async (tx) => {
+          await this.settle(tx, row, 'expired', error.message, null);
+        });
+        this.signal(sessionId);
+        return this.view(sessionId, requestId);
+      }
+      throw error;
+    }
+    await this.db.transaction().execute(async (tx) => {
+      await this.settle(tx, row, 'merged', null, user.id);
+      await this.audit.recordIn(tx, {
+        action: 'pull_request.merge_decide',
+        actor,
+        origin,
+        outcome: 'success',
+        target: { kind: 'session', id: sessionId },
+        metadata: {
+          requestId,
+          decision: 'approve',
+          method,
+          pullRequestNumber: row.pull_request_number,
+        },
+      });
+    });
+    await this.settleAfterMerge(sessionId, row.head_sha, user.id);
+    return this.view(sessionId, requestId);
+  }
+
+  /**
+   * Answers the agent's merge command under the project's "Agent merges"
+   * setting: refused (`off`), a pending request (`ask`), or merged when the
+   * pull request can merge (`auto`).
+   *
+   * @remarks
+   * Every outcome is an answer, refusals included, so the tool can print it.
+   * A retry with the same `id` under `ask` returns the same request.
+   *
+   * @param grant - Authenticated runner grant.
+   * @param sessionId - The agent's session, in the runner's sandbox.
+   * @param input - Idempotency key, optional method and head.
+   * @param origin - Request audit context.
+   * @returns The outcome.
+   * @throws HttpException for a stale runner credential or a session of another sandbox.
+   */
+  async runnerMerge(
+    grant: RunnerGrant,
+    sessionId: string,
+    input: RunnerMergeInput,
+    origin: AuditOrigin,
+  ): Promise<RunnerMergeOutcome> {
+    const refusal = await checkRunnerGrant(this.db, grant, true);
+    if (refusal !== null) {
+      throw new HttpException(
+        'Runner credential is no longer valid.',
+        refusal === 'replaced' ? 401 : RUNNER_AUTH_HTTP_STATUS[refusal],
+      );
+    }
+    const session = await this.db
+      .selectFrom('sessions')
+      .select(['id', 'status'])
+      .where('id', '=', sessionId)
+      .where('sandbox_id', '=', grant.sandboxId)
+      .executeTakeFirst();
+    if (session === undefined || isTerminalSessionStatus(session.status)) {
+      throw new NotFoundException();
+    }
+    const actor: AuditActorInput = { kind: 'runner', sandboxId: grant.sandboxId, sessionId };
+    const refused = (failure: MergeFailure): RunnerMergeOutcome => ({
+      outcome: 'refused',
+      message: failure.message,
+      code: failure.code,
+      requestId: null,
+      sha: null,
+    });
+    let target: MergeTarget;
+    try {
+      target = await this.target(this.db, sessionId);
+    } catch (error) {
+      if (error instanceof MergeFailure) return refused(error);
+      throw error;
+    }
+    const method = input.method ?? target.settings.defaultMethod;
+    const expectedHeadSha = input.expectedHeadSha ?? null;
+    const audit = { actor, origin, target, via: 'agent', method } as const;
+    switch (target.settings.agentMerges) {
+      case 'off': {
+        const failure = new MergeFailure(
+          'agent_merges_off',
+          'This project does not let the agent merge. Ask a person to merge the pull request.',
+        );
+        await this.auditMerge({ ...audit, failure, headSha: expectedHeadSha });
+        return refused(failure);
+      }
+      case 'ask': {
+        try {
+          const request = await this.createRequest({
+            sessionId,
+            origin: 'agent',
+            requesterId: null,
+            runnerRequestId: input.id,
+            method,
+            expectedHeadSha: expectedHeadSha ?? target.storedHeadSha ?? '',
+            note: null,
+            actor,
+            auditOrigin: origin,
+          });
+          const outcome =
+            request.state === 'pending'
+              ? 'pending'
+              : request.state === 'merged'
+                ? 'merged'
+                : 'refused';
+          return {
+            outcome,
+            message:
+              outcome === 'pending'
+                ? 'A merge request is waiting for a person to approve it. You do not need to wait for it.'
+                : outcome === 'merged'
+                  ? 'The merge request was approved and the pull request merged.'
+                  : `The merge request is ${request.state}${request.message === null ? '' : `: ${request.message}`}`,
+            code: null,
+            requestId: request.id,
+            sha: null,
+          };
+        } catch (error) {
+          if (error instanceof MergeFailure) return refused(error);
+          throw error;
+        }
+      }
+      case 'auto': {
+        try {
+          const sha = await this.mergeAudited(audit, {
+            method,
+            expectedHeadSha,
+            requireApprovedReview: target.settings.requireApprovedReview,
+          });
+          await this.settleAfterMerge(sessionId, null, null);
+          return {
+            outcome: 'merged',
+            message: 'The pull request was merged.',
+            code: null,
+            requestId: null,
+            sha,
+          };
+        } catch (error) {
+          if (error instanceof MergeFailure) return refused(error);
+          throw error;
+        }
+      }
+    }
+  }
+
+  /**
+   * Checks the pull request on the host and merges it, auditing the merge or
+   * the refusal.
+   *
+   * @param audit - Who merges, from where, through which path, and the target.
+   * @param gate - Method, expected head and whether an approved review is needed.
+   * @returns The merge commit, when the host names it.
+   * @throws MergeFailure with the refusal.
+   */
+  private async mergeAudited(
+    audit: {
+      actor: AuditActorInput;
+      origin: AuditOrigin;
+      target: MergeTarget;
+      via: 'button' | 'request' | 'agent';
+      method: MergeMethod;
+      requestId?: string;
+    },
+    gate: MergeGate,
+  ): Promise<string | null> {
+    let headSha = gate.expectedHeadSha;
+    try {
+      const merged = await this.onHost(audit.target, async ({ provider, repository, signal }) => {
+        const ops = provider.changeRequests;
+        if (ops === null) {
+          throw new MergeFailure(
+            'not_configured',
+            'The source control connection of this repository cannot merge pull requests.',
+          );
+        }
+        const details = await ops.getPullRequest(repository, audit.target.number, { signal });
+        headSha = details.head.sha;
+        const checks =
+          provider.checks === null
+            ? 'none'
+            : checksStateOf(
+                await provider.checks.listPullRequestChecks(repository, details, { signal }),
+              );
+        const refusal = mergeRefusal(details, checks, gate.expectedHeadSha);
+        if (refusal !== null) throw refusal;
+        if (gate.requireApprovedReview) {
+          const hostReviews =
+            provider.reviews === null
+              ? []
+              : toReviews(
+                  await provider.reviews.listReviews(repository, audit.target.number, { signal }),
+                );
+          const state = reviewStateOf([...hostReviews, ...audit.target.builtInReviews], {
+            headCommit: details.head.sha,
+            required: true,
+          });
+          if (state !== 'approved') {
+            throw new MergeFailure(
+              'review_required',
+              state === 'changes_requested'
+                ? 'A review requested changes. Address them before merging.'
+                : 'The project requires an approved review of the latest head before the agent merges.',
+            );
+          }
+        }
+        const methods = await ops.readMergeMethods(repository, { signal });
+        if (methods !== null && !methods.includes(gate.method)) {
+          throw new MergeFailure(
+            'method_not_allowed',
+            `The repository does not allow the ${gate.method} merge method.`,
+          );
+        }
+        return ops.mergePullRequest(
+          repository,
+          audit.target.number,
+          { method: gate.method, expectedHeadSha: details.head.sha },
+          { signal },
+        );
+      });
+      await this.auditMerge({ ...audit, headSha, sha: merged.sha });
+      this.logger.info('pull request merged', {
+        sessionId: audit.target.sessionId,
+        number: audit.target.number,
+        via: audit.via,
+        method: gate.method,
+      });
+      return merged.sha;
+    } catch (error) {
+      const failure = mergeFailureOf(error);
+      if (failure === null) throw error;
+      await this.auditMerge({ ...audit, failure, headSha });
+      throw failure;
+    }
+  }
+
+  /**
+   * Records a merge or its refusal.
+   *
+   * @param entry - Actor, origin, target, path, method, head and outcome.
+   */
+  private async auditMerge(entry: {
+    actor: AuditActorInput;
+    origin: AuditOrigin;
+    target: MergeTarget;
+    via: 'button' | 'request' | 'agent';
+    method: MergeMethod;
+    headSha: string | null;
+    requestId?: string;
+    sha?: string | null;
+    failure?: MergeFailure;
+  }): Promise<void> {
+    const { failure } = entry;
+    const record: AuditEntry = {
+      action: 'pull_request.merge',
+      actor: entry.actor,
+      origin: entry.origin,
+      outcome:
+        failure === undefined
+          ? 'success'
+          : failure.code === 'host_unavailable'
+            ? 'failure'
+            : 'denied',
+      organizationId: entry.target.organizationId,
+      target: { kind: 'session', id: entry.target.sessionId },
+      metadata: {
+        via: entry.via,
+        pullRequestNumber: entry.target.number,
+        method: entry.method,
+        headSha: entry.headSha,
+        requestId: entry.requestId,
+        mergeSha: entry.sha,
+        code: failure?.code,
+        message: failure?.message,
+      },
+    };
+    await this.audit.record(record);
+  }
+
+  /**
+   * Creates a pending merge request, or returns the same one asked again.
+   *
+   * @param input - Session, who asks, method, head, note and audit context.
+   * @returns The card.
+   * @throws MergeFailure `not_mergeable` or `head_moved`.
+   */
+  private async createRequest(input: {
+    sessionId: string;
+    origin: 'person' | 'agent';
+    requesterId: string | null;
+    runnerRequestId: string | null;
+    method: MergeMethod;
+    expectedHeadSha: string;
+    note: string | null;
+    actor: AuditActorInput;
+    auditOrigin: AuditOrigin;
+  }): Promise<MergeRequest> {
+    const created = await this.db.transaction().execute(async (tx) => {
+      const target = await this.target(tx, input.sessionId, true);
+      if (input.runnerRequestId !== null) {
+        const same = await tx
+          .selectFrom('pull_request_merge_requests')
+          .select('id')
+          .where('session_id', '=', input.sessionId)
+          .where('runner_request_id', '=', input.runnerRequestId)
+          .executeTakeFirst();
+        if (same !== undefined) return { id: same.id, recipients: [] };
+      }
+      const auditRefusal = async (failure: MergeFailure): Promise<never> => {
+        await this.audit.recordIn(tx, {
+          action: 'pull_request.merge_request',
+          actor: input.actor,
+          origin: input.auditOrigin,
+          outcome: 'denied',
+          organizationId: target.organizationId,
+          target: { kind: 'session', id: input.sessionId },
+          metadata: {
+            pullRequestNumber: target.number,
+            code: failure.code,
+            message: failure.message,
+          },
+        });
+        throw failure;
+      };
+      if (target.storedState !== 'open' || target.storedHeadSha === null) {
+        return auditRefusal(new MergeFailure('not_mergeable', 'The pull request is not open.'));
+      }
+      if (target.storedHeadSha.toLowerCase() !== input.expectedHeadSha.toLowerCase()) {
+        return auditRefusal(
+          new MergeFailure(
+            'head_moved',
+            'New commits were pushed since this was checked. Review the latest head, then ask again.',
+          ),
+        );
+      }
+      const pending = await tx
+        .selectFrom('pull_request_merge_requests')
+        .select(['id', 'session_id', 'head_sha'])
+        .where('session_id', '=', input.sessionId)
+        .where('state', '=', 'pending')
+        .executeTakeFirst();
+      if (pending !== undefined) {
+        // The same head: the request that waits answers; nobody is notified again.
+        if (pending.head_sha === target.storedHeadSha) return { id: pending.id, recipients: [] };
+        // An older head the sync has not expired yet.
+        await this.settle(
+          tx,
+          pending,
+          'expired',
+          'New commits were pushed after this request.',
+          null,
+        );
+      }
+      const row = await tx
+        .insertInto('pull_request_merge_requests')
+        .values({
+          session_id: input.sessionId,
+          origin: input.origin,
+          requester_id: input.requesterId,
+          runner_request_id: input.runnerRequestId,
+          pull_request_number: target.number,
+          head_sha: target.storedHeadSha,
+          method: input.method,
+          note: input.note,
+          after_seq: target.lastSeq,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await this.audit.recordIn(tx, {
+        action: 'pull_request.merge_request',
+        actor: input.actor,
+        origin: input.auditOrigin,
+        outcome: 'success',
+        organizationId: target.organizationId,
+        target: { kind: 'session', id: input.sessionId },
+        metadata: {
+          requestId: row.id,
+          origin: input.origin,
+          pullRequestNumber: target.number,
+          method: input.method,
+          headSha: target.storedHeadSha,
+        },
+      });
+      const recipients = await this.approvers(tx, input.sessionId, input.requesterId);
+      const requester =
+        input.requesterId === null
+          ? 'The agent'
+          : ((
+              await tx
+                .selectFrom('users')
+                .select(sql<string>`coalesce(display_name, split_part(email, '@', 1))`.as('name'))
+                .where('id', '=', input.requesterId)
+                .executeTakeFirst()
+            )?.name ?? 'Someone');
+      for (const recipientId of recipients) {
+        await this.notifications.raise(
+          {
+            sessionId: input.sessionId,
+            recipientId,
+            dedupeKey: row.id,
+            subject: { type: 'merge_requested', pullRequestNumber: target.number, requester },
+          },
+          tx,
+        );
+      }
+      return { id: row.id, recipients };
+    });
+    for (const recipientId of created.recipients) this.notifications.signal(recipientId);
+    this.signal(input.sessionId);
+    return this.view(input.sessionId, created.id);
+  }
+
+  /**
+   * People who can merge a session, the requester excepted, at most {@link MAX_NOTIFIED_APPROVERS}.
+   *
+   * @param tx - Transaction.
+   * @param sessionId - Session.
+   * @param except - The requester, or null for the agent.
+   * @returns Their ids.
+   */
+  private async approvers(tx: Tx, sessionId: string, except: string | null): Promise<string[]> {
+    const access = effectiveAccess(sql.ref('users.id'), { kind: 'session', alias: 'sessions' });
+    let query = tx
+      .selectFrom(['users', 'sessions'])
+      .select('users.id')
+      .where('sessions.id', '=', sessionId)
+      .where(access.read)
+      .where(access.write)
+      .orderBy('users.id')
+      .limit(MAX_NOTIFIED_APPROVERS);
+    if (except !== null) query = query.where('users.id', '!=', except);
+    return (await query.execute()).map(({ id }) => id);
+  }
+
+  /**
+   * Marks the pending requests of a merged pull request: the merged head's as merged.
+   *
+   * @param sessionId - Session.
+   * @param headSha - The merged head, or null for the current one.
+   * @param deciderId - Who merged, or null for the agent.
+   */
+  private async settleAfterMerge(
+    sessionId: string,
+    headSha: string | null,
+    deciderId: string | null,
+  ): Promise<void> {
+    await this.db.transaction().execute(async (tx) => {
+      const pending = await tx
+        .selectFrom('pull_request_merge_requests')
+        .selectAll()
+        .where('session_id', '=', sessionId)
+        .where('state', '=', 'pending')
+        .execute();
+      for (const row of pending) {
+        const same = headSha === null || row.head_sha === headSha;
+        await this.settle(
+          tx,
+          row,
+          same ? 'merged' : 'expired',
+          same ? null : 'The pull request was merged at another commit.',
+          same ? deciderId : null,
+        );
+      }
+      await this.pullRequests.requestSync(tx, [sessionId]);
+    });
+    this.signal(sessionId);
+  }
+
+  /**
+   * Moves a pending request to its final state.
+   *
+   * @param tx - Transaction.
+   * @param row - The request.
+   * @param state - Its final state.
+   * @param message - Reason or explanation, or null.
+   * @param deciderId - Who decided, or null.
+   * @returns False when it was no longer pending.
+   */
+  private async settle(
+    tx: Tx,
+    row: Pick<RequestRow, 'id' | 'session_id'>,
+    state: 'merged' | 'declined' | 'expired' | 'failed',
+    message: string | null,
+    deciderId: string | null,
+  ): Promise<boolean> {
+    const updated = await tx
+      .updateTable('pull_request_merge_requests')
+      .set({ state, message, decider_id: deciderId, decided_at: sql<Date>`clock_timestamp()` })
+      .where('id', '=', row.id)
+      .where('state', '=', 'pending')
+      .returning('id')
+      .executeTakeFirst();
+    if (updated !== undefined) await readNotifications(tx, row.session_id, [row.id]);
+    return updated !== undefined;
+  }
+
+  /**
+   * Reads one request of a session.
+   *
+   * @param db - Connection or transaction.
+   * @param sessionId - Session.
+   * @param requestId - Request.
+   * @returns The row.
+   * @throws NotFoundException when the session has no such request.
+   */
+  private async findRequest(db: DbOrTx, sessionId: string, requestId: string): Promise<RequestRow> {
+    const row = await db
+      .selectFrom('pull_request_merge_requests')
+      .selectAll()
+      .where('id', '=', requestId)
+      .where('session_id', '=', sessionId)
+      .executeTakeFirst();
+    if (row === undefined) throw new NotFoundException('Merge request not found');
+    return row;
+  }
+
+  /**
+   * Reads one request's card.
+   *
+   * @param sessionId - Session.
+   * @param requestId - Request.
+   * @returns The card.
+   */
+  private async view(sessionId: string, requestId: string): Promise<MergeRequest> {
+    const row = await this.db
+      .selectFrom('pull_request_merge_requests')
+      .selectAll()
+      .select([
+        personName('pull_request_merge_requests.requester_id').as('requester_name'),
+        personName('pull_request_merge_requests.decider_id').as('decider_name'),
+      ])
+      .where('id', '=', requestId)
+      .where('session_id', '=', sessionId)
+      .executeTakeFirstOrThrow();
+    return requestView(row);
+  }
+
+  /**
+   * Checks that the caller can read the session.
+   *
+   * @param userId - The caller.
+   * @param sessionId - Session.
+   * @returns Whether the caller can also write (merge).
+   * @throws NotFoundException when the session is not visible to the caller.
+   */
+  private async access(userId: string, sessionId: string): Promise<boolean> {
+    const row = await this.db
+      .selectFrom('sessions')
+      .select(sessionWriteAccess(userId).as('allowed'))
+      .where('sessions.id', '=', sessionId)
+      .where(sessionVisibility(userId))
+      .executeTakeFirst();
+    if (row === undefined) throw new NotFoundException('Session not found');
+    return row.allowed;
+  }
+
+  /**
+   * Checks that the caller reads the session as a member: through the
+   * project, or as its owner or collaborator, never through a share link.
+   *
+   * @param userId - The caller.
+   * @param sessionId - Session.
+   * @throws NotFoundException otherwise, as for a session the caller cannot see.
+   */
+  private async memberAccess(userId: string, sessionId: string): Promise<void> {
+    const row = await this.db
+      .selectFrom('sessions')
+      .select('sessions.id')
+      .where('sessions.id', '=', sessionId)
+      .where(sessionMembership(userId))
+      .executeTakeFirst();
+    if (row === undefined) throw new NotFoundException('Session not found');
+  }
+
+  /**
+   * Reads what a merge acts on.
+   *
+   * @param db - Connection or transaction.
+   * @param sessionId - Session.
+   * @param lock - Lock the session row (creating a request).
+   * @returns The target.
+   * @throws MergeFailure `no_pull_request` or `not_configured`.
+   */
+  private async target(db: DbOrTx, sessionId: string, lock = false): Promise<MergeTarget> {
+    let query = db
+      .selectFrom('sessions')
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .leftJoin('pull_requests', 'pull_requests.session_id', 'sessions.id')
+      .select([
+        'sessions.id',
+        'sessions.repo_url',
+        'sessions.last_seq',
+        'projects.organization_id',
+        'projects.settings',
+        'pull_requests.number',
+        'pull_requests.head_sha',
+        'pull_requests.host_state',
+        'pull_requests.reviews',
+      ])
+      .where('sessions.id', '=', sessionId);
+    if (lock) query = query.forNoKeyUpdate('sessions');
+    const row = await query.executeTakeFirst();
+    if (row === undefined) throw new NotFoundException('Session not found');
+    if (row.number === null) {
+      throw new MergeFailure('no_pull_request', 'This session has no pull request.');
+    }
+    if (row.repo_url === null) {
+      throw new MergeFailure(
+        'not_configured',
+        "No source control connection serves this session's repository.",
+      );
+    }
+    const settings =
+      row.settings === null
+        ? DEFAULT_PROJECT_MERGE_SETTINGS
+        : ProjectSettingsSchema.parse(row.settings).merges;
+    const reviews = row.reviews ?? [];
+    return {
+      sessionId,
+      organizationId: row.organization_id ?? null,
+      repoUrl: row.repo_url,
+      settings,
+      number: row.number,
+      storedHeadSha: row.head_sha ?? null,
+      storedState: row.host_state ?? null,
+      builtInReviews: reviews.filter((review) => review.source === 'built_in'),
+      lastSeq: row.last_seq,
+    };
+  }
+
+  /**
+   * Runs an operation on the connection serving the session's repository.
+   *
+   * @param target - What the merge acts on.
+   * @param run - The operation, given the provider, the repository and a deadline.
+   * @returns What `run` returns.
+   */
+  private async onHost<T>(
+    target: MergeTarget,
+    run: (context: {
+      provider: SourceControlProvider;
+      repository: RepositoryRef;
+      signal: AbortSignal;
+    }) => Promise<T>,
+  ): Promise<T> {
+    const signal = AbortSignal.timeout(MERGE_TIMEOUT_MS);
+    return this.registry.useRepository(
+      target.repoUrl,
+      target.organizationId,
+      (serving) =>
+        run({
+          provider: serving.provider,
+          repository: {
+            owner: serving.canonical.owner,
+            name: serving.canonical.name,
+            id: serving.canonical.id,
+          },
+          signal,
+        }),
+      signal,
+    );
+  }
+
+  private signal(sessionId: string): void {
+    this.bus.publish('session.changed', { sessionId });
+  }
+}
+
+/**
+ * Combines the checks of a pull request as the stored copy does.
+ *
+ * @param checks - Check runs and statuses (or a pipeline's jobs) read now.
+ * @returns The combined state.
+ */
+function checksStateOf(
+  checks: Awaited<
+    ReturnType<NonNullable<SourceControlProvider['checks']>['listPullRequestChecks']>
+  >,
+): ChecksState {
+  return checksOutcome(checks.checkRuns, checks.status).state;
+}

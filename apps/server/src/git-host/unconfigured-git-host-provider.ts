@@ -96,6 +96,24 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    *
    * @returns Never resolves.
    */
+  mergePullRequest(): Promise<never> {
+    return Promise.reject(this.failure());
+  }
+
+  /**
+   * Always fails.
+   *
+   * @returns Never resolves.
+   */
+  readMergeMethods(): Promise<never> {
+    return Promise.reject(this.failure());
+  }
+
+  /**
+   * Always fails.
+   *
+   * @returns Never resolves.
+   */
   listPullRequestCommits(): Promise<never> {
     return Promise.reject(this.failure());
   }

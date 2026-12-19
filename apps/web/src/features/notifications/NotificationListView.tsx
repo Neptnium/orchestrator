@@ -31,6 +31,7 @@ const icons = {
   resource_requested: 'bell',
   session_transferred: 'arrow-right',
   session_handoff_requested: 'arrow-right',
+  merge_requested: 'pull-request',
 } satisfies Record<Notification['type'], IconName>;
 
 const tone = {

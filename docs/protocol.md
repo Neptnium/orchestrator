@@ -8309,6 +8309,76 @@ session and is marked read when the request is settled.
 See [Sandbox resource requests](sandbox-resources.md) for policy precedence
 and provider behavior.
 
+## Merging a pull request
+
+Migration `0999-merge-requests` (final number at merge) stores merge
+requests. Schemas: `packages/protocol/src/merge-requests.ts`. Server:
+`apps/server/src/pull-requests/merge.service.ts`. Host calls: github.md and
+gitlab.md, "Merging".
+
+**Who merges.** A person with write access to the session (its owner, an
+invited collaborator, an organization owner; `sessionWriteAccess`). Every
+merge re-reads the pull request and its checks from the git host and merges
+only when it is open, not a draft, reported `clean` (mergeable, no rule
+holding it), its checks passed or there are none, and its head is the commit
+the person saw. The host is then asked to merge that commit (`sha`), so a
+head that moved in between is refused there too. A merge is never retried
+after a lost answer.
+
+- `GET /api/sessions/:id/pull-request/merge` (session readers) returns
+  `MergeOptions`: `canMerge`, the `methods` the repository allows (null when
+  the host does not say) and the project's `defaultMethod`.
+- `POST /api/sessions/:id/pull-request/merge` takes
+  `{ method, expectedHeadSha }` and returns `{ merged: true, sha }`.
+- Refusals answer a `MergeApiError` (`{ statusCode, error, message, code }`)
+  with the status of `MERGE_ERROR_HTTP_STATUS`: `forbidden` 403,
+  `no_pull_request` 404, `not_configured` 501, `not_mergeable`,
+  `checks_not_passed`, `review_required`, `head_moved`,
+  `request_closed` 409, `method_not_allowed` 422, `host_forbidden` 403,
+  `agent_merges_off` 403, `host_unavailable` 502.
+
+**Merge requests.** A member who reads the session through its project
+(action `session.merge.request`, viewers included) asks the people who can
+merge. A share link visitor cannot: the route answers 404 to them, as to a
+session they cannot see.
+
+- `POST /api/sessions/:id/merge-requests` takes
+  `{ method, expectedHeadSha, note? }` and returns the `MergeRequest` card.
+  It is checked against the stored copy of the pull request (no host call):
+  open, and at the head the reader saw. One request is pending per session:
+  asking again for the same head, whoever asks, returns the pending one and
+  notifies nobody again; one for an older head expires. Each person who can
+  merge (at most 50) gets one `merge_requested` notification per request.
+- `POST /api/sessions/:id/merge-requests/:requestId` (write access) takes
+  `{ decision: "approve", method? }` or `{ decision: "decline", reason }`.
+  An approval merges the request's head as above; a head that moved expires
+  the request, any other refusal leaves it pending and answers the error.
+  A decided request answers `request_closed`.
+- States: `pending`, `merged`, `declined` (with the reason), `expired` (the
+  head moved or the pull request closed, set by the pull request sync), and
+  `failed`. Session details include `mergeRequests` (the latest 50); each
+  card carries `afterSeq` like resource requests.
+
+**Agent merges.** The project setting `settings.merges`
+(`ProjectMergeSettingsSchema`): `agentMerges` `off` (default), `ask` or
+`auto`, `requireApprovedReview` (default true) and `defaultMethod` (default
+`squash`). A worker of a project whose setting is not `off` gets
+`agentMerges` in `session.attach`, and its instructions mention `orch-merge`.
+
+The agent runs `orch-merge [--method <m>] [--sha <head>]`. The runner sends
+`POST /api/runner/sessions/:sessionId/merge` with
+`{ id, method?, expectedHeadSha? }` and its `events`-scoped token. The server
+answers a `RunnerMergeOutcome` (`merged`, `pending` with the request id, or
+`refused` with the code), decided by the setting of the moment: `off`
+refuses; `ask` records a merge request (origin `agent`; the same `id` returns
+the same request); `auto` merges like a person, and with
+`requireApprovedReview` only when a review approved the head (host reviews,
+and built-in reviews of that commit). The tool exits 0, 3 or 1.
+
+**Audit.** `pull_request.merge` for every merge and refusal (actor the
+person, or the runner for the agent), `pull_request.merge_request` and
+`pull_request.merge_decide`.
+
 ## Shared sandboxes
 
 Migration `0060-shared-sandboxes` stores shared membership history and wake targets.

@@ -120,6 +120,8 @@ export interface FakePullRequest {
   comments: FakeReviewComment[];
   /** Changed files; `GET /pulls/{number}/files` answers an empty list when absent. */
   files?: FakePullRequestFile[];
+  /** True when it changes `.github/workflows/*`: merging it needs `workflows: write`. */
+  changesWorkflows?: boolean;
 }
 
 export interface FakeCheckRun {
@@ -184,6 +186,8 @@ export interface FakeRepository {
   issues: FakeIssue[];
   checkRuns: FakeCheckRun[];
   statuses: FakeStatus[];
+  /** The merge methods it allows (`allow_*_merge`); every one by default. */
+  mergeMethods?: { squash: boolean; merge: boolean; rebase: boolean };
 }
 
 /** An installation access token the fake issued. */
@@ -1064,7 +1068,27 @@ export class FakeGitHub {
     let match: RegExpExecArray | null;
 
     if (rest === '' && method === 'GET') {
-      return { status: 200, body: this.repositoryJson(repository) };
+      const methods = repository.mergeMethods ?? { squash: true, merge: true, rebase: true };
+      // Like GitHub: the merge settings only for a token that can push.
+      return {
+        status: 200,
+        body: {
+          ...this.repositoryJson(repository),
+          ...(allowed('contents', 'write')
+            ? {
+                allow_squash_merge: methods.squash,
+                allow_merge_commit: methods.merge,
+                allow_rebase_merge: methods.rebase,
+              }
+            : {}),
+        },
+      };
+    }
+    if ((match = /^\/pulls\/(\d+)\/merge$/.exec(rest)) !== null && method === 'PUT') {
+      if (!allowed('contents', 'write') || !allowed('pull_requests', 'write')) return forbidden;
+      const pull = repository.pulls.find((candidate) => candidate.number === Number(match?.[1]));
+      if (pull === undefined) return notFound();
+      return this.mergePull(call, repository, pull, allowed('workflows', 'write'));
     }
     if ((match = /^\/issues\/(\d+)(\/comments)?$/.exec(rest)) !== null) {
       const issue = repository.issues.find((candidate) => candidate.number === Number(match?.[1]));
@@ -1559,6 +1583,56 @@ export class FakeGitHub {
         installation.accountType === 'Organization'
           ? `${this.web}/${owner}/${installation.account}/settings/installations/${String(installation.id)}`
           : `${this.web}/settings/installations/${String(installation.id)}`,
+    };
+  }
+
+  /** `PUT /repos/{owner}/{repo}/pulls/{number}/merge`, with GitHub's refusals. */
+  private mergePull(
+    call: Call,
+    repository: FakeRepository,
+    pull: FakePullRequest,
+    workflows: boolean,
+  ): Reply {
+    const body = asRecord(call.request.body) ?? {};
+    const method = typeof body.merge_method === 'string' ? body.merge_method : 'merge';
+    const methods = repository.mergeMethods ?? { squash: true, merge: true, rebase: true };
+    const names: Record<string, [keyof typeof methods, string]> = {
+      squash: ['squash', 'Squash merges are not allowed on this repository.'],
+      merge: ['merge', 'Merge commits are not allowed on this repository.'],
+      rebase: ['rebase', 'Rebase merges are not allowed on this repository.'],
+    };
+    const named = names[method];
+    if (named === undefined) return { status: 422, body: { message: 'Invalid merge_method' } };
+    if (pull.state !== 'open' || pull.merged || pull.draft || !pull.mergeable) {
+      return { status: 405, body: { message: 'Pull Request is not mergeable' } };
+    }
+    if (!methods[named[0]]) return { status: 405, body: { message: named[1] } };
+    if (typeof body.sha === 'string' && body.sha !== pull.head.sha) {
+      return {
+        status: 409,
+        body: { message: 'Head branch was modified. Review and try the merge again.' },
+      };
+    }
+    if (pull.changesWorkflows === true && !workflows) {
+      return {
+        status: 403,
+        body: {
+          message:
+            'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission',
+        },
+      };
+    }
+    const sha = newSha();
+    const at = isoSeconds(this.now());
+    pull.state = 'closed';
+    pull.merged = true;
+    pull.mergedAt = at;
+    pull.closedAt = at;
+    pull.updatedAt = at;
+    repository.branches.set(pull.base.ref, sha);
+    return {
+      status: 200,
+      body: { sha, merged: true, message: 'Pull Request successfully merged' },
     };
   }
 

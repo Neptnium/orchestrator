@@ -1,6 +1,9 @@
 import type {
   ArtifactAnchor,
   ArtifactPublicationAudience,
+  MergeMethod,
+  MergeRequestOrigin,
+  MergeRequestState,
   ProjectRepository,
   ResourceRequestState,
   ShareLinkRole,
@@ -397,6 +400,27 @@ export interface ResourceRequestsTable {
   expires_at: Timestamp;
   /** `ResourceRequestTiers` in force at submission; null for older requests. */
   tiers: ColumnType<unknown, string | null | undefined, never>;
+}
+
+/** Table `pull_request_merge_requests`: a request to merge a session's pull request at one head. */
+export interface PullRequestMergeRequestsTable {
+  id: Generated<string>;
+  session_id: string;
+  origin: MergeRequestOrigin;
+  /** The person who asked; null for the agent, or once the account is deleted. */
+  requester_id: string | null;
+  /** The agent's idempotency key; null for a person. */
+  runner_request_id: string | null;
+  pull_request_number: number;
+  head_sha: string;
+  method: MergeMethod;
+  note: string | null;
+  state: Generated<MergeRequestState>;
+  decider_id: string | null;
+  message: string | null;
+  after_seq: number;
+  created_at: GeneratedTimestamp;
+  decided_at: NullableTimestamp;
 }
 
 /** Table `sandboxes`. */
@@ -1446,6 +1470,7 @@ export interface Database extends NotificationTables {
   egress_denial_notices: EgressDenialNoticesTable;
   sandboxes: SandboxesTable;
   resource_requests: ResourceRequestsTable;
+  pull_request_merge_requests: PullRequestMergeRequestsTable;
   sandbox_workspace_branches: { sandbox_id: string; branch: string };
   runner_tokens: RunnerTokensTable;
   agent_host_turns: AgentHostTurnsTable;

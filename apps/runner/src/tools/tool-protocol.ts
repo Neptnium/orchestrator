@@ -18,6 +18,19 @@ export const SESSION_ID_ENV = 'ORCH_SESSION_ID';
 /** Name of the pull request command on the agent's `PATH`. */
 export const PULL_REQUEST_TOOL_NAME = 'orch-pr';
 
+/**
+ * Name of the merge command on the agent's `PATH` (`MERGE_TOOL_NAME` of the
+ * protocol; this module has no dependency, a test checks they agree).
+ */
+export const MERGE_TOOL_NAME = 'orch-merge';
+
+/**
+ * How long the merge command waits for the runner, in milliseconds: the
+ * server reads the pull request, its checks and reviews, then merges
+ * (`MERGE_TIMEOUT_MS`, 30 s), plus a margin.
+ */
+export const MERGE_TOOL_WAIT_MS = 45_000;
+
 /** Name of the artifact command on the agent's `PATH`. */
 export const ARTIFACT_TOOL_NAME = 'orch-artifact';
 
@@ -170,6 +183,18 @@ export type ToolRequest =
       tool: 'resources';
       sessionId: string;
       input: ResourceRequestInput | undefined;
+    }
+  | {
+      /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */
+      v: typeof TOOL_PROTOCOL_VERSION;
+      /** The merge command. */
+      tool: 'merge';
+      /** Session that asks. */
+      sessionId: string;
+      /** Merge method; absent: the project's default. */
+      method?: 'squash' | 'merge' | 'rebase';
+      /** Head commit the agent expects; absent: the current head. */
+      expectedHeadSha?: string;
     }
   | {
       /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */

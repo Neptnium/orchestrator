@@ -1,6 +1,7 @@
 import { ShareLinkSubjectSchema } from './share-links.js';
 import { ResourceTeamGrantSchema } from './teams.js';
 import { ResourceRequestSchema, SandboxComputeLimitsSchema } from './resource-requests.js';
+import { MergeRequestSchema } from './merge-requests.js';
 import { z } from 'zod';
 import { SessionIssueSelectionSchema } from './issue-trackers.js';
 import { SandboxBuildLogSchema } from './sandbox-image.js';
@@ -433,6 +434,7 @@ export const SessionDetailSchema = SessionSummarySchema.extend({
   modelGatewayApi: ModelGatewayApiSchema.nullable().optional(),
   sandbox: SandboxSummarySchema.nullable(),
   resourceRequests: z.array(ResourceRequestSchema).optional(),
+  mergeRequests: z.array(MergeRequestSchema).optional(),
   sandboxSharing: SandboxSharingSchema.optional(),
 });
 
