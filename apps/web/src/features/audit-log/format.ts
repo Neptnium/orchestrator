@@ -162,6 +162,14 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'artifact.published': 'Artifact published',
   'artifact.publication_updated': 'Artifact publication updated',
   'artifact.publication_revoked': 'Artifact publication revoked',
+  'memory.create': 'Memory entry added',
+  'memory.propose': 'Memory entry proposed',
+  'memory.update': 'Memory entry changed',
+  'memory.accept': 'Memory proposal accepted',
+  'memory.archive': 'Memory entry archived',
+  'memory.delete': 'Memory entry deleted',
+  'memory.settings_update': 'Project memory setting changed',
+  'memory.policy_update': 'Organization memory policy changed',
 };
 
 /** The actions by group, as the action filter lists them. */

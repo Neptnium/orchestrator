@@ -16,6 +16,8 @@
  *   (`orch-report` on the agent's `PATH`).
  * - `artifact [--] <path>`: saves a workspace file as a session artifact
  *   (`orch-artifact` on the agent's `PATH`).
+ * - `memory search|list|add …`: searches and adds to the project's memory
+ *   (`orch-memory` on the agent's `PATH`, see `memory.ts`).
  *
  * Git's helper starts with Node built-ins. The GitHub and GitLab wrappers
  * load their protocol code when requested.
@@ -209,12 +211,15 @@ switch (tool) {
   case 'artifact':
     exitCode = await saveArtifact(rest);
     break;
+  case 'memory':
+    exitCode = await (await import('./memory.js')).runMemoryCommand(rest);
+    break;
   case WORKER_COMMAND_NAME:
     exitCode = await runOrchestratorCommand(rest);
     break;
   default:
     process.stderr.write(
-      `Usage: tools.mjs git-credential|pr|submit-review|report|artifact|${WORKER_COMMAND_NAME} …\n`,
+      `Usage: tools.mjs git-credential|pr|submit-review|report|artifact|memory|${WORKER_COMMAND_NAME} …\n`,
     );
     exitCode = TOOL_EXIT_USAGE;
 }

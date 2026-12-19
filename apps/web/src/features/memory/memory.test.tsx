@@ -209,3 +209,41 @@ describe('Memory page', () => {
     expect(document.querySelector('ul[aria-label="Memory entries"]')).toBeNull();
   });
 });
+
+describe('project settings Memory tab', () => {
+  it('sets the mode, adds an entry and lists only this project’s entries', async () => {
+    const app = await renderApp({ route: `/?settings=${project.id}&settingsTab=memory` });
+    await waitFor(() => document.querySelector('ul[aria-label="Memory entries"]'));
+    expect(listed()).not.toContain(memoryEntries[3]!.text);
+    expect(listed()).toContain(memoryEntries[0]!.text);
+    const automatic = await waitFor(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+        (option) => option.textContent.trim() === 'Automatic',
+      ),
+    );
+    await act(async () => {
+      click(automatic);
+      await settle();
+    });
+    expect(app.requests.find((request) => request.method === 'PUT')?.body).toEqual({
+      mode: 'auto',
+    });
+    await waitFor(() => hasText('Agents get active entries; what they add is active at once.'));
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      'form[aria-label="Add an entry"] textarea',
+    )!;
+    await act(async () => {
+      typeInto(textarea, 'Use the fake driver in tests.');
+      await settle();
+    });
+    await act(async () => {
+      click(buttonIn(document.querySelector('form[aria-label="Add an entry"]')!, 'Add entry'));
+      await settle();
+    });
+    expect(app.requests.find((request) => request.method === 'POST')?.body).toEqual({
+      text: 'Use the fake driver in tests.',
+      kind: 'convention',
+    });
+    await waitFor(() => listed().includes('Use the fake driver in tests.'));
+  });
+});

@@ -8549,3 +8549,16 @@ GET counts one view. Content
 requests do not add another view. Create, update and revoke actions are
 audited without credentials. Account and organization exports include the
 caller's own publication metadata without credentials or hashes.
+
+## Project memory
+
+Migration `0999-project-memory` (temporary name) stores memory entries, each
+project's mode and each organization's ceiling. People use `GET /api/memory`
+and `/api/projects/:id/memory[/:entryId|/settings]`; organization admins use
+`/api/organizations/:id/memory/policy`. The agent's `orch-memory` command
+goes through the runner tool socket to
+`POST /api/runner/sessions/:sessionId/memory` (runner token, `events` scope).
+A new session's captured `agentInstructions` may end with
+`<!-- project memory -->` and a project memory block, which the runner renders
+as its own section after the organization's instructions. Schemas and limits:
+`packages/protocol/src/memory.ts`; behaviour: [memory.md](memory.md).

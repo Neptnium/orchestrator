@@ -159,6 +159,7 @@ import {
 import { toSessionDetail, toSessionSummary } from './mappers.js';
 import { selectSessions, type SessionSummaryRow } from './session-query.js';
 import { PinsService } from '../pins/pins.service.js';
+import { appendProjectMemory } from '../memory/memory-injection.js';
 
 /** The authenticated user a request acts for. */
 export interface Actor {
@@ -1169,7 +1170,7 @@ export class SessionsService {
       shared?: boolean;
     },
   ): Promise<void> {
-    const { agent_instructions: agentInstructions, repository_snapshot: repositories } = restart
+    const { agent_instructions: captured, repository_snapshot: repositories } = restart
       ? await tx
           .selectFrom('sessions')
           .select(['agent_instructions', 'repository_snapshot'])
@@ -1189,6 +1190,10 @@ export class SessionsService {
           .where('id', '=', sessionId)
           .returning(['agent_instructions', 'repository_snapshot'])
           .executeTakeFirstOrThrow();
+    // A new session captures its project's memory once, after the organization's instructions.
+    const agentInstructions = restart
+      ? captured
+      : await appendProjectMemory(tx, sessionId, captured);
     const event = await this.eventLog.appendServerEvent(
       tx,
       sessionId,

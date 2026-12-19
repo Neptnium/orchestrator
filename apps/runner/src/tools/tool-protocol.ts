@@ -1,4 +1,4 @@
-import type { ResourceRequestInput, WorkerReportPayload } from '@app/protocol';
+import type { MemoryToolRequest, ResourceRequestInput, WorkerReportPayload } from '@app/protocol';
 
 /*
  * The line protocol between the runner's tools and the runner over a Unix socket.
@@ -164,6 +164,16 @@ export type ToolRequest =
       requestId: string;
       /** Operation and arguments, validated by the runner. */
       request: unknown;
+    }
+  | {
+      /** Protocol version. */
+      v: typeof TOOL_PROTOCOL_VERSION;
+      /** The project memory command (`orch-memory`). */
+      tool: 'memory';
+      /** Session that asks; the server answers for its project only. */
+      sessionId: string;
+      /** Search, list or add, validated by the command and again by the runner. */
+      request: MemoryToolRequest;
     }
   | {
       v: typeof TOOL_PROTOCOL_VERSION;

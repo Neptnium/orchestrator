@@ -32,7 +32,7 @@ import {
 } from '@app/protocol';
 import type { Request } from 'express';
 import { AuditService } from '../audit/audit.service.js';
-import { CurrentUser, Public } from '../auth/auth.guard.js';
+import { BodylessMutation, CurrentUser, Public } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { MemoryService } from './memory.service.js';
@@ -155,6 +155,7 @@ export class ProjectMemoryController {
    * @param entryId - Entry.
    */
   @Delete(':entryId')
+  @BodylessMutation()
   @HttpCode(204)
   async remove(
     @CurrentUser() user: Me,

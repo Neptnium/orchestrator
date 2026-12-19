@@ -73,6 +73,9 @@ async function addAccount(role: OrganizationRole) {
   await test.db
     .insertInto('organization_members')
     .values({ organization_id: organizationId, user_id: id, role })
+    .onConflict((conflict) =>
+      conflict.columns(['organization_id', 'user_id']).doUpdateSet({ role }),
+    )
     .execute();
   const api = new ApiClient(test.server.url);
   expect((await api.login(email, password)).status).toBe(200);
