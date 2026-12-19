@@ -145,8 +145,7 @@ describe('opening the audit log', () => {
       'Model routing',
     ]);
     // Personal sections stay one tap away, in the settings the gear opens.
-    expect(named(`nav[aria-label="Main"] button`, 'Settings')).not.toBeNull();
-    expect(drawer?.contains(named('nav[aria-label="Main"] button', 'Settings'))).toBe(true);
+    expect(drawer.contains(named('nav[aria-label="Main"] button', 'Settings'))).toBe(true);
   });
 });
 
