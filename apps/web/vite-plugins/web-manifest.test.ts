@@ -17,8 +17,8 @@ describe('buildWebManifest', () => {
 
   it('takes its colours from the V2 ground token', () => {
     const manifest = buildWebManifest();
-    expect(manifest.theme_color).toBe('#0f1012');
-    expect(manifest.background_color).toBe('#0f1012');
+    expect(manifest.theme_color).toBe('#151413');
+    expect(manifest.background_color).toBe('#151413');
   });
 });
 

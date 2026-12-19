@@ -133,50 +133,68 @@ button{cursor:pointer}
 
 ## Tokens
 
-Fonts: `font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif`
-on every root. Mono via `class="mono"`. Tabular figures via `class="num"`.
+The art direction, its rules and the old to new token table are in
+[DESIGN-LANGUAGE.md](DESIGN-LANGUAGE.md). The values below are the dark theme
+(the default); `apps/web/src/ui/theme.css` holds both themes.
+
+Dialogs show one way out: a footer Cancel (secondary button) or, in a dialog
+without one, the corner close button, never both; Escape always closes.
+
+Fonts: `font-family: Geist, system-ui, -apple-system, 'Segoe UI', sans-serif`
+on every root. Mono (Geist Mono) via `class="mono"`. Tabular figures via
+`class="num"`.
 
 | Token | Value | Use |
 |---|---|---|
-| ground | `#0f1012` | window ground (sidebar and top bar sit on it) |
-| ambient | `radial-gradient(1100px 620px at 88% -12%, rgba(58,112,142,.30), transparent 62%), radial-gradient(900px 560px at -8% 112%, rgba(126,84,58,.20), transparent 60%), #0f1012` | the ground's "wallpaper" so frost has something to show. Screens use it on the root. |
-| panel | `#16171a` | the inset content panel (the rounded window the user loves) |
-| panel border | `1px solid rgba(255,255,255,.07)` | |
-| panel shadow | `0 1px 0 rgba(255,255,255,.04) inset, 0 24px 60px rgba(0,0,0,.35)` | |
-| surface | `#1e1f23` | cards, composer, code blocks, inputs |
-| surface-2 | `#26272c` | selected nav pill, hover fill on surface, chips |
-| surface-3 | `#2e3036` | pressed / selected item inside a popover |
+| ground | `#151413` | window ground (sidebar and top bar sit on it), flat: no gradient |
+| panel | `#1c1b1a` | the inset content panel |
+| panel border | `1px solid rgba(255,255,255,.07)` | no panel shadow |
+| surface | `#252423` | cards, composer, code blocks |
+| surface-2 | `#2f2e2d` | secondary button fill, chips |
+| surface-3 | `#3b3a39` | the selected segment |
+| hover / selected | `rgba(246,245,244,.07)` / `.11` | hover fill, pressed or selected row |
+| field | `rgba(255,255,255,.04)` | input fill (with the `#888785` input stroke, 3:1 on any surface) |
 | line | `rgba(255,255,255,.07)` | hairlines, dividers |
-| line-strong | `rgba(255,255,255,.12)` | input borders, card borders on hover |
-| ink | `#ececef` | primary text |
-| ink-2 | `#b9bcc4` | secondary text, body of agent messages is ink |
-| ink-3 | `#8d919a` | muted: counts, times, labels, tool-call lines |
-| ink-4 | `#6c7079` | only decoration (disabled icons), never needed text |
-| code ink | `#8fb8ff` on `rgba(110,160,255,.10)` | inline code chips |
-| popover | `background: rgba(36,37,42,.80)` + class `frost` + border `1px solid rgba(255,255,255,.09)` + `box-shadow: 0 18px 50px rgba(0,0,0,.55)` + radius 12 | menus, pickers, hover cards, notifications |
-| modal veil | `background: rgba(8,9,11,.45)` + class `veil` over the whole screen | behind dialogs: the frosted look the user loves |
-| modal | `background: rgba(30,31,35,.92)` + class `frost`, border `1px solid rgba(255,255,255,.09)`, radius 16, shadow `0 30px 80px rgba(0,0,0,.6)` | settings dialog |
+| line-strong | `rgba(255,255,255,.12)` | card borders on hover |
+| ink | `#f6f5f4` | primary text (foreground) |
+| ink-2 | `#a9a7a6` | secondary text (muted) |
+| ink-3 | `#9c9b99` | passive: counts, times, labels (4.5:1 on every surface, dialogs included) |
+| ink-4 | `#646361` | disabled and decoration only, never needed text |
+| accent | `#e0dfde` with `on-light` `#1c1b1a` | the primary button, on switches, count badges |
+| code ink | `#66a4de` on `rgba(51,138,211,.16)` | inline code chips |
+| popover | `#30302f`, border `1px solid rgba(255,255,255,.05)`, radius 10, padding 4, shadow `0 4px 12px -4px rgba(0,0,0,.14), 0 12px 32px -12px rgba(0,0,0,.32)` | menus, pickers, hover cards, tooltips (radius 6) |
+| modal veil | `rgba(0,0,0,.24)`, no blur | behind dialogs |
+| modal | `#30302f`, border `1px solid rgba(255,255,255,.05)`, radius 14, shadow `0 24px 56px -16px rgba(0,0,0,.32), 0 6px 16px -6px rgba(0,0,0,.18)` | dialogs |
 
 Status colours (dot, label text and spinner use the same hue):
 
 | Stage / state | Colour |
 |---|---|
-| Building, Working | blue `#6aa5ff` |
-| Validating, Fixing CI failures | pink `#f07ab8` |
-| In review, Awaiting review, Needs your input | orange `#f2a43a` |
-| Ready, Approved, Checks passing | green `#45d08f` |
-| Failed, Not mergeable, deletions | red `#f26d6d` |
-| Idle | ink-3 `#8d919a` (hollow circle) |
-| Orchestrator (its own identity) | violet `#a58bff` |
-| additions | green `#45d08f` |
+| Building, Working | blue `#60a5fa` |
+| Validating, Fixing CI failures | pink `#e58bb5` |
+| In review, Awaiting review, Needs your input | orange `#f59e0b` |
+| Ready, Approved, Checks passing | green `#4ade80` |
+| Failed, Not mergeable, deletions | red `#ff6f5c` (danger button fill `#cc241d`) |
+| Idle | ink-3 `#9c9b99` (hollow circle) |
+| Orchestrator (its own identity) | violet `#c084fc` |
+| additions | green `#4ade80` |
 
-Radii: panel 14 · modal 16 · card 12 · popover 12 · composer 18 ·
-control/button/input 8 · nav item 8 · chip 6 · pill/badge 999.
+Radii: xs 4 · sm 6 · md 8 · lg 10; panel 12 · modal 14 · card 10 ·
+popover 10 (menu rows 6) · composer 18 · control/button/input 8 · nav item 8 ·
+chip 6 · pill/badge 999.
 
-Type scale (Inter): 12/16 small and meta · 13/18 secondary · 14/20 UI base
-(sidebar, buttons, panel rows) · 15/24 chat text · 16/22 section titles
-(600) · 18/24 card/modal titles (600) · 30/36 empty-state question (500,
-letter-spacing -0.01em). Mono 13/20, in code blocks 12.5/20.
+Type scale (Geist): 11/14 caption · 12/16 label and meta · 13/18 control and
+secondary · 14/20 body and UI base · 14/22 chat text · 16/22 subtitle and
+section titles (600) · 18/24 heading-sm, card and empty-state titles (600) ·
+22/28 page heading (600) · 24/32 the new-task greeting (500). Mono 13/20, in
+code blocks 12/20. No half sizes; no ALL CAPS.
+
+Icons: 12, 14, 16 or 18px in chrome (10 inside a badge, 24 heading an empty
+state), stroke 1.5.
+
+Motion: quick 80ms, fast 120ms (hover), normal 150ms (menus), moderate
+200ms, slow 250ms, panel 280ms; ease-out `cubic-bezier(.23,1,.32,1)`.
+Controls never move on hover or press.
 
 Spacing: 4-pt grid. Sidebar 248px. Top bar 52px. Side panel 400px (browser
 view 52% of the content width). Chat column max 760px, centred.

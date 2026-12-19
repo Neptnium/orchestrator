@@ -10,9 +10,9 @@ export type CountBadgeVariant = 'overlay' | 'mono' | 'plain';
 /** Classes of each variant. */
 const VARIANT_CLASSES: Record<CountBadgeVariant, string> = {
   overlay:
-    'absolute top-0 right-0 h-4 min-w-4 rounded-pill bg-ink px-1 text-center font-ui text-[10px]/4 font-semibold text-on-light',
-  mono: 'inline-block rounded-chip bg-badge px-[7px] mono text-[12px]/[18px] font-medium text-ink-2',
-  plain: 'text-secondary text-ink-3',
+    'absolute top-0 right-0 h-4 min-w-4 rounded-pill bg-accent px-1 text-center font-ui text-glyph font-semibold text-on-light num',
+  mono: 'inline-block rounded-chip bg-badge px-1.5 mono text-label/[18px] font-medium text-ink-2 num',
+  plain: 'text-secondary text-ink-3 num',
 };
 
 /** Props of {@link CountBadge}. */

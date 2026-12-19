@@ -1,120 +1,227 @@
 /*
- * V2 design tokens and base styles (docs/design/v2/SPEC.md, "Tokens", "Status
- * colours" and "Base helmet").
+ * Design tokens and base styles (docs/design/v2/DESIGN-LANGUAGE.md and
+ * docs/design/v2/SPEC.md, "Tokens").
+ *
+ * The art direction, the values of the dark and light themes, the type, icon,
+ * radius and motion scales and the overlay keyframes are adapted from
+ * agent-orchestrator (https://github.com/OrchestratorInc/agent-orchestrator,
+ * `DESIGN.md`, `frontend/src/styles/tokens.css` and
+ * `frontend/src/renderer/styles.css`), Copyright the agent-orchestrator
+ * authors, licensed under the Apache License, Version 2.0. Changes: their
+ * oklch values converted to hex, mapped onto this app's token names, and the
+ * passive text tone raised so it holds 4.5:1 on cards as well as the canvas.
+ * See NOTICE.
  *
  * Every token is a Tailwind 4 theme variable: a CSS custom property on :root
  * and a utility (`bg-panel`, `text-ink-3`, `border-line`, `rounded-card`,
- * `shadow-popover`, `text-chat`, `w-sidebar`, `max-w-chat`, ...). `static`
- * emits every variable even when no utility uses it, so components and inline
- * styles can also read `var(--color-...)`.
+ * `shadow-popover`, `text-chat`, `size-icon-sm`, `duration-fast`, ...).
+ * `static` emits every variable even when no utility uses it, so components
+ * and inline styles can also read `var(--color-...)`.
  *
- * Tokens marked "derived" are not named in SPEC.md; their values come from
- * SPEC's canonical component snippets (listed in the PR description).
+ * Colours stay hex or rgba (the /dev/ui gallery parses them for its contrast
+ * sheet, and the PWA manifest reads `--color-ground` as hex). The dark theme is
+ * the default; `<html data-theme="light">` switches to the light values below.
  */
 @theme static {
   /* Fonts (fonts.css declares the self-hosted faces). */
-  --font-ui: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-code: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-ui: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-code: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Surfaces. */
-  --color-ground: #0f1012;
-  --color-panel: #16171a;
-  --color-surface: #1e1f23;
-  --color-surface-2: #26272c;
-  --color-surface-3: #2e3036;
+  /* Surfaces: near-neutral graphite with a trace of warmth, darkest at the
+     window ground, one tonal step per level of nesting. */
+  --color-ground: #151413;
+  --color-panel: #1c1b1a;
+  --color-surface: #252423;
+  --color-surface-2: #2f2e2d;
+  --color-surface-3: #3b3a39;
+  /* Hairlines separate, they do not decorate. */
   --color-line: rgba(255, 255, 255, 0.07);
-  /* A resting form control boundary needs at least 3:1 against its fill. */
-  --color-input-stroke: #72757d;
+  /* A resting form control boundary needs at least 3:1 against its fill,
+     composited over every surface a field sits on, dialogs included. */
+  --color-input-stroke: #888785;
   --color-line-strong: rgba(255, 255, 255, 0.12);
-  /* Derived: border of popovers, modals, dropdown triggers and plan cards. */
-  --color-line-raised: rgba(255, 255, 255, 0.09);
+  /* The faint edge of transient layers: popovers, menus, dialogs, tooltips. */
+  --color-line-raised: rgba(255, 255, 255, 0.05);
 
-  /* Ink. */
-  --color-ink: #ececef;
-  --color-ink-2: #b9bcc4;
-  --color-ink-3: #8d919a;
-  --color-ink-4: #6c7079;
-  --color-code-ink: #8fb8ff;
-  --color-code-bg: rgba(110, 160, 255, 0.1);
-  /* Derived: dark ink on light fills (primary button, toggle knob, count badge). */
-  --color-on-light: #111214;
+  /* Ink: three reading strengths (foreground, muted, passive) and disabled. */
+  --color-ink: #f6f5f4;
+  --color-ink-2: #a9a7a6;
+  --color-ink-3: #9c9b99;
+  /* Disabled and decorative marks only: never text a person has to read. */
+  --color-ink-4: #646361;
+  --color-code-ink: #66a4de;
+  --color-code-bg: rgba(51, 138, 211, 0.16);
+  /* Ink on the accent fill (primary button, toggle knob, count badge). */
+  --color-on-light: #1c1b1a;
+  /* Ink on the destructive fill. */
+  --color-on-destructive: #ffffff;
 
-  /* Status colours: dot, label text and spinner use the same hue. */
-  --color-blue: #6aa5ff;
-  --color-pink: #f07ab8;
-  --color-orange: #f2a43a;
-  --color-green: #45d08f;
-  --color-red: #f26d6d;
-  --color-violet: #a58bff;
+  /* Text strengths under their reference names. */
+  --color-foreground: var(--color-ink);
+  --color-muted: var(--color-ink-2);
+  --color-passive: var(--color-ink-3);
 
-  /* Frosted layers. */
-  --color-popover: rgba(36, 37, 42, 0.8);
-  --color-modal: rgba(30, 31, 35, 0.92);
-  --color-veil: rgba(8, 9, 11, 0.45);
+  /* Accent: the live edge (the primary action, selected state, progress). */
+  --color-accent: #e0dfde;
+  --color-accent-ink: var(--color-on-light);
 
-  /* Derived: translucent fills used by SPEC's component snippets. */
-  --color-hover: rgba(255, 255, 255, 0.06);
-  --color-selected: rgba(255, 255, 255, 0.07);
-  --color-field: rgba(255, 255, 255, 0.05);
+  /* Status hues: dot, label text and spinner use the same hue. */
+  --color-blue: #60a5fa;
+  --color-pink: #e58bb5;
+  --color-orange: #f59e0b;
+  --color-green: #4ade80;
+  /* Upstream's #fb4934, lightened to hold 4.5:1 as text on dialogs. */
+  --color-red: #ff6f5c;
+  --color-violet: #c084fc;
+
+  /* Semantic tones (aliases of the hues, by meaning). */
+  --color-success: var(--color-green);
+  /* Upstream's #f06445, lightened to hold 4.5:1 as text on dialogs. */
+  --color-warning: #f57455;
+  --color-caution: var(--color-orange);
+  --color-destructive: var(--color-red);
+  /* The danger button's fill: Gruvbox's neutral red, one step deeper than
+     upstream's #fb4934 so its white label holds 4.5:1 at rest, hovered and
+     pressed. Text uses `red`. */
+  --color-destructive-fill: #cc241d;
+  --color-status-working: var(--color-blue);
+  --color-status-needs-you: var(--color-warning);
+  --color-status-validating: var(--color-pink);
+  --color-status-in-review: var(--color-orange);
+  --color-status-ready: var(--color-green);
+  --color-status-merged: var(--color-violet);
+
+  /* Transient layers: opaque, lifted by a faint edge and a soft shadow. */
+  --color-popover: #30302f;
+  --color-modal: #30302f;
+  --color-veil: rgba(0, 0, 0, 0.24);
+
+  /* Interactive overlays and translucent fills. */
+  --color-hover: rgba(246, 245, 244, 0.07);
+  --color-selected: rgba(246, 245, 244, 0.11);
+  --color-field: rgba(255, 255, 255, 0.04);
   --color-badge: rgba(255, 255, 255, 0.08);
-  /* Derived: off toggle track and disabled filled controls. */
-  --color-control-off: #3a3c43;
+  /* Off toggle track and disabled filled controls. */
+  --color-control-off: #484746;
 
   /* Base helmet: links and the focus outline. */
-  --color-link: #a9c4ff;
-  --color-link-hover: #d6e3ff;
-  --color-focus: #7aa7ff;
+  --color-link: #66a4de;
+  --color-link-hover: #88b8e5;
+  --color-focus: #878685;
 
   /* Agent monograms (never the vendors' marks). */
   --color-agent-claude: #e2773f;
   --color-agent-claude-ink: #1a0f08;
   --color-agent-codex: #6f7cf6;
   --color-agent-codex-ink: #0b0d24;
-  --color-agent-orchestrator: rgba(165, 139, 255, 0.16);
+  --color-agent-orchestrator: rgba(192, 132, 252, 0.16);
 
-  /* Radii. */
-  --radius-panel: 14px;
-  --radius-modal: 16px;
-  --radius-card: 12px;
-  --radius-popover: 12px;
+  /* Radius scale (4, 6, 8, 10), replacing Tailwind's defaults. */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  /* Named radii. Corners nest: outer = inner + the gap between them. */
+  --radius-panel: 12px;
+  --radius-modal: 14px;
+  --radius-card: 10px;
+  /* A menu or popover: its rows' 6px corner plus 4px of padding. */
+  --radius-popover: 10px;
+  --radius-row: 6px;
   --radius-composer: 18px;
   --radius-control: 8px;
   --radius-nav: 8px;
   --radius-chip: 6px;
   --radius-pill: 999px;
 
-  /* Type scale (Inter, mono for the last two). */
+  /* Type scale: chrome text is 11, 12, 13 or 14px; titles 16, 18 or 22px. */
+  --text-caption: 11px;
+  --text-caption--line-height: 14px;
+  --text-label: 12px;
+  --text-label--line-height: 16px;
+  --text-control: 13px;
+  --text-control--line-height: 18px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-subtitle: 16px;
+  --text-subtitle--line-height: 22px;
+  --text-subtitle--font-weight: 600;
+  --text-heading-sm: 18px;
+  --text-heading-sm--line-height: 24px;
+  --text-heading-sm--font-weight: 600;
+  --text-heading: 22px;
+  --text-heading--line-height: 28px;
+  --text-heading--font-weight: 600;
+  --text-heading--letter-spacing: -0.01em;
+  /* A mark inside a count badge or avatar only: never a label. */
+  --text-glyph: 10px;
+  --text-glyph--line-height: 16px;
+  /* Historical names, on the same scale. */
   --text-meta: 12px;
   --text-meta--line-height: 16px;
   --text-secondary: 13px;
   --text-secondary--line-height: 18px;
   --text-ui: 14px;
   --text-ui--line-height: 20px;
-  --text-chat: 15px;
-  --text-chat--line-height: 24px;
+  --text-chat: 14px;
+  --text-chat--line-height: 22px;
   --text-section: 16px;
   --text-section--line-height: 22px;
   --text-section--font-weight: 600;
   --text-title: 18px;
   --text-title--line-height: 24px;
   --text-title--font-weight: 600;
-  --text-display: 30px;
-  --text-display--line-height: 36px;
+  /* The new-task greeting only: never chrome. */
+  --text-display: 24px;
+  --text-display--line-height: 32px;
   --text-display--font-weight: 500;
-  --text-display--letter-spacing: -0.01em;
+  --text-display--letter-spacing: -0.015em;
   --text-mono: 13px;
   --text-mono--line-height: 20px;
-  --text-code: 12.5px;
+  --text-code: 12px;
   --text-code--line-height: 20px;
 
-  /* Elevation. */
-  --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 24px 60px rgba(0, 0, 0, 0.35);
-  --shadow-popover: 0 18px 50px rgba(0, 0, 0, 0.55);
-  --shadow-modal: 0 30px 80px rgba(0, 0, 0, 0.6);
-  --shadow-composer: 0 8px 30px rgba(0, 0, 0, 0.25);
-  /* Derived: primary button and selected segment. */
-  --shadow-primary: inset 0 1px 0 #fff, 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.4);
+  /* Icon scale: pick by the text the icon sits with. */
+  --spacing-icon-glyph: 10px;
+  --spacing-icon-xs: 12px;
+  --spacing-icon-sm: 14px;
+  --spacing-icon-md: 16px;
+  --spacing-icon-lg: 18px;
+  --spacing-icon-display: 24px;
+
+  /* Control heights. */
+  --spacing-control-xs: 24px;
+  --spacing-control-sm: 28px;
+  --spacing-control: 32px;
+  --spacing-control-lg: 34px;
+
+  /* Elevation: shadows only on transient layers; filled controls get an
+     inset bevel and a barely-there outer shadow, never a lift or glow. */
+  --shadow-panel: none;
+  --shadow-popover: 0 4px 12px -4px rgba(0, 0, 0, 0.14), 0 12px 32px -12px rgba(0, 0, 0, 0.32);
+  --shadow-modal: 0 24px 56px -16px rgba(0, 0, 0, 0.32), 0 6px 16px -6px rgba(0, 0, 0, 0.18);
+  --shadow-composer: 0 4px 12px -4px rgba(0, 0, 0, 0.14);
+  --shadow-primary:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.08),
+    0 1px 3px rgba(0, 0, 0, 0.01);
+  --shadow-raised:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.08),
+    0 1px 2px rgba(0, 0, 0, 0.12);
+
+  /* Motion: every UI transition takes one of these steps. Loops (spinners,
+     shimmers) keep their own rhythm. */
+  --transition-duration-quick: 80ms;
+  --transition-duration-fast: 120ms;
+  --transition-duration-normal: 150ms;
+  --transition-duration-moderate: 200ms;
+  --transition-duration-slow: 250ms;
+  --transition-duration-panel: 280ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-overlay-in: v2-overlay-in 80ms cubic-bezier(0.23, 1, 0.32, 1);
+  --animate-popover-in: v2-popover-in 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  --animate-modal-in: v2-modal-in 150ms cubic-bezier(0.23, 1, 0.32, 1);
 
   /* Layout constants (4-pt grid). */
   --spacing-sidebar: 248px;
@@ -122,34 +229,96 @@
   --spacing-side-panel: 400px;
   --spacing-chat: 760px;
 
-  /* Backgrounds. */
-  --background-image-ambient:
-    radial-gradient(1100px 620px at 88% -12%, rgba(58, 112, 142, 0.3), transparent 62%),
-    radial-gradient(900px 560px at -8% 112%, rgba(126, 84, 58, 0.2), transparent 60%);
+  /* The ground is flat: no gradients. The name stays for `bg-ambient`. */
+  --background-image-ambient: none;
 }
 
-/* The ground's "wallpaper", so frost has something to show. */
+/* The window ground. */
 @utility bg-ambient {
   background-color: var(--color-ground);
   background-image: var(--background-image-ambient);
 }
 
 /*
+ * Light theme: the same roles, on a warm off-white canvas. Hues are deepened
+ * so they hold contrast as text on the light surfaces.
+ */
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  :root[data-theme='light'] {
+    color-scheme: light;
+
+    --color-ground: #f5f4f3;
+    --color-panel: #fbfaf9;
+    --color-surface: #ffffff;
+    --color-surface-2: #f1f0ef;
+    --color-surface-3: #e5e4e3;
+    --color-line: rgba(0, 0, 0, 0.08);
+    --color-input-stroke: #82817f;
+    --color-line-strong: rgba(0, 0, 0, 0.14);
+    --color-line-raised: rgba(0, 0, 0, 0.06);
+
+    --color-ink: #121111;
+    --color-ink-2: #5f5d5c;
+    --color-ink-3: #6a6967;
+    --color-ink-4: #a6a4a2;
+    --color-code-ink: #2f6da4;
+    --color-code-bg: rgba(51, 138, 211, 0.12);
+    --color-on-light: #fbfaf9;
+    --color-accent: #201f1e;
+
+    --color-blue: #2563eb;
+    --color-pink: #9b4871;
+    --color-orange: #ad4f09;
+    --color-green: #137a3a;
+    --color-red: #9d0006;
+    --color-violet: #9333ea;
+    --color-warning: #b33e2b;
+    --color-destructive-fill: #9d0006;
+
+    --color-popover: #ffffff;
+    --color-modal: #ffffff;
+    --color-veil: rgba(0, 0, 0, 0.14);
+
+    --color-hover: rgba(18, 17, 17, 0.06);
+    --color-selected: rgba(18, 17, 17, 0.09);
+    --color-field: rgba(0, 0, 0, 0.03);
+    --color-badge: rgba(0, 0, 0, 0.06);
+    --color-control-off: #d5d4d3;
+
+    --color-link: #2f6da4;
+    --color-link-hover: #295984;
+    --color-focus: #8c8c8c;
+    --color-agent-orchestrator: rgba(147, 51, 234, 0.12);
+
+    --shadow-popover: 0 4px 12px -4px rgba(0, 0, 0, 0.1), 0 12px 32px -12px rgba(0, 0, 0, 0.16);
+    --shadow-modal: 0 24px 56px -16px rgba(0, 0, 0, 0.18), 0 6px 16px -6px rgba(0, 0, 0, 0.1);
+    --shadow-composer: 0 4px 12px -4px rgba(0, 0, 0, 0.08);
+    --shadow-primary:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.08),
+      0 1px 3px rgba(0, 0, 0, 0.04);
+    --shadow-raised:
+      inset 0 1px 0 rgba(255, 255, 255, 0.6), inset 0 -1px 0 rgba(0, 0, 0, 0.04),
+      0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+}
+
+/*
  * Base styles of V2 screens, scoped to `.v2` (the root of a V2 page and of each
- * overlay portal) so the screens that predate V2 keep their look until they
- * move into the new shell.
+ * overlay portal).
  */
 @layer base {
   .v2 {
-    color-scheme: dark;
+    color-scheme: inherit;
     font-family: var(--font-ui);
     font-size: var(--text-ui);
     line-height: var(--text-ui--line-height);
     color: var(--color-ink);
-    /* The design is drawn with the browser's default smoothing (heavier than
-       the "antialiased" the pre-V2 body sets on macOS). */
-    -webkit-font-smoothing: auto;
-    -moz-osx-font-smoothing: auto;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   .v2 a {
@@ -191,10 +360,11 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* Hover is shown by the surface, never by moving the control. */
   .hov {
-    transition:
-      background-color 0.15s,
-      color 0.15s;
+    transition-property: background-color, color;
+    transition-duration: var(--transition-duration-fast);
+    transition-timing-function: var(--ease-out);
   }
 
   .hov:hover:not(:disabled) {
@@ -202,14 +372,53 @@
     color: var(--color-ink) !important;
   }
 
+  .hov:active:not(:disabled) {
+    background-color: var(--color-selected) !important;
+  }
+
+  /*
+   * Filled control (primary, secondary and destructive buttons): the fill
+   * comes from `--raised`, with an inset bevel over an edge 13% darker. Hover
+   * and press deepen the fill (7%, 14%); the control never moves. Adapted
+   * from agent-orchestrator's button.css, itself adapted from daisyUI
+   * (MIT, Copyright (c) 2020 Pouya Saadeghi); see NOTICE.
+   */
+  .v2-raised {
+    --raised-face: var(--raised);
+    background-color: var(--raised-face);
+    border-color: color-mix(in oklab, var(--raised), #000 13%);
+    box-shadow: var(--shadow-primary);
+    touch-action: manipulation;
+    transition-property: background-color, border-color, color, box-shadow, opacity;
+    transition-duration: var(--transition-duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  @media (hover: hover) {
+    .v2-raised:hover:not(:disabled) {
+      --raised-face: color-mix(in oklab, var(--raised), #000 7%);
+    }
+  }
+
+  .v2-raised:is(:active, [aria-pressed='true'], [aria-expanded='true']):not(:disabled) {
+    --raised-face: color-mix(in oklab, var(--raised), #000 14%);
+  }
+
+  .v2-raised:disabled {
+    box-shadow: none;
+    opacity: 0.5;
+  }
+
+  /* Glass: kept for the few surfaces meant to show the page through them. */
   .frost {
     -webkit-backdrop-filter: blur(28px) saturate(160%);
     backdrop-filter: blur(28px) saturate(160%);
   }
 
+  /* The scrim under dialogs, the drawer and sheets: flat, never blurred, so
+     the page beneath stays legible as context. */
   .veil {
-    -webkit-backdrop-filter: blur(14px) saturate(120%);
-    backdrop-filter: blur(14px) saturate(120%);
+    background-color: var(--color-veil);
   }
 
   .clip {
@@ -223,14 +432,15 @@
     transform-origin: 50% 50%;
   }
 
+  /* A light sweep across working text (a loop, so it keeps its own timing). */
   .shimmer {
     background-image: linear-gradient(
       90deg,
-      #a7abb4 0%,
-      #a7abb4 42%,
-      #eaf1ff 50%,
-      #a7abb4 58%,
-      #a7abb4 100%
+      var(--color-ink-3) 0%,
+      var(--color-ink-3) 42%,
+      var(--color-ink) 50%,
+      var(--color-ink-3) 58%,
+      var(--color-ink-3) 100%
     );
     background-size: 300% 100%;
     -webkit-background-clip: text;
@@ -267,22 +477,26 @@
   @media (prefers-reduced-motion: reduce) {
     .spin,
     .shimmer,
-    .think i {
+    .think i,
+    .animate-overlay-in,
+    .animate-popover-in,
+    .animate-modal-in {
       animation: none !important;
     }
 
     .shimmer {
-      color: #c4c8d0 !important;
+      color: var(--color-ink-2) !important;
       background: none;
     }
 
-    .hov {
+    .hov,
+    .v2-raised {
       transition: none;
     }
   }
 }
 
-/* Prefixed so they cannot clash with Tailwind's own `spin` keyframes. */
+/* Prefixed so they cannot clash with Tailwind's own keyframes. */
 @keyframes v2-spin {
   to {
     transform: rotate(360deg);
@@ -305,5 +519,25 @@
   }
   50% {
     opacity: 1;
+  }
+}
+
+@keyframes v2-overlay-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes v2-popover-in {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+
+@keyframes v2-modal-in {
+  from {
+    opacity: 0;
+    scale: 0.98;
   }
 }

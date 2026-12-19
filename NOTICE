@@ -32,3 +32,32 @@ Source: https://github.com/OrchestratorInc/agent-orchestrator
   frontend/src/renderer/components/AutomationsView.tsx).
 
 No product name, mascot or brand mark of that project is used.
+
+Art direction adapted from agent-orchestrator
+Copyright 2026 Untrivial
+Licensed under the Apache License, Version 2.0. See
+apps/web/src/assets/agents/LICENSE-agent-orchestrator.txt.
+
+Source at revision 0f10e47ad2fc0d7409067db71905db7bf93284d1:
+https://github.com/OrchestratorInc/agent-orchestrator/tree/0f10e47ad2fc0d7409067db71905db7bf93284d1
+
+Each adapted file has a header comment saying what was taken and what changed:
+
+- apps/web/src/ui/theme.css: the dark and light theme values (converted from
+  oklch to hex, mapped onto this product's token names, and adjusted for
+  contrast), the type, icon, radius and motion scales, the filled-button
+  recipe and the overlay keyframes (from DESIGN.md,
+  frontend/src/styles/tokens.css and frontend/src/renderer/styles.css).
+- apps/web/test/design-guard.test.ts: the idea and rules of its design system
+  guard test (from frontend/src/renderer/design-system-guard.test.ts).
+- docs/design/v2/DESIGN-LANGUAGE.md: rules adapted from DESIGN.md.
+
+The filled-button recipe is itself adapted there from daisyUI
+(https://github.com/saadeghi/daisyui), Copyright (c) 2020 Pouya Saadeghi,
+MIT License.
+
+Geist and Geist Mono
+Copyright 2024 The Geist Project Authors
+Licensed under the SIL Open Font License, Version 1.1. Bundled from the
+@fontsource-variable/geist and @fontsource-variable/geist-mono packages,
+which carry the licence text (https://github.com/vercel/geist-font).

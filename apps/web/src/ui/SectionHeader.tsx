@@ -48,10 +48,7 @@ export function SectionHeader({
   className,
 }: SectionHeaderProps) {
   const Heading = level === 2 ? 'h2' : level === 3 ? 'h3' : 'h4';
-  const text =
-    variant === 'panel'
-      ? 'text-[15px]/[22px] font-medium text-ink-2'
-      : 'text-[15px]/[22px] font-semibold text-ink';
+  const text = variant === 'panel' ? 'text-ui font-medium text-ink-2' : 'text-section text-ink';
   return (
     <div
       className={cx('flex min-w-0 items-center gap-2', variant === 'settings' && 'pt-5', className)}

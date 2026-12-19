@@ -3,17 +3,16 @@ import { cx } from './cx';
 import { Icon } from './Icon';
 
 /**
- * Look of a {@link DropdownTrigger}: `field` is SPEC's bordered surface
- * trigger (settings rows, agent picker), `ghost` the borderless ink-2 one of
- * the composer's approval menu.
+ * Look of a {@link DropdownTrigger}: `field` is the secondary button's filled
+ * surface (settings rows, agent picker), `ghost` the borderless ink-2 one of
+ * the composer's approval menu, whose hover is a surface.
  */
 export type DropdownTriggerVariant = 'field' | 'ghost';
 
-/** Classes of each variant, including the open (`aria-expanded`) look, which is derived. */
+/** Classes of each variant, including the open (`aria-expanded`) look: the pressed surface. */
 const VARIANT_CLASSES: Record<DropdownTriggerVariant, string> = {
-  field:
-    'gap-2 border border-line-raised bg-surface px-2.5 text-ink aria-expanded:border-line-strong',
-  ghost: 'gap-1.5 border-0 bg-transparent px-2 text-ink-2 aria-expanded:bg-hover',
+  field: 'v2-raised gap-2 border px-2.5 text-ink [--raised:var(--color-surface-2)]',
+  ghost: 'hov gap-1.5 border-0 bg-transparent px-2 text-ink-2 aria-expanded:bg-hover',
 };
 
 /** Props of {@link DropdownTrigger}. */
@@ -44,7 +43,7 @@ export function DropdownTrigger({
     <button
       type={type}
       className={cx(
-        'hov inline-flex h-8 flex-none items-center rounded-control text-ui whitespace-nowrap',
+        'inline-flex h-control flex-none items-center rounded-control text-ui whitespace-nowrap',
         VARIANT_CLASSES[variant],
         className,
       )}

@@ -32,8 +32,10 @@ export interface ToggleProps extends Omit<
 
 /**
  * On/off switch of SPEC.md: a real `button` with `role="switch"` and
- * `aria-checked`, so Space and Enter flip it. On: light track, dark knob on the
- * right. Off: `#3a3c43` track, light knob on the left.
+ * `aria-checked`, so Space and Enter flip it. On: accent track, knob on the
+ * right in the accent's ink. Off: the control-off track, ink knob on the left.
+ * The track is inset-shaded and the knob slides; press feedback is the
+ * surface only.
  *
  * @param props - Checked state, change handler, accessible name, size and
  *   native button props.
@@ -71,14 +73,14 @@ export function Toggle({
       <span
         aria-hidden="true"
         className={cx(
-          'inline-flex flex-none items-center rounded-pill p-0.5 transition-colors motion-reduce:transition-none',
+          'inline-flex flex-none items-center rounded-pill p-0.5 shadow-[inset_0_1px_2px_rgba(0,0,0,0.18)] transition-colors duration-normal ease-out motion-reduce:transition-none',
           dims.track,
-          checked ? 'bg-ink' : 'bg-control-off',
+          checked ? 'bg-accent' : 'bg-control-off',
         )}
       >
         <span
           className={cx(
-            'block rounded-full transition-transform motion-reduce:transition-none',
+            'block rounded-full shadow-raised transition-transform duration-normal ease-out motion-reduce:transition-none',
             dims.knob,
             checked ? cx('bg-on-light', dims.on) : 'bg-ink',
           )}

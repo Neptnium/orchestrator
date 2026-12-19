@@ -23,10 +23,10 @@ export function SearchField({ label, variant = 'toolbar', className, ...input }:
   return (
     <label
       className={cx(
-        'flex min-w-0 items-center gap-2 rounded-[9px] border border-input-stroke text-ink-3 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus',
+        'flex min-w-0 items-center gap-2 rounded-control border border-input-stroke text-ink-3 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus',
         variant === 'picker'
-          ? 'h-9 w-full flex-none bg-surface px-3 mobile:h-10'
-          : 'h-[34px] w-[280px] bg-field px-2.5',
+          ? 'h-9 w-full flex-none bg-field px-3 mobile:h-10'
+          : 'h-control w-[280px] bg-field px-2.5',
         className,
       )}
     >
