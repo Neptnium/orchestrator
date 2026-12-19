@@ -16,6 +16,7 @@ import { openProjectTask } from '../projects/project-dialogs';
 import { projectsQuery, useProjectAccess } from '../projects/queries';
 import { sessionQuery, sessionsQuery } from '../session/queries';
 import { SessionActivityIcon } from '../session/SessionActivityIcon';
+import { sessionRenameTriggerId, useCanRenameSession } from '../session/use-session-actions';
 import type { PaletteItem } from './items';
 import { openShortcuts } from './overlay-state';
 
@@ -116,6 +117,7 @@ export function usePaletteItems(): PaletteItems {
     ...sessionQuery(sessionId ?? ''),
     enabled: sessionId !== undefined,
   });
+  const canRename = useCanRenameSession(routeSession.data);
   const currentProjectId =
     /^\/projects\/([^/]+)/.exec(pathname)?.[1] ??
     (sessionId === undefined ? undefined : routeSession.data?.projectId);
@@ -132,6 +134,19 @@ export function usePaletteItems(): PaletteItems {
     };
 
     // Actions.
+    if (sessionId !== undefined && canRename) {
+      list.push({
+        id: 'action:rename-session',
+        group: 'actions',
+        title: 'Rename session',
+        keywords: ['title', 'name'],
+        run: () => {
+          const control = document.getElementById(sessionRenameTriggerId(sessionId));
+          if (control instanceof HTMLInputElement) control.focus();
+          else control?.click();
+        },
+      });
+    }
     if (canCreate) {
       list.push({
         id: 'action:new-chat',
@@ -338,6 +353,8 @@ export function usePaletteItems(): PaletteItems {
     for (const session of active) list.push(sessionItem(session, 'sessions', byId, openSession));
     return list;
   }, [
+    canRename,
+    sessionId,
     canCreate,
     canCreateInProject,
     currentProject,

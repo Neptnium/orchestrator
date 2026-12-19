@@ -2,7 +2,6 @@ import { SandboxWakeStatus } from './SandboxWakeStatus';
 import {
   APP_DISPLAY_NAME,
   SESSION_ROLE_LABELS,
-  sessionDisplayTitle,
   type AgentDriverId,
   type SessionActivity,
   type SessionStatus,
@@ -43,27 +42,92 @@ import { JumpToLatest } from './timeline/JumpToLatest';
 import { useReviewTarget } from './timeline/review-target';
 import { TaskStrip } from './timeline/TaskStrip';
 import { useLiveSession } from './use-live-session';
-import { useStopRequested } from './use-session-actions';
+import {
+  sessionRenameTriggerId,
+  useSessionTitleEditor,
+  useStopRequested,
+} from './use-session-actions';
 
 /** Classes of the phone top bar's 44px buttons. */
 const PHONE_BUTTON_CLASSES =
   'hov inline-flex size-11 flex-none items-center justify-center rounded-[10px] border-0 bg-transparent text-ink-2';
 
-/**
- * The session tab of the desktop top bar (SPEC.md "Top bar", session pages):
- * agent badge and title, in the active tab look.
- *
- * @param props - Title and agent: the driver, or the orchestrator for its
- *   session (unknown while loading).
- * @returns The tab.
- */
-function SessionTab({ title, agent }: { title: string; agent: AgentKind | undefined }) {
+type TitleEditor = ReturnType<typeof useSessionTitleEditor>;
+
+interface HeaderTitleProps {
+  sessionId: string;
+  title: string;
+  rename: TitleEditor;
+  mobile?: boolean;
+  children?: ReactNode;
+}
+
+function HeaderTitle({ sessionId, title, rename, mobile = false, children }: HeaderTitleProps) {
+  const id = sessionRenameTriggerId(sessionId);
+  const titleClass = cx('clip block min-w-0', mobile && 'text-[15px]/5 font-semibold');
+  const layout = mobile ? 'flex min-h-10 min-w-0 flex-col justify-center' : 'block min-w-0';
+  if (rename.input !== null) {
+    return (
+      <div className={layout}>
+        <input
+          {...rename.input}
+          id={id}
+          className="h-7 w-full min-w-0 rounded-chip border-0 bg-transparent p-0 text-ui text-ink mobile:text-base"
+        />
+        {children}
+      </div>
+    );
+  }
+  const label = (
+    <span className={titleClass} title={title}>
+      {title}
+    </span>
+  );
+  if (!rename.allowed) {
+    return (
+      <div className={layout}>
+        {label}
+        {children}
+      </div>
+    );
+  }
+  return (
+    <button
+      id={id}
+      type="button"
+      aria-label={`Rename session: ${title}`}
+      aria-keyshortcuts="F2"
+      aria-busy={rename.pending || undefined}
+      className={cx(
+        layout,
+        'max-w-full rounded-chip border-0 bg-transparent p-0 text-left text-inherit',
+      )}
+      onClick={(event) => {
+        if (mobile || event.detail === 0) rename.begin();
+      }}
+      onDoubleClick={rename.begin}
+      onKeyDown={(event) => {
+        if (event.key !== 'F2') return;
+        event.preventDefault();
+        rename.begin();
+      }}
+    >
+      {label}
+      {children}
+    </button>
+  );
+}
+
+function SessionTab({
+  sessionId,
+  title,
+  rename,
+  agent,
+}: HeaderTitleProps & { agent: AgentKind | undefined }) {
   return (
     <div className="inline-flex h-[34px] max-w-[260px] min-w-0 items-center gap-2 rounded-[9px] border border-white/[0.06] bg-selected px-2.5 text-ui text-ink">
       {agent !== undefined && <AgentBadge agent={agent} />}
-      <span className="clip min-w-0" title={title}>
-        {title}
-      </span>
+      <HeaderTitle sessionId={sessionId} title={title} rename={rename} />
     </div>
   );
 }
@@ -100,6 +164,8 @@ interface PhoneHeaderProps {
   sessionId: string;
   /** Title. */
   title: string;
+  /** Inline session title editor. */
+  rename: TitleEditor;
   /** Status to show under it. */
   status: SessionStatus;
   /** Activity state, for the icon. */
@@ -126,6 +192,7 @@ interface PhoneHeaderProps {
 function PhoneHeader({
   sessionId,
   title,
+  rename,
   status,
   activity,
   driver,
@@ -159,20 +226,21 @@ function PhoneHeader({
         </>
       }
     >
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="clip text-[15px]/5 font-semibold">{title}</span>
-        <span className="flex min-w-0 items-center gap-1.5 text-meta">
-          <SessionActivityIcon activity={activity} size={12} />
-          <span className={cx('font-medium', TONE_TEXT_CLASS[SESSION_STATUS_TONES[status]])}>
-            {SESSION_STATUS_LABELS[status]}
+      <div className="min-w-0 flex-1">
+        <HeaderTitle sessionId={sessionId} title={title} rename={rename} mobile>
+          <span className="flex min-w-0 items-center gap-1.5 text-meta">
+            <SessionActivityIcon activity={activity} size={12} />
+            <span className={cx('font-medium', TONE_TEXT_CLASS[SESSION_STATUS_TONES[status]])}>
+              {SESSION_STATUS_LABELS[status]}
+            </span>
+            {driver !== undefined && (
+              <>
+                <span className="text-ink-3">·</span>
+                <span className="clip text-ink-3">{AGENT_LABELS[driver]}</span>
+              </>
+            )}
           </span>
-          {driver !== undefined && (
-            <>
-              <span className="text-ink-3">·</span>
-              <span className="clip text-ink-3">{AGENT_LABELS[driver]}</span>
-            </>
-          )}
-        </span>
+        </HeaderTitle>
       </div>
     </TopBar>
   );
@@ -249,6 +317,9 @@ export interface SessionPageProps {
 export function SessionPage({ sessionId, headerActions, notice }: SessionPageProps) {
   const { session, error, events, replayThrough, timeline, status, activity, streamState } =
     useLiveSession(sessionId);
+  const rename = useSessionTitleEditor(session, () =>
+    document.getElementById(sessionRenameTriggerId(sessionId)),
+  );
   const projectAccess = useProjectAccess(session?.projectId);
   const access = sessionAccess(session, projectAccess);
   const { data: user } = useQuery(meQuery());
@@ -284,7 +355,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
       ? 'Session'
       : session.role === 'orchestrator'
         ? SESSION_ROLE_LABELS.orchestrator
-        : sessionDisplayTitle(session);
+        : rename.title;
   // What the conversation draws: the items (kept as is by events that change
   // none, such as task progress) and the thinking row. Queued prompts are in
   // the composer's strip, outside the scroll area.
@@ -317,6 +388,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
     <PhoneHeader
       sessionId={sessionId}
       title={title}
+      rename={rename}
       status={status}
       activity={activity}
       driver={session?.driver}
@@ -344,7 +416,9 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
       }
     >
       <SessionTab
+        sessionId={sessionId}
         title={title}
+        rename={rename}
         agent={session?.role === 'orchestrator' ? 'orchestrator' : session?.driver}
       />
       {access('session.create') === null && <NewTaskButton variant="tab" />}
@@ -376,6 +450,11 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
     <SessionAccessContext value={access}>
       <SessionViewport mobile={isMobile}>
         {topBar}
+        {rename.error !== null && (
+          <p role="alert" className="m-0 px-3 py-1 text-secondary text-red">
+            Could not rename session: {errorMessage(rename.error)}
+          </p>
+        )}
         <ContentPanel>
           <div className="relative flex min-w-0 flex-1 flex-col">
             <h1 className="sr-only">{title}</h1>

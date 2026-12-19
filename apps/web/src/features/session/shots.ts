@@ -2,7 +2,77 @@ import { sharedSessionPath } from '../../../test/fixtures/v2/session/people.ts';
 import type { ShotGroup } from '../../../scripts/shots';
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions.ts';
 
+const SESSION_RENAME_ROUTE = fixtureSessionPath('santa-badge');
+const SESSION_RENAME_TRIGGER = 'header button[aria-label^="Rename session:"]';
+const SESSION_RENAME_INPUT = 'input[aria-label="Rename session"]';
+const ROW_ACTIONS = `nav li:has(a[href="${SESSION_RENAME_ROUTE}"]) button[aria-haspopup="menu"]`;
+const RENAME_MENU_ITEM = '[role="menuitem"]:has-text("Rename")';
+
+function doubleClickSessionTitle(): void {
+  const timer = setInterval(() => {
+    const title = document.querySelector('header button[aria-label^="Rename session:"]');
+    if (title === null) return;
+    clearInterval(timer);
+    title.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+  }, 50);
+}
+
+function showSessionPalette(): void {
+  const timer = setInterval(() => {
+    if (document.querySelector('header button[aria-label^="Rename session:"]') === null) return;
+    clearInterval(timer);
+    const mac = /mac|iphone|ipad/i.test(navigator.userAgent);
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', ctrlKey: !mac, metaKey: mac, bubbles: true }),
+    );
+  }, 50);
+}
+
 export default [
+  {
+    order: 31,
+    shots: [
+      {
+        name: 'rename-sidebar',
+        route: '/',
+        viewports: ['desktop'],
+        fullPage: false,
+        clicks: [ROW_ACTIONS, RENAME_MENU_ITEM],
+        waitForAfter: `nav ${SESSION_RENAME_INPUT}`,
+      },
+      {
+        name: 'rename-sidebar-touch',
+        route: '/',
+        viewports: ['mobile'],
+        fullPage: false,
+        clicks: ['button[aria-label="Open navigation"]', ROW_ACTIONS, RENAME_MENU_ITEM],
+        waitForAfter: `nav ${SESSION_RENAME_INPUT}`,
+      },
+      {
+        name: 'rename-tab',
+        route: SESSION_RENAME_ROUTE,
+        viewports: ['desktop'],
+        fullPage: false,
+        initScript: doubleClickSessionTitle,
+        waitFor: `header ${SESSION_RENAME_INPUT}`,
+      },
+      {
+        name: 'rename-tab-touch',
+        route: SESSION_RENAME_ROUTE,
+        viewports: ['mobile'],
+        fullPage: false,
+        clicks: [SESSION_RENAME_TRIGGER],
+        waitForAfter: `header ${SESSION_RENAME_INPUT}`,
+      },
+      {
+        name: 'rename-palette',
+        route: SESSION_RENAME_ROUTE,
+        fullPage: false,
+        initScript: showSessionPalette,
+        waitFor: '[aria-label="Command palette"] [role="option"]:has-text("Rename session")',
+      },
+    ],
+  },
   {
     order: 30,
     shots: [
