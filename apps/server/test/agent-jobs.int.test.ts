@@ -11,7 +11,9 @@ import {
   type Project,
   type SessionDetail,
 } from '@app/protocol';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { AgentJobsService } from '../src/jobs/agent-jobs.service.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -266,4 +268,49 @@ it('lists permission prompts and resource requests as waiting', async () => {
     await owner.json('GET', agentJobsSummaryPath(organizationId)),
   );
   expect(summary.waiting).toBeGreaterThanOrEqual(1);
+});
+
+it('reads the queue in the snapshot of the session read', async () => {
+  const me = await owner.json<Me>('GET', '/api/auth/me');
+  const shared = await owner.json<Project>('POST', '/api/projects', {
+    name: 'Snapshot',
+    repoUrl: 'https://example.com/acme/snapshot.git',
+    defaultBranch: 'main',
+  });
+  const session = await attach(owner, 'Snapshot work', shared.id);
+  const { queued } = await runTurn(session, me.id);
+  const reader = await join('jobs-snapshot@example.test', 'member');
+  const late = randomUUID();
+  // Between the session read and the queue read, the reader loses access and
+  // the owner queues a prompt the reader never could read.
+  const service = AgentJobsService.prototype as unknown as {
+    queuedPrompts: (...args: unknown[]) => Promise<unknown>;
+  };
+  const original = service.queuedPrompts;
+  const spy = vi.spyOn(service, 'queuedPrompts').mockImplementationOnce(async function (
+    this: unknown,
+    ...args: unknown[]
+  ) {
+    await db
+      .updateTable('projects')
+      .set({ visibility: 'private' })
+      .where('id', '=', shared.id)
+      .execute();
+    await sql`
+      insert into session_events (session_id, seq, type, payload, created_at)
+      select ${session.id}, max(seq) + 1, 'user.message',
+        ${JSON.stringify({ commandId: late, authorId: me.id, text: 'Secret plan' })}::jsonb, now()
+      from session_events where session_id = ${session.id}
+    `.execute(db);
+    return original.apply(this, args);
+  });
+  try {
+    const list = await jobs(reader.client);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(find(list, `turn:${session.id}`)).toBeDefined();
+    expect(find(list, `prompt:${queued}`)).toBeDefined();
+    expect(find(list, `prompt:${late}`)).toBeUndefined();
+  } finally {
+    spy.mockRestore();
+  }
 });

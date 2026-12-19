@@ -231,6 +231,9 @@ export class AgentJobsService {
   async list(user: Me, organizationId: string): Promise<AgentJobs> {
     const { live, queued, resources, automations, runs, reviews } = await this.db
       .transaction()
+      // One snapshot for every group: the queue is read by session id, so it
+      // must see the same access and events as the session read before it.
+      .setIsolationLevel('repeatable read')
       .setAccessMode('read only')
       .execute(async (tx) => {
         // The laterals' cost estimates trigger JIT compilation, measured at
