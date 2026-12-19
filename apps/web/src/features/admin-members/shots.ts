@@ -37,6 +37,21 @@ export default [
         clicks: ['button:has-text("Invite")'],
       },
       {
+        name: 'admin-members-row-menu',
+        route,
+        mock,
+        waitFor: table,
+        clicks: ['button[aria-label="Actions for sam@example.com"]'],
+      },
+      {
+        name: 'admin-member-remove',
+        route: `${route}/${roster[1]?.userId ?? ''}`,
+        mock,
+        waitFor: 'text=Retry failed webhooks',
+        clicks: ['button:has-text("Remove from organization")'],
+        fills: [['input[autocomplete="off"]', 'omar@example.com']],
+      },
+      {
         name: 'admin-member-detail',
         route: `${route}/${roster[1]?.userId ?? ''}`,
         mock,

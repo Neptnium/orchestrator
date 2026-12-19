@@ -16,8 +16,9 @@ import {
   sampleInvitation,
   team,
 } from '../../../test/fixtures/v2/organizations/data';
+import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
 import { json } from '../../../test/fixtures/v2/responses';
-import { memberTeams, richRoster, sampleGrants, syncedDirectory } from './fixtures';
+import { memberTeams, richRoster, sampleDetail, sampleGrants, syncedDirectory } from './fixtures';
 
 const members = '/settings/organization/members';
 
@@ -347,5 +348,233 @@ describe('member detail', () => {
       mock: { organizationAccount: organizationAccount('member') },
     });
     await waitFor(() => hasText('Admin access or higher is required.'));
+  });
+});
+
+function menuItem(text: string): HTMLElement {
+  const item = [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((element) =>
+    element.textContent.includes(text),
+  );
+  if (item === undefined) throw new Error(`Missing menu item: ${text}`);
+  return item;
+}
+
+describe('remove from organization', () => {
+  it('removes a member from the row menu after typing their name', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me);
+    const sam = roster[3]!;
+    const app = await renderApp({
+      route: members,
+      mock: { organizationAccount: me, organizationMembers: roster, organizationInvitations: [] },
+    });
+    await waitFor(() => hasText(sam.email));
+    click(button(`Actions for ${sam.email}`));
+    click(menuItem('Remove from organization'));
+    await waitFor(() => hasText('Remove Sam from the organization?'));
+    expect(hasText("1 is running in the organization's projects now.")).toBe(true);
+    expect(hasText('Their account is deactivated: they can no longer sign in')).toBe(true);
+    // Sam is managed by SCIM: only the identity provider can bring the account back.
+    expect(hasText('Your identity provider (SCIM) can reactivate the account.')).toBe(true);
+    expect(hasText('Sessions, projects and personal agent accounts are kept.')).toBe(true);
+    const confirm = button('Remove from organization');
+    expect(confirm.disabled).toBe(true);
+    typeInto(field<HTMLInputElement>(`Type ${sam.email} or Sam to confirm`)!, 'sa');
+    expect(confirm.disabled).toBe(true);
+    typeInto(field<HTMLInputElement>(`Type ${sam.email} or Sam to confirm`)!, 'sam');
+    expect(confirm.disabled).toBe(false);
+    click(confirm);
+    await waitFor(() => hasText(`${sam.email} was removed from the organization.`));
+    expect(app.requests).toContainEqual(
+      expect.objectContaining({
+        method: 'DELETE',
+        path: organizationMembersPath(team.id, sam.userId),
+      }),
+    );
+    await waitFor(() => named('button', `Actions for ${sam.email}`) === null);
+  });
+
+  it('says when a removed account cannot be reactivated', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        organizationInvitations: [],
+      },
+    });
+    await waitFor(() => hasText('lena@example.com'));
+    click(button('Actions for lena@example.com'));
+    click(menuItem('Remove from organization'));
+    await waitFor(() => hasText('Remove Lena from the organization?'));
+    expect(hasText('It cannot be reactivated later: removal is final for now.')).toBe(true);
+  });
+
+  it('counts only active owners when offering removal', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me).map((person, index) =>
+      index === 1 ? { ...person, role: 'owner' as const, disabled: true } : person,
+    );
+    await renderApp({
+      route: members,
+      mock: { organizationAccount: me, organizationMembers: roster, organizationInvitations: [] },
+    });
+    await waitFor(() => hasText('omar@example.com'));
+    expect(named('button', `Actions for ${account.email}`)).toBeNull();
+    cleanup();
+    await renderApp({
+      route: `${members}/${account.id}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+    });
+    await waitFor(() => hasText('Retry failed webhooks'));
+    expect(named('button', 'Leave organization')).toBeNull();
+    expect(hasText('Assign another owner first')).toBe(true);
+  });
+
+  it('says that every active session stops, personal ones included', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        organizationInvitations: [],
+      },
+    });
+    await waitFor(() => hasText('lena@example.com'));
+    click(button('Actions for lena@example.com'));
+    click(menuItem('Remove from organization'));
+    await waitFor(() => hasText('Remove Lena from the organization?'));
+    expect(hasText('No session is running')).toBe(false);
+    expect(hasText('All their active sessions stop, personal ones included.')).toBe(true);
+  });
+
+  it('never says a member owns no project from a list the caller may not fully see', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me);
+    const omar = roster[1]!;
+    await renderApp({
+      route: `${members}/${omar.userId}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === organizationMembersPath(team.id, omar.userId)
+          ? json(200, { ...sampleDetail(omar), projects: [] })
+          : undefined,
+    });
+    await waitFor(() => hasText('Retry failed webhooks'));
+    click(button('Remove from organization'));
+    await waitFor(() => hasText('Remove Omar from the organization?'));
+    expect(hasText('They own no project.')).toBe(false);
+    expect(hasText('Projects they own move to you.')).toBe(true);
+  });
+
+  it('uses the generic transfer wording for an instance admin with the member role', async () => {
+    // Organization role member: the detail lists only the projects this caller may read.
+    const me = organizationAccount('member', true);
+    const roster = richRoster(me);
+    const omar = roster[1]!;
+    const app = await renderApp({
+      route: `${members}/${omar.userId}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === organizationMembersPath(team.id, omar.userId)
+          ? json(200, { ...sampleDetail(omar), projects: [] })
+          : undefined,
+    });
+    await waitFor(() => hasText('Retry failed webhooks'));
+    click(button('Remove from organization'));
+    await waitFor(() => hasText('Remove Omar from the organization?'));
+    expect(hasText('They own no project.')).toBe(false);
+    expect(hasText('Projects they own move to you.')).toBe(true);
+    typeInto(field<HTMLInputElement>(`Type ${omar.email} or Omar to confirm`)!, 'Omar');
+    const confirm = [...document.querySelectorAll('button')].find(
+      (element) => element.type === 'submit' && element.textContent === 'Remove from organization',
+    );
+    click(confirm!);
+    await waitFor(() =>
+      app.requests.some(
+        ({ method, path }) =>
+          method === 'DELETE' && path === organizationMembersPath(team.id, omar.userId),
+      ),
+    );
+  });
+
+  it('does not list owned projects from a partial project preview', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me);
+    const omar = roster[1]!;
+    const projects = Array.from({ length: 20 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      name: `shared-${String(index).padStart(2, '0')}`,
+      relation: 'member' as const,
+    }));
+    await renderApp({
+      route: `${members}/${omar.userId}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === organizationMembersPath(team.id, omar.userId)
+          ? json(200, { ...sampleDetail(omar), projects })
+          : undefined,
+    });
+    await waitFor(() => hasText('shared-00'));
+    click(button('Remove from organization'));
+    await waitFor(() => hasText('Remove Omar from the organization?'));
+    expect(hasText('They own no project.')).toBe(false);
+    expect(hasText('Projects they own move to you.')).toBe(true);
+  });
+
+  it('offers no removal of the last owner', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        organizationInvitations: [],
+      },
+    });
+    await waitFor(() => hasText('omar@example.com'));
+    expect(named('button', `Actions for ${account.email}`)).toBeNull();
+    expect(named('button', 'Actions for omar@example.com')).not.toBeNull();
+  });
+
+  it('offers no removal of an owner to an admin', async () => {
+    const me = organizationAccount('admin');
+    const roster = richRoster(me).map((person, index) =>
+      index === 1 ? { ...person, role: 'owner' as const } : person,
+    );
+    await renderApp({
+      route: members,
+      mock: { organizationAccount: me, organizationMembers: roster, organizationInvitations: [] },
+    });
+    await waitFor(() => hasText('omar@example.com'));
+    expect(named('button', 'Actions for omar@example.com')).toBeNull();
+    expect(named('button', 'Actions for sam@example.com')).not.toBeNull();
+  });
+
+  it('lists the projects that move and explains a refusal on the detail page', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me);
+    const omar = roster[1]!;
+    await renderApp({
+      route: `${members}/${omar.userId}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+      respond: ({ method, pathname }) =>
+        method === 'DELETE' && pathname === organizationMembersPath(team.id, omar.userId)
+          ? organizationFailure('instance_admin_member')
+          : undefined,
+    });
+    await waitFor(() => hasText('Retry failed webhooks'));
+    click(button('Remove from organization'));
+    await waitFor(() => hasText('Remove Omar from the organization?'));
+    // The visible list is filtered by the caller's access: examples, never the full list.
+    expect(hasText('Projects they own move to you, including payments-api.')).toBe(true);
+    typeInto(field<HTMLInputElement>(`Type ${omar.email} or Omar to confirm`)!, omar.email);
+    const confirm = [...document.querySelectorAll('button')].find(
+      (element) => element.type === 'submit' && element.textContent === 'Remove from organization',
+    );
+    click(confirm!);
+    await waitFor(() => hasText('An instance administrator account cannot be removed.'));
   });
 });

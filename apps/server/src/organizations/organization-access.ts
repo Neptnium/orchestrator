@@ -33,6 +33,7 @@ const messages: Record<OrganizationErrorCode, string> = {
   invitation_email_mismatch: 'The invitation belongs to another email address',
   grant_exists: 'The repository grant already exists',
   limit_reached: 'The organization has reached the limit',
+  instance_admin_member: 'An instance administrator account cannot be removed',
 };
 
 /**

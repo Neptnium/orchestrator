@@ -13,10 +13,14 @@ import {
   type OrganizationMember,
   type OrganizationRole,
   type OrganizationSummary,
+  type RemoveMemberResult,
   type UpdateOrganizationRequest,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { removeMemberIn, type RemovalStop } from './members-removal.js';
 import { directoryStatus, memberDetail, memberViews } from './members-view.js';
+// Type only: many modules import this file, and a value import of sessions would close a cycle.
+import type { SessionsService } from '../sessions/sessions.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import {
@@ -181,6 +185,41 @@ export class OrganizationsService {
    */
   directory(id: string): Promise<DirectoryStatus> {
     return directoryStatus(this.db, resourceId(id));
+  }
+
+  /**
+   * Removes a member: deactivates the account like SCIM deprovisioning,
+   * stops their running sessions, removes their grants and moves the
+   * projects they own (see `removeMemberIn`), in one transaction.
+   *
+   * @param user - Authenticated caller.
+   * @param id - Organization id.
+   * @param userId - Member to remove.
+   * @param sessions - The sessions service, passed by the controller.
+   * @returns What the removal did.
+   * @throws HttpException when the removal is refused.
+   */
+  async removeMember(
+    user: Me,
+    id: string,
+    userId: string,
+    sessions: Pick<SessionsService, 'lockCreation' | 'stopIn' | 'notifyStopping'>,
+  ): Promise<RemoveMemberResult> {
+    const stops: RemovalStop[] = [];
+    const result = await this.db.transaction().execute(async (tx) => {
+      await lockOrganization(tx, id);
+      return removeMemberIn(
+        tx,
+        { sessions, gitTokens: this.gitTokens },
+        user,
+        resourceId(id),
+        resourceId(userId),
+        stops,
+      );
+    });
+    for (const stop of stops) sessions.notifyStopping(stop.sessionId, stop.sandboxId);
+    this.bus.publish('project.access_changed', { projectId: null });
+    return result;
   }
 
   /**

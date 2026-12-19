@@ -1,6 +1,8 @@
 import {
   BUDGETS_SETTINGS_PAGE_PATH,
+  MEMBER_DETAIL_LIMIT,
   ORGANIZATION_ROLES,
+  mayRemoveMember,
   mayChangeRole,
   wouldLeaveNoOwner,
   type AuthorizationActor,
@@ -8,12 +10,13 @@ import {
   type OrganizationRole,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { formatDateTime } from '../../lib/format';
 import { useNow } from '../../lib/use-now';
 import { AgentBadge } from '../../ui/AgentBadge';
 import { AGENT_LABELS, type AgentKind } from '../../ui/agents';
+import { Button } from '../../ui/Button';
 import { Icon } from '../../ui/Icon';
 import { Pill } from '../../ui/Pill';
 import { authKeys, meQuery } from '../auth/queries';
@@ -31,6 +34,7 @@ import { FieldMessage } from '../project-settings/layout';
 import { adminMemberKeys, adminMembersApi } from './api';
 import { MemberAvatar } from './MemberAvatar';
 import { memberName, sinceLabel } from './member-table-model';
+import { RemoveMemberDialog } from './RemoveMemberDialog';
 
 /**
  * One member for administrators: profile, role and teams, projects and
@@ -98,6 +102,10 @@ function MemberDetailView({
     queryFn: ({ signal }) => adminMembersApi.teams(organizationId, signal),
   });
   const [role, setRole] = useState<OrganizationRole | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const navigate = useNavigate();
+  const { data: me } = useQuery(meQuery());
+  const self = me?.id === member.userId;
   const [notice, setNotice] = useState('');
   const refresh = () =>
     Promise.all([
@@ -124,8 +132,12 @@ function MemberDetailView({
     },
     onSettled: refresh,
   });
-  const ownerCount = (members.data ?? []).filter((person) => person.role === 'owner').length;
+  // A deactivated owner keeps the role but cannot keep the organization owned.
+  const ownerCount = (members.data ?? []).filter(
+    (person) => person.role === 'owner' && !person.disabled,
+  ).length;
   const locked = members.data !== undefined && wouldLeaveNoOwner(ownerCount, member.role, null);
+  const canRemove = !member.disabled && !locked && mayRemoveMember(actor, member.role);
   const roles = ORGANIZATION_ROLES.filter(
     (option) => option !== member.role && mayChangeRole(actor, member.role, option),
   );
@@ -349,13 +361,62 @@ function MemberDetailView({
           </a>
         </Panel>
         <Panel title="Remove from organization">
-          <p className="m-0 text-ink-2">
-            Removing a member is not available yet. To end their access, deprovision the account in
-            your identity provider: SCIM disables it, ends its sessions and revokes its tokens.
-          </p>
+          {member.disabled ? (
+            <p className="m-0 text-ink-2">
+              {member.scim
+                ? 'This account is deactivated. Your identity provider (SCIM) can reactivate it.'
+                : 'This account is deactivated. It cannot be reactivated yet.'}
+            </p>
+          ) : (
+            <>
+              <p className="m-0 text-ink-2">
+                Deactivates the account: they can no longer sign in. Their running sessions stop and
+                the projects they own move to you. Sessions, projects and personal agent accounts
+                are kept.
+              </p>
+              {canRemove ? (
+                <Button
+                  variant="destructive"
+                  touchTarget
+                  className="self-start"
+                  onClick={() => {
+                    setRemoving(true);
+                  }}
+                >
+                  {self ? 'Leave organization' : 'Remove from organization'}
+                </Button>
+              ) : (
+                <p className="m-0 text-meta text-ink-3">
+                  {locked
+                    ? 'Assign another owner first. The organization must have at least one owner.'
+                    : 'Only an owner or an instance administrator can remove an owner.'}
+                </p>
+              )}
+            </>
+          )}
         </Panel>
       </div>
 
+      <RemoveMemberDialog
+        organizationId={organizationId}
+        member={removing ? member : null}
+        self={self}
+        // The list is capped: when it may be partial, the dialog says projects move without listing them.
+        ownedProjects={
+          detail.projects.length >= MEMBER_DETAIL_LIMIT
+            ? undefined
+            : detail.projects
+                .filter((project) => project.relation === 'owner')
+                .map((project) => project.name)
+        }
+        onClose={() => {
+          setRemoving(false);
+        }}
+        onRemoved={() => {
+          setRemoving(false);
+          if (!self) void navigate({ to: '/settings/organization/members' });
+        }}
+      />
       <p role="status" className="sr-only">
         {notice}
       </p>

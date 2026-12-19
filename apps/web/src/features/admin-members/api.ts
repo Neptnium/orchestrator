@@ -5,6 +5,7 @@ import {
   organizationMembersPath,
   organizationTeamsPath,
   PolicySettingsSchema,
+  RemoveMemberResultSchema,
   TeamListSchema,
 } from '@app/protocol';
 import { apiJson, apiVoid } from '../../lib/http';
@@ -71,6 +72,8 @@ export const adminMembersApi = {
       undefined,
       signal,
     ),
+  remove: (organizationId: string, userId: string) =>
+    apiJson('DELETE', organizationMembersPath(organizationId, userId), RemoveMemberResultSchema),
   addToTeam: (organizationId: string, teamId: string, userId: string) =>
     apiVoid('PUT', `${organizationTeamsPath(organizationId)}/${teamId}/members/${userId}`),
   removeFromTeam: (organizationId: string, teamId: string, userId: string) =>

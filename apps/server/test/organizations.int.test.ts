@@ -167,7 +167,6 @@ it('keeps the registered Nest routes and authorization table in sync', () => {
 });
 
 it('discovers and renames the deployment organization and retires its lifecycle routes', async () => {
-  const account = await owner.json<Me>('GET', '/api/auth/me');
   const path = `/api/organizations/${defaultOrg}`;
   expect(await owner.json<OrganizationSummary[]>('GET', '/api/organizations')).toMatchObject([
     { id: defaultOrg, role: 'owner' },
@@ -187,7 +186,7 @@ it('discovers and renames the deployment organization and retires its lifecycle 
     ['PUT', '/api/auth/me/organization', { organizationId: defaultOrg }],
     ['DELETE', path, undefined],
     ['POST', `${path}/leave`, {}],
-    ['DELETE', `${path}/members/${account.id}`, undefined],
+    // DELETE members/:userId is back as account deactivation (member-removal.int.test.ts).
   ] as const) {
     expect((await owner.request(method, route, body)).status, `${method} ${route}`).toBe(404);
   }
