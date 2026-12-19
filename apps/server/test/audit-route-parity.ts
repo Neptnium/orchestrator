@@ -2,6 +2,7 @@ import { TeamsService } from '../src/teams/teams.service.js';
 import { ResourceRequestsService } from '../src/sandboxes/resource-requests.service.js';
 import { AdminSandboxesController } from '../src/sandboxes/admin-sandboxes.controller.js';
 import { AdminSandboxesService } from '../src/sandboxes/admin-sandboxes.service.js';
+import { MemoryService } from '../src/memory/memory.service.js';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { ModulesContainer } from '@nestjs/core';
@@ -361,6 +362,24 @@ const delegated = new Map<string, AuditDelegate>([
   [
     'PUT /api/sessions/:id/agent-account',
     delegate('sessions', 'selectAccount', SessionsService.prototype),
+  ],
+  ['POST /api/projects/:id/memory', delegate('memory', 'create', MemoryService.prototype)],
+  [
+    'PATCH /api/projects/:id/memory/:entryId',
+    delegate('memory', 'update', MemoryService.prototype),
+  ],
+  [
+    'DELETE /api/projects/:id/memory/:entryId',
+    delegate('memory', 'remove', MemoryService.prototype),
+  ],
+  ['PUT /api/projects/:id/memory/settings', delegate('memory', 'setMode', MemoryService.prototype)],
+  [
+    'PUT /api/organizations/:id/memory/policy',
+    delegate('memory', 'setPolicy', MemoryService.prototype),
+  ],
+  [
+    'POST /api/runner/sessions/:sessionId/memory',
+    delegate('memory', 'runnerRequest', MemoryService.prototype),
   ],
 ]);
 

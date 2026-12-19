@@ -1,6 +1,7 @@
 import {
   ACCOUNT_DATA_SETTINGS_PATH,
   ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+  MEMORY_SETTINGS_PAGE_PATH,
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   AGENT_INSTRUCTIONS_SETTINGS_PAGE_PATH,
   AUDIT_LOG_SETTINGS_PAGE_PATH,
@@ -175,6 +176,19 @@ export function useSettingsSections() {
         ],
       });
     }
+  }
+  // Members reach their projects' memory from each project's settings (Memory tab).
+  if (
+    current != null &&
+    access('members.manage') === null &&
+    access('project.memory.read') === null
+  ) {
+    organization.push({
+      path: MEMORY_SETTINGS_PAGE_PATH,
+      label: 'Memory',
+      icon: 'pin',
+      rows: ['Organization policy', 'Proposals to review', 'Search memory'],
+    });
   }
   if (actionReason(instance, 'source_control.read') === null) {
     organization.push({

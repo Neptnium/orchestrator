@@ -157,6 +157,7 @@ export default defineConfig({
           { text: 'Reviews', link: '/use.html#reviews' },
           { text: 'Automations', link: '/use.html#automations' },
           { text: 'Orchestrator', link: '/docs/orchestrator.html' },
+          { text: 'Project memory', link: '/docs/memory.html' },
           { text: 'Issue trackers', link: '/docs/issue-trackers.html' },
           { text: 'Chat notifications', link: '/docs/chat-notifications.html' },
         ],

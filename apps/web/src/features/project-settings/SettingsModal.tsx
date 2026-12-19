@@ -15,6 +15,7 @@ import { Spinner } from '../../ui/Spinner';
 import { useDismiss } from '../../ui/use-dismiss';
 import { useFocusReturn } from '../../ui/use-focus-return';
 import { ChatSettings } from '../notifications/ChatSettings';
+import { ProjectMemoryTab } from '../memory/ProjectMemoryTab';
 import { TabScroll } from './layout';
 import { projectQuery, useProjectAccess } from '../projects/queries';
 import { ProjectAvatar } from '../projects/ProjectAvatar';
@@ -41,6 +42,7 @@ const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
   environment: <Icon name="key" />,
   mcp: <Icon name="wrench" />,
   cues: <Icon name="cue" />,
+  memory: <Icon name="pin" />,
   notifications: <Icon name="bell" />,
   'issue-tracker': <Icon name="list" />,
   webhooks: <Icon name="globe" />,
@@ -49,6 +51,7 @@ const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
 /** Tabs whose underlying data has a separate read permission. */
 const INTEGRATION_PERMISSIONS: Partial<Record<SettingsTab, AuthorizationAction>> = {
   environment: 'project.environment.read',
+  memory: 'project.memory.read',
   notifications: 'project.integration.read',
   'issue-tracker': 'project.integration.read',
   webhooks: 'project.webhooks.read',
@@ -114,7 +117,8 @@ export function SettingsModal({
     return action === undefined ? null : access(action);
   };
   const editReason =
-    tab === 'environment'
+    // These tabs gate their body on their own read permission and their edits inside.
+    tab === 'environment' || tab === 'memory'
       ? integrationReason(tab)
       : ((tab === null ? null : integrationReason(tab)) ?? access('project.settings.edit'));
 
@@ -363,6 +367,12 @@ function TabContent({ tab, project }: TabContentProps) {
       return <McpTab key={project.id} project={project} />;
     case 'cues':
       return <CuesTab project={project} />;
+    case 'memory':
+      return (
+        <TabScroll>
+          <ProjectMemoryTab projectId={project.id} />
+        </TabScroll>
+      );
     case 'notifications':
       return (
         <TabScroll>
