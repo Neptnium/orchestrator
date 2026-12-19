@@ -7,7 +7,7 @@ import {
   type SessionDetail,
 } from '@app/protocol';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { typeInto, waitFor } from '../../../../test/app';
 import { button, cleanup, click, render } from '../../../../test/dom';
@@ -60,6 +60,16 @@ function clientOf(container: HTMLElement): QueryClient {
 
 const session: SessionDetail = { ...mergeSession, mergeRequests: [] };
 
+/** The confirming button of the merge dialog. */
+function confirmButton(): HTMLButtonElement | null {
+  const dialog = document.querySelector('[role="dialog"]');
+  return (
+    [...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find(
+      (candidate) => candidate.textContent.trim() !== 'Cancel',
+    ) ?? null
+  );
+}
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -78,6 +88,7 @@ describe('MergeControl', () => {
       return found.disabled ? null : found;
     });
     click(merge);
+    click(await waitFor(() => confirmButton()));
     await waitFor(() =>
       fetch.mock.calls.some(([, init]) => init?.method === 'POST') ? true : null,
     );
@@ -196,6 +207,89 @@ describe('MergeControl', () => {
     expect(container.textContent).toContain('2 of 2 approvals');
   });
 
+  it('asks to confirm the method, the target branch and that a merge cannot be undone', async () => {
+    const fetch = stubFetch(mergeOptions.writer, {
+      '/pull-request/merge': { merged: true, sha: 'c'.repeat(40) },
+    });
+    show(<MergeControl session={session} pullRequest={mergeablePullRequest} />);
+    const merge = await waitFor(() => {
+      const found = button('Squash and merge: PR #95');
+      return found.disabled ? null : found;
+    });
+    click(merge);
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
+    expect(dialog.textContent).toContain('Squash and merge PR #95?');
+    expect(dialog.textContent).toContain(
+      `into ${mergeablePullRequest.base.ref}. This cannot be undone.`,
+    );
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    click(button('Cancel'));
+    await waitFor(() => (document.querySelector('[role="dialog"]') === null ? true : null));
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
+  it('asks again when a new commit arrives while the confirmation is open', async () => {
+    const fetch = stubFetch(mergeOptions.writer, {
+      '/pull-request/merge': { merged: true, sha: 'c'.repeat(40) },
+    });
+    const { container, rerender } = show(
+      <MergeControl session={session} pullRequest={mergeablePullRequest} />,
+    );
+    click(
+      await waitFor(() => {
+        const found = button('Squash and merge: PR #95');
+        return found.disabled ? null : found;
+      }),
+    );
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
+    expect(dialog.textContent).toContain(mergeablePullRequest.head.sha.slice(0, 7));
+    const pushed = PullRequestDetailSchema.parse({
+      ...mergeablePullRequest,
+      head: { ...mergeablePullRequest.head, sha: 'd'.repeat(40) },
+    });
+    rerender(
+      <QueryClientProvider client={clientOf(container)}>
+        <MergeControl session={session} pullRequest={pushed} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => (document.querySelector('[role="dialog"]') === null ? true : null));
+    expect(container.textContent).toContain('PR #95 changed while you were confirming');
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+
+    click(button('Squash and merge: PR #95'));
+    expect((await waitFor(() => document.querySelector('[role="dialog"]'))).textContent).toContain(
+      'ddddddd',
+    );
+    click(await waitFor(() => confirmButton()));
+    await waitFor(() =>
+      fetch.mock.calls.some(([, init]) => init?.method === 'POST') ? true : null,
+    );
+    const post = fetch.mock.calls.find(([, init]) => init?.method === 'POST');
+    expect(JSON.parse(post?.[1]?.body as string) as unknown).toMatchObject({
+      expectedHeadSha: 'd'.repeat(40),
+    });
+  });
+
+  it('explains why the method menu is unavailable when the repository allows one method', async () => {
+    stubFetch(mergeOptions['squash-only']);
+    show(<MergeControl session={session} pullRequest={mergeablePullRequest} />);
+    const chevron = await waitFor(() => {
+      const found = button('Merge method for PR #95');
+      return found.getAttribute('aria-disabled') === 'true' ? found : null;
+    });
+    act(() => {
+      chevron.focus();
+    });
+    await waitFor(() =>
+      document.querySelector('[role="tooltip"]')?.textContent ===
+      'This repository allows only squash merges.'
+        ? true
+        : null,
+    );
+    click(chevron);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
   it('is disabled with the reason while the pull request cannot merge', async () => {
     stubFetch(mergeOptions.writer);
     const failing: PullRequestDetail = pullRequestVariants['checks-failing'];
@@ -224,6 +318,7 @@ describe('MergeControl', () => {
       return found.disabled ? null : found;
     });
     click(merge);
+    click(await waitFor(() => confirmButton()));
     const alert = await waitFor(() => document.querySelector('[role="alert"]'));
     expect(alert.textContent).toContain('New commits were pushed');
   });

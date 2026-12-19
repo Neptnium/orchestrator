@@ -23,6 +23,8 @@ import type { ReviewVerdict } from './reviews.js';
  *   product.
  * - `merge_requested`: someone asked the people who can merge to merge a
  *   session's pull request (each of them gets one).
+ * - `merge_request_declined`, `merge_request_merged`: the person who asked
+ *   for a merge learns the decision (the reason of a decline included).
  */
 export const NOTIFICATION_TYPES = [
   'needs_input',
@@ -38,6 +40,8 @@ export const NOTIFICATION_TYPES = [
   'merge_requested',
   'usage_forecast',
   'usage_spike',
+  'merge_request_declined',
+  'merge_request_merged',
 ] as const;
 
 /** Schema of a notification type. */
@@ -64,6 +68,8 @@ export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTon
   merge_requested: 'attention',
   usage_forecast: 'attention',
   usage_spike: 'attention',
+  merge_request_declined: 'attention',
+  merge_request_merged: 'success',
 };
 
 /** Longest notification title, in characters. */
@@ -211,6 +217,24 @@ export type NotificationSubject =
       requester: string;
     }
   | {
+      /** The person's merge request was declined. */
+      type: 'merge_request_declined';
+      /** Number of the pull request. */
+      pullRequestNumber: number;
+      /** Who declined it. */
+      decider: string;
+      /** Their reason. */
+      reason: string;
+    }
+  | {
+      /** The person's merge request was approved and the pull request merged. */
+      type: 'merge_request_merged';
+      /** Number of the pull request. */
+      pullRequestNumber: number;
+      /** Who approved or merged it; null for the agent's merge. */
+      decider: string | null;
+    }
+  | {
       /** A daily or monthly usage limit reached its warning threshold. */
       type: 'budget_threshold';
       /** Organization, project, member or agent account limit. */
@@ -313,6 +337,18 @@ export function notificationText(subject: NotificationSubject): {
       return text(
         `Merge requested for PR #${String(subject.pullRequestNumber)}`,
         `${subject.requester} asked to merge this pull request.`,
+      );
+    case 'merge_request_declined':
+      return text(
+        `Merge request declined for PR #${String(subject.pullRequestNumber)}`,
+        `${subject.decider} declined it: ${subject.reason}`,
+      );
+    case 'merge_request_merged':
+      return text(
+        `PR #${String(subject.pullRequestNumber)} merged`,
+        subject.decider === null
+          ? 'Your merge request was merged.'
+          : `${subject.decider} approved your merge request.`,
       );
     case 'budget_threshold':
       return subject.window === 'day'

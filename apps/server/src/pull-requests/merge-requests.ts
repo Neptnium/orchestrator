@@ -1,7 +1,8 @@
 import type { MergeRequest } from '@app/protocol';
 import { sql, type Selectable } from 'kysely';
-import type { Db, DbOrTx } from '../db/database.js';
+import type { Db, DbOrTx, Tx } from '../db/database.js';
 import type { PullRequestMergeRequestsTable } from '../db/schema.js';
+import type { NotificationsService } from '../notifications/notifications.service.js';
 
 /*
  * Merge request rows: the timeline cards and their expiry. Kept apart from
@@ -42,6 +43,83 @@ const MAX_LISTED_REQUESTS = 50;
 export const personName = (column: string) =>
   sql<string>`(select coalesce(users.display_name, split_part(users.email, '@', 1))
     from users where users.id = ${sql.ref(column)})`;
+
+/** A decision the person who asked for a merge is told of. */
+export interface RequesterDecision {
+  /** Declined by someone who can merge, or merged. */
+  state: 'declined' | 'merged';
+  /** The decline's reason; null for a merge. */
+  reason: string | null;
+  /** Who decided, or null when unknown (the host merged it, or the agent). */
+  deciderId: string | null;
+}
+
+/**
+ * Tells the person who asked for a merge what was decided, once per request.
+ *
+ * @remarks
+ * The agent's requests are answered through its merge tool and the
+ * timeline: nobody is notified. Raised in the caller's transaction, keyed by
+ * the request, so a settlement and a sync that both see the decision
+ * notify once. The caller holds the session row first (the sync's lock
+ * order), since raising reads it.
+ *
+ * @param notifications - The notification centre.
+ * @param tx - The transaction that settles the request.
+ * @param request - The settled request.
+ * @param decision - What was decided, by whom.
+ * @returns The recipient to signal after commit, or null when nobody was notified.
+ */
+export async function notifyRequester(
+  notifications: NotificationsService,
+  tx: Tx,
+  request: Pick<
+    MergeRequestRow,
+    'id' | 'session_id' | 'origin' | 'requester_id' | 'pull_request_number'
+  >,
+  decision: RequesterDecision,
+): Promise<string | null> {
+  if (request.origin !== 'person' || request.requester_id === null) return null;
+  const decider = decision.deciderId === null ? null : await nameOf(tx, decision.deciderId);
+  const raised = await notifications.raise(
+    {
+      sessionId: request.session_id,
+      recipientId: request.requester_id,
+      dedupeKey: request.id,
+      subject:
+        decision.state === 'declined'
+          ? {
+              type: 'merge_request_declined',
+              pullRequestNumber: request.pull_request_number,
+              decider: decider ?? 'Someone',
+              reason: decision.reason ?? '',
+            }
+          : {
+              type: 'merge_request_merged',
+              pullRequestNumber: request.pull_request_number,
+              decider,
+            },
+    },
+    tx,
+  );
+  return raised === null ? null : request.requester_id;
+}
+
+/**
+ * The display name of an account, as notifications show it.
+ *
+ * @param db - Connection or transaction.
+ * @param userId - The account.
+ * @returns Its display name, else the local part of its email; null when gone.
+ */
+async function nameOf(db: DbOrTx, userId: string): Promise<string | null> {
+  const row = await db
+    .selectFrom('users')
+    .select(sql<string>`coalesce(display_name, split_part(email, '@', 1))`.as('name'))
+    .where('id', '=', userId)
+    .executeTakeFirst();
+  return row?.name ?? null;
+}
 
 /**
  * Maps a stored merge request to its timeline card.
@@ -97,26 +175,59 @@ export async function listMergeRequests(db: DbOrTx, sessionId: string): Promise<
  * pull request: another pull request is linked, its head moved, or it is no
  * longer open. A request an approval is merging now is left alone; the
  * approval reconciles it when it ends ({@link reconcileMergeRequests}).
+ * A request for the exact head that merged was granted, whoever merged it
+ * (the host's page, or a merge this sync saw before it settled): it is
+ * marked merged and its requester told ({@link notifyRequester}).
  *
  * @remarks
  * Called by the pull request sync in the transaction that stores the new
- * copy, after it took the `pull_requests` row: the same lock order as
- * every other writer of both tables.
+ * copy, after it took the session row, then the `pull_requests` row: the
+ * same lock order as every other writer of these tables.
  *
  * @param db - The caller's transaction.
  * @param sessionId - Session.
  * @param pullRequest - The number, head and state of its pull request now.
- * @returns True when a request expired (the caller publishes `session.changed`).
+ * @param notifications - The notification centre, to tell a requester of a merge.
+ * @param notified - Receives the people notified, for the caller to signal after commit.
+ * @returns True when a request was settled (the caller publishes `session.changed`).
  */
 export async function expireMergeRequests(
-  db: DbOrTx,
+  db: Tx,
   sessionId: string,
   pullRequest: {
     number: number | null;
     headSha: string | null;
     state: 'open' | 'closed' | 'merged' | null;
   },
+  notifications: NotificationsService,
+  notified: string[],
 ): Promise<boolean> {
+  const settled: string[] = [];
+  if (
+    pullRequest.state === 'merged' &&
+    pullRequest.number !== null &&
+    pullRequest.headSha !== null
+  ) {
+    const merged = await db
+      .updateTable('pull_request_merge_requests')
+      .set({ state: 'merged', message: null, decided_at: sql<Date>`clock_timestamp()` })
+      .where('session_id', '=', sessionId)
+      .where('state', '=', 'pending')
+      .where(unclaimed())
+      .where('pull_request_number', '=', pullRequest.number)
+      .where('head_sha', '=', pullRequest.headSha)
+      .returning(['id', 'session_id', 'origin', 'requester_id', 'pull_request_number'])
+      .execute();
+    for (const request of merged) {
+      settled.push(request.id);
+      const recipient = await notifyRequester(notifications, db, request, {
+        state: 'merged',
+        reason: null,
+        deciderId: null,
+      });
+      if (recipient !== null) notified.push(recipient);
+    }
+  }
   const open =
     pullRequest.state === 'open' && pullRequest.headSha !== null && pullRequest.number !== null;
   const number = pullRequest.number ?? 0;
@@ -142,14 +253,9 @@ export async function expireMergeRequests(
     );
   }
   const expired = await query.returning('id').execute();
-  if (expired.length > 0) {
-    await readNotifications(
-      db,
-      sessionId,
-      expired.map(({ id }) => id),
-    );
-  }
-  return expired.length > 0;
+  settled.push(...expired.map(({ id }) => id));
+  if (settled.length > 0) await readNotifications(db, sessionId, settled);
+  return settled.length > 0;
 }
 
 /**
@@ -159,23 +265,55 @@ export async function expireMergeRequests(
  *
  * @param db - Connection.
  * @param sessionId - Session.
- * @returns True when a request expired.
+ * @param notifications - The notification centre, to tell a requester of a merge.
+ * @param notified - Receives the people notified, for the caller to signal after commit.
+ * @returns True when a request was settled.
  */
-export async function reconcileMergeRequests(db: Db, sessionId: string): Promise<boolean> {
+export async function reconcileMergeRequests(
+  db: Db,
+  sessionId: string,
+  notifications: NotificationsService,
+  notified: string[],
+): Promise<boolean> {
   return db.transaction().execute(async (tx) => {
-    // The sync's lock order: the pull request row, then the requests.
+    // The sync's lock order: the session, the pull request row, then the requests.
+    await lockSession(tx, sessionId);
     const stored = await tx
       .selectFrom('pull_requests')
       .select(['number', 'head_sha', 'host_state'])
       .where('session_id', '=', sessionId)
       .forNoKeyUpdate()
       .executeTakeFirst();
-    return expireMergeRequests(tx, sessionId, {
-      number: stored?.number ?? null,
-      headSha: stored?.head_sha ?? null,
-      state: stored?.host_state ?? null,
-    });
+    return expireMergeRequests(
+      tx,
+      sessionId,
+      {
+        number: stored?.number ?? null,
+        headSha: stored?.head_sha ?? null,
+        state: stored?.host_state ?? null,
+      },
+      notifications,
+      notified,
+    );
   });
+}
+
+/**
+ * Takes a session's row first in a transaction that settles its merge
+ * requests: the pull request sync locks the session, then its pull request,
+ * then the requests, and a notification reads the session. Any other order
+ * can deadlock with a sync.
+ *
+ * @param tx - The settling transaction.
+ * @param sessionId - Session.
+ */
+export async function lockSession(tx: Tx, sessionId: string): Promise<void> {
+  await tx
+    .selectFrom('sessions')
+    .select('id')
+    .where('id', '=', sessionId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
 }
 
 /**

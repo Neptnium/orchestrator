@@ -1046,12 +1046,21 @@ export class PullRequestSyncService {
         .where('session_id', '=', session.id)
         .execute();
       // A merge request is for one head of an open pull request.
-      const expired = await expireMergeRequests(tx, session.id, {
-        number,
-        headSha: copy.head_sha,
-        state: snapshot.pull.state,
-      });
+      // A request for the head that merged is granted: its requester is told.
+      const notified: string[] = [];
+      const expired = await expireMergeRequests(
+        tx,
+        session.id,
+        { number, headSha: copy.head_sha, state: snapshot.pull.state },
+        this.notifications,
+        notified,
+      );
       if (expired) outcome.changed = true;
+      for (const userId of notified) {
+        outcome.afterCommit.push(() => {
+          this.notifications.signal(userId);
+        });
+      }
     }
     if (superseded) {
       patch.review_change_pending = row.review_change_pending || changes.length > 0;

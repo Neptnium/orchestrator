@@ -20,6 +20,8 @@ import { Icon } from '../../../ui/Icon';
 import { Menu } from '../../../ui/Menu';
 import { Modal } from '../../../ui/Modal';
 import { Textarea } from '../../../ui/Textarea';
+import { Tooltip } from '../../../ui/Tooltip';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { infoKeys } from '../panels/info/queries';
 import { sessionKeys } from '../queries';
 import { mergeOptionsQuery, mergePullRequest, requestMerge } from './api';
@@ -76,6 +78,7 @@ export function MergeControl({ session, pullRequest }: MergeControlProps) {
       pullRequest={pullRequest}
       methods={methods.length === 0 ? [defaultMethod] : methods}
       defaultMethod={methods.includes(defaultMethod) ? defaultMethod : (methods[0] ?? 'squash')}
+      methodsKnown={options.data?.methods != null}
       blocked={blocked}
       loading={options.isPending}
       approvals={approvals.line}
@@ -114,6 +117,7 @@ function MergeButton({
   session,
   pullRequest,
   methods,
+  methodsKnown,
   defaultMethod,
   blocked,
   loading,
@@ -122,26 +126,33 @@ function MergeButton({
   session: SessionDetail;
   pullRequest: PullRequestDetail;
   methods: readonly MergeMethod[];
+  methodsKnown: boolean;
   defaultMethod: MergeMethod;
   blocked: string | null;
   loading: boolean;
   approvals: string | null;
 }) {
   const [chosen, setChosen] = useState<MergeMethod | null>(null);
+  // What the open confirmation shows, and so what its merge sends.
+  const [confirming, setConfirming] = useState<MergeTarget | null>(null);
   const method = chosen !== null && methods.includes(chosen) ? chosen : defaultMethod;
   const reasonId = useId();
   const refresh = useRefresh(session.id);
   const merge = useMutation({
-    mutationFn: () =>
+    mutationFn: (target: MergeTarget) =>
       mergePullRequest(session.id, {
-        method,
-        expectedHeadSha: pullRequest.head.sha,
-        pullRequestNumber: pullRequest.number,
+        method: target.method,
+        expectedHeadSha: target.headSha,
+        pullRequestNumber: target.number,
       }),
     onSettled: refresh,
   });
   const ready = blocked === null && !loading;
   const label = MERGE_METHOD_LABELS[method];
+  const current = mergeTarget(pullRequest, method);
+  // The pull request or the method moved under the open confirmation: what
+  // it shows is no longer what would merge, so it closes and asks again.
+  const stale = confirming !== null && !merge.isPending && !sameTarget(confirming, current);
   return (
     <div className="flex min-w-0 flex-col gap-1 self-stretch">
       <div className="flex w-full items-stretch" role="group" aria-label="Merge">
@@ -155,7 +166,9 @@ function MergeButton({
           title={blocked ?? undefined}
           disabled={!ready || merge.isPending}
           onClick={() => {
-            merge.mutate();
+            // A merge cannot be undone: say what it does first.
+            merge.reset();
+            setConfirming(current);
           }}
           className={cx(
             'min-w-0 flex-1! rounded-r-none disabled:text-ink-3',
@@ -164,30 +177,52 @@ function MergeButton({
         >
           <span className="truncate">{merge.isPending ? 'Merging…' : label}</span>
         </Button>
-        <Menu
-          label="Merge method"
-          placement="bottom-end"
-          value={method}
-          items={methods.map((value) => ({ value, label: MERGE_METHOD_LABELS[value] }))}
-          onSelect={setChosen}
-          className="w-56 max-w-[calc(100vw-2rem)]"
-          renderTrigger={(props) => (
-            <Button
-              {...props}
-              variant={ready ? 'primary' : 'secondary'}
-              size="sm"
-              touchTarget
-              aria-label={`Merge method for PR #${String(pullRequest.number)}`}
-              disabled={merge.isPending || methods.length < 2}
-              className={cx(
-                'w-control-sm rounded-l-none border-l px-0',
-                ready ? '[--raised:var(--color-success)] border-l-on-light/25' : 'border-l-line',
-              )}
-            >
-              <Icon name="chevron-down" size={14} />
-            </Button>
-          )}
-        />
+        {methods.length < 2 ? (
+          // One method: no menu, and the reason on hover and focus.
+          <Tooltip content={singleMethodReason(methods[0] ?? defaultMethod, methodsKnown)}>
+            {(props) => (
+              <Button
+                {...props}
+                variant={ready ? 'primary' : 'secondary'}
+                size="sm"
+                touchTarget
+                aria-label={`Merge method for PR #${String(pullRequest.number)}`}
+                aria-disabled="true"
+                className={cx(
+                  'w-control-sm cursor-default rounded-l-none border-l px-0 text-ink-3',
+                  ready ? '[--raised:var(--color-success)] border-l-on-light/25' : 'border-l-line',
+                )}
+              >
+                <Icon name="chevron-down" size={14} />
+              </Button>
+            )}
+          </Tooltip>
+        ) : (
+          <Menu
+            label="Merge method"
+            placement="bottom-end"
+            value={method}
+            items={methods.map((value) => ({ value, label: MERGE_METHOD_LABELS[value] }))}
+            onSelect={setChosen}
+            className="w-56 max-w-[calc(100vw-2rem)]"
+            renderTrigger={(props) => (
+              <Button
+                {...props}
+                variant={ready ? 'primary' : 'secondary'}
+                size="sm"
+                touchTarget
+                aria-label={`Merge method for PR #${String(pullRequest.number)}`}
+                disabled={merge.isPending}
+                className={cx(
+                  'w-control-sm rounded-l-none border-l px-0',
+                  ready ? '[--raised:var(--color-success)] border-l-on-light/25' : 'border-l-line',
+                )}
+              >
+                <Icon name="chevron-down" size={14} />
+              </Button>
+            )}
+          />
+        )}
       </div>
       {approvals !== null && (
         <p className="m-0 flex items-center gap-1.5 text-secondary text-ink-2">
@@ -200,13 +235,102 @@ function MergeButton({
           {blocked}
         </p>
       )}
-      {merge.isError && (
+      {stale && (
+        <p role="status" className={NOTE}>
+          PR #{String(confirming.number)} changed while you were confirming: it is now at{' '}
+          {current.headSha.slice(0, 7)} into {current.baseRef}. Merge again to confirm it.
+        </p>
+      )}
+      {merge.isError && confirming === null && (
         <p role="alert" className="m-0 text-secondary text-red">
           {errorMessage(merge.error)}
         </p>
       )}
+      {confirming !== null && (
+        <ConfirmDialog
+          open={!stale}
+          title={`${MERGE_METHOD_LABELS[confirming.method]} PR #${String(confirming.number)}?`}
+          description={`${MERGE_METHOD_LABELS[confirming.method]} merges ${confirming.headRef} at ${confirming.headSha.slice(0, 7)} into ${confirming.baseRef}. This cannot be undone.`}
+          confirmLabel={MERGE_METHOD_LABELS[confirming.method]}
+          pendingLabel="Merging…"
+          pending={merge.isPending}
+          error={merge.isError ? merge.error : null}
+          onClose={() => {
+            setConfirming(null);
+          }}
+          onConfirm={() => {
+            merge.mutate(confirming, {
+              onSuccess: () => {
+                setConfirming(null);
+              },
+            });
+          }}
+        />
+      )}
     </div>
   );
+}
+
+/** What a merge confirmation names: the pull request, its head and base, the method. */
+interface MergeTarget {
+  number: number;
+  headRef: string;
+  headSha: string;
+  baseRef: string;
+  method: MergeMethod;
+}
+
+/**
+ * What merging the pull request now would do.
+ *
+ * @param pullRequest - The pull request as the viewer sees it.
+ * @param method - The chosen method.
+ * @returns The target a confirmation shows and sends.
+ */
+function mergeTarget(pullRequest: PullRequestDetail, method: MergeMethod): MergeTarget {
+  return {
+    number: pullRequest.number,
+    headRef: pullRequest.head.ref,
+    headSha: pullRequest.head.sha,
+    baseRef: pullRequest.base.ref,
+    method,
+  };
+}
+
+/**
+ * Whether two merge targets would merge the same thing the same way.
+ *
+ * @param a - One target.
+ * @param b - The other.
+ * @returns True when every field matches.
+ */
+function sameTarget(a: MergeTarget, b: MergeTarget): boolean {
+  return (
+    a.number === b.number &&
+    a.headRef === b.headRef &&
+    a.headSha === b.headSha &&
+    a.baseRef === b.baseRef &&
+    a.method === b.method
+  );
+}
+
+/**
+ * Why the merge method menu offers no choice.
+ *
+ * @param method - The one method offered.
+ * @param known - Whether the git host said which methods the repository allows.
+ * @returns The tooltip of the method chevron.
+ */
+function singleMethodReason(method: MergeMethod, known: boolean): string {
+  if (!known) {
+    return "The git host did not say which merge methods this repository allows: the project's default is used.";
+  }
+  const names: Readonly<Record<MergeMethod, string>> = {
+    squash: 'squash merges',
+    merge: 'merge commits',
+    rebase: 'rebase merges',
+  };
+  return `This repository allows only ${names[method]}.`;
 }
 
 /**

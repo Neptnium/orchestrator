@@ -59,6 +59,8 @@ import {
   type MergeRequestRow,
   MERGE_CLAIM_SECONDS,
   personName,
+  lockSession,
+  notifyRequester,
   readNotifications,
   reconcileMergeRequests,
   requestView,
@@ -615,8 +617,18 @@ export class MergeService {
     const actor = userActor(user);
     if (decision.decision === 'decline') {
       const reason = secrets.redact(decision.reason);
+      const notified: string[] = [];
       await this.db.transaction().execute(async (tx) => {
-        const updated = await this.settle(tx, row, 'declined', reason, user.id);
+        await lockSession(tx, sessionId);
+        const updated = await this.settle(
+          tx,
+          row,
+          'declined',
+          reason,
+          user.id,
+          undefined,
+          notified,
+        );
         if (!updated)
           throw new MergeFailure('request_closed', 'This merge request was already decided.');
         await this.audit.recordIn(tx, {
@@ -628,6 +640,7 @@ export class MergeService {
           metadata: { requestId, decision: 'decline', pullRequestNumber: row.pull_request_number },
         });
       });
+      for (const userId of notified) this.notifications.signal(userId);
       this.signal(sessionId);
       return this.view(sessionId, requestId);
     }
@@ -683,11 +696,17 @@ export class MergeService {
         .execute();
       // An expiry the sync skipped while the claim held (a closed pull request
       // is not synced again) is applied now.
-      if (await reconcileMergeRequests(this.db, sessionId)) this.signal(sessionId);
+      const reconciled: string[] = [];
+      if (await reconcileMergeRequests(this.db, sessionId, this.notifications, reconciled)) {
+        for (const userId of reconciled) this.notifications.signal(userId);
+        this.signal(sessionId);
+      }
       throw error;
     }
+    const notified: string[] = [];
     await this.db.transaction().execute(async (tx) => {
-      await this.settle(tx, row, 'merged', null, user.id, claim);
+      await lockSession(tx, sessionId);
+      await this.settle(tx, row, 'merged', null, user.id, claim, notified);
       await this.audit.recordIn(tx, {
         action: 'pull_request.merge_decide',
         actor,
@@ -702,6 +721,7 @@ export class MergeService {
         },
       });
     });
+    for (const userId of notified) this.notifications.signal(userId);
     await this.settleAfterMerge(sessionId, target.number, merged.headSha, user.id);
     return this.view(sessionId, requestId);
   }
@@ -1293,8 +1313,10 @@ export class MergeService {
     headSha: string,
     deciderId: string | null,
   ): Promise<void> {
+    const notified: string[] = [];
     await this.db.transaction().execute(async (tx) => {
-      // The sync's lock order: the pull request row first, then the requests.
+      // The sync's lock order: the session, the pull request row, then the requests.
+      await lockSession(tx, sessionId);
       await tx
         .selectFrom('pull_requests')
         .select('session_id')
@@ -1319,10 +1341,13 @@ export class MergeService {
               ? 'The pull request was merged at another commit.'
               : 'The session now follows another pull request.',
           same ? deciderId : null,
+          undefined,
+          notified,
         );
       }
       await this.pullRequests.requestSync(tx, [sessionId]);
     });
+    for (const userId of notified) this.notifications.signal(userId);
     this.signal(sessionId);
   }
 
@@ -1336,6 +1361,10 @@ export class MergeService {
    * @param deciderId - Who decided, or null.
    * @param claim - The approval's claim, when it settles its own request;
    *   absent, a request an approval is merging now is left alone.
+   * @param notified - Receives the person told of the decision (a person's
+   *   request declined or merged), for the caller to signal after commit.
+   *   A decline or a merge raises that notification, which reads the
+   *   session: the caller locks the session first ({@link lockSession}).
    * @returns False when it was no longer pending (or another approval merges it).
    */
   private async settle(
@@ -1345,6 +1374,7 @@ export class MergeService {
     message: string | null,
     deciderId: string | null,
     claim?: string,
+    notified?: string[],
   ): Promise<boolean> {
     const updated = await tx
       .updateTable('pull_request_merge_requests')
@@ -1359,10 +1389,21 @@ export class MergeService {
       .where('id', '=', row.id)
       .where('state', '=', 'pending')
       .where((eb) => (claim === undefined ? unclaimed() : eb('claim_id', '=', claim)))
-      .returning('id')
+      .returning(['id', 'origin', 'requester_id', 'pull_request_number'])
       .executeTakeFirst();
-    if (updated !== undefined) await readNotifications(tx, row.session_id, [row.id]);
-    return updated !== undefined;
+    if (updated === undefined) return false;
+    await readNotifications(tx, row.session_id, [row.id]);
+    // The person who asked learns the decision; the agent reads it from its tool.
+    if (state === 'declined' || state === 'merged') {
+      const recipient = await notifyRequester(
+        this.notifications,
+        tx,
+        { ...updated, session_id: row.session_id },
+        { state, reason: message, deciderId },
+      );
+      if (recipient !== null) notified?.push(recipient);
+    }
+    return true;
   }
 
   /**
