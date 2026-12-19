@@ -83,9 +83,7 @@ const GitHubIssueHintSchema = z.looseObject({
     name: z.string().max(200),
     owner: z.looseObject({ login: z.string().max(200) }),
   }),
-  issue: z
-    .looseObject({ number: z.int().positive(), id: z.int().positive() })
-    .optional(),
+  issue: z.looseObject({ number: z.int().positive(), id: z.int().positive() }).optional(),
   label: z.looseObject({ name: z.string().max(100) }).optional(),
 });
 
@@ -220,7 +218,11 @@ function toItem(row: TaskSyncItemRow): TaskSyncItem {
     error:
       row.error_code === null || row.error_at === null
         ? null
-        : { code: row.error_code, message: row.error_message ?? '', at: row.error_at.toISOString() },
+        : {
+            code: row.error_code,
+            message: row.error_message ?? '',
+            at: row.error_at.toISOString(),
+          },
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -681,13 +683,19 @@ export class TaskSyncService {
     let issues: LabeledTrackerIssue[];
     try {
       issues = await this.trackers.use(link.tracker, link.project, (client) =>
-        this.listLabeled(client, rule.label, AbortSignal.any([signal, AbortSignal.timeout(TRACKER_TIMEOUT_MS)])),
+        this.listLabeled(
+          client,
+          rule.label,
+          AbortSignal.any([signal, AbortSignal.timeout(TRACKER_TIMEOUT_MS)]),
+        ),
       );
     } catch (error) {
       await this.ruleError(rule.id, trackerProblem(error));
       return;
     }
-    const matched = issues.filter((issue) => taskSyncMatches(rule, issue)).slice(0, MAX_ISSUES_PER_POLL);
+    const matched = issues
+      .filter((issue) => taskSyncMatches(rule, issue))
+      .slice(0, MAX_ISSUES_PER_POLL);
     await this.db.transaction().execute(async (tx) => {
       for (const issue of matched) {
         const inserted = await tx
@@ -739,10 +747,7 @@ export class TaskSyncService {
 
   /** Launches the queued issues whose time came. */
   private async launchQueued(): Promise<void> {
-    const items = await this.lease(
-      (eb) => eb('task_sync_items.status', '=', 'queued'),
-      LEASE_MS,
-    );
+    const items = await this.lease((eb) => eb('task_sync_items.status', '=', 'queued'), LEASE_MS);
     for (const item of items) await this.launch(item);
   }
 
@@ -1008,9 +1013,7 @@ export class TaskSyncService {
               error_at: sql<Date>`now()`,
               attempts: item.attempts + 1,
               next_attempt_at: sql<Date>`now() + ${
-                failure.code === 'write_back_denied'
-                  ? FOLLOW_INTERVAL_MS
-                  : backoff(item.attempts)
+                failure.code === 'write_back_denied' ? FOLLOW_INTERVAL_MS : backoff(item.attempts)
               } * interval '1 millisecond'`,
             }),
         updated_at: sql<Date>`now()`,

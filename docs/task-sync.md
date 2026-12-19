@@ -76,14 +76,14 @@ request and status: **Queued**, **Working**, **Pull request open**,
 **Merged**, **Closed** or **Not started**. Errors show next to the rule or the
 issue:
 
-| Error                  | Meaning                                                        |
-| ---------------------- | -------------------------------------------------------------- |
-| No tracker             | The project has no tracker linked, or it changed.              |
-| Tracker unreachable    | The tracker did not answer or failed; the poll is retried.     |
-| Permission denied      | The tracker refused to list or read issues.                    |
-| Session not created    | Quota, budget, policy or the rule's author; **Retry** it.      |
-| Read-only              | The tracker refused a comment or status change.                |
-| Write-back failed      | A comment or status change failed; retried with backoff.       |
+| Error               | Meaning                                                    |
+| ------------------- | ---------------------------------------------------------- |
+| No tracker          | The project has no tracker linked, or it changed.          |
+| Tracker unreachable | The tracker did not answer or failed; the poll is retried. |
+| Permission denied   | The tracker refused to list or read issues.                |
+| Session not created | Quota, budget, policy or the rule's author; **Retry** it.  |
+| Read-only           | The tracker refused a comment or status change.            |
+| Write-back failed   | A comment or status change failed; retried with backoff.   |
 
 When the tracker refuses a write (HTTP 401 or 403, or a GitHub App without
 **Issues: Read and write**), the issue is followed read-only: its session and

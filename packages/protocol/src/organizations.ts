@@ -1417,7 +1417,8 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     minimumRole: 'admin',
     instanceAdmin: false,
     writes: true,
-    summary: "Create, edit, poll or retry a project's Task Sync rules (issues that become sessions)",
+    summary:
+      "Create, edit, poll or retry a project's Task Sync rules (issues that become sessions)",
   },
   'project.delete': {
     scope: 'project',

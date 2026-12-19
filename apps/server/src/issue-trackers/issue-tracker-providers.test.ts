@@ -423,7 +423,11 @@ it('Jira lists by label in a quoted JQL value, refuses other labels, and transit
     .mockResolvedValueOnce(
       Response.json({
         transitions: [
-          { id: '11', name: 'Start', to: { name: 'In Progress', statusCategory: { key: 'indeterminate' } } },
+          {
+            id: '11',
+            name: 'Start',
+            to: { name: 'In Progress', statusCategory: { key: 'indeterminate' } },
+          },
           { id: '31', name: 'Finish', to: { name: 'Done', statusCategory: { key: 'done' } } },
         ],
       }),

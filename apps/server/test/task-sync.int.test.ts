@@ -116,7 +116,9 @@ async function account(role: OrganizationRole) {
   await db
     .insertInto('organization_members')
     .values({ organization_id: organizationId, user_id: id, role })
-    .onConflict((conflict) => conflict.columns(['organization_id', 'user_id']).doUpdateSet({ role }))
+    .onConflict((conflict) =>
+      conflict.columns(['organization_id', 'user_id']).doUpdateSet({ role }),
+    )
     .execute();
   const client = new ApiClient(server.url);
   expect((await client.login(email, 'sample task sync password')).status).toBe(200);
@@ -241,9 +243,9 @@ describe('rules', () => {
       (await member.request('PATCH', taskSyncRulesPath(project.id, created.id), { enabled: false }))
         .status,
     ).toBe(403);
-    expect((await member.request('POST', taskSyncRuleSyncPath(project.id, created.id))).status).toBe(
-      403,
-    );
+    expect(
+      (await member.request('POST', taskSyncRuleSyncPath(project.id, created.id))).status,
+    ).toBe(403);
     const seen = TaskSyncOverviewSchema.parse(await member.json('GET', taskSyncPath(project.id)));
     expect(seen).toMatchObject({ tracker: 'github', canManage: false });
     expect(seen.rules.map(({ id }) => id)).toEqual([created.id]);
@@ -354,9 +356,7 @@ describe('ingestion', () => {
     const due = () =>
       db
         .selectFrom('task_sync_rules')
-        .select(
-          sql<boolean>`next_poll_at <= now() or last_polled_at is not null`.as('due'),
-        )
+        .select(sql<boolean>`next_poll_at <= now() or last_polled_at is not null`.as('due'))
         .where('id', '=', created.id)
         .executeTakeFirstOrThrow();
     const payload = {
@@ -473,17 +473,15 @@ describe('write-back', () => {
     await rule(project.id);
     const trackers = server.app.get(IssueTrackersService);
     const original = trackers.use.bind(trackers);
-    const refusing = vi
-      .spyOn(trackers, 'use')
-      .mockImplementation((row, owner, operation) =>
-        original(row, owner, (client) =>
-          operation({
-            ...client,
-            writeComment: () => Promise.reject(new TrackerRequestError(403)),
-            closeIssue: () => Promise.reject(new TrackerRequestError(403)),
-          }),
-        ),
-      );
+    const refusing = vi.spyOn(trackers, 'use').mockImplementation((row, owner, operation) =>
+      original(row, owner, (client) =>
+        operation({
+          ...client,
+          writeComment: () => Promise.reject(new TrackerRequestError(403)),
+          closeIssue: () => Promise.reject(new TrackerRequestError(403)),
+        }),
+      ),
+    );
     await settle();
     await dueNow(project.id);
     await settle();

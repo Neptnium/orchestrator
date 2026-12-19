@@ -30,7 +30,9 @@ function escaped(path: string) {
 }
 
 export default {
-  samples: [{ name: 'task sync overview', schema: TaskSyncOverviewSchema, value: taskSyncOverview }],
+  samples: [
+    { name: 'task sync overview', schema: TaskSyncOverviewSchema, value: taskSyncOverview },
+  ],
   routes: [
     {
       method: 'GET',

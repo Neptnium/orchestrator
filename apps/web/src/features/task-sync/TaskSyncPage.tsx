@@ -115,7 +115,12 @@ function DeleteRuleDialog({
         </p>
       )}
       <div className="mt-4 flex justify-end gap-2">
-        <Button ref={cancel} className="mobile:min-h-10" disabled={remove.isPending} onClick={onClose}>
+        <Button
+          ref={cancel}
+          className="mobile:min-h-10"
+          disabled={remove.isPending}
+          onClick={onClose}
+        >
           Cancel
         </Button>
         <Button

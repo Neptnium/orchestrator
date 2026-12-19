@@ -102,7 +102,12 @@ export const taskSyncItems: TaskSyncItem[] = [
   item(3, {
     status: 'closed',
     pullRequestUrl: 'https://github.com/northwind/payments-api/pull/85',
-    issue: { id: '403:9003', key: '#403', title: 'Typo in the receipts email', url: `${ISSUES}/403` },
+    issue: {
+      id: '403:9003',
+      key: '#403',
+      title: 'Typo in the receipts email',
+      url: `${ISSUES}/403`,
+    },
   }),
   item(4, {
     status: 'started',

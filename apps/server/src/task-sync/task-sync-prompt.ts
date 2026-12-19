@@ -58,8 +58,9 @@ export function defuseIssueText(text: string): string {
       .replace(/\r\n?/g, '\n')
       // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, '')
-      .replace(ROLE_TAG, (_match, slash: string, name: string, rest: string) =>
-        `‹${slash}${name}${rest}›`,
+      .replace(
+        ROLE_TAG,
+        (_match, slash: string, name: string, rest: string) => `‹${slash}${name}${rest}›`,
       )
   );
 }

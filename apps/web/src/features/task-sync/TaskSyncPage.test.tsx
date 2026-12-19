@@ -43,9 +43,7 @@ describe('Task Sync', () => {
     expect(hasText('Session not created:')).toBe(true);
     const long = taskSyncItems[1]!.issue.title;
     expect(named('a', `#402${long}`)?.getAttribute('title')).toBe(long);
-    expect(named('a', 'Pull request')?.getAttribute('href')).toBe(
-      taskSyncItems[1]!.pullRequestUrl,
-    );
+    expect(named('a', 'Pull request')?.getAttribute('href')).toBe(taskSyncItems[1]!.pullRequestUrl);
   });
 
   it('creates a rule after validating its label, and closes the dialog', async () => {
@@ -66,7 +64,9 @@ describe('Task Sync', () => {
     expect(button('Create rule').disabled).toBe(false);
     click(button('Create rule'));
     await waitFor(() => queryByRole('dialog') === null);
-    const request = app.requests.find(({ path, method }) => path === rulesPath && method === 'POST');
+    const request = app.requests.find(
+      ({ path, method }) => path === rulesPath && method === 'POST',
+    );
     expect(CreateTaskSyncRuleSchema.parse(request?.body)).toMatchObject({
       name: 'Docs fixes',
       label: 'docs',
@@ -94,7 +94,8 @@ describe('Task Sync', () => {
     click(button('Delete rule'));
     await waitFor(() =>
       app.requests.some(
-        ({ path, method }) => method === 'DELETE' && path === `${rulesPath}/${taskSyncRules[0]!.id}`,
+        ({ path, method }) =>
+          method === 'DELETE' && path === `${rulesPath}/${taskSyncRules[0]!.id}`,
       ),
     );
   });
@@ -114,10 +115,12 @@ describe('Task Sync', () => {
     });
     await waitFor(() => hasText('Agent-ready bugs'));
     expect(document.querySelector('button[aria-label^="Retry"]')).toBeNull();
-    expect(Array.from(document.querySelectorAll('button')).some((b) => b.textContent === 'New rule')).toBe(
-      false,
-    );
-    expect(document.querySelector(`button[aria-label="Edit ${taskSyncRules[0]!.name}"]`)).toBeNull();
+    expect(
+      Array.from(document.querySelectorAll('button')).some((b) => b.textContent === 'New rule'),
+    ).toBe(false);
+    expect(
+      document.querySelector(`button[aria-label="Edit ${taskSyncRules[0]!.name}"]`),
+    ).toBeNull();
   });
 
   it('shows empty lists, and a load error with retry', async () => {

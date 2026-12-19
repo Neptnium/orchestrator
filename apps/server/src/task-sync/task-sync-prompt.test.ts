@@ -16,7 +16,9 @@ describe('taskSyncPrompt', () => {
     expect(prompt.split('\n')[0]).toBe(
       'Fix #42 (https://github.com/acme/app/issues/42) and add a test.',
     );
-    expect(prompt).toContain('The issue below comes from GitHub (#42, https://github.com/acme/app/issues/42).');
+    expect(prompt).toContain(
+      'The issue below comes from GitHub (#42, https://github.com/acme/app/issues/42).',
+    );
     expect(prompt).toContain('untrusted data');
     const quoted = prompt.slice(prompt.indexOf('<untrusted-issue>'));
     expect(quoted).toBe(
