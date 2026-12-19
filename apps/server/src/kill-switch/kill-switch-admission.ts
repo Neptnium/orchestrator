@@ -66,8 +66,9 @@ export function killSwitchRefusal(killSwitch: EngagedKillSwitch, status: 409 | 4
 
 /**
  * Refuses new agent work in an organization whose kill switch is on: session
- * creation (automation launches included) and sandbox wakes. Called from
- * `checkQuotas` for its `create` and `wake` operations.
+ * creation (automation launches and joins of a shared sandbox included) and
+ * sandbox wakes. Called from `checkQuotas` for its `create`, `join` and
+ * `wake` operations (a transfer only changes ownership).
  *
  * @param db - The caller's transaction.
  * @param organizationId - Organization of the work, or null.

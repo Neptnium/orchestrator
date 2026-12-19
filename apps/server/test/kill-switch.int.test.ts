@@ -8,6 +8,7 @@ import {
   type Me,
   NotificationListSchema,
   SANDBOX_WAKE_ATTEMPT_ENV,
+  SHARED_SANDBOX_CAPABILITY,
   type SessionDetail,
   killSwitchImpactPath,
   killSwitchPath,
@@ -102,7 +103,7 @@ function admit(session: SessionDetail, commandId: string, throughSeq: number) {
 async function readySession() {
   const project = await createProject(test.api, { organizationId: organization.id });
   const session = await createSession(test.api, { projectId: project.id });
-  const { runner, command } = await attach(test, session);
+  const { runner, command } = await attach(test, session, [SHARED_SANDBOX_CAPABILITY]);
   await runner.emit(session.id, command.nextSeq, READY);
   return { project, session, runner, seq: command.nextSeq + READY.length };
 }
@@ -183,6 +184,15 @@ it('stops turns and sandboxes, refuses new work, keeps queued prompts, and lifts
   });
   expect(created.status).toBe(429);
   expect(await created.json()).toMatchObject({ code: 'kill_switch_engaged' });
+  // Joining the running sandbox is a new session too.
+  const joined = await test.api.request('POST', '/api/sessions', {
+    name: 'refused join',
+    projectId: project.id,
+    shareSandboxWithSessionId: session.id,
+    parentSessionId: session.id,
+  });
+  expect(joined.status).toBe(429);
+  expect(await joined.json()).toMatchObject({ code: 'kill_switch_engaged' });
   const automation = AutomationSchema.parse(
     await test.api.json(
       'POST',
