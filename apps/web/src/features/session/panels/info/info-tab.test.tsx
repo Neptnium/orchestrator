@@ -11,6 +11,7 @@ import {
   type MockResponse,
 } from '../../../../../test/fixtures/v2';
 import { error, json } from '../../../../../test/fixtures/v2/responses.ts';
+import { organizationAccount } from '../../../../../test/fixtures/v2/organizations/data';
 import {
   INFO_EMPTY_SESSION_ID,
   INFO_SESSION_ID,
@@ -22,6 +23,9 @@ import {
 
 /** Page of the Info panel's speed-trap session (V2WorkerInfo.html). */
 const INFO_ROUTE = `/sessions/${INFO_SESSION_ID}`;
+
+/** Another member of the organization, the viewer in the visibility tests. */
+const TEAMMATE = '00000001-0000-4000-8000-0000000000aa';
 
 beforeEach(() => {
   // The fixtures' "now", moving on with real time (the meters and ages depend on it).
@@ -385,6 +389,31 @@ describe('Info tab', () => {
     // The commits its pushes listed are still there.
     expect(hasText('3 commits', panel)).toBe(true);
   });
+
+  it.each([
+    ['member', false],
+    ['admin', true],
+  ] as const)(
+    'shows the plan meters of a teammate session to an organization %s: %s',
+    async (role, visible) => {
+      // Signed in as a teammate: the session stays its owner's.
+      await renderApp({
+        route: INFO_ROUTE,
+        mock: { organizationAccount: { ...organizationAccount(role), id: TEAMMATE } },
+      });
+      const account = section(await infoPanel(), 'Account');
+      if (visible) {
+        await waitFor(() => account.querySelector('[role="img"]'));
+        expect(hasText('you@example.com', account)).toBe(true);
+      } else {
+        await waitFor(() =>
+          hasText('Plan limits are shown to the session owner and admins.', account),
+        );
+        expect(account.querySelectorAll('[role="img"]')).toHaveLength(0);
+        expect(hasText('you@example.com', account)).toBe(false);
+      }
+    },
+  );
 
   it('degrades quietly when the routes answer 404, and follows live usage events', async () => {
     const elf = workerBySlug('elf-run');
