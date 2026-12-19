@@ -335,6 +335,11 @@ export class KillSwitchService {
   /**
    * Notifies the organization's owners and admins, except the admin who acted,
    * in the caller's transaction.
+   * @param tx - Transaction of the change.
+   * @param user - Admin who engaged or lifted the switch.
+   * @param organization - Organization and its name (the notification's context).
+   * @param occurrence - Identifies this engagement or lift, for deduplication.
+   * @param subject - The notification.
    * @returns The recipients to signal after commit.
    */
   private async notifyAdmins(
@@ -405,10 +410,11 @@ export class KillSwitchService {
       .where('status', 'in', SUSPENDABLE)
       .$if(!graceOver, (qb) =>
         // Before the grace period ends, leave an interrupted turn time to end cleanly.
-        qb.where(({ not, exists, selectFrom }) =>
-          not(
-            exists(
-              selectFrom('sessions')
+        qb.where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('sessions')
                 .select('sessions.id')
                 .whereRef('sessions.sandbox_id', '=', 'sandboxes.id')
                 .where('sessions.status', 'in', RUNNING_TURN),
@@ -445,6 +451,9 @@ export class KillSwitchService {
   /**
    * Queues the interruption of a running turn, unless one was queued for
    * this engagement less than {@link CANCEL_RETRY_SECONDS} ago.
+   * @param killSwitch - The engaged switch.
+   * @param sessionId - Session with a running turn.
+   * @param sandboxId - Its live sandbox.
    * @returns Whether a command was queued (signal the runner after commit).
    */
   private interrupt(killSwitch: KillSwitchRow, sessionId: string, sandboxId: string) {

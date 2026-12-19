@@ -2207,11 +2207,12 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/organizations/:id/policies', 'organization', 'organization.read', 'new'),
   // Kill switch: every member reads it (the banner); admins engage and lift it.
   route('GET', '/api/organizations/:id/kill-switch', 'organization', 'organization.read', 'new'),
+  // The confirmation's counts: same audience as the switch, as a read.
   route(
     'GET',
     '/api/organizations/:id/kill-switch/impact',
     'organization',
-    'members.manage',
+    'audit_log.read',
     'new',
   ),
   route('POST', '/api/organizations/:id/kill-switch', 'organization', 'members.manage', 'new'),
