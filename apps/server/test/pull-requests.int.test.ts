@@ -2051,7 +2051,9 @@ describe('Automatically fix CI failures', () => {
     await syncNow(session.id);
     const updated = await notificationsFor(stack.api, session.id);
     expect(updated).toHaveLength(2);
-    expect(updated[1]).toEqual(notice);
+    const readAt = updated[1]?.readAt;
+    expect(Number.isFinite(Date.parse(readAt ?? ''))).toBe(true);
+    expect(updated[1]).toEqual({ ...notice, readAt });
     expect(updated[0]).toMatchObject({ type: 'ci_failed', description: 'A check failed.' });
   });
 

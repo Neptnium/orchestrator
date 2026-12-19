@@ -45,11 +45,9 @@ async function request<T>(
  */
 export function listNotifications(before?: string): Promise<NotificationList> {
   const query = NotificationListQuerySchema.parse({ before });
-  const path =
-    query.before === undefined
-      ? '/api/notifications'
-      : '/api/notifications?' + new URLSearchParams({ before: query.before }).toString();
-  return request('GET', path, NotificationListSchema);
+  const search = new URLSearchParams({ groupCounts: 'true' });
+  if (query.before !== undefined) search.set('before', query.before);
+  return request('GET', `/api/notifications?${search.toString()}`, NotificationListSchema);
 }
 
 /**
@@ -67,9 +65,16 @@ export function markNotificationsRead(body: MarkNotificationsReadRequest) {
   );
 }
 
-/** Delete every notification in the signed-in user's centre. */
-export async function clearNotifications(): Promise<void> {
-  await apiVoid('DELETE', '/api/notifications');
+/**
+ * Clear the caller's inbox or one session group.
+ * @param sessionId - Session group to clear, or omit to clear the whole inbox.
+ */
+export async function clearNotifications(sessionId?: string): Promise<void> {
+  const path =
+    sessionId === undefined
+      ? '/api/notifications'
+      : `/api/notifications/groups/${encodeURIComponent(sessionId)}`;
+  await apiVoid('DELETE', path);
 }
 
 /**

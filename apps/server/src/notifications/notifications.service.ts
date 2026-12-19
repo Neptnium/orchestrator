@@ -180,6 +180,18 @@ export class NotificationsService {
     projection: { status: SessionStatus; activity: SessionActivity },
     openRequests?: ReadonlyMap<string, number>,
   ): Promise<boolean> {
+    if (event.type === 'worker.report' && event.payload.state === 'done') {
+      return (
+        (await this.raise(
+          {
+            sessionId: session.id,
+            subject: { type: 'worker_finished' },
+            dedupeKey: event.payload.id,
+          },
+          tx,
+        )) !== null
+      );
+    }
     if (event.type === 'permission.requested' && projection.status === 'waiting_permission') {
       if (await this.commands.findDetach(tx, session.id)) return false;
       if (await this.isAutomaticallyAllowed(tx, session.id, event)) return false;
@@ -307,9 +319,15 @@ export class NotificationsService {
    * @param userId - Owner.
    * @param limit - Number of rows to return.
    * @param before - ID of the last row from the preceding page, if any.
+   * @param groupCounts - Include per-session counts across all pages.
    * @returns The page and counts. A missing cursor returns an empty page.
    */
-  async list(userId: string, limit: number, before?: string): Promise<NotificationList> {
+  async list(
+    userId: string,
+    limit: number,
+    before?: string,
+    groupCounts = false,
+  ): Promise<NotificationList> {
     return this.db
       .transaction()
       .setIsolationLevel('repeatable read')
@@ -327,8 +345,31 @@ export class NotificationsService {
           ...(await this.counts(userId, tx)),
           notifications: rows.slice(0, limit).map(toNotification),
           hasMore: rows.length > limit,
+          ...(groupCounts ? { groupCounts: await this.groupCounts(visible) } : {}),
         };
       });
+  }
+
+  private async groupCounts(visible: ReturnType<NotificationsService['visible']>) {
+    const groups = await visible
+      .where('session_id', 'is not', null)
+      .groupBy('session_id')
+      .select(({ fn }) => [
+        'session_id',
+        fn.countAll<string>().as('total'),
+        fn.countAll<string>().filterWhere('read_at', 'is', null).as('unreadCount'),
+      ])
+      .$narrowType<{ session_id: string }>()
+      .execute();
+    return Object.fromEntries<NotificationCounts>(
+      groups.map(
+        (row) =>
+          [
+            row.session_id,
+            { total: Number(row.total), unreadCount: Number(row.unreadCount) },
+          ] as const,
+      ),
+    );
   }
 
   /**
@@ -364,7 +405,7 @@ export class NotificationsService {
   /**
    * Marks the selected notifications read, ignoring IDs the caller does not own.
    * @param userId - Owner.
-   * @param selection - IDs or every unread row.
+   * @param selection - IDs, one session or every unread row.
    * @returns Counts after marking the rows.
    */
   async markRead(
@@ -378,9 +419,13 @@ export class NotificationsService {
         .where('user_id', '=', userId)
         .where((eb) => projectReferenceMembership(userId, eb.ref('notifications.project_id')))
         .where('read_at', 'is', null);
-      await (
-        selection.ids === undefined ? update : update.where('id', 'in', selection.ids)
-      ).execute();
+      if (selection.sessionId !== undefined) {
+        await update.where('session_id', '=', selection.sessionId).execute();
+      } else {
+        await (
+          selection.ids === undefined ? update : update.where('id', 'in', selection.ids)
+        ).execute();
+      }
       return this.counts(userId, tx);
     });
     this.signal(userId);
@@ -388,14 +433,14 @@ export class NotificationsService {
   }
 
   /**
-   * Deletes every notification visible to the user.
+   * Deletes visible notifications for the user.
    * @param userId - Owner.
+   * @param sessionId - Restrict deletion to this session when supplied.
    */
-  async clear(userId: string): Promise<void> {
-    await this.db
-      .deleteFrom('notifications')
-      .where('id', 'in', this.visible(this.db, userId).select('id'))
-      .execute();
+  async clear(userId: string, sessionId?: string): Promise<void> {
+    let visible = this.visible(this.db, userId).select('id');
+    if (sessionId !== undefined) visible = visible.where('session_id', '=', sessionId);
+    await this.db.deleteFrom('notifications').where('id', 'in', visible).execute();
     this.signal(userId);
   }
 
@@ -549,6 +594,29 @@ export class NotificationsService {
       if (former !== undefined) return null;
     }
     const subject = input.subject;
+    if (subject.type === 'worker_finished') {
+      // A newer completion supersedes an unread completion. Keep the receipt
+      // so replay cannot restore it, and keep read completions as history.
+      await tx
+        .deleteFrom('notifications')
+        .where('user_id', '=', userId)
+        .where('session_id', '=', session.id)
+        .where('type', '=', subject.type)
+        .where('read_at', 'is', null)
+        .execute();
+    } else if (subject.type === 'review_completed' || subject.type === 'ci_failed') {
+      // Keep older reviews and failures as history. Only the latest event
+      // for this pull request and kind needs triage.
+      await tx
+        .updateTable('notifications')
+        .set('read_at', sql`clock_timestamp()`)
+        .where('user_id', '=', userId)
+        .where('session_id', '=', session.id)
+        .where('type', '=', subject.type)
+        .where('pull_request_number', '=', subject.pullRequestNumber)
+        .where('read_at', 'is', null)
+        .execute();
+    }
     const text = notificationText(
       subject.type === 'needs_input'
         ? { ...subject, sessionName: secrets.redact(session.name) }
@@ -593,7 +661,7 @@ export class NotificationsService {
           .offset(MAX_STORED_NOTIFICATIONS),
       )
       .execute();
-    await this.chat.queue(tx, row);
+    if (subject.type !== 'worker_finished') await this.chat.queue(tx, row);
     if (this.config.push.encryptionKey !== null) {
       // SEC-09: a user still above the cap (an upgrade, a lowered setting).
       await prunePushSubscriptions(tx, userId, this.config.push.maxSubscriptionsPerUser);

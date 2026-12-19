@@ -23,9 +23,10 @@ const matchingWindow = {
   },
 };
 const matchAll = vi.fn<() => Promise<(typeof matchingWindow)[]>>();
+const chromium = { brands: [{ brand: 'Chromium' }] };
 const navigator = {
   setAppBadge,
-  userAgentData: undefined as { brands: { brand: string }[] } | undefined,
+  userAgentData: undefined as typeof chromium | undefined,
 };
 const worker = Object.assign(new EventTarget(), {
   clients: { matchAll },
@@ -64,23 +65,45 @@ async function deliverPush(): Promise<void> {
 }
 
 describe('foreground Web Push', () => {
-  it('displays each push silently when the visible-tab exemption is unavailable', async () => {
-    for (let count = 0; count < 3; count += 1) await deliverPush();
+  it('requests quiet display for a focused matching client when the exemption is unknown', async () => {
+    await deliverPush();
 
-    expect(showNotification).toHaveBeenCalledTimes(3);
-    expect(showNotification).toHaveBeenLastCalledWith(
+    expect(showNotification).toHaveBeenCalledWith(
       message.title,
       expect.objectContaining({ tag: message.notificationId, silent: true }),
     );
-    expect(setAppBadge).toHaveBeenLastCalledWith(message.unreadCount);
+    expect(setAppBadge).toHaveBeenCalledWith(message.unreadCount);
   });
 
-  it('suppresses the display in Chromium when the target session is visible and focused', async () => {
-    navigator.userAgentData = { brands: [{ brand: 'Chromium' }] };
+  it('suppresses Chromium display when a focused client reports the live target session', async () => {
+    navigator.userAgentData = chromium;
     await deliverPush();
 
+    expect(matchAll).toHaveBeenCalledWith({ type: 'window', includeUncontrolled: true });
     expect(showNotification).not.toHaveBeenCalled();
     expect(setAppBadge).toHaveBeenCalledWith(message.unreadCount);
+  });
+
+  it('shows a push when the matching client is unfocused', async () => {
+    navigator.userAgentData = chromium;
+    matchAll.mockResolvedValue([{ ...matchingWindow, focused: false }]);
+    await deliverPush();
+    expect(showNotification).toHaveBeenCalledOnce();
+  });
+
+  it('shows a push when the focused client is on a different SPA route', async () => {
+    navigator.userAgentData = chromium;
+    matchAll.mockResolvedValue([
+      {
+        ...matchingWindow,
+        postMessage: (_request, [port]) => {
+          port?.postMessage({ path: '/settings/notifications', focused: true });
+          port?.close();
+        },
+      },
+    ]);
+    await deliverPush();
+    expect(showNotification).toHaveBeenCalledOnce();
   });
 
   it('uses the default alert settings when no app window is open', async () => {

@@ -34,6 +34,11 @@ export default [
         viewports: ['mobile'],
         mockup: 'V2MobileBoard.html',
       },
+      {
+        ...open,
+        name: 'notifications-expanded',
+        clicks: [bell, 'button[data-notification-row]:has-text("Review complete for PR #94")'],
+      },
       { ...open, name: 'notifications-empty', mock: { notifications: 'empty' } },
       { ...open, name: 'notifications-error', mock: { notifications: 'error' } },
       {
@@ -44,6 +49,13 @@ export default [
       { ...open, name: 'notifications-long', mock: { notifications: 'long' } },
       { ...open, name: 'notifications-paged', mock: { notifications: 'paged' } },
       { ...open, name: 'notifications-live', mock: { notifications: 'live' } },
+      {
+        route,
+        name: 'notifications-toast',
+        fullPage: false,
+        mock: { notifications: 'live' },
+        waitFor: 'aside[aria-label="New notification"]',
+      },
       { ...open, name: 'notifications-handoff', mock: { notifications: 'handoff' } },
       {
         ...open,
@@ -53,7 +65,7 @@ export default [
           Object.defineProperty(Notification, 'permission', { value: 'default' });
           const fetch = window.fetch.bind(window);
           window.fetch = (input, init) =>
-            input === '/api/notifications'
+            typeof input === 'string' && input.startsWith('/api/notifications?')
               ? new Promise<Response>(() => undefined)
               : fetch(input, init);
         },

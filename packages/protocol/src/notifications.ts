@@ -24,6 +24,7 @@ import type { ReviewVerdict } from './reviews.js';
  */
 export const NOTIFICATION_TYPES = [
   'needs_input',
+  'worker_finished',
   'review_completed',
   'ci_failed',
   'pr_opened',
@@ -45,6 +46,7 @@ export type NotificationType = z.infer<typeof NotificationTypeSchema>;
  */
 export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTone>> = {
   needs_input: 'attention',
+  worker_finished: 'success',
   review_completed: 'success',
   ci_failed: 'fixing',
   pr_opened: 'progress',
@@ -141,6 +143,7 @@ export function notificationTarget(
 
 /** What a notification is about, for {@link notificationText}. */
 export type NotificationSubject =
+  | { type: 'worker_finished' }
   | { type: 'session_transferred' }
   | { type: 'session_handoff_requested'; sender: string }
   | {
@@ -202,6 +205,8 @@ export function notificationText(subject: NotificationSubject): {
     description: cutToLength(description, MAX_NOTIFICATION_DESCRIPTION_LENGTH),
   });
   switch (subject.type) {
+    case 'worker_finished':
+      return text('Worker finished', 'The worker reported that its task is done.');
     case 'session_transferred':
       return text('Session handed off to you', 'You are now the owner of this session.');
     case 'session_handoff_requested':
@@ -288,6 +293,8 @@ export const NotificationListQuerySchema = z.object({
     .max(MAX_NOTIFICATION_PAGE_SIZE)
     .default(NOTIFICATION_PAGE_SIZE),
   before: IdSchema.optional(),
+  /** Include counts by session across every page. */
+  groupCounts: z.literal('true').optional(),
 });
 
 /** Query of `GET /api/notifications`. */
@@ -301,6 +308,9 @@ const countsShape = {
   total: z.int().min(0),
 };
 
+/** Counts of the stored notices in one session group, including older pages. */
+const groupCountsSchema = z.record(IdSchema, z.object(countsShape));
+
 /**
  * Schema of `GET /api/notifications` and of the `snapshot` frame of the
  * notification stream: one page of the user's notifications, newest first,
@@ -311,6 +321,9 @@ export const NotificationListSchema = z.object({
   ...countsShape,
   /** True when older notifications exist after this page. */
   hasMore: z.boolean(),
+  groupCounts: groupCountsSchema.optional(),
+  /** Newly raised unread rows included in a live (non-reconnect) snapshot. */
+  arrivals: z.array(IdSchema).max(MAX_NOTIFICATION_PAGE_SIZE).optional(),
 });
 
 /** A page of notifications with the counts. */
@@ -324,7 +337,7 @@ export type NotificationCounts = z.infer<typeof NotificationCountsSchema>;
 
 /**
  * Schema of `POST /api/notifications/read`: marks notifications as read,
- * either the ones named by `ids` or `all` of them. Exactly one of the two.
+ * by notification IDs, by session ID, or all at once.
  *
  * @remarks
  * Ids of other users, unknown ids and notifications already read are
@@ -334,8 +347,13 @@ export const MarkNotificationsReadRequestSchema = z
   .object({
     ids: z.array(IdSchema).min(1).max(MAX_NOTIFICATION_PAGE_SIZE).optional(),
     all: z.literal(true).optional(),
+    sessionId: IdSchema.optional(),
   })
-  .refine((body) => (body.ids === undefined) !== (body.all === undefined), 'Give ids or all');
+  .refine(
+    ({ ids, all, sessionId }) =>
+      [ids, all, sessionId].filter((value) => value !== undefined).length === 1,
+    'Give exactly one of ids, all or sessionId',
+  );
 
 /** Body of `POST /api/notifications/read`. */
 export type MarkNotificationsReadRequest = z.infer<typeof MarkNotificationsReadRequestSchema>;
@@ -365,6 +383,9 @@ export const NOTIFICATION_SSE_EVENT_NAMES = {
 export const NotificationFrameSchema = z.object({
   notification: NotificationSchema,
   ...countsShape,
+  groupCounts: groupCountsSchema.optional(),
+  /** Whether this frame represents a newly raised notice. */
+  arrived: z.boolean().optional(),
 });
 
 /** Data of the `notification` frame. */
@@ -512,4 +533,23 @@ export function toPushMessage(notification: Notification, unreadCount: number): 
     sessionId: notification.sessionId,
     unreadCount,
   };
+}
+
+/**
+ * Counts notifications in each session from a complete inbox snapshot.
+ * @param rows - Stored notices visible to the caller.
+ * @returns Counts keyed by session ID, excluding standalone notifications.
+ */
+export function notificationGroupCounts(
+  rows: readonly Notification[],
+): Record<string, NotificationCounts> {
+  const groups = new Map<string, NotificationCounts>();
+  for (const { sessionId, readAt } of rows) {
+    if (sessionId === null) continue;
+    const counts = groups.get(sessionId) ?? { total: 0, unreadCount: 0 };
+    counts.total++;
+    if (readAt === null) counts.unreadCount++;
+    groups.set(sessionId, counts);
+  }
+  return Object.fromEntries(groups);
 }

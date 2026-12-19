@@ -5,6 +5,7 @@ import {
   type Notification,
   type NotificationList,
   NOTIFICATION_PAGE_SIZE,
+  notificationGroupCounts,
   NOTIFICATION_SSE_EVENT_NAMES,
 } from '@app/protocol';
 import type { Response } from 'express';
@@ -186,7 +187,10 @@ function diff(previous: Map<string, Notification> | null, rows: Notification[]):
     total: rows.length,
     unreadCount: rows.filter((row) => row.readAt === null).length,
   };
+  const groupCounts =
+    rows.length > NOTIFICATION_PAGE_SIZE ? { groupCounts: notificationGroupCounts(rows) } : {};
   const page: NotificationList = {
+    ...groupCounts,
     ...counts,
     notifications: rows.slice(0, NOTIFICATION_PAGE_SIZE),
     hasMore: rows.length > NOTIFICATION_PAGE_SIZE,
@@ -202,11 +206,19 @@ function diff(previous: Map<string, Notification> | null, rows: Notification[]):
       );
     });
     const added = changed.filter((row) => !previous.has(row.id)).length;
+    page.arrivals = page.notifications
+      .filter((row) => row.readAt === null && !previous.has(row.id))
+      .map((row) => row.id);
     if (previous.size + added === rows.length) {
       if (changed.length === 0) return null;
       const [notification] = changed;
       if (changed.length === 1 && notification !== undefined) {
-        return sse(NOTIFICATION_SSE_EVENT_NAMES.notification, { ...counts, notification });
+        return sse(NOTIFICATION_SSE_EVENT_NAMES.notification, {
+          ...counts,
+          ...groupCounts,
+          notification,
+          arrived: !previous.has(notification.id),
+        });
       }
     }
   }

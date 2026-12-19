@@ -67,8 +67,47 @@ export function foldNotifications(
         notifications: notifications.slice(0, total),
         unreadCount,
         total,
+        groupCounts: change.frame.groupCounts,
         hasMore: total > notifications.length,
       };
     }
   }
+}
+
+/** A session's loaded notices or a single notice without a session. */
+export interface NotificationGroup {
+  key: string;
+  sessionId: string | null;
+  latest: Notification;
+  rows: Notification[];
+  unreadCount: number;
+  total: number;
+}
+
+/**
+ * Fold newest-first rows by session while keeping standalone notices distinct.
+ * @param list - Loaded pages and optional counts across all pages.
+ * @returns Groups ordered by their latest notice.
+ */
+export function groupNotifications(list: NotificationList): NotificationGroup[] {
+  const groups = new Map<string, NotificationGroup>();
+  for (const row of list.notifications) {
+    const key = row.sessionId === null ? `notice:${row.id}` : `session:${row.sessionId}`;
+    const group = groups.get(key) ?? {
+      key,
+      sessionId: row.sessionId,
+      latest: row,
+      rows: [],
+      unreadCount: 0,
+      total: 0,
+    };
+    group.rows.push(row);
+    group.total++;
+    if (row.readAt === null) group.unreadCount++;
+    groups.set(key, group);
+  }
+  return [...groups.values()].map((group) => ({
+    ...group,
+    ...(group.sessionId === null ? undefined : list.groupCounts?.[group.sessionId]),
+  }));
 }

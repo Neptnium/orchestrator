@@ -47,6 +47,7 @@ const exceptions: Readonly<Record<string, string>> = {
   'DELETE /api/artifacts/:id': 'Deletes an output of a session the caller can manage.',
   'POST /api/notifications/read': 'Changes the caller’s inbox read markers.',
   'DELETE /api/notifications': 'Clears the caller’s inbox.',
+  'DELETE /api/notifications/groups/:sessionId': 'Clears one session group in the caller’s inbox.',
   'POST /api/automations/preview':
     'Calculates a schedule without creating or changing an automation.',
   'PATCH /api/sessions/:id': 'Changes session metadata or per-session workflow toggles.',

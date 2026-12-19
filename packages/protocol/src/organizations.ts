@@ -1803,6 +1803,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/notifications', 'personal', null),
   route('POST', '/api/notifications/read', 'personal', null),
   route('DELETE', '/api/notifications', 'personal', null),
+  route('DELETE', '/api/notifications/groups/:sessionId', 'personal', null),
   route('GET', '/api/notifications/stream', 'personal', null),
   route('GET', '/api/push/public-key', 'personal', null),
   route('POST', '/api/push/subscriptions', 'personal', null),
