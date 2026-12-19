@@ -273,17 +273,38 @@ export class SandboxesService {
    * runner's on-disk queue stays on the volume for the next wake. A stop cut
    * short (signal, crash) is finished by the monitor's sleeping reconciliation.
    * @param sandboxId - Sandbox to suspend.
+   * @param generation - Generation the caller decided to suspend; a sandbox
+   *   that has since slept and woken again is left alone.
    * @param signal - Ends the attempt.
+   * @param fence - Checked in the transaction that marks the sandbox
+   *   sleeping, after its lock: false leaves it running (the reason to
+   *   suspend it was withdrawn).
    * @returns Whether this call suspended it (false when it was not live).
    */
-  async suspend(sandboxId: string, signal: AbortSignal): Promise<boolean> {
-    const sandbox = await this.db
-      .selectFrom('sandboxes')
-      .select('generation')
-      .where('id', '=', sandboxId)
-      .executeTakeFirst();
-    if (sandbox === undefined) return false;
-    const sleeping = await this.markSleepingForShutdown(sandboxId, sandbox.generation, signal);
+  async suspend(
+    sandboxId: string,
+    generation: number,
+    signal: AbortSignal,
+    fence: (tx: Tx) => Promise<boolean> = () => Promise.resolve(true),
+  ): Promise<boolean> {
+    if (signal.aborted) return false;
+    const state = await this.provider.inspect(sandboxId);
+    if (state.status !== 'running' && state.status !== 'created') return false;
+    const sleeping = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockForEnd(tx, sandboxId, true);
+      if (
+        signal.aborted ||
+        sandbox === undefined ||
+        sandbox.generation !== generation ||
+        !(LIVE_STATUSES as readonly string[]).includes(sandbox.status) ||
+        sandbox.volume_ref === null ||
+        sandbox.provider_ref === null ||
+        (await this.onlyStoppingSessions(tx, sandboxId)) ||
+        !(await fence(tx))
+      )
+        return undefined;
+      return this.markSleeping(tx, sandbox, { stopPending: true });
+    });
     if (sleeping === undefined) return false;
     await this.stopOnShutdown(sleeping.id, sleeping.generation, signal);
     return true;

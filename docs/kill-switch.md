@@ -30,10 +30,16 @@ engaged):
    command per session with a running turn or a pending permission; sent
    again after 30 s if the turn is still running).
 2. Suspends every live sandbox of the organization, keeping its volume (the
-   same suspension as a server shutdown). A sandbox whose turn was just
+   same suspension as a server shutdown), four at a time so one slow provider
+   stop does not hold up the others. A sandbox whose turn was just
    interrupted gets 15 s to record a clean end of turn first.
-3. Records `settled_at` once nothing is left running. The API reports
+3. Records `settled_at` once nothing is left running, counting a suspended
+   sandbox whose provider stop has not finished. The API reports
    `settling: true` until then.
+
+Each cancel and each suspension checks, in its own transaction, that the
+engagement it acts for is still on; a lift waits for one in flight and stops
+the rest.
 
 Because the state lives in Postgres and the sweep rereads it, a server that
 restarts in the middle finishes the job on boot, and work that slipped past
@@ -62,5 +68,8 @@ Every refusal says "Stopped by <admin> at <time UTC>: <reason>" with `code`
 
 `DELETE /api/organizations/:id/kill-switch` records who lifted it and the
 `organization.kill_switch.lift` audit event. Idempotent. Nothing restarts by
-itself: people resume their sessions (opening or prompting a session wakes
-its sandbox), and queued prompts start when their sandbox is awake.
+itself: suspended sandboxes with work queued or activity seen while agents
+were stopped become `wake_failed` ("Open or prompt the session to resume"),
+so only a newer prompt or access wakes them. People resume their sessions
+(opening or prompting a session wakes its sandbox), and queued prompts start
+when their sandbox is awake.

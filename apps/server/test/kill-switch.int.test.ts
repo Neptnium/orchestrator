@@ -15,7 +15,10 @@ import {
   turnAdmissionPath,
 } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
-import { KillSwitchService } from '../src/kill-switch/kill-switch.service.js';
+import {
+  KILL_SWITCH_LIFTED_REASON,
+  KillSwitchService,
+} from '../src/kill-switch/kill-switch.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import { FakeRunner, waitFor, waitForSandboxStart } from './harness.js';
 import {
@@ -224,7 +227,8 @@ it('stops turns and sandboxes, refuses new work, keeps queued prompts, and lifts
     async () => ((await sandbox(sandboxId)).status === 'sleeping' ? true : undefined),
     'suspended',
   );
-  expect(test.provider.removed).toContainEqual({ sandboxId, removeVolume: false });
+  expect((await test.provider.inspect(sandboxId)).status).toBe('missing');
+  expect(test.provider.removed.at(-1)).toEqual({ sandboxId, removeVolume: false });
   const asleep = await sandbox(sandboxId);
   expect(asleep.volume_ref).not.toBeNull();
   await killSwitch().sweep();
@@ -354,4 +358,127 @@ it('does nothing for an organization whose switch is off', async () => {
   expect(
     await test.api.json<KillSwitchState>('GET', killSwitchPath(organization.id)),
   ).toMatchObject({ engaged: false, settling: false });
+});
+
+/**
+ * A ready session whose turn is running, so no sweep suspends it before the
+ * grace period ends.
+ * @param turnId - Turn id.
+ * @returns The session.
+ */
+async function runningSession(turnId: string): Promise<SessionDetail> {
+  const { session, runner, seq } = await readySession();
+  await runner.emit(session.id, seq, [{ type: 'turn.started', payload: { turnId } }]);
+  await waitForStatus(test.api, session.id, 'running');
+  return session;
+}
+
+function sleeping(sandboxId: string) {
+  return waitFor(
+    async () => ((await sandbox(sandboxId)).status === 'sleeping' ? true : undefined),
+    `sandbox ${sandboxId} sleeping`,
+  );
+}
+
+it('suspends each sandbox independently of a slow provider stop', async () => {
+  const slow = await runningSession('slow-turn');
+  const fast = await runningSession('fast-turn');
+  const slowId = slow.sandboxId ?? '';
+  const fastId = fast.sandboxId ?? '';
+  expect((await engage()).status).toBe(200);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const stop = test.provider.stop.bind(test.provider);
+  const stopped = new Set<string>();
+  test.provider.stop = async (id: string) => {
+    if (id === slowId) await gate;
+    await stop(id);
+    stopped.add(id);
+  };
+  try {
+    const pass = killSwitch().sweep(new Date(Date.now() + 16_000));
+    await sleeping(fastId);
+    await waitFor(
+      () => (stopped.has(fastId) ? true : undefined),
+      'fast sandbox stopped while the slow stop hangs',
+    );
+    expect(stopped.has(slowId)).toBe(false);
+    release();
+    await pass;
+    expect(stopped.has(slowId)).toBe(true);
+  } finally {
+    release();
+    test.provider.stop = stop;
+  }
+});
+
+it('does not suspend a sandbox once the switch is lifted mid-sweep', async () => {
+  const session = await runningSession('fenced-turn');
+  const sandboxId = session.sandboxId ?? '';
+  expect((await engage()).status).toBe(200);
+  const inspect = test.provider.inspect.bind(test.provider);
+  test.provider.inspect = async (id: string) => {
+    if (id === sandboxId) {
+      // The admin lifts it between the sweep's read and its suspension.
+      test.provider.inspect = inspect;
+      expect((await test.api.request('DELETE', killSwitchPath(organization.id))).status).toBe(200);
+    }
+    return inspect(id);
+  };
+  try {
+    await killSwitch().sweep(new Date(Date.now() + 16_000));
+  } finally {
+    test.provider.inspect = inspect;
+  }
+  expect((await sandbox(sandboxId)).status).toBe('running');
+  expect((await test.provider.inspect(sandboxId)).status).toBe('running');
+});
+
+it('keeps settling while a suspended sandbox still has compute', async () => {
+  const session = await runningSession('stuck-turn');
+  const sandboxId = session.sandboxId ?? '';
+  expect((await engage()).status).toBe(200);
+  const stop = test.provider.stop.bind(test.provider);
+  test.provider.stop = (id: string) =>
+    id === sandboxId ? Promise.reject(new Error('provider unavailable')) : stop(id);
+  try {
+    await killSwitch().sweep(new Date(Date.now() + 16_000));
+  } finally {
+    test.provider.stop = stop;
+  }
+  const stuck = await sandbox(sandboxId);
+  expect(stuck.status).toBe('sleeping');
+  expect(stuck.provider_ref).not.toBeNull();
+  expect(
+    await test.api.json<KillSwitchState>('GET', killSwitchPath(organization.id)),
+  ).toMatchObject({ engaged: true, settling: true });
+  // The monitor finishes the stop; the next sweep reports the switch settled.
+  await test.server.app.get(SandboxesService).monitorTick();
+  expect((await sandbox(sandboxId)).provider_ref).toBeNull();
+  await killSwitch().sweep(new Date(Date.now() + 16_000));
+  expect(
+    await test.api.json<KillSwitchState>('GET', killSwitchPath(organization.id)),
+  ).toMatchObject({ engaged: true, settling: false });
+});
+
+it('does not wake a suspended sandbox for work queued before the lift', async () => {
+  const session = await runningSession('held-turn');
+  const sandboxId = session.sandboxId ?? '';
+  expect((await engage()).status).toBe(200);
+  await killSwitch().sweep(new Date(Date.now() + 16_000));
+  await sleeping(sandboxId);
+  // Queued while stopped; the monitor has not run since.
+  await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Later' }, [202]);
+  expect((await test.api.request('DELETE', killSwitchPath(organization.id))).status).toBe(200);
+  const monitor = test.server.app.get(SandboxesService);
+  await monitor.monitorTick();
+  const held = await sandbox(sandboxId);
+  expect(held.status).toBe('wake_failed');
+  expect(held.status_reason).toBe(KILL_SWITCH_LIFTED_REASON);
+  // Someone resumes the session: it wakes.
+  await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Resume' }, [202]);
+  await monitor.monitorTick();
+  await waitForSandboxStart(test.api, session.id);
 });
