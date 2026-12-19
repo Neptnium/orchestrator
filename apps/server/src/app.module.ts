@@ -27,6 +27,8 @@ import { ModelProviderTransport } from './model-gateway/model-provider-transport
 import { ModelRoutingController } from './model-gateway/model-routing.controller.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { RunnerAgentCredentialController } from './agent-credentials/runner-agent-credential.controller.js';
+import { ArtifactCommentsController } from './artifacts/artifact-comments.controller.js';
+import { ArtifactCommentsService } from './artifacts/artifact-comments.service.js';
 import { ArtifactsController } from './artifacts/artifacts.controller.js';
 import { ArtifactsService } from './artifacts/artifacts.service.js';
 import { AuthController } from './auth/auth.controller.js';
@@ -248,6 +250,7 @@ export class AppModule {
         AttachmentsController,
         RunnerAttachmentsController,
         ArtifactsController,
+        ArtifactCommentsController,
         AutomationsController,
         SessionsController,
         SessionHandoffController,
@@ -384,6 +387,7 @@ export class AppModule {
         PushService,
         PushTransport,
         ArtifactsService,
+        ArtifactCommentsService,
         { provide: AUTOMATION_CLOCK, useValue: options.automationClock ?? (() => new Date()) },
         AutomationSchedules,
         AutomationsService,

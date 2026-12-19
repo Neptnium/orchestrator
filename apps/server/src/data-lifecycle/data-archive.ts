@@ -12,6 +12,7 @@ import type { Selectable } from 'kysely';
 import {
   projectMembership,
   projectReferenceMembership,
+  sessionMembership,
 } from '../organizations/resource-membership.js';
 import type { DataScope } from './data-scope.js';
 
@@ -278,6 +279,23 @@ async function* entries(
       if (contents === null) throw new Error('Artifact bytes unavailable');
       yield { path: `artifacts/${artifact.id}.bin`, size: artifact.size, contents };
     }
+  }
+
+  for await (const comment of pages(
+    tx,
+    sql`
+      select c.id, c.thread_id, t.artifact_id, a.session_id, c.body, c.created_at, c.edited_at
+      from artifact_comments c
+      join artifact_comment_threads t on t.id = c.thread_id
+      join artifacts a on a.id = t.artifact_id
+      join sessions on sessions.id = a.session_id
+      left join projects p on p.id = sessions.project_id
+      where c.author_id = ${userId} and c.body is not null and a.deleted_at is null
+        and ${sessionMembership(userId)}
+        and (${scope}::uuid is null or p.organization_id = ${scope})
+    `,
+  )) {
+    yield json(`artifact-comments/${comment.id}.json`, comment);
   }
 
   const owned = scope === null ? sql`owner_id = ${userId} or` : sql``;

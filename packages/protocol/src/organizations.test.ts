@@ -154,19 +154,18 @@ describe('authorization matrix', () => {
     }
   });
 
-  it('limits viewers to reads and personally authorized handoff decisions', () => {
+  it('limits viewer writes to artifact comments and personally authorized handoff decisions', () => {
+    const viewerWrites = ['session.artifacts.comment', 'session.handoff.decide'];
     for (const action of AUTHORIZATION_ACTIONS) {
       const rule = AUTHORIZATION_MATRIX[action];
-      if (rule.writes && action !== 'session.handoff.decide') {
+      if (rule.writes && !viewerWrites.includes(action)) {
         expect(rule.minimumRole, action).not.toBe('viewer');
         expect(isAllowed(actor('viewer'), action), action).toBe(false);
       }
     }
     const viewerMay = AUTHORIZATION_ACTIONS.filter((action) => isAllowed(actor('viewer'), action));
     expect(viewerMay.length).toBeGreaterThan(0);
-    expect(viewerMay.filter((action) => AUTHORIZATION_MATRIX[action].writes)).toEqual([
-      'session.handoff.decide',
-    ]);
+    expect(viewerMay.filter((action) => AUTHORIZATION_MATRIX[action].writes)).toEqual(viewerWrites);
   });
 
   it('limits raw sandbox content and preview access to members', () => {
@@ -382,7 +381,7 @@ describe('route access', () => {
     }
   });
 
-  it('allows viewers through the handoff guard before the service checks their identity', () => {
+  it('allows viewers to comment and reach handoff actions with resource-level checks', () => {
     const viewerMutations: string[] = [];
     for (const route of ROUTE_ACCESS) {
       if ((route.method === 'GET' && !route.callback) || route.action === null) continue;
@@ -394,6 +393,8 @@ describe('route access', () => {
       'POST /api/sessions/:id/handoff/accept',
       'POST /api/sessions/:id/handoff/decline',
       'POST /api/sessions/:id/handoff/cancel',
+      'POST /api/artifacts/:id/comments',
+      'PATCH /api/artifacts/:id/comments/:threadId',
     ]);
   });
 

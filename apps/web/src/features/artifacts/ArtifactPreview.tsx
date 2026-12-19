@@ -1,4 +1,4 @@
-import type { CatalogArtifact } from '@app/protocol';
+import { artifactAnchorKind, type Artifact, type ArtifactAnchor } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
@@ -9,6 +9,8 @@ import { artifactDownloadPath } from '../automations/api';
 import { artifactIcon } from '../automations/format';
 import { Loading } from '../automations/PageLayout';
 import { formatBytes } from '../session/panels/files/file-kinds';
+import { SelectableImage, SelectableLines } from './AnchorSelection';
+import { ArtifactCommentsPanel } from './ArtifactCommentsPanel';
 
 const EXCERPT_BYTES = 16 * 1024;
 const MAX_GALLERY_THUMBNAIL_BYTES = 4 * 1024 * 1024;
@@ -34,7 +36,15 @@ async function readExcerpt(path: string, signal: AbortSignal) {
   return excerpt + decoder.decode();
 }
 
-function ArtifactExcerpt({ artifact }: { artifact: CatalogArtifact }) {
+function ArtifactExcerpt({
+  artifact,
+  active,
+  onSelect,
+}: {
+  artifact: Artifact;
+  active: ArtifactAnchor;
+  onSelect: (anchor: ArtifactAnchor) => void;
+}) {
   const query = useQuery({
     queryKey: ['artifact-excerpt', artifact.id],
     queryFn: ({ signal }) => readExcerpt(artifactDownloadPath(artifact.id), signal),
@@ -54,9 +64,11 @@ function ArtifactExcerpt({ artifact }: { artifact: CatalogArtifact }) {
   }
   return (
     <div className="w-full min-w-0">
-      <pre className="mono m-0 max-h-[50svh] overflow-auto p-4 text-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">
-        {query.data || 'This file is empty.'}
-      </pre>
+      {query.data ? (
+        <SelectableLines content={query.data} active={active} onSelect={onSelect} />
+      ) : (
+        <p className="p-4 text-secondary text-ink-3">This file is empty.</p>
+      )}
       {artifact.size > EXCERPT_BYTES && (
         <p className="border-t border-line px-4 py-2 text-meta text-ink-3">
           Showing the first 16 KiB
@@ -76,7 +88,7 @@ export function ArtifactImage({
   canDownload,
   thumbnail = false,
 }: {
-  artifact: CatalogArtifact;
+  artifact: Artifact;
   canDownload: boolean;
   thumbnail?: boolean;
 }) {
@@ -110,40 +122,64 @@ export function ArtifactImage({
 }
 
 /**
- * Shows an accessible, dismissible preview of a catalog entry.
- * @param props - Selected artifact, current byte access, and close handler.
+ * Shows an accessible artifact preview with versioned comments.
+ * @param props - Selected artifact, byte access, optional source label and close handler.
  * @returns The preview panel and its actions.
  */
 export function ArtifactPreview({
   artifact,
   canDownload,
+  source,
   onClose,
 }: {
-  artifact: CatalogArtifact;
+  artifact: Artifact;
   canDownload: boolean;
+  source?: string;
   onClose: () => void;
 }) {
-  const text =
-    artifact.mediaType.startsWith('text/') ||
-    ['application/json', 'application/xml', 'application/xhtml+xml'].includes(artifact.mediaType);
+  const kind = artifactAnchorKind(artifact.mediaType);
+  const [selection, setSelection] = useState<ArtifactAnchor>({ kind: 'artifact' });
+  const [active, setActive] = useState<ArtifactAnchor>({ kind: 'artifact' });
+  const onSelect = (anchor: ArtifactAnchor) => {
+    setSelection(anchor);
+    setActive(anchor);
+  };
   return (
     <Modal
       open
       onClose={onClose}
       title={artifact.name}
-      className="max-w-[840px] [&_h2]:min-w-0 [&_h2]:[overflow-wrap:anywhere]"
+      showCloseButton
+      className="max-w-[1080px] [&>button[aria-label=Close]]:absolute [&_h2]:min-w-0 [&_h2]:[overflow-wrap:anywhere]"
     >
-      <p className="mb-3 text-secondary text-ink-3 [overflow-wrap:anywhere]">
-        {artifact.projectName ?? 'No project'} · {artifact.sessionName}
-      </p>
-      <div className="grid min-h-32 place-items-center overflow-hidden rounded-card border border-line bg-surface">
-        {canDownload && text ? (
-          <ArtifactExcerpt artifact={artifact} />
-        ) : (
-          <div className="h-[min(48svh,440px)] w-full">
-            <ArtifactImage artifact={artifact} canDownload={canDownload} />
-          </div>
-        )}
+      {source && (
+        <p className="mb-3 text-secondary text-ink-3 [overflow-wrap:anywhere]">{source}</p>
+      )}
+      <div className="grid items-start gap-4 min-[900px]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+        <div className="grid min-h-32 min-w-0 place-items-center overflow-hidden rounded-card border border-line bg-surface">
+          {canDownload && kind === 'lines' ? (
+            <ArtifactExcerpt artifact={artifact} active={active} onSelect={onSelect} />
+          ) : canDownload && kind === 'image' ? (
+            <SelectableImage
+              src={artifactDownloadPath(artifact.id)}
+              name={artifact.name}
+              active={active}
+              onSelect={onSelect}
+            />
+          ) : (
+            <div className="h-32 w-full">
+              <ArtifactImage artifact={artifact} canDownload={canDownload} />
+            </div>
+          )}
+        </div>
+        <ArtifactCommentsPanel
+          artifact={artifact}
+          selection={selection}
+          onLocate={setActive}
+          onClear={() => {
+            onSelect({ kind: 'artifact' });
+          }}
+        />
       </div>
       <div className="mt-3 flex flex-wrap gap-2 text-secondary">
         <Link

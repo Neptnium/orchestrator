@@ -2,13 +2,18 @@ import {
   ARTIFACT_CATALOG_PATH,
   ArtifactCatalogPageSchema,
   ArtifactCatalogQuerySchema,
+  ArtifactCommentsSchema,
+  ArtifactSchema,
+  CommandAcceptedSchema,
+  type ArtifactComments,
   CatalogArtifactSchema,
   type CatalogArtifact,
 } from '@app/protocol';
+import { account } from '../auth/account.ts';
 import { assets } from '../automations/data.ts';
 import type { FixtureContribution } from '../contracts.ts';
 import { error, json } from '../responses.ts';
-import { fixtureId } from '../shared/ids.ts';
+import { fixtureId, fixtureTime } from '../shared/ids.ts';
 import { project } from '../shared/project.ts';
 import { archivedPersonalSession } from '../projects/archive-data.ts';
 import { workerBySlug } from '../shared/sessions.ts';
@@ -33,12 +38,67 @@ export const catalogArtifacts = assets.map((asset) => {
   });
 });
 
+const triage = catalogArtifacts.find(({ name }) => name === 'triage.md')!;
+const newestTriage = CatalogArtifactSchema.parse({
+  ...triage,
+  id: fixtureId(62, 90),
+  createdAt: fixtureTime(140),
+});
+
+const emptyComments = ArtifactCommentsSchema.parse({
+  threads: [],
+  newerArtifactId: null,
+  canModerate: false,
+  canSend: false,
+});
+
+/** Example comments on a previous version of the triage notes. */
+export const triageComments = ArtifactCommentsSchema.parse({
+  ...emptyComments,
+  newerArtifactId: newestTriage.id,
+  canModerate: true,
+  canSend: true,
+  threads: [
+    {
+      id: fixtureId(62, 91),
+      anchor: {
+        kind: 'lines',
+        start: 3,
+        end: 3,
+        quote: '- Compare frames with the weather archive.',
+      },
+      resolvedAt: null,
+      sent: null,
+      comments: [
+        {
+          id: fixtureId(62, 92),
+          author: { id: account.id, name: 'Ada Lovelace' },
+          body: 'Could you include the timestamps for the archived frames?',
+          createdAt: fixtureTime(125),
+          editedAt: null,
+          deleted: false,
+        },
+        {
+          id: fixtureId(62, 93),
+          author: { id: fixtureId(62, 94), name: 'Grace Hopper' },
+          body: 'The 06:20 composite has the clearest view.',
+          createdAt: fixtureTime(126),
+          editedAt: null,
+          deleted: false,
+        },
+      ],
+    },
+  ],
+});
+
 declare module '../contracts.ts' {
   interface MockApiOptions {
     /** Artifact rows returned by the catalog, with the default gallery when omitted. */
     catalogArtifacts?: CatalogArtifact[];
     /** Simulate a catalog request failing. */
     catalogStatus?: 'error';
+    /** Comment data for the triage preview, or an error response. */
+    artifactComments?: ArtifactComments | 'error';
   }
 }
 
@@ -69,6 +129,12 @@ function cursor(artifact: CatalogArtifact) {
 
 export default {
   samples: [
+    {
+      name: 'Artifact threads on an earlier version',
+      schema: ArtifactCommentsSchema,
+      value: triageComments,
+    },
+    { name: 'Empty artifact comments', schema: ArtifactCommentsSchema, value: emptyComments },
     {
       name: 'Artifact gallery',
       schema: ArtifactCatalogPageSchema,
@@ -111,9 +177,36 @@ export default {
     },
     {
       method: 'GET',
+      path: /^\/api\/artifacts\/([^/]+)\/comments$/,
+      respond: (_request, options, [, id]) => {
+        if (options.artifactComments === 'error')
+          return error(503, 'Unavailable', 'Couldn’t load comments.');
+        return json(
+          200,
+          id === triage.id ? (options.artifactComments ?? triageComments) : emptyComments,
+        );
+      },
+    },
+    {
+      method: 'GET',
+      path: /^\/api\/artifacts\/([^/]+)$/,
+      respond: (_request, _options, [, id]) => {
+        const artifact = [...catalogArtifacts, newestTriage].find((row) => row.id === id);
+        return artifact
+          ? json(200, ArtifactSchema.parse(artifact))
+          : error(404, 'Not Found', 'Artifact not found');
+      },
+    },
+    {
+      method: 'POST',
+      path: /^\/api\/artifacts\/([^/]+)\/comments\/([^/]+)\/send$/,
+      respond: () => json(202, CommandAcceptedSchema.parse({ commandId: fixtureId(62, 95) })),
+    },
+    {
+      method: 'GET',
       path: /^\/api\/artifacts\/([^/]+)\/content$/,
       respond: (_request, _options, [, id]) => {
-        const artifact = catalogArtifacts.find((row) => row.id === id);
+        const artifact = [...catalogArtifacts, newestTriage].find((row) => row.id === id);
         if (!artifact) return error(404, 'Not Found', 'Artifact not found');
         if (artifact.mediaType.startsWith('image/')) {
           return {

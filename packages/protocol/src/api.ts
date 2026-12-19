@@ -744,3 +744,14 @@ export function organizationTeamsPath(organizationId: string): string {
 export function resourceTeamsPath(kind: 'project' | 'session', resourceId: string): string {
   return `/api/${kind}s/${resourceId}/teams`;
 }
+
+/**
+ * Comment collection or thread resource on an artifact version.
+ * @param artifactId - Artifact id.
+ * @param threadId - Optional thread id.
+ * @returns The comment API path.
+ */
+export function artifactCommentsPath(artifactId: string, threadId?: string): string {
+  const collection = `/api/artifacts/${IdSchema.parse(artifactId)}/comments`;
+  return threadId === undefined ? collection : `${collection}/${IdSchema.parse(threadId)}`;
+}
