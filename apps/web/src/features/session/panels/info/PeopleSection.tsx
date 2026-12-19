@@ -5,6 +5,7 @@ import { errorMessage } from '../../../../lib/http';
 import { Button } from '../../../../ui/Button';
 import { Popover } from '../../../../ui/Popover';
 import { SearchField } from '../../../../ui/SearchField';
+import { ResourceTeamSharing } from '../../../organizations/ResourceTeamSharing';
 import { meQuery } from '../../../auth/queries';
 import { changeCollaborator } from '../../api';
 import { collaboratorCandidatesQuery, sessionKeys } from '../../queries';
@@ -109,6 +110,12 @@ export function PeopleSection({ session }: { session: SessionDetail }) {
           />
         ))}
       </ul>
+      {session.projectId !== null && session.role !== 'orchestrator' && (
+        <ResourceTeamSharing
+          resource={{ kind: 'session', resourceId: session.id }}
+          fallback={people.teams}
+        />
+      )}
       {canInvite && (
         <>
           <Button

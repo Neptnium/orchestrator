@@ -70,6 +70,13 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'audit.export': 'Audit log exported',
   'organization.policy_update': 'Organization policy updated',
   'instance.policy_defaults_update': 'Instance policy defaults updated',
+  'team.created': 'Team created',
+  'team.renamed': 'Team renamed',
+  'team.deleted': 'Team deleted',
+  'team.member_added': 'Team member added',
+  'team.member_removed': 'Team member removed',
+  'team.grant_added': 'Team access granted',
+  'team.grant_removed': 'Team access removed',
   'audit.prune': 'Audit log pruned',
   'sso.login': 'Single sign-on',
   'sso.provider_create': 'Identity provider added',
@@ -316,6 +323,18 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
     ],
   },
   { label: 'Organization usage', actions: ['budget.update'] },
+  {
+    label: 'Teams',
+    actions: [
+      'team.created',
+      'team.renamed',
+      'team.deleted',
+      'team.member_added',
+      'team.member_removed',
+      'team.grant_added',
+      'team.grant_removed',
+    ],
+  },
   { label: 'Files and audit log', actions: ['attachment.delete', 'audit.export', 'audit.prune'] },
 ];
 
@@ -353,6 +372,7 @@ export const TARGET_KIND_LABELS: Readonly<Record<AuditTargetKind, string>> = {
   artifact: 'Artifact',
   identity_provider: 'Identity provider',
   provisioning: 'Provisioning',
+  team: 'Team',
   scim_group: 'Directory group',
   data_export: 'Data archive',
 };

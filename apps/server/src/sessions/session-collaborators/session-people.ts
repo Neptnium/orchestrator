@@ -1,5 +1,12 @@
+import { resourceTeamGrants } from '../../teams/team-grants.js';
 import { NotFoundException } from '@nestjs/common';
-import type { Me, SessionPeople, SessionPerson } from '@app/protocol';
+import {
+  isAllowed,
+  SESSION_SCOPED_READ_ACTIONS,
+  type Me,
+  type SessionPeople,
+  type SessionPerson,
+} from '@app/protocol';
 import { sql } from 'kysely';
 import { insertAuditEvent, userActor, type AuditOrigin } from '../../audit/audit-record.js';
 import { collaboratorMetadata } from '../../audit/collaborator-metadata.js';
@@ -33,10 +40,23 @@ export async function sessionPeople(
   sessionId: string,
   userId: string,
 ): Promise<SessionPeople> {
-  const { canManage, ...owner } = await db
+  const { canManage, organizationId, canReadProject, viewerRole, ...owner } = await db
     .selectFrom('sessions')
     .innerJoin('users', 'users.id', 'sessions.owner_id')
-    .select(['users.id', personName, sessionManageCollaborators(userId).as('canManage')])
+    .leftJoin('projects', 'projects.id', 'sessions.project_id')
+    .leftJoin('organization_members as viewer', (join) =>
+      join
+        .onRef('viewer.organization_id', '=', 'projects.organization_id')
+        .on('viewer.user_id', '=', userId),
+    )
+    .select([
+      'users.id',
+      personName,
+      sessionManageCollaborators(userId).as('canManage'),
+      'projects.organization_id as organizationId',
+      'viewer.role as viewerRole',
+      projectMembership(userId).as('canReadProject'),
+    ])
     .where('sessions.id', '=', sessionId)
     .executeTakeFirstOrThrow();
   const collaborators = await db
@@ -48,17 +68,27 @@ export async function sessionPeople(
     .orderBy('name')
     .orderBy('users.id')
     .execute();
-  return { owner, collaborators, canManage };
+  const teams =
+    organizationId === null
+      ? []
+      : await resourceTeamGrants(db, { kind: 'session', resourceId: sessionId }, organizationId);
+  const readAccess =
+    organizationId !== null && !canReadProject && viewerRole !== null
+      ? SESSION_SCOPED_READ_ACTIONS.filter((action) =>
+          isAllowed({ role: viewerRole, instanceAdmin: false }, action),
+        )
+      : undefined;
+  return { owner, collaborators, canManage, ...(teams.length === 0 ? {} : { teams }), readAccess };
 }
 
 /**
  * Loads current and historical prompt senders for a visible session.
  * @param db - Connection or transaction.
  * @param sessionId - Session id.
- * @returns Names of prompt senders and the presence of another organization owner.
+ * @returns Names of prompt senders and whether another organization owner or team member can write.
  */
 export async function sessionPromptPeople(db: DbOrTx, sessionId: string) {
-  const [promptAuthors, otherOrganizationOwner] = await Promise.all([
+  const [promptAuthors, otherOrganizationOwner, teamWriter] = await Promise.all([
     db
       .selectFrom('users')
       .select(['users.id', personName])
@@ -88,8 +118,29 @@ export async function sessionPromptPeople(db: DbOrTx, sessionId: string) {
       .where('users.disabled_at', 'is', null)
       .whereRef('users.id', '!=', 'sessions.owner_id')
       .executeTakeFirst(),
+    db
+      .selectFrom('session_team_grants')
+      .innerJoin('sessions', 'sessions.id', 'session_team_grants.session_id')
+      .innerJoin('projects', 'projects.id', 'sessions.project_id')
+      .innerJoin('teams', (join) =>
+        join
+          .onRef('teams.id', '=', 'session_team_grants.team_id')
+          .onRef('teams.organization_id', '=', 'projects.organization_id'),
+      )
+      .innerJoin('team_members', 'team_members.team_id', 'teams.id')
+      .innerJoin('users', 'users.id', 'team_members.user_id')
+      .select('users.id')
+      .where('sessions.id', '=', sessionId)
+      .where('sessions.role', '!=', 'orchestrator')
+      .where('session_team_grants.access', '=', 'write')
+      .where('users.disabled_at', 'is', null)
+      .whereRef('users.id', '!=', 'sessions.owner_id')
+      .executeTakeFirst(),
   ]);
-  return { promptAuthors, hasOtherOrganizationOwner: otherOrganizationOwner !== undefined };
+  return {
+    promptAuthors,
+    hasOtherWriter: otherOrganizationOwner !== undefined || teamWriter !== undefined,
+  };
 }
 
 function candidates(db: DbOrTx, sessionId: string) {

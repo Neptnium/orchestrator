@@ -2358,13 +2358,13 @@ export class SessionsService {
       ...(resourceRequests.length === 0 ? {} : { resourceRequests }),
     };
     if (viewerId !== undefined) {
-      const [people, { promptAuthors, hasOtherOrganizationOwner }] = await Promise.all([
+      const [people, { promptAuthors, hasOtherWriter }] = await Promise.all([
         sessionPeople(this.db, session.id, viewerId),
         sessionPromptPeople(this.db, session.id),
       ]);
       detail.people = people;
       detail.promptAuthors = promptAuthors;
-      detail.multipleWriters = people.collaborators.length > 0 || hasOtherOrganizationOwner;
+      detail.multipleWriters = people.collaborators.length > 0 || hasOtherWriter;
     }
     if (sandbox?.has_shared_sessions && viewerId !== undefined) {
       const sessions = await this.db

@@ -9,6 +9,7 @@ import {
   provisioning,
   secrets,
   usage,
+  teams,
 } from './routes';
 
 declare module '../../app/registration' {
@@ -24,7 +25,8 @@ declare module '../../app/registration' {
       | typeof policyDefaults
       | typeof provisioning
       | typeof secrets
-      | typeof usage;
+      | typeof usage
+      | typeof teams;
   }
 }
 
@@ -39,5 +41,6 @@ export default {
     { route: provisioning, order: 75 },
     { route: secrets, order: 76 },
     { route: usage, order: 77 },
+    { route: teams, order: 78 },
   ],
 } satisfies FeatureRegistration;

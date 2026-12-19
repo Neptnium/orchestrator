@@ -99,6 +99,12 @@ export function useSettingsSections() {
         rows: ['Organization name', 'Agent accounts', 'Allow sandbox credential sharing'],
       },
       { path: '/settings/organization/members', label: 'Members', icon: 'list', rows: ['Role'] },
+      {
+        path: '/settings/organization/teams',
+        label: 'Teams',
+        icon: 'list',
+        rows: ['Members', 'Grants'],
+      },
     );
     if (access('invitations.read') === null) {
       organization.push({

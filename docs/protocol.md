@@ -2227,6 +2227,47 @@ Errors are `OrganizationApiError` bodies (the API error, `code`, and
 | `grant_exists`              | 409    |
 | `limit_reached`             | 409    |
 
+### Teams and access impact
+
+Teams are named groups of existing organization members. Names are unique
+within an organization, ignoring case. Owners and admins can manage all teams.
+Other members can list their own teams and see grants on resources they can read.
+
+| Route                                                         | Request or query                                                                              | Response                                                     |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `GET /api/organizations/:id/teams`                            |                                                                                               | `{ canManage, teams }`, including members and visible grants |
+| `POST /api/organizations/:id/teams`                           | `{ name }`                                                                                    | 201, team identity                                           |
+| `PATCH /api/organizations/:id/teams/:teamId`                  | `{ name }`                                                                                    | 200, team identity                                           |
+| `DELETE /api/organizations/:id/teams/:teamId`                 |                                                                                               | 204                                                          |
+| `PUT /api/organizations/:id/teams/:teamId/members/:userId`    |                                                                                               | 204                                                          |
+| `DELETE /api/organizations/:id/teams/:teamId/members/:userId` |                                                                                               | 204                                                          |
+| `GET /api/organizations/:id/teams/:teamId/impact`             | `change=team`, `change=member&userId=…`, or `change=grant&kind=project\|session&resourceId=…` | Access impact                                                |
+| `GET /api/{projects,sessions}/:id/teams`                      |                                                                                               | `{ grants, candidates, via, canManage }`                     |
+| `PUT /api/{projects,sessions}/:id/teams`                      | Project: `{ teamId }`. Session: `{ teamId, access: 'watch' \| 'write' }`                      | 204                                                          |
+| `GET /api/{projects,sessions}/:id/teams/:teamId/impact`       |                                                                                               | Removal impact for this grant                                |
+| `DELETE /api/{projects,sessions}/:id/teams/:teamId`           |                                                                                               | 204                                                          |
+
+A project team grant follows each member's organization role and grants
+baseline watch access to the project's ordinary sessions. A session team
+grant reaches that session directly without opening the rest of the project.
+The stronger of independent grants applies. For example, removing a
+write grant leaves watch access when another team grants watch. Organization
+owners keep their existing access. Personal and orchestrator sessions are
+ineligible for team grants. For session-only access, the session's People
+response includes `readAccess` with the allowed workspace, browser and
+artifact read actions. Project access managers and session owners or
+organization admins and owners manage resource grants within their scope.
+
+An impact response groups resource changes under `people`. Each entry has a
+user `id`, `name` and `resources`, with `kind`, `resourceId`, `name`, `before`
+and `after`. The latter two describe effective `watch` or `write` access.
+An `after` value of null means the user loses access. The preview does not
+write anything. A removal without an active organization owner returns
+409 `last_owner`. Team grants do not confer ownership.
+
+Team changes are audited transactionally. Membership or grant changes signal
+open project and session streams to recheck access from Postgres.
+
 ### Organization policies
 
 Organization owners and admins edit **Settings → Policies**. Instance admins
