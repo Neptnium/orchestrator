@@ -161,8 +161,10 @@ export function AdminUsagePage({
         insights={insights}
         onChange={update}
         invalid={invalid}
+        // Placeholder data belongs to the previous selection: export only the current one.
+        exportReady={insights !== undefined && !query.isPlaceholderData && invalid === null}
         onExport={() => {
-          if (insights === undefined) return;
+          if (insights === undefined || query.isPlaceholderData || invalid !== null) return;
           downloadCsv(insights, state.table);
         }}
         ledgerHref={`${budgetUsagePath(organizationId)}/export?month=${(insights?.to ?? '').slice(0, 7)}&period=day`}
@@ -332,6 +334,7 @@ function Toolbar({
   insights,
   onChange,
   invalid,
+  exportReady,
   onExport,
   ledgerHref,
 }: {
@@ -339,6 +342,7 @@ function Toolbar({
   insights: UsageInsights | undefined;
   onChange: (patch: Partial<UsageViewState>) => void;
   invalid: string | null;
+  exportReady: boolean;
   onExport: () => void;
   ledgerHref: string;
 }) {
@@ -395,7 +399,7 @@ function Toolbar({
           <Button
             variant="secondary"
             icon="arrow-down"
-            disabled={insights === undefined}
+            disabled={!exportReady}
             className="mobile:min-h-10"
             onClick={onExport}
           >

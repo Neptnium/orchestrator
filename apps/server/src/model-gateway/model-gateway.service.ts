@@ -339,10 +339,9 @@ export class ModelGatewayService implements OnModuleDestroy {
     }
 
     try {
-      if (access.organizationId !== null) {
-        const subject = access;
-        await this.db.transaction().execute((tx) => checkBudget(tx, subject));
-      }
+      // Sessions without a project organization are still checked: the
+      // organization key they bill may have limits.
+      await this.db.transaction().execute((tx) => checkBudget(tx, access));
     } catch (error) {
       if (error instanceof HttpException && error.getStatus() === 429) {
         refuse(req, res, shape, 'budget_exhausted');

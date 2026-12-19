@@ -90,7 +90,10 @@ export async function backfillUsageFacts(db: Kysely<unknown>): Promise<void> {
     from (
       select e.created_at as at, 'turn' as source,
         coalesce(p.organization_id::uuid, key.organization_id::uuid) as organization_id,
-        s.project_id::uuid, s.owner_id::uuid as user_id, s.id::uuid as session_id,
+        s.project_id::uuid,
+        -- A handoff changes the owner in place: keep the turn's recorded payer.
+        coalesce(t.user_id::uuid, s.owner_id::uuid) as user_id,
+        s.id::uuid as session_id,
         t.account_id::uuid, s.driver::text, s.model::text,
         case when gateway.metered then 0
           else coalesce((e.payload #>> '{usage,inputTokens}')::numeric, 0) end as input_tokens,

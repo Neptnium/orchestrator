@@ -395,6 +395,34 @@ describe('relaying', () => {
     });
   });
 
+  it('checks project-less sessions without applying project-based budgets to them', async () => {
+    const me = await test.api.json<Me>('GET', '/api/auth/me');
+    const usagePath = budgetUsagePath(me.currentOrganization?.id ?? '');
+    const configured = await test.api.request('PUT', `${usagePath}/limits/member/${me.id}`, {
+      monthlyTokens: 1,
+      monthlyUsd: null,
+      softPercent: 80,
+      concurrentSessions: null,
+      concurrentSandboxes: null,
+    });
+    expect(configured.status).toBe(204);
+    // The member is over that budget in the organization's projects.
+    await sql`
+      insert into budget_usage_daily
+        (day, organization_id, project_id, user_id, input_tokens, output_tokens, turns, requests)
+      values ((now() at time zone 'UTC')::date, ${me.currentOrganization?.id ?? null}, null,
+        ${me.id}, 10, 0, 1, 0)
+    `.execute(test.db);
+    // No project and the server's key: no organization's limits apply.
+    const { token } = await gatewaySession('claude-code');
+    const body = { model: 'solo', stream: true, max_tokens: 64, messages: [] };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const accepted = await gateway('/anthropic/v1/messages', token, body);
+      expect(accepted.status).toBe(200);
+      await accepted.text();
+    }
+  });
+
   it('streams an Anthropic answer as it comes, with the key in place of the token', async () => {
     const { session, token } = await gatewaySession('claude-code');
     const requestBody = { model: 'hold', stream: true, max_tokens: 64, messages: [] };

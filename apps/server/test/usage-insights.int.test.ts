@@ -201,6 +201,24 @@ it('aggregates usage per member, agent account, project, model and session, with
   expect((await insights({ memberId: member.id })).totals.turns).toBe('0');
   expect((await insights({ provider: 'codex' })).members).toEqual([]);
 
+  // A handoff moves the session to another owner in place; the backfill keeps
+  // the payer recorded with each turn.
+  await test.db
+    .updateTable('sessions')
+    .set({ owner_id: member.id })
+    .where('id', '=', session.id)
+    .execute();
+  await sql`delete from usage_facts`.execute(test.db);
+  await backfillUsageFacts(test.db as never);
+  expect((await insights({ accountId: team })).members).toEqual([
+    expect.objectContaining({ id: owner.id, turns: '1' }),
+  ]);
+  await test.db
+    .updateTable('sessions')
+    .set({ owner_id: owner.id })
+    .where('id', '=', session.id)
+    .execute();
+
   const week = await insights({ preset: '7d' });
   expect(week).toMatchObject({ preset: '7d', granularity: 'day', to: today() });
   expect(week.buckets).toHaveLength(7);
@@ -532,4 +550,47 @@ it('counts and limits project-less sessions that bill an organization key', asyn
     turns: '1',
     requests: '1',
   });
+});
+
+it('never refuses project-less sessions on a personal account', async () => {
+  const personal = await account('My Max', { userId: owner.id });
+  // An organization may cap a member's account in its projects; it does not
+  // reach the member's sessions outside them.
+  expect((await limit('agent_account', personal, { dailyTokens: 1 })).status).toBe(204);
+  const session = await createSession(test.api);
+  await test.db
+    .updateTable('sessions')
+    .set({ agent_account_id: personal, agent_account_selected_by: owner.id })
+    .where('id', '=', session.id)
+    .execute();
+  const { runner, command } = await attach(test, session);
+  await runner.emit(session.id, command.nextSeq, READY);
+  await runner.emit(session.id, command.nextSeq + READY.length, [
+    { type: 'turn.started', payload: { turnId: 'mine' } },
+    {
+      type: 'turn.completed',
+      payload: {
+        turnId: 'mine',
+        stopReason: 'end_turn',
+        usage: { inputTokens: 50, outputTokens: 50 },
+      },
+    },
+  ]);
+  expect(
+    (await test.api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'Go on' }))
+      .status,
+  ).toBe(202);
+  await test.db.transaction().execute((tx) =>
+    checkBudget(tx, {
+      organizationId: null,
+      projectId: null,
+      userId: owner.id,
+      sessionId: session.id,
+      accountId: personal,
+    }),
+  );
+  expect((await insights({ accountId: personal })).totals.turns).toBe('0');
+  expect(
+    UsageLimitStatusSchema.parse(await test.api.json('GET', usageLimitStatusPath(session.id))),
+  ).toEqual({ limits: [] });
 });

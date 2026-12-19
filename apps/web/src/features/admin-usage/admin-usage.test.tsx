@@ -81,6 +81,11 @@ describe('organization usage page', () => {
     );
     typeInto(from, '2026-12-20');
     await waitFor(() => named('[role="alert"]', 'The start date is after the end date.'));
+    // The rows shown belong to the previous selection: no export.
+    expect(button('Export CSV').disabled).toBe(true);
+    typeInto(from, '2026-12-01');
+    await waitFor(() => last()?.get('from') === '2026-12-01');
+    await waitFor(() => !button('Export CSV').disabled);
   });
 
   it('drills down from a member and clears the filter', async () => {
