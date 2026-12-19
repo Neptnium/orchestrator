@@ -1452,6 +1452,10 @@ and access").
 | `POST /api/auth/sso/:slug/start`                 | `SsoStartRequest`                   | `SsoStart`, sets the `orch_sso` cookie; see "Single sign-on"                      |
 | `GET /api/auth/sso/:slug/callback`               | query: `code`, `state`, `iss`       | 303, sets the session cookie; on failure 303 to `/login?sso_error=`               |
 | `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver                            |
+| `GET /api/pins?organizationId=`                  |                                     | `SidebarPins`, the caller's visible personal pins and pinned session summaries    |
+| `PUT /api/pins/:kind/:id?organizationId=`        |                                     | 204, pins a readable project or session for the caller                            |
+| `DELETE /api/pins/:kind/:id?organizationId=`     |                                     | 204, unpins a readable project or session for the caller                          |
+| `PATCH /api/pins/order?organizationId=`          | `ReorderPins`                       | 204, saves the order within a visible pinned group, or 409 if the group changed   |
 | `GET /api/projects`                              |                                     | `Project[]` (`ProjectListSchema`), by name, archived ones included                |
 | `POST /api/projects`                             | `CreateProjectRequest`              | 201 `Project`                                                                     |
 | `GET /api/projects/:id`                          |                                     | `Project`                                                                         |
@@ -1569,6 +1573,11 @@ Bodies extended with the projects, board and composer contracts:
   `PullRequestApiError` body whose `code` is `not_configured`, as a server
   without a git host always did; another user's session is 404, as
   everywhere.
+- Sidebar pins belong to a user and their selected organization. Repeated pin and
+  unpin operations are idempotent. Access loss and archiving hide the pin until
+  the resource is visible again. Deleting the resource removes the pin.
+  The legacy session PATCH field `pinned` and session summary field `pinnedAt`
+  operate on the caller's personal pin.
 - `GET /api/sessions/:id/activity?limit=` answers the rows of the Activity
   section (`ActivityEntry[]`, see "Activity"), with or without a git host.
 - `Me` also returns `admin` (see "Source control", "Who manages them"),

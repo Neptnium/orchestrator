@@ -48,6 +48,7 @@ import {
 } from './organizations.js';
 import { AgentSettingProblemSchema } from './project-settings.js';
 import { ProjectScopeSchema } from './projects.js';
+import { PinListSchema } from './pins.js';
 import { PullRequestErrorCodeSchema } from './pull-requests.js';
 import { ReviewErrorCodeSchema } from './reviews.js';
 import { RunnerAuthErrorCodeSchema } from './runner-tokens.js';
@@ -65,6 +66,17 @@ import { WorkspaceErrorCodeSchema } from './workspace.js';
 
 /** URL of the signed-in artifact catalog API. */
 export const ARTIFACT_CATALOG_PATH = '/api/artifact-catalog';
+
+export {
+  PinKindSchema,
+  PinListSchema,
+  PinResourceSchema,
+  PinSchema,
+  ReorderPinsSchema,
+  type Pin,
+  type PinKind,
+  type ReorderPins,
+} from './pins.js';
 
 /*
  * REST API request and response bodies. All routes live under `/api`.
@@ -207,6 +219,9 @@ export const SessionConfigRequestSchema = z
 
 /** Body of `POST /api/sessions/:id/config`. */
 export type SessionConfigRequest = z.input<typeof SessionConfigRequestSchema>;
+
+/** Maximum number of sessions returned by a single active or archived list. */
+export const MAX_SESSION_LIST_ROWS = 500;
 
 /**
  * Schema of the query of `GET /api/sessions`.
@@ -367,6 +382,15 @@ export type SessionPeople = z.infer<typeof SessionPeopleSchema>;
 
 /** Body for inviting a project member into a session. */
 export const InviteSessionCollaboratorSchema = z.object({ userId: IdSchema });
+
+/** Visible personal pins and the session summaries needed beyond the sidebar list's cap. */
+export const SidebarPinsSchema = z.object({
+  pins: PinListSchema,
+  sessions: SessionSummarySchema.array(),
+});
+
+/** Response of `GET /api/pins`. */
+export type SidebarPins = z.infer<typeof SidebarPinsSchema>;
 
 /** Schema of `GET /api/sessions/:id`: a session with its sandbox. */
 export const SessionDetailSchema = SessionSummarySchema.extend({

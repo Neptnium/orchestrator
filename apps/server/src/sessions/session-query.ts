@@ -28,6 +28,7 @@ export type SessionSummaryRow = SessionRow &
     report_pr_url: WorkerReportRow['pr_url'];
     report_waiting_for_ms: WorkerReportRow['waiting_for_ms'];
     report_created_at: WorkerReportRow['created_at'] | null;
+    personal_pinned_at: Date | null;
   };
 
 /**
@@ -42,7 +43,7 @@ export type SessionSummaryRow = SessionRow &
  * (`sessions.owner_id`), which stay unambiguous after the join.
  *
  * @param db - Connection or transaction.
- * @param viewerId - Account to project write access for, when known.
+ * @param viewerId - Caller whose write access and personal pin are included, when known.
  * @returns A select query over `sessions` with its pull request columns,
  *   without conditions; each row is a {@link SessionSummaryRow}.
  */
@@ -63,6 +64,19 @@ export function selectSessions(db: DbOrTx, viewerId?: string) {
       (join) => join.onTrue(),
     )
     .selectAll('sessions')
+    .select(
+      viewerId === undefined
+        ? sql<Date | null>`null`.as('personal_pinned_at')
+        : sql<Date | null>`(
+            select user_pins.pinned_at from user_pins
+            where user_pins.user_id = ${viewerId}
+              and user_pins.kind = 'session' and user_pins.resource_id = sessions.id
+              and user_pins.organization_id = coalesce(
+                (select organization_id from projects where id = sessions.project_id),
+                (select current_organization_id from users where id = ${viewerId})
+              )
+          )`.as('personal_pinned_at'),
+    )
     .select([
       'pr.number as pr_number',
       'pr.url as pr_url',

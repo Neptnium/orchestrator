@@ -6,6 +6,9 @@ import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { sidebarOrder } from './session-state';
 import { SessionRow } from './SessionRow';
+import { useSidebarPins } from './queries';
+import { pinOrder } from './use-sidebar';
+import { MAX_SESSION_LIST_ROWS, NO_PROJECT } from '@app/protocol';
 
 /** Rows shown before "Show more" (the navigation preview shows six). */
 export const SESSION_ROWS_SHOWN = 6;
@@ -52,6 +55,7 @@ export function ScopeSessionList({
   listId,
   editable = true,
 }: ScopeSessionListProps) {
+  const { data: personal } = useSidebarPins();
   const now = useNow(AGE_RESOLUTION_MS);
   const [showAll, setShowAll] = usePersistentState(`sessions.${id}.showAll`, false, isBoolean);
   const indent = nested ? 'pl-6' : 'pl-2.5';
@@ -78,11 +82,35 @@ export function ScopeSessionList({
       </p>
     );
   }
-  const ordered = sidebarOrder(sessions);
+  const pins = new Map(
+    personal?.pins.filter(({ kind }) => kind === 'session').map((pin) => [pin.id, pin]),
+  );
+  // The list API is bounded. An older pinned session can be outside that window.
+  const oldest = sessions.reduce(
+    (time, session) => Math.min(time, Date.parse(session.createdAt)),
+    Infinity,
+  );
+  const known = new Set(sessions.map(({ id }) => id));
+  const olderPins =
+    sessions.length < MAX_SESSION_LIST_ROWS
+      ? []
+      : (personal?.sessions ?? []).filter(
+          (session) =>
+            (session.projectId ?? NO_PROJECT) === id &&
+            !known.has(session.id) &&
+            Date.parse(session.createdAt) <= oldest,
+        );
+  const ordered = sidebarOrder(
+    [...sessions, ...olderPins].map((session) => ({
+      ...session,
+      pinnedAt: pins.get(session.id)?.pinnedAt ?? null,
+    })),
+  ).sort((a, b) => pinOrder(pins.get(a.id), pins.get(b.id)));
   const visible = showAll
     ? ordered
     : ordered.filter(
-        (session, index) => index < SESSION_ROWS_SHOWN || session.id === selectedSessionId,
+        (session, index) =>
+          index < SESSION_ROWS_SHOWN || pins.has(session.id) || session.id === selectedSessionId,
       );
   const hidden = ordered.length - visible.length;
   return (

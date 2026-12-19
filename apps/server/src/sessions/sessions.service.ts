@@ -16,7 +16,7 @@ import {
   projectPolicyViolations,
   requirePolicy,
 } from '../organizations/policy-checks.js';
-import type { Me } from '@app/protocol';
+import { MAX_SESSION_LIST_ROWS, type Me } from '@app/protocol';
 import { SYSTEM_ACTOR } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import {
@@ -151,6 +151,7 @@ import {
 } from './drivers.js';
 import { toSessionDetail, toSessionSummary } from './mappers.js';
 import { selectSessions, type SessionSummaryRow } from './session-query.js';
+import { PinsService } from '../pins/pins.service.js';
 
 /** The authenticated user a request acts for. */
 export interface Actor {
@@ -199,7 +200,7 @@ export interface SessionCreationHooks {
  * the project stream, which list the sessions of a scope that are not
  * archived.
  */
-export const MAX_LISTED_SESSIONS = 500;
+export const MAX_LISTED_SESSIONS = MAX_SESSION_LIST_ROWS;
 
 /** Most archived session ids the project stream reads to notice deletions. */
 const MAX_ARCHIVED_IDS = 5_000;
@@ -299,6 +300,7 @@ export class SessionsService {
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(ProjectSettingsService) private readonly projectSettings: ProjectSettingsService,
     @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
+    @Inject(PinsService) private readonly pins: PinsService,
   ) {}
 
   /**
@@ -513,7 +515,6 @@ export class SessionsService {
         title: request.title,
         branch,
         parent_session_id: request.parentSessionId,
-        pinned_at: null,
         archived_at: null,
         activity: INITIAL_SESSION_ACTIVITY,
       })
@@ -598,7 +599,6 @@ export class SessionsService {
         title: null,
         branch: null,
         parent_session_id: null,
-        pinned_at: null,
         archived_at: null,
       })
       .execute();
@@ -1359,29 +1359,51 @@ export class SessionsService {
         throw new ConflictException('Manage this conversation from the project orchestrator');
       }
     }
-    const changes: UpdateObject<Database, 'sessions'> = { updated_at: sql<Date>`now()` };
+    const changes: UpdateObject<Database, 'sessions'> = {};
     if (request.title !== undefined) changes.title = request.title;
     if (request.automation !== undefined) {
       changes.automation = sql`automation || ${JSON.stringify(request.automation)}::jsonb`;
     }
-    if (request.pinned !== undefined) {
-      changes.pinned_at = request.pinned ? sql<Date>`coalesce(pinned_at, now())` : null;
-    }
     if (request.archived !== undefined) {
       changes.archived_at = request.archived ? sql<Date>`coalesce(archived_at, now())` : null;
     }
-    const row = await this.db
-      .updateTable('sessions')
-      .set(changes)
-      .where('id', '=', sessionId)
-      .where(sessionWriteAccess(actor.id))
-      .returning('project_id')
-      .executeTakeFirst()
-      // Unarchiving an older orchestrator session while the project has another.
-      .catch(rethrowOrchestratorConflict);
-    if (row === undefined) throw sessionWriteForbidden();
+    const updateFields = async (db: DbOrTx) => {
+      if (Object.keys(changes).length === 0) return null;
+      const row = await db
+        .updateTable('sessions')
+        .set({ ...changes, updated_at: sql<Date>`now()` })
+        .where('id', '=', sessionId)
+        .where(sessionWriteAccess(actor.id))
+        .returning('project_id')
+        .executeTakeFirst()
+        // Unarchiving an older orchestrator session while the project has another.
+        .catch(rethrowOrchestratorConflict);
+      if (row === undefined) throw sessionWriteForbidden();
+      return row;
+    };
+    const pinned = request.pinned;
+    const row =
+      pinned === undefined
+        ? await updateFields(this.db)
+        : await this.pins.write(actor.id, async (tx) => {
+            const org = await tx
+              .selectFrom('users')
+              .select('current_organization_id')
+              .where('id', '=', actor.id)
+              .executeTakeFirst();
+            if (org === undefined) throw new NotFoundException('Session not found');
+            await this.pins.setIn(
+              tx,
+              actor.id,
+              org.current_organization_id,
+              'session',
+              sessionId,
+              pinned,
+            );
+            return updateFields(tx);
+          });
     this.bus.publish('session.changed', { sessionId });
-    this.bus.publish('project.changed', { projectId: row.project_id });
+    if (row !== null) this.bus.publish('project.changed', { projectId: row.project_id });
     return this.detailOf(await this.requireWritable(actor, sessionId), actor.id);
   }
 

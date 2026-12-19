@@ -102,7 +102,7 @@ export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
     title: row.title,
     branch: row.branch,
     parentSessionId: row.parent_session_id,
-    pinnedAt: row.pinned_at?.toISOString() ?? null,
+    pinnedAt: row.personal_pinned_at?.toISOString() ?? null,
     archivedAt: row.archived_at?.toISOString() ?? null,
     model: row.model,
     effort: row.effort,

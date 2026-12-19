@@ -1,5 +1,9 @@
 import {
   DriverInfoSchema,
+  SidebarPinsSchema,
+  type PinKind,
+  type ReorderPins,
+  type SidebarPins,
   ProjectAccessSchema,
   ProjectListSchema,
   PROJECT_REPOSITORY_OPTIONS_PATH,
@@ -269,4 +273,52 @@ export function fetchDrivers(): Promise<DriverInfo[]> {
  */
 export function projectStreamPath(scope: ProjectScope): string {
   return projectPath(scope, '/stream');
+}
+
+/**
+ * Reads the signed-in user's visible pins in the selected organization.
+ *
+ * @param organizationId - Explicit organization, when supplied by the server.
+ * @param signal - Cancels a stale list request during a pin mutation.
+ * @returns Visible pins and their session summaries.
+ */
+export function fetchPins(organizationId?: string, signal?: AbortSignal): Promise<SidebarPins> {
+  return apiJson('GET', pinsPath(organizationId), SidebarPinsSchema, undefined, signal);
+}
+
+/**
+ * Sets or clears a personal pin.
+ *
+ * @param organizationId - Current organization.
+ * @param kind - Kind of row.
+ * @param id - Resource id.
+ * @param pinned - Desired state.
+ * @returns When the change has been persisted.
+ */
+export function setPin(
+  organizationId: string | undefined,
+  kind: PinKind,
+  id: string,
+  pinned: boolean,
+): Promise<void> {
+  return apiVoid(
+    pinned ? 'PUT' : 'DELETE',
+    pinsPath(organizationId, `/${kind}/${encodeURIComponent(id)}`),
+  );
+}
+
+/**
+ * Saves the visible pin order of a sidebar group.
+ *
+ * @param organizationId - Current organization.
+ * @param order - Group and ordered resource ids.
+ * @returns When the order has been persisted.
+ */
+export function reorderPins(organizationId: string | undefined, order: ReorderPins): Promise<void> {
+  return apiVoid('PATCH', pinsPath(organizationId, '/order'), order);
+}
+
+function pinsPath(organizationId?: string, suffix = ''): string {
+  const search = organizationId === undefined ? '' : `?${new URLSearchParams({ organizationId })}`;
+  return `/api/pins${suffix}${search}`;
 }
