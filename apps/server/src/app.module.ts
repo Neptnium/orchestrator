@@ -185,6 +185,8 @@ import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox/sandbox-provid
 import { ProjectSandboxImages } from './sandbox/project-sandbox-images.service.js';
 import { RepositoryBuildContext } from './sandbox/repository-build-context.js';
 import { SandboxRegistryService } from './sandbox/sandbox-registry.service.js';
+import { AdminSandboxesController } from './sandboxes/admin-sandboxes.controller.js';
+import { AdminSandboxesService } from './sandboxes/admin-sandboxes.service.js';
 import { SandboxesController } from './sandboxes/sandboxes.controller.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { CommandsService } from './sessions/commands.service.js';
@@ -273,6 +275,7 @@ export class AppModule {
         PreviewController,
         DriversController,
         SandboxesController,
+        AdminSandboxesController,
         ResourceRequestsController,
         RunnerResourceRequestsController,
         RunnerGitController,
@@ -405,6 +408,7 @@ export class AppModule {
         AutomationEventsService,
         AutomationRunsService,
         SandboxesService,
+        AdminSandboxesService,
         ResourceRequestsService,
         RunnerTls,
         GitCredentialsService,

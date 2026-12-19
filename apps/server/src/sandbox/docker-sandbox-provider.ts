@@ -37,6 +37,7 @@ import {
   type SandboxHandle,
   type SandboxImageBuild,
   type SandboxProvider,
+  type SandboxProviderLocation,
   type SandboxSpec,
   type SandboxState,
 } from './sandbox-provider.js';
@@ -269,6 +270,15 @@ const MISSING_STATE: SandboxState = {
 export class DockerSandboxProvider implements SandboxProvider {
   /** Provider name stored in `sandboxes.provider`. */
   readonly name = 'docker';
+
+  /**
+   * Describes the Docker engine sandboxes run on.
+   * @returns `this host` for a unix socket, else the TCP host name (no port, no credentials).
+   */
+  location(): SandboxProviderLocation {
+    const host = this.endpoint.socketPath === undefined ? String(this.endpoint.host) : 'this host';
+    return { host, label: `Docker · ${host}` };
+  }
 
   private readonly docker: Docker;
   private readonly endpoint: Docker.DockerOptions;

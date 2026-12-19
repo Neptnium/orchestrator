@@ -30,6 +30,7 @@ import {
   SANDBOX_SUSPENDED_EXIT_CODE,
   SANDBOX_RUNNER_EPOCH,
   SANDBOX_RUNNER_EPOCH_HEADER,
+  SANDBOX_SLEEP_CAPABILITY,
   SANDBOX_WAKE_ATTEMPT_ENV,
   SHARED_AGENT_HOME_FILE_ENV,
   SANDBOX_WAKE_SESSION_ENV,
@@ -1246,6 +1247,110 @@ export class SandboxesService {
       .returning('status')
       .executeTakeFirst();
     return updated?.status;
+  }
+
+  /**
+   * Suspends a running sandbox now, for an administrator: the idle sleep
+   * path (a `sandbox.sleep` barrier over its live sessions, then the
+   * `sandbox.sleep` job) without waiting for the idle timer.
+   *
+   * @remarks
+   * The runner stays the authority: it rejects the barrier while a session
+   * has active work, and the monitor (`reconcileSleep`) then
+   * returns the sandbox to `running`. The checks here only answer early.
+   *
+   * @param sandboxId - The sandbox.
+   * @returns `requested`; `not_running` when it is not running; `busy`
+   *   while a session works or a command waits; `unsupported` when its
+   *   runner is disconnected, cannot sleep or has no retained volume.
+   */
+  async requestSleep(
+    sandboxId: string,
+  ): Promise<'requested' | 'not_running' | 'busy' | 'unsupported'> {
+    const outcome = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockForEnd(tx, sandboxId);
+      if (sandbox?.status !== 'running') return 'not_running' as const;
+      if (
+        !sandbox.runner_connected ||
+        !sandbox.runner_capabilities.includes(SANDBOX_SLEEP_CAPABILITY) ||
+        sandbox.volume_ref === null
+      )
+        return 'unsupported' as const;
+      const sessions = await tx
+        .selectFrom('sessions')
+        .select(['id', 'status'])
+        .where('sandbox_id', '=', sandboxId)
+        .where('status', 'not in', TERMINAL_STATUSES)
+        .orderBy('id')
+        .execute();
+      const pending = await tx
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('sandbox_id', '=', sandboxId)
+        .where('status', '=', 'pending')
+        .executeTakeFirst();
+      const [first] = sessions;
+      if (
+        first === undefined ||
+        pending !== undefined ||
+        sessions.some((session) => session.status !== 'ready')
+      )
+        return 'busy' as const;
+      const command = await this.commands.enqueue(tx, sandboxId, {
+        kind: 'sandbox.sleep',
+        sessionId: first.id,
+        ...(sessions.length > 1 ? { sessionIds: sessions.map((session) => session.id) } : {}),
+      });
+      await tx
+        .updateTable('sandboxes')
+        .set({ status: 'idle_stopping', idle_command_id: command.commandId })
+        .where('id', '=', sandboxId)
+        .execute();
+      return 'requested' as const;
+    });
+    if (outcome === 'requested') {
+      this.commands.notify(sandboxId);
+      await this.notifySessions(sandboxId);
+    }
+    return outcome;
+  }
+
+  /**
+   * Asks for a suspended sandbox to wake, for an administrator: records
+   * activity on its oldest live session, as an access would, and the
+   * monitor's next pass wakes it through the usual quota checks.
+   *
+   * @param sandboxId - The sandbox.
+   * @returns `requested`, or `not_sleeping` when it is neither suspended nor
+   *   after a failed wake, or has no live session to wake.
+   */
+  async requestWake(sandboxId: string): Promise<'requested' | 'not_sleeping'> {
+    const updated = await this.db
+      .updateTable('sandboxes')
+      .set((eb) => ({
+        idle_activity_at: sql<Date>`clock_timestamp()`,
+        idle_access_session_id: eb
+          .selectFrom('sessions')
+          .select('id')
+          .where('sandbox_id', '=', sandboxId)
+          .where('status', 'not in', TERMINAL_STATUSES)
+          .orderBy('id')
+          .limit(1),
+      }))
+      .where('id', '=', sandboxId)
+      .where('status', 'in', ['sleeping', 'wake_failed'])
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('sessions')
+            .select('id')
+            .whereRef('sessions.sandbox_id', '=', 'sandboxes.id')
+            .where('status', 'not in', TERMINAL_STATUSES),
+        ),
+      )
+      .returning('id')
+      .executeTakeFirst();
+    return updated === undefined ? 'not_sleeping' : 'requested';
   }
 
   private async reconcileIdle(): Promise<void> {

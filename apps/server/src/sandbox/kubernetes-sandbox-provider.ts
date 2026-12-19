@@ -28,6 +28,7 @@ import {
   type ListedSandbox,
   type SandboxHandle,
   type SandboxProvider,
+  type SandboxProviderLocation,
   type SandboxSpec,
   type SandboxState,
 } from './sandbox-provider.js';
@@ -120,6 +121,14 @@ class KubernetesSandboxError extends Error {
 export class KubernetesSandboxProvider implements SandboxProvider {
   /** Provider name stored in the sandbox row. */
   readonly name = 'kubernetes';
+
+  /**
+   * Describes the namespace sandboxes run in.
+   * @returns The namespace and its label.
+   */
+  location(): SandboxProviderLocation {
+    return { host: this.config.namespace, label: `Kubernetes · ${this.config.namespace}` };
+  }
 
   private readonly core: CoreV1Api;
   private readonly networking: NetworkingV1Api;
