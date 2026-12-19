@@ -15,6 +15,7 @@ import {
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { KillSwitchService } from '../src/kill-switch/kill-switch.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
+import { CommandsService } from '../src/sessions/commands.service.js';
 import { FakeRunner, waitFor, waitForSandboxStart } from './harness.js';
 import {
   attach,
@@ -87,6 +88,25 @@ function limit(
 
 function sandbox(id: string) {
   return test.db.selectFrom('sandboxes').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+}
+
+/**
+ * Queues a prompt as a background producer does (a worker report, a CI fix):
+ * a user's prompt is refused while the switch is on, such prompts are held.
+ * @param session - Session.
+ * @param text - Prompt.
+ * @returns The command id.
+ */
+async function queueInBackground(session: SessionDetail, text: string): Promise<string> {
+  const commands = test.server.app.get(CommandsService);
+  const sandboxId = session.sandboxId ?? '';
+  const command = await commands.enqueue(test.db, sandboxId, {
+    kind: 'session.prompt',
+    sessionId: session.id,
+    text,
+  });
+  commands.notify(sandboxId);
+  return command.commandId;
 }
 
 function admit(session: SessionDetail, commandId: string, throughSeq: number) {
@@ -184,7 +204,7 @@ it('stops, holds and refuses standalone chats while the kill switch is on', asyn
   await killSwitch.sweep(new Date(Date.now() + 16_000));
   await killSwitch.drain();
   expect((await sandbox(sandboxId)).status).toBe('sleeping');
-  await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Later' }, [202]);
+  await queueInBackground(session, 'Later');
   await test.server.app.get(SandboxesService).monitorTick();
   const refused = await sandbox(sandboxId);
   expect(refused.status).toBe('wake_failed');

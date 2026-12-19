@@ -19,6 +19,7 @@ import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import * as killSwitchMigration from '../src/db/migrations/0929-kill-switch.js';
 import { KillSwitchService } from '../src/kill-switch/kill-switch.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
+import { CommandsService } from '../src/sessions/commands.service.js';
 import { FakeRunner, waitFor, waitForSandboxStart } from './harness.js';
 import {
   attach,
@@ -85,6 +86,25 @@ function engage(api = test.api, confirmName = organization.name) {
 
 function sandbox(id: string) {
   return test.db.selectFrom('sandboxes').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+}
+
+/**
+ * Queues a prompt as a background producer does (a worker report, a CI fix):
+ * a user's prompt is refused while the switch is on, such prompts are held.
+ * @param session - Session.
+ * @param text - Prompt.
+ * @returns The command id.
+ */
+async function queueInBackground(session: SessionDetail, text: string): Promise<string> {
+  const commands = test.server.app.get(CommandsService);
+  const sandboxId = session.sandboxId ?? '';
+  const command = await commands.enqueue(test.db, sandboxId, {
+    kind: 'session.prompt',
+    sessionId: session.id,
+    text,
+  });
+  commands.notify(sandboxId);
+  return command.commandId;
 }
 
 function admit(session: SessionDetail, commandId: string, throughSeq: number) {
@@ -236,13 +256,8 @@ it('stops turns and sandboxes, refuses new work, keeps queued prompts, and lifts
     await test.api.json<KillSwitchState>('GET', killSwitchPath(organization.id)),
   ).toMatchObject({ engaged: true, settling: false });
 
-  // A prompt sent now asks for a wake, which is refused with the message.
-  const sentWhileStopped = await test.api.json<CommandAccepted>(
-    'POST',
-    `/api/sessions/${session.id}/prompts`,
-    { text: 'Sent while stopped' },
-    [202],
-  );
+  // A prompt queued now (by a background producer) asks for a wake, refused with the message.
+  const sentWhileStopped = { commandId: await queueInBackground(session, 'Sent while stopped') };
   await test.server.app.get(SandboxesService).monitorTick();
   const refused = await sandbox(sandboxId);
   expect(refused.status).toBe('wake_failed');
@@ -524,7 +539,7 @@ it('does not wake a suspended sandbox for work queued before the lift', async ()
   await sleeping(sandboxId);
   // Queued while stopped, and a sandbox-wide access (no session, as an
   // admin wake records it); the monitor has not run since.
-  await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Later' }, [202]);
+  await queueInBackground(session, 'Later');
   await touchSandbox(sandboxId);
   expect((await test.api.request('DELETE', killSwitchPath(organization.id))).status).toBe(200);
   const monitor = test.server.app.get(SandboxesService);
@@ -556,7 +571,7 @@ it('keeps the lift cutoff for a sandbox whose provider stop was still running', 
     await sleeping(sandboxId);
     expect((await sandbox(sandboxId)).provider_ref).not.toBeNull();
     // Queued while stopped, then lifted while the provider stop still runs.
-    await test.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Later' }, [202]);
+    await queueInBackground(session, 'Later');
     expect((await test.api.request('DELETE', killSwitchPath(organization.id))).status).toBe(200);
     release();
     await pass;
@@ -695,4 +710,41 @@ it('suspends a sandbox that becomes eligible while an earlier stop is still runn
     release();
     test.provider.stop = stop;
   }
+});
+
+it('refuses a new prompt before accepting it while the switch is on, and takes it after the lift', async () => {
+  const { session } = await readySession();
+  const sandboxId = session.sandboxId ?? '';
+  expect((await engage()).status).toBe(200);
+  const prompts = () =>
+    test.db
+      .selectFrom('runner_commands')
+      .select('id')
+      .where('session_id', '=', session.id)
+      .where('kind', '=', 'session.prompt')
+      .execute();
+  const before = (await prompts()).length;
+  const refused = await test.api.request('POST', `/api/sessions/${session.id}/prompts`, {
+    text: 'Refused while stopped',
+  });
+  expect(refused.status).toBe(409);
+  const body = (await refused.json()) as { code: string; message: string };
+  expect(body.code).toBe('kill_switch_engaged');
+  expect(body.message).toMatch(MESSAGE);
+  // Nothing queued, so nothing asks the sandbox to wake and fail.
+  expect(await prompts()).toHaveLength(before);
+  await killSwitch().sweep(new Date(Date.now() + 16_000));
+  await killSwitch().drain();
+  await test.server.app.get(SandboxesService).monitorTick();
+  expect((await sandbox(sandboxId)).status).not.toBe('wake_failed');
+  const detail = await test.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+  expect(detail.status).not.toBe('failed');
+  expect((await test.api.request('DELETE', killSwitchPath(organization.id))).status).toBe(200);
+  expect(
+    (
+      await test.api.request('POST', `/api/sessions/${session.id}/prompts`, {
+        text: 'After the lift',
+      })
+    ).status,
+  ).toBe(202);
 });
