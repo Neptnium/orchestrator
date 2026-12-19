@@ -1066,9 +1066,34 @@ export class FakeGitHub {
     if (rest === '' && method === 'GET') {
       return { status: 200, body: this.repositoryJson(repository) };
     }
+    if (rest === '/issues' && method === 'GET') {
+      if (!allowed('issues', 'read')) return forbidden;
+      const labels = (call.request.query.labels ?? '')
+        .split(',')
+        .filter((label) => label !== '')
+        .map((label) => label.toLowerCase());
+      const state = call.request.query.state ?? 'open';
+      const listed = repository.issues.filter(
+        (issue) =>
+          (state === 'all' || issue.state === state) &&
+          labels.every((label) =>
+            (issue.labels ?? []).some((name) => name.toLowerCase() === label),
+          ),
+      );
+      return this.page(
+        call,
+        listed.map((issue) => this.issueJson(repository, issue)),
+      );
+    }
     if ((match = /^\/issues\/(\d+)(\/comments)?$/.exec(rest)) !== null) {
       const issue = repository.issues.find((candidate) => candidate.number === Number(match?.[1]));
       if (issue === undefined) return notFound();
+      if (method === 'PATCH' && match[2] === undefined) {
+        if (!allowed('issues', 'write')) return forbidden;
+        const state = asRecord(call.request.body)?.state;
+        if (state === 'open' || state === 'closed') issue.state = state;
+        return { status: 200, body: this.issueJson(repository, issue) };
+      }
       if (method === 'GET' && match[2] === undefined) {
         return allowed('issues', 'read')
           ? { status: 200, body: this.issueJson(repository, issue) }

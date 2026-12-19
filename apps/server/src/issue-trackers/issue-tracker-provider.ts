@@ -36,6 +36,14 @@ export interface TrackerIssueDetail extends TrackerIssue {
   commentCount: number | null;
 }
 
+/** An open issue listed by label, with what a Task Sync rule filters on. */
+export interface LabeledTrackerIssue extends TrackerIssue {
+  /** Label names. */
+  labels: string[];
+  /** Logins or display names of the assignees. */
+  assignees: string[];
+}
+
 /** Operations scoped to one repository, project or team. */
 export interface IssueTrackerProvider {
   /** Returns recent issues or searches the linked scope, up to 20 results. */
@@ -48,6 +56,17 @@ export interface IssueTrackerProvider {
    * view shows what {@link IssueTrackerProvider.get} returns.
    */
   detail?(id: string, signal: AbortSignal): Promise<TrackerIssueDetail | null>;
+  /**
+   * Lists open issues carrying a label, most recently updated first, at most
+   * 50. Optional: Task Sync needs it. The label is validated by
+   * `TaskSyncLabelSchema` (no quotes, commas or backslashes).
+   */
+  listLabeled?(label: string, signal: AbortSignal): Promise<LabeledTrackerIssue[]>;
+  /**
+   * Closes the issue, or moves it to `doneStatus` (Jira, Linear; null picks
+   * the first done status). Optional: Task Sync needs it.
+   */
+  closeIssue?(issueId: string, doneStatus: string | null, signal: AbortSignal): Promise<void>;
   /** Creates or updates the session's status comment and returns its provider id. */
   writeComment(
     issueId: string,
@@ -109,6 +128,8 @@ export async function trackerJson(
       response.status === 429 ? retryAfter(response.headers.get('retry-after')) : null,
     );
   }
+  // A mutation that answers nothing (a Jira transition).
+  if (response.status === 204) return null;
   return response.json();
 }
 

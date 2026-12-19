@@ -4,6 +4,7 @@ import { GitHostError, type RepositoryRef } from '../git-host/git-host-provider.
 import {
   issueSummary,
   type IssueTrackerProvider,
+  type LabeledTrackerIssue,
   type TrackerIssue,
   type TrackerIssueDetail,
 } from '../issue-trackers/issue-tracker-provider.js';
@@ -173,6 +174,45 @@ export function githubIssues(
         .filter((issue) => issue !== null)
         .slice(0, 20)
         .map(issueSummary);
+    },
+    async listLabeled(label, signal) {
+      const response = await request(
+        { issues: 'read' },
+        {
+          method: 'GET',
+          path: '/issues',
+          query: { labels: label, state: 'open', sort: 'updated', per_page: 50 },
+          signal,
+        },
+      );
+      const listed: LabeledTrackerIssue[] = [];
+      for (const raw of z.array(z.unknown()).parse(response)) {
+        const issue = normalize(GitHubIssue.parse(raw));
+        if (issue === null) continue;
+        const extra = GitHubIssueDetail.parse(raw);
+        listed.push({
+          ...issue,
+          labels: extra.labels
+            .map((entry) => (typeof entry === 'string' ? entry : (entry.name ?? '')))
+            .filter((name) => name !== ''),
+          assignees: (extra.assignees ?? []).map((user) => user.login),
+        });
+      }
+      return listed;
+    },
+    async closeIssue(issueId, _doneStatus, signal) {
+      const number = IssueReference.exec(issueId)?.[1];
+      if (number === undefined)
+        throw new GitHostError('validation', 'Invalid GitHub issue reference');
+      await request(
+        { issues: 'write' },
+        {
+          method: 'PATCH',
+          path: `/issues/${number}`,
+          body: { state: 'closed', state_reason: 'completed' },
+          signal,
+        },
+      );
     },
     async writeComment(issueId, commentId, text, signal) {
       const number = IssueReference.exec(issueId)?.[1];

@@ -57,6 +57,10 @@ const exceptions: Readonly<Record<string, string>> = {
   'DELETE /api/notifications/groups/:sessionId': 'Clears one session group in the caller’s inbox.',
   'POST /api/automations/preview':
     'Calculates a schedule without creating or changing an automation.',
+  'POST /api/projects/:id/task-sync/rules/:ruleId/sync':
+    'Polls a Task Sync rule now; its settings are unchanged (rule changes are audited).',
+  'POST /api/projects/:id/task-sync/items/:itemId/retry':
+    'Retries a synced issue’s session or write-back; no setting changes.',
   'PATCH /api/sessions/:id': 'Changes session metadata or per-session workflow toggles.',
   'POST /api/sessions/:id/agent-recovery/:turnId':
     'Records the retry along with the queued prompt.',

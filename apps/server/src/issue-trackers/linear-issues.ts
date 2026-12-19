@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   issueSummary,
   type IssueTrackerProvider,
+  type LabeledTrackerIssue,
   type TrackerIssue,
   type TrackerIssueDetail,
   TrackerRequestError,
@@ -35,6 +36,17 @@ const LinearIssueDetail = LinearIssue.extend({
   }),
 });
 const ISSUE_DETAIL = `${ISSUE_SUMMARY} description labels { nodes { name } } assignee { name } creator { name } createdAt updatedAt comments(first: ${String(MAX_ISSUE_DOCUMENT_COMMENTS)}, orderBy: createdAt) { nodes { id body createdAt user { name } } }`;
+const LabeledIssue = LinearIssue.extend({
+  labels: z.object({ nodes: z.array(z.object({ name: z.string() })) }),
+  assignee: LinearName,
+});
+const WorkflowStates = z.object({
+  workflowStates: z.object({
+    nodes: z.array(
+      z.object({ id: IdSchema, name: z.string(), type: z.string(), position: z.number() }),
+    ),
+  }),
+});
 const CommentPayload = z.object({
   success: z.literal(true),
   comment: z.object({ id: IdSchema }),
@@ -139,6 +151,60 @@ export function linearIssues(config: { teamId: string; token: string }): IssueTr
         })),
         commentCount: null,
       } satisfies TrackerIssueDetail;
+    },
+    async listLabeled(label, signal) {
+      // The label is a GraphQL variable: it never becomes query text.
+      const filter = {
+        team: { id: { eq: config.teamId } },
+        labels: { name: { eqIgnoreCase: label } },
+        state: { type: { nin: ['completed', 'canceled'] } },
+      };
+      const response = await gql(
+        `query LabeledIssues($filter: IssueFilter!) {
+          issues(first: 50, orderBy: updatedAt, filter: $filter) {
+            nodes { ${ISSUE_SUMMARY} description labels { nodes { name } } assignee { name } }
+          }
+        }`,
+        { filter },
+        signal,
+      );
+      const listed: LabeledTrackerIssue[] = [];
+      for (const raw of z
+        .object({ issues: z.object({ nodes: z.array(LabeledIssue) }) })
+        .parse(response).issues.nodes) {
+        const issue = normalize(raw);
+        if (issue === null) continue;
+        listed.push({
+          ...issue,
+          labels: raw.labels.nodes.map((entry) => entry.name),
+          assignees: raw.assignee == null ? [] : [raw.assignee.name],
+        });
+      }
+      return listed;
+    },
+    async closeIssue(issueId, doneStatus, signal) {
+      if (!IdSchema.safeParse(issueId).success) throw new TrackerRequestError(404);
+      const states = WorkflowStates.parse(
+        await gql(
+          `query TeamStates($filter: WorkflowStateFilter!) {
+            workflowStates(first: 100, filter: $filter) { nodes { id name type position } }
+          }`,
+          { filter: { team: { id: { eq: config.teamId } } } },
+          signal,
+        ),
+      ).workflowStates.nodes.sort((a, b) => a.position - b.position);
+      const wanted = doneStatus?.toLowerCase() ?? null;
+      const state =
+        wanted === null
+          ? states.find((entry) => entry.type === 'completed')
+          : states.find((entry) => entry.name.toLowerCase() === wanted);
+      if (state === undefined) throw new TrackerRequestError(409);
+      const result = await gql(
+        'mutation CloseIssue($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }',
+        { id: issueId, input: { stateId: state.id } },
+        signal,
+      );
+      z.object({ issueUpdate: z.object({ success: z.literal(true) }) }).parse(result);
     },
     async get(id, signal) {
       if (!IdSchema.safeParse(id).success) return null;

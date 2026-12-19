@@ -326,3 +326,163 @@ it('keeps the tracker’s Retry-After on a 429, so reads wait it out', async () 
   expect(retryAt?.getTime()).toBeGreaterThanOrEqual(before + 30_000);
   expect(retryAt?.getTime()).toBeLessThan(before + 32_000);
 });
+
+it('GitHub lists open issues by label with labels and assignees, and closes an issue', async () => {
+  const request = vi.fn<Parameters<typeof githubIssues>[1]>().mockResolvedValueOnce([
+    {
+      id: 3042,
+      number: 42,
+      title: 'Labelled',
+      html_url: 'https://github.example/org/repo/issues/42',
+      state: 'open',
+      body: 'Body',
+      labels: [{ name: 'agent' }, 'bug'],
+      assignees: [{ login: 'octo' }],
+    },
+    {
+      id: 3043,
+      number: 43,
+      title: 'A pull request',
+      html_url: 'https://github.example/org/repo/issues/43',
+      state: 'open',
+      pull_request: {},
+    },
+  ]);
+  const tracker = githubIssues({ owner: 'org', name: 'repo' }, request);
+  expect(await tracker.listLabeled!('agent', signal)).toEqual([
+    {
+      id: '42:3042',
+      key: '#42',
+      title: 'Labelled',
+      status: 'open',
+      url: 'https://github.example/org/repo/issues/42',
+      body: 'Body',
+      labels: ['agent', 'bug'],
+      assignees: ['octo'],
+    },
+  ]);
+  expect(request.mock.calls[0]).toEqual([
+    { issues: 'read' },
+    {
+      method: 'GET',
+      path: '/issues',
+      query: { labels: 'agent', state: 'open', sort: 'updated', per_page: 50 },
+      signal,
+    },
+  ]);
+  request.mockResolvedValueOnce({});
+  await tracker.closeIssue!('42:3042', null, signal);
+  expect(request.mock.calls[1]).toEqual([
+    { issues: 'write' },
+    {
+      method: 'PATCH',
+      path: '/issues/42',
+      body: { state: 'closed', state_reason: 'completed' },
+      signal,
+    },
+  ]);
+});
+
+it('Jira lists by label in a quoted JQL value, refuses other labels, and transitions to done', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(
+    Response.json({
+      issues: [
+        {
+          id: '10',
+          key: 'OPS-10',
+          fields: {
+            summary: 'Alert',
+            status: { name: 'Open' },
+            labels: ['agent'],
+            assignee: { displayName: 'Ada' },
+          },
+        },
+      ],
+    }),
+  );
+  vi.stubGlobal('fetch', fetch);
+  const tracker = jiraIssues({
+    site: 'demo.atlassian.net',
+    cloudId: null,
+    projectKey: 'OPS',
+    email: 'jira@example.test',
+    token: 'fixture-jira-credential',
+  });
+  const [issue] = await tracker.listLabeled!('agent', signal);
+  expect(issue).toMatchObject({ id: '10', key: 'OPS-10', labels: ['agent'], assignees: ['Ada'] });
+  const body = JSON.parse(String(fetch.mock.calls[0]![1]!.body)) as { jql: string };
+  expect(body.jql).toBe(
+    'project = "OPS" AND labels = "agent" AND statusCategory != Done ORDER BY updated DESC',
+  );
+  await expect(tracker.listLabeled!('a" OR project = OTHER', signal)).rejects.toThrow(
+    'Invalid label',
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  fetch
+    .mockResolvedValueOnce(
+      Response.json({
+        transitions: [
+          { id: '11', name: 'Start', to: { name: 'In Progress', statusCategory: { key: 'indeterminate' } } },
+          { id: '31', name: 'Finish', to: { name: 'Done', statusCategory: { key: 'done' } } },
+        ],
+      }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await tracker.closeIssue!('10', null, signal);
+  expect(JSON.parse(String(fetch.mock.calls[2]![1]!.body))).toEqual({ transition: { id: '31' } });
+});
+
+it('Linear lists by label as a GraphQL variable and moves an issue to the named state', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      Response.json({
+        data: {
+          issues: {
+            nodes: [
+              {
+                id: ISSUE_ID,
+                identifier: 'ENG-1',
+                title: 'Task',
+                description: 'Do it',
+                url: 'https://linear.app/acme/issue/ENG-1',
+                team: { id: TEAM_ID },
+                state: { name: 'Todo' },
+                labels: { nodes: [{ name: 'Agent' }] },
+                assignee: null,
+              },
+            ],
+          },
+        },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        data: {
+          workflowStates: {
+            nodes: [
+              { id: TEAM_ID, name: 'Done', type: 'completed', position: 3 },
+              { id: ISSUE_ID, name: 'Shipped', type: 'completed', position: 4 },
+            ],
+          },
+        },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ data: { issueUpdate: { success: true } } }));
+  vi.stubGlobal('fetch', fetch);
+  const tracker = linearIssues({ teamId: TEAM_ID, token: 'fixture-linear-credential' });
+  const issues = await tracker.listLabeled!('agent"}', signal);
+  expect(issues).toMatchObject([{ key: 'ENG-1', body: 'Do it', labels: ['Agent'], assignees: [] }]);
+  const listed = JSON.parse(String(fetch.mock.calls[0]![1]!.body)) as {
+    query: string;
+    variables: { filter: { labels: unknown } };
+  };
+  expect(listed.query).not.toContain('agent');
+  expect(listed.variables.filter.labels).toEqual({ name: { eqIgnoreCase: 'agent"}' } });
+  await tracker.closeIssue!(ISSUE_ID, 'shipped', signal);
+  const update = JSON.parse(String(fetch.mock.calls[2]![1]!.body)) as {
+    variables: { input: { stateId: string } };
+  };
+  expect(update.variables.input.stateId).toBe(ISSUE_ID);
+});

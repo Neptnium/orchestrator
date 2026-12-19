@@ -39,7 +39,12 @@ import { SourceControlProviderSchema } from './source-control.js';
  * - `session.finished`: a worker session of the project stopped;
  * - `session.failed`: a worker session failed or its sandbox crashed;
  * - `automation.run_failed`: a run of an automation of the project failed
- *   (the session could not be created, failed, or its turn failed).
+ *   (the session could not be created, failed, or its turn failed);
+ * - `issue.opened`: an issue was opened in the project's linked GitHub
+ *   tracker (from the GitHub webhook);
+ * - `issue.labeled`: an issue of the project's tracker got a label: from the
+ *   GitHub webhook, and for every tracker when a Task Sync rule first
+ *   matches the issue by its label.
  */
 export const AUTOMATION_EVENT_KINDS = [
   'ci.failed',
@@ -51,6 +56,8 @@ export const AUTOMATION_EVENT_KINDS = [
   'session.finished',
   'session.failed',
   'automation.run_failed',
+  'issue.opened',
+  'issue.labeled',
 ] as const;
 
 /** Schema of an event kind. */
@@ -106,6 +113,9 @@ const MAX_CHECK_NAME_LENGTH = 255;
 
 /** Longest pull request URL an event carries, in characters. */
 const MAX_URL_LENGTH = 500;
+
+/** Longest issue title an event carries, in characters. */
+const MAX_ISSUE_TITLE_LENGTH = 300;
 
 /**
  * Tells whether a text is a branch pattern {@link branchPatternMatches} reads.
@@ -271,6 +281,22 @@ export const AutomationEventSchema = z.object({
       message: z.string().max(MAX_AUTOMATION_RUN_MESSAGE_LENGTH).nullable(),
     })
     .nullable(),
+  /**
+   * The issue of `issue.opened` and `issue.labeled` (its title is untrusted
+   * text from the tracker); null or absent for the others.
+   */
+  issue: z
+    .object({
+      tracker: z.enum(['github', 'jira', 'linear']),
+      id: z.string().min(1).max(200),
+      key: z.string().min(1).max(200),
+      title: z.string().max(MAX_ISSUE_TITLE_LENGTH),
+      url: z.string().max(MAX_URL_LENGTH),
+      /** The label of `issue.labeled`; null for `issue.opened`. */
+      label: z.string().max(100).nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 
 /** An event as a run carries it, see {@link AutomationEventSchema}. */
@@ -333,6 +359,10 @@ export const AUTOMATION_PROMPT_VARIABLES = {
   'failedRun.automation': 'Name of the automation whose run failed (automation.run_failed)',
   'failedRun.reason': 'Why it failed: session_not_created, session_failed or turn_failed',
   'failedRun.message': 'The failure’s detail, when there is one',
+  'issue.key': 'The issue’s key, for example #42 or ENG-12 (issue.opened, issue.labeled)',
+  'issue.title': 'Its title, untrusted text from the tracker',
+  'issue.url': 'Its page',
+  'issue.label': 'The label it got (issue.labeled)',
 } as const satisfies Record<string, string>;
 
 /** A prompt variable, see {@link AUTOMATION_PROMPT_VARIABLES}. */
@@ -380,6 +410,10 @@ export function automationPromptVariables(
     'failedRun.automation': oneLine(event.failedRun?.name ?? null),
     'failedRun.reason': oneLine(event.failedRun?.reason ?? null),
     'failedRun.message': oneLine(event.failedRun?.message ?? null),
+    'issue.key': oneLine(event.issue?.key ?? null),
+    'issue.title': oneLine(event.issue?.title ?? null),
+    'issue.url': oneLine(event.issue?.url ?? null),
+    'issue.label': oneLine(event.issue?.label ?? null),
   };
 }
 

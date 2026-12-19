@@ -38,6 +38,7 @@ import { MEMORY_AUDIT_ACTIONS } from './memory.js';
  * - `permission.approve` and `permission.deny`: answers to an agent's
  *   permission request.
  * - `automation.*`: automations created, changed, deleted or run by hand.
+ * - `task_sync.*`: Task Sync rules created, changed or deleted.
  * - `sso.*`, `personal_token.*` and `agent_account.*`: identity provider,
  *   personal token and agent account management, plus sign-in outcomes.
  * - `organization.*` and `repository_grant.*`: organization membership,
@@ -104,6 +105,9 @@ export const AUDIT_ACTIONS = [
   'automation.create',
   'automation.update',
   'automation.delete',
+  'task_sync.rule_create',
+  'task_sync.rule_update',
+  'task_sync.rule_delete',
   'runner.token_refused',
   'attachment.delete',
   'budget.update',

@@ -96,6 +96,18 @@ export function automationEventId(kind: AutomationEventKind, scope: string, key 
   return id(createHash('sha256').update(scope).digest('hex'));
 }
 
+/** An issue event as Task Sync observed it, see {@link AutomationEventsService.recordIssue}. */
+export interface IssueEventInput {
+  kind: 'issue.opened' | 'issue.labeled';
+  tracker: 'github' | 'jira' | 'linear';
+  /** The project's tracker row, so the id is stable per tracker link. */
+  trackerId: string;
+  /** The issue as the tracker returned it (untrusted text). */
+  issue: { id: string; key: string; title: string; url: string };
+  /** The label of `issue.labeled`; null for `issue.opened`. */
+  label: string | null;
+}
+
 /**
  * Joins an upstream chain and an automation, without repeating one.
  *
@@ -297,6 +309,46 @@ export class AutomationEventsService {
       failingChecks: [],
       review: null,
       failedRun: null,
+    });
+  }
+
+  /**
+   * Records `issue.opened` or `issue.labeled` for the project's tracker.
+   *
+   * @remarks
+   * The id is the kind, the tracker link, the issue and the label: the
+   * GitHub webhook and a Task Sync poll that see the same label record one
+   * event.
+   *
+   * @param tx - The transaction that took the issue in.
+   * @param projectId - The project.
+   * @param input - The issue and the label.
+   */
+  async recordIssue(tx: Tx, projectId: string, input: IssueEventInput): Promise<void> {
+    const label = input.label?.slice(0, 100) ?? null;
+    await this.record(tx, projectId, [], {
+      id: automationEventId(
+        input.kind,
+        `${input.trackerId}:${input.issue.id}`,
+        label?.toLowerCase() ?? '',
+      ),
+      kind: input.kind,
+      occurredAt: this.now().toISOString(),
+      provider: input.tracker === 'github' ? 'github' : null,
+      branch: null,
+      session: null,
+      pullRequest: null,
+      failingChecks: [],
+      review: null,
+      failedRun: null,
+      issue: {
+        tracker: input.tracker,
+        id: input.issue.id.slice(0, 200),
+        key: input.issue.key.slice(0, 200),
+        title: input.issue.title.slice(0, 300),
+        url: input.issue.url.slice(0, 500),
+        label,
+      },
     });
   }
 

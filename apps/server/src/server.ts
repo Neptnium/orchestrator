@@ -61,6 +61,7 @@ import { RunnerTls } from './runner-tls/runner-tls.service.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { IssueCommentDelivery } from './issue-trackers/issue-comment-delivery.service.js';
+import { TaskSyncService } from './task-sync/task-sync.service.js';
 import { IssueTrackersService } from './issue-trackers/issue-trackers.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { EgressService } from './egress/egress.service.js';
@@ -287,6 +288,8 @@ export async function startServer(
   blobCleanup.start();
   const issueComments = app.get(IssueCommentDelivery);
   issueComments.start();
+  const taskSync = app.get(TaskSyncService);
+  taskSync.start();
   const webhookDispatcher = app.get(WebhookDispatcher);
   webhookDispatcher.start();
   const address = server.address() as AddressInfo;
@@ -325,6 +328,7 @@ export async function startServer(
         await reviews.stop();
         pullRequests.stop();
         await issueComments.stop();
+        await taskSync.stop();
         await automationRuns.stop();
         await jobs.stop();
         await servers.stop();

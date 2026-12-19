@@ -20,6 +20,7 @@ import type {
 } from '../webhooks/webhook-tables.js';
 import type { NotificationTables } from '../notifications/notification-tables.js';
 import type { ColumnType, Generated, Selectable } from 'kysely';
+import type { TaskSyncItemsTable, TaskSyncRulesTable } from '../task-sync/task-sync-tables.js';
 import type {
   AgentAccountAgent,
   AgentExecutionMode,
@@ -1543,6 +1544,8 @@ export interface Database extends NotificationTables {
   artifact_publications: ArtifactPublicationsTable;
   organization_kill_switches: OrganizationKillSwitchesTable;
   kill_switch_wake_holds: KillSwitchWakeHoldsTable;
+  task_sync_rules: TaskSyncRulesTable;
+  task_sync_items: TaskSyncItemsTable;
 }
 
 /**
