@@ -4,6 +4,8 @@ import { access, mkdir, readlink, symlink, unlink, writeFile } from 'node:fs/pro
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import {
+  AGENT_AUTH_EXPIRED,
+  AGENT_AUTH_MISSING,
   AGENT_DRIVER_DEFINITIONS,
   AGENT_EFFORTS,
   AgentModelSchema,
@@ -306,7 +308,7 @@ const Delta = TurnScope.extend({
   summaryIndex: z.int().nonnegative().optional(),
   contentIndex: z.int().nonnegative().optional(),
 });
-const TurnError = z.object({ message: z.string() });
+const TurnError = z.object({ message: z.string(), codexErrorInfo: z.unknown().optional() });
 const CompletedTurn = z.object({
   id: Id,
   status: z.enum(['completed', 'interrupted', 'failed']),
@@ -1012,11 +1014,17 @@ class CodexSession implements AgentSession {
         case 'interrupted':
           return { stopReason: 'cancelled', usage: null };
         default:
-          throw new Error(`Codex turn failed: ${finished.error?.message ?? 'unknown error'}`);
+          return state.reportFailure(
+            finished.error?.message ?? 'Codex turn failed',
+            finished.error?.codexErrorInfo,
+          );
       }
     } catch (error) {
       state.finishOpenTools();
-      throw this.fatal ?? agentFailure('codex', error, this.process);
+      if (this.fatal !== null) throw this.fatal;
+      const failure = agentFailure('codex', error, this.process);
+      if (this.rpc !== rpc || turn.signal.aborted) throw failure;
+      return state.reportFailure(failure.message);
     } finally {
       turn.signal.removeEventListener('abort', onAbort);
       this.turn = null;
@@ -1237,6 +1245,21 @@ class CodexSession implements AgentSession {
 class CodexTurn {
   codexTurnId: string | null = null;
   /** Whole-turn usage from cumulative snapshots, discarded on interruption. */
+  private failureNotice: z.infer<typeof TurnError> | null = null;
+
+  reportFailure(message: string, info?: unknown): TurnResult {
+    const code =
+      codexAuthCode(message, info) ??
+      (this.failureNotice === null
+        ? null
+        : codexAuthCode(this.failureNotice.message, this.failureNotice.codexErrorInfo));
+    this.turn.emit({
+      type: 'agent.error',
+      payload: { turnId: this.turn.turnId, message, code, fatal: false },
+    });
+    return { stopReason: 'error', usage: null };
+  }
+
   usage: TurnResult['usage'] = null;
   private usageBaseline: TurnResult['usage'] = null;
   private finished = false;
@@ -1372,16 +1395,7 @@ class CodexTurn {
         });
         return;
       case 'error': {
-        if (params.willRetry) return;
-        this.turn.emit({
-          type: 'agent.error',
-          payload: {
-            turnId,
-            message: params.error.message,
-            code: 'codex_error',
-            fatal: false,
-          },
-        });
+        if (!params.willRetry) this.failureNotice = params.error;
         return;
       }
       case 'thread/tokenUsage/updated':
@@ -1621,4 +1635,19 @@ function toolInput(item: CodexItem): unknown {
     default:
       return null;
   }
+}
+
+function codexAuthCode(message: string, info: unknown): string | null {
+  if (
+    /\b(?:refresh token (?:has expired|was revoked|was already used)|unexpected status 401|401 Unauthorized)\b/i.test(
+      message,
+    )
+  )
+    return AGENT_AUTH_EXPIRED;
+  if (
+    info === 'unauthorized' ||
+    /\b(?:log out and sign in again|please sign in again)\b/i.test(message)
+  )
+    return AGENT_AUTH_EXPIRED;
+  return /\b(?:not logged in|run `?codex login)\b/i.test(message) ? AGENT_AUTH_MISSING : null;
 }

@@ -662,7 +662,12 @@ by its `permission.resolved`, so the history shows what ran without asking.
 { "turnId": "t-1", "requestId": "p-1", "decision": "allow", "optionId": "allow", "source": "user" }
 ```
 
-`agent.error`: an error from the agent or runner. `fatal: true` means the
+`agent.error`: an error from the agent or runner. `agent_auth_expired` indicates
+a rejected credential, including an expired or revoked login.
+`agent_auth_missing` indicates that the CLI has no usable sign-in. These turn
+errors are nonfatal. A live runner reopens the driver with fresh credentials
+before the next prompt. The fake driver emits `agent_auth_expired` when its
+prompt is `[fake:auth-expired]`. `fatal: true` means the
 driver cannot continue. Codes in use: `clone_failed` (the repository could not
 be cloned, fatal), `driver_unavailable`
 (unknown or not yet implemented driver, fatal), `driver_start_failed` (fatal),
@@ -5340,6 +5345,19 @@ already in flight may finish, and revocation cannot recall copies made by
 a sandbox operator. An idle sandbox rechecks access before mounting a sign-in
 credential when it wakes. Removing a CLI account also cancels its sign-in and
 retires the credential volume once released.
+
+### Recovering a failed chat turn
+
+`GET /api/sessions/:id/agent-recovery/:turnId` returns the selected account's
+label, whether it has reconnected since the failure, and the sign-in action
+available to the viewer. Personal sign-in belongs to the account owner.
+An organization account uses the existing organization management permission.
+
+`POST /api/sessions/:id/agent-recovery/:turnId` accepts a retry from a session
+writer once the account is connected. The server reads the original prompt text
+and attachment references from the session's event history and attributes the
+new prompt to the caller. Requests for the same failed turn return the same
+command receipt. The prompt command and its audit entry commit together.
 
 ### Signing in with the CLI
 

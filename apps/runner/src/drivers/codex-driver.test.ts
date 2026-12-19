@@ -330,6 +330,29 @@ async function runTurn(
 }
 
 describe('CodexDriver (app-server, scripted)', () => {
+  it('classifies the pinned Codex refresh-token failure', async () => {
+    const server = new FakeAppServer();
+    const message =
+      'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.';
+    server.turnScript = (reply) => {
+      reply({ turn: { id: 'auth-turn', status: 'inProgress', items: [] } });
+      server.notify('turn/completed', {
+        threadId: 'thr-1',
+        turn: { id: 'auth-turn', status: 'failed', error: { message } },
+      });
+    };
+    const run = await runTurn(server, () => Promise.reject(new Error('unused')));
+    try {
+      await expect(run.result).resolves.toMatchObject({ stopReason: 'error' });
+      expect(run.events).toContainEqual({
+        type: 'agent.error',
+        payload: { turnId: 't-1', message, code: 'agent_auth_expired', fatal: false },
+      });
+    } finally {
+      await run.session.close();
+    }
+  });
+
   it('provides local image inputs and named file paths to Codex', async () => {
     const server = new FakeAppServer();
     const attachments = [

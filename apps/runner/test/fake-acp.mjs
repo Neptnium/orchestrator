@@ -71,6 +71,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case 'session/prompt': {
       const prompt = params.prompt[0].text;
+      if (prompt === 'auth') {
+        send({ id, error: { code: -32000, message: 'Authentication required' } });
+        break;
+      }
       if (prompt === 'die') process.exit(7);
       if (prompt === 'malformed') {
         reply({ stopReason: 'bad' });

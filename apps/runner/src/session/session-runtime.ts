@@ -87,6 +87,7 @@ import {
   MAX_EVENT_PAYLOAD_CHARS,
   sliceText,
 } from './event-bounds.js';
+import { DriverReattach } from './driver-reattach.js';
 import { admitTurn } from './turn-admission.js';
 import { agentInstructionsMarkdown, writeAgentInstructions } from './agent-instructions.js';
 import { removeHandoffCredentials } from './handoff-credentials.js';
@@ -238,6 +239,7 @@ export class SessionRuntime {
   private lastUsage: EventPayload<'usage.updated'> | null = null;
   private agent: AgentSession | null = null;
   private agentUsesGateway = false;
+  private readonly driverReattach = new DriverReattach();
   private closingAgent: Promise<void> | null = null;
   private readonly agentDeadlines: AgentDeadlines;
   private approvalMode: ApprovalMode | undefined;
@@ -1790,6 +1792,7 @@ export class SessionRuntime {
       deadline.abort(new Error('Agent startup timed out'));
     }, this.agentDeadlines.agentStartupTimeoutMs);
     try {
+      await this.driverReattach.beforeStart(this.deps.driverOptions.agentHome);
       startupSignal.throwIfAborted();
       const driver = this.deps.driverFactory(session.driver, this.deps.driverOptions);
       // The driver puts it in the agent process's environment; nothing else gets it.
@@ -1891,6 +1894,7 @@ export class SessionRuntime {
       ]);
       if (!active) return false;
       startupSignal.throwIfAborted();
+      this.driverReattach.started();
       this.deps.log.info('Agent driver started', { driver: session.driver, workdir });
       return true;
     } catch (error) {
@@ -2265,6 +2269,12 @@ export class SessionRuntime {
    * @param prompt - The prompt.
    */
   private async runTurn(prompt: QueuedPrompt): Promise<void> {
+    await this.driverReattach.beforeTurn(async () => {
+      await this.closeAgent();
+      const workdir = this.store.state.session.workdir ?? workspaceRoot(this.deps.dataDir);
+      return (await this.prepareAgentCredential()) && (await this.startAgent(workdir));
+    });
+    if (this.stopped()) return;
     const settings = this.settings;
     const usageSource = this.agentUsesGateway ? 'gateway' : 'driver';
     const turnId = turnIdFor(prompt.commandId);
@@ -2942,6 +2952,7 @@ export class SessionRuntime {
    * @returns True when the event is on disk.
    */
   private emit(body: EventBody): Promise<boolean> {
+    this.driverReattach.observe(body);
     this.turn?.redaction.pause();
     if (
       ((this.deps.wakeAttemptId !== undefined && !this.reportedWake) ||

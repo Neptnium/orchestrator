@@ -24,6 +24,7 @@ import {
 import {
   chosenAgentFields,
   SelectSessionAccountSchema,
+  type AgentRecovery,
   type CommandAccepted,
   CreateSessionRequestSchema,
   type EventsPage,
@@ -528,5 +529,48 @@ export class SessionsController {
   @HttpCode(204)
   async remove(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {
     await this.sessions.delete(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Shows whether the failed turn's selected account has reconnected.
+   * @param user - Authenticated session member.
+   * @param id - Session id.
+   * @param turnId - Failed turn.
+   * @returns Available recovery actions.
+   */
+  @Get(':id/agent-recovery/:turnId')
+  @Header('Cache-Control', 'no-store')
+  recovery(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('turnId') turnId: string,
+  ): Promise<AgentRecovery> {
+    return this.sessions.agentRecovery(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(LocalIdSchema, turnId),
+    );
+  }
+
+  /**
+   * Queues the failed turn's original prompt once.
+   * @param user - Authenticated writer who requests the retry.
+   * @param id - Session id.
+   * @param turnId - Failed turn.
+   * @returns The retry command receipt (202).
+   */
+  @BodylessMutation()
+  @Post(':id/agent-recovery/:turnId')
+  @HttpCode(202)
+  retryAgentTurn(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('turnId') turnId: string,
+  ): Promise<CommandAccepted> {
+    return this.sessions.retryAgentTurn(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(LocalIdSchema, turnId),
+    );
   }
 }

@@ -1936,6 +1936,8 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/sessions/:id/collaborators', 'session', 'session.manage', 'new'),
   route('DELETE', '/api/sessions/:id/collaborators/:userId', 'session', 'session.manage', 'new'),
   route('GET', '/api/sessions/:id/activity', 'session', 'session.read'),
+  route('GET', '/api/sessions/:id/agent-recovery/:turnId', 'session', 'session.read'),
+  route('POST', '/api/sessions/:id/agent-recovery/:turnId', 'session', 'session.prompt'),
   route('POST', '/api/sessions/:id/prompts', 'session', 'session.prompt'),
   route('DELETE', '/api/sessions/:id/prompts/:commandId', 'session', 'session.prompt'),
   route('PUT', '/api/sessions/:id/agent-account', 'session', 'session.manage', 'new'),

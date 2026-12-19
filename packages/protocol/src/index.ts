@@ -15,6 +15,8 @@
  */
 export * from './activity.js';
 export * from './agent-accounts.js';
+export * from './agent-errors.js';
+export * from './agent-recovery.js';
 export * from './agent-account-selection.js';
 export * from './agent-credential.js';
 export * from './agent-host.js';

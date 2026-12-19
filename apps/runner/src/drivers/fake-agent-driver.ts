@@ -1,4 +1,5 @@
 import {
+  AGENT_AUTH_EXPIRED,
   AGENT_DRIVER_DEFINITIONS,
   DEFAULT_PLAN_ID,
   type AgentModel,
@@ -206,6 +207,18 @@ class FakeAgentSession implements AgentSession {
    * @throws AbortError when the turn is cancelled; Error when a fake tool fails unexpectedly.
    */
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    if (turn.text.trim() === '[fake:auth-expired]') {
+      turn.emit({
+        type: 'agent.error',
+        payload: {
+          turnId: turn.turnId,
+          message: 'The fake agent sign-in expired',
+          code: AGENT_AUTH_EXPIRED,
+          fatal: false,
+        },
+      });
+      return { stopReason: 'error', usage: null };
+    }
     const remember = turn.text.match(/^\[fake:remember\] (.+)$/);
     if (this.transcript !== undefined && (remember !== null || turn.text === '[fake:recall]')) {
       turn.signal.throwIfAborted();

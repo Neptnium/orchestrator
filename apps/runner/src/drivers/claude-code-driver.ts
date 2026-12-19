@@ -6,6 +6,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import {
+  AGENT_AUTH_EXPIRED,
+  AGENT_AUTH_MISSING,
   AGENT_DRIVER_DEFINITIONS,
   AGENT_EFFORTS,
   AgentModelSchema,
@@ -815,7 +817,8 @@ class ClaudeCodeSession implements AgentSession {
 
   async runTurn(turn: TurnContext): Promise<TurnResult> {
     this.throwIfFatal();
-    if (turn.signal.aborted) return { stopReason: 'cancelled', usage: null };
+    const interrupted = () => turn.signal.aborted;
+    if (interrupted()) return { stopReason: 'cancelled', usage: null };
     const connection = this.connection;
     const sessionId = this.acpSessionId;
     if (connection === null || sessionId === null)
@@ -851,7 +854,9 @@ class ClaudeCodeSession implements AgentSession {
     } catch (error) {
       state.finishOpenTools('failed');
       this.throwIfFatal();
-      throw agentFailure('claude-code', error, this.process);
+      const failure = agentFailure('claude-code', error, this.process);
+      if (interrupted()) throw failure;
+      return reportAcpTurnError(turn, error, failure);
     } finally {
       turn.signal.removeEventListener('abort', onAbort);
       this.turn = null;
@@ -1315,4 +1320,32 @@ function parseClaudeUsage(usage: unknown): TurnResult['usage'] {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : JSON.stringify(error);
+}
+
+/**
+ * Records an ACP prompt failure and keeps the conversation open for recovery.
+ * @param turn - The active turn.
+ * @param error - Original RPC error.
+ * @param failure - Driver error with diagnostic context.
+ * @returns The failed or cancelled turn result.
+ */
+export function reportAcpTurnError(turn: TurnContext, error: unknown, failure: Error): TurnResult {
+  const message = error instanceof Error ? error.message : failure.message;
+  const expired =
+    /\b(?:OAuth token revoked|login expired|session expired|login reached its time limit|401 Unauthorized|HTTP 401|UNAUTHENTICATED)\b/i.test(
+      message,
+    );
+  const missing =
+    (error instanceof acp.RequestError && error.code === acp.RequestError.authRequired().code) ||
+    /\b(?:Please run \/login|Run claude auth login to authenticate)\b/i.test(message);
+  turn.emit({
+    type: 'agent.error',
+    payload: {
+      turnId: turn.turnId,
+      message: failure.message,
+      code: expired ? AGENT_AUTH_EXPIRED : missing ? AGENT_AUTH_MISSING : null,
+      fatal: false,
+    },
+  });
+  return { stopReason: 'error', usage: null };
 }
