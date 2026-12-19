@@ -1,5 +1,7 @@
 import { TeamsService } from '../src/teams/teams.service.js';
 import { ResourceRequestsService } from '../src/sandboxes/resource-requests.service.js';
+import { AdminSandboxesController } from '../src/sandboxes/admin-sandboxes.controller.js';
+import { AdminSandboxesService } from '../src/sandboxes/admin-sandboxes.service.js';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { ModulesContainer } from '@nestjs/core';
@@ -304,6 +306,18 @@ const delegated = new Map<string, AuditDelegate>([
     'PUT /api/organizations/:id/usage/limits/:scope/:scopeId',
     { call: 'this.budgets.update(', target: BudgetsService.prototype, method: 'update' },
   ],
+  ...(['sleep', 'wake', 'stop'] as const).map(
+    (action) =>
+      [
+        `POST /api/organizations/:id/sandboxes/:sandboxId/${action}`,
+        {
+          call: 'this.act(',
+          target: AdminSandboxesController.prototype,
+          method: 'act',
+          next: delegate('sandboxes', 'act', AdminSandboxesService.prototype),
+        },
+      ] as const,
+  ),
   [
     'POST /api/agent-accounts/logins',
     delegate('logins', 'begin', AgentLoginsService.prototype, loginAudit),

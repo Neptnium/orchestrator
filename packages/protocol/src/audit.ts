@@ -188,6 +188,8 @@ export const AUDIT_ACTIONS = [
   'preview.request',
   'sandbox.idle_stop',
   'sandbox.wake',
+  'sandbox.sleep',
+  'sandbox.stop',
   ...GIT_TOKEN_AUDIT_ACTIONS,
   'sandbox.resources.request',
   'sandbox.resources.decide',

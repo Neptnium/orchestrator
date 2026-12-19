@@ -60,6 +60,7 @@ import { CommandsService } from '../sessions/commands.service.js';
 import { AgentHostGateway } from './agent-host-gateway.js';
 import { AgentHostMailbox } from './agent-host-mailbox.js';
 import { InboundBudget, type InboundHold } from './inbound-budget.js';
+import { recordSandboxUsage } from '../sandboxes/admin-sandboxes-usage.js';
 import { recoverSessions } from './recover-sessions.js';
 import type { RunnerLink, RunnerLinkListener } from './runner-link.js';
 import { WorkspaceRequests } from './workspace-requests.js';
@@ -827,6 +828,9 @@ export class RunnerGateway {
       case 'command.receipts':
         await this.confirmReceipts(connection, message.commandIds);
         return;
+      case 'resources.usage':
+        await recordSandboxUsage(this.db, connection.grant, message);
+        return;
       case 'command.reject':
         this.logger.warn('runner rejected a command', {
           sandboxId: connection.sandboxId,
@@ -1033,6 +1037,7 @@ export class RunnerGateway {
       ...(connection.capabilities.has('preview') ? { preview: true } : {}),
       ...(connection.capabilities.has('command.receipts') ? { commandReceipts: true } : {}),
       ...(connection.capabilities.has('worker.updates') ? { workerUpdates: true } : {}),
+      resourceUsage: true,
     });
     connection.ready = true;
     connection.shared = sandbox?.has_shared_sessions === true;

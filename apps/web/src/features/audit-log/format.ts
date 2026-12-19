@@ -151,6 +151,8 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'preview.request': 'Preview request sent',
   'sandbox.idle_stop': 'Idle sandbox stopped',
   'sandbox.wake': 'Sandbox wake requested',
+  'sandbox.sleep': 'Sandbox suspended by an admin',
+  'sandbox.stop': 'Sandbox stopped by an admin',
   'sandbox.resources.request': 'Sandbox resources requested',
   'sandbox.resources.decide': 'Sandbox resources decision',
   'sandbox.resources.apply': 'Sandbox resources application',
@@ -188,6 +190,8 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
     actions: [
       'sandbox.idle_stop',
       'sandbox.wake',
+      'sandbox.sleep',
+      'sandbox.stop',
       'sandbox.resources.request',
       'sandbox.resources.decide',
       'sandbox.resources.apply',

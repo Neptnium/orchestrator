@@ -64,6 +64,7 @@ import { HandoffEventPayloadSchema, SessionTransferredPayloadSchema } from './se
 import { SessionRoleSchema } from './session-meta.js';
 import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
 import { WorkerUpdateMessageSchema } from './worker-reports.js';
+import { RunnerResourceUsageMessageSchema } from './sandbox-admin.js';
 
 /*
  * Runner ↔ server WebSocket messages and runner commands.
@@ -511,6 +512,7 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
   PreviewAckMessageSchema,
   PreviewDataMessageSchema,
   PreviewEndMessageSchema,
+  RunnerResourceUsageMessageSchema,
 ]);
 
 /** A message sent by a runner to the server. */
@@ -534,6 +536,8 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
     preview: z.literal(true).optional(),
     /** The server stores worker reports and structured agent activity. */
     workerUpdates: z.literal(true).optional(),
+    /** The server stores `resources.usage` samples: the runner sends them. */
+    resourceUsage: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal('ack'),

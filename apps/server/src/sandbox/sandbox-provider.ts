@@ -125,6 +125,14 @@ export interface ListedSandbox {
   state: SandboxState;
 }
 
+/** Where a provider runs its sandboxes, see `SandboxProvider.location`. */
+export interface SandboxProviderLocation {
+  /** Docker engine host or Kubernetes namespace. */
+  host: string;
+  /** Short label, for example `Docker · this host`. */
+  label: string;
+}
+
 /** A project-scoped Dockerfile build input. */
 export interface SandboxImageBuild {
   /** Project id, used to scope the image cache. */
@@ -213,6 +221,20 @@ export interface SandboxProvider {
 
   /** Checks the runtime's isolation and resource prerequisites before starting the server. */
   checkPrerequisites?(profile: SandboxProfile): Promise<void>;
+
+  /**
+   * Describes where this provider runs sandboxes, for the admin screen.
+   * @returns The engine or namespace (`host`, never with credentials) and a short label.
+   */
+  location?(): SandboxProviderLocation;
+
+  /**
+   * Checks with a single bounded request that the provider answers, for the
+   * admin screen. Never lists or inspects sandboxes.
+   * @param signal - Aborts the request (the caller's deadline).
+   * @throws Error when the provider does not answer before the signal.
+   */
+  probe?(signal: AbortSignal): Promise<void>;
 
   /**
    * Checks a locally inspectable runner image and returns its immutable reference.

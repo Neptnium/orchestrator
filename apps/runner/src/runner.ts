@@ -1,5 +1,6 @@
 import { RESOURCE_TOOL_HELP } from './resources/cli.js';
 import { runResourceTool } from './resources/resource-tool.js';
+import { ResourceUsageReporter } from './resources/cgroup-usage.js';
 import {
   AGENT_HOST_CAPABILITY,
   isCompatibleProtocol,
@@ -185,6 +186,10 @@ export class Runner {
   private welcomed = false;
   private turnAdmission = false;
   private workerUpdates = false;
+  /** Reports the sandbox's cgroup usage while the server stores it. */
+  private readonly resourceUsage = new ResourceUsageReporter({
+    send: (message) => this.welcomed && this.send(message),
+  });
   /** Incremented when a socket opens or closes, to invalidate its pending sends. */
   private epoch = 0;
   /** Tail of the command queue. */
@@ -349,6 +354,7 @@ export class Runner {
         onClose: () => {
           this.epoch += 1;
           this.welcomed = false;
+          this.resourceUsage.stop();
           this.orchestratorRequests.disconnect();
           this.hosted.disconnect();
           this.browsers.connectionClosed();
@@ -375,6 +381,7 @@ export class Runner {
     this.log.info('Runner stopping');
     for (const timer of this.reloads.values()) clearTimeout(timer);
     this.reloads.clear();
+    this.resourceUsage.stop();
     await this.connection?.stop();
     this.welcomed = false;
     this.orchestratorRequests.disconnect();
@@ -878,6 +885,8 @@ export class Runner {
     }
     this.turnAdmission = message.turnAdmission === true;
     this.workerUpdates = message.workerUpdates === true;
+    if (message.resourceUsage === true && !this.stopping) this.resourceUsage.start();
+    else this.resourceUsage.stop();
     for (const sessionId of message.closed)
       void this.closeSession(sessionId, 'closed by the server');
     const acked = new Map(message.acked.map((entry) => [entry.sessionId, entry.lastSeq]));

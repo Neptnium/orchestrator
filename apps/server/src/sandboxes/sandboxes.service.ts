@@ -30,6 +30,7 @@ import {
   SANDBOX_SUSPENDED_EXIT_CODE,
   SANDBOX_RUNNER_EPOCH,
   SANDBOX_RUNNER_EPOCH_HEADER,
+  SANDBOX_SLEEP_CAPABILITY,
   SANDBOX_WAKE_ATTEMPT_ENV,
   SHARED_AGENT_HOME_FILE_ENV,
   SANDBOX_WAKE_SESSION_ENV,
@@ -1248,6 +1249,114 @@ export class SandboxesService {
     return updated?.status;
   }
 
+  /**
+   * Suspends a running sandbox now, for an administrator: the idle sleep
+   * path (a `sandbox.sleep` barrier over its live sessions, then the
+   * `sandbox.sleep` job) without waiting for the idle timer.
+   *
+   * @remarks
+   * The runner stays the authority: it rejects the barrier while a session
+   * has active work, and the monitor (`reconcileSleep`) then
+   * returns the sandbox to `running`. The checks here only answer early.
+   *
+   * @param sandboxId - The sandbox.
+   * @returns `requested`; `not_running` when it is not running; `busy`
+   *   while a session works or a command waits; `unsupported` when its
+   *   runner is disconnected, cannot sleep or has no retained volume.
+   */
+  async requestSleep(
+    sandboxId: string,
+  ): Promise<'requested' | 'not_running' | 'busy' | 'unsupported'> {
+    const outcome = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockForEnd(tx, sandboxId);
+      if (sandbox?.status !== 'running') return 'not_running' as const;
+      if (
+        !sandbox.runner_connected ||
+        !sandbox.runner_capabilities.includes(SANDBOX_SLEEP_CAPABILITY) ||
+        sandbox.volume_ref === null
+      )
+        return 'unsupported' as const;
+      const sessions = await tx
+        .selectFrom('sessions')
+        .select(['id', 'status'])
+        .where('sandbox_id', '=', sandboxId)
+        .where('status', 'not in', TERMINAL_STATUSES)
+        .orderBy('id')
+        .execute();
+      const pending = await tx
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('sandbox_id', '=', sandboxId)
+        .where('status', '=', 'pending')
+        .executeTakeFirst();
+      const [first] = sessions;
+      if (
+        first === undefined ||
+        pending !== undefined ||
+        sessions.some((session) => session.status !== 'ready')
+      )
+        return 'busy' as const;
+      const command = await this.commands.enqueue(tx, sandboxId, {
+        kind: 'sandbox.sleep',
+        sessionId: first.id,
+        ...(sessions.length > 1 ? { sessionIds: sessions.map((session) => session.id) } : {}),
+      });
+      await tx
+        .updateTable('sandboxes')
+        .set({ status: 'idle_stopping', idle_command_id: command.commandId })
+        .where('id', '=', sandboxId)
+        .execute();
+      return 'requested' as const;
+    });
+    if (outcome === 'requested') {
+      this.commands.notify(sandboxId);
+      await this.notifySessions(sandboxId);
+    }
+    return outcome;
+  }
+
+  /**
+   * Asks for a suspended sandbox to wake, for an administrator: records
+   * sandbox-wide activity (no accessing session), and the monitor's next
+   * pass wakes it through any session it can resume, within the usual quota
+   * checks.
+   *
+   * @remarks
+   * A resumable session is not ended, not stopping, and has no detach
+   * request (`queueWake`'s rule). The request names none, so a session that
+   * stops before the monitor runs does not cancel the wake while another
+   * remains; an access by a session keeps addressing that session.
+   *
+   * @param sandboxId - The sandbox.
+   * @returns `requested`, or `not_sleeping` when it is neither suspended nor
+   *   after a failed wake, or has no session the monitor can resume.
+   */
+  async requestWake(sandboxId: string): Promise<'requested' | 'not_sleeping'> {
+    return this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lock(tx, sandboxId);
+      if (sandbox?.status !== 'sleeping' && sandbox?.status !== 'wake_failed')
+        return 'not_sleeping' as const;
+      const stopping = this.stoppingSessions(tx).where('sandbox_id', '=', sandboxId).select('id');
+      const resumable = await tx
+        .selectFrom('sessions')
+        .select('id')
+        .where('sandbox_id', '=', sandboxId)
+        .where('status', 'not in', TERMINAL_STATUSES)
+        .where('id', 'not in', stopping)
+        .executeTakeFirst();
+      if (resumable === undefined) return 'not_sleeping' as const;
+      await tx
+        .updateTable('sandboxes')
+        .set({
+          idle_activity_at: sql<Date>`clock_timestamp()`,
+          idle_access_session_id: null,
+        })
+        .where('id', '=', sandboxId)
+        .execute();
+      return 'requested' as const;
+    });
+  }
+
   private async reconcileIdle(): Promise<void> {
     const rotation = await this.db
       .selectFrom('session_handoff_requests as handoff')
@@ -1563,10 +1672,15 @@ export class SandboxesService {
       sandbox.idle_activity_at > since
     ) {
       const addressed = sandbox.idle_access_session_id ?? sleep?.session_id;
-      const session =
+      let session =
         addressed === undefined
           ? await live.orderBy('id').executeTakeFirst()
           : await live.where('id', '=', addressed).executeTakeFirst();
+      // Activity without an accessing session is a sandbox-wide request (an
+      // admin wake): any session the monitor can resume serves it, even when
+      // the sleep barrier's session has stopped since.
+      if (session === undefined && sandbox.idle_access_session_id === null)
+        session = await live.orderBy('id').executeTakeFirst();
       wakeSessionId = session?.id;
     }
     if (wakeSessionId === undefined) return false;

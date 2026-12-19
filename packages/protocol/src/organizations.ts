@@ -1112,6 +1112,8 @@ export const AUTHORIZATION_ACTIONS = [
   'audit_log.read',
   'budgets.read',
   'budgets.manage',
+  'sandboxes.read',
+  'sandboxes.manage',
   'source_control.read',
   'source_control.manage',
   'project.integration.read',
@@ -1173,7 +1175,8 @@ export interface ActionRule {
  * - `owner` owns the organization (rename, delete) and deletes projects.
  * - The instance admin governs every organization (reads it and its
  *   members, renames, deletes an empty one, manages members and
- *   invitations, including the `owner` role, reads the audit log), creates
+ *   invitations, including the `owner` role, reads the audit log, lists,
+ *   suspends, wakes and stops sandboxes), creates
  *   organizations, manages source control connections and grants
  *   organizations the repositories they may use through them
  *   ({@link RepositoryGrantSchema}), but reads or works in a project only
@@ -1502,6 +1505,21 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: false,
     writes: true,
     summary: 'Manage organization usage budgets and concurrency quotas',
+  },
+  'sandboxes.read': {
+    scope: 'organization',
+    minimumRole: 'admin',
+    instanceAdmin: true,
+    writes: false,
+    summary:
+      "List the organization's live sandboxes with their sessions, limits, usage and isolation",
+  },
+  'sandboxes.manage': {
+    scope: 'organization',
+    minimumRole: 'admin',
+    instanceAdmin: true,
+    writes: true,
+    summary: "Suspend, wake or stop any of the organization's sandboxes",
   },
   'audit_log.read': {
     scope: 'organization',
@@ -2053,6 +2071,28 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/projects/:id/orchestrator/archive', 'project', 'project.read'),
   route('GET', '/api/audit/events', 'audit_filter', 'audit_log.read'),
   route('GET', '/api/audit/events/export', 'audit_filter', 'audit_log.read'),
+  route('GET', '/api/admin/sandboxes', 'audit_filter', 'sandboxes.read', 'new'),
+  route(
+    'POST',
+    '/api/organizations/:id/sandboxes/:sandboxId/sleep',
+    'organization',
+    'sandboxes.manage',
+    'new',
+  ),
+  route(
+    'POST',
+    '/api/organizations/:id/sandboxes/:sandboxId/wake',
+    'organization',
+    'sandboxes.manage',
+    'new',
+  ),
+  route(
+    'POST',
+    '/api/organizations/:id/sandboxes/:sandboxId/stop',
+    'organization',
+    'sandboxes.manage',
+    'new',
+  ),
   route('GET', '/api/sso/saml', 'instance', 'instance.sso.read', 'new'),
   route('POST', '/api/sso/saml', 'instance', 'instance.sso.manage', 'new'),
   route('PUT', '/api/sso/saml/:id/metadata', 'instance', 'instance.sso.manage', 'new'),

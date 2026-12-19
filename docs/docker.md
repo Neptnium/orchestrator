@@ -598,8 +598,15 @@ All addressed by name, unversioned paths (dockerode's default):
 | `POST`   | `/containers/orch-sbx-<id>/update`    | `resize` (CPU and memory)                                      |
 | `DELETE` | `/containers/orch-sbx-<id>`           | `remove`                                                       |
 | `GET`    | `/containers/json?all=true&filters=…` | `list`, `sandboxAt` (restricted egress)                        |
-| `GET`    | `/_ping`                              | `ping()` (health check)                                        |
+| `GET`    | `/_ping`                              | `ping()` (health check), `probe()` (admin sandboxes list)      |
 | `GET`    | `/info`                               | Startup prerequisite check                                     |
+
+The admin sandboxes screen (docs/protocol.md, "Admin sandboxes") never calls
+`/containers/<id>/stats`: each runner reports its own cgroup v2 usage
+(`resources.usage`), which works the same on Kubernetes, so the socket
+proxy allowlist below is unchanged. Its only engine call is one `/_ping`
+per list (`probe`), aborted after 3 seconds, to tell whether the engine
+answers.
 
 ## Socket proxy
 

@@ -28,6 +28,7 @@ import {
   type ListedSandbox,
   type SandboxHandle,
   type SandboxProvider,
+  type SandboxProviderLocation,
   type SandboxSpec,
   type SandboxState,
 } from './sandbox-provider.js';
@@ -120,6 +121,37 @@ class KubernetesSandboxError extends Error {
 export class KubernetesSandboxProvider implements SandboxProvider {
   /** Provider name stored in the sandbox row. */
   readonly name = 'kubernetes';
+
+  /**
+   * Describes the namespace sandboxes run in.
+   * @returns The namespace and its label.
+   */
+  location(): SandboxProviderLocation {
+    return { host: this.config.namespace, label: `Kubernetes · ${this.config.namespace}` };
+  }
+
+  /**
+   * Lists at most one of this installation's Pods: a single request the
+   * provider's role already allows, aborted with the caller's signal.
+   * @param signal - The caller's deadline.
+   * @throws Error when the API does not answer in time or refuses.
+   */
+  async probe(signal: AbortSignal): Promise<void> {
+    await this.request(
+      'list',
+      this.config.namespace,
+      (options) =>
+        this.core.listNamespacedPod(
+          {
+            namespace: this.config.namespace,
+            labelSelector: `${LABEL_MANAGED}=true,${LABEL_INSTANCE}=${this.config.instanceId},${LABEL_ROLE}=sandbox`,
+            limit: 1,
+          },
+          options,
+        ),
+      signal,
+    );
+  }
 
   private readonly core: CoreV1Api;
   private readonly networking: NetworkingV1Api;

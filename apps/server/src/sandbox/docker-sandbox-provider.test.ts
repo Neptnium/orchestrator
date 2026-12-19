@@ -182,6 +182,18 @@ describe('daemon startup prerequisites', () => {
   });
 });
 
+describe('reachability probe', () => {
+  it('sends one ping, never a container scan, and honours the caller deadline', async () => {
+    route('GET', '/_ping', { status: 200, stream: 'OK' });
+    await provider.probe(AbortSignal.timeout(2000));
+    expect(requests.map(({ method, url }) => [method, url])).toEqual([['GET', '/_ping']]);
+    const hung: Reply = { status: 200, startStream: () => undefined };
+    routes = [];
+    route('GET', '/_ping', hung);
+    await expect(provider.probe(AbortSignal.timeout(50))).rejects.toThrow();
+  });
+});
+
 describe('live resource changes', () => {
   it('sets only CPU and memory constraints on the owned sandbox', async () => {
     route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });

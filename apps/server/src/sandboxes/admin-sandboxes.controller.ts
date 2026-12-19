@@ -1,0 +1,137 @@
+import { Controller, Get, HttpCode, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
+import {
+  type AdminSandboxAction,
+  type AdminSandboxList,
+  AdminSandboxListQuerySchema,
+  IdSchema,
+  type Me,
+} from '@app/protocol';
+import type { Request, Response } from 'express';
+import { AuditService } from '../audit/audit.service.js';
+import { CurrentUser } from '../auth/auth.guard.js';
+import { apiError } from '../common/api-error.js';
+import { parseInput } from '../common/validation.js';
+import { selectedOrganization } from '../organizations/organization-access.js';
+import { AdminSandboxesService } from './admin-sandboxes.service.js';
+
+/**
+ * Admin sandboxes API (docs/protocol.md, "Admin sandboxes"): the list for
+ * organization administrators and the instance admin, and the suspend, wake
+ * and stop actions. The route access rules (`sandboxes.read`,
+ * `sandboxes.manage`) authorize the caller before these handlers run.
+ */
+@Controller()
+export class AdminSandboxesController {
+  constructor(
+    @Inject(AdminSandboxesService) private readonly sandboxes: AdminSandboxesService,
+    @Inject(AuditService) private readonly audit: AuditService,
+  ) {}
+
+  /**
+   * Lists live sandboxes: of `organizationId` or the current organization,
+   * or of every organization for the instance admin without a filter.
+   *
+   * @param user - Authenticated administrator.
+   * @param query - `AdminSandboxListQuery`.
+   * @param response - Receives `Cache-Control: no-store`.
+   * @returns `AdminSandboxList`.
+   * @throws HttpException 403 `admin_required` without an organization; 400 for an invalid query.
+   */
+  @Get('api/admin/sandboxes')
+  async list(
+    @CurrentUser() user: Me,
+    @Query() query: unknown,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<AdminSandboxList> {
+    response.setHeader('Cache-Control', 'no-store');
+    const filter = parseInput(AdminSandboxListQuerySchema, query);
+    let organizationId: string | null = filter.organizationId ?? null;
+    if (!user.admin) {
+      organizationId = selectedOrganization(user, filter.organizationId);
+      if (organizationId === null)
+        throw apiError(403, 'An organization administrator must list sandboxes', {
+          code: 'admin_required',
+        });
+    }
+    return this.sandboxes.list(organizationId, filter);
+  }
+
+  /**
+   * Suspends a running sandbox (`sandbox.sleep` barrier, then its compute stops).
+   *
+   * @param user - Authenticated administrator.
+   * @param id - Organization.
+   * @param sandboxId - Sandbox.
+   * @param request - For the audit origin.
+   * @returns Nothing (204) once requested and audited.
+   * @throws HttpException 404, 409 `not_running`, `busy` or `unsupported`.
+   */
+  @Post('api/organizations/:id/sandboxes/:sandboxId/sleep')
+  @HttpCode(204)
+  sleep(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('sandboxId') sandboxId: string,
+    @Req() request: Request,
+  ): Promise<void> {
+    return this.act(user, id, sandboxId, 'sleep', request);
+  }
+
+  /**
+   * Wakes a suspended sandbox (or retries a failed wake) on the monitor's next pass.
+   *
+   * @param user - Authenticated administrator.
+   * @param id - Organization.
+   * @param sandboxId - Sandbox.
+   * @param request - For the audit origin.
+   * @returns Nothing (204) once requested and audited.
+   * @throws HttpException 404, 409 `not_sleeping`.
+   */
+  @Post('api/organizations/:id/sandboxes/:sandboxId/wake')
+  @HttpCode(204)
+  wake(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('sandboxId') sandboxId: string,
+    @Req() request: Request,
+  ): Promise<void> {
+    return this.act(user, id, sandboxId, 'wake', request);
+  }
+
+  /**
+   * Stops every live session of a sandbox; the sandbox then ends.
+   *
+   * @param user - Authenticated administrator.
+   * @param id - Organization.
+   * @param sandboxId - Sandbox.
+   * @param request - For the audit origin.
+   * @returns Nothing (204) once requested and audited.
+   * @throws HttpException 404, 409 `not_running` when it is already stopping.
+   */
+  @Post('api/organizations/:id/sandboxes/:sandboxId/stop')
+  @HttpCode(204)
+  stop(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('sandboxId') sandboxId: string,
+    @Req() request: Request,
+  ): Promise<void> {
+    return this.act(user, id, sandboxId, 'stop', request);
+  }
+
+  private act(
+    user: Me,
+    id: string,
+    sandboxId: string,
+    action: AdminSandboxAction,
+    request: Request,
+  ): Promise<void> {
+    return this.sandboxes.act(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(IdSchema, sandboxId),
+      action,
+      this.audit.origin(request),
+    );
+  }
+}

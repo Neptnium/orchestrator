@@ -335,6 +335,21 @@ export interface EgressDenialNoticesTable {
   expires_at: Timestamp;
 }
 
+/**
+ * Table `sandbox_resource_usage`: the latest cgroup sample of each sandbox's
+ * runner (`resources.usage`), for the admin sandboxes screen.
+ */
+export interface SandboxResourceUsageTable {
+  sandbox_id: string;
+  /** Sandbox generation whose runner sent the sample. */
+  generation: number;
+  cpu_cores: number;
+  memory_bytes: ColumnType<string, number, number>;
+  memory_limit_bytes: ColumnType<string | null, number | null, number | null>;
+  cpu_limit_cores: number | null;
+  sampled_at: GeneratedTimestamp;
+}
+
 /** Table `stream_leases`: active user streams with expiring reservations. */
 export interface StreamLeasesTable {
   id: string;
@@ -1444,6 +1459,7 @@ export interface Database extends NotificationTables {
   webhook_attempts: WebhookAttemptsTable;
   setup_tokens: SetupTokensTable;
   egress_denial_notices: EgressDenialNoticesTable;
+  sandbox_resource_usage: SandboxResourceUsageTable;
   sandboxes: SandboxesTable;
   resource_requests: ResourceRequestsTable;
   sandbox_workspace_branches: { sandbox_id: string; branch: string };

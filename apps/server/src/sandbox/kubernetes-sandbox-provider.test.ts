@@ -44,6 +44,16 @@ describe('KubernetesSandboxProvider over HTTP', () => {
     closeApi = undefined;
   });
 
+  it('probes reachability with a single pod list limited to one item', async () => {
+    await provider.probe(AbortSignal.timeout(2000));
+    expect(api.calls).toHaveLength(1);
+    expect(api.calls[0]).toMatchObject({ method: 'GET', kind: 'pods', namespace });
+    expect(api.calls[0]?.query.get('limit')).toBe('1');
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(provider.probe(aborted.signal)).rejects.toThrow();
+  });
+
   it('patches CPU and memory in place using the owned Pod resize subresource', async () => {
     const { providerRef } = await provider.create(spec);
     const pod = api.store(namespace).pods.get(providerRef) as V1Pod;

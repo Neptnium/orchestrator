@@ -1,0 +1,822 @@
+import {
+  isAllowed,
+  type AdminSandboxAction,
+  type AdminSandboxList,
+  type AdminSandboxRow,
+  type AdminSandboxStateFilter,
+  type SandboxLocation,
+} from '@app/protocol';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
+import { errorMessage } from '../../lib/http';
+import { AgentBadge } from '../../ui/AgentBadge';
+import { Button } from '../../ui/Button';
+import { Card } from '../../ui/Card';
+import { cx } from '../../ui/cx';
+import { DropdownTrigger } from '../../ui/DropdownTrigger';
+import { Icon, type IconName } from '../../ui/Icon';
+import { IconButton } from '../../ui/IconButton';
+import { Menu } from '../../ui/Menu';
+import { Modal } from '../../ui/Modal';
+import { SegmentedControl } from '../../ui/SegmentedControl';
+import { Spinner } from '../../ui/Spinner';
+import { useShellLayout } from '../../shell/layout';
+import { meQuery } from '../auth/queries';
+import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
+import { organizationActor, useOrganizationAccess } from '../organizations/access';
+import { Notice } from '../source-control/parts';
+import {
+  type AdminSandboxFilters,
+  fetchAdminSandboxes,
+  isAdminRequired,
+  isMissingRoute,
+  runAdminSandboxAction,
+} from './api';
+import {
+  ACTION_TEXT,
+  allowedActions,
+  APPROVAL_MODE_LABELS,
+  driverOf,
+  rowName,
+  STATUS_LABELS,
+  uptime,
+  usageView,
+} from './format';
+
+/** Refresh period of the list while the page is visible, in milliseconds. */
+export const ADMIN_SANDBOXES_REFRESH_MS = 5000;
+
+/** Query keys of the page. */
+export const adminSandboxesKeys = {
+  all: ['admin-sandboxes'] as const,
+  list: (filters: AdminSandboxFilters) => ['admin-sandboxes', 'list', filters] as const,
+};
+
+/** What the page says to an account that may not list sandboxes. */
+export const ADMIN_REQUIRED_TEXT =
+  'The sandboxes screen requires an organization admin or the instance administrator.';
+
+const STATE_OPTIONS = [
+  { value: 'running', label: 'Running' },
+  { value: 'paused', label: 'Paused' },
+  { value: 'all', label: 'All' },
+] as const satisfies readonly { value: AdminSandboxStateFilter; label: string }[];
+
+const ALL_LOCATIONS = '__all__';
+
+/**
+ * The settings page "Sandboxes" (`/settings/sandboxes`): every live sandbox
+ * of the organizations the admin governs, with live CPU and memory from the
+ * runners, egress, approval mode, isolation and injected secrets, and
+ * suspend, wake and stop on the selected rows. Refreshes every five seconds
+ * while visible.
+ *
+ * @returns The page.
+ */
+export function AdminSandboxesPage() {
+  const [filters, setFilters] = useState<AdminSandboxFilters>({ state: 'running' });
+  const me = useQuery(meQuery());
+  const access = useOrganizationAccess(undefined);
+  const global = isAllowed(organizationActor(me.data, null), 'sandboxes.read');
+  const current = me.data?.currentOrganization;
+  const allowed = global || (current != null && access('sandboxes.read') === null);
+  const list = useQuery({
+    queryKey: adminSandboxesKeys.list(filters),
+    queryFn: ({ signal }) => fetchAdminSandboxes(filters, signal),
+    enabled: allowed,
+    refetchInterval: ADMIN_SANDBOXES_REFRESH_MS,
+    staleTime: 0,
+  });
+  return (
+    <InstanceSettingsLayout
+      title="Sandboxes"
+      description={
+        list.data?.provider.description ??
+        'Every live sandbox of your organization, with live CPU and memory.'
+      }
+    >
+      {!allowed || isAdminRequired(list.error) ? (
+        <Notice tone="info">{ADMIN_REQUIRED_TEXT}</Notice>
+      ) : isMissingRoute(list.error) ? (
+        <Notice tone="info">This server does not list sandboxes yet.</Notice>
+      ) : (
+        <SandboxesContent
+          list={list.data}
+          now={list.dataUpdatedAt}
+          loading={list.isPending}
+          error={list.isError ? list.error : null}
+          refetching={list.isFetching}
+          onRetry={() => void list.refetch()}
+          filters={filters}
+          onFilters={setFilters}
+        />
+      )}
+    </InstanceSettingsLayout>
+  );
+}
+
+interface ContentProps {
+  list: AdminSandboxList | undefined;
+  /** When the list was fetched: uptimes and staleness are computed at that time. */
+  now: number;
+  loading: boolean;
+  error: unknown;
+  refetching: boolean;
+  onRetry: () => void;
+  filters: AdminSandboxFilters;
+  onFilters: (update: (current: AdminSandboxFilters) => AdminSandboxFilters) => void;
+}
+
+function SandboxesContent({
+  list,
+  now,
+  loading,
+  error,
+  refetching,
+  onRetry,
+  filters,
+  onFilters,
+}: ContentProps) {
+  const { isMobile } = useShellLayout();
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [confirming, setConfirming] = useState<AdminSandboxAction | null>(null);
+  const [outcome, setOutcome] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const rows = useMemo(() => list?.rows ?? [], [list]);
+
+  const chosen = rows.filter((row) => selected.has(row.sandboxId));
+  const toggle = (set: ReadonlySet<string>, id: string) => {
+    const next = new Set(set);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  };
+
+  let body: ReactNode;
+  if (list === undefined && error !== null) {
+    body = (
+      <Notice
+        tone="error"
+        end={
+          <Button className="-my-1.5" disabled={refetching} onClick={onRetry}>
+            Try again
+          </Button>
+        }
+      >
+        Could not load the sandboxes: {errorMessage(error)}
+      </Notice>
+    );
+  } else if (list === undefined || loading) {
+    body = (
+      <div className="flex items-center gap-2 py-8 text-ink-3" role="status">
+        <Spinner size={14} /> Loading sandboxes…
+      </div>
+    );
+  } else if (rows.length === 0) {
+    body = <EmptyState filters={filters} />;
+  } else if (isMobile) {
+    body = (
+      <ul className="m-0 flex list-none flex-col gap-3 p-0" aria-label="Sandboxes">
+        {rows.map((row) => (
+          <SandboxCard
+            key={row.sandboxId}
+            row={row}
+            now={now}
+            showOrganization={list.allOrganizations}
+            selected={selected.has(row.sandboxId)}
+            onSelect={() => {
+              setSelected((current) => toggle(current, row.sandboxId));
+            }}
+          />
+        ))}
+      </ul>
+    );
+  } else {
+    body = (
+      <SandboxTable
+        rows={rows}
+        now={now}
+        showOrganization={list.allOrganizations}
+        showLocation={list.locations.length > 1}
+        selected={selected}
+        expanded={expanded}
+        onSelect={(id) => {
+          setSelected((current) => toggle(current, id));
+        }}
+        onSelectAll={(all) => {
+          setSelected(all ? new Set(rows.map((row) => row.sandboxId)) : new Set());
+        }}
+        onExpand={(id) => {
+          setExpanded((current) => toggle(current, id));
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="flex min-w-0 flex-col gap-5">
+      <Toolbar list={list} filters={filters} onFilters={onFilters} />
+      {list !== undefined && <Tiles list={list} />}
+      {list !== undefined && !list.provider.reachable && (
+        <Notice tone="warning">
+          The {list.provider.name === 'kubernetes' ? 'Kubernetes API' : 'Docker engine'} did not
+          answer. The list comes from the database and may be out of date.
+        </Notice>
+      )}
+      {list !== undefined && error !== null && (
+        <Notice tone="warning">
+          Refresh failed: {errorMessage(error)}. Showing the last list.
+        </Notice>
+      )}
+      {outcome !== null && <Notice tone={outcome.tone}>{outcome.text}</Notice>}
+      {body}
+      {list !== undefined && rows.length > 0 && (
+        <Footer
+          chosen={chosen}
+          onAction={(action) => {
+            setOutcome(null);
+            setConfirming(action);
+          }}
+        />
+      )}
+      {confirming !== null && (
+        <ConfirmAction
+          action={confirming}
+          rows={chosen.filter((row) => allowedActions(row).includes(confirming))}
+          onClose={() => {
+            setConfirming(null);
+          }}
+          onDone={(text, failed) => {
+            setConfirming(null);
+            setSelected(new Set());
+            setOutcome({ tone: failed ? 'error' : 'success', text });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Toolbar({
+  list,
+  filters,
+  onFilters,
+}: Pick<ContentProps, 'list' | 'filters' | 'onFilters'>) {
+  const locations = list?.locations ?? [];
+  const current = locations.find((location) => location.id === filters.location);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <SegmentedControl
+        label="Sandbox state"
+        options={STATE_OPTIONS.map((option) => ({
+          ...option,
+          label:
+            list === undefined
+              ? option.label
+              : `${option.label} ${String(list.counts[option.value])}`,
+        }))}
+        value={filters.state}
+        onChange={(state) => {
+          onFilters((previous) => ({ ...previous, state }));
+        }}
+      />
+      <Menu
+        label="Location"
+        value={filters.location ?? ALL_LOCATIONS}
+        items={[
+          { value: ALL_LOCATIONS, label: 'All locations' },
+          ...locations.map((location) => ({
+            value: location.id,
+            label: location.label,
+            leading: <Icon name={locationIcon(location)} size={14} />,
+          })),
+        ]}
+        onSelect={(value) => {
+          onFilters((previous) => {
+            const { location: _ignored, ...rest } = previous;
+            return value === ALL_LOCATIONS ? rest : { ...rest, location: value };
+          });
+        }}
+        placement="bottom-end"
+        renderTrigger={(props) => (
+          <DropdownTrigger
+            {...props}
+            variant="ghost"
+            leading={<Icon name="globe" size={14} />}
+            className="mobile:min-h-10"
+          >
+            {current?.label ?? 'Location'}
+          </DropdownTrigger>
+        )}
+      />
+    </div>
+  );
+}
+
+function locationIcon(location: Pick<SandboxLocation, 'provider'>): IconName {
+  return location.provider === 'kubernetes' ? 'globe' : 'monitor';
+}
+
+function Tiles({ list }: { list: AdminSandboxList }) {
+  const tiles = [
+    { label: 'Running', value: list.counts.running },
+    { label: 'Paused', value: list.counts.paused },
+    ...list.locations.map((location) => ({ label: location.label, value: location.running })),
+  ];
+  return (
+    <ul
+      className="m-0 grid list-none grid-cols-4 gap-3 p-0 mobile:grid-cols-2"
+      aria-label="Sandbox counts"
+    >
+      {tiles.map((tile) => (
+        <Card as="li" key={tile.label} className="flex min-w-0 flex-col gap-1 px-4 py-3">
+          <span className="truncate text-secondary text-ink-3" title={tile.label}>
+            {tile.label}
+          </span>
+          <span className="text-title tabular-nums">{tile.value}</span>
+        </Card>
+      ))}
+    </ul>
+  );
+}
+
+function EmptyState({ filters }: { filters: AdminSandboxFilters }) {
+  const what =
+    filters.state === 'running' ? 'running' : filters.state === 'paused' ? 'paused' : 'live';
+  return (
+    <Card className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+      <Icon name="monitor" size={18} className="text-ink-3" />
+      <p className="m-0 text-ui">
+        No {what} sandboxes{filters.location === undefined ? '' : ' at this location'}
+      </p>
+      <p className="m-0 max-w-prose text-secondary text-ink-3">
+        A sandbox starts with each session and suspends when it stays idle.
+      </p>
+    </Card>
+  );
+}
+
+const CELL = 'px-3 py-2.5 align-middle';
+
+interface TableProps {
+  rows: AdminSandboxRow[];
+  now: number;
+  showOrganization: boolean;
+  /** Whether sandboxes run in several locations; with one, the tiles and subtitle name it. */
+  showLocation: boolean;
+  selected: ReadonlySet<string>;
+  expanded: ReadonlySet<string>;
+  onSelect: (id: string) => void;
+  onSelectAll: (all: boolean) => void;
+  onExpand: (id: string) => void;
+}
+
+function SandboxTable({
+  rows,
+  now,
+  showOrganization,
+  showLocation,
+  selected,
+  expanded,
+  onSelect,
+  onSelectAll,
+  onExpand,
+}: TableProps) {
+  const all = rows.length > 0 && rows.every((row) => selected.has(row.sandboxId));
+  const columns = [
+    'Agent',
+    ...(showOrganization ? ['Organization'] : []),
+    'Repo',
+    ...(showLocation ? ['Location'] : []),
+    'CPU / mem',
+    'Egress',
+    'Mode',
+    'Uptime',
+  ];
+  return (
+    <div className="min-w-0 overflow-x-auto">
+      <table className="w-full min-w-[900px] border-collapse text-left text-secondary">
+        <caption className="v2-sr-only">Live sandboxes</caption>
+        <thead>
+          <tr className="border-b border-line text-meta text-ink-3">
+            <th scope="col" className="w-9 px-3 py-2">
+              <input
+                type="checkbox"
+                aria-label="Select every sandbox"
+                checked={all}
+                onChange={(event) => {
+                  onSelectAll(event.target.checked);
+                }}
+              />
+            </th>
+            {columns.map((column) => (
+              <th key={column} scope="col" className="px-3 py-2 font-medium">
+                {column}
+              </th>
+            ))}
+            <th scope="col" className="w-10 px-3 py-2">
+              <span className="v2-sr-only">Details</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const open = expanded.has(row.sandboxId);
+            const name = rowName(row);
+            return (
+              <Fragment key={row.sandboxId}>
+                <tr
+                  className={cx('border-b border-line', open && 'bg-hover')}
+                  aria-selected={selected.has(row.sandboxId)}
+                >
+                  <td className={CELL}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${name}`}
+                      checked={selected.has(row.sandboxId)}
+                      onChange={() => {
+                        onSelect(row.sandboxId);
+                      }}
+                    />
+                  </td>
+                  <td className={cx(CELL, 'max-w-[260px]')}>
+                    <AgentCell row={row} name={name} />
+                  </td>
+                  {showOrganization && (
+                    <td className={cx(CELL, 'max-w-[160px] truncate text-ink-2')}>
+                      {row.organization?.name ?? '–'}
+                    </td>
+                  )}
+                  <td className={cx(CELL, 'mono max-w-[180px] truncate text-mono text-ink-2')}>
+                    <span title={row.repository ?? undefined}>{row.repository ?? '–'}</span>
+                  </td>
+                  {showLocation && (
+                    <td className={CELL}>
+                      <LocationBadge location={row.location} />
+                    </td>
+                  )}
+                  <td className={CELL}>
+                    <UsageCell row={row} now={now} />
+                  </td>
+                  <td className={CELL}>
+                    <EgressBadge row={row} />
+                  </td>
+                  <td className={CELL}>
+                    <ModeBadge row={row} />
+                  </td>
+                  <td className={cx(CELL, 'whitespace-nowrap text-ink-2 tabular-nums')}>
+                    {uptime(row, now)}
+                  </td>
+                  <td className={cx(CELL, 'text-right')}>
+                    <IconButton
+                      icon={open ? 'chevron-down' : 'chevron-right'}
+                      label={`${open ? 'Hide' : 'Show'} details of ${name}`}
+                      aria-expanded={open}
+                      onClick={() => {
+                        onExpand(row.sandboxId);
+                      }}
+                    />
+                  </td>
+                </tr>
+                {open && (
+                  <tr className="border-b border-line bg-hover">
+                    <td colSpan={columns.length + 2} className="px-3 pt-1 pb-3">
+                      <Details row={row} />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AgentCell({ row, name }: { row: AdminSandboxRow; name: string }) {
+  const driver = driverOf(row);
+  const status = STATUS_LABELS[row.status];
+  return (
+    <div className="flex min-w-0 items-center gap-2.5">
+      {driver === null ? (
+        <Icon name="monitor" size={16} className="shrink-0 text-ink-3" />
+      ) : (
+        <AgentBadge agent={driver} size={18} className="shrink-0" />
+      )}
+      <div className="flex min-w-0 flex-col">
+        <span className="truncate text-ink" title={name}>
+          {name}
+        </span>
+        <span className="truncate text-meta text-ink-3">
+          {[
+            row.session?.owner.name,
+            row.sessionCount > 1 ? `${String(row.sessionCount)} sessions` : null,
+            row.status === 'running' ? null : status,
+          ]
+            .filter(Boolean)
+            .join(' · ') || row.project?.name}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+const BADGE =
+  'inline-flex max-w-full items-center gap-1 rounded-chip border px-1.5 py-px text-meta whitespace-nowrap';
+
+function LocationBadge({ location }: { location: SandboxLocation }) {
+  return (
+    <span className={cx(BADGE, 'border-line text-ink-2')} title={location.label}>
+      <Icon name={locationIcon(location)} size={12} />
+      <span className="truncate">{location.label}</span>
+    </span>
+  );
+}
+
+function EgressBadge({ row }: { row: AdminSandboxRow }) {
+  if (row.egress.mode === 'open')
+    return (
+      <span
+        className={cx(BADGE, 'border-orange/30 text-orange')}
+        title="Direct internet access, no allowlist"
+      >
+        Open
+      </span>
+    );
+  return (
+    <span className={cx(BADGE, 'border-line text-ink-2')} title="Only allowlisted hosts">
+      Allowlist · {String(row.egress.allowlistSize ?? 0)}
+    </span>
+  );
+}
+
+function ModeBadge({ row }: { row: AdminSandboxRow }) {
+  if (row.session === null) return <span className="text-ink-3">–</span>;
+  const mode = row.session.approvalMode;
+  return (
+    <span
+      className={cx(
+        BADGE,
+        mode === 'auto_approve' ? 'border-blue/30 text-blue' : 'border-line text-ink-2',
+      )}
+    >
+      {APPROVAL_MODE_LABELS[mode]}
+    </span>
+  );
+}
+
+function UsageCell({ row, now }: { row: AdminSandboxRow; now: number }) {
+  const view = usageView(row, now);
+  return (
+    <div className="flex items-center gap-2 whitespace-nowrap" title={view.detail}>
+      <span
+        className="relative h-1 w-10 shrink-0 overflow-hidden rounded-pill bg-selected"
+        aria-hidden="true"
+      >
+        {view.ratio !== null && (
+          <span
+            className={cx(
+              'absolute inset-y-0 left-0 rounded-pill',
+              view.high ? 'bg-orange' : 'bg-blue',
+              view.stale && 'opacity-50',
+            )}
+            style={{ width: `${String(Math.max(4, Math.round(view.ratio * 100)))}%` }}
+          />
+        )}
+      </span>
+      <span className={cx('tabular-nums', view.ratio === null ? 'text-ink-3' : 'text-ink-2')}>
+        {view.text}
+      </span>
+      <span className="v2-sr-only">{view.detail}</span>
+    </div>
+  );
+}
+
+function Details({ row }: { row: AdminSandboxRow }) {
+  const cards = [
+    {
+      label: 'Isolation',
+      value: `${row.isolation.unit === 'pod' ? 'Kubernetes pod' : 'Container'} · ${row.isolation.profile} profile`,
+    },
+    { label: 'Docker', value: 'No Docker engine' },
+    {
+      label: 'Egress',
+      value:
+        row.egress.mode === 'open'
+          ? 'Open (direct internet)'
+          : `Allowlist (${String(row.egress.allowlistSize ?? 0)} hosts)`,
+    },
+    {
+      label: 'Secrets',
+      value: `Injected: ${String(row.injectedSecrets)}`,
+      meta: row.injectedSecrets > 0 ? '(masked)' : undefined,
+    },
+  ];
+  return (
+    <ul className="m-0 grid list-none grid-cols-4 gap-3 p-0 mobile:grid-cols-1">
+      {cards.map((card) => (
+        <Card as="li" key={card.label} className="flex min-w-0 flex-col gap-0.5 px-3 py-2.5">
+          <span className="text-meta text-ink-3">{card.label}</span>
+          <span className="truncate text-secondary text-ink" title={card.value}>
+            {card.value}{' '}
+            {card.meta !== undefined && <span className="text-ink-3">{card.meta}</span>}
+          </span>
+        </Card>
+      ))}
+    </ul>
+  );
+}
+
+function SandboxCard({
+  row,
+  now,
+  showOrganization,
+  selected,
+  onSelect,
+}: {
+  row: AdminSandboxRow;
+  now: number;
+  showOrganization: boolean;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const name = rowName(row);
+  const checkbox = useId();
+  return (
+    <Card as="li" className="flex flex-col gap-3 p-3">
+      <div className="flex items-start gap-3">
+        <label
+          htmlFor={checkbox}
+          className="-m-2 flex min-h-10 min-w-10 shrink-0 items-center justify-center"
+        >
+          <input
+            id={checkbox}
+            type="checkbox"
+            aria-label={`Select ${name}`}
+            checked={selected}
+            onChange={onSelect}
+          />
+        </label>
+        <div className="min-w-0 flex-1">
+          <AgentCell row={row} name={name} />
+        </div>
+        <span className="text-secondary text-ink-2 tabular-nums">{uptime(row, now)}</span>
+      </div>
+      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-secondary">
+        {showOrganization && (
+          <>
+            <dt className="text-ink-3">Organization</dt>
+            <dd className="m-0 truncate">{row.organization?.name ?? '–'}</dd>
+          </>
+        )}
+        <dt className="text-ink-3">Repo</dt>
+        <dd className="mono m-0 truncate text-mono">{row.repository ?? '–'}</dd>
+        <dt className="text-ink-3">Location</dt>
+        <dd className="m-0 min-w-0">
+          <LocationBadge location={row.location} />
+        </dd>
+        <dt className="text-ink-3">CPU / mem</dt>
+        <dd className="m-0">
+          <UsageCell row={row} now={now} />
+        </dd>
+        <dt className="text-ink-3">Egress</dt>
+        <dd className="m-0">
+          <EgressBadge row={row} />
+        </dd>
+        <dt className="text-ink-3">Mode</dt>
+        <dd className="m-0">
+          <ModeBadge row={row} />
+        </dd>
+        <dt className="text-ink-3">Isolation</dt>
+        <dd className="m-0 truncate">
+          {row.isolation.unit === 'pod' ? 'Kubernetes pod' : 'Container'} · {row.isolation.profile}
+        </dd>
+        <dt className="text-ink-3">Secrets</dt>
+        <dd className="m-0">Injected: {String(row.injectedSecrets)}</dd>
+      </dl>
+    </Card>
+  );
+}
+
+function Footer({
+  chosen,
+  onAction,
+}: {
+  chosen: AdminSandboxRow[];
+  onAction: (action: AdminSandboxAction) => void;
+}) {
+  const count = (action: AdminSandboxAction) =>
+    chosen.filter((row) => allowedActions(row).includes(action)).length;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+      <p className="m-0 max-w-prose text-secondary text-ink-3">
+        A suspended sandbox keeps its workspace and wakes on the next prompt. Egress follows the
+        server&rsquo;s egress mode.
+        {chosen.length > 0 && ` ${String(chosen.length)} selected.`}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {(['sleep', 'wake', 'stop'] as const).map((action) => (
+          <Button
+            key={action}
+            variant={action === 'stop' ? 'destructive' : 'secondary'}
+            touchTarget
+            disabled={count(action) === 0}
+            onClick={() => {
+              onAction(action);
+            }}
+          >
+            {ACTION_TEXT[action].verb} selected
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ConfirmAction({
+  action,
+  rows,
+  onClose,
+  onDone,
+}: {
+  action: AdminSandboxAction;
+  rows: AdminSandboxRow[];
+  onClose: () => void;
+  onDone: (text: string, failed: boolean) => void;
+}) {
+  const client = useQueryClient();
+  // The rows as they were when the dialog opened: a refresh while the
+  // action runs may move or drop rows from the list.
+  const [submitted] = useState(rows);
+  const run = useMutation({
+    mutationFn: async (targets: readonly AdminSandboxRow[]) => {
+      const failures: string[] = [];
+      for (const row of targets) {
+        if (row.organization === null) {
+          failures.push(`${rowName(row)}: no organization`);
+          continue;
+        }
+        try {
+          await runAdminSandboxAction(row.organization.id, row.sandboxId, action);
+        } catch (error) {
+          failures.push(`${rowName(row)}: ${errorMessage(error)}`);
+        }
+      }
+      return { total: targets.length, failures };
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: adminSandboxesKeys.all }),
+    onSuccess: ({ total, failures }) => {
+      const done = total - failures.length;
+      onDone(
+        failures.length === 0
+          ? `${ACTION_TEXT[action].verb}: ${ACTION_TEXT[action].done} for ${String(done)} sandbox${done === 1 ? '' : 'es'}.`
+          : `${String(done)} of ${String(total)} done. ${failures.join(' ')}`,
+        failures.length > 0,
+      );
+    },
+  });
+  const verb = ACTION_TEXT[action].verb;
+  const plural = submitted.length === 1 ? 'sandbox' : 'sandboxes';
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      dismissible={!run.isPending}
+      title={`${verb} ${String(submitted.length)} ${plural}?`}
+      className="max-w-[480px]"
+    >
+      <div className="flex flex-col gap-4 px-5 pb-5">
+        <p className="m-0 text-secondary text-ink-2">
+          {action === 'sleep'
+            ? 'Each sandbox finishes its current work first; a busy one is refused and keeps running. Its workspace is kept.'
+            : action === 'wake'
+              ? 'Each sandbox starts again on its workspace within a few seconds, within the quotas.'
+              : 'Every session on these sandboxes stops, and their sandboxes end. The sessions can be resumed later.'}{' '}
+          The action is recorded in the audit log.
+        </p>
+        <ul className="m-0 flex max-h-40 list-none flex-col gap-1 overflow-y-auto p-0 text-secondary">
+          {submitted.map((row) => (
+            <li key={row.sandboxId} className="truncate">
+              {rowName(row)}
+            </li>
+          ))}
+        </ul>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" touchTarget disabled={run.isPending} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant={action === 'stop' ? 'destructive' : 'primary'}
+            touchTarget
+            disabled={run.isPending || submitted.length === 0}
+            onClick={() => {
+              run.mutate(submitted);
+            }}
+          >
+            {run.isPending ? `${verb}…` : `${verb} ${plural}`}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
