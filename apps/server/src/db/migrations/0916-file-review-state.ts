@@ -1,7 +1,7 @@
 import { type Kysely, sql } from 'kysely';
 
 /**
- * Persists the version each user marked viewed for a session's changed file.
+ * Migration 0916 stores the version each user marked viewed for a changed file.
  * @param db - Migration connection.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
