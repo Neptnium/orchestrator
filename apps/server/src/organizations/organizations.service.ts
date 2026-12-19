@@ -163,13 +163,14 @@ export class OrganizationsService {
   /**
    * Reads one member for administrators.
    *
+   * @param user - Authenticated administrator; only what they may read is listed.
    * @param id - Authorized organization id.
    * @param userId - Member's account id.
    * @returns The member, their projects, sessions, agent accounts and activity.
    * @throws HttpException `not_found` when the account is not a member.
    */
-  member(id: string, userId: string): Promise<MemberDetail> {
-    return memberDetail(this.db, resourceId(id), resourceId(userId));
+  member(user: Me, id: string, userId: string): Promise<MemberDetail> {
+    return memberDetail(this.db, resourceId(id), resourceId(userId), user.id);
   }
 
   /**

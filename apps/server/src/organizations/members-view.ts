@@ -7,6 +7,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import type { DbOrTx } from '../db/database.js';
+import { effectiveAccess } from '../teams/effective-access.js';
 import { organizationError } from './organization-access.js';
 
 /** Session statuses that hold or are getting a sandbox: the member's running agents. */
@@ -183,11 +184,13 @@ async function memberFacts(
 /**
  * Reads one member for administrators: the member row, their projects and
  * sessions in the organization, their personal agent accounts (no secret
- * or hint) and their latest audit events.
+ * or hint) and their latest audit events. Projects and sessions are those
+ * the caller may read (a member's orchestrator conversation stays theirs).
  *
  * @param db - Database or transaction.
  * @param organizationId - Authorized organization id.
  * @param userId - Member's account id.
+ * @param callerId - The administrator's account id.
  * @returns The member detail.
  * @throws HttpException `not_found` when the account is not a member.
  */
@@ -195,7 +198,10 @@ export async function memberDetail(
   db: DbOrTx,
   organizationId: string,
   userId: string,
+  callerId: string,
 ): Promise<MemberDetail> {
+  const projectAccess = effectiveAccess(callerId, { kind: 'project', alias: 'projects' });
+  const sessionAccess = effectiveAccess(callerId, { kind: 'session', alias: 'sessions' });
   const [member] = await memberViews(db, organizationId, userId);
   if (member === undefined) throw organizationError('not_found');
   const [projects, sessions, accounts, activity] = await Promise.all([
@@ -215,6 +221,7 @@ export async function memberDetail(
           ),
         ]),
       )
+      .where(projectAccess.read)
       .orderBy('projects.name')
       .limit(MEMBER_DETAIL_LIMIT)
       .execute(),
@@ -233,6 +240,7 @@ export async function memberDetail(
       ])
       .where('projects.organization_id', '=', organizationId)
       .where('sessions.owner_id', '=', userId)
+      .where(sessionAccess.read)
       .orderBy('sessions.last_activity_at', 'desc')
       .limit(MEMBER_DETAIL_LIMIT)
       .execute(),

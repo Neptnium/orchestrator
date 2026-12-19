@@ -113,3 +113,20 @@ it('reports the directory status to every member', async () => {
   const after = DirectoryStatusSchema.parse(await test.other.json('GET', path));
   expect(after.lastSyncAt).not.toBeNull();
 });
+
+it("hides a member's orchestrator conversation from another administrator", async () => {
+  const project = await createProject(test.api);
+  const conversation = await createSession(test.other, { projectId: project.id, name: 'mine' });
+  await test.db
+    .updateTable('sessions')
+    .set({ role: 'orchestrator' })
+    .where('id', '=', conversation.id)
+    .execute();
+  const visible = await createSession(test.other, { projectId: project.id, name: 'shared' });
+
+  const path = organizationMembersPath(organizationId, member.id);
+  const detail = MemberDetailSchema.parse(await test.api.json('GET', path));
+  const ids = detail.sessions.map((session) => session.id);
+  expect(ids).toContain(visible.id);
+  expect(ids).not.toContain(conversation.id);
+});

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  BUDGETS_SETTINGS_PAGE_PATH,
   instanceRepositoryGrantPath,
   organizationInvitationsPath,
   organizationMembersPath,
@@ -8,13 +9,14 @@ import {
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
-import { button, cleanup, click } from '../../../test/dom';
+import { button, cleanup, click, press } from '../../../test/dom';
 import { account } from '../../../test/fixtures/v2/auth/account';
 import {
   organizationAccount,
   sampleInvitation,
   team,
 } from '../../../test/fixtures/v2/organizations/data';
+import { json } from '../../../test/fixtures/v2/responses';
 import { memberTeams, richRoster, sampleGrants, syncedDirectory } from './fixtures';
 
 const members = '/settings/organization/members';
@@ -174,6 +176,32 @@ describe('invitations in the member table', () => {
     await waitFor(() => field('Invitation link') === null);
   });
 
+  it('keeps the dialog open until the invitation request settles', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<undefined>((resolve) => {
+      release = () => {
+        resolve(undefined);
+      };
+    });
+    await renderApp({
+      route: members,
+      mock: { organizationAccount: organizationAccount() },
+      respond: ({ method, pathname }) =>
+        method === 'POST' && pathname === organizationInvitationsPath(team.id) ? held : undefined,
+    });
+    await waitFor(() => hasText('alex@example.com'));
+    click(button('Invite'));
+    await waitFor(() => field('Email') !== null);
+    typeInto(field<HTMLInputElement>('Email')!, 'sam@example.com');
+    click(button('Create invitation'));
+    await waitFor(() => hasText('Creating…'));
+    expect(button('Cancel').disabled).toBe(true);
+    press(document.activeElement ?? document.body, 'Escape');
+    expect(field('Email')).not.toBeNull();
+    release();
+    await waitFor(() => field('Invitation link') !== null);
+  });
+
   it('lists a pending invitation with resend and revoke', async () => {
     const app = await renderApp({
       route: members,
@@ -250,6 +278,35 @@ describe('agent identities', () => {
   });
 });
 
+describe('policy inheritance', () => {
+  it('shows inherited restrictions on the organization layer without marking them as its own', async () => {
+    await renderApp({
+      route: members,
+      mock: { organizationAccount: organizationAccount() },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === `/api/organizations/${team.id}/policies`
+          ? json(200, {
+              policy: { maxApprovalMode: 'auto' },
+              instanceDefaults: { requirePullRequestReview: true, maxApprovalMode: 'auto_approve' },
+              affectedProjects: [],
+            })
+          : undefined,
+    });
+    const layer = await waitFor(() =>
+      [...document.querySelectorAll('a')].find((link) =>
+        link.textContent.startsWith('Organization'),
+      ),
+    );
+    const value = (label: string) =>
+      [...layer.querySelectorAll('dt')].find((term) => term.textContent === label)
+        ?.nextElementSibling;
+    expect(value('Pull request review')?.textContent).toBe('Required');
+    expect(value('Pull request review')?.className).not.toContain('text-orange');
+    expect(value('Approval mode')?.textContent).toBe('auto');
+    expect(value('Approval mode')?.className).toContain('text-orange');
+  });
+});
+
 describe('member detail', () => {
   it('shows projects, sessions, accounts and activity, and edits teams', async () => {
     const me = organizationAccount();
@@ -264,9 +321,12 @@ describe('member detail', () => {
     expect(hasText('Work subscription')).toBe(true);
     expect(hasText('Team member added')).toBe(true);
     const usage = [...document.querySelectorAll('a')].find((link) =>
-      link.textContent.includes('Open usage'),
+      link.textContent.includes('organization usage'),
     );
-    expect(usage?.getAttribute('href')).toContain(`member=${omar.userId}`);
+    // The usage page has no member filter yet: the link must not promise one.
+    expect(usage?.textContent).toBe('Open organization usage');
+    expect(usage?.getAttribute('href')).toBe(BUDGETS_SETTINGS_PAGE_PATH);
+    expect(hasText('not split by member yet')).toBe(true);
     const teamsPath = organizationTeamsPath(team.id);
     const teams = app.requests.some(({ path }) => path === teamsPath);
     expect(teams).toBe(true);

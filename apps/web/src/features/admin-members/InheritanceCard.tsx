@@ -1,4 +1,4 @@
-import type { OrganizationPolicy, PolicySettings } from '@app/protocol';
+import { approvalModeRank, type OrganizationPolicy, type PolicySettings } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { cx } from '../../ui/cx';
@@ -34,6 +34,40 @@ const LINES: readonly PolicyLine[] = [
 ];
 
 /**
+ * The policy that applies under an organization: its own restrictions on
+ * top of the instance defaults, field by field, the stricter one winning.
+ * Only the fields the card shows are merged.
+ *
+ * @param instance - Instance defaults.
+ * @param organization - The organization's own policy.
+ * @returns The effective policy of the organization's projects.
+ */
+export function effectivePolicy(
+  instance: OrganizationPolicy,
+  organization: OrganizationPolicy,
+): OrganizationPolicy {
+  const modes = [instance.maxApprovalMode, organization.maxApprovalMode].filter(
+    (mode) => mode !== undefined,
+  );
+  const agents =
+    instance.allowedAgents === undefined
+      ? organization.allowedAgents
+      : organization.allowedAgents === undefined
+        ? instance.allowedAgents
+        : organization.allowedAgents.filter((agent) => instance.allowedAgents?.includes(agent));
+  return {
+    requireRestrictedEgress:
+      instance.requireRestrictedEgress === true || organization.requireRestrictedEgress === true,
+    // Both lists apply; the organization's can only narrow the instance's.
+    allowedExtraHosts: organization.allowedExtraHosts ?? instance.allowedExtraHosts,
+    requirePullRequestReview:
+      instance.requirePullRequestReview === true || organization.requirePullRequestReview === true,
+    maxApprovalMode: modes.sort((a, b) => approvalModeRank(a) - approvalModeRank(b))[0],
+    allowedAgents: agents,
+  };
+}
+
+/**
  * The policy layers that apply to the organization's projects, instance
  * first, read-only, with the lines a lower layer tightens highlighted.
  *
@@ -47,8 +81,10 @@ export function InheritanceCard({
   settings: PolicySettings;
   instanceLink: boolean;
 }) {
+  const effective = effectivePolicy(settings.instanceDefaults, settings.policy);
+  // The effective policy is never looser, so a difference is a restriction the organization adds.
   const changed = LINES.filter(
-    (line) => line.value(settings.policy) !== line.value(settings.instanceDefaults),
+    (line) => line.value(effective) !== line.value(settings.instanceDefaults),
   );
   return (
     <section
@@ -73,7 +109,7 @@ export function InheritanceCard({
       <Layer
         title="Organization"
         link="/settings/organization/policies"
-        policy={settings.policy}
+        policy={effective}
         tightened={changed.map((line) => line.label)}
         highlight
       />

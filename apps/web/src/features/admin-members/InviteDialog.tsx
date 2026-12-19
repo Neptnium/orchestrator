@@ -1,4 +1,5 @@
 import type { AuthorizationActor, Invitation, OrganizationRole } from '@app/protocol';
+import { useState } from 'react';
 import { Modal } from '../../ui/Modal';
 import { InvitationForm } from '../organizations/Invitations';
 
@@ -10,7 +11,8 @@ export interface InviteDraft {
 
 /**
  * The Invite dialog of the members page: the existing invitation flow, with
- * Cancel before the link is created and Done after it was shown once.
+ * Cancel before the link is created and Done after it was shown once. It
+ * cannot be dismissed while the request runs: the link is shown only once.
  *
  * @param props - The draft (null when closed), organization, caller and listed invitations.
  * @returns The dialog.
@@ -28,10 +30,12 @@ export function InviteDialog({
   invitations: readonly Invitation[];
   onClose: () => void;
 }) {
+  const [pending, setPending] = useState(false);
   return (
     <Modal
       open={draft !== null}
       onClose={onClose}
+      dismissible={!pending}
       title={draft?.email === undefined ? 'Invite people' : `Resend invitation to ${draft.email}`}
       className="w-[min(560px,100%-32px)]"
     >
@@ -51,6 +55,7 @@ export function InviteDialog({
             initialRole={draft.role}
             onDone={onClose}
             onCancel={onClose}
+            onPendingChange={setPending}
           />
         </div>
       )}

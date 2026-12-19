@@ -155,6 +155,8 @@ export interface InvitationFormProps {
   onDone?: () => void;
   /** Called by Cancel before a link is shown; without it, no Cancel is drawn. */
   onCancel?: () => void;
+  /** Told when creation starts and settles, so a dialog can stay open meanwhile. */
+  onPendingChange?: (pending: boolean) => void;
 }
 
 /**
@@ -172,6 +174,7 @@ export function InvitationForm({
   revokedId = null,
   onDone,
   onCancel,
+  onPendingChange,
 }: InvitationFormProps) {
   const client = useQueryClient();
   const queryKey = organizationKeys.invitations(id);
@@ -203,6 +206,12 @@ export function InvitationForm({
       });
       const created = await organizationsApi.invite(id, body);
       setLink({ id: created.id, url: created.url });
+    },
+    onMutate: () => {
+      onPendingChange?.(true);
+    },
+    onSettled: () => {
+      onPendingChange?.(false);
     },
     onSuccess: () => {
       setEmail('');
@@ -295,7 +304,12 @@ export function InvitationForm({
               {create.isPending ? 'Creating…' : 'Create invitation'}
             </Button>
             {onCancel !== undefined && (
-              <Button variant="secondary" touchTarget onClick={onCancel}>
+              <Button
+                variant="secondary"
+                touchTarget
+                disabled={create.isPending}
+                onClick={onCancel}
+              >
                 Cancel
               </Button>
             )}

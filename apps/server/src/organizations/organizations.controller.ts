@@ -140,13 +140,18 @@ export class OrganizationsController {
    * Reads one member for administrators: projects, sessions, agent accounts
    * and recent activity.
    *
+   * @param user - Authenticated caller.
    * @param id - Organization id.
    * @param userId - Member account id.
    * @returns The member detail.
    */
   @Get('organizations/:id/members/:userId')
-  member(@Param('id') id: string, @Param('userId') userId: string): Promise<MemberDetail> {
-    return this.organizations.member(id, userId);
+  member(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('userId') userId: string,
+  ): Promise<MemberDetail> {
+    return this.organizations.member(user, id, userId);
   }
 
   /**

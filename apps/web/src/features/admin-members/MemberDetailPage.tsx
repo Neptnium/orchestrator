@@ -337,13 +337,14 @@ function MemberDetailView({
       <div className="grid grid-cols-2 gap-4 mobile:grid-cols-1">
         <Panel title="Usage">
           <p className="m-0 text-ink-2">
-            Consumption of this member's sessions, by model and by project.
+            Usage and budgets are not split by member yet: the usage page shows the whole
+            organization.
           </p>
           <a
-            href={`${BUDGETS_SETTINGS_PAGE_PATH}?member=${encodeURIComponent(member.userId)}`}
+            href={BUDGETS_SETTINGS_PAGE_PATH}
             className="inline-flex items-center gap-1 self-start text-secondary"
           >
-            Open usage for {name}
+            Open organization usage
             <Icon name="arrow-right" size={12} />
           </a>
         </Panel>
