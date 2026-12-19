@@ -1084,4 +1084,66 @@ describe('merging pull requests', () => {
       await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
     }
   });
+
+  it('names project teams only to people who can read the project', async () => {
+    const hidden = await owner.json<Project>('POST', '/api/projects', {
+      name: 'Private teams',
+      repoUrl: WIDGETS_URL,
+      defaultBranch: 'main',
+      visibility: 'private',
+    });
+    const policyTeam = await db
+      .insertInto('teams')
+      .values({ organization_id: organizationId, name: 'Private team' })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto('project_team_grants')
+      .values({ project_id: hidden.id, organization_id: organizationId, team_id: policyTeam.id })
+      .execute();
+    await setPolicy({ teamApprovalsToMerge: { [policyTeam.id]: 2 } });
+    const { session, pull } = await withPullRequest('session-only teams', hidden.id);
+    // Two people who reach only this session, through teams granted on it.
+    const sessionTeam = async (name: string, access: 'watch' | 'write') => {
+      const person = await account('member', `${name} person`);
+      const granted = await db
+        .insertInto('teams')
+        .values({ organization_id: organizationId, name })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('team_members')
+        .values({ team_id: granted.id, organization_id: organizationId, user_id: person.id })
+        .execute();
+      await db
+        .insertInto('session_team_grants')
+        .values({ session_id: session.id, team_id: granted.id, access })
+        .execute();
+      return { person, team: granted.id };
+    };
+    const watcher = await sessionTeam('Session watchers', 'watch');
+    const writer = await sessionTeam('Session writers', 'write');
+    try {
+      const path = `/api/sessions/${session.id}/pull-request/merge`;
+      const seen = await watcher.person.api.json<MergeOptions>('GET', path);
+      expect(seen.approvals?.sources).toEqual([{ scope: 'team', name: null, approvals: 2 }]);
+      const refused = await writer.person.api.request('POST', path, {
+        method: 'squash',
+        expectedHeadSha: pull.head.sha,
+        pullRequestNumber: pull.number,
+      });
+      expect(refused.status).toBe(409);
+      const message = ((await refused.json()) as MergeApiError).message;
+      expect(message).not.toContain('Private team');
+      expect(message).toContain('set by a team');
+      const owned = await owner.json<MergeOptions>('GET', path);
+      expect(owned.approvals?.sources[0]?.name).toBe('Private team');
+    } finally {
+      await setPolicy({});
+      await db
+        .deleteFrom('teams')
+        .where('id', 'in', [policyTeam.id, watcher.team, writer.team])
+        .execute();
+    }
+  });
 });

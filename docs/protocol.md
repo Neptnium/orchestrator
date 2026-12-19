@@ -8497,8 +8497,11 @@ after a lost answer.
   a count only for the head it displays, and asks again when the head or the
   reviews change); `current` is null when the git host could not be read.
   The project's number is read when the merge is checked, not when it
-  starts. A caller who reads the session only through a share link gets the
-  team layers without their names.
+  starts. A caller who cannot read the session's project (a share link visitor, a
+  member of a team granted only on the session, the agent) gets the team
+  layers, and refusals, without team names. While the approvals hold the
+  merge, the control asks again every 30 seconds, so a lowered requirement
+  unblocks it.
 - `POST /api/sessions/:id/pull-request/merge` takes
   `{ method, expectedHeadSha, pullRequestNumber }` (the pull request and head
   the person saw) and returns `{ merged: true, sha }`. A session that now

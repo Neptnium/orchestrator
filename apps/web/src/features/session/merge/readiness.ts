@@ -1,4 +1,4 @@
-import type { MergeApprovals, PullRequestDetail } from '@app/protocol';
+import type { MergeApprovals, MergeOptions, PullRequestDetail } from '@app/protocol';
 
 /**
  * Why the merge button cannot merge a pull request now, by the server's
@@ -86,4 +86,29 @@ export function approvalsState(
     line,
     block: `This merge needs ${String(required)} ${noun} of the latest commit; it has ${String(current)}.${unproven}`,
   };
+}
+
+/**
+ * How often the merge options are asked again while the approvals hold the
+ * merge, in milliseconds: a policy or team grant change lowers the
+ * requirement without a new head or review to refresh them.
+ */
+export const APPROVALS_REFRESH_MS = 30_000;
+
+/**
+ * The refresh interval of the merge options.
+ *
+ * @param options - The last answer, or undefined before the first.
+ * @returns {@link APPROVALS_REFRESH_MS} while the approvals hold the merge
+ *   (fewer than needed, a count not read, or changes requested); false
+ *   otherwise.
+ */
+export function approvalsRefreshMs(options: MergeOptions | undefined): number | false {
+  const approvals = options?.approvals;
+  if (approvals === undefined || approvals.required === 0) return false;
+  const holds =
+    approvals.changesRequested ||
+    approvals.current === null ||
+    approvals.current < approvals.required;
+  return holds ? APPROVALS_REFRESH_MS : false;
 }

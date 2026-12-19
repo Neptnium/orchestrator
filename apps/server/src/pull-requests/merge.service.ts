@@ -44,6 +44,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { workerReviewRefusal } from '../organizations/review-policy.js';
 import {
+  projectMembership,
   requireSessionWriteAccess,
   sessionMembership,
   sessionVisibility,
@@ -227,11 +228,16 @@ export function countHeadApprovals(
       .map((review) => review.author?.toLowerCase() ?? `#${review.id}`),
   );
   const builtIn = approvedHead.some((review) => review.source === 'built_in') ? 1 : 0;
+  // Before the author filter: an unknown author must not hide that the host
+  // cannot attest which commit these approvals were for.
   const unproven = new Set(
-    considered
+    reviews
       .filter(
         (review) =>
-          review.source === 'host' && review.state === 'approved' && review.commitSha === null,
+          review.source === 'host' &&
+          review.state === 'approved' &&
+          review.commitSha === null &&
+          !(review.author?.toLowerCase().endsWith('[bot]') ?? false),
       )
       .map((review) => review.author?.toLowerCase() ?? `#${review.id}`),
   ).size;
@@ -262,6 +268,8 @@ function pullRequestChanged(): MergeFailure {
  * @param counted - The approvals the head has.
  * @param required - The approvals it needs.
  * @param policy - The policy's number and its layers.
+ * @param revealTeams - Whether the caller may read the project, and so the
+ *   names of the teams granted on it.
  * @returns `approvals_missing` when the policy asks for them, else
  *   `review_required` (the agent's "approved review" option).
  */
@@ -269,6 +277,7 @@ function approvalsShortfall(
   counted: { approvals: number; unproven: number; authorUnknown: boolean },
   required: number,
   policy: { required: number; sources: readonly ApprovalsSource[] },
+  revealTeams: boolean,
 ): MergeFailure {
   const unproven =
     (counted.unproven > 0
@@ -283,7 +292,9 @@ function approvalsShortfall(
       strictest === undefined
         ? ''
         : strictest.scope === 'team'
-          ? ` (set by the team ${strictest.name ?? ''})`
+          ? revealTeams && strictest.name !== null
+            ? ` (set by the team ${strictest.name})`
+            : ' (set by a team)'
           : ` (set by the ${strictest.scope})`;
     return new MergeFailure(
       'approvals_missing',
@@ -419,9 +430,9 @@ export class MergeService {
     const canMerge = await this.access(user.id, sessionId);
     const target = await this.target(this.db, sessionId);
     const policy = await this.approvalsPolicy(target);
-    // A visitor through a share link learns how many approvals, not which
-    // teams of the project ask for them.
-    const named = await this.isMember(user.id, sessionId);
+    // Someone who cannot read the project (a share link visitor, a session-only
+    // team grant) learns how many approvals, not which of its teams ask for them.
+    const named = await this.readsProject(user.id, target.projectId);
     let methods: MergeMethod[] | null = null;
     let counted: {
       approvals: number;
@@ -499,7 +510,14 @@ export class MergeService {
     const actor = userActor(user);
     const canMerge = await this.access(user.id, sessionId);
     const target = await this.target(this.db, sessionId);
-    const audit = { actor, origin, target, via: 'button', method: input.method } as const;
+    const audit = {
+      actor,
+      origin,
+      target,
+      via: 'button',
+      method: input.method,
+      revealTeams: await this.readsProject(user.id, target.projectId),
+    } as const;
     if (!canMerge) {
       const failure = new MergeFailure(
         'forbidden',
@@ -643,7 +661,15 @@ export class MergeService {
     let merged: { sha: string | null; headSha: string };
     try {
       merged = await this.mergeAudited(
-        { actor, origin, target, via: 'request', method, requestId },
+        {
+          actor,
+          origin,
+          target,
+          via: 'request',
+          method,
+          requestId,
+          revealTeams: await this.readsProject(user.id, target.projectId),
+        },
         { method, expectedHeadSha: row.head_sha, requireApprovedReview: false },
       );
     } catch (error) {
@@ -735,7 +761,8 @@ export class MergeService {
     }
     const method = input.method ?? target.settings.defaultMethod;
     const expectedHeadSha = input.expectedHeadSha ?? null;
-    const audit = { actor, origin, target, via: 'agent', method } as const;
+    // The agent's output reaches every reader of the session: no team names.
+    const audit = { actor, origin, target, via: 'agent', method, revealTeams: false } as const;
     switch (target.settings.agentMerges) {
       case 'off': {
         const failure = new MergeFailure(
@@ -800,6 +827,7 @@ export class MergeService {
       target: MergeTarget;
       via: 'agent';
       method: MergeMethod;
+      revealTeams: boolean;
     },
     gate: MergeGate,
   ): Promise<RunnerMergeOutcome> {
@@ -923,6 +951,8 @@ export class MergeService {
       via: 'button' | 'request' | 'agent';
       method: MergeMethod;
       requestId?: string;
+      /** Whether refusals may name the project's teams (the caller reads the project). */
+      revealTeams: boolean;
     },
     gate: MergeGate,
   ): Promise<{ sha: string | null; headSha: string }> {
@@ -964,7 +994,7 @@ export class MergeService {
             );
           }
           if (counted.approvals < required) {
-            throw approvalsShortfall(counted, required, policy);
+            throw approvalsShortfall(counted, required, policy, audit.revealTeams);
           }
         }
         if (audit.via === 'agent') {
@@ -1396,19 +1426,20 @@ export class MergeService {
   }
 
   /**
-   * Tells whether the caller reads the session as a member (through the
-   * project, or as its owner or collaborator), not only through a share link.
+   * Tells whether the caller can read the session's project, and so the
+   * teams granted on it.
    *
    * @param userId - The caller.
-   * @param sessionId - Session.
-   * @returns True for a member.
+   * @param projectId - The project, or null for a session without one.
+   * @returns True when readable, or when there is no project.
    */
-  private async isMember(userId: string, sessionId: string): Promise<boolean> {
+  private async readsProject(userId: string, projectId: string | null): Promise<boolean> {
+    if (projectId === null) return true;
     const row = await this.db
-      .selectFrom('sessions')
-      .select('sessions.id')
-      .where('sessions.id', '=', sessionId)
-      .where(sessionMembership(userId))
+      .selectFrom('projects')
+      .select('projects.id')
+      .where('projects.id', '=', projectId)
+      .where(projectMembership(userId))
       .executeTakeFirst();
     return row !== undefined;
   }

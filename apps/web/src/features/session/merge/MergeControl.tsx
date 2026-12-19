@@ -23,7 +23,7 @@ import { Textarea } from '../../../ui/Textarea';
 import { infoKeys } from '../panels/info/queries';
 import { sessionKeys } from '../queries';
 import { mergeOptionsQuery, mergePullRequest, requestMerge } from './api';
-import { approvalsState, manualMergeBlock } from './readiness';
+import { approvalsRefreshMs, approvalsState, manualMergeBlock } from './readiness';
 
 /** Props of {@link MergeControl}. */
 export interface MergeControlProps {
@@ -59,6 +59,9 @@ export function MergeControl({ session, pullRequest }: MergeControlProps) {
     }),
     enabled: open,
     placeholderData: (previous) => previous,
+    // While the approvals hold the merge, ask again: a lowered requirement
+    // changes neither the head nor the reviews.
+    refetchInterval: (query) => approvalsRefreshMs(query.state.data),
   });
   if (!open) return null;
   const canMerge = options.data?.canMerge ?? session.canWrite ?? false;

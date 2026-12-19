@@ -173,6 +173,15 @@ describe('countHeadApprovals', () => {
     });
   });
 
+  it('reports GitLab approvals as unproven even when the author of the head is unknown', () => {
+    const counted = countHeadApprovals(
+      [review({ author: 'alice', commitSha: null }), review({ author: 'bob', commitSha: null })],
+      HEAD,
+      null,
+    );
+    expect(counted).toMatchObject({ approvals: 0, unproven: 2, authorUnknown: true });
+  });
+
   it('counts built-in approvals of the head once, whatever the runs or models', () => {
     const counted = countHeadApprovals(
       [
