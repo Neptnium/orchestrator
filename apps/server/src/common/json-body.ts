@@ -19,6 +19,9 @@ const PROJECT_PATH = /^\/api\/projects\/[^/]+\/?$/i;
 /** The organization editor accepts 64 KiB of Markdown after decoding JSON. */
 const AGENT_INSTRUCTIONS_PATH = /^\/api\/organizations\/[^/]+\/agent-instructions\/?$/i;
 
+/** Context document writes accept a 50 KiB body after decoding JSON. */
+const CONTEXT_WRITE_PATH = /^\/api\/organizations\/[^/]+\/context(?:\/[^/]+)?\/?$/i;
+
 /** Message answered for each status of a refused body; never the body's text. */
 const BODY_ERROR_MESSAGES: Readonly<Record<number, string>> = {
   400: 'Malformed JSON body',
@@ -49,6 +52,8 @@ export function jsonBodyParser(): (
   const parseLarge = express.json({ limit: PROJECT_JSON_LIMIT });
   const parseMetadata = express.json({ limit: '1mb' });
   const parseAgentInstructions = express.json({ limit: '400kb' });
+  // 50 KiB with every byte escaped (6 bytes), plus the title, tags and scope.
+  const parseContext = express.json({ limit: '320kb' });
   const parseScim = express.json({ limit: '512kb', type: [SCIM_MEDIA_TYPE, 'application/json'] });
   return (request, response, next) => {
     const large =
@@ -59,6 +64,9 @@ export function jsonBodyParser(): (
       request.path.toLowerCase() === SAML_PROVIDERS_PATH ||
       request.path.toLowerCase().startsWith(`${SAML_PROVIDERS_PATH}/`);
     const instructions = request.method === 'PUT' && AGENT_INSTRUCTIONS_PATH.test(request.path);
+    const context =
+      (request.method === 'POST' || request.method === 'PUT') &&
+      CONTEXT_WRITE_PATH.test(request.path);
     const parser = scim
       ? parseScim
       : metadata
@@ -67,7 +75,9 @@ export function jsonBodyParser(): (
           ? parseLarge
           : instructions
             ? parseAgentInstructions
-            : parse;
+            : context
+              ? parseContext
+              : parse;
     parser(request, response, (error?: unknown) => {
       if (error === undefined || error === null) {
         next();

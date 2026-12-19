@@ -400,5 +400,11 @@ describe('review round 1', () => {
       body: json,
     });
     expect(response.status).toBe(201);
+    const tooLarge = await fetch(`${test.server.url}${contextPath(organizationId)}`, {
+      method: 'POST',
+      headers: { cookie: test.api.cookieHeader, 'content-type': 'application/json' },
+      body: JSON.stringify(input({ body: 'x'.repeat(400 * 1024) })),
+    });
+    expect(tooLarge.status).toBe(413);
   });
 });
