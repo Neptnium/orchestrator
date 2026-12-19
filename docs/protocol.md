@@ -3440,6 +3440,35 @@ removes it. Each returns `{ "viewed": true | false }`. The changed-file
 response sets `viewed` only if the stored version matches the current diff
 identity. These private review preferences use workspace read access.
 
+### Workspace review threads
+
+`GET /api/sessions/:id/workspace/threads` returns the session's discussions,
+repository labels and the caller's permissions. Because quotes include raw
+workspace content, listing threads requires `session.workspace.read`. Creating
+or updating a discussion requires both workspace read access and
+`session.review.comment`. Workspace access uses the same session-scoped rules
+as reading a file. `POST` creates a thread and its first comment.
+`PATCH /:threadId` replies, edits, deletes, resolves or reopens the thread.
+Only authors edit their own comments. Session owners and organization owners
+can also delete other comments. Deleted comments remain as tombstones.
+
+An anchor stores the repository, path, comparison, original patch identity,
+side, inclusive line range and selected lines. If the patch changes, the
+client looks for one contiguous exact match on the same side of the current
+patch. A missing or ambiguous match leaves the thread in Outdated along with
+its original quote. Relocation changes only the display position.
+
+`POST /:threadId/send` and `POST /send-selection` require session prompt access.
+Both take the caller's exact `preview` and an optional `note`. Sending a
+selection also takes its `anchor`. The server rebuilds the preview from the
+thread inside a transaction. A mismatch returns HTTP 409 with
+`code: "review_thread_changed"`. A confirmed message enters the ordinary prompt
+queue as the caller, with the original quote and each comment and note quoted
+line by line. Successful sends record the sender and delivery time. Sending a
+fresh selection records a new thread. The session owns the discussion rows.
+Data exports include the caller's own undeleted comments from sessions they
+can read.
+
 ## Usage meters
 
 `usage.updated` carries the account's usage as the driver reports it

@@ -391,6 +391,22 @@ async function* entries(
       : sql`select * from usage_model_requests where organization_id = ${scope}`;
   for await (const request of pages(tx, usage, 'bigint'))
     yield json(`usage/${request.id}.json`, request);
+
+  for await (const comment of pages(
+    tx,
+    sql`
+      select c.id, c.thread_id, t.session_id, c.body, c.created_at, c.edited_at
+      from review_thread_comments c
+      join review_threads t on t.id = c.thread_id
+      join sessions on sessions.id = t.session_id
+      left join projects p on p.id = sessions.project_id
+      where c.author_id = ${userId} and c.body is not null
+        and ${sessionMembership(userId)}
+        and (${scope}::uuid is null or p.organization_id = ${scope})
+    `,
+  )) {
+    yield json(`review-thread-comments/${comment.id}.json`, comment);
+  }
 }
 
 /**

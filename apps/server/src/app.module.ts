@@ -193,6 +193,7 @@ import { SessionsController } from './sessions/sessions.controller.js';
 import { SessionPresenceController } from './sessions/presence/session-presence.controller.js';
 import { SessionPresenceService } from './sessions/presence/session-presence.service.js';
 import { WorkspaceController } from './sessions/workspace.controller.js';
+import { ReviewThreadsController } from './workspace-review/review-threads.controller.js';
 import { SessionsService } from './sessions/sessions.service.js';
 import { BudgetRollups } from './budgets/budget-rollups.service.js';
 import { BudgetsController } from './budgets/budgets.controller.js';
@@ -258,6 +259,7 @@ export class AppModule {
         SessionPresenceController,
         SessionHandoffController,
         WorkspaceController,
+        ReviewThreadsController,
         OnboardingController,
         ProjectsController,
         PinsController,

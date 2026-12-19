@@ -1,5 +1,5 @@
 import type { ArtifactAnchor, ProjectRepository, ResourceRequestState } from '@app/protocol';
-import type { DataExport, DataRetention } from '@app/protocol';
+import type { DataExport, DataRetention, ReviewAnchor } from '@app/protocol';
 import type { AuditEventsTable } from '../audit/audit-tables.js';
 import type {
   ProjectIssueTrackersTable,
@@ -1364,8 +1364,31 @@ export interface FileReviewStateTable {
   identity: string;
 }
 
+/** Anchored discussion in the session workspace review. */
+export interface ReviewThreadsTable {
+  id: Generated<string>;
+  session_id: string;
+  anchor: ColumnType<ReviewAnchor, string, never>;
+  created_at: GeneratedTimestamp;
+  resolved_at: NullableTimestamp;
+  sent_at: NullableTimestamp;
+  sent_by: string | null;
+}
+
+/** One comment in a workspace review thread. Null body is a deletion tombstone. */
+export interface ReviewThreadCommentsTable {
+  id: Generated<string>;
+  thread_id: string;
+  author_id: string | null;
+  body: string | null;
+  created_at: GeneratedTimestamp;
+  edited_at: NullableTimestamp;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
+  review_threads: ReviewThreadsTable;
+  review_thread_comments: ReviewThreadCommentsTable;
   user_pins: UserPinsTable;
   runner_ca: {
     singleton: boolean;
