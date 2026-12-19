@@ -23,7 +23,7 @@ import { json } from '../../../test/fixtures/v2/responses.ts';
 import type { MockRequest } from '../../../test/fixtures/v2/contracts.ts';
 import { organizationAccount } from '../../../test/fixtures/v2/organizations/data';
 import { ADMIN_REQUIRED_TEXT } from './AdminSandboxesPage';
-import { gigabytes, uptime, usageView } from './format';
+import { gigabytes, sandboxMode, uptime, usageView } from './format';
 
 afterEach(() => {
   cleanup();
@@ -86,7 +86,12 @@ describe('admin sandboxes page', () => {
     );
     // Open egress and the autonomous mode stand out; a row without a sample says so.
     expect(hasText('Open')).toBe(true);
-    expect(hasText('Auto-approve')).toBe(true);
+    // Mode, as the reference names it: from the approval mode and egress.
+    const modes = Array.from(document.querySelectorAll('tbody tr')).map(
+      (row) => row.querySelector('td[data-column="mode"]')?.textContent ?? '',
+    );
+    expect(modes).toEqual(['Locked-down', 'Autonomous', 'Standard', 'Standard']);
+    expect(hasText('Approve for me')).toBe(false);
     expect(document.body.innerHTML).toContain('No live data.');
   });
 
@@ -278,6 +283,25 @@ describe('admin sandboxes page', () => {
     ]);
   });
 
+  it('requires typing reset when a sandbox has no Git checkout to tell unpushed work by', async () => {
+    await renderApp({
+      route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      // The server leaves the flag out: a session without a repository.
+      respond: (request: MockRequest) =>
+        request.searchParams.has('changesFor')
+          ? json(200, adminSandboxList(adminSandboxRows, 'all'))
+          : undefined,
+    });
+    await waitFor(() => !hasText('Loading sandboxes…'));
+    click(buttonNamed('Show details of pay-482-idempotency'));
+    await settle();
+    click(buttonNamed('Reset pay-482-idempotency to a clean image'));
+    await waitFor(() => hasText('Changes unknown'));
+    expect(field('Type reset to confirm')).not.toBeNull();
+    expect(buttonNamed('Reset sandbox').disabled).toBe(true);
+  });
+
   it('requires typing reset when the server cannot tell about unpushed work', async () => {
     await renderApp({
       route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
@@ -357,6 +381,15 @@ describe('admin sandboxes formatting', () => {
     const view = usageView(adminSandboxRow(9, { usage: null }), NOW);
     expect(view).toMatchObject({ text: '2 vCPU · 8 GB', ratio: null });
     expect(view.detail).toContain('No live data');
+  });
+
+  it('names the mode from the approval mode and egress', () => {
+    expect(sandboxMode('auto_approve', 'restricted')).toBe('autonomous');
+    expect(sandboxMode('auto_approve', 'open')).toBe('autonomous');
+    expect(sandboxMode('approve_for_me', 'restricted')).toBe('locked-down');
+    expect(sandboxMode('approve_for_me', 'open')).toBe('standard');
+    expect(sandboxMode('auto', 'restricted')).toBe('standard');
+    expect(sandboxMode('auto', 'open')).toBe('standard');
   });
 
   it('formats sizes and uptimes', () => {

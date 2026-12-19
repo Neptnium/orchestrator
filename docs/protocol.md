@@ -8327,8 +8327,10 @@ them suspend, wake or stop selected sandboxes. Schemas:
   organization or another role answers 403 `admin_required`). `running`
   covers `provisioning`, `starting`, `running` and `stopping`; `paused`
   covers `idle_stopping`, `sleeping`, `waking` and `wake_failed`; ended
-  sandboxes are never listed. Sandboxes of project-less sessions belong to
-  their creator alone and are never listed. Rows (at most 1000, newest
+  sandboxes are never listed. A project-less session's sandbox is listed under the
+  organization of its session's agent account
+  (`agent_account_organization_id`); another account's project-less or
+  orchestrator session shows as `Private session`. Rows (at most 1000, newest
   first) carry the oldest live session (title, branch, driver, approval
   mode, owner), the repository, the location (`<provider>:<host>`: the
   Docker engine or Kubernetes namespace), the granted CPU and memory, the
@@ -8405,8 +8407,10 @@ stopped is not a failure: the next session clones.
 
 The list's `changesFor` (comma-separated sandbox ids, at most 100) fills
 `unpushedChanges` for those rows: true when one of the sandbox's live
-sessions wrote `files.changed` after its last `branch.pushed`. Other rows,
-and lists without it, omit it. Those rows also list `sessions`, every live
+sessions wrote `files.changed` after its last `branch.pushed`. It is also
+omitted (unknown) when a live session has no Git checkout (no repository URL
+or snapshot), as no turn reports `files.changed` there. Other rows, and lists
+without it, omit it. Those rows also list `sessions`, every live
 session of the sandbox (title and owner, oldest first), which the reset
 confirmation shows as the sessions that lose their workspace; another
 account's orchestrator conversation has the title `Private session`, as only

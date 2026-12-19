@@ -92,7 +92,7 @@ it('waits for the final outcome of the request returned by the server, including
     const env = { ORCH_SESSION_ID: sessionId, ORCH_RUNNER_SOCKET: socket };
     const io = { stdout: vi.fn(), stderr: vi.fn() };
     expect(await runResourceCli(['status'], env, io)).toBe(0);
-    expect(io.stdout).toHaveBeenCalledWith(expect.stringContaining('Granted limits: 2 CPU'));
+    expect(io.stdout).toHaveBeenCalledWith('Granted limits: 2 vCPU · 2 GiB.\n');
     expect(
       await runResourceCli(
         ['request', '--cpu', '3.125', '--memory', '3GiB', '--reason', 'large build'],

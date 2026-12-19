@@ -53,9 +53,9 @@ interface Row {
   started_at: Date | null;
   organization_id: string;
   organization_name: string;
-  project_id: string;
-  project_name: string;
-  project_settings: ProjectRow['settings'];
+  project_id: string | null;
+  project_name: string | null;
+  project_settings: ProjectRow['settings'] | null;
   session_id: string | null;
   session_title: string | null;
   session_branch: string | null;
@@ -69,7 +69,15 @@ interface Row {
   unpushed_changes: boolean | null;
   session_role: string | null;
   live_sessions:
-    { id: string; title: string; role: string; ownerId: string; owner: string }[] | null;
+    | {
+        id: string;
+        title: string;
+        role: string;
+        ownerId: string;
+        owner: string;
+        projectId: string | null;
+      }[]
+    | null;
   cpu_cores: number | null;
   memory_bytes: string | null;
   memory_limit_bytes: string | null;
@@ -202,7 +210,7 @@ export class AdminSandboxesService {
         outcome: 'failure',
         origin,
         organizationId,
-        projectId: row.project_id,
+        projectId: row.project_id ?? undefined,
         metadata: { via: 'admin', sessionId: row.session_id ?? undefined, status: row.status },
       });
       this.logger.warn('admin sandbox action failed', { sandboxId, action, error: String(error) });
@@ -217,7 +225,7 @@ export class AdminSandboxesService {
       outcome: refusal === null ? 'success' : 'denied',
       origin,
       organizationId,
-      projectId: row.project_id,
+      projectId: row.project_id ?? undefined,
       metadata: {
         via: 'admin',
         sessionId: row.session_id ?? undefined,
@@ -338,7 +346,14 @@ export class AdminSandboxesService {
           where l.sandbox_id = b.id and l.status not in (${terminal})) as session_count,
         (select count(distinct r.name)::int from sandbox_environment_redactions r
           where r.sandbox_id = b.id) as injected_secrets,
-        case when b.id = any(${[...changesFor]}::uuid[]) then exists (
+        -- Unknown (null) when a live session has no Git checkout: no turn
+        -- reports files.changed there, so no change does not mean none.
+        case when b.id = any(${[...changesFor]}::uuid[]) and not exists (
+          select 1 from sessions n
+          where n.sandbox_id = b.id and n.status not in (${terminal})
+            and n.repo_url is null
+            and coalesce(jsonb_array_length(n.repository_snapshot), 0) = 0
+        ) then exists (
           select 1 from sessions c
           where c.sandbox_id = b.id and c.status not in (${terminal})
             and coalesce((select max(e.seq) from session_events e
@@ -349,7 +364,8 @@ export class AdminSandboxesService {
         case when b.id = any(${[...changesFor]}::uuid[]) then (
           select coalesce(json_agg(json_build_object(
             'id', v.id, 'title', coalesce(v.title, v.name), 'role', v.role,
-            'ownerId', v.owner_id, 'owner', coalesce(vu.display_name, vu.email, '')
+            'ownerId', v.owner_id, 'owner', coalesce(vu.display_name, vu.email, ''),
+            'projectId', v.project_id
           ) order by v.created_at, v.id), '[]'::json)
           from sessions v left join users vu on vu.id = v.owner_id
           where v.sandbox_id = b.id and v.status not in (${terminal})
@@ -357,18 +373,20 @@ export class AdminSandboxesService {
         usage.cpu_cores, usage.memory_bytes, usage.memory_limit_bytes, usage.cpu_limit_cores,
         usage.sampled_at
       from sandboxes b
-      join projects p on p.id = b.project_id
-      join organizations o on o.id = p.organization_id
+      left join projects p on p.id = b.project_id
       left join lateral (
         select * from sessions x
         where x.sandbox_id = b.id and x.status not in (${terminal})
         order by x.created_at, x.id limit 1
       ) s on true
+      -- A project-less session's sandbox belongs to the organization of its
+      -- session's agent account, as budgets and the kill switch count it.
+      join organizations o on o.id = coalesce(p.organization_id, s.agent_account_organization_id)
       left join users u on u.id = s.owner_id
       left join sandbox_resource_usage usage
         on usage.sandbox_id = b.id and usage.generation = b.generation
       where b.status in (${sql.join(statuses)})
-        and (${organizationId}::uuid is null or p.organization_id = ${organizationId}::uuid)
+        and (${organizationId}::uuid is null or o.id = ${organizationId}::uuid)
         and (${sandboxId}::uuid is null or b.id = ${sandboxId}::uuid)
       order by b.started_at desc nulls first, b.created_at desc, b.id
       limit ${MAX_ROWS}
@@ -381,17 +399,24 @@ export class AdminSandboxesService {
     layersCache: Map<string, Promise<PolicyLayers>>,
     viewerId: string | null = null,
   ): Promise<AdminSandboxRow> {
-    let layers = layersCache.get(row.organization_id);
+    // The policy scope provisioning used (`forSandbox`): the project's
+    // organization, or the instance policy alone for a project-less sandbox.
+    const scope = row.project_id === null ? null : row.organization_id;
+    const key = scope ?? '';
+    let layers = layersCache.get(key);
     if (layers === undefined) {
-      layers = this.policies.layers(this.db, row.organization_id);
-      layersCache.set(row.organization_id, layers);
+      layers = this.policies.layers(this.db, scope);
+      layersCache.set(key, layers);
     }
     const policy = await layers;
     const repository = repositoryName(row.session_repo_url);
     const restricted = this.config.egress.mode === 'restricted';
     let allowlistSize: number | null = null;
     if (restricted) {
-      const hosts = projectSettingsOf({ settings: row.project_settings }).egress.allowedHosts;
+      const hosts =
+        row.project_settings === null
+          ? []
+          : projectSettingsOf({ settings: row.project_settings }).egress.allowedHosts;
       allowlistSize =
         this.config.egress.allowlist.length +
         allowedProjectHosts(policy, hosts).length +
@@ -408,7 +433,8 @@ export class AdminSandboxesService {
       sandboxId: row.id,
       status: row.status,
       organization: { id: row.organization_id, name: row.organization_name },
-      project: { id: row.project_id, name: row.project_name },
+      project:
+        row.project_id === null ? null : { id: row.project_id, name: row.project_name ?? '' },
       session:
         row.session_id === null || row.owner_id === null
           ? null
@@ -419,14 +445,20 @@ export class AdminSandboxesService {
                 row.session_role,
                 row.owner_id,
                 viewerId,
+                row.project_id === null,
               ),
-              branch: row.session_branch,
+              branch: isPrivate(row.session_role, row.owner_id, viewerId, row.project_id === null)
+                ? null
+                : row.session_branch,
               driver: row.session_driver ?? '',
               approvalMode: row.session_approval_mode ?? 'approve_for_me',
               owner: { id: row.owner_id, name: row.owner_name ?? '' },
             },
       sessionCount: row.session_count,
-      repository,
+      // Another account's project-less session is private, its clone URL too.
+      repository: isPrivate(row.session_role, row.owner_id, viewerId, row.project_id === null)
+        ? null
+        : repository,
       location: { id: `${row.provider}:${host}`, provider: row.provider, host, label },
       granted:
         row.resource_cpus === null || row.resource_memory_bytes === null
@@ -456,7 +488,13 @@ export class AdminSandboxesService {
         : {
             sessions: row.live_sessions.slice(0, 200).map((session) => ({
               id: session.id,
-              title: visibleTitle(session.title, session.role, session.ownerId, viewerId),
+              title: visibleTitle(
+                session.title,
+                session.role,
+                session.ownerId,
+                viewerId,
+                session.projectId === null,
+              ),
               owner: session.owner,
             })),
           }),
@@ -473,13 +511,33 @@ interface Refusal {
 }
 
 /**
+ * Tells whether a session is private to the viewer: only its owner reads an
+ * orchestrator conversation or a project-less session.
+ *
+ * @param role - Its role.
+ * @param ownerId - Its owner.
+ * @param viewerId - The administrator, or null when no one views it.
+ * @param projectLess - Whether it has no project.
+ * @returns True for another account's private session.
+ */
+function isPrivate(
+  role: string | null,
+  ownerId: string | null,
+  viewerId: string | null,
+  projectLess: boolean,
+): boolean {
+  return (role === 'orchestrator' || projectLess) && ownerId !== viewerId;
+}
+
+/**
  * A session title as the viewer may see it: another account's orchestrator
- * session is a private conversation (only its owner reads it).
+ * conversation or project-less session is private (only its owner reads it).
  *
  * @param title - The session's title.
  * @param role - Its role.
  * @param ownerId - Its owner.
  * @param viewerId - The administrator, or null when no one views it.
+ * @param projectLess - Whether the session has no project.
  * @returns The title, or {@link PRIVATE_SESSION_TITLE}.
  */
 export function visibleTitle(
@@ -487,8 +545,9 @@ export function visibleTitle(
   role: string | null,
   ownerId: string | null,
   viewerId: string | null,
+  projectLess = false,
 ): string {
-  return role === 'orchestrator' && ownerId !== viewerId ? PRIVATE_SESSION_TITLE : title;
+  return isPrivate(role, ownerId, viewerId, projectLess) ? PRIVATE_SESSION_TITLE : title;
 }
 
 /** Audit action of each admin action. */

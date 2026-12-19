@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  formatSandboxCompute,
   RunnerResourceStatusSchema,
   runnerResourcesPath,
   type ResourceRequestInput,
@@ -11,7 +12,8 @@ import { RESOURCE_TOOL_WAIT_MS, type ToolResponse } from '../tools/tool-protocol
 function limitText(limits: SandboxComputeLimits | null): string {
   return limits === null
     ? 'Sandbox limits are unavailable.'
-    : `Granted limits: ${String(limits.cpus)} CPU cores, ${String(limits.memoryBytes)} bytes of memory.`;
+    : // The same text as the timeline's resource card (`1 vCPU · 512 MiB`).
+      `Granted limits: ${formatSandboxCompute(limits)}.`;
 }
 
 /**
