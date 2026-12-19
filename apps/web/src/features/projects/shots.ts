@@ -1,3 +1,4 @@
+import { DriverInfoSchema } from '@app/protocol';
 import { exampleSidebarPins } from '../../../test/fixtures/v2/pins/fixtures.ts';
 import type { ShotGroup } from '../../../scripts/shots';
 import {
@@ -7,6 +8,17 @@ import {
 import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions.ts';
 import { archivedProject } from '../../../test/fixtures/v2/projects/archive-data.ts';
 import { project } from '../../../test/fixtures/v2/shared/project.ts';
+
+// Only Claude (and the fake agent) connected, as in the QA3 fresh database.
+const claudeOnlyCatalog = DriverInfoSchema.array().parse([
+  { id: 'fake', available: true, reason: null },
+  { id: 'claude-code', available: true, reason: null },
+  ...['codex', 'gemini-cli', 'opencode', 'aider'].map((id) => ({
+    id,
+    available: false,
+    reason: 'Connect it in Settings, Agent accounts',
+  })),
+]);
 
 /**
  * Selector of a sidebar session row's link.
@@ -168,6 +180,25 @@ export default [
         route: `/projects/${project.id}`,
         fullPage: false,
         clicks: ['header button[aria-label="New task"]'],
+      },
+      {
+        name: 'new-project-task-filled',
+        route: `/projects/${project.id}`,
+        fullPage: false,
+        clicks: ['header button[aria-label="New task"]'],
+        fills: [
+          ['[role="dialog"] textarea, [role="dialog"] input[required]', 'Inspect the workspace'],
+        ],
+      },
+      {
+        name: 'new-project-task-agents',
+        route: `/projects/${project.id}`,
+        fullPage: false,
+        mock: { driverCatalog: claudeOnlyCatalog },
+        clicks: [
+          'header button[aria-label="New task"]',
+          '[role="dialog"] button[aria-haspopup="dialog"]',
+        ],
       },
       {
         name: 'projects-mobile-drawer',

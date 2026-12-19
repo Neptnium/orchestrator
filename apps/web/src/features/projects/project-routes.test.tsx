@@ -4,9 +4,10 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click, focused } from '../../../test/dom';
+import { DriverInfoSchema } from '@app/protocol';
 import { CREATED_SESSION_ID, project, workers } from '../../../test/fixtures/v2';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
-import { json } from '../../../test/fixtures/v2/responses';
+import { error, json } from '../../../test/fixtures/v2/responses';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
 import { shellRoutes } from '../../app/registry';
 import { shellRoute } from '../../app/shell-route';
@@ -132,6 +133,125 @@ describe('project pages of other features', () => {
     });
   });
 
+  it('sends the task text as the first prompt, with the title taken from it', async () => {
+    const { router, requests } = await renderApp({ route: `/projects/${project.id}/board` });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    await waitFor(() => focused() === field('Task'));
+    const text = 'Inspect the workspace\nthen list the largest files in it.';
+    typeInto(field('Task')!, text);
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    const created = requests.find(
+      (request) => request.method === 'POST' && request.path === '/api/sessions',
+    );
+    expect(created?.body).toMatchObject({ title: 'Inspect the workspace', role: 'worker' });
+    expect(
+      requests.find(
+        (request) =>
+          request.method === 'POST' &&
+          request.path === `/api/sessions/${CREATED_SESSION_ID}/prompts`,
+      )?.body,
+    ).toMatchObject({ text });
+  });
+
+  it('keeps the text and offers to open the task when its first prompt is refused', async () => {
+    const { router, requests } = await renderApp({
+      route: `/projects/${project.id}/board`,
+      respond: ({ method, pathname }) =>
+        method === 'POST' && pathname === `/api/sessions/${CREATED_SESSION_ID}/prompts`
+          ? error(409, 'Conflict', 'The session is stopping.')
+          : undefined,
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    await waitFor(() => focused() === field('Task'));
+    const text = 'Inspect the workspace\nthen list the largest files.';
+    typeInto(field('Task')!, text);
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
+    await waitFor(() =>
+      hasText('The task was created, but its instructions were not sent: The session is stopping.'),
+    );
+    expect(field('Task')?.value).toBe(text);
+    expect(named('[role="dialog"] button', 'Start task')).toBeNull();
+    // The instructions survive the dialog: copy them before opening the task.
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Copy instructions')!);
+    await waitFor(() => hasText('Instructions copied.'));
+    expect(writeText).toHaveBeenCalledWith(text);
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Open the task')!);
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    expect(
+      requests.filter(({ method, path }) => method === 'POST' && path === '/api/sessions'),
+    ).toHaveLength(1);
+  });
+
+  it('offers only connected agents in the task form and starts with one of them', async () => {
+    const driverCatalog = DriverInfoSchema.array().parse([
+      { id: 'fake', available: true, reason: null },
+      { id: 'claude-code', available: true, reason: null },
+      ...['codex', 'gemini-cli', 'opencode', 'aider'].map((id) => ({
+        id,
+        available: false,
+        reason: 'Connect it in Settings, Agent accounts',
+      })),
+    ]);
+    const { requests } = await renderApp({
+      route: `/projects/${project.id}/board`,
+      mock: { driverCatalog },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    const trigger = await waitFor(() =>
+      document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-haspopup]'),
+    );
+    click(trigger);
+    const picker = await waitFor(() => document.querySelector('[aria-label="Agent and model"]'));
+    // Agents show as logos and rows: read their names from text and accessible labels.
+    const names = () =>
+      [
+        picker.textContent,
+        ...[...picker.querySelectorAll('[aria-label], [title]')].map(
+          (element) =>
+            `${element.getAttribute('aria-label') ?? ''} ${element.getAttribute('title') ?? ''}`,
+        ),
+      ].join(' ');
+    await waitFor(() => names().includes('Claude Code'));
+    for (const label of ['Codex', 'Gemini CLI', 'OpenCode', 'Aider']) {
+      expect(names(), label).not.toContain(label);
+    }
+    expect(requests.some(({ method }) => method === 'POST')).toBe(false);
+  });
+
+  it('cannot start a task with no connected agent, and its connect link leaves the dialog', async () => {
+    const driverCatalog = DriverInfoSchema.array().parse(
+      ['fake', 'claude-code', 'codex'].map((id) => ({
+        id,
+        available: false,
+        reason: 'Connect it in Settings, Agent accounts',
+      })),
+    );
+    const { router, requests } = await renderApp({
+      route: `/projects/${project.id}/board`,
+      mock: { driverCatalog },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    await waitFor(() => focused() === field('Task'));
+    typeInto(field('Task')!, 'Inspect the workspace');
+    const start = await waitFor(() => {
+      const button = named<HTMLButtonElement>('[role="dialog"] button', 'Start task');
+      return button?.disabled === true ? button : undefined;
+    });
+    click(start);
+    expect(requests.some(({ method }) => method === 'POST')).toBe(false);
+    click(
+      await waitFor(() =>
+        document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-haspopup]'),
+      ),
+    );
+    click(await waitFor(() => named<HTMLAnchorElement>('a', 'Connect an agent')));
+    await waitFor(() => router.state.location.pathname.includes('agent-accounts'));
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+  });
+
   it('submits the selected sandbox session from the project task form', async () => {
     const source = workers[0]!.summary;
     const ownerId = '729704ac-aa6c-416e-8ee8-e4f725604ebc';
@@ -241,6 +361,8 @@ describe('project pages of other features', () => {
     expect(requests.some(({ path }) => path === `/api/projects/${project.id}/issue-tracker`)).toBe(
       !member,
     );
+    // The server queues the issue's own first prompt: the form sends none.
+    expect(requests.some(({ path }) => path.endsWith('/prompts'))).toBe(false);
   });
 
   it('shows the orchestrator button once the orchestrator route exists', async () => {
