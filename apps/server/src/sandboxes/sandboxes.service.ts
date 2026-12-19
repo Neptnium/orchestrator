@@ -1317,40 +1317,45 @@ export class SandboxesService {
 
   /**
    * Asks for a suspended sandbox to wake, for an administrator: records
-   * activity on its oldest live session, as an access would, and the
-   * monitor's next pass wakes it through the usual quota checks.
+   * activity on its oldest session the monitor can resume, as an access
+   * would, and the monitor's next pass wakes it through the usual quota
+   * checks.
+   *
+   * @remarks
+   * The addressed session follows `queueWake`'s rule: not ended, not
+   * stopping, and without a detach request. `queueWake` has no fallback for
+   * an ineligible addressed session, so one is never chosen.
    *
    * @param sandboxId - The sandbox.
    * @returns `requested`, or `not_sleeping` when it is neither suspended nor
-   *   after a failed wake, or has no live session to wake.
+   *   after a failed wake, or has no session the monitor can resume.
    */
   async requestWake(sandboxId: string): Promise<'requested' | 'not_sleeping'> {
-    const updated = await this.db
-      .updateTable('sandboxes')
-      .set((eb) => ({
-        idle_activity_at: sql<Date>`clock_timestamp()`,
-        idle_access_session_id: eb
-          .selectFrom('sessions')
-          .select('id')
-          .where('sandbox_id', '=', sandboxId)
-          .where('status', 'not in', TERMINAL_STATUSES)
-          .orderBy('id')
-          .limit(1),
-      }))
-      .where('id', '=', sandboxId)
-      .where('status', 'in', ['sleeping', 'wake_failed'])
-      .where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('sessions')
-            .select('id')
-            .whereRef('sessions.sandbox_id', '=', 'sandboxes.id')
-            .where('status', 'not in', TERMINAL_STATUSES),
-        ),
-      )
-      .returning('id')
-      .executeTakeFirst();
-    return updated === undefined ? 'not_sleeping' : 'requested';
+    return this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lock(tx, sandboxId);
+      if (sandbox?.status !== 'sleeping' && sandbox?.status !== 'wake_failed')
+        return 'not_sleeping' as const;
+      const stopping = this.stoppingSessions(tx).where('sandbox_id', '=', sandboxId).select('id');
+      const session = await tx
+        .selectFrom('sessions')
+        .select('id')
+        .where('sandbox_id', '=', sandboxId)
+        .where('status', 'not in', TERMINAL_STATUSES)
+        .where('id', 'not in', stopping)
+        .orderBy('created_at')
+        .orderBy('id')
+        .executeTakeFirst();
+      if (session === undefined) return 'not_sleeping' as const;
+      await tx
+        .updateTable('sandboxes')
+        .set({
+          idle_activity_at: sql<Date>`clock_timestamp()`,
+          idle_access_session_id: session.id,
+        })
+        .where('id', '=', sandboxId)
+        .execute();
+      return 'requested' as const;
+    });
   }
 
   private async reconcileIdle(): Promise<void> {
