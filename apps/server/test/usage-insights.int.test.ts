@@ -14,7 +14,7 @@ import {
 import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { checkBudget } from '../src/budgets/budget-accounting.js';
-import { backfillUsageFacts } from '../src/db/migrations/0999-usage-limits.js';
+import { backfillUsageFacts } from '../src/db/migrations/0925-usage-limits.js';
 import { recordModelRequest } from '../src/usage/usage-model-requests.js';
 import {
   attach,
