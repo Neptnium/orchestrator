@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  ApiErrorSchema,
   ArtifactCommentsSchema,
   CommandAcceptedSchema,
   formatArtifactThreadPrompt,
@@ -220,7 +221,14 @@ it('shares feedback with readers, enforces moderation and send permissions, and 
     text: 'Ordinary prompt',
   });
   expect(unavailable.status).toBe(409);
-  expect(await unavailable.json()).toEqual(await ordinary.json());
+  expect(ordinary.status).toBe(409);
+  // The monitor can finish the stop between the two requests: either state refuses alike.
+  const ended = { statusCode: 409, error: 'Conflict', message: /^Session is (stopping|stopped)$/ };
+  for (const answer of [await unavailable.json(), await ordinary.json()]) {
+    const { statusCode, error, message } = ApiErrorSchema.parse(answer);
+    expect({ statusCode, error }).toEqual({ statusCode: ended.statusCode, error: ended.error });
+    expect(message).toMatch(ended.message);
+  }
   expect((await read(reader.api, path)).threads[0]!.sent).toBeNull();
 
   await test.db
