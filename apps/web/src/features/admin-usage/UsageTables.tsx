@@ -173,7 +173,7 @@ export function UsageTableView({
       key: 'name',
       header: NAMES[table],
       sort: 'name',
-      className: 'min-w-56',
+      className: 'min-w-48',
       cell: (row) => <NameCell row={row} onDrill={onDrill} />,
     },
     {
@@ -252,7 +252,7 @@ export function UsageTableView({
           {
             key: 'plan',
             header: 'Plan limits',
-            className: 'min-w-56',
+            className: 'min-w-44',
             cell: (row: TableRow) =>
               row.plan == null ? (
                 <span className="text-ink-4">{row.extra}</span>
@@ -267,13 +267,13 @@ export function UsageTableView({
           {
             key: 'forecast',
             header: 'Forecast',
-            className: 'min-w-36',
+            className: 'min-w-32',
             cell: (row: TableRow) => <ForecastCell row={row} />,
           },
           {
             key: 'limit',
             header: 'Limit',
-            className: 'min-w-44',
+            className: 'min-w-36',
             cell: (row: TableRow) => <LimitCell row={row} onEdit={onEditLimits} />,
           },
         ]
