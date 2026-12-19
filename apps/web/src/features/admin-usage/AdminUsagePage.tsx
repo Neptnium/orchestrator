@@ -2,6 +2,8 @@ import {
   AGENT_DRIVER_IDS,
   type AgentDriverId,
   type BudgetTarget,
+  IdSchema,
+  USAGE_FORECAST_TRAILING_DAYS,
   type UsageInsights,
   UsageInsightsSchema,
   type UsageStack,
@@ -10,6 +12,7 @@ import {
   usageInsightsSearch,
 } from '@app/protocol';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useSearch } from '@tanstack/react-router';
 import { type ReactNode, useMemo, useState } from 'react';
 import { apiJson, errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
@@ -24,6 +27,8 @@ import {
   formatCount,
   formatTokens,
   formatUsd,
+  forecastText,
+  forecastUse,
   initialUsageView,
   limitText,
   limitUses,
@@ -72,6 +77,15 @@ const SCOPE_LABELS = {
 const fieldClass =
   'min-h-8 max-w-56 rounded-control border border-line bg-surface px-2 text-ui text-ink mobile:min-h-10 mobile:max-w-none mobile:flex-1';
 
+/** Filters a link can pre-select, with the scope their id must belong to. */
+const LINKED_SCOPES = {
+  memberId: 'member',
+  accountId: 'agent_account',
+  projectId: 'project',
+} as const;
+
+type LinkedFilter = keyof typeof LINKED_SCOPES;
+
 /** Props of {@link AdminUsagePage}. */
 export interface AdminUsagePageProps {
   organizationId: string;
@@ -97,13 +111,24 @@ export function AdminUsagePage({
   mayManage,
   initialMemberId,
 }: AdminUsagePageProps) {
-  const [state, setState] = useState<UsageViewState>(() => {
-    const initial = initialUsageView();
-    return initialMemberId === undefined
-      ? initial
-      : { ...initial, filters: { memberId: initialMemberId } };
+  // `?member=`, `?account=` and `?project=` (alert links) pre-select a filter.
+  const location: Record<string, unknown> = useSearch({ strict: false });
+  const [linked] = useState<Partial<Record<LinkedFilter, string>>>(() => {
+    const id = (value: unknown) => IdSchema.safeParse(value).data;
+    const member = initialMemberId ?? id(location.member);
+    const accountId = id(location.account);
+    const projectId = id(location.project);
+    return {
+      ...(member === undefined ? {} : { memberId: member }),
+      ...(accountId === undefined ? {} : { accountId }),
+      ...(projectId === undefined ? {} : { projectId }),
+    };
   });
-  const [memberChecked, setMemberChecked] = useState(initialMemberId === undefined);
+  const [state, setState] = useState<UsageViewState>(() => ({
+    ...initialUsageView(),
+    filters: { ...linked },
+  }));
+  const [linkChecked, setLinkChecked] = useState(Object.keys(linked).length === 0);
   const [metric, setMetric] = useState<'tokens' | 'usd'>('tokens');
   const [sort, setSort] = useSort();
   const [editing, setEditing] = useState<BudgetTarget | null>(null);
@@ -124,15 +149,24 @@ export function AdminUsagePage({
     placeholderData: keepPreviousData,
   });
   const insights = query.data;
-  // An unknown `?member=` id is ignored: drop the filter once the members are known.
-  if (!memberChecked && insights !== undefined) {
-    setMemberChecked(true);
-    const known = insights.targets.some(
-      ({ scope, id }) => scope === 'member' && id === initialMemberId,
+  // A linked id that is not a member, account or project of the organization
+  // is ignored: drop that filter once the scopes are known.
+  if (!linkChecked && insights !== undefined) {
+    setLinkChecked(true);
+    const unknown = (Object.keys(linked) as LinkedFilter[]).filter(
+      (key) =>
+        state.filters[key] === linked[key] &&
+        !insights.targets.some(
+          ({ scope, id }) => scope === LINKED_SCOPES[key] && id === linked[key],
+        ),
     );
-    if (!known && state.filters.memberId === initialMemberId) {
-      const { memberId: _unknown, ...filters } = state.filters;
-      setState({ ...state, filters });
+    if (unknown.length > 0) {
+      setState({
+        ...state,
+        filters: Object.fromEntries(
+          Object.entries(state.filters).filter(([key]) => !unknown.includes(key as LinkedFilter)),
+        ) as UsageFilters,
+      });
     }
   }
   const memberNames = useMemo(
@@ -519,7 +553,14 @@ function Tiles({ insights }: { insights: UsageInsights }) {
   const { totals, previous } = insights;
   const tokens = Number(totals.inputTokens) + Number(totals.outputTokens);
   const before = Number(previous.inputTokens) + Number(previous.outputTokens);
-  const tiles: { label: string; value: string; detail: string; trend: number | null }[] = [
+  const { forecast } = insights;
+  const tiles: {
+    label: string;
+    value: string;
+    detail: string;
+    trend: number | null;
+    title?: string;
+  }[] = [
     {
       label: 'Tokens',
       value: formatTokens(tokens),
@@ -559,12 +600,25 @@ function Tiles({ insights }: { insights: UsageInsights }) {
       detail: 'Session owners with usage',
       trend: trendPercent(Number(totals.activeMembers), Number(previous.activeMembers)),
     },
+    {
+      label: 'Month forecast',
+      value: formatTokens(forecast.forecastTokens),
+      detail:
+        `${formatTokens(forecast.monthTokens)} so far + ${formatTokens(forecast.dailyAverageTokens)} a day × ` +
+        `${String(forecast.daysLeft)} ${forecast.daysLeft === 1 ? 'day' : 'days'}` +
+        (forecast.forecastUsd === null ? '' : ` · ${formatUsd(forecast.forecastUsd)}`),
+      title:
+        `Forecast for ${forecast.month}: month to date plus the average of the last ` +
+        `${String(USAGE_FORECAST_TRAILING_DAYS)} full days for each day left (${insights.timeZone}).`,
+      trend: null,
+    },
   ];
   return (
-    <ul className="m-0 grid list-none grid-cols-2 gap-3 p-0 md:grid-cols-3 xl:grid-cols-6">
+    <ul className="m-0 grid list-none grid-cols-2 gap-3 p-0 md:grid-cols-4 xl:grid-cols-7">
       {tiles.map((tile) => (
         <li
           key={tile.label}
+          title={tile.title}
           className="flex min-w-0 flex-col gap-1 rounded-card border border-line bg-panel px-4 py-3"
         >
           <span className="text-meta text-ink-3">{tile.label}</span>
@@ -664,6 +718,7 @@ function LimitsPanel({
         <ul className="m-0 flex list-none flex-col p-0">
           {configured.map((entry) => {
             const uses = limitUses(entry);
+            const forecast = forecastUse(entry);
             return (
               <li
                 key={`${entry.scope}/${entry.id}`}
@@ -678,6 +733,8 @@ function LimitsPanel({
                     ...uses.map(
                       (use) => `${String(Math.round(use.percent))}% of ${limitText(use)}`,
                     ),
+                    ...(forecast?.over === true ? [`forecast ${forecastText(forecast)}`] : []),
+                    ...(entry.windows?.spike === true ? ['spike today'] : []),
                     ...(entry.limits.concurrentSessions === null
                       ? []
                       : [`${formatCount(entry.limits.concurrentSessions)} sessions at once`]),
@@ -748,8 +805,8 @@ function LimitsPanel({
 function Skeleton() {
   return (
     <div role="status" aria-label="Loading usage" className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        {Array.from({ length: 6 }, (_, index) => (
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+        {Array.from({ length: 7 }, (_, index) => (
           <span
             key={index}
             className="h-20 animate-pulse rounded-card bg-white/5 motion-reduce:animate-none"

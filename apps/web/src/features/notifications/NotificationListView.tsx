@@ -33,6 +33,8 @@ const icons = {
   session_handoff_requested: 'arrow-right',
   kill_switch: 'circle-x',
   merge_requested: 'pull-request',
+  usage_forecast: 'bell',
+  usage_spike: 'bell',
 } satisfies Record<Notification['type'], IconName>;
 
 const tone = {

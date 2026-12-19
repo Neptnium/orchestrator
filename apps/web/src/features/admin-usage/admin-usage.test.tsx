@@ -6,7 +6,11 @@ import { hasText, named, renderApp, typeInto, waitFor } from '../../../test/app'
 import { button, cleanup, click, render } from '../../../test/dom';
 import { limitStatus } from '../../../test/fixtures/v2/admin-usage/fixtures';
 import type { MockRequest } from '../../../test/fixtures/v2/contracts';
-import { usageMembers } from '../../../test/fixtures/v2/organization-usage/data';
+import {
+  usageAccounts,
+  usageMembers,
+  usageProjects,
+} from '../../../test/fixtures/v2/organization-usage/data';
 import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { UsageLimitBanner } from './UsageLimitBanner';
 
@@ -130,6 +134,52 @@ describe('organization usage page', () => {
     );
     expect(links.map((link) => link.textContent)).not.toContain('Private chat');
     expect(links.length).toBe(rows().length - 1);
+  });
+
+  it('shows the month forecast, over-limit forecasts and spikes', async () => {
+    await renderUsage();
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    const tile = Array.from(document.querySelectorAll('li')).find((item) =>
+      item.textContent.startsWith('Month forecast'),
+    );
+    expect(tile?.textContent).toMatch(
+      /^Month forecast[\d.]+[KM].* so far \+ .* a day × 20 days · \$/,
+    );
+    expect(tile?.getAttribute('title')).toMatch(/average of the last 7 full days/);
+    click(tab('Agent accounts'));
+    await waitFor(() => document.querySelector('[data-usage-plan]'));
+    const row = (name: string) =>
+      Array.from(document.querySelectorAll('#usage-breakdown-table tbody tr')).find((tr) =>
+        tr.querySelector('th')?.textContent.includes(name),
+      );
+    // The API key's pace passes its $25 a month: warning tone.
+    expect(row('Team API key')?.querySelector('[data-usage-forecast]')?.textContent).toBe(
+      '$43.20 of $25.00 (over the limit)',
+    );
+    expect(row('Team API key')?.querySelector('[data-usage-forecast="over"]')).not.toBeNull();
+    // The Codex bot spikes today; a scope without a monthly limit shows its forecast alone.
+    expect(row('Codex review bot')?.querySelector('[data-usage-spike]')).not.toBeNull();
+    expect(row('Team Max')?.querySelector('[data-usage-spike]')).toBeNull();
+    expect(row('Codex review bot')?.querySelector('[data-usage-forecast]')?.textContent).toBe(
+      '3M tokens',
+    );
+    expect(hasText('forecast $43.20 of $25.00')).toBe(true);
+  });
+
+  it('opens on the account or project of an alert link', async () => {
+    const account = usageAccounts[1]?.id ?? '';
+    const linked = await renderUsage('admin', {}, `?account=${account}`);
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    expect(linked.queries[0]?.get('accountId')).toBe(account);
+    cleanup();
+    const project = usageProjects[0].id;
+    const other = await renderUsage('admin', {}, `?project=${project}`);
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    expect(other.queries[0]?.get('projectId')).toBe(project);
+    cleanup();
+    const unknown = '00000001-0000-4000-8000-0000000000fe';
+    const dropped = await renderUsage('admin', {}, `?account=${unknown}`);
+    await waitFor(() => dropped.last()?.get('accountId') === null);
   });
 
   it('sorts a table by a column', async () => {

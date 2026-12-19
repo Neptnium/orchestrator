@@ -36,6 +36,7 @@ import {
   type StoredBudget,
   windowUsage,
 } from './budget-accounting.js';
+import { usageTrends } from './usage-forecast.js';
 import { usageInsights } from './usage-insights.js';
 import {
   accountPlans,
@@ -473,6 +474,7 @@ async function editableTargets(
   const targets = await budgetTargets(db, organizationId);
   const windows = await budgetWindows(db);
   const usage = await windowUsage(db, organizationId, rates, windows);
+  const { trends } = await usageTrends(db, organizationId, rates);
   const zero = rates === null ? null : '0';
   return targets.map(({ scope, id, label }) => {
     const counts =
@@ -484,6 +486,7 @@ async function editableTargets(
             ? active.filter(({ project_id }) => project_id === id)
             : [];
     const used = usage.get(`${scope}/${id}`);
+    const trend = trends.get(`${scope}/${id}`);
     return {
       scope,
       id,
@@ -500,6 +503,10 @@ async function editableTargets(
         monthUsd: used?.monthUsd ?? zero,
         dayResetsAt: windows.dayResetsAt,
         monthResetsAt: windows.monthResetsAt,
+        forecastTokens: trend?.forecastTokens ?? '0',
+        forecastUsd: trend?.forecastUsd ?? zero,
+        dailyAverageTokens: trend?.dailyAverageTokens ?? '0',
+        spike: trend?.spike ?? false,
       },
     };
   });

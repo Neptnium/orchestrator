@@ -374,3 +374,70 @@ export function limitText(use: Pick<LimitUse, 'window' | 'unit' | 'limit'>): str
   const amount = use.unit === 'usd' ? formatUsd(use.limit) : `${formatTokens(use.limit)} tokens`;
   return `${amount} ${use.window === 'day' ? 'a day' : 'a month'}`;
 }
+
+/** A target's month-end forecast against its monthly limit, if it has one. */
+export interface ForecastUse {
+  unit: 'tokens' | 'usd';
+  /** Forecast in the limit's unit (or tokens without a monthly limit). */
+  forecast: number;
+  /** The monthly limit, or null when the scope has none. */
+  limit: number | null;
+  /** Whether the forecast passes the limit. */
+  over: boolean;
+}
+
+/**
+ * Compares a target's month-end forecast with its monthly limit.
+ *
+ * @remarks
+ * A USD limit is compared with the USD forecast, a token limit with the
+ * token forecast; with both, the one the forecast passes by the most wins.
+ * Without a monthly limit, the token forecast alone.
+ *
+ * @param target - Editable scope with its window usage.
+ * @returns The forecast, or null when the server sent none.
+ */
+export function forecastUse(target: BudgetTarget): ForecastUse | null {
+  const windows = target.windows;
+  if (windows === null) return null;
+  const uses: ForecastUse[] = [];
+  if (target.limits.monthlyTokens !== null) {
+    const forecast = Number(windows.forecastTokens);
+    uses.push({
+      unit: 'tokens',
+      forecast,
+      limit: target.limits.monthlyTokens,
+      over: forecast > target.limits.monthlyTokens,
+    });
+  }
+  if (target.limits.monthlyUsd !== null && windows.forecastUsd !== null) {
+    const forecast = Number(windows.forecastUsd);
+    uses.push({
+      unit: 'usd',
+      forecast,
+      limit: target.limits.monthlyUsd,
+      over: forecast > target.limits.monthlyUsd,
+    });
+  }
+  const ratio = (use: ForecastUse) => (use.limit === null ? 0 : use.forecast / use.limit);
+  return (
+    uses.sort((a, b) => ratio(b) - ratio(a))[0] ?? {
+      unit: 'tokens',
+      forecast: Number(windows.forecastTokens),
+      limit: null,
+      over: false,
+    }
+  );
+}
+
+/**
+ * Writes a forecast in a few words ("1.2M of 1M tokens", "$31.20 of $25.00").
+ * @param use - The forecast.
+ * @returns The text.
+ */
+export function forecastText(use: ForecastUse): string {
+  const amount = (value: number) => (use.unit === 'usd' ? formatUsd(value) : formatTokens(value));
+  return use.limit === null
+    ? `${amount(use.forecast)} tokens`
+    : `${amount(use.forecast)} of ${amount(use.limit)}${use.unit === 'tokens' ? ' tokens' : ''}`;
+}
