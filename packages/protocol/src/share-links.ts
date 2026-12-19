@@ -29,6 +29,11 @@ export const CreateShareLinkSchema = z.object({
   expiresInHours: z.number().int().positive().max(8760).nullable().default(null),
 });
 
+/** Input for creating a project link, which grants Watch access. */
+export const CreateProjectShareLinkSchema = CreateShareLinkSchema.extend({
+  role: z.literal('watch'),
+});
+
 /** The requested settings for a new share link. */
 export type CreateShareLink = z.input<typeof CreateShareLinkSchema>;
 
@@ -65,7 +70,6 @@ export type ShareLink = z.infer<typeof ShareLinkSchema>;
 /** Share-link status for a reader, with management details for managers. */
 export const ShareLinksSchema = z.object({
   canManage: z.boolean(),
-  canCreateWrite: z.boolean(),
   links: z.array(ShareLinkSchema),
   members: z.array(ShareLinkSubjectSchema),
   via: z.array(ShareLinkGrantSchema),

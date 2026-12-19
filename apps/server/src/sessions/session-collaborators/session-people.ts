@@ -16,7 +16,6 @@ import { apiError } from '../../common/api-error.js';
 import type { Db, DbOrTx } from '../../db/database.js';
 import {
   projectMembership,
-  projectMembershipWithoutLink,
   sessionManageCollaborators,
   sessionMembership,
 } from '../../organizations/resource-membership.js';
@@ -52,7 +51,6 @@ export async function sessionPeople(
     canReadProject,
     viewerRole,
     canReadWithoutLink,
-    canWrite,
     ...owner
   } = await db
     .selectFrom('sessions')
@@ -70,8 +68,7 @@ export async function sessionPeople(
       'projects.organization_id as organizationId',
       'projects.id as projectId',
       'sessions.role as sessionRole',
-      access.readWithoutLink.as('canReadWithoutLink'),
-      access.write.as('canWrite'),
+      access.read.as('canReadWithoutLink'),
       'viewer.role as viewerRole',
       projectMembership(userId).as('canReadProject'),
     ])
@@ -102,9 +99,7 @@ export async function sessionPeople(
           )
         ).filter(({ id }) => id !== owner.id);
   const readAccess = !canReadWithoutLink
-    ? canWrite
-      ? [...SESSION_SCOPED_READ_ACTIONS]
-      : []
+    ? []
     : organizationId !== null && !canReadProject && viewerRole !== null
       ? SESSION_SCOPED_READ_ACTIONS.filter((action) =>
           isAllowed({ role: viewerRole, instanceAdmin: false }, action),
@@ -117,6 +112,7 @@ export async function sessionPeople(
     ...(teams.length === 0 ? {} : { teams }),
     ...(linkMembers.length === 0 ? {} : { linkMembers }),
     readAccess,
+    ...(!canReadWithoutLink && { linkOnly: true }),
   };
 }
 
@@ -218,7 +214,7 @@ function candidates(db: DbOrTx, sessionId: string) {
     .where('sessions.role', '!=', 'orchestrator')
     .whereRef('users.id', '!=', 'sessions.owner_id')
     .where('invitation.user_id', 'is', null)
-    .where(projectMembershipWithoutLink(sql.ref('users.id')));
+    .where(projectMembership(sql.ref('users.id')));
 }
 
 /**

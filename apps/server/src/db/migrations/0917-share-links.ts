@@ -19,7 +19,8 @@ export async function up(db: Db): Promise<void> {
       created_by uuid references users on delete set null,
       revoked_at timestamptz,
       revoked_by uuid references users on delete set null,
-      check (num_nonnulls(session_id, project_id) = 1)
+      check (num_nonnulls(session_id, project_id) = 1),
+      check (project_id is null or role = 'watch')
     );
     create index share_links_session on share_links (session_id) where session_id is not null;
     create index share_links_project on share_links (project_id) where project_id is not null;

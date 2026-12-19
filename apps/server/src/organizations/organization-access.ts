@@ -5,7 +5,6 @@ import {
   IdSchema,
   isAllowed,
   ROUTE_ACCESS,
-  SESSION_SCOPED_READ_ACTIONS,
   ORGANIZATION_ERROR_HTTP_STATUS,
   type AuthorizationAction,
   type AuthorizationActor,
@@ -122,7 +121,7 @@ export async function projectActor(
   db: DbOrTx,
   projectId: string,
   user: Pick<Me, 'id' | 'admin'>,
-  allowShareLink = true,
+  allowShareLink = false,
 ): Promise<AuthorizationActor> {
   const access = effectiveAccess(user.id, { kind: 'project', alias: 'projects' });
   const row = await db
@@ -132,9 +131,9 @@ export async function projectActor(
         .onRef('membership.organization_id', '=', 'projects.organization_id')
         .on('membership.user_id', '=', user.id),
     )
-    .select(['membership.role', 'projects.owner_id', access.readWithoutLink.as('memberAccess')])
+    .select(['membership.role', 'projects.owner_id', access.read.as('memberAccess')])
     .where('projects.id', '=', resourceId(projectId))
-    .where(allowShareLink ? access.read : access.readWithoutLink)
+    .where(allowShareLink ? access.visibility : access.read)
     .executeTakeFirst();
   if (row === undefined) throw organizationError('not_found');
   return {
@@ -274,26 +273,21 @@ export class OrganizationAccess {
           user,
           resourceId(id),
           action,
-          !rule.path.startsWith('/api/projects/:id/orchestrator'),
+          rule.method === 'GET' &&
+            [
+              '/api/projects/:id',
+              '/api/projects/:id/avatar',
+              '/api/projects/:id/board',
+              '/api/projects/:id/share-links',
+            ].includes(rule.path),
         );
       case 'project_scope':
         if (scope === 'none') return;
-        return this.checkProject(user, resourceId(scope), action);
+        return this.checkProject(user, resourceId(scope), action, true);
       case 'body_project': {
         const projectId = bodyField(req, 'projectId');
         if (projectId === undefined || projectId === null) return;
-        const id = resourceId(projectId);
-        if (action === 'session.create' && bodyField(req, 'role') !== 'orchestrator') {
-          const access = effectiveAccess(user.id, { kind: 'project', alias: 'projects' });
-          const project = await this.db
-            .selectFrom('projects')
-            .select(access.write.as('canWrite'))
-            .where('id', '=', id)
-            .where(access.read)
-            .executeTakeFirst();
-          if (project?.canWrite === true) return;
-        }
-        return this.checkProject(user, id, action);
+        return this.checkProject(user, resourceId(projectId), action);
       }
       case 'project_filter':
       case 'artifact_filter': {
@@ -316,7 +310,13 @@ export class OrganizationAccess {
         )
           return;
         if (projectFilter !== undefined)
-          return this.checkProject(user, resourceId(projectFilter), action);
+          return this.checkProject(
+            user,
+            resourceId(projectFilter),
+            action,
+            rule.method === 'GET' &&
+              (rule.path === '/api/sessions' || rule.path === '/api/artifacts'),
+          );
         return this.checkOrganization(user, selectedOrganization(user, organization), action);
       }
       case 'session': {
@@ -334,6 +334,8 @@ export class OrganizationAccess {
                 rule.path.startsWith('/api/sessions/:id/share-links')))
             ? 'session.read'
             : action,
+          rule.method === 'POST' && rule.path === '/api/sessions/:id/prompts',
+          rule.method === 'GET' && action === 'session.read',
         );
         return;
       }
@@ -387,7 +389,7 @@ export class OrganizationAccess {
     user: Me,
     projectId: string,
     action: AuthorizationAction,
-    allowShareLink = true,
+    allowShareLink = false,
   ): Promise<void> {
     requireAction(await projectActor(this.db, projectId, user, allowShareLink), action);
   }
@@ -398,6 +400,8 @@ export class OrganizationAccess {
    * @param user - Authenticated caller.
    * @param sessionId - Session in scope.
    * @param action - Action to authorize.
+   * @param isPrompt - Whether this operation accepts a session Write link.
+   * @param allowLinkRead - Whether the read path accepts share links.
    * @returns The project and organization selectors for the authorized session.
    * @throws HttpException if the session is missing or the action is refused.
    */
@@ -405,6 +409,8 @@ export class OrganizationAccess {
     user: Me,
     sessionId: string,
     action: AuthorizationAction,
+    isPrompt = false,
+    allowLinkRead = action === 'session.read',
   ): Promise<{
     project_id: string | null;
     organization_id: string | null;
@@ -415,7 +421,7 @@ export class OrganizationAccess {
       action === 'session.approve_permission' ||
       action === 'session.browser.control' ||
       action === 'session.preview';
-    if (write) await requireSessionWriteAccess(this.db, resourceId(sessionId), user.id);
+    if (write) await requireSessionWriteAccess(this.db, resourceId(sessionId), user.id, isPrompt);
     const access = effectiveAccess(user.id, { kind: 'session', alias: 'sessions' });
     const row = await this.db
       .selectFrom('sessions')
@@ -432,22 +438,17 @@ export class OrganizationAccess {
         'session_membership.role',
       ])
       .select([
-        access.read.as('can_read'),
-        access.readWithoutLink.as('member_access'),
-        access.write.as('can_write'),
+        (allowLinkRead || isPrompt ? access.visibility : access.read).as('can_read'),
+        access.read.as('member_access'),
       ])
       .where('sessions.id', '=', resourceId(sessionId))
       .executeTakeFirst();
     if (row === undefined || !row.can_read) throw organizationError('not_found');
     if (!write && row.project_id !== null) {
-      if (!row.member_access) {
-        if (action === 'session.read') return row;
-        if (row.can_write && SESSION_SCOPED_READ_ACTIONS.some((read) => read === action))
-          return row;
-      }
+      if (action === 'session.read' && !row.member_access) return row;
       requireAction(
         {
-          role: row.member_access ? row.role : 'viewer',
+          role: row.role,
           instanceAdmin: user.admin === true,
           projectCreator: row.project_owner_id === user.id,
         },

@@ -16,7 +16,7 @@ import {
   projectActor,
   requireAction,
 } from '../organizations/organization-access.js';
-import { projectMembership } from '../organizations/resource-membership.js';
+import { projectMembership, projectVisibility } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -603,7 +603,7 @@ export class ProjectsService {
     const rows = await this.db
       .selectFrom('projects')
       .selectAll()
-      .where(projectMembership(actor.id))
+      .where(projectVisibility(actor.id))
       .where('organization_id', '=', organizationId)
       .execute();
     return this.withSourceControl(
@@ -622,7 +622,7 @@ export class ProjectsService {
    * @throws NotFoundException when absent or outside the caller’s memberships.
    */
   async get(actor: Actor, projectId: string): Promise<Project> {
-    return this.oneWithSourceControl(toProject(await this.requireOwned(actor, projectId)));
+    return this.oneWithSourceControl(toProject(await this.requireVisible(actor, projectId)));
   }
 
   /**
@@ -632,7 +632,7 @@ export class ProjectsService {
    * @returns The owner's avatar if it can be served without host credentials.
    */
   async avatar(actor: Actor, projectId: string) {
-    const project = await this.requireOwned(actor, projectId);
+    const project = await this.requireVisible(actor, projectId);
     return readProjectAvatar(this.db, this.sourceControl, project);
   }
 
@@ -795,7 +795,7 @@ export class ProjectsService {
    * @throws NotFoundException when absent or outside the caller’s memberships.
    */
   async board(actor: Actor, projectId: string): Promise<Board> {
-    await this.requireOwned(actor, projectId);
+    await this.requireVisible(actor, projectId);
     const sessions = await this.sessions.list(actor, { projectId, archived: false });
     return buildBoard(projectId, sessions);
   }
@@ -815,6 +815,24 @@ export class ProjectsService {
       .selectAll()
       .where('id', '=', projectId)
       .where(projectMembership(actor.id))
+      .executeTakeFirst();
+    if (row === undefined) throw new NotFoundException('Project not found');
+    return row;
+  }
+
+  /**
+   * Loads a project for read paths that accept an active Watch link.
+   * @param actor - Authenticated reader.
+   * @param projectId - Project id.
+   * @returns The visible project.
+   * @throws NotFoundException if the caller cannot see the project.
+   */
+  async requireVisible(actor: Actor, projectId: string): Promise<ProjectRow> {
+    const row = await this.db
+      .selectFrom('projects')
+      .selectAll()
+      .where('id', '=', projectId)
+      .where(projectVisibility(actor.id))
       .executeTakeFirst();
     if (row === undefined) throw new NotFoundException('Project not found');
     return row;

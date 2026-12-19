@@ -1,4 +1,5 @@
 import {
+  CreateProjectShareLinkSchema,
   CreateShareLinkSchema,
   CreatedShareLinkSchema,
   SHARE_LINK_REDEEM_PATH,
@@ -58,14 +59,12 @@ const activeLink = {
 
 const activeSharing = ShareLinksSchema.parse({
   canManage: true,
-  canCreateWrite: true,
   links: [activeLink],
   members: [{ id: fixtureId(95, 3), name: 'Taylor Kim', role: 'watch' }],
   via: [],
 });
 const viewerSharing = ShareLinksSchema.parse({
   canManage: false,
-  canCreateWrite: false,
   links: [],
   members: [],
   via: [],
@@ -102,8 +101,10 @@ export default {
     {
       method: 'POST',
       path: /^\/api\/(sessions|projects)\/[^/]+\/share-links$/,
-      respond: ({ body }) => {
-        const input = CreateShareLinkSchema.parse(body);
+      respond: ({ body }, _options, [, kind]) => {
+        const input = (
+          kind === 'projects' ? CreateProjectShareLinkSchema : CreateShareLinkSchema
+        ).parse(body);
         const expiresAt =
           input.expiresInHours === null
             ? null

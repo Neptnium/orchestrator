@@ -4,7 +4,9 @@ import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click } from '../../../test/dom';
+import { organizationAccount, team } from '../../../test/fixtures/v2/organizations/data';
 import { project } from '../../../test/fixtures/v2/shared/project';
+import { settingsHref } from '../project-settings/settings-url';
 import { sharedLinkSessionPath, shareLinkFixtureToken } from './fixtures';
 
 const redeemUrl = `${SHARE_LINK_PAGE_PATH}#${shareLinkFixtureToken}`;
@@ -63,6 +65,31 @@ it('creates and copies a link once from the session People section', async () =>
     if (previous !== undefined) Object.defineProperty(navigator, 'clipboard', previous);
     else Reflect.deleteProperty(navigator, 'clipboard');
   }
+});
+
+it('creates project links with Watch access', async () => {
+  const route = settingsHref(
+    { pathname: `/projects/${project.id}/board`, search: {}, hash: '' },
+    { projectId: project.id, tab: 'access' },
+  );
+  const { requests } = await renderApp({
+    route,
+    mock: {
+      organizationAccount: organizationAccount('owner', true),
+      sampleProject: { ...project, organizationId: team.id, visibility: 'private' },
+      teamSharing: true,
+      shareLinkFixture: 'active',
+    },
+  });
+  click(await waitFor(() => named<HTMLButtonElement>('button', 'Share link')));
+  expect(document.querySelector('[role="dialog"] option[value="write"]')).toBeNull();
+  click(button('Create link'));
+  await waitFor(() => field('New link'));
+  expect(requests).toContainEqual({
+    method: 'POST',
+    path: `/api/projects/${project.id}/share-links`,
+    body: { role: 'watch', scope: 'organization', expiresInHours: 168 },
+  });
 });
 
 it('only revokes the active link after confirmation', async () => {

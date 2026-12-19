@@ -126,7 +126,7 @@ export function PeopleSection({ session }: { session: SessionDetail }) {
             />
           ))}
       </ul>
-      {session.projectId !== null && session.role !== 'orchestrator' && (
+      {session.projectId !== null && session.role !== 'orchestrator' && !people.linkOnly && (
         <ResourceTeamSharing
           resource={{ kind: 'session', resourceId: session.id }}
           fallback={people.teams}

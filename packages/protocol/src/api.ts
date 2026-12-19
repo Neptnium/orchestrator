@@ -401,6 +401,7 @@ export const SessionPeopleSchema = z.object({
   readAccess: z.array(z.enum(SESSION_SCOPED_READ_ACTIONS)).optional(),
   canManage: z.boolean(),
   linkMembers: z.array(ShareLinkSubjectSchema).optional(),
+  linkOnly: z.boolean().optional(),
 });
 
 /** People and invitation privileges visible to a session reader. */

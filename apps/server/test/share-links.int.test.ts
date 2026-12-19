@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   SHARE_LINK_REDEEM_PATH,
+  runnerEnvironmentPath,
   shareLinksPath,
+  type ArtifactPage,
   type CommandAccepted,
   type CreatedShareLink,
   type HandoffReceiver,
@@ -10,6 +12,7 @@ import {
   type OrganizationRole,
   type SessionDetail,
   type SessionPeople,
+  type SessionSummary,
   type ShareLinkResource,
   type ShareLinks,
 } from '@app/protocol';
@@ -17,6 +20,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { sql } from 'kysely';
 import { AuthService } from '../src/auth/auth.service.js';
 import { hashPassword } from '../src/auth/password.js';
+import { CommandsService } from '../src/sessions/commands.service.js';
 import { ApiClient, SseReader, waitFor } from './harness.js';
 import {
   attach,
@@ -114,14 +118,40 @@ it('grants watch and write independently and attributes prompts to the redeemer'
     links: [],
     via: [{ id: watch.id, role: 'watch' }],
   });
+  expect((await reader.api.request('GET', `${path}/events`)).status).toBe(200);
+  const artifactId = randomUUID();
+  await test.db
+    .insertInto('artifacts')
+    .values({
+      id: artifactId,
+      session_id: session.id,
+      request_id: randomUUID(),
+      name: 'Report',
+      media_type: 'text/plain',
+      size: 1,
+      sha256: 'a'.repeat(64),
+    })
+    .execute();
+  expect((await reader.api.request('GET', `/api/artifacts/${artifactId}`)).status).toBe(200);
+  const artifacts = await reader.api.json<ArtifactPage>(
+    'GET',
+    `/api/artifacts?projectId=${project.id}&sessionId=${session.id}`,
+  );
+  expect(artifacts.artifacts.map(({ id }) => id)).toEqual([artifactId]);
+  const watchStream = new SseReader();
+  try {
+    await watchStream.open(`${test.server.url}${path}/stream`, reader.api.cookieHeader);
+  } finally {
+    await watchStream.close();
+  }
   expect((await reader.api.request('GET', `/api/projects/${project.id}`)).status).toBe(404);
   const denied = await reader.api.request('POST', `${path}/prompts`, { text: 'Watch only' });
   expect(denied.status).toBe(403);
   expect(await denied.json()).toMatchObject({ code: 'session_write_forbidden' });
   expect(
     (await reader.api.request('POST', links, { role: 'watch', scope: 'instance' })).status,
-  ).toBe(403);
-  expect((await reader.api.request('DELETE', `${links}/${watch.id}`)).status).toBe(403);
+  ).toBe(404);
+  expect((await reader.api.request('DELETE', `${links}/${watch.id}`)).status).toBe(404);
 
   expect((await redeem(reader.api, write.token)).status).toBe(200);
   const first = await test.db
@@ -138,12 +168,28 @@ it('grants watch and write independently and attributes prompts to the redeemer'
   expect(second.first_used_at).toEqual(first.first_used_at);
   expect(second.last_used_at.getTime()).toBeGreaterThanOrEqual(first.last_used_at.getTime());
   expect(await reader.api.json<SessionDetail>('GET', path)).toMatchObject({ canWrite: true });
+  expect(
+    (await reader.api.request('PATCH', path, { title: 'Link writer cannot edit settings' })).status,
+  ).toBe(404);
   expect(await test.api.json<SessionPeople>('GET', `${path}/collaborators`)).toMatchObject({
     linkMembers: [{ id: reader.id, role: 'write' }],
   });
   const listed = await test.api.json<ShareLinks>('GET', links);
   expect(listed.links.find(({ id }) => id === write.id)).toMatchObject({ redemptionCount: 1 });
   expect(listed.links.find(({ id }) => id === watch.id)).toMatchObject({ redemptionCount: 1 });
+  const commands = test.server.app.get(CommandsService);
+  await expect(
+    test.db
+      .transaction()
+      .execute((tx) =>
+        commands.tryEnqueuePrompt(
+          tx,
+          session.sandboxId!,
+          { kind: 'session.prompt', sessionId: session.id, authorId: reader.id, text: 'Retry' },
+          { commandId: randomUUID(), turnId: 'earlier-turn', originalAuthorId: reader.id },
+        ),
+      ),
+  ).rejects.toMatchObject({ status: 404 });
   const { commandId } = await reader.api.json<CommandAccepted>('POST', `${path}/prompts`, {
     text: 'Written through a link',
   });
@@ -223,7 +269,7 @@ it('limits organization links to current members and expires project and session
   expect(
     (await member.api.request('POST', '/api/sessions', { name: 'No write', projectId: project.id }))
       .status,
-  ).toBe(403);
+  ).toBe(404);
 
   const projectStream = new SseReader();
   const sessionStream = new SseReader();
@@ -253,27 +299,111 @@ it('limits organization links to current members and expires project and session
   expect(await expired.json()).toEqual(await rejection.json());
 });
 
-it('lets project write links start ordinary work without sharing other owners’ write access', async () => {
+it('lets project Watch readers see ordinary sessions without granting mutations', async () => {
   const reader = await account();
   const project = await createProject(test.api, { visibility: 'private' });
   const session = await createSession(test.api, { projectId: project.id });
   const target: ShareLinkResource = { kind: 'project', resourceId: project.id };
-  const write = await test.api.json<CreatedShareLink>('POST', shareLinksPath(target), {
-    role: 'write',
+  const path = `/api/projects/${project.id}`;
+  const linkPath = shareLinksPath(target);
+  expect(
+    (await test.api.request('POST', linkPath, { role: 'write', scope: 'instance' })).status,
+  ).toBe(400);
+  const watch = await test.api.json<CreatedShareLink>('POST', linkPath, {
+    role: 'watch',
     scope: 'instance',
   });
-  expect((await redeem(reader.api, write.token)).status).toBe(200);
-  expect(await reader.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`)).toMatchObject({
+  expect((await redeem(reader.api, watch.token)).status).toBe(200);
+  expect((await reader.api.request('GET', path)).status).toBe(200);
+  expect((await reader.api.request('GET', `${path}/board`)).status).toBe(200);
+  const sessions = await reader.api.json<SessionSummary[]>(
+    'GET',
+    `/api/sessions?projectId=${project.id}`,
+  );
+  expect(sessions.map(({ id }) => id)).toContain(session.id);
+  const sessionPath = `/api/sessions/${session.id}`;
+  expect(await reader.api.json<SessionDetail>('GET', sessionPath)).toMatchObject({
     canWrite: false,
   });
-  const orchestrator = `/api/projects/${project.id}/orchestrator`;
-  expect((await reader.api.request('GET', orchestrator)).status).toBe(404);
-  expect((await reader.api.request('GET', `${orchestrator}/archive`)).status).toBe(404);
-  expect((await reader.api.request('POST', `${orchestrator}/open`, {})).status).toBe(404);
-  const personalWork = await createSession(reader.api, { projectId: project.id });
   expect(
-    await reader.api.json<SessionDetail>('GET', `/api/sessions/${personalWork.id}`),
-  ).toMatchObject({ canWrite: true });
+    (await reader.api.request('POST', `${sessionPath}/prompts`, { text: 'Watch only' })).status,
+  ).toBe(403);
+  expect(
+    (
+      await reader.api.request('POST', '/api/sessions', {
+        name: 'No write',
+        projectId: project.id,
+      })
+    ).status,
+  ).toBe(404);
+  expect((await reader.api.request('PATCH', path, { name: 'No change' })).status).toBe(404);
+});
+
+it('does not restore runner or orchestrator access when a former project member redeems Watch', async () => {
+  const owner = await account();
+  const project = await createProject(test.api, { visibility: 'private' });
+  const path = `/api/projects/${project.id}`;
+  await test.api.json('PATCH', `${path}/access`, { memberIds: [owner.id] });
+  const session = await createSession(owner.api, { projectId: project.id });
+  const home = await owner.api.json<{ session: { id: string } }>(
+    'POST',
+    `${path}/orchestrator/open`,
+    {},
+  );
+  await attach(test, session);
+  const token = test.provider.tokenOf(session.sandboxId!);
+  const runnerEnvironment = () =>
+    fetch(`${test.server.url}${runnerEnvironmentPath(session.id)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ requestId: randomUUID() }),
+    });
+  expect((await runnerEnvironment()).status).toBe(200);
+  const watch = await test.api.json<CreatedShareLink>(
+    'POST',
+    shareLinksPath({ kind: 'project', resourceId: project.id }),
+    { role: 'watch', scope: 'organization' },
+  );
+  await test.api.json('PATCH', `${path}/access`, { memberIds: [] });
+  expect((await redeem(owner.api, watch.token)).status).toBe(200);
+  expect(await owner.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`)).toMatchObject({
+    ownerId: owner.id,
+    canWrite: false,
+  });
+  expect((await runnerEnvironment()).status).toBe(404);
+  expect((await owner.api.request('GET', `${path}/orchestrator`)).status).toBe(404);
+  expect((await owner.api.request('POST', `${path}/orchestrator/open`, {})).status).toBe(404);
+  expect((await owner.api.request('GET', `/api/sessions/${home.session.id}`)).status).toBe(404);
+});
+
+it('closes the stream and stops prompts when a session Write link expires', async () => {
+  const reader = await account();
+  const project = await createProject(test.api, { visibility: 'private' });
+  const session = await createSession(test.api, { projectId: project.id });
+  const sessionPath = `/api/sessions/${session.id}`;
+  const linkPath = shareLinksPath({ kind: 'session', resourceId: session.id });
+  const write = await test.api.json<CreatedShareLink>('POST', linkPath, {
+    role: 'write',
+    scope: 'instance',
+    expiresInHours: 24,
+  });
+  expect((await redeem(reader.api, write.token)).status).toBe(200);
+  const stream = new SseReader();
+  try {
+    await stream.open(`${test.server.url}${sessionPath}/stream`, reader.api.cookieHeader);
+    await test.db
+      .updateTable('share_links')
+      .set({ expires_at: new Date(0) })
+      .where('id', '=', write.id)
+      .execute();
+    expect((await reader.api.request('GET', sessionPath)).status).toBe(404);
+    expect(
+      (await reader.api.request('POST', `${sessionPath}/prompts`, { text: 'Expired' })).status,
+    ).toBe(404);
+    await waitFor(() => stream.ended || undefined, 'expired Write link closes the session stream');
+  } finally {
+    await stream.close();
+  }
 });
 
 it('requires independent project access to receive and accept a handoff', async () => {
@@ -307,10 +437,7 @@ it('requires independent project access to receive and accept a handoff', async 
   ]);
   await test.api.json('PATCH', projectAccess, { memberIds: [] });
   const refused = await receiver.api.request('POST', `${handoff}/accept`, { handoffId });
-  expect(refused.status).toBe(403);
-  expect(await refused.json()).toMatchObject({
-    message: 'The recipient cannot access this project',
-  });
+  expect(refused.status).toBe(404);
   expect(await test.api.json<SessionDetail>('GET', path)).toMatchObject({
     ownerId: session.ownerId,
   });

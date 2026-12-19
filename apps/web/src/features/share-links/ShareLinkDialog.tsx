@@ -61,7 +61,7 @@ export function ShareLinkDialog({
     gcTime: 0,
     mutationFn: () =>
       apiJson('POST', path, CreatedShareLinkSchema, {
-        role,
+        role: resource.kind === 'project' ? 'watch' : role,
         scope,
         expiresInHours: expiry === '' ? null : Number(expiry),
       }),
@@ -117,26 +117,24 @@ export function ShareLinkDialog({
           <div className="flex flex-col">
             <SettingsRow
               label="Access"
-              description={
-                resource.kind === 'session'
-                  ? undefined
-                  : 'Organization members with the Member role or higher can start sessions. Write access applies to sessions people own.'
+              control={({ labelId }) =>
+                resource.kind === 'project' ? (
+                  <span className="text-secondary text-ink-3">Watch</span>
+                ) : (
+                  <select
+                    aria-labelledby={labelId}
+                    className={selectClass}
+                    disabled={pending}
+                    value={role}
+                    onChange={(event) => {
+                      setRole(ShareLinkRoleSchema.parse(event.currentTarget.value));
+                    }}
+                  >
+                    <option value="watch">Watch</option>
+                    <option value="write">Write</option>
+                  </select>
+                )
               }
-              control={({ labelId, descriptionId }) => (
-                <select
-                  aria-labelledby={labelId}
-                  aria-describedby={descriptionId}
-                  className={selectClass}
-                  disabled={pending}
-                  value={role}
-                  onChange={(event) => {
-                    setRole(ShareLinkRoleSchema.parse(event.currentTarget.value));
-                  }}
-                >
-                  <option value="watch">Watch</option>
-                  {sharing.canCreateWrite && <option value="write">Write</option>}
-                </select>
-              )}
             />
             <SettingsRow
               label="Who can join"
@@ -220,7 +218,7 @@ export function ShareLinkDialog({
               ref={createButton}
               touchTarget
               variant="primary"
-              disabled={pending || (role === 'write' && !sharing.canCreateWrite)}
+              disabled={pending}
               onClick={() => {
                 setCopyStatus('');
                 create.mutate();

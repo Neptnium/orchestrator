@@ -13,6 +13,7 @@ import {
   Res,
 } from '@nestjs/common';
 import {
+  CreateProjectShareLinkSchema,
   CreateShareLinkSchema,
   ShareLinkTokenSchema,
   type CreatedShareLink,
@@ -40,6 +41,7 @@ import {
 import {
   sessionManageCollaborators,
   sessionMembership,
+  sessionVisibility,
 } from '../organizations/resource-membership.js';
 import { effectiveAccess } from '../teams/effective-access.js';
 import { activeShareLink, shareLinkSubjects } from './share-link-grants.js';
@@ -75,13 +77,12 @@ async function shareScope(db: DbOrTx, resource: ShareLinkResource, user: Me, loc
     const query = db.selectFrom('projects').select('organization_id').where('id', '=', id);
     const row = await (lock ? query.forUpdate() : query).executeTakeFirst();
     if (row === undefined) throw organizationError('not_found');
-    const actor = await projectActor(db, id, user);
+    const actor = await projectActor(db, id, user, !lock);
     const canManage = actor.projectCreator === true || actor.role === 'owner';
     return {
       organizationId: row.organization_id,
       projectId: id,
       canManage,
-      canCreateWrite: canManage && actor.role !== 'viewer',
     };
   }
   const query = db
@@ -94,10 +95,10 @@ async function shareScope(db: DbOrTx, resource: ShareLinkResource, user: Me, loc
     ])
     .where('sessions.id', '=', id)
     .where('sessions.role', '!=', 'orchestrator')
-    .where(sessionMembership(user.id));
+    .where(lock ? sessionMembership(user.id) : sessionVisibility(user.id));
   const row = await (lock ? query.forUpdate('sessions') : query).executeTakeFirst();
   if (row === undefined) throw organizationError('not_found');
-  return { ...row, canCreateWrite: row.canManage };
+  return row;
 }
 
 function requireManager(resource: ShareLinkResource, canManage: boolean) {
@@ -139,7 +140,7 @@ export class ShareLinksController {
       .transaction()
       .setIsolationLevel('repeatable read')
       .execute(async (tx) => {
-        const { organizationId, canManage, canCreateWrite } = await shareScope(tx, resource, user);
+        const { organizationId, canManage } = await shareScope(tx, resource, user);
         const table = resource.kind === 'project' ? 'projects' : 'sessions';
         const { via } = await tx
           .selectFrom(table)
@@ -173,7 +174,6 @@ export class ShareLinksController {
             : [];
         return {
           canManage,
-          canCreateWrite,
           links: links.map((row) => linkInfo(row, row.redemptionCount)),
           members,
           via,
@@ -198,14 +198,14 @@ export class ShareLinksController {
     @Req() request: Request,
   ): Promise<CreatedShareLink> {
     const resource = resourceFrom(request, id);
-    const input = parseInput(CreateShareLinkSchema, body);
+    const input = parseInput(
+      resource.kind === 'project' ? CreateProjectShareLinkSchema : CreateShareLinkSchema,
+      body,
+    );
     const token = randomBytes(32).toString('base64url');
     return this.db.transaction().execute(async (tx) => {
       const scope = await shareScope(tx, resource, user, true);
       requireManager(resource, scope.canManage);
-      if (input.role === 'write' && !scope.canCreateWrite) {
-        throw organizationError('role_required', 'member');
-      }
       const row = await tx
         .insertInto('share_links')
         .values({

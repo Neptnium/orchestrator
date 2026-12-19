@@ -26,8 +26,11 @@ import {
 } from '../organizations/organization-access.js';
 import {
   projectMembership,
+  projectVisibility,
   requireSessionWriteAccess,
   sessionMembership,
+  sessionPromptWriteAccess,
+  sessionVisibility,
   sessionWriteAccess,
   sessionWriteForbidden,
 } from '../organizations/resource-membership.js';
@@ -1258,7 +1261,10 @@ export class SessionsService {
     actor: Actor,
     query: z.output<typeof SessionListQuerySchema>,
   ): Promise<SessionSummary[]> {
-    if (query.projectId !== undefined) await this.requireScope(actor, query.projectId);
+    if (query.projectId !== undefined && query.projectId !== NO_PROJECT) {
+      const project = await this.projectOf(this.db, actor, query.projectId, true);
+      if (project === undefined) throw new NotFoundException('Project not found');
+    }
     return this.listIn(
       this.db,
       actor,
@@ -1294,7 +1300,7 @@ export class SessionsService {
     ) => readonly string[] | Promise<readonly string[]>,
   ): Promise<ScopeRead | undefined> {
     return this.snapshot(async (db) => {
-      const project = scope === NO_PROJECT ? null : await this.projectOf(db, actor, scope);
+      const project = scope === NO_PROJECT ? null : await this.projectOf(db, actor, scope, true);
       if (project === undefined) return undefined;
       const sessions = await this.listIn(db, actor, scope, false);
       const archived = await this.archivedIn(db, actor, scope);
@@ -1419,7 +1425,7 @@ export class SessionsService {
    * @returns The people list.
    */
   async collaborators(actor: Actor, sessionId: string): Promise<SessionPeople> {
-    await this.requireOwned(actor, sessionId);
+    await this.requireVisible(actor, sessionId);
     return sessionPeople(this.db, sessionId, actor.id);
   }
 
@@ -1467,7 +1473,7 @@ export class SessionsService {
    * @throws NotFoundException when absent or owned by someone else.
    */
   async get(actor: Actor, sessionId: string): Promise<SessionDetail> {
-    const session = await this.requireOwned(actor, sessionId);
+    const session = await this.requireVisible(actor, sessionId);
     return this.detailOf(session, actor.id);
   }
 
@@ -1480,9 +1486,17 @@ export class SessionsService {
    */
   async detailById(sessionId: string, viewerId?: string): Promise<SessionDetail | null> {
     const session = await selectSessions(this.db, viewerId)
+      .select(
+        (viewerId === undefined
+          ? sql<boolean | null>`null`
+          : sessionPromptWriteAccess(viewerId)
+        ).as('can_prompt'),
+      )
       .where('sessions.id', '=', sessionId)
       .executeTakeFirst();
-    return session === undefined ? null : this.detailOf(session, viewerId);
+    return session === undefined
+      ? null
+      : this.detailOf({ ...session, can_write: session.can_prompt }, viewerId);
   }
 
   /**
@@ -1496,7 +1510,7 @@ export class SessionsService {
    * @throws NotFoundException when the session is absent or not owned.
    */
   async events(actor: Actor, sessionId: string, after: number, limit: number): Promise<EventsPage> {
-    await this.requireOwned(actor, sessionId);
+    await this.requireVisible(actor, sessionId);
     return this.eventLog.listEvents(sessionId, after, limit);
   }
 
@@ -1510,7 +1524,7 @@ export class SessionsService {
    * @throws NotFoundException when the event or its blob does not exist.
    */
   async toolOutput(actor: Actor, sessionId: string, seq: number): Promise<string | Readable> {
-    await this.requireOwned(actor, sessionId);
+    await this.requireVisible(actor, sessionId);
     const event = await this.eventLog.getEvent(sessionId, seq);
     if (event?.type !== 'tool.result' && event?.type !== 'script.finished') {
       throw new NotFoundException('No tool result or script output at this seq');
@@ -1541,7 +1555,7 @@ export class SessionsService {
     sessionId: string,
     { text, attachmentIds }: z.output<typeof PromptRequestSchema>,
   ): Promise<CommandAccepted> {
-    const session = await this.requireAcceptingInput(actor, sessionId);
+    const session = await this.requireAcceptingInput(actor, sessionId, true);
     const requireComposer = (tx: Tx) => this.presence.requireComposer(tx, sessionId, actor.id);
     if (attachmentIds.length === 0)
       return this.send(
@@ -1549,6 +1563,7 @@ export class SessionsService {
         session,
         { kind: 'session.prompt', sessionId, text, authorId: actor.id },
         requireComposer,
+        true,
       );
     const attachments = await this.promptAttachments(actor.id, attachmentIds);
     await this.requireCapability(session, 'prompt.attachments');
@@ -1560,6 +1575,7 @@ export class SessionsService {
         await requireComposer(tx);
         await this.markPromptAttachments(tx, actor.id, attachmentIds);
       },
+      true,
     );
   }
 
@@ -2330,12 +2346,17 @@ export class SessionsService {
       .execute(read);
   }
 
-  private projectOf(db: DbOrTx, actor: Actor, projectId: string): Promise<ProjectRow | undefined> {
+  private projectOf(
+    db: DbOrTx,
+    actor: Actor,
+    projectId: string,
+    visibility = false,
+  ): Promise<ProjectRow | undefined> {
     return db
       .selectFrom('projects')
       .selectAll()
       .where('id', '=', projectId)
-      .where(projectMembership(actor.id))
+      .where(visibility ? projectVisibility(actor.id) : projectMembership(actor.id))
       .executeTakeFirst();
   }
 
@@ -2348,7 +2369,7 @@ export class SessionsService {
     mine = false,
   ): Promise<SessionSummary[]> {
     let select = selectSessions(db, actor.id)
-      .where(sessionMembership(actor.id, scope === undefined ? organizationId : undefined))
+      .where(sessionVisibility(actor.id, scope === undefined ? organizationId : undefined))
       .where((eb) =>
         eb.or([eb('sessions.role', '!=', 'orchestrator'), eb('sessions.project_id', 'is', null)]),
       );
@@ -2372,7 +2393,7 @@ export class SessionsService {
   ): Promise<SessionSummary[]> {
     if (ids.length === 0) return [];
     const rows = await selectSessions(db, actor.id)
-      .where(sessionMembership(actor.id))
+      .where(sessionVisibility(actor.id))
       .where(
         'sessions.project_id',
         scope === NO_PROJECT ? 'is' : '=',
@@ -2404,7 +2425,7 @@ export class SessionsService {
   ): Promise<{ count: number; ids: string[] }> {
     const inScope = db
       .selectFrom('sessions')
-      .where(sessionMembership(actor.id))
+      .where(sessionVisibility(actor.id))
       .where('project_id', scope === NO_PROJECT ? 'is' : '=', scope === NO_PROJECT ? null : scope)
       .where((eb) => eb.or([eb('role', '!=', 'orchestrator'), eb('project_id', 'is', null)]))
       .where('archived_at', 'is not', null);
@@ -2431,6 +2452,7 @@ export class SessionsService {
       | NewRunnerCommand
       | ((tx: Tx, lastSeq: number) => Promise<{ body: NewRunnerCommand; requestSeq: number }>),
     beforeEnqueue?: (tx: Tx) => Promise<void>,
+    allowLinkWrite = false,
   ): Promise<CommandAccepted> {
     const sandboxId = session.sandbox_id;
     if (sandboxId === null) throw new ConflictException('Session has no sandbox');
@@ -2449,7 +2471,7 @@ export class SessionsService {
         .forUpdate()
         .executeTakeFirst();
       if (current === undefined) throw new NotFoundException('Session not found');
-      await requireSessionWriteAccess(tx, session.id, actor.id);
+      await requireSessionWriteAccess(tx, session.id, actor.id, allowLinkWrite);
       if (current.sandbox_id !== sandboxId) throw new ConflictException('Session sandbox changed');
       const allowed =
         typeof input !== 'function' && input.kind === 'session.cancel'
@@ -2460,7 +2482,8 @@ export class SessionsService {
         throw new ConflictException('Session is stopping');
       }
       await beforeEnqueue?.(tx);
-      if (typeof input !== 'function') return this.commands.enqueue(tx, sandboxId, input);
+      if (typeof input !== 'function')
+        return this.commands.enqueue(tx, sandboxId, input, undefined, allowLinkWrite);
       const { body, requestSeq } = await input(tx, current.last_seq);
       return this.commands.enqueue(tx, sandboxId, body, requestSeq);
     });
@@ -2479,8 +2502,14 @@ export class SessionsService {
     }
   }
 
-  private async requireAcceptingInput(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
-    const session = await this.requireWritable(actor, sessionId);
+  private async requireAcceptingInput(
+    actor: Actor,
+    sessionId: string,
+    allowLink = false,
+  ): Promise<SessionSummaryRow> {
+    const session = allowLink
+      ? await this.requireWritableWithLink(actor, sessionId)
+      : await this.requireWritable(actor, sessionId);
     if (!(ACCEPTS_INPUT as readonly string[]).includes(session.status)) {
       throw new ConflictException(`Session is ${session.status}`);
     }
@@ -2498,6 +2527,25 @@ export class SessionsService {
    */
   async requireWritable(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
     const session = await this.requireOwned(actor, sessionId);
+    if (!session.can_write) throw sessionWriteForbidden();
+    return session;
+  }
+
+  private async requireVisible(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
+    const session = await selectSessions(this.db, actor.id)
+      .select(sessionPromptWriteAccess(actor.id).as('can_prompt'))
+      .where('sessions.id', '=', sessionId)
+      .where(sessionVisibility(actor.id))
+      .executeTakeFirst();
+    if (session === undefined) throw new NotFoundException('Session not found');
+    return { ...session, can_write: session.can_prompt };
+  }
+
+  private async requireWritableWithLink(
+    actor: Actor,
+    sessionId: string,
+  ): Promise<SessionSummaryRow> {
+    const session = await this.requireVisible(actor, sessionId);
     if (!session.can_write) throw sessionWriteForbidden();
     return session;
   }
