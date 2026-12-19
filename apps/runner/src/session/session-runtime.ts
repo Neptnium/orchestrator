@@ -24,6 +24,8 @@ import {
   type OrchestratorToolResult,
   type RunnerCommand,
   type ProjectRepository,
+  WorkerReportPayloadSchema,
+  type WorkerReportPayload,
 } from '@app/protocol';
 import type { ArtifactUploads } from '../artifacts/uploads.js';
 import { AttachmentUnavailableError, type AttachmentDownloads } from '../attachments/downloads.js';
@@ -61,6 +63,7 @@ import type { DriverFactory, DriverOptions } from '../drivers/registry.js';
 import { errorMessage, type Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 import { toolError } from '../orchestrator/requests.js';
+import { WorkerActivity } from '../orchestrator/worker-activity.js';
 import { TurnTextRedaction } from '../redaction/turn-text.js';
 import { turnIdFor, type QueuedPrompt, type SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';
@@ -167,6 +170,8 @@ export interface SessionRuntimeDeps {
   environmentEndpoint?: EnvironmentEndpoint;
   /** Whether welcome advertised turn admission for this sandbox. */
   checkTurnAdmission?: () => boolean;
+  /** Whether the server accepts sequenced worker updates. */
+  workerUpdatesEnabled?: () => boolean;
   /** The sandbox's agent credential key; null or absent: no credential can be opened. */
   agentCredentialKey?: KeyObject | null;
   /** The session's browser, when the sandbox has one (see `browser/`). */
@@ -227,6 +232,7 @@ interface ActiveTask {
  * nothing more.
  */
 export class SessionRuntime {
+  private readonly workerActivity = new WorkerActivity();
   private readonly recordingSpawns = new Map<string, Promise<boolean>>();
   private readonly tasks = new Map<string, ActiveTask>();
   private lastUsage: EventPayload<'usage.updated'> | null = null;
@@ -2950,6 +2956,44 @@ export class SessionRuntime {
   }
 
   /**
+   * Appends an explicit worker report to the same buffer as its session events.
+   * @param report - Validated report carrying its receipt ID.
+   * @returns A receipt once the report is durable locally, or a tool error.
+   */
+  async recordWorkerReport(report: WorkerReportPayload): Promise<ToolResponse> {
+    if ((this.store.state.session.role ?? 'worker') !== 'worker' || this.stopped()) {
+      return { exitCode: 1, stdout: '', stderr: 'Only a live worker session can file a report\n' };
+    }
+    if (this.deps.workerUpdatesEnabled?.() !== true) {
+      return { exitCode: 1, stdout: '', stderr: 'The server has not enabled worker reports\n' };
+    }
+    const clean = WorkerReportPayloadSchema.safeParse(
+      secrets.redactEventPayload('worker.report', report),
+    );
+    if (!clean.success) {
+      return { exitCode: 1, stdout: '', stderr: 'Report fields are invalid after redaction\n' };
+    }
+    const written = await this.emit({ type: 'worker.report', payload: clean.data });
+    return written
+      ? { exitCode: 0, stdout: `Recorded report ${report.id}\n`, stderr: '' }
+      : {
+          exitCode: 1,
+          stdout: '',
+          stderr: `Could not record report. Retry with --id ${report.id}\n`,
+        };
+  }
+
+  /**
+   * Records an activity change observed before the server negotiated support.
+   * @returns When any queued activity has been written.
+   */
+  async publishWorkerActivity(): Promise<void> {
+    if (this.stopped() || this.deps.workerUpdatesEnabled?.() !== true) return;
+    const update = this.workerActivity.next();
+    if (update !== null) await this.writeEvent(update);
+  }
+
+  /**
    * Appends an event to the buffer and notifies the runner. Does nothing once
    * halted. A failed write stops the runtime (`failStorage`):
    * the history would otherwise silently miss the event while the agent goes on.
@@ -2961,10 +3005,21 @@ export class SessionRuntime {
     if (this.halted) return false;
     try {
       // Known secret values never enter the history (F07).
-      await this.store.append({
+      const clean = {
         ...body,
         payload: secrets.redactEventPayload(body.type, body.payload),
-      } as EventBody);
+      } as EventBody;
+      this.workerActivity.observe(clean);
+      const update =
+        this.deps.workerUpdatesEnabled?.() === true ? this.workerActivity.next() : null;
+      // Detach remains the last event even when it also changes the worker's activity.
+      if (body.type === 'session.detached' && update !== null) {
+        await Promise.all([this.store.append(update), this.store.append(clean)]);
+      } else {
+        const writing = this.store.append(clean);
+        if (update === null) await writing;
+        else await Promise.all([writing, this.store.append(update)]);
+      }
       this.deps.onEvent(this.sessionId);
       return true;
     } catch (error) {

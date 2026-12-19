@@ -251,7 +251,7 @@ const ConfigSchema = z.object({
     )
     .pipe(z.array(SandboxRegistrySchema)),
   ORCH_SANDBOX_DOCKERFILE_BUILDS: bool.default(false),
-  ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: z.string().default(''),
+  ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: z.string().default('auto'),
   CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
   OPENAI_API_KEY: z.string().min(1).optional(),
@@ -930,9 +930,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       dockerfileBuilds: c.ORCH_SANDBOX_DOCKERFILE_BUILDS,
       agentsImage: c.ORCH_SANDBOX_AGENTS_IMAGE,
       orchestratorPromptRunnerImages: new Set(
-        c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES.split(',')
-          .map((image) => image.trim())
-          .filter(Boolean),
+        c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES === 'auto'
+          ? [c.ORCH_SANDBOX_AGENTS_IMAGE, c.ORCH_SANDBOX_IMAGE]
+          : c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES.split(',')
+              .map((image) => image.trim())
+              .filter(Boolean),
       ),
       cpus: c.ORCH_SANDBOX_CPUS,
       memoryBytes: baseline.memoryBytes,

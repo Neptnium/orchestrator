@@ -16,6 +16,8 @@ export const SESSION_ACTIVITY_LABELS: Readonly<Record<SessionActivity, string>> 
   starting: 'Starting',
   working: 'Working',
   needs_input: 'Needs your input',
+  blocked: 'Permission needed',
+  disconnected: 'Sandbox offline',
   idle: 'Idle',
   failed: 'Failed',
   stopping: 'Stopping',
@@ -186,9 +188,10 @@ export function sessionActivityEntries(
           case 'review_request':
             row('review_started', `Reviewing PR #${String(source.pullRequestNumber)}`);
             break;
-          // The chat shows these two; they are not steps of the session's own work.
+          // The chat shows these prompts separately from the session's own work.
           case 'orchestrator':
           case 'worker_waiting':
+          case 'worker_report':
           case undefined:
             break;
         }

@@ -180,7 +180,7 @@ export class NotificationsService {
     projection: { status: SessionStatus; activity: SessionActivity },
     openRequests?: ReadonlyMap<string, number>,
   ): Promise<boolean> {
-    if (event.type === 'permission.requested' && projection.activity === 'needs_input') {
+    if (event.type === 'permission.requested' && projection.status === 'waiting_permission') {
       if (await this.commands.findDetach(tx, session.id)) return false;
       if (await this.isAutomaticallyAllowed(tx, session.id, event)) return false;
       const row = await this.raise(
@@ -198,7 +198,7 @@ export class NotificationsService {
       // SEC-09: the session's one unread `needs_input` stays while a request
       // it stands for still waits.
       if (
-        projection.activity === 'needs_input' &&
+        projection.status === 'waiting_permission' &&
         (await this.alertCoversOpenRequest(tx, session.id, openRequests))
       ) {
         return false;

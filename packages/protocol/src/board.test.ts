@@ -173,6 +173,30 @@ const SITUATIONS: Record<string, BoardPullRequestInput | null> = {
 
 /** Card state by situation (columns) and activity (rows). */
 const STATE_TABLE: Record<SessionActivity, Record<keyof typeof SITUATIONS, BoardState>> = {
+  blocked: {
+    'no PR': 'blocked',
+    draft: 'blocked',
+    'draft, fixing': 'blocked',
+    'awaiting review': 'blocked',
+    'fixing checks': 'blocked',
+    'fixing conflicts': 'blocked',
+    'fixing review': 'blocked',
+    'fixing, nothing shown': 'blocked',
+    merged: 'blocked',
+    closed: 'blocked',
+  },
+  disconnected: {
+    'no PR': 'disconnected',
+    draft: 'disconnected',
+    'draft, fixing': 'disconnected',
+    'awaiting review': 'disconnected',
+    'fixing checks': 'disconnected',
+    'fixing conflicts': 'disconnected',
+    'fixing review': 'disconnected',
+    'fixing, nothing shown': 'disconnected',
+    merged: 'disconnected',
+    closed: 'disconnected',
+  },
   needs_input: {
     'no PR': 'needs_input',
     draft: 'needs_input',
@@ -335,7 +359,12 @@ describe('deriveBoardPlacement', () => {
         const fixing =
           pullRequest?.autoFixInProgress === true &&
           (pullRequest.state === 'open' || pullRequest.state === 'draft');
-        if (activity === 'needs_input' || activity === 'failed') {
+        if (
+          activity === 'needs_input' ||
+          activity === 'blocked' ||
+          activity === 'disconnected' ||
+          activity === 'failed'
+        ) {
           expect(placement.state).toBe(activity);
         } else if (fixing) {
           expect(['fixing_ci', 'fixing_conflicts', 'fixing_review', 'working']).toContain(

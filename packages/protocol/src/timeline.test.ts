@@ -401,6 +401,7 @@ describe('capabilities', () => {
       'reviews',
       'orchestrator.tools',
       'orchestrator.prompts',
+      'worker.updates',
       'browser',
       'preview',
       'redaction.stream',

@@ -43,6 +43,7 @@ const MAX_UNWATCHED = 10_000;
 /** Event types whose payload the fold reads (`fatal`, `stopReason`, the request's ids). */
 const FOLDED_PAYLOAD_TYPES = [
   'agent.error',
+  'worker.activity',
   'turn.completed',
   'permission.requested',
   'permission.resolved',
@@ -238,7 +239,10 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
         state = {
           checkedSeq: cursor.checked_seq,
           status: pendingPermissionIds.size > 0 ? 'waiting_permission' : cursor.status,
-          activity: pendingPermissionIds.size > 0 ? 'needs_input' : cursor.activity,
+          activity:
+            pendingPermissionIds.size > 0 && cursor.activity !== 'blocked'
+              ? 'needs_input'
+              : cursor.activity,
           pendingPermissionIds,
           recovering:
             cursor.status === 'provisioning' &&
@@ -319,6 +323,24 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
     }
     // Idle with a prompt queued: the worker goes on by itself.
     if (wait.reason === 'idle' && (await this.queuedSources(tx, worker.id)).length > 0) return null;
+    if (wait.reason === 'idle' && sandbox.runner_capabilities.includes('worker.updates')) {
+      const report = await tx
+        .selectFrom('worker_reports')
+        .select('id')
+        .where('session_id', '=', worker.id)
+        .where('delivery_target_id', '=', parent.id)
+        .where('state', 'in', ['done', 'blocked', 'needs_input', 'stuck'])
+        .where(
+          'seq',
+          '>',
+          sql<number>`coalesce((
+          select max(seq) from session_events
+          where session_id = ${worker.id} and type = 'turn.started' and seq < ${wait.event.seq}
+        ), 0)`,
+        )
+        .executeTakeFirst();
+      if (report !== undefined) return null;
+    }
     const noticed = (source: PromptSource | null): boolean =>
       source?.kind === 'worker_waiting' && source.sessionId === worker.id;
     if ((await this.queuedSources(tx, parent.id)).some(noticed)) return null;

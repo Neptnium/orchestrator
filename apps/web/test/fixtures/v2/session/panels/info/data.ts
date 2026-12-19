@@ -15,6 +15,7 @@ import {
 } from '@app/protocol';
 import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from '../../../shared/ids.ts';
 import { sessionDetail, sessionEvents, workerBySlug } from '../../../shared/sessions.ts';
+import { reportFixtures } from '../../../shared/worker-reports.ts';
 
 /*
  * What the Info panel draws, for SPEC.md's sample sessions: the full pull
@@ -168,6 +169,11 @@ function speedTrapEvents(): SessionEvent[] {
     },
     push(docs, feat.sha),
     push(fix, docs.sha),
+    ...reportFixtures.slice(-2).map(({ createdAt: at, ...payload }) => ({
+      type: 'worker.report',
+      at,
+      payload,
+    })),
   ];
   return [
     ...base,
@@ -199,6 +205,7 @@ export const infoSession: SessionDetail = (() => {
     driver: INFO_DRIVER,
     sandboxId: INFO_SANDBOX_ID,
     lastSeq: infoSessionHistory.length,
+    latestWorkerReport: reportFixtures.at(-1),
     automation: {
       fixCiFailures: true,
       fixReviewComments: true,

@@ -9,13 +9,18 @@ import {
 import type { SandboxRow } from '../db/schema.js';
 import { toSessionPullRequestSummary } from '../pull-requests/pull-request-mapping.js';
 import type { SessionSummaryRow } from './session-query.js';
+import {
+  activityWithSandbox,
+  RUNNER_STALE_MS,
+  toWorkerReport,
+} from '../worker-reports/worker-report-store.js';
 
 /**
  * A runner that has not been heard from for this long is shown as
  * disconnected even if its row still says connected (server crashed without
  * clearing the flag).
  */
-export const RUNNER_STALE_MS = 45_000;
+export { RUNNER_STALE_MS };
 
 /**
  * Converts a `sandboxes` row to its API shape.
@@ -44,8 +49,9 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
  * Converts a session row to its API shape.
  *
  * @remarks
- * `activity` and `lastActivityAt` are the stored projection (see
- * `EventLogService`). `pullRequest` comes from the session's row in
+ * `activity` and `lastActivityAt` start with the event log projection.
+ * Sandbox liveness can replace live activity while failures and stops
+ * retain their event-log state. `pullRequest` comes from the session's row in
  * `pull_requests`, joined by `selectSessions` (null while none is linked).
  *
  * @param row - Row read by `selectSessions`.
@@ -53,6 +59,24 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
  */
 export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
   const handoffPending = row.can_write === true && row.handoff_pending === true;
+  const activity = activityWithSandbox(
+    row.activity,
+    row.activity_sandbox_status,
+    row.activity_runner_connected === true,
+    row.activity_runner_seen_at,
+    Date.now(),
+  );
+  const latestWorkerReport =
+    row.report_id === null || row.report_state === null || row.report_created_at === null
+      ? undefined
+      : toWorkerReport({
+          id: row.report_id,
+          state: row.report_state,
+          note: row.report_note,
+          pr_url: row.report_pr_url,
+          waiting_for_ms: row.report_waiting_for_ms,
+          created_at: row.report_created_at,
+        });
   return {
     id: row.id,
     ownerId: row.owner_id,
@@ -83,8 +107,12 @@ export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
     model: row.model,
     effort: row.effort,
     approvalMode: row.approval_mode,
-    activity: row.activity,
-    lastActivityAt: row.last_activity_at.toISOString(),
+    activity,
+    ...(latestWorkerReport === undefined ? {} : { latestWorkerReport }),
+    lastActivityAt: (activity !== row.activity && row.activity_sandbox_updated_at !== null
+      ? row.activity_sandbox_updated_at
+      : row.last_activity_at
+    ).toISOString(),
     pullRequest: toSessionPullRequestSummary(row),
     automation: { ...SESSION_AUTOMATION_OFF, ...row.automation },
   };

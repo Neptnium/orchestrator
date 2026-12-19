@@ -60,6 +60,8 @@ export const SESSION_ACTIVITIES = [
   'starting',
   'working',
   'needs_input',
+  'blocked',
+  'disconnected',
   'idle',
   'failed',
   'stopping',
@@ -105,13 +107,25 @@ export function nextSessionActivity(
     return INITIAL_SESSION_ACTIVITY;
   }
   const fatal = event?.type === 'agent.error' && event.payload.fatal;
+  const observed = event?.type === 'worker.activity' ? event.payload.state : undefined;
+  const detaching =
+    event?.type === 'worker.activity' &&
+    observed === 'exited' &&
+    event.payload.exitReason === 'detached';
   switch (status) {
     case 'provisioning':
       return fatal || previous === 'failed' ? 'failed' : 'starting';
     case 'running':
+      if (detaching) return 'stopping';
+      if (fatal || observed === 'exited') return 'failed';
+      if (previous === 'failed' && event?.type !== 'turn.started' && observed !== 'active') {
+        return 'failed';
+      }
       return 'working';
     case 'waiting_permission':
-      return 'needs_input';
+      if (detaching) return 'stopping';
+      if (fatal || observed === 'exited') return 'failed';
+      return observed === 'blocked' || previous === 'blocked' ? 'blocked' : 'needs_input';
     case 'stopping':
       return 'stopping';
     case 'stopped':
@@ -122,11 +136,16 @@ export function nextSessionActivity(
     case 'ready':
       break;
   }
-  if (fatal) return 'failed';
+  if (detaching) return 'stopping';
+  if (fatal || observed === 'exited') return 'failed';
+  if (observed === 'waiting_input') return 'needs_input';
   if (event?.type === 'turn.completed') {
     return event.payload.stopReason === 'error' ? 'failed' : 'idle';
   }
-  return previous === 'failed' ? 'failed' : 'idle';
+  if (previous === 'needs_input' && observed !== 'idle' && event?.type !== 'session.ready') {
+    return 'needs_input';
+  }
+  return previous === 'failed' && event?.type !== 'session.ready' ? 'failed' : 'idle';
 }
 
 /**

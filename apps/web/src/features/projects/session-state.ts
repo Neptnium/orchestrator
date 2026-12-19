@@ -44,6 +44,8 @@ const ACTIVITY_ICONS: Readonly<Record<SessionActivity, SessionStateIcon>> = {
   starting: 'spinner',
   working: 'spinner',
   needs_input: 'message',
+  blocked: 'message',
+  disconnected: 'stopped',
   idle: 'circle',
   failed: 'failed',
   stopping: 'spinner',
@@ -76,8 +78,8 @@ export function sessionDisplayState(
   const info = BOARD_STATE_INFO[placement.state];
   const tone = BOARD_TONE_HUES[info.tone];
   let icon: SessionStateIcon = 'circle';
-  if (placement.state === 'needs_input') icon = 'message';
-  else if (placement.state === 'stopped') icon = 'stopped';
+  if (placement.state === 'needs_input' || placement.state === 'blocked') icon = 'message';
+  else if (placement.state === 'stopped' || placement.state === 'disconnected') icon = 'stopped';
   else if (info.inProgress) icon = 'spinner';
   else if (info.tone === 'success') icon = 'check';
   else if (info.tone === 'danger') icon = 'failed';

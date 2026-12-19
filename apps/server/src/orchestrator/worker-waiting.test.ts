@@ -64,6 +64,19 @@ describe('foldWorkerWait', () => {
     expect(wait).toMatchObject({ reason: 'idle', event: { seq: 4, type: 'turn.completed' } });
   });
 
+  it('keeps the idle fallback when the worker then reports that it needs instructions', () => {
+    const first = fold([ready, started('t1'), completed('t1')]);
+    const activity: EventBody = { type: 'worker.activity', payload: { state: 'waiting_input' } };
+    const next = after(first.state, [activity]);
+    const continued = foldWorkerWait(first.state, first.wait, next);
+    expect(continued.state.activity).toBe('needs_input');
+    expect(continued.wait).toMatchObject({
+      reason: 'idle',
+      event: { type: 'turn.completed', seq: 3 },
+    });
+    expect(foldWorkerWait(first.state, null, next).wait).toBeNull();
+  });
+
   it('reports the turn lost to recovery once the worker is ready again', () => {
     const recovering: EventBody = {
       type: 'session.recovering',

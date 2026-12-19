@@ -1266,6 +1266,7 @@ resent on every connection):
 | `reviews`                | in a reviewer session, checks out the commit of a `review_request` prompt and writes `review.submitted`           |
 | `orchestrator.tools`     | gives an `orchestrator` session's agent its tools (`orchestrator.request`), writes `worker.spawned`               |
 | `orchestrator.prompts`   | copies the prompt sources `orchestrator` and `worker_waiting` into `user.message`                                 |
+| `worker.updates`         | sends worker reports and activity transitions, and accepts `worker_report` prompts                                |
 | `browser`                | writes the `browser.*` events, answers `browser.request`, sends browser frames while a stream is started          |
 | `redaction.stream`       | redacts across chunks, tool events and synthetic message IDs (`SecretStream`, see "Orchestrator agent")           |
 | `scripts`                | runs the `scripts` of `session.attach`, handles `session.run_script` and `session.stop_script`, writes `script.*` |
@@ -6574,6 +6575,38 @@ server also creates the user's `needs_input` notification (see
 "Notifications"), as for any session; `notificationId` names it, so the app
 can mark it read when the user follows the line. It is `null` for the other
 reasons, which have no notification.
+
+**Worker reports.** A worker records meaningful progress with
+`orch-report <checkpoint|needs_input|stuck|done|waiting|blocked>`. It accepts a
+note of at most 1000 characters, an HTTPS pull or merge request link with
+`--pr`, and an optional duration of 1 minute to 24 hours for a waiting
+report. The runner buffers each report as `worker.report` and sends it in a
+sequenced `worker.update` frame. The server acknowledges it with the usual
+event watermark. The report row and the timeline event commit together, and
+the report ID prevents a retry from producing another delivery.
+
+The same frame carries `worker.activity`, with state `active`, `idle`,
+`waiting_input`, `blocked`, or `exited`. The runner observes structured
+turns and permissions, preserving a pending permission until it resolves.
+The session projection distinguishes a permission decision from a request
+for instructions. A disconnected runner, or one last heard from 45 seconds
+ago, no longer presents its last activity as live. A normally sleeping sandbox
+shows idle activity and keeps its pull request state on the board. The server enables these
+frames with `welcome.workerUpdates` for runners advertising `worker.updates`.
+
+The parent receives pending reports together in a `worker_report` prompt,
+identified by a durable batch delivery ID. Blockers are eligible immediately.
+Done reports wait up to five minutes. If other workers have settled, the batch
+can flush 15 seconds after the last completion or worker activity change.
+Checkpoints and waiting reports join a batch as it becomes due and have a
+one-hour fallback. An idle turn with only informational reports still sends
+the ordinary worker-waiting notice. The prompt and delivery receipts commit
+together, and a pending prompt can wake a sleeping orchestrator sandbox.
+
+`ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES=auto` is the default in the server,
+Compose and Helm. It allows the configured default sandbox and agents images.
+Use a comma-separated image allowlist for custom runners. Delivery still
+requires the receiving runner to announce the feature.
 
 ## Live browser
 

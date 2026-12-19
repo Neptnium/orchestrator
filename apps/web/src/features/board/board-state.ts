@@ -46,6 +46,8 @@ export const BOARD_STATE_GLYPHS: Readonly<Record<BoardState, BoardStateGlyph>> =
   starting: 'spinner',
   working: 'spinner',
   needs_input: 'message',
+  blocked: 'message',
+  disconnected: 'stopped',
   idle: 'idle',
   stopped: 'stopped',
   failed: 'cross',

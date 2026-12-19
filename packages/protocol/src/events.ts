@@ -13,6 +13,7 @@ import {
 import { ArtifactRefSchema } from './artifacts.js';
 import { AttachmentListSchema } from './attachments.js';
 import { PromptSourceSchema } from './automation.js';
+import { WorkerActivityPayloadSchema, WorkerReportPayloadSchema } from './worker-reports.js';
 import {
   BrowserCloseReasonSchema,
   BrowserNavigationSourceSchema,
@@ -608,6 +609,10 @@ export const EventPayloadSchemas = {
     /** Tool call that saved it, or null. */
     toolCallId: LocalIdSchema.nullable(),
   }),
+  /** Explicit coordination report recorded in the sandbox. */
+  'worker.report': WorkerReportPayloadSchema,
+  /** Activity observed by the runner at a structured boundary. */
+  'worker.activity': WorkerActivityPayloadSchema,
   /** The agent asks the user for permission. The turn waits for `permission.resolved`. */
   'permission.requested': z.object({
     turnId: LocalIdSchema,

@@ -62,6 +62,7 @@ import { SHARED_SANDBOX_CAPABILITY } from './shared-sandboxes.js';
 import { HandoffEventPayloadSchema, SessionTransferredPayloadSchema } from './session-handoff.js';
 import { SessionRoleSchema } from './session-meta.js';
 import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
+import { WorkerUpdateMessageSchema } from './worker-reports.js';
 
 /*
  * Runner ↔ server WebSocket messages and runner commands.
@@ -179,6 +180,7 @@ export const RUNNER_CAPABILITIES = [
   'reviews',
   'orchestrator.tools',
   'orchestrator.prompts',
+  'worker.updates',
   'browser',
   'preview',
   'redaction.stream',
@@ -469,6 +471,7 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
     events: z.array(SessionEventSchema).min(1).max(500),
   }),
   EventChunkMessageSchema,
+  WorkerUpdateMessageSchema,
   z.object({ type: z.literal('command.ack'), commandId: IdSchema }),
   z.object({ type: z.literal('command.receipts'), commandIds: commandReceiptIds }),
   z.object({
@@ -509,6 +512,8 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
     turnAdmission: z.literal(true).optional(),
     /** The server accepts preview snapshots and can open tunnels. */
     preview: z.literal(true).optional(),
+    /** The server stores worker reports and structured agent activity. */
+    workerUpdates: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal('ack'),

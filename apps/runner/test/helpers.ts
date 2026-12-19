@@ -204,7 +204,7 @@ export class Harness {
 
   // Stops the server, waits, and starts a new one on the same port with the same storage.
   async restartServer(downMs: number, options: { commitEvents?: boolean } = {}): Promise<void> {
-    const { pathPrefix } = this.server;
+    const { pathPrefix, workerUpdates } = this.server;
     await this.server.close();
     await delay(downMs);
     this.server = await FakeServer.start({
@@ -216,6 +216,7 @@ export class Harness {
       pingIntervalMs: 0,
       commitEvents: options.commitEvents ?? true,
     });
+    this.server.workerUpdates = workerUpdates;
   }
 
   // Sends an attach command and waits for `session.ready`.

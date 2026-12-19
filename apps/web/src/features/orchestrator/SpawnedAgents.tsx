@@ -11,6 +11,7 @@ import { StatusDot } from '../../ui/StatusDot';
 import { TONE_TEXT_CLASS, type StatusTone } from '../../ui/tone';
 import { useScopeSessions } from '../projects/use-sidebar';
 import { sessionQuery } from '../session/queries';
+import { WorkerReportDetails } from '../session/panels/info/WorkerReport';
 import { missingWorkerQuery, orchestratorKeys } from './queries';
 import { spawnedLabel, spawnedRowView, spawnGroupOf, type SpawnedGlyph } from './spawned-agents';
 
@@ -97,6 +98,11 @@ function SpawnedRow({ worker, sessions }: SpawnedRowProps) {
       ) : (
         <div title={details} className={cx(row, 'text-ink-2')}>
           {content}
+        </div>
+      )}
+      {session?.latestWorkerReport !== undefined && (
+        <div className="px-2 pt-1 pb-2 pl-8">
+          <WorkerReportDetails report={session.latestWorkerReport} />
         </div>
       )}
     </li>

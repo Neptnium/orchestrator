@@ -14,6 +14,7 @@ import { PeopleSection } from './PeopleSection';
 import { PullRequestSection } from './PullRequestSection';
 import { SessionSection } from './SessionSection';
 import { AccountFooter, UsageSection } from './UsageMeters';
+import { WorkerReportHistory } from './WorkerReport';
 import { usePullRequest } from './use-pull-request';
 import { useSnapshotsAfterEnd } from './use-snapshots-after-end';
 
@@ -65,6 +66,7 @@ export function InfoTab({ sessionId }: SidePanelTabProps) {
         <AutomationControls session={session} lookup={lookup.data} />
         {/* The sheet has no room for a pinned footer: usage follows the controls (V2MobilePanel.html). */}
         {layout === 'sheet' && <UsageSection session={session} events={events} />}
+        {session.role === 'worker' && <WorkerReportHistory events={events} />}
         <ActivitySection
           session={session}
           events={events}

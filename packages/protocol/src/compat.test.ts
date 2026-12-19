@@ -158,6 +158,7 @@ const ORCHESTRATOR_BROWSER_EVENT_TYPES: readonly string[] = [
 
 /** Events added for runner recovery. */
 const RECOVERY_EVENT_TYPES = ['session.recovering'];
+const WORKER_UPDATE_EVENT_TYPES = ['worker.activity', 'worker.report'];
 
 /** Event types of the project settings, automations and artifacts additions. */
 const SETTINGS_ARTIFACTS_EVENT_TYPES: readonly string[] = [
@@ -391,6 +392,7 @@ describe("today's events, commands and bodies, before the git, pull request, rev
       ...RECOVERY_EVENT_TYPES,
       ...SANDBOX_IDLE_EVENT_TYPES,
       ...HANDOFF_EVENT_TYPES,
+      ...WORKER_UPDATE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -628,6 +630,7 @@ describe("today's events, commands and bodies, before the orchestrator agent and
       ...RECOVERY_EVENT_TYPES,
       ...SANDBOX_IDLE_EVENT_TYPES,
       ...HANDOFF_EVENT_TYPES,
+      ...WORKER_UPDATE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -707,7 +710,7 @@ describe('events, messages and bodies of the orchestrator agent and live browser
         ? [event.payload.source.kind]
         : [],
     );
-    expect([...new Set(sources)].sort()).toEqual([...ORCHESTRATOR_PROMPT_SOURCE_KINDS].sort());
+    expect([...new Set(sources)].sort()).toEqual(['orchestrator', 'worker_waiting']);
   });
 
   it('still parse, and parsing adds no field', () => {
@@ -948,6 +951,7 @@ describe("today's events, commands and bodies, before the project settings, auto
       ...RECOVERY_EVENT_TYPES,
       ...SANDBOX_IDLE_EVENT_TYPES,
       ...HANDOFF_EVENT_TYPES,
+      ...WORKER_UPDATE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(

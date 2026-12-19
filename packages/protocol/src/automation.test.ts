@@ -75,6 +75,7 @@ const everySource = [
   reviewRequest,
   orchestratorMessage,
   workerWaiting,
+  { kind: 'worker_report', deliveryId: A },
   automationRun,
 ];
 
@@ -255,7 +256,11 @@ describe('prompt sources', () => {
       'speed-trap failed',
     );
     expect(WORKER_WAITING_REASONS).toEqual(['needs_input', 'idle', 'failed']);
-    expect(ORCHESTRATOR_PROMPT_SOURCE_KINDS).toEqual(['orchestrator', 'worker_waiting']);
+    expect(ORCHESTRATOR_PROMPT_SOURCE_KINDS).toEqual([
+      'orchestrator',
+      'worker_waiting',
+      'worker_report',
+    ]);
   });
 
   it('are never an automatic fix when they come from or go to an orchestrator', () => {

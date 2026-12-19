@@ -193,6 +193,8 @@ export class FakeServer {
   holdAcks = false;
   // Opt in to the receipt exchange; the default represents an older server.
   commandReceipts = false;
+  // Opt in so legacy-server tests keep their original activity stream.
+  workerUpdates = false;
   // Starts turns only after this HTTP handler admits them.
   turnAdmission?: (sessionId: string, command: { commandId: string; throughSeq: number }) => number;
 
@@ -547,6 +549,7 @@ export class FakeServer {
             .map((sessionId) => ({ sessionId, lastSeq: storage.lastContiguous(sessionId) })),
           closed: known.filter((id) => storage.closed.has(id)),
           ...(commandReceipts ? { commandReceipts: true } : {}),
+          ...(this.workerUpdates ? { workerUpdates: true } : {}),
           ...(this.turnAdmission === undefined ? {} : { turnAdmission: true }),
         });
         this.welcomed.add(ws);
@@ -573,6 +576,13 @@ export class FakeServer {
         }
         return;
       }
+      case 'worker.update':
+        this.onMessage(ws, {
+          type: 'events',
+          sessionId: message.sessionId,
+          events: [message.event],
+        });
+        return;
       case 'events': {
         if (storage.closed.has(message.sessionId)) {
           storage.closedReceipts += message.events.length;

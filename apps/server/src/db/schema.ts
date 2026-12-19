@@ -50,6 +50,7 @@ import type {
   SourceControlAccountReach,
   SourceControlRepository,
   SourceControlLimitation,
+  WorkerReportState,
 } from '@app/protocol';
 import type { UsageReportsTable } from '../usage/usage-projection.js';
 import type { UsageModelRequestsTable } from '../usage/usage-model-requests.js';
@@ -1260,6 +1261,22 @@ export interface SessionHandoffRequestsTable {
   closed_at: NullableTimestamp;
 }
 
+/** Table `worker_reports`, keyed by the worker and its report receipt ID. */
+export interface WorkerReportsTable {
+  session_id: string;
+  id: string;
+  seq: number;
+  state: WorkerReportState;
+  note: string | null;
+  pr_url: string | null;
+  waiting_for_ms: number | null;
+  created_at: GeneratedTimestamp;
+  /** Parent session indexed for delivery, or null once no delivery is possible. */
+  delivery_target_id: string | null;
+  delivered_at: NullableTimestamp;
+  delivery_id: string | null;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
   runner_ca: {
@@ -1354,6 +1371,7 @@ export interface Database extends NotificationTables {
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;
   orchestrator_requests: OrchestratorRequestsTable;
   orchestrator_worker_cursors: OrchestratorWorkerCursorsTable;
+  worker_reports: WorkerReportsTable;
   pull_requests: PullRequestsTable;
   project_issue_trackers: ProjectIssueTrackersTable;
   session_issues: SessionIssuesTable;

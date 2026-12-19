@@ -1,6 +1,7 @@
 import type { ShotGroup } from '../../../scripts/shots';
 import { MESSAGED_WORKER_ID } from '../../../test/fixtures/v2/orchestrator/data.ts';
 import { project } from '../../../test/fixtures/v2/shared/project.ts';
+import { INFO_SESSION_ID } from '../../../test/fixtures/v2/session/panels/info/data.ts';
 
 /** The cctf-2 orchestrator's page. */
 const ROUTE = `/projects/${project.id}/orchestrator`;
@@ -42,6 +43,41 @@ export default [
         fullPage: false,
         storage: PANEL_CLOSED,
         waitFor: 'text=Awaiting review',
+      },
+      {
+        name: 'orchestrator-workers',
+        route: ROUTE,
+        mock: { orchestrator: 'active' },
+        fullPage: false,
+        storage: PANEL_CLOSED,
+        waitFor: 'button[aria-label="Workers"]',
+        waitForAfter: '[role="dialog"] :text("Workspace prepared and the focused checks pass.")',
+        clicks: ['button[aria-label="Workers"]'],
+      },
+      {
+        name: 'worker-report-history',
+        route: `/sessions/${INFO_SESSION_ID}`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { 'shell.sidePanelTab': '"info"', 'shell.sidePanelOpen': 'true' },
+        clicks: [
+          'section[aria-label="Pull request"] h2 button',
+          'section[aria-label="Session controls"] h2 button',
+        ],
+        waitForAfter: 'section[aria-label="Worker reports"] :text("The change is ready.")',
+      },
+      {
+        name: 'mobile-worker-report-history',
+        route: `/sessions/${INFO_SESSION_ID}`,
+        viewports: ['mobile'],
+        fullPage: false,
+        storage: { 'shell.sidePanelTab': '"info"' },
+        clicks: [
+          'button[aria-label="Show the session panel"]',
+          'section[aria-label="Pull request"] h2 button',
+          'section[aria-label="Session controls"] h2 button',
+        ],
+        waitForAfter: 'section[aria-label="Worker reports"] :text("The change is ready.")',
       },
       {
         name: 'orchestrator-chat-collapsed',

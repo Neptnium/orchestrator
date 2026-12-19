@@ -4,11 +4,11 @@ import {
   AGENT_HOST_CAPABILITY,
   isCompatibleProtocol,
   MAX_COMMAND_RECEIPTS_PER_FRAME,
-  planEventFrames,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
   SESSION_RECOVERY_CAPABILITY,
   SHARED_SANDBOX_CAPABILITY,
+  WORKER_REPORT_COMMAND,
   type RunnerCapability,
   type BrowserRequestMessage,
   type RunnerCommand,
@@ -38,6 +38,7 @@ import { createDriver, type DriverFactory } from './drivers/registry.js';
 import { parseAgentCredentialKey } from './environment/agent-credential.js';
 import { createLogger, errorMessage, type Logger } from './log.js';
 import { SessionRuntime, type SessionGitDeps } from './session/session-runtime.js';
+import { workerEventFrames } from './orchestrator/worker-frames.js';
 import { MAX_EVENT_PAYLOAD_CHARS } from './session/event-bounds.js';
 import {
   CompactedHistoryError,
@@ -92,6 +93,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'prompt.source',
   'reviews',
   'orchestrator.prompts',
+  'worker.updates',
   'automation.prompts',
   'session.transfer',
   'session.handoff',
@@ -181,6 +183,7 @@ export class Runner {
   private connection: ServerConnection | null = null;
   private welcomed = false;
   private turnAdmission = false;
+  private workerUpdates = false;
   /** Incremented when a socket opens or closes, to invalidate its pending sends. */
   private epoch = 0;
   /** Tail of the command queue. */
@@ -406,6 +409,7 @@ export class Runner {
     try {
       await installPullRequestCommand(tools);
       await installToolCommand(tools, SUBMIT_REVIEW_TOOL_NAME, 'submit-review');
+      await installToolCommand(tools, WORKER_REPORT_COMMAND, 'report');
       await installToolCommand(tools, 'gh', 'gh');
       await installToolCommand(tools, 'glab', 'glab');
       this.toolServer = await ToolServer.listen(
@@ -504,6 +508,7 @@ export class Runner {
       return runtime.saveArtifact(this.artifactUploads, request.path, signal);
     }
     if (request.tool === 'submit-review') return runtime.submitReview(request.document);
+    if (request.tool === 'report') return runtime.recordWorkerReport(request.report);
     if (request.tool === 'resources') {
       const { serverUrl, runnerToken } = this.options.config;
       return runResourceTool(
@@ -595,6 +600,7 @@ export class Runner {
         runnerToken: this.options.config.runnerToken,
       },
       checkTurnAdmission: () => this.turnAdmission,
+      workerUpdatesEnabled: () => this.workerUpdates,
       agentCredentialKey: this.agentCredentialKey,
       browser: this.browsers.hooksFor(store.sessionId, this.toolServer !== null),
       resourceInstructions: this.toolServer === null ? undefined : RESOURCE_TOOL_HELP,
@@ -870,6 +876,7 @@ export class Runner {
       });
     }
     this.turnAdmission = message.turnAdmission === true;
+    this.workerUpdates = message.workerUpdates === true;
     for (const sessionId of message.closed)
       void this.closeSession(sessionId, 'closed by the server');
     const acked = new Map(message.acked.map((entry) => [entry.sessionId, entry.lastSeq]));
@@ -930,6 +937,9 @@ export class Runner {
       }
     }
     this.welcomed = true;
+    if (this.workerUpdates) {
+      for (const runtime of this.sessions.values()) void runtime.publishWorkerActivity();
+    }
     if (message.preview === true) this.previewPorts.start();
     this.log.info('Welcomed by the server', { sessions: this.sessions.size });
     if (message.commandReceipts) this.reconcileReceipts(epoch);
@@ -1032,7 +1042,9 @@ export class Runner {
         ...event,
         payload: secrets.redactEventPayload(event.type, event.payload),
       })) as SessionEvent[];
-    for (const frame of planEventFrames(sessionId, pending)) {
+    for (const frame of workerEventFrames(sessionId, pending)) {
+      // Keep sequenced updates on disk until a server that can store them reconnects.
+      if (frame.type === 'worker.update' && !this.workerUpdates) return;
       if (
         !(await this.waitForEventCapacity(runtime, epoch)) ||
         !this.canFlush(runtime, epoch) ||

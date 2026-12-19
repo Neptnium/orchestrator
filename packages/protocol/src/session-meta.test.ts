@@ -39,7 +39,7 @@ const EVENTS: Record<string, EventBody | null> = {
   'turn.completed error': completed('error'),
 };
 
-/** Statuses other than `provisioning` and `ready` decide the activity alone. */
+/** Baseline mapping for statuses other than `provisioning` and `ready`. */
 const BY_STATUS: Record<Exclude<SessionStatus, 'provisioning' | 'ready'>, SessionActivity> = {
   running: 'working',
   waiting_permission: 'needs_input',
@@ -70,7 +70,7 @@ const WHEN_PROVISIONING: Record<string, [SessionActivity, SessionActivity]> = {
 /** While `ready`: event → [activity when the previous one was `failed`, activity otherwise]. */
 const WHEN_READY: Record<string, [SessionActivity, SessionActivity]> = {
   none: ['failed', 'idle'],
-  'session.ready': ['failed', 'idle'],
+  'session.ready': ['idle', 'idle'],
   'user.message': ['failed', 'idle'],
   'agent.error fatal': ['failed', 'failed'],
   'agent.error non-fatal': ['failed', 'idle'],
@@ -90,11 +90,20 @@ describe('nextSessionActivity', () => {
     expect(Object.keys(WHEN_READY).sort()).toEqual(Object.keys(EVENTS).sort());
   });
 
-  it('follows the status alone outside provisioning and ready, for every previous activity and event', () => {
+  it('follows the status outside provisioning and ready unless the agent failed or is blocked', () => {
     for (const [status, expected] of Object.entries(BY_STATUS)) {
       for (const previous of SESSION_ACTIVITIES) {
         for (const event of Object.values(EVENTS)) {
-          expect(nextSessionActivity(previous, status as SessionStatus, event)).toBe(expected);
+          const fatal = event?.type === 'agent.error' && event.payload.fatal;
+          const observed =
+            status === 'running' && (fatal || previous === 'failed')
+              ? 'failed'
+              : status === 'waiting_permission' && fatal
+                ? 'failed'
+                : status === 'waiting_permission' && previous === 'blocked'
+                  ? 'blocked'
+                  : expected;
+          expect(nextSessionActivity(previous, status as SessionStatus, event)).toBe(observed);
         }
       }
     }
@@ -108,7 +117,15 @@ describe('nextSessionActivity', () => {
     (status, table) => {
       for (const [name, [afterFailed, otherwise]] of Object.entries(table)) {
         for (const previous of SESSION_ACTIVITIES) {
-          const expected = previous === 'failed' ? afterFailed : otherwise;
+          const waiting =
+            status === 'ready' &&
+            previous === 'needs_input' &&
+            ['none', 'user.message', 'agent.error non-fatal'].includes(name);
+          const expected = waiting
+            ? 'needs_input'
+            : previous === 'failed'
+              ? afterFailed
+              : otherwise;
           expect(nextSessionActivity(previous, status, EVENTS[name] ?? null), name).toBe(expected);
         }
       }

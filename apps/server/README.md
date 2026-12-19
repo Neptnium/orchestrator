@@ -21,6 +21,7 @@ through the socket proxy.
 | `src/projects/`          | Projects API, board, project stream, default branch lookup                                                                                                                                  |
 | `src/reviews/`           | Built-in review runs, review history, runner prompts and recovery                                                                                                                           |
 | `src/orchestrator/`      | Orchestrator session of a project, its agent's tools, waiting workers                                                                                                                       |
+| `src/worker-reports/`    | Worker reports, delivery scheduling, and sandbox-aware activity                                                                                                                             |
 | `src/project-settings/`  | Agents per role, what new sessions inherit, attach requirements                                                                                                                             |
 | `src/environment/`       | Project environment variables: sealed values, browser and runner routes                                                                                                                     |
 | `src/cues/`              | Cues API, running a cue in a session, stopping a command cue                                                                                                                                |

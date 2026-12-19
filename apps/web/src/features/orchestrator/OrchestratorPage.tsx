@@ -17,6 +17,7 @@ import { SessionPage } from '../session/SessionPage';
 import { clearOrchestrator, ensureOrchestrator, isNotFound, openOrchestrator } from './api';
 import { OrchestratorArchive } from './OrchestratorArchive';
 import { OrchestratorHome } from './OrchestratorHome';
+import { OrchestratorWorkers } from './OrchestratorWorkers';
 import { orchestratorHomeQuery, orchestratorKeys } from './queries';
 
 /** The orchestrator's name, as tabs and chat authors show it (a role, not the product). */
@@ -205,6 +206,7 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
                     {restart.isPending ? 'Restarting…' : 'Restart'}
                   </Button>
                 )}
+              <OrchestratorWorkers projectId={projectId} parentId={session.id} />
               <OrchestratorArchive projectId={projectId} />
               {canManage && (
                 <Button

@@ -27,6 +27,7 @@ import type { EventPayload, SessionEvent } from './events.js';
 import type { PermissionOption } from './permission.js';
 import type { SecretRedactor } from './redaction.js';
 import { SessionActivitySchema, sessionDisplayTitle, type SessionRole } from './session-meta.js';
+import { WorkerReportSchema } from './worker-reports.js';
 import { isTerminalSessionStatus, type SessionStatus, SessionStatusSchema } from './status.js';
 
 /*
@@ -194,6 +195,8 @@ export const OrchestratorWorkerSchema = z.object({
   status: SessionStatusSchema,
   /** `needs_input`: it waits for the user; `idle`: it waits for a prompt. */
   activity: SessionActivitySchema,
+  /** Latest coordination report, when available. */
+  latestWorkerReport: WorkerReportSchema.optional(),
   /** The worker's branch, or null when it has none. */
   branch: z.string().nullable(),
   /** The worker's pull request with its checks, review and merge state, or null. */
@@ -237,6 +240,9 @@ export function toOrchestratorWorker(
     archived: session.archivedAt !== null,
     createdAt: session.createdAt,
     lastActivityAt: session.lastActivityAt,
+    ...(session.latestWorkerReport === undefined
+      ? {}
+      : { latestWorkerReport: session.latestWorkerReport }),
   };
 }
 

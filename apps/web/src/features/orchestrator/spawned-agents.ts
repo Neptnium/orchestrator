@@ -88,7 +88,7 @@ export interface SpawnedRowView {
  */
 export function spawnedGlyph(info: BoardStateInfo): SpawnedGlyph {
   if (info.inProgress) return 'spinner';
-  if (info.label === BOARD_STATE_INFO.needs_input.label) return 'message';
+  if (info === BOARD_STATE_INFO.needs_input || info === BOARD_STATE_INFO.blocked) return 'message';
   switch (info.tone) {
     case 'success':
       return 'check';

@@ -10,6 +10,7 @@ export const ACTIVE_ORCHESTRATOR_ACTIVITIES: readonly SessionActivity[] = [
   'starting',
   'working',
   'needs_input',
+  'blocked',
 ];
 
 /**

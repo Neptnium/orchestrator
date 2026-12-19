@@ -12,6 +12,8 @@
  *   (`orch-pr` on the agent's `PATH`), and prints the outcome.
  * - `submit-review --file <path|->`: submits the review of a review turn
  *   (`submit_review` on the agent's `PATH`, see `submit-review.ts`).
+ * - `report <state> [--note <text>] [--pr <url>]`: records worker progress
+ *   (`orch-report` on the agent's `PATH`).
  * - `artifact [--] <path>`: saves a workspace file as a session artifact
  *   (`orch-artifact` on the agent's `PATH`).
  *
@@ -201,6 +203,9 @@ switch (tool) {
   case 'submit-review':
     exitCode = await submitReview(rest);
     break;
+  case 'report':
+    exitCode = await (await import('./report.js')).runWorkerReport(rest);
+    break;
   case 'artifact':
     exitCode = await saveArtifact(rest);
     break;
@@ -209,7 +214,7 @@ switch (tool) {
     break;
   default:
     process.stderr.write(
-      `Usage: tools.mjs git-credential|pr|submit-review|artifact|${WORKER_COMMAND_NAME} …\n`,
+      `Usage: tools.mjs git-credential|pr|submit-review|report|artifact|${WORKER_COMMAND_NAME} …\n`,
     );
     exitCode = TOOL_EXIT_USAGE;
 }
