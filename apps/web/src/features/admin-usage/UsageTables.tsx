@@ -174,22 +174,27 @@ export function UsageTableView({
       className: 'min-w-40',
       cell: (row) => <ShareCell value={totalTokens(row)} total={total} />,
     },
-    {
-      key: 'input',
-      header: 'Input',
-      sort: 'input',
-      align: 'right',
-      className: 'mobile:hidden',
-      cell: (row) => formatTokens(row.inputTokens),
-    },
-    {
-      key: 'output',
-      header: 'Output',
-      sort: 'output',
-      align: 'right',
-      className: 'mobile:hidden',
-      cell: (row) => formatTokens(row.outputTokens),
-    },
+    // The accounts table shows plan meters instead of the input and output split.
+    ...(table === 'accounts'
+      ? []
+      : [
+          {
+            key: 'input',
+            header: 'Input',
+            sort: 'input' as const,
+            align: 'right' as const,
+            className: 'mobile:hidden',
+            cell: (row: TableRow) => formatTokens(row.inputTokens),
+          },
+          {
+            key: 'output',
+            header: 'Output',
+            sort: 'output' as const,
+            align: 'right' as const,
+            className: 'mobile:hidden',
+            cell: (row: TableRow) => formatTokens(row.outputTokens),
+          },
+        ]),
     ...(table === 'accounts' || table === 'models'
       ? [
           {
@@ -484,8 +489,9 @@ function LimitCell({
         ) : (
           <>
             <span
+              title={`${String(Math.round(use.percent))}% of ${limitText(use)}`}
               className={cx(
-                'text-meta whitespace-nowrap',
+                'clip text-meta',
                 tone === 'red' ? 'text-red' : tone === 'orange' ? 'text-orange' : 'text-ink-2',
               )}
             >

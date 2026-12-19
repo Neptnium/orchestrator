@@ -193,7 +193,12 @@ export function LimitsEditor({
             Cancel
           </Button>
         )}
-        <Button type="submit" disabled={save.isPending} className="mobile:min-h-10">
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={save.isPending}
+          className="mobile:min-h-10"
+        >
           Save limits
         </Button>
       </div>

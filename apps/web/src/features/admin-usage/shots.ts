@@ -19,7 +19,13 @@ export default [
         route: BUDGETS_SETTINGS_PAGE_PATH,
         mock: owner,
         waitFor: loaded,
-        fullPage: true,
+      },
+      {
+        name: 'admin-usage-limits',
+        route: BUDGETS_SETTINGS_PAGE_PATH,
+        mock: owner,
+        waitFor: loaded,
+        hover: 'role=button[name="Edit limits of Team API key"] >> nth=-1',
       },
       {
         name: 'admin-usage-accounts',
@@ -28,6 +34,7 @@ export default [
         waitFor: loaded,
         clicks: [tab('Agent accounts')],
         waitForAfter: '[data-usage-plan]',
+        hover: '#usage-breakdown-table tbody tr:last-child',
       },
       {
         name: 'admin-usage-drill-down',
@@ -35,7 +42,8 @@ export default [
         mock: owner,
         waitFor: loaded,
         clicks: ['role=button[name="Alex Moreau"]'],
-        waitForAfter: 'role=tab[name="Projects"][aria-selected="true"]',
+        waitForAfter: 'role=tab[name="Projects"][selected=true]',
+        hover: '#usage-breakdown-table tbody tr:last-child',
       },
       {
         name: 'admin-usage-limit-dialog',
@@ -51,6 +59,7 @@ export default [
         mock: { ...owner, usageInsights: 'long' },
         waitFor: loaded,
         clicks: [tab('Models')],
+        hover: '#usage-breakdown-table tbody tr:last-child',
       },
       {
         name: 'admin-usage-empty',
