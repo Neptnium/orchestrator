@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import {
   MAX_WORKSPACE_ERROR_MESSAGE_LENGTH,
+  MAX_WORKSPACE_PATCH_BYTES,
   MAX_WORKSPACE_REQUESTS_IN_FLIGHT,
   WORKSPACE_RPC_TIMEOUT_MS,
   type WorkspaceRequestMessage,
@@ -39,6 +40,11 @@ function redact(request: WorkspaceRequest, result: WorkspaceRpcResult): Workspac
   }
   const { response } = result;
   if (response.op !== request.op) return internal;
+  if (
+    'repository' in response &&
+    (!('repository' in request) || response.repository !== request.repository)
+  )
+    return internal;
   if ('path' in response && (!('path' in request) || response.path !== request.path))
     return internal;
 
@@ -74,6 +80,41 @@ function redact(request: WorkspaceRequest, result: WorkspaceRpcResult): Workspac
             },
           ),
         },
+      };
+    }
+    case 'review_commits':
+      return {
+        status: 'ok',
+        response: {
+          ...response,
+          commits: response.commits.map((commit) => ({
+            ...commit,
+            subject: secrets.redact(commit.subject).slice(0, 512),
+          })),
+        },
+      };
+    case 'review_changes':
+      return {
+        status: 'ok',
+        response: {
+          ...response,
+          files: response.files.filter(
+            ({ path, previousPath }) =>
+              secrets.redact(path) === path &&
+              (previousPath === null || secrets.redact(previousPath) === previousPath),
+          ),
+        },
+      };
+    case 'review_patch': {
+      if (response.patch === null) return result;
+      if (Buffer.byteLength(response.patch) > MAX_WORKSPACE_PATCH_BYTES) return internal;
+      const patch = secrets.redact(response.patch);
+      return {
+        status: 'ok',
+        response:
+          Buffer.byteLength(patch) > MAX_WORKSPACE_PATCH_BYTES
+            ? { ...response, kind: 'too_large', patch: null }
+            : { ...response, patch },
       };
     }
     case 'git_summary':

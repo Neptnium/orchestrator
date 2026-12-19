@@ -1338,6 +1338,16 @@ export interface UserPinsTable {
   position: number | null;
 }
 
+/** Viewed patch identities keyed by session, user, repository and file path. */
+export interface FileReviewStateTable {
+  session_id: string;
+  user_id: string;
+  repository: string;
+  path: string;
+  path_digest: Buffer;
+  identity: string;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
   user_pins: UserPinsTable;
@@ -1348,6 +1358,7 @@ export interface Database extends NotificationTables {
     key_id: string;
   };
   data_exports: DataExportsTable;
+  file_review_state: FileReviewStateTable;
   data_export_chunks: DataExportChunksTable;
   lifecycle_resource_deletions: LifecycleResourceDeletionsTable;
   session_attachments: SessionAttachmentsTable;

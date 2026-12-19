@@ -359,6 +359,140 @@ export const WorkspaceFileQuerySchema = z.object({
 /** Query of `GET /api/sessions/:id/workspace/file`. */
 export type WorkspaceFileQuery = z.input<typeof WorkspaceFileQuerySchema>;
 
+/** Maximum number of files returned by a workspace review. */
+export const MAX_WORKSPACE_REVIEW_FILES = 150;
+
+/** Maximum number of commits returned by a workspace review. */
+export const MAX_WORKSPACE_REVIEW_COMMITS = 100;
+
+/** Maximum UTF-8 bytes returned for a single unified patch. */
+export const MAX_WORKSPACE_PATCH_BYTES = 128 * 1024;
+
+/** A full Git object id for SHA-1 or SHA-256 repositories. */
+const gitObjectId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+
+/** Opaque identity of a workspace patch or working tree. */
+const reviewIdentity = z.string().regex(/^[a-f0-9]{64}$/);
+
+/** Stable repository selector. Legacy single-repository sessions use the workspace root. */
+export const WorkspaceReviewRepositoryIdSchema = z.union([IdSchema, z.literal('root')]);
+
+/** Repository options for the workspace review picker. */
+export const WorkspaceReviewRepositoriesSchema = z.array(
+  z.object({ id: WorkspaceReviewRepositoryIdSchema, name: z.string() }),
+);
+
+/** Selects the base and tip of a workspace comparison. */
+export const WorkspaceReviewScopeSchema = z.discriminatedUnion('scope', [
+  z.object({ scope: z.literal('uncommitted') }),
+  z.object({ scope: z.literal('branch') }),
+  z.object({ scope: z.literal('commit'), commit: gitObjectId }),
+  z.object({ scope: z.literal('range'), from: gitObjectId, to: gitObjectId }),
+]);
+
+/** A workspace comparison, including immutable Git endpoints for historical scopes. */
+export type WorkspaceReviewScope = z.infer<typeof WorkspaceReviewScopeSchema>;
+
+/** The checked-out revision and fingerprint of its pending changes. */
+export const WorkspaceSnapshotSchema = z.object({
+  head: gitObjectId.nullable(),
+  workingTree: reviewIdentity,
+});
+
+/** Snapshot identity shared by review responses. */
+export type WorkspaceSnapshot = z.infer<typeof WorkspaceSnapshotSchema>;
+
+/** Query for listing commits in a repository. */
+export const WorkspaceCommitsQuerySchema = z.object({
+  repository: WorkspaceReviewRepositoryIdSchema,
+});
+
+/** Query for listing a repository's changed files in one scope. */
+export const WorkspaceChangesQuerySchema = z.intersection(
+  WorkspaceCommitsQuerySchema,
+  WorkspaceReviewScopeSchema,
+);
+
+/** Query for reading one changed file's unified patch. */
+export const WorkspacePatchQuerySchema = z.intersection(
+  WorkspaceChangesQuerySchema,
+  z.object({ path: WorkspaceEntryPathSchema }),
+);
+
+/** Query for addressing a viewed marker in a repository. */
+export const WorkspaceViewedQuerySchema = WorkspaceCommitsQuerySchema.extend({
+  path: WorkspaceEntryPathSchema,
+});
+
+/** Request body for marking a reviewed version of a file. */
+export const WorkspaceViewedMarkSchema = z.object({ identity: reviewIdentity });
+
+const reviewRepositoryShape = {
+  repository: WorkspaceReviewRepositoryIdSchema,
+};
+
+const reviewTargetShape = {
+  ...reviewRepositoryShape,
+  directory: z.union([z.literal(''), WorkspaceEntryNameSchema]),
+  baseBranch: z.string().min(1).max(1024).nullable(),
+};
+
+const reviewResponseShape = { ...reviewRepositoryShape, snapshot: WorkspaceSnapshotSchema };
+
+const commitsShape = {
+  ...reviewResponseShape,
+  commits: z
+    .array(z.object({ sha: gitObjectId, subject: z.string().max(512) }))
+    .max(MAX_WORKSPACE_REVIEW_COMMITS),
+  truncated: z.boolean(),
+};
+
+/** Commit history between the repository base and HEAD. */
+export const WorkspaceCommitsSchema = z.object(commitsShape);
+
+const changeShape = {
+  path: WorkspaceEntryPathSchema,
+  previousPath: WorkspaceEntryPathSchema.nullable(),
+  status: z.enum(['added', 'modified', 'deleted', 'renamed', 'copied', 'type_changed']),
+  additions: z.int().nonnegative().nullable(),
+  deletions: z.int().nonnegative().nullable(),
+  identity: reviewIdentity,
+};
+
+const changesShape = {
+  ...reviewResponseShape,
+  files: z.array(z.object(changeShape)).max(MAX_WORKSPACE_REVIEW_FILES),
+  truncated: z.boolean(),
+};
+
+/** Changed files in a scope with the requesting user's viewed marks. */
+export const WorkspaceChangesSchema = z.object({
+  ...changesShape,
+  files: z.array(z.object({ ...changeShape, viewed: z.boolean() })).max(MAX_WORKSPACE_REVIEW_FILES),
+});
+
+const patchShape = {
+  ...reviewResponseShape,
+  path: WorkspaceEntryPathSchema,
+  identity: reviewIdentity,
+  kind: z.enum(['text', 'binary', 'too_large']),
+  patch: z.string().max(MAX_WORKSPACE_PATCH_BYTES).nullable(),
+};
+
+/** Unified patch for a file, or metadata when a patch cannot be displayed. */
+export const WorkspacePatchSchema = z
+  .object(patchShape)
+  .refine(
+    ({ kind, patch }) => (kind === 'text') === (patch !== null),
+    'Only text patches carry content',
+  );
+
+/** A review listing with user-specific viewed state. */
+export type WorkspaceChanges = z.infer<typeof WorkspaceChangesSchema>;
+
+/** A file patch and the snapshot it belongs to. */
+export type WorkspacePatch = z.infer<typeof WorkspacePatchSchema>;
+
 /**
  * Schema of a workspace request, the `request` of a `workspace.request`
  * server message.
@@ -375,6 +509,18 @@ export const WorkspaceRequestSchema = z.discriminatedUnion('op', [
     maxBytes: z.int().min(1).max(MAX_WORKSPACE_READ_BYTES),
   }),
   z.object({ op: z.literal('git_summary') }),
+  z.object({ op: z.literal('review_commits'), ...reviewTargetShape }),
+  z.object({
+    op: z.literal('review_changes'),
+    ...reviewTargetShape,
+    comparison: WorkspaceReviewScopeSchema,
+  }),
+  z.object({
+    op: z.literal('review_patch'),
+    ...reviewTargetShape,
+    comparison: WorkspaceReviewScopeSchema,
+    path: WorkspaceEntryPathSchema,
+  }),
 ]);
 
 /** A workspace request. */
@@ -392,6 +538,9 @@ export const WorkspaceResponseSchema = z.discriminatedUnion('op', [
   z
     .object({ op: z.literal('git_summary'), ...gitSummaryShape })
     .refine(consistentSummary, 'changedFiles must be the sum of changes'),
+  z.object({ op: z.literal('review_commits'), ...commitsShape }),
+  z.object({ op: z.literal('review_changes'), ...changesShape }),
+  WorkspacePatchSchema.safeExtend({ op: z.literal('review_patch') }),
 ]);
 
 /** A successful workspace response. */

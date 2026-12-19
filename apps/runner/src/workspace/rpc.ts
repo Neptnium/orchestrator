@@ -1,5 +1,13 @@
 import { constants, type Dirent, type Stats } from 'node:fs';
-import { type FileHandle, open, opendir, lstat, readlink, realpath } from 'node:fs/promises';
+import {
+  type FileHandle,
+  open,
+  opendir,
+  lstat,
+  readFile,
+  readlink,
+  realpath,
+} from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import {
   isWorkspacePath,
@@ -14,6 +22,7 @@ import {
 import { secrets } from '../secrets.js';
 import { workspaceRoot } from '../session/workspace.js';
 import { inspectGit, type GitMarks } from './git.js';
+import { reviewWorkspace } from './diff.js';
 
 const REQUEST_DEADLINE_MS = 5_000;
 const GIT_MARKS_DEADLINE_MS = 2_000;
@@ -122,6 +131,73 @@ async function canonicalEntry(
     pending.unshift(...target.split('/'));
   }
   return resolved.join('/');
+}
+
+async function openReviewEntry(
+  cwd: string,
+  path: string,
+  signal: AbortSignal,
+): Promise<FileHandle | Buffer | null> {
+  const parentPath = dirname(path);
+  const parent = await openUnder(cwd, parentPath === '.' ? '' : parentPath, DIRECTORY, signal);
+  try {
+    const directory = descriptorPath(parent, join(cwd, parentPath));
+    const file = join(directory, basename(path));
+    const type = await lstat(file);
+    if (!type.isFile() && !type.isSymbolicLink()) return null;
+    try {
+      return await open(file, LEAF);
+    } catch (error) {
+      // macOS and Linux report different errors for O_NOFOLLOW on a symlink.
+      if (!['ELOOP', 'EMLINK'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      return await readlink(file, { encoding: 'buffer' });
+    }
+  } finally {
+    await parent.close();
+  }
+}
+
+async function reviewGitDir(cwd: string, root: string, volume: string): Promise<string> {
+  const marker = join(cwd, '.git');
+  const metadata = await lstat(marker);
+  if (metadata.isDirectory()) {
+    const redirects = await lstat(join(marker, 'commondir')).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    });
+    if (redirects === null) return '.git';
+  }
+  // Shared checkouts live under .sessions and point back to a checkout in the volume.
+  if (
+    metadata.isFile() &&
+    metadata.size <= 4096 &&
+    root.startsWith(join(volume, '.sessions') + '/')
+  ) {
+    const line = /^gitdir: (.*)\n?$/.exec(await readFile(marker, 'utf8'));
+    if (line?.[1] !== undefined && isAbsolute(line[1])) {
+      const target = await realpath(line[1]);
+      const parts = relative(volume, target).split('/');
+      if (
+        target === line[1] &&
+        parts.length === 4 &&
+        allowedSegment(parts[0] ?? '') &&
+        parts[1] === '.git' &&
+        parts[2] === 'worktrees' &&
+        allowedSegment(parts[3] ?? '')
+      ) {
+        const [backLink, commonDir] = await Promise.all([
+          readFile(join(target, 'gitdir'), 'utf8'),
+          readFile(join(target, 'commondir'), 'utf8'),
+        ]);
+        if (backLink.trimEnd() === join(root, '.git') && commonDir.trimEnd() === '../..')
+          return target;
+      }
+    }
+  }
+  throw new WorkspaceError(
+    'outside_workspace',
+    'Repository metadata leads outside the readable workspace',
+  );
 }
 
 function entryType(entry: Dirent | Stats): WorkspaceEntry['type'] {
@@ -320,6 +396,42 @@ export async function workspaceRpc(
             upstream: summary.upstream === null ? null : secrets.redact(summary.upstream),
           },
         };
+      }
+      if ('repository' in request) {
+        if (request.directory !== '' && !allowedSegment(request.directory)) {
+          throw new WorkspaceError('outside_workspace', 'Invalid workspace repository');
+        }
+        const checkout =
+          request.directory === ''
+            ? workspace
+            : await openUnder(cwd, request.directory, DIRECTORY, signal);
+        try {
+          const checkoutRoot = join(root, request.directory);
+          const checkoutCwd = descriptorPath(checkout, checkoutRoot);
+          const gitDir = await reviewGitDir(checkoutCwd, checkoutRoot, join(dataRoot, 'workspace'));
+          if (request.op === 'review_patch') {
+            if (request.path === '' || !request.path.split('/').every(allowedSegment)) {
+              throw new WorkspaceError('outside_workspace', 'Invalid workspace file path');
+            }
+            // Deleted and historical files can be absent, but an existing symbolic
+            // link must pass the same containment checks as a file preview.
+            await canonicalEntry(checkoutRoot, checkoutCwd, request.path, signal).catch(
+              (error: unknown) => {
+                if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''))
+                  throw error;
+              },
+            );
+          }
+          return await reviewWorkspace(
+            checkoutCwd,
+            gitDir,
+            (path) => openReviewEntry(checkoutCwd, path, signal),
+            request,
+            signal,
+          );
+        } finally {
+          if (checkout !== workspace) await checkout.close();
+        }
       }
       const path = await canonicalEntry(root, cwd, request.path, signal);
       const type = path === '' ? await workspace.stat() : await lstat(join(cwd, path));

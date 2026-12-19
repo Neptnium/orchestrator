@@ -475,6 +475,9 @@ export const WorkspaceApiErrorSchema = ApiErrorSchema.extend({ code: WorkspaceEr
 /** Error body of a workspace route. */
 export type WorkspaceApiError = z.infer<typeof WorkspaceApiErrorSchema>;
 
+/** Result of changing the signed-in user's workspace viewed mark. */
+export const WorkspaceViewedResultSchema = z.object({ viewed: z.boolean() });
+
 /**
  * Schema of the error body of the runner's attachment download route
  * (`runnerAttachmentPath`): the usual API error, plus the download error

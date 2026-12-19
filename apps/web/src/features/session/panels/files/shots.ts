@@ -31,10 +31,46 @@ function fileRow(name: string): string {
   return `[role="treeitem"][aria-label="${name}"]`;
 }
 
+const changesTab = 'button[role="tab"]:text-is("Changes")';
+const openPatch = 'button[aria-label="Diff for src/dispatch.ts"]';
+/**
+ * Builds the review and stale screenshots for one viewport.
+ * @param mobile - Whether to open the panel sheet before selecting Changes.
+ * @returns The shots for the selected layout.
+ */
+function changesShots(mobile: boolean) {
+  const prefix = mobile ? 'mobile' : 'worker';
+  const base = {
+    route: fixtureSessionPath('sleigh-bus'),
+    viewports: [mobile ? 'mobile' : 'desktop'],
+    fullPage: false,
+    storage: filesPanel('sleigh-bus'),
+    clicks: [
+      ...(mobile ? ['button[aria-label="Show the session panel"]'] : []),
+      changesTab,
+      openPatch,
+    ],
+  } as const;
+  return [
+    {
+      ...base,
+      name: `${prefix}-changes`,
+      waitForAfter: '[aria-label="Unified diff for src/dispatch.ts"]',
+    },
+    {
+      ...base,
+      name: `${prefix}-changes-stale`,
+      mock: { workspaceReviewStale: true },
+      waitForAfter: 'text=Workspace changed',
+    },
+  ];
+}
+
 export default [
   {
     order: 60,
     shots: [
+      ...changesShots(false),
       // Files tab (desktop): the tree as in the mockup, previews, long names, empty and error states.
       {
         name: 'worker-files',
@@ -124,6 +160,7 @@ export default [
   {
     order: 100,
     shots: [
+      ...changesShots(true),
       {
         name: 'mobile-files',
         mockup: 'V2MobilePanel.html',

@@ -32,6 +32,7 @@ through the socket proxy.
 | `src/streams/`           | Shared admission leases and idle authorization for user streams                                                                                                                             |
 | `src/usage/`             | Usage projection, authenticated account usage API, tokens of each model gateway request                                                                                                     |
 | `src/sandboxes/`         | Sandbox lifecycle: provisioning and stop jobs, crash monitor, runner tokens (scopes, generations)                                                                                           |
+| `src/workspace-review/`  | Per-user viewed identities for session workspace patches                                                                                                                                    |
 | `src/runner-gateway/`    | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget, agent host tool mailbox                                                                                              |
 | `src/browser/`           | Live browser: command route, viewer WebSocket, relay of frames                                                                                                                              |
 | `src/preview/`           | Dev-server preview listener, session grants and bounded HTTP/WebSocket relay                                                                                                                |

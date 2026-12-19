@@ -3382,6 +3382,36 @@ out of a listing an entry whose name holds a known secret value, answers
 `not_found` for a request whose path holds one, and replaces known secret
 values in `content` and messages, like any frame.
 
+## Workspace review
+
+Under `/api/sessions/:id/workspace`, `GET repositories` lists the session's
+frozen repository ids and labels. Legacy sessions use `root`. The
+`commits`, `changes` and `patch` GET requests require `repository`, and the
+last two take a comparison selected by `scope`:
+
+| Scope         | Additional parameters | Comparison                                                        |
+| ------------- | --------------------- | ----------------------------------------------------------------- |
+| `uncommitted` |                       | HEAD to the working tree, including indexed and untracked changes |
+| `branch`      |                       | Merge base with the repository's base branch to the working tree  |
+| `commit`      | `commit`              | First parent to the selected commit                               |
+| `range`       | `from`, `to`          | The two selected commits                                          |
+
+Commit parameters are full object ids reachable from the repository's HEAD.
+The runner uses local history and never fetches for review. The branch base
+comes from the checkout's configured default, or its local remote-default
+ref for automatically selected branches. The runner answers over the
+existing workspace RPC with `review_commits`, `review_changes` and
+`review_patch`. Every successful review reply carries the repository id,
+HEAD and a fingerprint of its pending changes. History and file lists are
+bounded and report truncation. Patches contain unified text up to 128 KiB,
+or a `binary` or `too_large` reason with no patch text.
+
+`PUT viewed?repository=…&path=…` stores the caller's reviewed patch identity
+from the body (`{ "identity": "…" }`). `DELETE viewed?repository=…&path=…`
+removes it. Each returns `{ "viewed": true | false }`. The changed-file
+response sets `viewed` only if the stored version matches the current diff
+identity. These private review preferences use workspace read access.
+
 ## Usage meters
 
 `usage.updated` carries the account's usage as the driver reports it

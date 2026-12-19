@@ -1,5 +1,11 @@
 import {
   WorkspaceApiErrorSchema,
+  WorkspaceChangesSchema,
+  WorkspaceCommitsSchema,
+  WorkspacePatchSchema,
+  WorkspaceReviewRepositoriesSchema,
+  WorkspaceViewedResultSchema,
+  type WorkspaceReviewScope,
   WorkspaceFileSchema,
   WorkspaceGitSummarySchema,
   WorkspaceListingSchema,
@@ -71,7 +77,7 @@ async function inLane<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
  */
 function workspaceRoute(
   sessionId: string,
-  route: 'tree' | 'file' | 'git',
+  route: 'tree' | 'file' | 'git' | 'repositories' | 'commits' | 'changes' | 'patch' | 'viewed',
   query?: Record<string, string>,
 ): string {
   const path = `/api/sessions/${encodeURIComponent(sessionId)}/workspace/${route}`;
@@ -136,4 +142,95 @@ export function workspaceErrorCode(error: unknown): WorkspaceErrorCode | null {
   if (!(error instanceof ApiRequestError)) return null;
   const parsed = WorkspaceApiErrorSchema.safeParse(error.body);
   return parsed.success ? parsed.data.code : null;
+}
+
+/**
+ * Lists the repositories available for the session's workspace review.
+ * @param sessionId - Session id.
+ * @returns The repository choices.
+ */
+export function fetchReviewRepositories(sessionId: string) {
+  return apiJson(
+    'GET',
+    workspaceRoute(sessionId, 'repositories'),
+    WorkspaceReviewRepositoriesSchema,
+  );
+}
+
+/**
+ * Lists the local commits on a repository branch since its base.
+ * @param sessionId - Session id.
+ * @param repository - Repository selector.
+ * @returns The commit choices.
+ */
+export function fetchReviewCommits(sessionId: string, repository: string) {
+  return inLane(sessionId, () =>
+    apiJson('GET', workspaceRoute(sessionId, 'commits', { repository }), WorkspaceCommitsSchema),
+  );
+}
+
+/**
+ * Lists files in a repository comparison.
+ * @param sessionId - Session id.
+ * @param repository - Repository selector.
+ * @param scope - Comparison parameters.
+ * @returns The files and their viewed state.
+ */
+export function fetchReviewChanges(
+  sessionId: string,
+  repository: string,
+  scope: WorkspaceReviewScope,
+) {
+  return inLane(sessionId, () =>
+    apiJson(
+      'GET',
+      workspaceRoute(sessionId, 'changes', { repository, ...scope }),
+      WorkspaceChangesSchema,
+    ),
+  );
+}
+
+/**
+ * Reads one file's patch.
+ * @param sessionId - Session id.
+ * @param repository - Repository selector.
+ * @param scope - Comparison parameters.
+ * @param path - Changed file path.
+ * @returns The patch or its unavailability reason.
+ */
+export function fetchReviewPatch(
+  sessionId: string,
+  repository: string,
+  scope: WorkspaceReviewScope,
+  path: string,
+) {
+  return inLane(sessionId, () =>
+    apiJson(
+      'GET',
+      workspaceRoute(sessionId, 'patch', { repository, ...scope, path }),
+      WorkspacePatchSchema,
+    ),
+  );
+}
+
+/**
+ * Changes the caller's viewed state for one version of a file.
+ * @param sessionId - Session id.
+ * @param repository - Repository selector.
+ * @param path - Changed file path.
+ * @param identity - Reviewed patch identity, or null to unmark the file.
+ * @returns The new viewed state.
+ */
+export function saveReviewViewed(
+  sessionId: string,
+  repository: string,
+  path: string,
+  identity: string | null,
+) {
+  return apiJson(
+    identity === null ? 'DELETE' : 'PUT',
+    workspaceRoute(sessionId, 'viewed', { repository, path }),
+    WorkspaceViewedResultSchema,
+    identity === null ? undefined : { identity },
+  );
 }
