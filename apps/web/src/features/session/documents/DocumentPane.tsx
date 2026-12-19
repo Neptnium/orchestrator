@@ -49,7 +49,7 @@ export function DocumentPane({ sessionId, session, doc }: DocumentPaneProps) {
   if (doc.kind === 'file') {
     view = <FileDocument key={key} sessionId={sessionId} session={session} doc={doc} />;
   } else if (doc.kind === 'diff') {
-    view = <ChangesDocument sessionId={sessionId} path={doc.path} />;
+    view = <ChangesDocument key={key} sessionId={sessionId} path={doc.path} />;
   } else if (doc.kind === 'pull') {
     view = (
       <PullRequestDocumentView

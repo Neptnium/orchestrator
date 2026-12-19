@@ -2,6 +2,7 @@ import type {
   ReviewThread,
   ReviewThreads,
   WorkspaceChanges,
+  WorkspacePath,
   WorkspaceReviewScope,
   WorkspaceSnapshot,
 } from '@app/protocol';
@@ -24,7 +25,7 @@ import {
   saveReviewViewed,
 } from './api';
 import { DiffReviewPatch } from './DiffReviewPatch';
-import { useFilesView } from './files-view';
+import { useFilesView, type FilesViewState } from './files-view';
 import { reviewComparisonKey } from './diff-lines';
 import { OutdatedReviewThreads, type ReviewSendTarget } from './ReviewThreadCard';
 import { SendReviewThreadDialog } from './SendReviewThreadDialog';
@@ -32,7 +33,19 @@ import { PanelMessage } from './PanelMessage';
 import { retryWorkspaceRequest, workspaceKeys } from './queries';
 
 type Change = WorkspaceChanges['files'][number];
-type ReviewProps = { sessionId: string; readable: boolean; filter: string };
+/**
+ * A diff document's own target (`documents/`): the file to open, or null for
+ * every change. Absent in the Files panel, which follows the sidebar's
+ * "Open in review diff" target instead.
+ */
+type DocumentTarget = { path: WorkspacePath } | null;
+type ReviewProps = {
+  sessionId: string;
+  readable: boolean;
+  filter: string;
+  /** See {@link DocumentTarget}; memoized by the caller. */
+  target?: DocumentTarget;
+};
 const statusLabels = {
   added: ['A', 'Added', 'text-green'],
   modified: ['M', 'Modified', 'text-orange'],
@@ -60,6 +73,7 @@ function ReviewScope({
   repository,
   readable,
   filter,
+  target,
   panel,
   viewerId,
   onChanged,
@@ -70,7 +84,10 @@ function ReviewScope({
   onChanged: () => void;
 }) {
   const client = useQueryClient();
-  const [{ reviewTarget }] = useFilesView(sessionId);
+  const [{ reviewTarget: sidebarTarget }] = useFilesView(sessionId);
+  // A document follows its own target only, never the sidebar's.
+  const reviewTarget: FilesViewState['reviewTarget'] =
+    target === undefined ? sidebarTarget : target;
   const [scope, setScope] = useState<WorkspaceReviewScope>(
     reviewTarget?.scope ?? { scope: 'uncommitted' },
   );
@@ -93,14 +110,6 @@ function ReviewScope({
     }
   }
   const listRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (reviewTarget === null) return;
-    const sections = listRef.current?.querySelectorAll<HTMLElement>('[data-diff-path]') ?? [];
-    for (const section of sections) {
-      if (section.dataset['diffPath'] === reviewTarget.path)
-        section.scrollIntoView({ block: 'start' });
-    }
-  }, [reviewTarget, open]);
   const picker = useRef<HTMLButtonElement | null>(null);
   const scopeGeneration = useRef(0);
   // A comparison switched by a target makes a refresh still in flight stale.
@@ -173,6 +182,18 @@ function ReviewScope({
   });
   const displayed =
     latest.data !== undefined && shown !== undefined && !stale ? latest.data : shown;
+  // Brings the target's row into view once it is drawn (a cold deep link
+  // draws it when the changes load), once per target.
+  const scrolledFor = useRef<FilesViewState['reviewTarget']>(null);
+  useEffect(() => {
+    if (reviewTarget === null || scrolledFor.current === reviewTarget) return;
+    const sections = listRef.current?.querySelectorAll<HTMLElement>('[data-diff-path]') ?? [];
+    for (const section of sections) {
+      if (section.dataset['diffPath'] !== reviewTarget.path) continue;
+      section.scrollIntoView({ block: 'start' });
+      scrolledFor.current = reviewTarget;
+    }
+  }, [reviewTarget, open, displayed]);
   const normalized = filter.trim().toLowerCase();
   const files = displayed?.files.filter(
     (file) =>
@@ -494,7 +515,7 @@ function ReviewScope({
  * @param props - Session, workspace readability and file filter.
  * @returns The Changes view.
  */
-export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
+export function ChangesView({ sessionId, readable, filter, target }: ReviewProps) {
   const [selected, setSelected] = useState<string>();
   const client = useQueryClient();
   const viewer = useQuery(meQuery());
@@ -567,6 +588,7 @@ export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
         repository={repository}
         readable={readable}
         filter={filter}
+        {...(target === undefined ? {} : { target })}
         panel={discussion.data}
         viewerId={viewer.data?.id}
         onChanged={() => {

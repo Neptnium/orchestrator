@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderApp, waitFor } from '../../../../test/app';
 import { cleanup, click } from '../../../../test/dom';
 import { workerBySlug } from '../../../../test/fixtures/v2';
+import { fixtureSessionPath } from '../../../../test/fixtures/v2/shared/sessions';
 import { resetOpenDocuments } from '../documents/open-documents';
 
 afterEach(() => {
@@ -55,6 +56,22 @@ function documentRegion(name: string): Promise<HTMLElement> {
 }
 
 describe('files changed card (QA3)', () => {
+  /** File sections asked to scroll into view; jsdom has no scrollIntoView of its own. */
+  let scrolled: string[] = [];
+  beforeEach(() => {
+    scrolled = [];
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: HTMLElement) {
+        const path = this.dataset['diffPath'];
+        if (path !== undefined) scrolled.push(path);
+      },
+    });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  });
+
   it('opens the turn diff in the center pane, and Back returns to the conversation', async () => {
     const { router } = await renderApp({ route });
     const card = await filesCard();
@@ -95,5 +112,26 @@ describe('files changed card (QA3)', () => {
       ),
     );
     await waitFor(() => router.state.location.pathname === route);
+  });
+
+  it('keeps each diff document to its own target, apart from the Files sidebar', async () => {
+    const sleigh = fixtureSessionPath('sleigh-bus');
+    const { router } = await renderApp({ route: `${sleigh}/changes/src/dispatch.ts` });
+    await waitFor(() =>
+      document.querySelector('[role="region"][aria-label="Unified diff for src/dispatch.ts"]'),
+    );
+    // Every change: no file carried over from the previous document.
+    await router.navigate({ to: `${sleigh}/changes` });
+    const pane = await documentRegion('Changes');
+    await waitFor(() => pane.querySelector('button[aria-label^="Diff for src/dispatch.ts"]'));
+    expect(pane.querySelector('[role="region"][aria-label^="Unified diff for"]')).toBeNull();
+    // The Files sidebar was not pointed at the file.
+    localStorage.setItem('shell.sidePanelTab', '"files"');
+    expect(document.querySelector('aside [aria-label^="Unified diff for"]')).toBeNull();
+  });
+
+  it('scrolls a deep-linked file into view once the changes load', async () => {
+    await renderApp({ route: `${fixtureSessionPath('sleigh-bus')}/changes/src/dispatch.ts` });
+    await waitFor(() => scrolled.includes('src/dispatch.ts'));
   });
 });

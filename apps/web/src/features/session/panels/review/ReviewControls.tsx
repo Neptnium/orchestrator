@@ -98,7 +98,9 @@ function ReviewerRow({ sessionId, reviewer }: ReviewerRowProps) {
       </div>
       {unavailable !== null && (
         <p className="m-0 pb-2 text-secondary text-ink-3">
-          {`${unavailable.driver} is not connected, so the default reviewer is ${unavailable.instead}.`}
+          {unavailable.instead === null
+            ? `${unavailable.driver} is not connected and no other default reviewer can run: connect it in Settings, Agent accounts, or pick another reviewer.`
+            : `${unavailable.driver} is not connected, so the default reviewer is ${unavailable.instead}.`}
           {unavailable.reason !== null && ` ${unavailable.reason.replace(/\.$/, '')}.`}
         </p>
       )}
@@ -314,6 +316,13 @@ function TriggerRow({
         ? null
         : REVIEW_ERROR_MESSAGES[archivable.code];
   const failed = [trigger, cancel, archive].find((mutation) => mutation.isError);
+  // The default reviewer cannot run when its driver is offline with no runnable fallback.
+  const shown = reviewerChoices(reviewer, drivers);
+  const picked = shown.find((entry) => entry.key === agentKey) ?? shown[0];
+  const blocked =
+    picked.unavailable !== null && picked.unavailable.instead === null
+      ? picked.unavailable.driver
+      : null;
   const request = (rerun: boolean): void => {
     const choice = reviewerChoices(reviewer, drivers).find((entry) => entry.key === agentKey);
     trigger.mutate(
@@ -346,7 +355,13 @@ function TriggerRow({
           <FieldButton
             icon="cue"
             busy={trigger.isPending}
-            disabledReason={action.refusal === null ? null : REVIEW_ERROR_MESSAGES[action.refusal]}
+            disabledReason={
+              action.refusal !== null
+                ? REVIEW_ERROR_MESSAGES[action.refusal]
+                : blocked !== null
+                  ? `${blocked} is not connected. Pick another reviewer.`
+                  : null
+            }
             onClick={() => {
               request(action.rerun);
             }}

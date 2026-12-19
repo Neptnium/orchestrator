@@ -1,8 +1,7 @@
 import type { WorkspacePath } from '@app/protocol';
-import { useEffect } from 'react';
+import { useMemo } from 'react';
 import { useSessionAccess } from '../../../../lib/session-access';
 import { ChangesView } from './ChangesView';
-import { useFilesView } from './files-view';
 import { PanelMessage } from './PanelMessage';
 
 /** Props of {@link ChangesDocument}. */
@@ -25,10 +24,8 @@ export interface ChangesDocumentProps {
 export function ChangesDocument({ sessionId, path }: ChangesDocumentProps) {
   const access = useSessionAccess();
   const denied = access('session.workspace.read');
-  const [, files] = useFilesView(sessionId);
-  useEffect(() => {
-    if (path !== null) files.openInReview(path);
-  }, [files, path]);
+  // The document's own target: it never reads or moves the Files sidebar's.
+  const target = useMemo(() => (path === null ? null : { path }), [path]);
   const slash = path === null ? -1 : path.lastIndexOf('/');
   const name = path === null ? 'Changes' : path.slice(slash + 1);
   const folder = path === null ? 'Workspace changes' : path.slice(0, Math.max(slash, 0));
@@ -44,7 +41,7 @@ export function ChangesDocument({ sessionId, path }: ChangesDocumentProps) {
       </header>
       {denied === null ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <ChangesView sessionId={sessionId} readable filter="" />
+          <ChangesView sessionId={sessionId} readable filter="" target={target} />
         </div>
       ) : (
         <PanelMessage icon="lock" title="You cannot read this workspace" description={denied} />

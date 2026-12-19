@@ -476,9 +476,10 @@ export interface ReviewerChoice {
   /**
    * For the default entry: the session's reviewer driver when it is not
    * available to the viewer (not connected), and why; the entry then runs the
-   * legacy fallback reviewer, named in `instead`. Null otherwise.
+   * legacy fallback reviewer, named in `instead`, or nothing can run
+   * (`instead` null: no runnable fallback). Null otherwise.
    */
-  unavailable: { driver: string; reason: string | null; instead: string } | null;
+  unavailable: { driver: string; reason: string | null; instead: string | null } | null;
 }
 
 /** Menu value of the session's own reviewer. */
@@ -498,12 +499,14 @@ export function reviewerChoices(
 ): [ReviewerChoice, ...ReviewerChoice[]] {
   const ownLabel = reviewerAgentLabel(reviewer, drivers);
   const own = drivers?.find((driver) => driver.id === reviewer.driver);
-  // Not connected: run the legacy fallback reviewer, as before, and say why.
+  // Not connected: run the legacy fallback reviewer, as before, and say why;
+  // only when the server can start it (a deployment may disable Fake).
   const fallback: ReviewerAgent = { driver: FALLBACK_ROLE_AGENT.driver, model: null, effort: null };
   const offline = own !== undefined && !own.available && reviewer.driver !== fallback.driver;
+  const runnable = drivers?.find((driver) => driver.id === fallback.driver)?.available === true;
   const fallbackLabel = reviewerAgentLabel(fallback, drivers);
   const choices: [ReviewerChoice, ...ReviewerChoice[]] = [
-    offline
+    offline && runnable
       ? {
           key: DEFAULT_REVIEWER_KEY,
           agent: fallback,
@@ -522,7 +525,9 @@ export function reviewerChoices(
           driver: reviewer.driver,
           label: ownLabel.text,
           description: `Default reviewer · ${ownLabel.driver}`,
-          unavailable: null,
+          unavailable: offline
+            ? { driver: ownLabel.driver, reason: own.reason, instead: null }
+            : null,
         },
   ];
   for (const driver of drivers ?? []) {
