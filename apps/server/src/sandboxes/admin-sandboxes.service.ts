@@ -8,6 +8,7 @@ import {
   type ApprovalMode,
   type Me,
   type PolicyLayers,
+  PRIVATE_SESSION_TITLE,
   type SandboxLocation,
   type SandboxStatus,
   TERMINAL_SESSION_STATUSES,
@@ -66,6 +67,9 @@ interface Row {
   session_count: number;
   injected_secrets: number;
   unpushed_changes: boolean | null;
+  session_role: string | null;
+  live_sessions:
+    { id: string; title: string; role: string; ownerId: string; owner: string }[] | null;
   cpu_cores: number | null;
   memory_bytes: string | null;
   memory_limit_bytes: string | null;
@@ -122,11 +126,14 @@ export class AdminSandboxesService {
   /**
    * Lists the live sandboxes of one organization, or of all of them.
    *
+   * @param viewerId - The administrator: another account's private
+   *   conversations show as {@link PRIVATE_SESSION_TITLE} to them.
    * @param organizationId - The organization, or null for every one (instance admin).
    * @param query - State and location filters.
    * @returns The list, its counts and locations.
    */
   async list(
+    viewerId: string,
     organizationId: string | null,
     query: AdminSandboxListQuery,
   ): Promise<AdminSandboxList> {
@@ -135,7 +142,7 @@ export class AdminSandboxesService {
       this.reachable(),
     ]);
     const layers = new Map<string, Promise<PolicyLayers>>();
-    const all = await Promise.all(rows.map((row) => this.toRow(row, layers)));
+    const all = await Promise.all(rows.map((row) => this.toRow(row, layers, viewerId)));
     const locations = new Map<string, SandboxLocation & { running: number }>();
     for (const row of all) {
       const entry = locations.get(row.location.id) ?? { ...row.location, running: 0 };
@@ -235,13 +242,11 @@ export class AdminSandboxesService {
         if (typeof outcome === 'object')
           return { code: 'quota', message: outcome.quota, status: 429 };
         return {
-          code: outcome === 'shared' ? 'shared_workspace' : outcome,
+          code: outcome,
           message:
             outcome === 'busy'
               ? 'The sandbox is changing state, a session is stopping, or a handoff is open; try again once it settles'
-              : outcome === 'shared'
-                ? 'Sessions in this sandbox share one workspace (a worker joined it): resetting it is not available yet'
-                : 'The sandbox has no live session to reset',
+              : 'The sandbox has no live session to reset',
         };
       }
       case 'sleep': {
@@ -323,6 +328,7 @@ export class AdminSandboxesService {
         o.id as organization_id, o.name as organization_name,
         p.id as project_id, p.name as project_name, p.settings as project_settings,
         s.id as session_id, coalesce(s.title, s.name) as session_title, s.branch as session_branch,
+        s.role as session_role,
         s.driver as session_driver, s.approval_mode as session_approval_mode,
         s.repo_url as session_repo_url,
         u.id as owner_id, coalesce(u.display_name, u.email) as owner_name,
@@ -338,6 +344,14 @@ export class AdminSandboxesService {
               > coalesce((select max(e.seq) from session_events e
               where e.session_id = c.id and e.type = 'branch.pushed'), 0)
         ) end as unpushed_changes,
+        case when b.id = any(${[...changesFor]}::uuid[]) then (
+          select coalesce(json_agg(json_build_object(
+            'id', v.id, 'title', coalesce(v.title, v.name), 'role', v.role,
+            'ownerId', v.owner_id, 'owner', coalesce(vu.display_name, vu.email, '')
+          ) order by v.created_at, v.id), '[]'::json)
+          from sessions v left join users vu on vu.id = v.owner_id
+          where v.sandbox_id = b.id and v.status not in (${terminal})
+        ) end as live_sessions,
         usage.cpu_cores, usage.memory_bytes, usage.memory_limit_bytes, usage.cpu_limit_cores,
         usage.sampled_at
       from sandboxes b
@@ -363,6 +377,7 @@ export class AdminSandboxesService {
   private async toRow(
     row: Row,
     layersCache: Map<string, Promise<PolicyLayers>>,
+    viewerId: string | null = null,
   ): Promise<AdminSandboxRow> {
     let layers = layersCache.get(row.organization_id);
     if (layers === undefined) {
@@ -397,7 +412,12 @@ export class AdminSandboxesService {
           ? null
           : {
               id: row.session_id,
-              title: row.session_title ?? '',
+              title: visibleTitle(
+                row.session_title ?? '',
+                row.session_role,
+                row.owner_id,
+                viewerId,
+              ),
               branch: row.session_branch,
               driver: row.session_driver ?? '',
               approvalMode: row.session_approval_mode ?? 'approve_for_me',
@@ -429,6 +449,15 @@ export class AdminSandboxesService {
       dockerAccess: 'none',
       injectedSecrets: row.injected_secrets,
       ...(row.unpushed_changes === null ? {} : { unpushedChanges: row.unpushed_changes }),
+      ...(row.live_sessions === null
+        ? {}
+        : {
+            sessions: row.live_sessions.slice(0, 200).map((session) => ({
+              id: session.id,
+              title: visibleTitle(session.title, session.role, session.ownerId, viewerId),
+              owner: session.owner,
+            })),
+          }),
       startedAt: row.started_at?.toISOString() ?? null,
     };
   }
@@ -439,6 +468,25 @@ interface Refusal {
   code: string;
   message: string;
   status?: number;
+}
+
+/**
+ * A session title as the viewer may see it: another account's orchestrator
+ * session is a private conversation (only its owner reads it).
+ *
+ * @param title - The session's title.
+ * @param role - Its role.
+ * @param ownerId - Its owner.
+ * @param viewerId - The administrator, or null when no one views it.
+ * @returns The title, or {@link PRIVATE_SESSION_TITLE}.
+ */
+export function visibleTitle(
+  title: string,
+  role: string | null,
+  ownerId: string | null,
+  viewerId: string | null,
+): string {
+  return role === 'orchestrator' && ownerId !== viewerId ? PRIVATE_SESSION_TITLE : title;
 }
 
 /** Audit action of each admin action. */

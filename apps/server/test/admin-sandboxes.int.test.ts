@@ -689,19 +689,52 @@ it('fails the sandbox with a clear reason when its old workspace cannot be remov
   expect(failed.status_reason).toContain('volume is in use by another container');
 });
 
-it('refuses to reset a sandbox whose sessions share one workspace', async () => {
-  const primary = await readySession(test.api);
-  await joinSession(primary);
-  const shared = await test.api.request(
+/** Resets a sandbox, then connects a fresh runner and collects the attaches it receives. */
+async function resetAndAttach(sandboxId: string, count: number) {
+  const reset = await test.api.request(
     'POST',
-    adminSandboxActionPath(home, primary.sandboxId, 'reset'),
+    adminSandboxActionPath(home, sandboxId, 'reset'),
     {},
   );
-  expect(shared.status).toBe(409);
-  expect(await shared.json()).toMatchObject({ code: 'shared_workspace' });
-  expect(test.provider.removed.some((entry) => entry.removeVolume)).toBe(false);
-  expect(await sandboxStatus(primary.sandboxId)).toEqual({ status: 'running' });
-  expect(await auditActions(primary.sandboxId)).toEqual(['sandbox.reset:denied']);
+  expect(reset.status).toBe(204);
+  await waitFor(async () => {
+    const row = await sandboxStatus(sandboxId);
+    return row.status === 'starting' ? row : undefined;
+  }, 'fresh sandbox starting');
+  const fresh = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
+  test.cleanups.push(() => fresh.close());
+  await fresh.connect([], ['sandbox.sleep', 'command.receipts', SHARED_SANDBOX_CAPABILITY]);
+  const attaches = [];
+  for (let index = 0; index < count; index += 1)
+    attaches.push(await fresh.nextCommand('session.attach'));
+  return attaches;
+}
+
+it('resets a shared sandbox: the session in the common checkout clones it, the worker links', async () => {
+  const primary = await readySession(test.api);
+  const joined = await joinSession(primary);
+  const attaches = await resetAndAttach(primary.sandboxId, 2);
+  const bySession = new Map(attaches.map((attach) => [attach.sessionId, attach]));
+  expect(bySession.get(primary.session.id)?.sharedWorkspace).toBeUndefined();
+  expect(bySession.get(joined.id)?.sharedWorkspace).toBe(true);
+  expect(await auditActions(primary.sandboxId)).toEqual(['sandbox.reset:success']);
+});
+
+it('resets a shared sandbox whose only sessions joined it: the oldest worker clones the checkout', async () => {
+  const primary = await readySession(test.api);
+  const first = await joinSession(primary);
+  const second = await joinSession(primary);
+  // The session that cloned the checkout has ended; its workers remain.
+  await test.db
+    .updateTable('sessions')
+    .set({ status: 'stopped' })
+    .where('id', '=', primary.session.id)
+    .execute();
+  const attaches = await resetAndAttach(primary.sandboxId, 2);
+  const bySession = new Map(attaches.map((attach) => [attach.sessionId, attach]));
+  expect([...bySession.keys()].sort()).toEqual([first.id, second.id].sort());
+  expect(bySession.get(first.id)?.sharedWorkspace).toBeUndefined();
+  expect(bySession.get(second.id)?.sharedWorkspace).toBe(true);
 });
 
 it('refuses to reset a suspended sandbox when restarting it would exceed a quota', async () => {
@@ -801,4 +834,34 @@ it('does not leave a reset sandbox in provisioning when its reset job ended with
     .where('id', '=', session.id)
     .executeTakeFirstOrThrow();
   expect(ended.status).not.toBe('provisioning');
+});
+
+it("lists every session a reset sends back to a fresh clone, hiding other accounts' private conversations", async () => {
+  const primary = await readySession(test.api);
+  const joined = await joinSession(primary);
+  const plain = await list(test.api);
+  expect(plain.rows[0]).not.toHaveProperty('sessions');
+  const asked = await list(test.api, `state=all&changesFor=${primary.sandboxId}`);
+  expect(asked.rows[0]?.sessions?.map((session) => session.id)).toEqual([
+    primary.session.id,
+    joined.id,
+  ]);
+
+  // Another member's orchestrator conversation: only its owner reads it.
+  const member = await account('admin', home);
+  const theirs = await readySession(member);
+  await test.db
+    .updateTable('sessions')
+    .set({ role: 'orchestrator' })
+    .where('id', '=', theirs.session.id)
+    .execute();
+  const hidden = await list(test.api, `state=all&changesFor=${theirs.sandboxId}`);
+  const row = hidden.rows.find((entry) => entry.sandboxId === theirs.sandboxId);
+  expect(row?.sessions?.map((session) => session.title)).toEqual(['Private session']);
+  expect(row?.session?.title).toBe('Private session');
+  // Its owner sees the title.
+  const own = await list(member, `state=all&changesFor=${theirs.sandboxId}`);
+  expect(
+    own.rows.find((entry) => entry.sandboxId === theirs.sandboxId)?.sessions?.[0]?.title,
+  ).not.toBe('Private session');
 });

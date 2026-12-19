@@ -1432,14 +1432,13 @@ export class SandboxesService {
    * @returns `requested`; `busy` while it is provisioning, starting,
    *   suspending or waking, while one of its sessions is stopping, or while
    *   a handoff, transfer or continuation is open; `not_running` when it has
-   *   no live session; `shared` when a session works in a linked worktree
-   *   of a common checkout; `{ quota }` when starting a suspended sandbox
+   *   no live session; `{ quota }` when starting a suspended sandbox
    *   again would exceed a concurrency quota (its message).
    */
   async resetToCleanImage(
     sandboxId: string,
     notice: string,
-  ): Promise<'requested' | 'busy' | 'not_running' | 'shared' | { quota: string }> {
+  ): Promise<'requested' | 'busy' | 'not_running' | { quota: string }> {
     const outcome = await this.db.transaction().execute(async (tx) => {
       // The capacity lock before the sandbox lock, as a wake takes them: a
       // reset of a suspended sandbox starts compute like a wake does.
@@ -1500,14 +1499,17 @@ export class SandboxesService {
         attaches.push({ sessionId: session.id, attach: parsed.data });
       }
       // A worker that joined the sandbox works in a linked worktree of the
-      // common checkout, which a fresh runner does not have yet: refused
-      // until the runner can seed it before linking.
-      if (
-        attaches.some(
-          ({ attach }) => attach.kind === 'session.attach' && attach.sharedWorkspace === true,
-        )
-      )
-        return 'shared' as const;
+      // common checkout, which the fresh workspace does not have: a session
+      // working in the checkout itself clones it, and the runner makes linked
+      // sessions wait for that clone. Without such a session left, the oldest
+      // joined worker clones it (its fresh attach is not linked).
+      const linked = (attach: RunnerCommand) =>
+        attach.kind === 'session.attach' && attach.sharedWorkspace === true;
+      const seeder = attaches.every(({ attach }) => linked(attach))
+        ? [...sessions].sort(
+            (a, b) => a.created_at.getTime() - b.created_at.getTime() || a.id.localeCompare(b.id),
+          )[0]?.id
+        : undefined;
       if (sandbox.status !== 'running') {
         try {
           await checkQuotas(
@@ -1540,12 +1542,16 @@ export class SandboxesService {
           handoffPauseId: _oldPause,
           recoveryBranch: _oldBranch,
           recovery: _oldRecovery,
+          sharedWorkspace: _oldShared,
           ...body
         } = found.attach;
         const conversationContext =
           session.role === 'orchestrator' ? await readRestartContext(tx, session.id) : undefined;
         await this.commands.enqueue(tx, sandboxId, {
           ...body,
+          ...(found.attach.sharedWorkspace === true && session.id !== seeder
+            ? { sharedWorkspace: true as const }
+            : {}),
           driver: AgentDriverIdSchema.parse(session.driver),
           model: session.model,
           effort: session.effort,
