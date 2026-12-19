@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  ApiErrorSchema,
   CommandAcceptedSchema,
   formatReviewThreadPrompt,
   ReviewAnchorSchema,
@@ -218,7 +219,10 @@ it('shares threads with readers, preserves authorship, and queues only an approv
     text: 'Ordinary prompt',
   });
   expect(unavailable.status).toBe(409);
-  expect(await unavailable.json()).toEqual(await ordinary.json());
+  expect(ordinary.status).toBe(409);
+  // The session can move from stopping to stopped between the two requests.
+  const { statusCode, error } = ApiErrorSchema.parse(await ordinary.json());
+  expect(await unavailable.json()).toMatchObject({ statusCode, error });
   expect((await load(owner.api)).threads[0]!.sentAt).toBeNull();
   await test.db
     .updateTable('sessions')
