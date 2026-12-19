@@ -153,13 +153,31 @@ it('aggregates usage per member, agent account, project, model and session, with
     activeMembers: '1',
   });
   expect(report.members).toEqual([
-    expect.objectContaining({ id: owner.id, label: owner.email, inputTokens: '750', sessions: '1' }),
+    expect.objectContaining({
+      id: owner.id,
+      label: owner.email,
+      inputTokens: '750',
+      sessions: '1',
+    }),
   ]);
   expect(report.accounts).toEqual([
-    expect.objectContaining({ accountId: team, label: 'Team key', owner: 'organization', inputTokens: '600', members: '1' }),
-    expect.objectContaining({ accountId: null, driver: 'fake', inputTokens: '150', cacheReadTokens: '30' }),
+    expect.objectContaining({
+      accountId: team,
+      label: 'Team key',
+      owner: 'organization',
+      inputTokens: '600',
+      members: '1',
+    }),
+    expect.objectContaining({
+      accountId: null,
+      driver: 'fake',
+      inputTokens: '150',
+      cacheReadTokens: '30',
+    }),
   ]);
-  expect(report.projects).toEqual([expect.objectContaining({ id: project.id, label: project.name })]);
+  expect(report.projects).toEqual([
+    expect.objectContaining({ id: project.id, label: project.name }),
+  ]);
   expect(report.models.map(({ model, inputTokens }) => [model, inputTokens])).toEqual([
     ['model-a', '600'],
     ['model-b', '150'],
@@ -208,7 +226,9 @@ it('groups periods at the boundaries of the organization time zone', async () =>
   const range = { from: '2026-03-10', to: '2026-03-10' };
   expect((await insights(range)).totals.inputTokens).toBe('1155');
 
-  expect((await limit('organization', organization, { timeZone: 'Europe/Paris' })).status).toBe(204);
+  expect((await limit('organization', organization, { timeZone: 'Europe/Paris' })).status).toBe(
+    204,
+  );
   const paris = await insights(range);
   expect(paris.timeZone).toBe('Europe/Paris');
   expect(paris.totals.inputTokens).toBe('165');
@@ -226,11 +246,17 @@ it('groups periods at the boundaries of the organization time zone', async () =>
   ]);
 
   // A half-hour offset (UTC+05:30) still splits exactly on 15-minute buckets.
-  expect((await limit('organization', organization, { timeZone: 'Asia/Kolkata' })).status).toBe(204);
+  expect((await limit('organization', organization, { timeZone: 'Asia/Kolkata' })).status).toBe(
+    204,
+  );
   expect((await insights(range)).totals.inputTokens).toBe('16');
-  expect((await insights({ from: '2026-03-11', to: '2026-03-11' })).totals.inputTokens).toBe('1150');
+  expect((await insights({ from: '2026-03-11', to: '2026-03-11' })).totals.inputTokens).toBe(
+    '1150',
+  );
 
-  expect((await limit('organization', organization, { timeZone: 'Mars/Olympus' })).status).toBe(400);
+  expect((await limit('organization', organization, { timeZone: 'Mars/Olympus' })).status).toBe(
+    400,
+  );
   const audit = await test.db
     .selectFrom('audit_events')
     .select('metadata')

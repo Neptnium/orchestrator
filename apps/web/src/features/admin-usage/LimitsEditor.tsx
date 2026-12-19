@@ -21,7 +21,11 @@ const fields = [
   { name: 'concurrentSandboxes', label: 'Concurrent sandboxes', min: 0, step: 1 },
 ] as const;
 
-/** Query key prefix of every usage query of an organization. */
+/**
+ * Builds the query key prefix of every usage query of an organization.
+ * @param organizationId - Organization.
+ * @returns The prefix, invalidated after a limit changes.
+ */
 export const usageQueryKey = (organizationId: string) => ['organization-usage', organizationId];
 
 const fieldClass =
@@ -172,8 +176,8 @@ export function LimitsEditor({
       </div>
       <p className="m-0 text-meta text-ink-3">
         Blank fields remove the limit. Daily limits reset at midnight UTC, monthly limits on the
-        first day of the month. A turn is refused once a limit is reached; members are warned at
-        the threshold.
+        first day of the month. A turn is refused once a limit is reached; members are warned at the
+        threshold.
         {target.scope === 'organization' &&
           ' USD estimates use these rates across all models. The time zone sets the report periods.'}
       </p>

@@ -47,7 +47,7 @@ function tab(name: string): HTMLElement {
 
 function rows(): string[] {
   return Array.from(document.querySelectorAll('#usage-breakdown-table tbody th')).map(
-    (cell) => cell.textContent ?? '',
+    (cell) => cell.textContent,
   );
 }
 
@@ -86,7 +86,7 @@ describe('organization usage page', () => {
     const { last } = await renderUsage();
     await waitFor(() => document.querySelector('#usage-breakdown-table table'));
     click(button('Alex Moreau'));
-    await waitFor(() => last()?.get('memberId') === alex?.id);
+    await waitFor(() => last()?.get('memberId') === alex.id);
     expect(tab('Projects').getAttribute('aria-selected')).toBe('true');
     click(button('Clear filters'));
     await waitFor(() => last()?.get('memberId') === null);
@@ -124,7 +124,7 @@ describe('organization usage page', () => {
     if (save === undefined) throw new Error('Missing Save limits');
     click(save);
     await waitFor(() => updates.length === 1);
-    expect(updates[0]?.pathname).toMatch(new RegExp(`/limits/member/${alex?.id ?? ''}$`));
+    expect(updates[0]?.pathname).toMatch(new RegExp(`/limits/member/${alex.id}$`));
     expect(updates[0]?.body).toMatchObject({ dailyTokens: 600000, softPercent: 80 });
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
   });
@@ -147,7 +147,9 @@ describe('organization usage page', () => {
 
   it('shows an error with a retry and an empty state', async () => {
     await renderUsage('admin', { usageInsights: 'error' });
-    await waitFor(() => named('[role="alert"]', 'Could not load usage: The usage report is temporarily unavailable'));
+    await waitFor(() =>
+      named('[role="alert"]', 'Could not load usage: The usage report is temporarily unavailable'),
+    );
     expect(button('Retry')).toBeDefined();
     cleanup();
     await renderUsage('admin', { usageInsights: 'empty' });
@@ -177,7 +179,9 @@ describe('usage limit banner', () => {
   it('warns near a limit and names the exceeded one', async () => {
     renderBanner(limitStatus('warning'));
     const banner = await waitFor(() => document.querySelector('[data-usage-limit-banner]'));
-    expect(banner.textContent).toContain('The agent account "Team API key" daily limit of 1M tokens is 86% used.');
+    expect(banner.textContent).toContain(
+      'The agent account "Team API key" daily limit of 1M tokens is 86% used.',
+    );
     cleanup();
     renderBanner(limitStatus('exceeded'));
     const exceeded = await waitFor(() => document.querySelector('[data-usage-limit-banner]'));

@@ -114,10 +114,8 @@ export function AdminUsagePage({ organizationId, mayManage }: AdminUsagePageProp
   };
   const setFilter = <K extends keyof UsageFilters>(key: K, value: UsageFilters[K] | undefined) => {
     setState((current) => {
-      const filters = { ...current.filters };
-      if (value === undefined) delete filters[key];
-      else filters[key] = value;
-      return { ...current, filters };
+      const { [key]: _previous, ...rest } = current.filters;
+      return { ...current, filters: value === undefined ? rest : { ...rest, [key]: value } };
     });
   };
 
@@ -220,7 +218,9 @@ export function AdminUsagePage({ organizationId, mayManage }: AdminUsagePageProp
               <UsageTableView
                 table={state.table}
                 rows={tableRows(insights, state.table)}
-                totalTokens={Number(insights.totals.inputTokens) + Number(insights.totals.outputTokens)}
+                totalTokens={
+                  Number(insights.totals.inputTokens) + Number(insights.totals.outputTokens)
+                }
                 hasRates={insights.rates !== null}
                 sort={sort}
                 onSort={setSort}
@@ -415,7 +415,10 @@ function Filters({
         ? [...known, { value, label: names[key] ?? value }]
         : known;
     return (
-      <label key={key} className="flex min-w-0 items-center gap-1.5 text-secondary text-ink-3 mobile:w-full">
+      <label
+        key={key}
+        className="flex min-w-0 items-center gap-1.5 text-secondary text-ink-3 mobile:w-full"
+      >
         <span className="whitespace-nowrap mobile:w-20">{label}</span>
         <select
           className={cx(fieldClass, value !== undefined && 'border-line-strong text-ink')}
@@ -425,7 +428,9 @@ function Filters({
             if (key === 'provider') {
               onFilter(
                 'provider',
-                AGENT_DRIVER_IDS.includes(next as AgentDriverId) ? (next as AgentDriverId) : undefined,
+                AGENT_DRIVER_IDS.includes(next as AgentDriverId)
+                  ? (next as AgentDriverId)
+                  : undefined,
               );
             } else onFilter(key, next === '' ? undefined : next);
           }}
@@ -455,7 +460,8 @@ function Filters({
           size="sm"
           className="mobile:min-h-10"
           onClick={() => {
-            for (const key of Object.keys(filters) as (keyof UsageFilters)[]) onFilter(key, undefined);
+            for (const key of Object.keys(filters) as (keyof UsageFilters)[])
+              onFilter(key, undefined);
           }}
         >
           Clear filters
@@ -519,10 +525,15 @@ function Tiles({ insights }: { insights: UsageInsights }) {
         >
           <span className="text-meta text-ink-3">{tile.label}</span>
           <span className="flex items-baseline gap-2">
-            <span className="text-[22px] leading-7 font-semibold text-ink tabular-nums">{tile.value}</span>
+            <span className="text-[22px] leading-7 font-semibold text-ink tabular-nums">
+              {tile.value}
+            </span>
             {tile.trend !== null && Math.abs(tile.trend) >= 0.5 && (
               <span
-                className={cx('text-meta tabular-nums', tile.trend > 0 ? 'text-ink-2' : 'text-ink-3')}
+                className={cx(
+                  'text-meta tabular-nums',
+                  tile.trend > 0 ? 'text-ink-2' : 'text-ink-3',
+                )}
                 title="Change from the previous period of the same length"
               >
                 {tile.trend > 0 ? '+' : '−'}
@@ -620,7 +631,9 @@ function LimitsPanel({
                 <span className="clip min-w-0 flex-1 text-ui text-ink">{entry.label}</span>
                 <span className="text-meta text-ink-2 tabular-nums">
                   {[
-                    ...uses.map((use) => `${String(Math.round(use.percent))}% of ${limitText(use)}`),
+                    ...uses.map(
+                      (use) => `${String(Math.round(use.percent))}% of ${limitText(use)}`,
+                    ),
                     ...(entry.limits.concurrentSessions === null
                       ? []
                       : [`${formatCount(entry.limits.concurrentSessions)} sessions at once`]),
@@ -670,7 +683,13 @@ function LimitsPanel({
             </select>
           </label>
           <LimitsEditor
-            key={JSON.stringify([target.scope, target.id, target.limits, insights.rates, insights.timeZone])}
+            key={JSON.stringify([
+              target.scope,
+              target.id,
+              target.limits,
+              insights.rates,
+              insights.timeZone,
+            ])}
             organizationId={organizationId}
             target={target}
             rates={insights.rates}

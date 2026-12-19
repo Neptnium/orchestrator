@@ -135,7 +135,11 @@ export class BudgetsService {
    * @param query - Range, stacking and filters.
    * @returns The insights and the editable limits.
    */
-  async insights(user: Me, organizationId: string, query: UsageInsightsQuery): Promise<UsageInsights> {
+  async insights(
+    user: Me,
+    organizationId: string,
+    query: UsageInsightsQuery,
+  ): Promise<UsageInsights> {
     return this.db
       .transaction()
       .setIsolationLevel('repeatable read')

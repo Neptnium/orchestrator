@@ -378,10 +378,10 @@ export const UsageInsightsQuerySchema = z
   })
   .refine(
     ({ preset, from, to }) => preset !== undefined || (from !== undefined && to !== undefined),
-    { message: 'Give a preset, or from and to', path: ['from'] },
+    { error: 'Give a preset, or from and to', path: ['from'] },
   )
   .refine(({ from, to }) => from === undefined || to === undefined || from <= to, {
-    message: 'from must not be after to',
+    error: 'from must not be after to',
     path: ['to'],
   })
   .refine(
@@ -389,7 +389,7 @@ export const UsageInsightsQuerySchema = z
       from === undefined ||
       to === undefined ||
       (Date.parse(to) - Date.parse(from)) / 86_400_000 < MAX_USAGE_INSIGHTS_DAYS,
-    { message: `The range is limited to ${String(MAX_USAGE_INSIGHTS_DAYS)} days`, path: ['to'] },
+    { error: `The range is limited to ${String(MAX_USAGE_INSIGHTS_DAYS)} days`, path: ['to'] },
   );
 
 /** Query of the organization usage insights. */

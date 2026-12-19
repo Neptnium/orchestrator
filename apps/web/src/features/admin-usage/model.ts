@@ -53,9 +53,7 @@ export function initialUsageView(): UsageViewState {
  */
 export function usageQueryOf(state: UsageViewState): UsageInsightsQueryInput {
   return {
-    ...(state.period === 'custom'
-      ? { from: state.from, to: state.to }
-      : { preset: state.period }),
+    ...(state.period === 'custom' ? { from: state.from, to: state.to } : { preset: state.period }),
     stackBy: state.stackBy,
     ...state.filters,
   };
@@ -193,7 +191,11 @@ export function chartColumns(
   return { columns, max };
 }
 
-const monthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const monthDay = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  timeZone: 'UTC',
+});
 
 /**
  * Labels a chart bucket.
@@ -219,7 +221,8 @@ export function niceMax(max: number): number {
 }
 
 /** A sortable column key shared by the breakdown tables. */
-export type SortKey = 'name' | 'tokens' | 'input' | 'output' | 'cache' | 'cost' | 'turns' | 'sessions';
+export type SortKey =
+  'name' | 'tokens' | 'input' | 'output' | 'cache' | 'cost' | 'turns' | 'sessions';
 
 /** Sort order of a table. */
 export interface SortState {

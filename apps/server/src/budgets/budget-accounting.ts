@@ -482,8 +482,8 @@ const SCOPE_NAMES: Readonly<Record<BudgetScope, string>> = {
 /**
  * Writes the sentence that names a reached limit, its scope and its reset.
  * @param refusal - The reached limit.
- * @returns For example `The agent account "Shared key" daily token limit
- *   (1,000,000) has been reached. It resets at 2026-12-20 00:00 UTC.`
+ * @returns The sentence, for example: The agent account "Shared key" daily
+ *   token limit (1,000,000) has been reached. It resets at 2026-12-20 00:00 UTC.
  */
 export function budgetRefusalMessage(refusal: BudgetRefusal): string {
   const amount =

@@ -330,7 +330,10 @@ export function UsageTableView({
         </thead>
         <tbody>
           {sorted.map((row) => (
-            <tr key={row.id} className="border-b border-line align-middle last:border-b-0 hover:bg-white/2">
+            <tr
+              key={row.id}
+              className="border-b border-line align-middle last:border-b-0 hover:bg-white/2"
+            >
               {columns.map((column, index) => {
                 const Cell = index === 0 ? 'th' : 'td';
                 return (
@@ -356,13 +359,7 @@ export function UsageTableView({
   );
 }
 
-function NameCell({
-  row,
-  onDrill,
-}: {
-  row: TableRow;
-  onDrill: UsageTableViewProps['onDrill'];
-}) {
+function NameCell({ row, onDrill }: { row: TableRow; onDrill: UsageTableViewProps['onDrill'] }) {
   const name =
     row.sessionId !== undefined ? (
       <Link

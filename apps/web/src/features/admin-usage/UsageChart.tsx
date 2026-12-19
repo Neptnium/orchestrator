@@ -135,7 +135,9 @@ export function UsageChart({ insights, metric }: UsageChartProps) {
         <div aria-hidden="true" className="flex text-meta text-ink-4">
           {columns.map((column, index) => (
             <span key={column.bucket} className="min-w-0 flex-1 overflow-visible text-center">
-              {index % every === 0 ? <span className="whitespace-nowrap">{column.label}</span> : null}
+              {index % every === 0 ? (
+                <span className="whitespace-nowrap">{column.label}</span>
+              ) : null}
             </span>
           ))}
         </div>

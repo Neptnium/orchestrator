@@ -82,7 +82,13 @@ describe('usage model', () => {
   it('pivots the series into stacked columns with empty buckets', () => {
     const insights = usageInsights({ from: '2026-12-01', to: '2026-12-05' });
     const { columns, max } = chartColumns(insights, 'tokens');
-    expect(columns.map(({ label }) => label)).toEqual(['Dec 1', 'Dec 2', 'Dec 3', 'Dec 4', 'Dec 5']);
+    expect(columns.map(({ label }) => label)).toEqual([
+      'Dec 1',
+      'Dec 2',
+      'Dec 3',
+      'Dec 4',
+      'Dec 5',
+    ]);
     expect(columns[4]?.total).toBe(0);
     expect(max).toBe(Math.max(...columns.map(({ total }) => total)));
     expect(columns.reduce((total, column) => total + column.total, 0)).toBe(
@@ -94,7 +100,9 @@ describe('usage model', () => {
   });
 
   it('lists configured limits, most used first', () => {
-    const target = usageInsights({ preset: '30d' }).targets.find(({ scope }) => scope === 'organization');
+    const target = usageInsights({ preset: '30d' }).targets.find(
+      ({ scope }) => scope === 'organization',
+    );
     if (target === undefined) throw new Error('Missing organization target');
     expect(limitUses(target)).toEqual([
       expect.objectContaining({ window: 'month', unit: 'usd', limit: 500 }),

@@ -93,7 +93,14 @@ export class BudgetRollups {
         const key = JSON.stringify(
           state.window === 'month'
             ? [organizationId, state.scope, state.scopeId, state.windows.month]
-            : [organizationId, state.scope, state.scopeId, state.windows.month, 'day', state.windows.day],
+            : [
+                organizationId,
+                state.scope,
+                state.scopeId,
+                state.windows.month,
+                'day',
+                state.windows.day,
+              ],
         );
         if (!warned.has(key)) warned.set(key, state);
       }

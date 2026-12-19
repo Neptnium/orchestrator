@@ -72,10 +72,10 @@ export const usageTargets: readonly BudgetTarget[] = [
     scope: 'member' as const,
     id,
     label,
-    limits: id === alex?.id ? { ...none, dailyTokens: 400_000 } : none,
+    limits: id === alex.id ? { ...none, dailyTokens: 400_000 } : none,
     activeSessions: 3,
     activeSandboxes: 2,
-    windows: windows(id === alex?.id ? 348_000 : 264_000, 3_100_000),
+    windows: windows(id === alex.id ? 348_000 : 264_000, 3_100_000),
   })),
   ...usageAccounts.map(({ id, label }) => ({
     scope: 'agent_account' as const,
@@ -134,7 +134,10 @@ function sum(records: readonly UsageRecord[]): UsageCounters & { tokens: number 
     cacheWriteTokens: String(Math.round(cacheRead / 8)),
     turns: String(records.reduce((total, record) => total + record.turns, 0)),
     requests: String(requests),
-    estimatedUsd: ((input * usageRates.inputUsd + output * usageRates.outputUsd) / 1_000_000).toFixed(4),
+    estimatedUsd: (
+      (input * usageRates.inputUsd + output * usageRates.outputUsd) /
+      1_000_000
+    ).toFixed(4),
     tokens: input + output,
   };
 }
@@ -146,11 +149,13 @@ function counters(records: readonly UsageRecord[]): UsageCounters {
 
 function group<K>(records: readonly UsageRecord[], key: (record: UsageRecord) => K) {
   const groups = new Map<K, UsageRecord[]>();
-  for (const record of records) groups.set(key(record), [...(groups.get(key(record)) ?? []), record]);
+  for (const record of records)
+    groups.set(key(record), [...(groups.get(key(record)) ?? []), record]);
   return [...groups.entries()].sort(([, a], [, b]) => sum(b).tokens - sum(a).tokens);
 }
 
-const sessionKey = (record: UsageRecord) => `${record.projectId}|${record.memberId}|${record.model ?? ''}`;
+const sessionKey = (record: UsageRecord) =>
+  `${record.projectId}|${record.memberId}|${record.model ?? ''}`;
 const sessionIds = new Map<string, string>();
 const sessionOf = (record: UsageRecord) => {
   const key = sessionKey(record);
@@ -194,7 +199,9 @@ export function usageInsights(
       (query.provider === undefined || record.driver === query.provider) &&
       (query.model === undefined || record.model === query.model) &&
       (query.accountId === undefined ||
-        (query.accountId === 'none' ? record.accountId === null : record.accountId === query.accountId)),
+        (query.accountId === 'none'
+          ? record.accountId === null
+          : record.accountId === query.accountId)),
   );
   const totals = (list: readonly UsageRecord[]) => ({
     ...counters(list),
@@ -204,7 +211,8 @@ export function usageInsights(
   const granularity = from === to ? 'hour' : 'day';
   const buckets: string[] = [];
   if (granularity === 'hour') {
-    for (let hour = 0; hour < 24; hour++) buckets.push(`${from}T${String(hour).padStart(2, '0')}:00`);
+    for (let hour = 0; hour < 24; hour++)
+      buckets.push(`${from}T${String(hour).padStart(2, '0')}:00`);
   } else {
     for (let day = Date.parse(`${from}T00:00:00Z`); ; day += 86_400_000) {
       const date = new Date(day).toISOString().slice(0, 10);
@@ -241,7 +249,7 @@ export function usageInsights(
     members: group(records, ({ memberId }) => memberId).map(([id, list]) => ({
       id,
       label: usageMembers.find((member) => member.id === id)?.label ?? null,
-      name: id === me?.id ? 'Sam Rivera' : 'Alex Moreau',
+      name: id === me.id ? 'Sam Rivera' : 'Alex Moreau',
       ...counters(list),
       sessions: distinct(list, sessionOf),
       lastActiveAt: lastActive(list),
@@ -254,7 +262,12 @@ export function usageInsights(
           label: option?.label ?? null,
           driver: option?.driver ?? list[0]?.driver ?? null,
           provider: option?.provider ?? null,
-          owner: option === undefined ? null : option.id === codexBot?.id ? ('personal' as const) : ('organization' as const),
+          owner:
+            option === undefined
+              ? null
+              : option.id === codexBot?.id
+                ? ('personal' as const)
+                : ('organization' as const),
           ...counters(list),
           members: distinct(list, ({ memberId }) => memberId),
           plan: usagePlans.find(({ accountId }) => accountId === option?.id) ?? null,
@@ -282,17 +295,23 @@ export function usageInsights(
           id,
           title: sessionTitles[index % sessionTitles.length] ?? null,
           projectId: first?.projectId ?? null,
-          projectLabel: usageProjects.find(({ id: project }) => project === first?.projectId)?.label ?? null,
+          projectLabel:
+            usageProjects.find(({ id: project }) => project === first?.projectId)?.label ?? null,
           memberId: first?.memberId ?? '',
-          memberLabel: usageMembers.find(({ id: member }) => member === first?.memberId)?.label ?? null,
+          memberLabel:
+            usageMembers.find(({ id: member }) => member === first?.memberId)?.label ?? null,
           driver: first?.driver ?? null,
           ...counters(list),
           lastActiveAt: lastActive(list),
         };
       }),
     facets: {
-      projects: usageProjects.filter(({ id }) => inRange.some((record) => record.projectId === id)).map(({ id, label }) => ({ id, label })),
-      members: usageMembers.filter(({ id }) => inRange.some((record) => record.memberId === id)).map(({ id, label }) => ({ id, label })),
+      projects: usageProjects
+        .filter(({ id }) => inRange.some((record) => record.projectId === id))
+        .map(({ id, label }) => ({ id, label })),
+      members: usageMembers
+        .filter(({ id }) => inRange.some((record) => record.memberId === id))
+        .map(({ id, label }) => ({ id, label })),
       accounts: usageAccounts.filter(({ id }) => inRange.some((record) => record.accountId === id)),
       providers: [...new Set(inRange.map(({ driver }) => driver))].sort(),
       models: [...new Set(inRange.flatMap(({ model }) => (model === null ? [] : [model])))].sort(),
@@ -306,4 +325,3 @@ export const longInsightsRecords = longUsageRecords;
 
 /** Query string of the page's first request (last 30 days, by provider). */
 export const initialInsightsSearch = usageInsightsSearch({ preset: '30d', stackBy: 'provider' });
-
