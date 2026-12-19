@@ -2,12 +2,15 @@ import type {
   ReviewThread,
   ReviewThreads,
   WorkspaceChanges,
+  WorkspacePath,
   WorkspaceReviewScope,
   WorkspaceSnapshot,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { DropdownTrigger } from '../../../../ui/DropdownTrigger';
 import { Icon } from '../../../../ui/Icon';
+import { Menu, type MenuItem } from '../../../../ui/Menu';
 import { Button } from '../../../../ui/Button';
 import { useShellLayout } from '../../../../shell/layout';
 import { IconButton } from '../../../../ui/IconButton';
@@ -22,7 +25,7 @@ import {
   saveReviewViewed,
 } from './api';
 import { DiffReviewPatch } from './DiffReviewPatch';
-import { useFilesView } from './files-view';
+import { useFilesView, type FilesViewState } from './files-view';
 import { reviewComparisonKey } from './diff-lines';
 import { OutdatedReviewThreads, type ReviewSendTarget } from './ReviewThreadCard';
 import { SendReviewThreadDialog } from './SendReviewThreadDialog';
@@ -30,9 +33,19 @@ import { PanelMessage } from './PanelMessage';
 import { retryWorkspaceRequest, workspaceKeys } from './queries';
 
 type Change = WorkspaceChanges['files'][number];
-type ReviewProps = { sessionId: string; readable: boolean; filter: string };
-const selectClass =
-  'h-8 min-w-0 max-w-full rounded-md border border-line bg-surface px-2 text-ui text-ink mobile:min-h-10';
+/**
+ * A diff document's own target (`documents/`): the file to open, or null for
+ * every change. Absent in the Files panel, which follows the sidebar's
+ * "Open in review diff" target instead.
+ */
+type DocumentTarget = { path: WorkspacePath } | null;
+type ReviewProps = {
+  sessionId: string;
+  readable: boolean;
+  filter: string;
+  /** See {@link DocumentTarget}; memoized by the caller. */
+  target?: DocumentTarget;
+};
 const statusLabels = {
   added: ['A', 'Added', 'text-green'],
   modified: ['M', 'Modified', 'text-orange'],
@@ -60,6 +73,7 @@ function ReviewScope({
   repository,
   readable,
   filter,
+  target,
   panel,
   viewerId,
   onChanged,
@@ -70,7 +84,10 @@ function ReviewScope({
   onChanged: () => void;
 }) {
   const client = useQueryClient();
-  const [{ reviewTarget }] = useFilesView(sessionId);
+  const [{ reviewTarget: sidebarTarget }] = useFilesView(sessionId);
+  // A document follows its own target only, never the sidebar's.
+  const reviewTarget: FilesViewState['reviewTarget'] =
+    target === undefined ? sidebarTarget : target;
   const [scope, setScope] = useState<WorkspaceReviewScope>(
     reviewTarget?.scope ?? { scope: 'uncommitted' },
   );
@@ -93,15 +110,7 @@ function ReviewScope({
     }
   }
   const listRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (reviewTarget === null) return;
-    const sections = listRef.current?.querySelectorAll<HTMLElement>('[data-diff-path]') ?? [];
-    for (const section of sections) {
-      if (section.dataset['diffPath'] === reviewTarget.path)
-        section.scrollIntoView({ block: 'start' });
-    }
-  }, [reviewTarget, open]);
-  const picker = useRef<HTMLSelectElement>(null);
+  const picker = useRef<HTMLButtonElement | null>(null);
   const scopeGeneration = useRef(0);
   // A comparison switched by a target makes a refresh still in flight stale.
   useEffect(() => {
@@ -173,6 +182,18 @@ function ReviewScope({
   });
   const displayed =
     latest.data !== undefined && shown !== undefined && !stale ? latest.data : shown;
+  // Brings the target's row into view once it is drawn (a cold deep link
+  // draws it when the changes load), once per target.
+  const scrolledFor = useRef<FilesViewState['reviewTarget']>(null);
+  useEffect(() => {
+    if (reviewTarget === null || scrolledFor.current === reviewTarget) return;
+    const sections = listRef.current?.querySelectorAll<HTMLElement>('[data-diff-path]') ?? [];
+    for (const section of sections) {
+      if (section.dataset['diffPath'] !== reviewTarget.path) continue;
+      section.scrollIntoView({ block: 'start' });
+      scrolledFor.current = reviewTarget;
+    }
+  }, [reviewTarget, open, displayed]);
   const normalized = filter.trim().toLowerCase();
   const files = displayed?.files.filter(
     (file) =>
@@ -219,6 +240,16 @@ function ReviewScope({
     onSend: setSendTarget,
   };
 
+  // The scope menu: the two workspace comparisons, then each known commit or range.
+  const scopeItems: MenuItem<string>[] = [
+    { value: 'uncommitted', label: 'Uncommitted' },
+    { value: 'branch', label: 'Branch' },
+    ...(chosen !== scope.scope && !revisions.has(chosen)
+      ? [{ value: chosen, label: chosen.slice(0, 7), description: 'Commit' }]
+      : []),
+    ...[...revisions].map(([value, { label }]) => ({ value, label, description: 'Commit' })),
+  ];
+  const scopeLabel = scopeItems.find(({ value }) => value === chosen)?.label ?? chosen.slice(0, 7);
   return (
     <>
       {sendTarget !== undefined && (
@@ -238,13 +269,12 @@ function ReviewScope({
         />
       )}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface px-2 py-1.5">
-        <select
-          ref={picker}
-          className={selectClass}
-          aria-label="Change scope"
+        <Menu<string>
+          label="Change scope"
+          items={scopeItems}
           value={chosen}
-          onChange={(event) => {
-            const value = event.currentTarget.value;
+          className="min-w-[220px]"
+          onSelect={(value) => {
             scopeGeneration.current++;
             setOpen(undefined);
             setShown(undefined);
@@ -255,22 +285,20 @@ function ReviewScope({
                 : (revisions.get(value)?.comparison ?? scope),
             );
           }}
-        >
-          <option value="uncommitted">Uncommitted</option>
-          <option value="branch">Branch</option>
-          {chosen !== scope.scope && !revisions.has(chosen) && (
-            <option value={chosen}>{chosen.slice(0, 7)}</option>
+          renderTrigger={({ ref, ...props }) => (
+            <DropdownTrigger
+              {...props}
+              ref={(node) => {
+                ref.current = node;
+                picker.current = node;
+              }}
+              aria-label={`Change scope: ${scopeLabel}`}
+              className="h-8 min-w-0 max-w-full mobile:h-10"
+            >
+              <span className="clip">{scopeLabel}</span>
+            </DropdownTrigger>
           )}
-          {revisions.size > 0 && (
-            <optgroup label="Commits">
-              {[...revisions].map(([key, { label }]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </select>
+        />
         {displayed !== undefined && (
           <span className="ml-auto text-[12px] text-ink-3" role="status">
             {progress} of {displayed.files.length} viewed
@@ -483,11 +511,31 @@ function ReviewScope({
 }
 
 /**
+ * The checkout a workspace path belongs to, by its folder prefix (the longest
+ * one), and the path relative to it.
+ *
+ * @param choices - The review repositories, when loaded.
+ * @param path - A workspace path, as a files card lists it.
+ * @returns The repository and relative path, or undefined when no checkout folder prefixes it.
+ */
+function checkoutOf(
+  choices: readonly { id: string; folder: string }[] | undefined,
+  path: WorkspacePath,
+): { repository: string; path: WorkspacePath } | undefined {
+  const match = (choices ?? [])
+    .filter(({ folder }) => folder !== '' && path.startsWith(`${folder}/`))
+    .sort((a, b) => b.folder.length - a.folder.length)[0];
+  return match === undefined
+    ? undefined
+    : { repository: match.id, path: path.slice(match.folder.length + 1) };
+}
+
+/**
  * Browses changed files and records the viewer's reviewed versions by repository.
  * @param props - Session, workspace readability and file filter.
  * @returns The Changes view.
  */
-export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
+export function ChangesView({ sessionId, readable, filter, target }: ReviewProps) {
   const [selected, setSelected] = useState<string>();
   const client = useQueryClient();
   const viewer = useQuery(meQuery());
@@ -506,7 +554,17 @@ export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
   });
   const choices =
     repositories.data ?? (repositories.isError ? discussion.data?.repositories : undefined);
-  const repository = selected ?? choices?.[0]?.id;
+  // A files card's path carries its checkout folder in a multi-repository
+  // session: open that checkout, at the path relative to it.
+  const isDocument = target !== undefined;
+  const checkout = target == null ? undefined : checkoutOf(choices, target.path);
+  const relative = target == null ? null : (checkout?.path ?? target.path);
+  const scopedTarget = useMemo<DocumentTarget | undefined>(
+    () => (!isDocument ? undefined : relative === null ? null : { path: relative }),
+    [isDocument, relative],
+  );
+  const repository = selected ?? checkout?.repository ?? choices?.[0]?.id;
+  const repositoryName = choices?.find(({ id }) => id === repository)?.name ?? repository ?? '';
   if (repository === undefined) {
     if (repositories.isError) {
       return (
@@ -527,20 +585,22 @@ export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
     <>
       {(choices?.length ?? 0) > 1 && (
         <div className="border-b border-line bg-surface px-2 py-1.5">
-          <select
-            className={selectClass}
-            aria-label="Repository"
+          <Menu<string>
+            label="Repository"
+            items={choices?.map(({ id, name }) => ({ value: id, label: name })) ?? []}
             value={repository}
-            onChange={(event) => {
-              setSelected(event.currentTarget.value);
-            }}
-          >
-            {choices?.map(({ id, name }) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
+            className="min-w-[220px]"
+            onSelect={setSelected}
+            renderTrigger={(props) => (
+              <DropdownTrigger
+                {...props}
+                aria-label={`Repository: ${repositoryName}`}
+                className="h-8 min-w-0 max-w-full mobile:h-10"
+              >
+                <span className="clip">{repositoryName}</span>
+              </DropdownTrigger>
+            )}
+          />
         </div>
       )}
       {discussion.isError && (
@@ -557,6 +617,7 @@ export function ChangesView({ sessionId, readable, filter }: ReviewProps) {
         repository={repository}
         readable={readable}
         filter={filter}
+        {...(scopedTarget === undefined ? {} : { target: scopedTarget })}
         panel={discussion.data}
         viewerId={viewer.data?.id}
         onChanged={() => {

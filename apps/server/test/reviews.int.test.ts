@@ -531,6 +531,51 @@ it("uses the project's reviewer settings for new review runs and in the snapshot
   expect(reviewer).toMatchObject({ ...agent, approvalMode: 'auto' });
 });
 
+it("reviews with the session's driver when the project never chose a reviewer (QA3)", async () => {
+  const project = await api.json<Project>('POST', '/api/projects', {
+    name: 'no reviewer set',
+    repoUrl: REPO,
+    defaultBranch: 'main',
+  });
+  const worker = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'codex worker',
+    projectId: project.id,
+    driver: 'codex',
+  });
+  snapshots.set(worker.id, PR);
+  const snapshot = await api.json('GET', requestPath(worker.id));
+  const inherited = { driver: 'codex', model: null, effort: null };
+  expect(SessionReviewsSchema.parse(snapshot).reviewer).toEqual(inherited);
+  // The run records the inherited driver, and its reviewer session runs it.
+  const run = await request(worker);
+  expect(run.agent).toEqual(inherited);
+  const reviewer = await api.json<SessionDetail>('GET', `/api/sessions/${run.reviewerSessionId!}`);
+  expect(reviewer.driver).toBe('codex');
+});
+
+it('still inherits the session driver after an unrelated settings save (QA3 review)', async () => {
+  const project = await api.json<Project>('POST', '/api/projects', {
+    name: 'scripts only',
+    repoUrl: REPO,
+    defaultBranch: 'main',
+  });
+  // Saving any setting stores the whole normalized settings, reviewer default included.
+  await api.json('PATCH', `/api/projects/${project.id}`, {
+    settings: { scripts: { setup: [{ command: 'true' }], cleanup: [] } },
+  });
+  const worker = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'codex worker after save',
+    projectId: project.id,
+    driver: 'codex',
+  });
+  snapshots.set(worker.id, PR);
+  const snapshot = await api.json('GET', requestPath(worker.id));
+  expect(SessionReviewsSchema.parse(snapshot).reviewer.driver).toBe('codex');
+  const run = await request(worker);
+  const reviewer = await api.json<SessionDetail>('GET', `/api/sessions/${run.reviewerSessionId!}`);
+  expect(reviewer.driver).toBe('codex');
+});
+
 it('serializes competing requests and exposes snapshots on the worker and reviewer streams', async () => {
   const worker = await newWorker();
   const workerStream = new SseReader();

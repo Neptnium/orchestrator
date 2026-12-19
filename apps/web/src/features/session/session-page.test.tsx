@@ -174,8 +174,9 @@ describe('session page', () => {
     expect(details.hidden).toBe(false);
     expect(details.textContent).toContain('✓ flag accepted by checker (412 ms)');
 
+    // The running turn's last message is still streaming: the indicator says it is writing.
     const thinking = Array.from(document.querySelectorAll('[role="status"]')).find((element) =>
-      element.textContent.includes('Thinking'),
+      element.textContent.includes('Writing'),
     );
     expect(thinking).toBeDefined();
   });

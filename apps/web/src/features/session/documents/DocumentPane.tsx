@@ -1,6 +1,7 @@
 import type { SessionDetail } from '@app/protocol';
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { useShellLayout } from '../../../shell/layout';
+import { ChangesDocument } from '../panels/files/ChangesDocument';
 import { IconButton } from '../../../ui/IconButton';
 import { documentKey, documentLabel, documentTitle, type DocumentRef } from './document-ref';
 import { FileDocument } from './FileDocument';
@@ -47,6 +48,8 @@ export function DocumentPane({ sessionId, session, doc }: DocumentPaneProps) {
   let view;
   if (doc.kind === 'file') {
     view = <FileDocument key={key} sessionId={sessionId} session={session} doc={doc} />;
+  } else if (doc.kind === 'diff') {
+    view = <ChangesDocument key={key} sessionId={sessionId} path={doc.path} />;
   } else if (doc.kind === 'pull') {
     view = (
       <PullRequestDocumentView

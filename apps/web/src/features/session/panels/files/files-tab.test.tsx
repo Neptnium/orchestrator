@@ -764,7 +764,8 @@ describe('Files tab', () => {
     await waitFor(
       () => document.querySelector('[role="dialog"][aria-label="Session panel"]') === null,
     );
-    expect(hasText('Les challenges du CTF de Noël 2026')).toBe(true);
+    // The file's content loads after the navigation: wait for it rather than race it.
+    await waitFor(() => hasText('Les challenges du CTF de Noël 2026'));
     click(back);
     await waitFor(() => named('button', 'Back to the conversation') === null);
     expect(hasText('Les challenges du CTF de Noël 2026')).toBe(false);

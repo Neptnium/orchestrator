@@ -3479,7 +3479,9 @@ values in `content` and messages, like any frame.
 ## Workspace review
 
 Under `/api/sessions/:id/workspace`, `GET repositories` lists the session's
-frozen repository ids and labels. Legacy sessions use `root`. The
+frozen repository ids and labels, and each checkout's workspace `folder` (the
+prefix of its paths in `files.changed`; empty for a single checkout). Legacy
+sessions use `root`. The
 `commits`, `changes` and `patch` GET requests require `repository`, and the
 last two take a comparison selected by `scope`:
 

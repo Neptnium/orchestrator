@@ -91,7 +91,7 @@ it('authorizes review like workspace reads and keeps versioned marks private to 
   const repositories = WorkspaceReviewRepositoriesSchema.parse(
     await test.api.json('GET', `${path}/repositories`),
   );
-  expect(repositories).toEqual([{ id: repo.id, name: repo.fullName }]);
+  expect(repositories).toEqual([{ id: repo.id, name: repo.fullName, folder: '' }]);
 
   const seen: WorkspaceRequestMessage[] = [];
   async function reply<T>(

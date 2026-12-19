@@ -149,7 +149,11 @@ export class WorkspaceController {
   @Header('Cache-Control', 'no-store')
   async repositories(@CurrentUser() user: Me, @Param('id') id: string) {
     const targets = await this.reviewTargets(user, id);
-    return targets.map(({ repository, name }) => ({ id: repository, name: secrets.redact(name) }));
+    return targets.map(({ repository, name, directory }) => ({
+      id: repository,
+      name: secrets.redact(name),
+      folder: directory,
+    }));
   }
 
   /**

@@ -20,6 +20,29 @@ export function safeMarkdownHref(href: string): string | null {
 
 parser.validateLink = (href) => safeMarkdownHref(href) !== null;
 
+/** Text an automatic link may start with: a scheme, or the `www.` host prefix. */
+const LINKABLE_TEXT = /^(?:[a-z][a-z0-9+.-]*:|www\.)/i;
+
+// Fuzzy linkify also links bare names whose extension is a top-level domain
+// (`README.md`, `setup.py`, `main.rs`): chat is full of file names, so an
+// automatic link stays one only when its text has a scheme, starts with
+// `www.`, or is an email address. The other matches go back to text.
+parser.core.ruler.after('linkify', 'bare_name_links', (state) => {
+  for (const token of state.tokens) {
+    const children = token.children;
+    if (token.type !== 'inline' || children === null) continue;
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      const open = children[index];
+      if (open?.type !== 'link_open' || open.markup !== 'linkify') continue;
+      const text = children[index + 1]?.content ?? '';
+      if (LINKABLE_TEXT.test(text) || open.attrGet('href')?.startsWith('mailto:')) continue;
+      // [link_open, text, link_close]: keep the text alone.
+      children.splice(index + 2, 1);
+      children.splice(index, 1);
+    }
+  }
+});
+
 // Task lists are the GFM extension the default parser does not include.
 parser.core.ruler.after('inline', 'task_list_items', (state) => {
   for (const [index, token] of state.tokens.entries()) {

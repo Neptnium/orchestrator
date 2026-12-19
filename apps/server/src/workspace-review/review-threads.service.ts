@@ -241,10 +241,11 @@ export class ReviewThreadsService {
     const snapshot = session.repository_snapshot ?? [];
     const repositories =
       snapshot.length === 0
-        ? [{ id: 'root', name: 'Workspace root' }]
+        ? [{ id: 'root', name: 'Workspace root', folder: '' }]
         : snapshot.map((repo) => ({
             id: repo.id,
             name: snapshot.length > 1 ? repo.folderName : repo.fullName,
+            folder: snapshot.length > 1 ? repo.folderName : '',
           }));
     return { repositories, canModerate: session.canModerate, canSend: session.canSend };
   }

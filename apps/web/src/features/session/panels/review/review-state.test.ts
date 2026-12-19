@@ -325,6 +325,41 @@ describe('labels', () => {
     );
   });
 
+  it("falls back to the legacy reviewer, and says why, when the session's driver is not connected (QA3)", () => {
+    const offline = drivers.map((driver) =>
+      driver.id === 'claude-code'
+        ? { ...driver, available: false, reason: 'Claude Code has no account' }
+        : driver,
+    );
+    const [first] = reviewerChoices({ driver: 'claude-code', model: null, effort: null }, offline);
+    expect(first).toMatchObject({
+      key: 'default',
+      agent: { driver: 'fake', model: null, effort: null },
+      driver: 'fake',
+      unavailable: { driver: 'Claude Code', reason: 'Claude Code has no account' },
+    });
+    // Connected: the session's own driver, sent as the server's default.
+    const [own] = reviewerChoices({ driver: 'claude-code', model: null, effort: null }, drivers);
+    expect(own).toMatchObject({ agent: null, driver: 'claude-code', unavailable: null });
+  });
+
+  it('offers no Fake fallback the server cannot start (QA3 review)', () => {
+    const offline = drivers.flatMap((driver) =>
+      driver.id === 'fake'
+        ? [] // a deployment with Fake disabled lists no Fake
+        : driver.id === 'claude-code'
+          ? [{ ...driver, available: false, reason: 'Claude Code has no account' }]
+          : [driver],
+    );
+    const [first] = reviewerChoices({ driver: 'claude-code', model: null, effort: null }, offline);
+    expect(first).toMatchObject({
+      key: 'default',
+      agent: null,
+      driver: 'claude-code',
+      unavailable: { driver: 'Claude Code', reason: 'Claude Code has no account', instead: null },
+    });
+  });
+
   it('combines the pull request of the summary and of the detail route', () => {
     const summary: SessionPullRequest = workerBySlug('speed-trap').summary.pullRequest!;
     const detail = reviewScenario('ready', workerBySlug('speed-trap')).pullRequest!;

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+
 import { afterEach, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, waitFor } from '../../../../../test/app';
 import { cleanup, click } from '../../../../../test/dom';
@@ -12,6 +12,22 @@ import { resetFilesViews } from './files-view';
 const slug = 'sleigh-bus';
 const toggle = () => named('button', `Diff for ${reviewPath}`);
 const checkbox = () => named<HTMLInputElement>('input', `Viewed ${reviewPath}`);
+
+/**
+ * Picks an entry of one of the Changes toolbar's menus.
+ * @param trigger - Start of the trigger's accessible name ("Change scope", "Repository").
+ * @param entry - The entry's text.
+ */
+async function pick(trigger: string, entry: string) {
+  click(document.querySelector<HTMLButtonElement>(`button[aria-label^="${trigger}"]`)!);
+  click(
+    await waitFor(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
+        item.textContent.startsWith(entry),
+      ),
+    ),
+  );
+}
 
 async function openChanges(respond?: Parameters<typeof renderApp>[0]['respond']) {
   localStorage.setItem('shell.sidePanelTab', '"files"');
@@ -82,12 +98,7 @@ it('switches to a commit and an independent repository', async () => {
     }
     return undefined;
   });
-  const scope = named<HTMLSelectElement>('select', 'Change scope')!;
-  await waitFor(() => [...scope.options].some(({ value }) => value === reviewCommit));
-  act(() => {
-    scope.value = reviewCommit;
-    scope.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  await pick('Change scope', reviewCommit.slice(0, 7));
   await waitFor(() => hasText('1 of 1 viewed'));
   expect(toggle()).toBeNull();
   expect(scopes).toEqual([reviewCommit]);
@@ -95,13 +106,12 @@ it('switches to a commit and an independent repository', async () => {
   await waitFor(() => named('[role="region"]', `Unified diff for ${renamed.path}`));
   expect(named<HTMLInputElement>('input', `Viewed ${renamed.path}`)?.disabled).toBe(false);
 
-  const repo = named<HTMLSelectElement>('select', 'Repository')!;
-  act(() => {
-    repo.selectedIndex = 1;
-    repo.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  const repositories = () => document.querySelectorAll('[role="menuitemradio"]');
+  click(document.querySelector<HTMLButtonElement>('button[aria-label^="Repository"]')!);
+  const second = await waitFor(() => repositories()[1]);
+  click(second as HTMLElement);
   await waitFor(() => hasText('No changes in this scope'));
-  expect(named<HTMLSelectElement>('select', 'Change scope')?.value).toBe('uncommitted');
+  expect(named('button', 'Change scope: Uncommitted')).not.toBeNull();
 });
 
 it('retains the open patch when the snapshot advances until Refresh is pressed', async () => {
@@ -133,5 +143,32 @@ it('retains the open patch when the snapshot advances until Refresh is pressed',
   click(refresh);
   await waitFor(() => !hasText('Workspace changed') && hasText('1 of 3 viewed'));
   expect(toggle()).toBeNull();
-  expect(document.activeElement).toBe(named('select', 'Change scope'));
+  expect(document.activeElement).toBe(named('button', 'Change scope: Uncommitted'));
+});
+
+it('draws the scope and repository pickers as menu buttons, not native selects (QA3)', async () => {
+  await openChanges();
+  expect(document.querySelector('select')).toBeNull();
+  const scope = named<HTMLButtonElement>('button', 'Change scope: Uncommitted')!;
+  expect(scope.getAttribute('aria-haspopup')).toBe('menu');
+  click(scope);
+  const entries = await waitFor(() =>
+    Array.from(document.querySelectorAll('[role="menuitemradio"]'), (entry) => entry.textContent),
+  );
+  expect(entries.slice(0, 2)).toEqual(['Uncommitted', 'Branch']);
+});
+
+it('shows a patch from its first hunk, scrolling long lines sideways (QA3)', async () => {
+  await openChanges();
+  click(toggle()!);
+  const region = await waitFor(() => named('[role="region"]', `Unified diff for ${reviewPath}`));
+  const text = region.textContent;
+  expect(text).not.toContain('diff --git');
+  expect(text).not.toContain('--- a/');
+  expect(text).not.toContain('+++ b/');
+  expect(text.trimStart().startsWith('@@')).toBe(true);
+  // The region scrolls; its rows share one width, the longest line's.
+  expect(region.className).toContain('overflow-x-auto');
+  expect(region.firstElementChild?.className).toContain('w-max');
+  expect(region.firstElementChild?.className).toContain('min-w-full');
 });

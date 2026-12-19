@@ -379,7 +379,15 @@ export const WorkspaceReviewRepositoryIdSchema = z.union([IdSchema, z.literal('r
 
 /** Repository options for the workspace review picker. */
 export const WorkspaceReviewRepositoriesSchema = z.array(
-  z.object({ id: WorkspaceReviewRepositoryIdSchema, name: z.string() }),
+  z.object({
+    id: WorkspaceReviewRepositoryIdSchema,
+    name: z.string(),
+    /**
+     * The checkout's folder in the workspace, which prefixes its paths in
+     * `files.changed`; empty for a single checkout (and from older servers).
+     */
+    folder: z.string().default(''),
+  }),
 );
 
 /** Selects the base and tip of a workspace comparison. */

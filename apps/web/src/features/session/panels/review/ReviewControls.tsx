@@ -67,33 +67,44 @@ function ReviewerRow({ sessionId, reviewer }: ReviewerRowProps) {
   const [key, choose] = useReviewerChoice(sessionId);
   const choices = reviewerChoices(reviewer, drivers);
   const chosen = choices.find((choice) => choice.key === key) ?? choices[0];
+  const { unavailable } = choices[0];
   return (
-    <div className={ROW}>
-      <span className="text-ui text-ink">Reviewer</span>
-      <Menu
-        label="Reviewer"
-        value={chosen.key}
-        items={choices.map((choice) => ({
-          value: choice.key,
-          label: choice.label,
-          description: choice.description,
-          leading: <AgentBadge agent={choice.driver} decorative />,
-        }))}
-        onSelect={choose}
-        placement="bottom-end"
-        className="min-w-[260px]"
-        renderTrigger={(trigger) => (
-          <DropdownTrigger
-            {...trigger}
-            aria-label={`Reviewer: ${chosen.label}`}
-            leading={<AgentBadge agent={chosen.driver} />}
-            className="ml-auto max-w-[240px] mobile:h-10"
-          >
-            <span className="clip">{chosen.label}</span>
-          </DropdownTrigger>
-        )}
-      />
-    </div>
+    <>
+      <div className={ROW}>
+        <span className="text-ui text-ink">Reviewer</span>
+        <Menu
+          label="Reviewer"
+          value={chosen.key}
+          items={choices.map((choice) => ({
+            value: choice.key,
+            label: choice.label,
+            description: choice.description,
+            leading: <AgentBadge agent={choice.driver} decorative />,
+          }))}
+          onSelect={choose}
+          placement="bottom-end"
+          className="min-w-[260px]"
+          renderTrigger={(trigger) => (
+            <DropdownTrigger
+              {...trigger}
+              aria-label={`Reviewer: ${chosen.label}`}
+              leading={<AgentBadge agent={chosen.driver} />}
+              className="ml-auto max-w-[240px] mobile:h-10"
+            >
+              <span className="clip">{chosen.label}</span>
+            </DropdownTrigger>
+          )}
+        />
+      </div>
+      {unavailable !== null && (
+        <p className="m-0 pb-2 text-secondary text-ink-3">
+          {unavailable.instead === null
+            ? `${unavailable.driver} is not connected and no other default reviewer can run: connect it in Settings, Agent accounts, or pick another reviewer.`
+            : `${unavailable.driver} is not connected, so the default reviewer is ${unavailable.instead}.`}
+          {unavailable.reason !== null && ` ${unavailable.reason.replace(/\.$/, '')}.`}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -305,6 +316,13 @@ function TriggerRow({
         ? null
         : REVIEW_ERROR_MESSAGES[archivable.code];
   const failed = [trigger, cancel, archive].find((mutation) => mutation.isError);
+  // The default reviewer cannot run when its driver is offline with no runnable fallback.
+  const shown = reviewerChoices(reviewer, drivers);
+  const picked = shown.find((entry) => entry.key === agentKey) ?? shown[0];
+  const blocked =
+    picked.unavailable !== null && picked.unavailable.instead === null
+      ? picked.unavailable.driver
+      : null;
   const request = (rerun: boolean): void => {
     const choice = reviewerChoices(reviewer, drivers).find((entry) => entry.key === agentKey);
     trigger.mutate(
@@ -337,7 +355,13 @@ function TriggerRow({
           <FieldButton
             icon="cue"
             busy={trigger.isPending}
-            disabledReason={action.refusal === null ? null : REVIEW_ERROR_MESSAGES[action.refusal]}
+            disabledReason={
+              action.refusal !== null
+                ? REVIEW_ERROR_MESSAGES[action.refusal]
+                : blocked !== null
+                  ? `${blocked} is not connected. Pick another reviewer.`
+                  : null
+            }
             onClick={() => {
               request(action.rerun);
             }}
