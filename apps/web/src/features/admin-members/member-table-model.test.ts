@@ -8,7 +8,7 @@ import { richRoster } from './fixtures';
 import { memberRows, nextSort, sinceLabel } from './member-table-model';
 
 const roster = richRoster(organizationAccount());
-const all = { query: '', role: 'all', team: 'all' } as const;
+const all = { query: '', role: 'all', team: 'all', view: 'active' } as const;
 
 describe('member table model', () => {
   it('appends pending invitations and drops the others', () => {

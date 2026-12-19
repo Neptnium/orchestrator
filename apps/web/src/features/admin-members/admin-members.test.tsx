@@ -7,7 +7,6 @@ import {
   organizationMembersPath,
   organizationTeamsPath,
 } from '@app/protocol';
-import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, press } from '../../../test/dom';
@@ -30,18 +29,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function choose(label: string, value: string) {
-  const id = [...document.querySelectorAll('label')].find(
-    (item) => item.textContent === label,
-  )?.htmlFor;
-  const control = id === undefined ? null : document.getElementById(id);
-  if (!(control instanceof HTMLSelectElement)) throw new Error(`Missing select: ${label}`);
-  act(() => {
-    control.value = value;
-    control.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-}
-
 function search(value: string) {
   const input = document.querySelector<HTMLInputElement>('input[aria-label="Search members"]');
   if (input === null) throw new Error('Missing search');
@@ -53,6 +40,67 @@ function rowNames(): string[] {
     (row) => row.querySelector('td')?.textContent ?? '',
   );
 }
+
+/** Opens the select trigger named `label` and picks the option whose text contains `option`. */
+function pick(label: string, option: string) {
+  const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label^="${label}:"]`);
+  if (trigger === null) throw new Error(`Missing select trigger: ${label}`);
+  click(trigger);
+  const item = [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((element) =>
+    element.textContent.includes(option),
+  );
+  if (item === undefined) throw new Error(`Missing option ${option} in ${label}`);
+  click(item);
+}
+
+describe('members layout', () => {
+  it('draws one toolbar over the table, the identities card and no native select', async () => {
+    const me = organizationAccount();
+    await renderApp({
+      route: members,
+      mock: {
+        organizationAccount: me,
+        organizationMembers: richRoster(me),
+        organizationInvitations: [],
+      },
+    });
+    await waitFor(() => hasText('omar@example.com'));
+    // The page title names the page; the toolbar repeats no "Members" heading.
+    expect(
+      [...document.querySelectorAll('h3')].map((heading) => heading.textContent),
+    ).not.toContain('Members');
+    // A fresh organization has no identity yet: the card still shows, with its empty state.
+    await waitFor(() => hasText('Agent identities'));
+    expect(hasText('No organization key or repository grant yet.')).toBe(true);
+    expect(document.querySelector('select')).toBeNull();
+    pick('Filter by role', 'Viewer');
+    await waitFor(() => rowNames().length === 2);
+  });
+});
+
+describe('removed members', () => {
+  it('keeps removed members out of the list and the count, read-only in a Removed view', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me).map((person) =>
+      person.email === 'sam@example.com' ? { ...person, disabled: true } : person,
+    );
+    await renderApp({
+      route: members,
+      mock: { organizationAccount: me, organizationMembers: roster, organizationInvitations: [] },
+    });
+    await waitFor(() => hasText('omar@example.com'));
+    expect(hasText('sam@example.com')).toBe(false);
+    expect(hasText('5 people')).toBe(true);
+    pick('Show', 'Removed');
+    await waitFor(() => rowNames().length === 1);
+    expect(rowNames()[0]).toContain('Sam');
+    expect(document.querySelector('button[aria-label^="Role for sam@example.com"]')).toBeNull();
+    expect(named('button', 'Actions for sam@example.com')).toBeNull();
+    const row = document.querySelector('tbody tr');
+    expect(row?.textContent).toContain('Removed');
+    expect(row?.textContent).toContain('Member');
+  });
+});
 
 describe('members table', () => {
   it('shows teams, running agents, last activity, counts and the directory status', async () => {
@@ -102,14 +150,14 @@ describe('members table', () => {
     expect(rowNames().join(' ')).toContain('Omar');
     expect(rowNames().join(' ')).toContain('Sam');
     search('');
-    choose('Filter by role', 'viewer');
+    pick('Filter by role', 'Viewer');
     await waitFor(() => rowNames().length === 2);
     expect(rowNames().join(' ')).toContain('Dana');
-    choose('Filter by role', 'all');
-    choose('Filter by team', memberTeams.finance.id);
+    pick('Filter by role', 'All roles');
+    pick('Filter by team', 'Finance');
     await waitFor(() => rowNames().length === 1);
-    choose('Filter by team', memberTeams.data.id);
-    choose('Filter by role', 'admin');
+    pick('Filter by team', 'Data');
+    pick('Filter by role', 'Admin');
     await waitFor(() => hasText('No members match these filters.'));
     click(button('Clear filters'));
     await waitFor(() => rowNames().length === 6);
@@ -128,7 +176,7 @@ describe('members table', () => {
       mock: { organizationAccount: me, organizationMembers: roster },
     });
     await waitFor(() => hasText('sam@example.com'));
-    choose('Role for sam@example.com', 'admin');
+    pick('Role for sam@example.com', 'Admin');
     click(button('Change role'));
     await waitFor(() => hasText('Role saved for sam@example.com.'));
     expect(app.requests).toContainEqual({
@@ -323,6 +371,9 @@ describe('member detail', () => {
     expect(hasText('payments-api')).toBe(true);
     expect(hasText('Work subscription')).toBe(true);
     expect(hasText('Team member added')).toBe(true);
+    // Role and team controls use the select trigger, not a native select.
+    expect(document.querySelector('select')).toBeNull();
+    expect(named('button', 'Add to team')).not.toBeNull();
     const usage = named<HTMLAnchorElement>('a', "Open Omar's usage");
     expect(usage?.getAttribute('href')).toBe(`${BUDGETS_SETTINGS_PAGE_PATH}?member=${omar.userId}`);
     const teamsPath = organizationTeamsPath(team.id);
@@ -437,7 +488,7 @@ describe('remove from organization', () => {
       route: members,
       mock: { organizationAccount: me, organizationMembers: roster, organizationInvitations: [] },
     });
-    await waitFor(() => hasText('omar@example.com'));
+    await waitFor(() => hasText('ahmed@example.com'));
     expect(named('button', `Actions for ${account.email}`)).toBeNull();
     cleanup();
     await renderApp({

@@ -28,9 +28,9 @@ export function AgentIdentitiesCard({
   actor: AuthorizationActor;
   onShowAll: () => void;
 }) {
-  const { identities } = useAgentIdentities(organizationId, actor);
+  const { identities, readable } = useAgentIdentities(organizationId, actor);
   const { request, dialog } = useRevokeIdentity();
-  if (identities.length === 0) return dialog;
+  if (!readable) return dialog;
   return (
     <section
       aria-labelledby="agent-identities-title"
@@ -44,11 +44,18 @@ export function AgentIdentitiesCard({
         Agent identities
         <span className="font-normal text-ink-3">organization keys and repository grants</span>
       </h3>
-      <ul className="m-0 list-none p-0">
-        {identities.slice(0, CARD_ROWS).map((identity) => (
-          <IdentityRow key={identity.key} identity={identity} onRevoke={request} />
-        ))}
-      </ul>
+      {identities.length === 0 ? (
+        <p className="m-0 text-ink-3">
+          No organization key or repository grant yet. Organization agent accounts and Source
+          control add them.
+        </p>
+      ) : (
+        <ul className="m-0 list-none p-0">
+          {identities.slice(0, CARD_ROWS).map((identity) => (
+            <IdentityRow key={identity.key} identity={identity} onRevoke={request} />
+          ))}
+        </ul>
+      )}
       {identities.length > CARD_ROWS && (
         <Button size="sm" className="self-start" onClick={onShowAll}>
           View all {identities.length}

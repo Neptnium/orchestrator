@@ -26,14 +26,15 @@ import { SegmentedControl } from '../../ui/SegmentedControl';
 import { authKeys, meQuery } from '../auth/queries';
 import { actionReason, organizationKeys, roleLabels } from '../organizations/access';
 import { organizationErrorText, organizationsApi } from '../organizations/api';
-import { OrganizationListState, OrganizationSelect } from '../organizations/fields';
+import { OrganizationListState } from '../organizations/fields';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { FieldMessage } from '../project-settings/layout';
 import { AgentsPanel, AgentIdentitiesCard } from './AgentsPanel';
 import { adminMemberKeys, adminMembersApi } from './api';
 import { InheritanceCard } from './InheritanceCard';
 import { InviteDialog, type InviteDraft } from './InviteDialog';
-import { MemberAvatar, PeopleIcon } from './MemberAvatar';
+import { MemberAvatar } from './MemberAvatar';
+import { MemberSelect } from './MemberSelect';
 import { RemoveMemberDialog } from './RemoveMemberDialog';
 import {
   MEMBER_PAGE_SIZE,
@@ -137,10 +138,6 @@ export function AdminMembers({ organization, actor }: AdminMembersProps) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h3 className="m-0 flex items-center gap-2 text-[15px] font-semibold">
-          <PeopleIcon />
-          Members
-        </h3>
         <SegmentedControl<Tab>
           label="Members view"
           value={tab}
@@ -159,7 +156,7 @@ export function AdminMembers({ organization, actor }: AdminMembersProps) {
         <span className="ml-auto text-secondary text-ink-3 mobile:ml-0">
           {members.data === undefined
             ? ''
-            : `${plural(members.data.length, 'person', 'people')} · ${plural(allTeams.length, 'team', 'teams')}`}
+            : `${plural(members.data.filter((member) => !member.disabled).length, 'person', 'people')} · ${plural(allTeams.length, 'team', 'teams')}`}
         </span>
         {canInvite && (
           <Button
@@ -365,7 +362,13 @@ function PeopleTable({
   onRevoke: (invitation: Invitation) => void;
   onRemove: (member: OrganizationMemberView) => void;
 }) {
-  const [filters, setFilters] = useState<MemberFilters>({ query: '', role: 'all', team: 'all' });
+  const [filters, setFilters] = useState<MemberFilters>({
+    query: '',
+    role: 'all',
+    team: 'all',
+    view: 'active',
+  });
+  const removedCount = members.filter((member) => member.disabled).length;
   const [sort, setSort] = useState<MemberSort | null>(null);
   const [page, setPage] = useState(0);
   const rows = useMemo(
@@ -395,49 +398,58 @@ function PeopleTable({
             filter({ query: event.target.value });
           }}
         />
-        <div className="w-40 mobile:flex-1">
-          <OrganizationSelect
-            label="Filter by role"
-            hiddenLabel
-            value={filters.role}
-            onChange={(event) => {
-              const role = ORGANIZATION_ROLES.find((option) => option === event.target.value);
-              filter({ role: role ?? 'all' });
+        <MemberSelect
+          label="Filter by role"
+          value={filters.role}
+          className="w-40 mobile:flex-1"
+          options={[
+            { value: 'all', label: 'All roles' },
+            ...ORGANIZATION_ROLES.map((role) => ({ value: role, label: roleLabels[role] })),
+          ]}
+          onChange={(role) => {
+            filter({ role });
+          }}
+        />
+        <MemberSelect
+          label="Filter by team"
+          value={filters.team}
+          className="w-44 mobile:flex-1"
+          options={[
+            { value: 'all', label: 'All teams' },
+            { value: 'none', label: 'No team' },
+            ...teams.map((team) => ({ value: team.id, label: team.name })),
+          ]}
+          onChange={(team) => {
+            filter({ team });
+          }}
+        />
+        {(removedCount > 0 || filters.view === 'removed') && (
+          <MemberSelect
+            label="Show"
+            value={filters.view}
+            className="w-44 mobile:flex-1"
+            options={[
+              { value: 'active', label: 'Active members' },
+              { value: 'removed', label: `Removed (${removedCount})` },
+            ]}
+            onChange={(view) => {
+              filter({ view });
             }}
-          >
-            <option value="all">All roles</option>
-            {ORGANIZATION_ROLES.map((role) => (
-              <option key={role} value={role}>
-                {roleLabels[role]}
-              </option>
-            ))}
-          </OrganizationSelect>
-        </div>
-        <div className="w-44 mobile:flex-1">
-          <OrganizationSelect
-            label="Filter by team"
-            hiddenLabel
-            value={filters.team}
-            onChange={(event) => {
-              filter({ team: event.target.value });
-            }}
-          >
-            <option value="all">All teams</option>
-            <option value="none">No team</option>
-            {teams.map((team) => (
-              <option key={team.id} value={team.id}>
-                {team.name}
-              </option>
-            ))}
-          </OrganizationSelect>
-        </div>
+          />
+        )}
         <div className="hidden w-full mobile:block">
-          <OrganizationSelect
+          <MemberSelect
             label="Sort members"
-            hiddenLabel
             value={sort === null ? 'default' : `${sort.key}:${sort.direction}`}
-            onChange={(event) => {
-              const [key, direction] = event.target.value.split(':');
+            className="w-full"
+            options={[
+              { value: 'default', label: 'Sort: role, then email' },
+              { value: 'name:asc', label: 'Sort: name' },
+              { value: 'lastActive:desc', label: 'Sort: recently active' },
+              { value: 'agents:desc', label: 'Sort: running agents' },
+            ]}
+            onChange={(next) => {
+              const [key, direction] = next.split(':');
               const column = COLUMNS.find((option) => option.key === key);
               setSort(
                 column === undefined
@@ -445,17 +457,18 @@ function PeopleTable({
                   : { key: column.key, direction: direction === 'desc' ? 'desc' : 'asc' },
               );
             }}
-          >
-            <option value="default">Sort: role, then email</option>
-            <option value="name:asc">Sort: name</option>
-            <option value="lastActive:desc">Sort: recently active</option>
-            <option value="agents:desc">Sort: running agents</option>
-          </OrganizationSelect>
+          />
         </div>
       </div>
       {rows.length === 0 ? (
         <div className="flex flex-col items-start gap-2 rounded-card border border-dashed border-line p-6 text-ink-2">
-          <p className="m-0">{filtered ? 'No members match these filters.' : 'No members yet.'}</p>
+          <p className="m-0">
+            {filtered
+              ? 'No members match these filters.'
+              : filters.view === 'removed'
+                ? 'No removed member.'
+                : 'No members yet.'}
+          </p>
           {filtered ? (
             <Button
               size="sm"
@@ -647,7 +660,7 @@ function TableRow({
   }
   const { member } = row;
   const name = memberName(member);
-  const locked = wouldLeaveNoOwner(ownerCount, member.role, null);
+  const locked = !member.disabled && wouldLeaveNoOwner(ownerCount, member.role, null);
   const roles = ORGANIZATION_ROLES.filter(
     (role) => role !== member.role && mayChangeRole(actor, member.role, role),
   );
@@ -661,31 +674,26 @@ function TableRow({
           link={canManage ? member.userId : null}
         >
           {member.userId === meId && <span className="text-meta text-ink-3">(you)</span>}
-          {member.disabled && <Pill>Disabled</Pill>}
+          {member.disabled && <Pill>Removed</Pill>}
         </NameCell>
       </td>
       <td className={CELL}>
-        {roles.length > 0 ? (
-          <div className="w-36 mobile:w-40">
-            <OrganizationSelect
-              label={`Role for ${member.email}`}
-              hiddenLabel
-              value={member.role}
-              disabled={locked}
-              aria-describedby={locked ? reasonId : undefined}
-              onChange={(event) => {
-                const role = roles.find((option) => option === event.target.value);
-                if (role !== undefined) onChangeRole({ member, role });
-              }}
-            >
-              <option value={member.role}>{roleLabels[member.role]}</option>
-              {roles.map((role) => (
-                <option key={role} value={role}>
-                  {roleLabels[role]}
-                </option>
-              ))}
-            </OrganizationSelect>
-          </div>
+        {/* A removed account keeps its stored role, read-only. */}
+        {roles.length > 0 && !member.disabled ? (
+          <MemberSelect
+            label={`Role for ${member.email}`}
+            value={member.role}
+            disabled={locked}
+            describedBy={locked ? reasonId : undefined}
+            className="w-36 mobile:w-40"
+            options={[member.role, ...roles].map((role) => ({
+              value: role,
+              label: roleLabels[role],
+            }))}
+            onChange={(role) => {
+              onChangeRole({ member, role });
+            }}
+          />
         ) : (
           <span className="text-ink-2">{roleLabels[member.role]}</span>
         )}
@@ -813,12 +821,21 @@ function BottomCards({
     queryKey: adminMemberKeys.policies(organizationId),
     queryFn: ({ signal }) => adminMembersApi.policies(organizationId, signal),
   });
+  // Identities show for whoever may read keys or grants (their card has an empty state).
+  const showIdentities =
+    actionReason(actor, 'agent_accounts.read_managed') === null ||
+    actionReason(actor, 'repository_grants.read') === null;
   const identities = (
     <AgentIdentitiesCard organizationId={organizationId} actor={actor} onShowAll={onShowAgents} />
   );
   return (
-    <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] items-start gap-4 mobile:grid-cols-1">
-      <div className="min-w-0">{identities}</div>
+    <div
+      className={cx(
+        'grid items-start gap-4 mobile:grid-cols-1',
+        showIdentities ? 'grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]' : 'max-w-[520px] grid-cols-1',
+      )}
+    >
+      {showIdentities && <div className="min-w-0">{identities}</div>}
       <div className="min-w-0">
         {policies.data !== undefined && (
           <InheritanceCard

@@ -37,6 +37,18 @@ export default [
         clicks: ['button:has-text("Invite")'],
       },
       {
+        name: 'admin-members-removed',
+        route,
+        mock: {
+          ...mock,
+          organizationMembers: roster.map((person) =>
+            person.email === 'sam@example.com' ? { ...person, disabled: true } : person,
+          ),
+        },
+        waitFor: table,
+        clicks: ['button[aria-label^="Show:"]', '[role^="menuitem"]:has-text("Removed")'],
+      },
+      {
         name: 'admin-members-row-menu',
         route,
         mock,
