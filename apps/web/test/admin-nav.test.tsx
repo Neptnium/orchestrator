@@ -1,0 +1,235 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest';
+import { toAdminSections } from '../src/features/admin-nav/admin-sections';
+import type { SettingsSection } from '../src/features/instance-settings/sections';
+import { named, renderApp, typeInto, waitFor } from './app';
+import { cleanup, click, press } from './dom';
+import { organizationAccount } from './fixtures/v2/organizations/data';
+
+/** An owner of the organization who also administers the instance. */
+const ADMIN = { organizationAccount: organizationAccount('owner', true) };
+
+const MAIN = 'nav[aria-label="Main"]';
+const SETTINGS_NAV = 'nav[aria-label="Settings sections"]';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+/** The Admin group's disclosure button, or null. */
+function adminToggle(): HTMLButtonElement | null {
+  return named<HTMLButtonElement>(`${MAIN} section h2 button`, 'Admin');
+}
+
+/** Labels of the Admin group's links, in order. */
+function adminEntries(): string[] {
+  const body = document.getElementById(adminToggle()?.getAttribute('aria-controls') ?? '');
+  return [...(body?.querySelectorAll('a') ?? [])].map((link) => link.textContent);
+}
+
+/** The top bar's page heading. */
+function heading(): string {
+  return document.querySelector('header h1, h1')?.textContent ?? '';
+}
+
+describe('visibility', () => {
+  it('shows no Admin group to a member', async () => {
+    await renderApp({ route: '/', mock: { organizationAccount: organizationAccount('member') } });
+    expect(document.querySelector(MAIN)).not.toBeNull();
+    expect(adminToggle()).toBeNull();
+  });
+
+  it('lists the organization pages to an organization admin, reference first', async () => {
+    await renderApp({ route: '/', mock: { organizationAccount: organizationAccount('owner') } });
+    const entries = adminEntries();
+    expect(entries.slice(0, 5)).toEqual([
+      'Policies',
+      'Sandboxes',
+      'Members',
+      'Audit log',
+      'Usage and budgets',
+    ]);
+    expect(entries).toContain('Overview');
+    expect(entries).toContain('Secrets');
+    expect(entries).toContain('Provisioning');
+    expect(entries).not.toContain('Source control');
+    expect(entries).not.toContain('Single sign-on');
+  });
+
+  it('adds the instance pages for an instance admin', async () => {
+    await renderApp({
+      route: '/',
+      mock: { organizationAccount: organizationAccount('owner', true) },
+    });
+    const entries = adminEntries();
+    expect(entries.slice(0, 5)).toEqual([
+      'Policies',
+      'Sandboxes',
+      'Members',
+      'Audit log',
+      'Usage and budgets',
+    ]);
+    expect(entries).toEqual(
+      expect.arrayContaining(['Source control', 'Single sign-on', 'Policy defaults']),
+    );
+    expect(entries.filter((label) => label === 'Audit log')).toHaveLength(1);
+  });
+});
+
+describe('toAdminSections', () => {
+  const section = (path: string, label: string): SettingsSection => ({
+    path,
+    label,
+    icon: 'gear',
+    rows: [],
+  });
+
+  it('places a section added to the settings definitions by itself', () => {
+    const sections = [
+      section('/settings/organization', 'Overview'),
+      section('/settings/organization/members', 'Members'),
+      section('/settings/organization/policies', 'Policies'),
+      section('/settings/organization/secrets', 'Secrets'),
+      section('/settings/organization/sandboxes', 'Sandboxes'),
+      section('/settings/organization/new-page', 'New page'),
+    ];
+    expect(toAdminSections(sections).map(({ label, exact }) => [label, exact])).toEqual([
+      ['Policies', false],
+      ['Sandboxes', false],
+      ['Members', false],
+      ['Overview', true],
+      ['Secrets', false],
+      ['New page', false],
+    ]);
+  });
+});
+
+describe('admin pages', () => {
+  it('opens an entry in the main area, keeps the main sidebar, and goes Back', async () => {
+    const { router } = await renderApp({ route: '/', mock: ADMIN });
+    click(named(`${MAIN} a`, 'Members')!);
+    await waitFor(() => router.state.location.pathname === '/settings/organization/members');
+    await waitFor(() => heading().includes('Members'));
+    expect(document.querySelector(MAIN)).not.toBeNull();
+    expect(document.querySelector(SETTINGS_NAV)).toBeNull();
+    expect(heading()).toBe('AdminMembers');
+    expect(named(`${MAIN} a`, 'Members')?.getAttribute('aria-current')).toBe('page');
+    // The overview is a parent path: it is highlighted only on its own page.
+    expect(named(`${MAIN} a`, 'Overview')?.getAttribute('aria-current')).toBeNull();
+
+    router.history.back();
+    await waitFor(() => router.state.location.pathname === '/');
+    expect(adminToggle()).not.toBeNull();
+  });
+
+  it('opens a deep link with the main sidebar and the active entry', async () => {
+    await renderApp({ route: '/settings/organization/policies', mock: ADMIN });
+    await waitFor(() => heading() === 'AdminPolicies');
+    expect(document.querySelector(SETTINGS_NAV)).toBeNull();
+    expect(named(`${MAIN} a`, 'Policies')?.getAttribute('aria-current')).toBe('page');
+  });
+
+  it('keeps the settings chrome for personal settings, which still reach every admin page', async () => {
+    const { router } = await renderApp({ route: '/settings/tokens', mock: ADMIN });
+    await waitFor(() => heading() === 'Settings');
+    expect(document.querySelector(MAIN)).toBeNull();
+    expect(document.querySelector(SETTINGS_NAV)).not.toBeNull();
+
+    // The settings navigation still lists the organization pages.
+    const org = `${SETTINGS_NAV} [role="group"][aria-label="Organization"]`;
+    expect(named(`${org} a`, 'Members')).not.toBeNull();
+    click(named(`${org} a`, 'Members')!);
+    await waitFor(() => router.state.location.pathname === '/settings/organization/members');
+    await waitFor(() => document.querySelector(MAIN) !== null);
+    expect(document.querySelector(SETTINGS_NAV)).toBeNull();
+
+    // Back returns to the personal page and its settings chrome.
+    router.history.back();
+    await waitFor(() => router.state.location.pathname === '/settings/tokens');
+    await waitFor(() => document.querySelector(SETTINGS_NAV) !== null);
+    expect(heading()).toBe('Settings');
+  });
+});
+
+describe('collapse, rail and drawer', () => {
+  it('remembers per user that the group is collapsed', async () => {
+    await renderApp({ route: '/', mock: ADMIN });
+    const toggle = adminToggle()!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    click(toggle);
+    expect(adminToggle()?.getAttribute('aria-expanded')).toBe('false');
+    expect(localStorage.getItem(`shell.group.admin.${ADMIN.organizationAccount.id}.open`)).toBe(
+      'false',
+    );
+
+    cleanup();
+    await renderApp({ route: '/', mock: ADMIN });
+    expect(adminToggle()?.getAttribute('aria-expanded')).toBe('false');
+    expect(document.getElementById(adminToggle()!.getAttribute('aria-controls')!)?.hidden).toBe(
+      true,
+    );
+  });
+
+  it('is keyboard operable: a disclosure button and links in tab order', async () => {
+    await renderApp({ route: '/', mock: ADMIN });
+    const toggle = adminToggle()!;
+    expect(toggle.tagName).toBe('BUTTON');
+    const body = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    const links = [...body.querySelectorAll('a')];
+    expect(links.length).toBeGreaterThan(0);
+    for (const link of links) {
+      expect(link.getAttribute('href')).toMatch(/^\/settings\//);
+      expect(link.getAttribute('tabindex')).not.toBe('-1');
+    }
+  });
+
+  it('shows the entries as named icons in the collapsed sidebar', async () => {
+    localStorage.setItem('shell.sidebarOpen', 'false');
+    await renderApp({ route: '/', mock: ADMIN });
+    const rail = document.querySelector(`${MAIN} [role="group"][aria-label="Admin"]`);
+    expect(rail).not.toBeNull();
+    expect(named(`${MAIN} [aria-label="Admin"] a`, 'Members')).not.toBeNull();
+    expect(adminToggle()).toBeNull();
+  });
+
+  it('shows the group in the phone drawer, which Escape closes', async () => {
+    await renderApp({ route: '/settings/organization/members', mobile: true, mock: ADMIN });
+    click(named<HTMLButtonElement>('button', 'Open navigation')!);
+    const drawer = '[role="dialog"][aria-label="Navigation"]';
+    expect(document.querySelector(`${drawer} ${MAIN}`)).not.toBeNull();
+    expect(named(`${drawer} a`, 'Members')?.getAttribute('aria-current')).toBe('page');
+    press(document.activeElement ?? document.body, 'Escape');
+    await waitFor(() => document.querySelector(drawer) === null);
+  });
+});
+
+describe('the settings screen boundary', () => {
+  const POLICIES = '/settings/organization/policies';
+
+  it('records an Admin page as the place Settings Back returns to', async () => {
+    const { router } = await renderApp({ route: '/', mock: ADMIN });
+    click(named(`${MAIN} a`, 'Policies')!);
+    await waitFor(() => router.state.location.pathname === POLICIES);
+    click(named<HTMLButtonElement>(`${MAIN} button`, 'Settings')!);
+    await waitFor(() => document.querySelector(SETTINGS_NAV) !== null);
+    click(named(`${SETTINGS_NAV} button`, 'Back')!);
+    await waitFor(() => router.state.location.pathname !== '/settings');
+    expect(router.state.location.pathname).toBe(POLICIES);
+  });
+
+  it('clears the settings search on the way back to an Admin page', async () => {
+    const { router } = await renderApp({ route: POLICIES, mock: ADMIN });
+    await waitFor(() => heading() === 'AdminPolicies');
+    click(named<HTMLButtonElement>(`${MAIN} button`, 'Settings')!);
+    const search = await waitFor(() =>
+      named<HTMLInputElement>(`${SETTINGS_NAV} input`, 'Search settings'),
+    );
+    typeInto(search, 'tokens');
+    await waitFor(() => named('main h2', 'Search results') !== null);
+    router.history.back();
+    await waitFor(() => router.state.location.pathname === POLICIES);
+    await waitFor(() => named('main h2', 'Policies') !== null);
+    expect(named('main h2', 'Search results')).toBeNull();
+  });
+});
