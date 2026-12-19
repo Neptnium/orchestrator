@@ -8,6 +8,7 @@ import {
   type SessionDetail,
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { AttachmentRetentionService } from '../src/jobs/attachment-retention.service.js';
 import { type FakeRunner, waitFor } from './harness.js';
 import {
   attach,
@@ -22,7 +23,7 @@ import {
 let test: Awaited<ReturnType<typeof startSettingsServer>>;
 
 beforeAll(async () => {
-  test = await startSettingsServer();
+  test = await startSettingsServer({ ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: '24' });
 });
 
 afterAll(async () => {
@@ -138,8 +139,22 @@ it('edits only the author’s prompt and lets an invited collaborator reorder an
     { commandId: first, authorId: owner.id, text: 'Updated' },
   ]);
 
+  for (const promptCommandIds of [[first], [first, randomUUID()]]) {
+    const refused = await test.other.request('PUT', `${path}/prompts/order`, { promptCommandIds });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: 'queue_changed' });
+  }
+  expect(
+    await test.db
+      .selectFrom('runner_commands')
+      .select('id')
+      .where('session_id', '=', session.id)
+      .where('kind', '=', 'session.reorder_prompts')
+      .execute(),
+  ).toEqual([{ id: reorder.commandId }]);
+
   const staleResponse = test.other.request('PUT', `${path}/prompts/order`, {
-    promptCommandIds: [first],
+    promptCommandIds: [first, second],
   });
   const stale = await queuedCommand(runner, 'session.reorder_prompts', reorder.commandId);
   runner.send({ type: 'command.reject', commandId: stale.commandId, message: 'queue_changed' });
@@ -255,9 +270,6 @@ it('serves edited attachments only to runners for the session whose command refe
     fetch(`${test.server.url}${runnerAttachmentPath(sessionId, attachmentId)}`, {
       headers: { authorization: `Bearer ${token}` },
     });
-  const result = await download(session.id, own.id);
-  expect(result.status).toBe(200);
-  expect(await result.text()).toBe('Notes for this session');
   for (const [sessionId, attachmentId] of [
     [session.id, unreferenced.id],
     [session.id, other.id],
@@ -267,6 +279,24 @@ it('serves edited attachments only to runners for the session whose command refe
     expect(denied.status).toBe(404);
     expect(await denied.json()).toMatchObject({ code: 'not_found' });
   }
+
+  // Both files are older than the referenced TTL. The session reference keeps the edited file.
+  await test.db
+    .updateTable('attachments')
+    .set({ referenced_at: new Date('2000-01-01T00:00:00Z') })
+    .where('id', 'in', [own.id, unreferenced.id])
+    .execute();
+  await test.server.app.get(AttachmentRetentionService).sweep();
+  expect(
+    await test.db
+      .selectFrom('attachments')
+      .select('id')
+      .where('id', 'in', [own.id, unreferenced.id])
+      .execute(),
+  ).toEqual([{ id: own.id }]);
+  const result = await download(session.id, own.id);
+  expect(result.status).toBe(200);
+  expect(await result.text()).toBe('Notes for this session');
 });
 
 it('refuses both mutations without dispatching them to an older runner', async () => {

@@ -3022,9 +3022,11 @@ Both routes require `prompt.queue_management`, exposed as
 runner without this capability produces a 409 with `prompt_queue_unsupported`.
 The routes return the command receipt (202) after the runner has recorded its
 event. A message that has left the queue returns 409 `prompt_already_started`
-on edit. A reorder whose ids differ from the live queue returns 409
-`queue_changed`. If confirmation takes longer than the HTTP wait, the route
-returns 504. The session stream still reports any later outcome.
+on edit. A reorder whose ids differ from the event projection is refused
+before dispatch with 409 `queue_changed`. The runner returns the same
+conflict if its live queue changes before application. If confirmation takes
+longer than the HTTP wait, the route returns 504. The change may still apply
+and be reported by the session stream.
 
 `prompt.edited` contains the edit command id, original prompt command id,
 actor id, replacement text, and resulting attachments. `prompts.reordered`

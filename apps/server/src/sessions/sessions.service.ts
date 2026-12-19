@@ -1753,7 +1753,7 @@ export class SessionsService {
   }
 
   /**
-   * Replaces the order of the waiting prompts if the runner has the same queue.
+   * Replaces the order if both the event log and runner have the requested prompts waiting.
    *
    * @param actor - Account requesting the reorder.
    * @param sessionId - Session containing the queue.
@@ -1767,12 +1767,29 @@ export class SessionsService {
   ): Promise<CommandAccepted> {
     const session = await this.requireAcceptingInput(actor, sessionId);
     await this.requirePromptQueueManagement(session);
-    const result = await this.send(actor, session, {
-      kind: 'session.reorder_prompts',
-      sessionId,
-      promptCommandIds,
-      actorId: actor.id,
-    });
+    const result = await this.send(
+      actor,
+      session,
+      {
+        kind: 'session.reorder_prompts',
+        sessionId,
+        promptCommandIds,
+        actorId: actor.id,
+      },
+      async (tx) => {
+        // Check the event projection under the same session row lock used for appends.
+        const queue = await this.readPromptQueue(sessionId, tx);
+        const requested = new Set(promptCommandIds);
+        if (
+          queue.length !== promptCommandIds.length ||
+          queue.some(({ commandId }) => !requested.has(commandId))
+        ) {
+          throw apiError(409, 'The queue changed. Try moving the message again', {
+            code: 'queue_changed',
+          });
+        }
+      },
+    );
     return this.waitForPromptQueueChange(result);
   }
 
@@ -1820,11 +1837,11 @@ export class SessionsService {
       }
       await delay(100);
     } while (performance.now() < deadline);
-    throw apiError(504, 'The runner has not confirmed the queue update yet');
+    throw apiError(504, 'The runner has not confirmed the queue update. It may still apply.');
   }
 
-  private async readPromptQueue(sessionId: string) {
-    const rows = await this.db
+  private async readPromptQueue(sessionId: string, db: DbOrTx = this.db) {
+    const rows = await db
       .selectFrom('session_events')
       .selectAll()
       .where('session_id', '=', sessionId)
