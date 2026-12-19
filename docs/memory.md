@@ -62,7 +62,9 @@ the most recently used, newest first, each included when it fits in the
 separator (HTML comments and the closing tag are broken with a zero-width
 space). The block is captured with the organization's instructions when the
 session is created (`sessions.agent_instructions`, after the
-`<!-- project memory -->` separator) and kept across restarts; it is left out
+`<!-- project memory -->` separator; the runner splits only at a complete
+appended block, so organization Markdown that quotes the separator stays
+whole) and kept across restarts; it is left out
 when it would not fit in the 64 KiB instructions limit.
 
 The command, on the agent's `PATH`:

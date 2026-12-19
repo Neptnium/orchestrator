@@ -42,6 +42,9 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       primary key (session_id, request_id)
     );
     create index project_memory_receipts_window on project_memory_receipts (session_id, created_at);
+    -- Removing an entry sets its receipts' entry_id to null: found by this index.
+    create index project_memory_receipts_entry on project_memory_receipts (entry_id)
+      where entry_id is not null;
 
     create table project_memory_settings (
       project_id uuid primary key references projects(id) on delete cascade,

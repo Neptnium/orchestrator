@@ -131,6 +131,16 @@ export const MemoryTextSchema = z
   })
   .refine((text) => !text.includes('\0'), 'An entry cannot contain a NUL character');
 
+/**
+ * Search words: trimmed, at most {@link MAX_MEMORY_QUERY_LENGTH}
+ * characters, no NUL (Postgres text cannot hold one).
+ */
+const MemoryQuerySchema = z
+  .string()
+  .trim()
+  .max(MAX_MEMORY_QUERY_LENGTH)
+  .refine((text) => !text.includes('\0'), 'A search cannot contain a NUL character');
+
 /** Who wrote an entry. */
 export const MemoryAuthorSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -190,7 +200,7 @@ export const MemoryListQuerySchema = z.strictObject({
   status: MemoryStatusSchema.optional(),
   author: MemoryAuthorKindSchema.optional(),
   /** Words that must all appear in the text, case-insensitive. */
-  q: z.string().trim().max(MAX_MEMORY_QUERY_LENGTH).optional(),
+  q: MemoryQuerySchema.optional(),
   limit: z.coerce.number().int().min(1).max(MAX_MEMORY_LIST_LIMIT).optional(),
 });
 
@@ -284,7 +294,7 @@ export const MemoryToolRequestSchema = z.discriminatedUnion('action', [
   }),
   z.strictObject({
     action: z.literal('search'),
-    query: z.string().trim().min(1).max(MAX_MEMORY_QUERY_LENGTH),
+    query: MemoryQuerySchema.pipe(z.string().min(1)),
     limit: z.int().min(1).max(MAX_MEMORY_TOOL_LIMIT).optional(),
   }),
   z.strictObject({
@@ -508,19 +518,37 @@ export function renderProjectMemoryBlock(
   return { markdown, included };
 }
 
+/** Heading that opens the block {@link renderProjectMemoryBlock} renders. */
+const MEMORY_HEADING = '## Project memory\n';
+
 /**
  * Splits a session's captured instructions into the organization's part
  * and the project memory block.
  *
- * @param custom - Captured instructions: the organization's Markdown,
- *   then optionally {@link PROJECT_MEMORY_SEPARATOR} and the block.
- * @returns Both parts, trimmed; `memory` is empty without a block.
+ * @remarks
+ * The server appends `\n\n` (when there are organization instructions),
+ * {@link PROJECT_MEMORY_SEPARATOR}, `\n\n` and a complete block. Only that
+ * shape counts, at the last separator (entry text never contains one), so
+ * organization Markdown that quotes the separator stays whole.
+ *
+ * @param custom - Captured instructions.
+ * @returns The organization's Markdown as saved, and the block (empty
+ *   when none was appended).
  */
 export function splitProjectMemory(custom: string): { organization: string; memory: string } {
-  const index = custom.indexOf(PROJECT_MEMORY_SEPARATOR);
-  if (index === -1) return { organization: custom, memory: '' };
-  return {
-    organization: custom.slice(0, index).trim(),
-    memory: custom.slice(index + PROJECT_MEMORY_SEPARATOR.length).trim(),
-  };
+  const whole = { organization: custom, memory: '' };
+  const index = custom.lastIndexOf(PROJECT_MEMORY_SEPARATOR);
+  if (index === -1) return whole;
+  const head = custom.slice(0, index);
+  const tail = custom.slice(index + PROJECT_MEMORY_SEPARATOR.length);
+  const memory = tail.slice(2);
+  if (
+    (head !== '' && !head.endsWith('\n\n')) ||
+    !tail.startsWith('\n\n') ||
+    !memory.startsWith(MEMORY_HEADING) ||
+    !memory.endsWith(MEMORY_DATA_CLOSE)
+  ) {
+    return whole;
+  }
+  return { organization: head.slice(0, -2), memory };
 }

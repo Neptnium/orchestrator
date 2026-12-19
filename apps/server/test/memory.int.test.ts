@@ -539,3 +539,19 @@ describe('review round 1', () => {
     expect((await runner(session, add(text))).status).toBe(400);
   });
 });
+
+describe('review round 2', () => {
+  it('indexes receipts by entry, so removing an entry does not scan every receipt', async () => {
+    const { rows } = await sql<{ indexdef: string }>`
+      select indexdef from pg_indexes where tablename = 'project_memory_receipts'
+    `.execute(test.db);
+    expect(rows.some((row) => /\(entry_id\)/.test(row.indexdef))).toBe(true);
+  });
+  it('answers a search containing NUL with a validation error, not a server error', async () => {
+    expect((await test.api.request('GET', `${MEMORY_ROUTE}?q=a%00b`)).status).toBe(400);
+    const project = await createProject(test.api);
+    await setMode(project, 'auto');
+    const { session } = await startSession(project);
+    expect((await runner(session, { action: 'search', query: 'a\u0000b' })).status).toBe(400);
+  });
+});
