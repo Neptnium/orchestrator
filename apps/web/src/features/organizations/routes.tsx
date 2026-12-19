@@ -18,6 +18,12 @@ export const members = createRoute({
   path: '/settings/organization/members',
   component: () => <OrganizationSettings section="members" />,
 });
+/** The organization team directory. */
+export const teams = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/settings/organization/teams',
+  component: () => <OrganizationSettings section="teams" />,
+});
 /** The organization invitations route. */
 export const invitations = createRoute({
   getParentRoute: () => shellRoute,

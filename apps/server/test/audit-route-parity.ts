@@ -1,3 +1,4 @@
+import { TeamsService } from '../src/teams/teams.service.js';
 import { ResourceRequestsService } from '../src/sandboxes/resource-requests.service.js';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
@@ -147,6 +148,20 @@ const resourceAudit = {
 };
 
 const delegated = new Map<string, AuditDelegate>([
+  ...[
+    'POST /api/organizations/:id/teams',
+    'PATCH /api/organizations/:id/teams/:teamId',
+    'DELETE /api/organizations/:id/teams/:teamId',
+    'PUT /api/organizations/:id/teams/:teamId/members/:userId',
+    'DELETE /api/organizations/:id/teams/:teamId/members/:userId',
+    'DELETE /api/projects/:id/teams/:teamId',
+    'DELETE /api/sessions/:id/teams/:teamId',
+  ].map((path): [string, AuditDelegate] => [
+    path,
+    delegate('teams', 'change', TeamsService.prototype),
+  ]),
+  ['PUT /api/projects/:id/teams', delegate('teams', 'share', TeamsService.prototype)],
+  ['PUT /api/sessions/:id/teams', delegate('teams', 'share', TeamsService.prototype)],
   ...(['accept', 'cancel', 'decline'] as const).map((action): [string, AuditDelegate] => [
     `POST /api/sessions/:id/handoff/${action}`,
     { call: 'this.resolve(', target: SessionHandoffController.prototype, method: 'resolve' },

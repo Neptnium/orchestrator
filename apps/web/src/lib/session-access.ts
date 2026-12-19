@@ -1,4 +1,10 @@
-import type { AuthorizationAction, SessionSummary, SessionWriteDeniedReason } from '@app/protocol';
+import {
+  SESSION_SCOPED_READ_ACTIONS,
+  type AuthorizationAction,
+  type SessionDetail,
+  type SessionSummary,
+  type SessionWriteDeniedReason,
+} from '@app/protocol';
 import { createContext, useContext } from 'react';
 
 const writeActions: ReadonlySet<AuthorizationAction> = new Set([
@@ -15,16 +21,22 @@ const writeDeniedMessages: Record<SessionWriteDeniedReason, string> = {
 };
 
 /**
- * Applies the server-projected write access to session controls.
+ * Applies server-projected access to session controls.
  * @param session - Current session snapshot, when loaded.
- * @param projectAccess - Access check for reads and older session snapshots.
+ * @param projectAccess - Access check for project members and older session snapshots.
  * @returns The action check used by the session page.
  */
 export function sessionAccess(
-  session: SessionSummary | undefined,
+  session: (SessionSummary & Pick<SessionDetail, 'people'>) | undefined,
   projectAccess: (action: AuthorizationAction) => string | null,
 ) {
   return (action: AuthorizationAction): string | null => {
+    const scopedRead = session?.people?.readAccess;
+    if (scopedRead !== undefined && SESSION_SCOPED_READ_ACTIONS.some((read) => read === action)) {
+      return scopedRead.some((read) => read === action)
+        ? null
+        : 'Member access or higher is required.';
+    }
     if (!writeActions.has(action) || session?.canWrite === undefined) return projectAccess(action);
     if (session.writeDeniedReason === 'handoff_pending' && action !== 'session.prompt') return null;
     return session.canWrite

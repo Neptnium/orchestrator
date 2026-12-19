@@ -20,6 +20,7 @@ import { Members } from './Members';
 import { Policies } from './Policies';
 import { Provisioning } from './Provisioning';
 import { OrganizationSecrets } from './OrganizationSecrets';
+import { Teams } from './Teams';
 import { UsageBudgets } from './UsageBudgets';
 
 /** Information shared by the settings views for the deployment organization. */
@@ -38,7 +39,14 @@ export function OrganizationSettings({
   section,
 }: {
   section:
-    'general' | 'members' | 'invitations' | 'policies' | 'provisioning' | 'secrets' | 'usage';
+    | 'general'
+    | 'members'
+    | 'teams'
+    | 'invitations'
+    | 'policies'
+    | 'provisioning'
+    | 'secrets'
+    | 'usage';
 }) {
   const { data: me } = useQuery(meQuery());
   const organization = me?.currentOrganization;
@@ -46,6 +54,7 @@ export function OrganizationSettings({
   const title = {
     general: 'Organization',
     members: 'Members',
+    teams: 'Teams',
     invitations: 'Invitations',
     policies: 'Policies',
     provisioning: 'Provisioning',
@@ -56,6 +65,7 @@ export function OrganizationSettings({
     general: organization == null ? undefined : roleLabels[organization.role],
     members:
       'Owners manage the organization. Admins manage members, invitations and project settings. Members work in sessions. Viewers can read project activity.',
+    teams: 'Manage named groups and the resources shared with them.',
     invitations: 'Invite people by email and share their invitation link directly.',
     policies:
       'Set requirements for projects in this organization. Projects with settings violations cannot start new sessions.',
@@ -72,6 +82,7 @@ export function OrganizationSettings({
         {
           general: 'Organization details',
           members: 'Organization members',
+          teams: 'Organization teams',
           invitations: 'Member invitations',
           policies: 'Project policy',
           provisioning: 'Directory sync',
@@ -90,6 +101,8 @@ export function OrganizationSettings({
         </>
       ) : section === 'members' ? (
         <Members key={organization.id} organization={organization} actor={actor} />
+      ) : section === 'teams' ? (
+        <Teams key={organization.id} organizationId={organization.id} />
       ) : section === 'policies' ? (
         <Policies
           key={organization.id}

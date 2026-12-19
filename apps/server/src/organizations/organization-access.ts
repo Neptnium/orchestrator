@@ -15,12 +15,9 @@ import {
 } from '@app/protocol';
 import type { Request } from 'express';
 import { apiError } from '../common/api-error.js';
+import { effectiveAccess } from '../teams/effective-access.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
-import {
-  projectMembership,
-  requireSessionWriteAccess,
-  sessionMembership,
-} from './resource-membership.js';
+import { projectMembership, requireSessionWriteAccess } from './resource-membership.js';
 
 const messages: Record<OrganizationErrorCode, string> = {
   not_found: 'Resource not found',
@@ -311,7 +308,10 @@ export class OrganizationAccess {
         await this.checkSession(
           user,
           resourceId(id ?? sessionId),
-          invitationMutation ? 'session.read' : action,
+          invitationMutation ||
+            (rule.method !== 'GET' && rule.path.startsWith('/api/sessions/:id/teams'))
+            ? 'session.read'
+            : action,
         );
         return;
       }
@@ -391,21 +391,30 @@ export class OrganizationAccess {
     const row = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .leftJoin('organization_members as session_membership', (join) =>
+        join
+          .onRef('session_membership.organization_id', '=', 'projects.organization_id')
+          .on('session_membership.user_id', '=', user.id),
+      )
       .select([
         'sessions.project_id',
-        'sessions.owner_id',
-        'sessions.role',
+        'projects.owner_id as project_owner_id',
         'projects.organization_id',
+        'session_membership.role',
       ])
-      .select(sessionMembership(user.id).as('can_read'))
+      .select(effectiveAccess(user.id, { kind: 'session', alias: 'sessions' }).read.as('can_read'))
       .where('sessions.id', '=', resourceId(sessionId))
       .executeTakeFirst();
-    if (row === undefined) throw organizationError('not_found');
-    if (write) return row;
-    if ((row.project_id === null || row.role === 'orchestrator') && !row.can_read)
-      throw organizationError('not_found');
-    if (row.project_id !== null) {
-      await this.checkProject(user, row.project_id, action);
+    if (row === undefined || !row.can_read) throw organizationError('not_found');
+    if (!write && row.project_id !== null) {
+      requireAction(
+        {
+          role: row.role,
+          instanceAdmin: user.admin === true,
+          projectCreator: row.project_owner_id === user.id,
+        },
+        action,
+      );
     }
     return row;
   }

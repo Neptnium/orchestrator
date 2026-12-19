@@ -144,6 +144,8 @@ import { WorkerReportsService } from './worker-reports/worker-reports.service.js
 import { ProjectSettingsService } from './project-settings/project-settings.service.js';
 import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
+import { TeamsController } from './teams/teams.controller.js';
+import { TeamsService } from './teams/teams.service.js';
 import { OrganizationAccess } from './organizations/organization-access.js';
 import { OrganizationPoliciesController } from './organizations/organization-policies.controller.js';
 import { OrganizationPoliciesService } from './organizations/organization-policies.service.js';
@@ -235,6 +237,7 @@ export class AppModule {
         WebhooksController,
         SetupController,
         OrganizationsController,
+        TeamsController,
         OrganizationPoliciesController,
         DataLifecycleController,
         InvitationsController,
@@ -349,6 +352,7 @@ export class AppModule {
         ScimService,
         { provide: SSO_USER_PROVISIONING, useValue: { userCreated: () => Promise.resolve() } },
         OrganizationAccess,
+        TeamsService,
         OrganizationsService,
         InvitationsService,
         RepositoryGrantsService,

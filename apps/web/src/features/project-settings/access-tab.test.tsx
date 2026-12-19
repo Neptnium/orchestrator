@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { organizationMembersPath, type ProjectAccess } from '@app/protocol';
+import { organizationMembersPath, resourceTeamsPath, type ProjectAccess } from '@app/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
-import { renderApp, typeInto, waitFor } from '../../../test/app';
+import { hasText, renderApp, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click } from '../../../test/dom';
 import {
   organizationAccount,
@@ -13,7 +13,8 @@ import {
   settingsDialog,
   settingsTitle,
 } from '../../../test/fixtures/v2/project-settings/dom';
-import { json } from '../../../test/fixtures/v2/responses';
+import { teamDirectory } from '../../../test/fixtures/v2/organizations/teams';
+import { json, noContent } from '../../../test/fixtures/v2/responses';
 import { project } from '../../../test/fixtures/v2/shared/project';
 import { settingsHref } from './settings-url';
 
@@ -89,4 +90,38 @@ it('lets a downgraded project creator save visibility and selected members toget
     body: { visibility: 'private', memberIds: [me.id, added.userId] },
   });
   await waitFor(() => document.querySelector('header [aria-label="Private project"]'));
+});
+
+it('grants a team project access and shows its provenance', async () => {
+  const designer = teamDirectory.teams[0]!;
+  const path = resourceTeamsPath('project', project.id);
+  let shared = false;
+  const app = await renderApp({
+    route: settingsHref(
+      { pathname: `/projects/${project.id}/board`, search: {}, hash: '' },
+      { projectId: project.id, tab: 'access' },
+    ),
+    mock: {
+      organizationAccount: organizationAccount(),
+      sampleProject: { ...project, organizationId: team.id, visibility: 'private' },
+    },
+    respond: ({ method, pathname }) => {
+      if (pathname !== path) return undefined;
+      if (method === 'PUT') {
+        shared = true;
+        return noContent();
+      }
+      const { id, name } = designer;
+      const grants = shared ? [{ id, name, access: 'member' }] : [];
+      return json(200, { canManage: true, grants, candidates: [{ id, name }], via: grants });
+    },
+  });
+  await waitFor(() => hasText('Add team'));
+  click(buttonNamed('Add team'));
+  const option = await waitFor(() =>
+    document.querySelector<HTMLButtonElement>('ul[aria-label="Available teams"] button'),
+  );
+  click(option);
+  await waitFor(() => hasText('Access via Design'));
+  expect(app.requests).toContainEqual({ method: 'PUT', path, body: { teamId: designer.id } });
 });

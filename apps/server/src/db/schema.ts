@@ -77,6 +77,43 @@ export type GeneratedTimestamp = ColumnType<Date, Date | string | undefined, Dat
 /** A nullable `timestamptz` column. */
 export type NullableTimestamp = ColumnType<Date | null, Date | string | null, Date | string | null>;
 
+/** Table `teams`, the organization directory of named teams. */
+export interface TeamsTable {
+  id: Generated<string>;
+  organization_id: string;
+  name: string;
+  created_by: string | null;
+  created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
+}
+
+/** Table `team_members`, restricted to members of the team's organization. */
+export interface TeamMembersTable {
+  team_id: string;
+  organization_id: string;
+  user_id: string;
+  added_by: string | null;
+  added_at: GeneratedTimestamp;
+}
+
+/** Table `project_team_grants`, recording teams with explicit project access. */
+export interface ProjectTeamGrantsTable {
+  project_id: string;
+  organization_id: string;
+  team_id: string;
+  added_by: string | null;
+  added_at: GeneratedTimestamp;
+}
+
+/** Table `session_team_grants`, recording teams that can watch or write. */
+export interface SessionTeamGrantsTable {
+  session_id: string;
+  team_id: string;
+  access: 'watch' | 'write';
+  added_by: string | null;
+  added_at: GeneratedTimestamp;
+}
+
 /** Table `session_collaborators`. */
 export interface SessionCollaboratorsTable {
   session_id: string;
@@ -1302,6 +1339,10 @@ export interface Database extends NotificationTables {
   organizations: OrganizationsTable;
   instance_policy_defaults: { singleton: Generated<boolean>; policy: Generated<unknown> };
   organization_members: OrganizationMembersTable;
+  teams: TeamsTable;
+  team_members: TeamMembersTable;
+  project_team_grants: ProjectTeamGrantsTable;
+  session_team_grants: SessionTeamGrantsTable;
   organization_invitations: OrganizationInvitationsTable;
   repository_grants: RepositoryGrantsTable;
   repository_grant_migration: RepositoryGrantMigrationTable;

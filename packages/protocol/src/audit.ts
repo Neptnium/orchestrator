@@ -69,6 +69,13 @@ export const AUDIT_ACTIONS = [
   'session.prompt',
   'session.collaborator_add',
   'session.collaborator_remove',
+  'team.created',
+  'team.renamed',
+  'team.deleted',
+  'team.member_added',
+  'team.member_removed',
+  'team.grant_added',
+  'team.grant_removed',
   'session.transfer',
   'session.handoff_request',
   'session.handoff_accept',
@@ -256,6 +263,7 @@ export const AUDIT_TARGET_KINDS = [
   'identity_provider',
   'provisioning',
   'scim_group',
+  'team',
   'data_export',
 ] as const;
 

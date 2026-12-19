@@ -5,6 +5,7 @@ import { errorMessage } from '../../../lib/http';
 import { Button } from '../../../ui/Button';
 import { Spinner } from '../../../ui/Spinner';
 import { TextField } from '../../../ui/TextField';
+import { ResourceTeamSharing } from '../../organizations/ResourceTeamSharing';
 import { organizationsApi } from '../../organizations/api';
 import { fetchProjectAccess, updateProjectAccess } from '../../projects/api';
 import { ProjectVisibilityField } from '../../projects/ProjectVisibilityField';
@@ -109,6 +110,12 @@ export function AccessTab({ project }: { project: Project }) {
               </li>
             ))}
           </ul>
+        </>
+      )}
+      {organizationId !== undefined && (
+        <>
+          <SectionTitle first>Teams</SectionTitle>
+          <ResourceTeamSharing resource={{ kind: 'project', resourceId: project.id }} />
         </>
       )}
       {save.isError && <FieldMessage>{errorMessage(save.error)}</FieldMessage>}

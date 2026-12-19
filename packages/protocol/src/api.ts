@@ -1,3 +1,4 @@
+import { ResourceTeamGrantSchema } from './teams.js';
 import { ResourceRequestSchema, SandboxComputeLimitsSchema } from './resource-requests.js';
 import { z } from 'zod';
 import { SessionIssueSelectionSchema } from './issue-trackers.js';
@@ -345,10 +346,19 @@ export const SessionPersonSchema = z.object({
 /** Public identity of a person associated with a session. */
 export type SessionPerson = z.infer<typeof SessionPersonSchema>;
 
+/** Session read actions that a team grant can authorize without granting project access. */
+export const SESSION_SCOPED_READ_ACTIONS = [
+  'session.workspace.read',
+  'session.browser.view',
+  'session.artifacts.download',
+] as const;
+
 /** People and invitation privileges visible to a session reader. */
 export const SessionPeopleSchema = z.object({
   owner: SessionPersonSchema,
   collaborators: z.array(SessionPersonSchema),
+  teams: z.array(ResourceTeamGrantSchema).optional(),
+  readAccess: z.array(z.enum(SESSION_SCOPED_READ_ACTIONS)).optional(),
   canManage: z.boolean(),
 });
 
@@ -663,3 +673,22 @@ export const DriverInfoSchema = z.object({
 
 /** An agent driver and whether this server can use it. */
 export type DriverInfo = z.infer<typeof DriverInfoSchema>;
+
+/**
+ * Directory path for an organization's teams.
+ * @param organizationId - Organization in scope.
+ * @returns The team's directory API path.
+ */
+export function organizationTeamsPath(organizationId: string): string {
+  return `/api/organizations/${organizationId}/teams`;
+}
+
+/**
+ * Team sharing path for a project or session.
+ * @param kind - Kind of resource.
+ * @param resourceId - Project or session id.
+ * @returns The resource's team sharing API path.
+ */
+export function resourceTeamsPath(kind: 'project' | 'session', resourceId: string): string {
+  return `/api/${kind}s/${resourceId}/teams`;
+}
