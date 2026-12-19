@@ -8304,7 +8304,7 @@ progress and runs due within the hour) and `review` (reviews requested or
 running), newest first. Session rows use the session read predicate, so an
 admin does not see another member's orchestrator conversation; automation
 rows need project read access. Each group is one query over a partial index
-(migration `0999-agent-jobs-indexes`), cut at `AGENT_JOBS_GROUP_LIMIT` rows
+(migration `0928-agent-jobs-indexes`), cut at `AGENT_JOBS_GROUP_LIMIT` rows
 (`truncated` names the cut groups). Queued prompts are read only for the
 running and waiting sessions already selected, through the
 `(session_id, seq)` primary key, from the start of the previous turn (at most
