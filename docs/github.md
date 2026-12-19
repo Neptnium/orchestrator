@@ -68,17 +68,19 @@ permissions the server needs, then GitHub's own page installs it.
 **What the App gets.** The permissions of "Least privilege" below and
 nothing more (`GITHUB_APP_PERMISSIONS`):
 
-| Permission      | Level          | Used for                                       |
-| --------------- | -------------- | ---------------------------------------------- |
-| Metadata        | Read           | Always granted by GitHub. Repository lookup.   |
-| Contents        | Read and write | Credentials for clone, fetch and push.         |
-| Pull requests   | Read and write | Open pull requests; read reviews and comments. |
-| Checks          | Read           | Check runs of a commit.                        |
-| Commit statuses | Read           | Combined status of a commit.                   |
+| Permission      | Level          | Used for                                                 |
+| --------------- | -------------- | -------------------------------------------------------- |
+| Metadata        | Read           | Always granted by GitHub. Repository lookup.             |
+| Contents        | Read and write | Credentials for clone, fetch and push; merging.          |
+| Pull requests   | Read and write | Open and merge pull requests; read reviews and comments. |
+| Checks          | Read           | Check runs of a commit.                                  |
+| Commit statuses | Read           | Combined status of a commit.                             |
 
-Not asked: Actions and Workflows. Nothing in the server uses them, and a
-sandbox's token carries `contents` alone, so a worker cannot push a change
-to `.github/workflows` either way. Events: pull requests, pull request
+Not asked: Actions and Workflows. Nothing else in the server uses them, and
+a sandbox's token carries `contents` alone, so a worker cannot push a change
+to `.github/workflows` either way. Merging a pull request that changes
+`.github/workflows/*` is the one exception: GitHub then also requires
+`Workflows: write` ("Merging pull requests" below). Events: pull requests, pull request
 reviews, review comments and review threads, check runs, check suites,
 statuses and pushes (`GITHUB_APP_EVENTS`), each covered by one of these
 permissions; GitHub adds installation events to every App.
@@ -132,7 +134,7 @@ that is installed on the repository's owner wins
    | Checks          | Read           | Check runs of a commit.                        |
    | Commit statuses | Read           | Combined status of a commit.                   |
    | Actions         | Read           | Not used by the server today.                  |
-   | Workflows       | Write          | Not used by the server today.                  |
+   | Workflows       | Write          | Merging a PR that changes a workflow file.     |
 
 3. Generate a private key (a `.pem` file is downloaded) and note the App id.
 4. Install the App on the account, on **selected repositories**: the server
@@ -240,18 +242,19 @@ reported: a "not found" that nobody could confirm must not be read as
 Each operation uses a token for the repository it is about and the single
 permission it needs:
 
-| Operation                                         | Token permission       |
-| ------------------------------------------------- | ---------------------- |
-| `getRepository`                                   | `metadata: read`       |
-| `getBranch`                                       | `contents: read`       |
-| `getPullRequest`, `findPullRequestsByHead`        | `pull_requests: read`  |
-| `listPullRequestCommits`, `listReviews`, comments | `pull_requests: read`  |
-| `createPullRequest`                               | `pull_requests: write` |
-| Search and read issues                            | `issues: read`         |
-| Create or edit an issue status comment            | `issues: write`        |
-| `listCheckRuns`                                   | `checks: read`         |
-| `getCombinedStatus`                               | `statuses: read`       |
-| `issueRepositoryCredential`                       | what the caller names  |
+| Operation                                         | Token permission                                                                                   |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `getRepository`                                   | `metadata: read`                                                                                   |
+| `getBranch`                                       | `contents: read`                                                                                   |
+| `getPullRequest`, `findPullRequestsByHead`        | `pull_requests: read`                                                                              |
+| `listPullRequestCommits`, `listReviews`, comments | `pull_requests: read`                                                                              |
+| `createPullRequest`                               | `pull_requests: write`                                                                             |
+| `mergePullRequest`, `readMergeMethods`            | `contents: write` and `pull_requests: write` (and `workflows: write`, see "Merging pull requests") |
+| Search and read issues                            | `issues: read`                                                                                     |
+| Create or edit an issue status comment            | `issues: write`                                                                                    |
+| `listCheckRuns`                                   | `checks: read`                                                                                     |
+| `getCombinedStatus`                               | `statuses: read`                                                                                   |
+| `issueRepositoryCredential`                       | what the caller names                                                                              |
 
 `issueRepositoryCredential` is the one operation that returns a token, for a
 consumer outside the server (a sandbox running git). The caller names the
@@ -406,6 +409,41 @@ Code: `apps/server/src/pull-requests/`.
 | GitHub refused it (nothing to merge, an invalid title)                        | `rejected`, with GitHub's reason |
 | GitHub's rate limit; more than 10 requests of a session's agent in 10 minutes | `rate_limited`                   |
 | GitHub failed or did not answer                                               | `host_unavailable`               |
+
+## Merging pull requests
+
+The merge button of a session, an approved merge request, and the agent's
+`orch-merge` when the project's "Agent merges" setting allows it all go
+through `mergePullRequest` (`PUT /repos/{owner}/{repo}/pulls/{number}/merge`
+with `sha` and `merge_method`). Code: `apps/server/src/pull-requests/`
+(`merge.service.ts`), and [protocol.md](protocol.md), "Merging a pull
+request".
+
+- **What the owner must change.** Nothing for most pull requests: the App
+  already has `Contents: write` and `Pull requests: write`. A pull request
+  that changes `.github/workflows/*` also needs `Workflows: write`: GitHub
+  refuses the merge without it. The server asks for a token with
+  `workflows: write` only after such a refusal, so an App without it still
+  merges every other pull request, and the person sees "the GitHub App needs
+  the Workflows: write permission" for that one. To allow those merges,
+  add the permission in the App's settings on GitHub and accept it on each
+  installation.
+- **Only the head the person saw.** The request names `expectedHeadSha`;
+  GitHub refuses a head that moved since (409, `head_moved`).
+- **Never retried.** A merge whose answer was lost (5xx, network) may have
+  happened: the provider does not repeat it, the server re-reads the pull
+  request at its next sync.
+- **Methods.** `readMergeMethods` reads `allow_squash_merge`,
+  `allow_merge_commit` and `allow_rebase_merge` of the repository. GitHub
+  returns them only to a token that can push; without them the merge
+  control offers the project's default method alone.
+
+| GitHub answered                                      | Refusal              |
+| ---------------------------------------------------- | -------------------- |
+| 409, the head was modified                           | `head_moved`         |
+| 405, "… merges are not allowed on this repository"   | `method_not_allowed` |
+| 405 (not mergeable, required checks or reviews), 422 | `not_mergeable`      |
+| 403, or a workflow file without `workflows: write`   | `forbidden`          |
 
 ## Client behaviour
 

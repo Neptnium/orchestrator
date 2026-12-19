@@ -15,7 +15,12 @@ export type SourceControlBranchOperations = Pick<GitHostProvider, 'getBranch'>;
 /** Operations of `change_requests`. */
 export type SourceControlChangeRequestOperations = Pick<
   GitHostProvider,
-  'findPullRequestsByHead' | 'getPullRequest' | 'createPullRequest' | 'listPullRequestCommits'
+  | 'findPullRequestsByHead'
+  | 'getPullRequest'
+  | 'createPullRequest'
+  | 'listPullRequestCommits'
+  | 'mergePullRequest'
+  | 'readMergeMethods'
 >;
 
 /** Operations of `checks`. */
@@ -122,6 +127,8 @@ export function gitSourceControlProvider(
           getPullRequest: (...args) => git.getPullRequest(...args),
           createPullRequest: (...args) => git.createPullRequest(...args),
           listPullRequestCommits: (...args) => git.listPullRequestCommits(...args),
+          mergePullRequest: (...args) => git.mergePullRequest(...args),
+          readMergeMethods: (...args) => git.readMergeMethods(...args),
         }
       : null,
     checks: has('checks')

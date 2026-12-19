@@ -1894,6 +1894,7 @@ export class SessionRuntime {
         session.role ?? 'worker',
         session.agentInstructions ?? '',
         this.deps.workerToolAvailable === true,
+        session.agentMerges,
       );
       await writeAgentInstructions(home, instructions, join(this.store.dir, 'claude'));
       startupSignal.throwIfAborted();

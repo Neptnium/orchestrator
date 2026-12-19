@@ -189,6 +189,8 @@ import { PullRequestSyncService } from './pull-requests/pull-request-sync.servic
 import { PullRequestDocumentController } from './pull-requests/pull-request-document.controller.js';
 import { PullRequestDocumentService } from './pull-requests/pull-request-document.service.js';
 import { PullRequestsController } from './pull-requests/pull-requests.controller.js';
+import { MergeController, RunnerMergeController } from './pull-requests/merge.controller.js';
+import { MergeService } from './pull-requests/merge.service.js';
 import {
   findLinkedPullRequest,
   PullRequestsService,
@@ -314,6 +316,8 @@ export class AppModule {
         ReviewsController,
         PullRequestsController,
         PullRequestDocumentController,
+        MergeController,
+        RunnerMergeController,
         GitHubWebhookController,
         EnvironmentController,
         OrganizationSecretsController,
@@ -478,6 +482,7 @@ export class AppModule {
         WorkerReportsService,
         PullRequestsService,
         PullRequestDocumentService,
+        MergeService,
         SessionActivityService,
         PullRequestSyncService,
         ServerInstances,

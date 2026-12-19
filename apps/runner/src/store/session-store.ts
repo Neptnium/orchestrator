@@ -84,6 +84,8 @@ export const SessionStateSchema = z.object({
     approvalMode: ApprovalModeSchema.optional(),
     role: SessionRoleSchema.optional(),
     agentInstructions: AgentInstructionsMarkdownSchema.optional(),
+    /** The project's "Agent merges" when not `off` (`session.attach`). */
+    agentMerges: z.enum(['ask', 'auto']).optional(),
     conversationContext: OrchestratorRestartContextSchema.optional(),
     scripts: RunnerScriptsSchema.optional(),
     /** The session's branch (`session.attach`), checked out once the workspace is ready. */

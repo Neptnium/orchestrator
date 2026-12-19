@@ -1,0 +1,467 @@
+// Merging a session's pull request from the product, in the real server
+// against the fake GitHub: the merge button (write access), merge requests
+// (read access) and their decisions, and the agent's merge command under
+// each value of the project's "Agent merges" setting.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import {
+  type CreatedShareLink,
+  SHARE_LINK_REDEEM_PATH,
+  shareLinksPath,
+  type MergeApiError,
+  type MergeOptions,
+  type MergeRequest,
+  type Me,
+  type OrganizationRole,
+  type Project,
+  type RunnerMergeOutcome,
+  type SessionDetail,
+} from '@app/protocol';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hashPassword } from '../src/auth/password.js';
+import { DATABASE, type Db } from '../src/db/database.js';
+import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
+import type { RunningServer } from '../src/server.js';
+import { FakeGitHub, type FakePullRequest, type FakeRepository } from './fake-github.js';
+import {
+  ApiClient,
+  createTestDatabase,
+  StubSandboxProvider,
+  startTestServer,
+  testConfig,
+  waitFor,
+} from './harness.js';
+import { grantTestRepository } from './repository-grant-fixtures.js';
+
+const WIDGETS_URL = 'https://github.example/acme/widgets.git';
+
+describe('merging pull requests', () => {
+  let fake: FakeGitHub;
+  let widgets: FakeRepository;
+  let database: Awaited<ReturnType<typeof createTestDatabase>>;
+  let server: RunningServer;
+  let sandboxes: StubSandboxProvider;
+  let config: ReturnType<typeof testConfig>;
+  let db: Db;
+  let owner: ApiClient;
+  let organizationId: string;
+  let project: Project;
+  let guest: { id: string; api: ApiClient };
+  let approver: { id: string; api: ApiClient };
+
+  async function account(role: OrganizationRole, name: string) {
+    const id = randomUUID();
+    const email = `${id}@example.test`;
+    const password = 'sample merge test password';
+    await db
+      .insertInto('users')
+      .values({
+        id,
+        email,
+        password_hash: await hashPassword(password),
+        current_organization_id: organizationId,
+        display_name: name,
+      })
+      .execute();
+    await db
+      .insertInto('organization_members')
+      .values({ organization_id: organizationId, user_id: id, role })
+      .onConflict((conflict) =>
+        conflict.columns(['organization_id', 'user_id']).doUpdateSet({ role }),
+      )
+      .execute();
+    await db.deleteFrom('login_attempts').execute();
+    const api = new ApiClient(server.url);
+    expect((await api.login(email, password)).status).toBe(200);
+    return { id, api };
+  }
+
+  /** A worker session whose branch has an open, mergeable pull request, linked. */
+  async function withPullRequest(
+    name: string,
+    projectId = project.id,
+  ): Promise<{
+    session: SessionDetail;
+    pull: FakePullRequest;
+  }> {
+    const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+      name,
+      projectId,
+    });
+    const branch = session.branch ?? '';
+    fake.addBranch(widgets, branch);
+    const pull = fake.addPullRequest(widgets, { head: branch, title: name });
+    const linked = await owner.request('POST', `/api/sessions/${session.id}/pull-request`, {
+      title: name,
+    });
+    expect(linked.status).toBe(200);
+    return { session, pull };
+  }
+
+  async function setAgentMerges(merges: Record<string, unknown>): Promise<void> {
+    const response = await owner.request('PATCH', `/api/projects/${project.id}`, {
+      settings: { merges },
+    });
+    expect(response.status).toBe(200);
+  }
+
+  async function runnerMerge(
+    session: SessionDetail,
+    body: Record<string, unknown> = {},
+  ): Promise<RunnerMergeOutcome> {
+    const sandboxId = session.sandboxId ?? '';
+    await waitFor(
+      async () => {
+        const detail = await owner.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+        return detail.sandbox?.status === 'running' || detail.sandbox?.status === 'starting'
+          ? true
+          : undefined;
+      },
+      'sandbox start',
+      30_000,
+    );
+    const response = await fetch(`${server.url}/api/runner/sessions/${session.id}/merge`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${sandboxes.tokenOf(sandboxId)}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ id: randomUUID(), ...body }),
+    });
+    expect(response.status).toBe(200);
+    return (await response.json()) as RunnerMergeOutcome;
+  }
+
+  async function audit(sessionId: string): Promise<{ action: string; outcome: string }[]> {
+    return db
+      .selectFrom('audit_events')
+      .select(['action', 'outcome'])
+      .where('target_id', '=', sessionId)
+      .where('action', 'like', 'pull_request.merge%')
+      .orderBy('occurred_at')
+      .execute();
+  }
+
+  beforeAll(async () => {
+    fake = await FakeGitHub.start({ webOrigin: 'https://github.example' });
+    fake.addInstallation({ account: 'acme' });
+    widgets = fake.addRepository({ owner: 'acme', name: 'widgets' });
+    database = await createTestDatabase();
+    config = testConfig(database.url, {
+      ORCH_GITHUB_APP_ID: fake.appId,
+      ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
+      ORCH_GITHUB_API_URL: fake.url,
+      ORCH_GITHUB_HOST: 'github.example',
+      ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+      ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
+    });
+    sandboxes = new StubSandboxProvider();
+    server = await startTestServer(config, sandboxes);
+    server.app.get(PullRequestSyncService).stop();
+    db = server.app.get<Db>(DATABASE);
+    owner = new ApiClient(server.url);
+    await owner.login();
+    await grantTestRepository(owner);
+    organizationId = (await owner.json<Me>('GET', '/api/auth/me')).currentOrganization!.id;
+    project = await owner.json<Project>('POST', '/api/projects', {
+      name: 'Widgets',
+      repoUrl: WIDGETS_URL,
+      defaultBranch: 'main',
+      visibility: 'public',
+    });
+    guest = await account('viewer', 'Guest reader');
+    approver = await account('owner', 'Approver owner');
+  });
+
+  afterAll(async () => {
+    await server.close();
+    await database.drop();
+    await rm(config.blob.dir, { recursive: true, force: true });
+    await fake.close();
+  });
+
+  it('lets a person with write access merge the head they saw, with the method they chose', async () => {
+    const { session, pull } = await withPullRequest('owner merges');
+    const options = await owner.json<MergeOptions>(
+      'GET',
+      `/api/sessions/${session.id}/pull-request/merge`,
+    );
+    expect(options).toEqual({
+      canMerge: true,
+      methods: ['squash', 'merge', 'rebase'],
+      defaultMethod: 'squash',
+    });
+    const merged = await owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, {
+      method: 'rebase',
+      expectedHeadSha: pull.head.sha,
+    });
+    expect(merged.status).toBe(200);
+    expect(await merged.json()).toMatchObject({ merged: true });
+    expect(pull.merged).toBe(true);
+    expect(fake.requestsTo('PUT', /\/merge$/).at(-1)?.body).toMatchObject({
+      sha: pull.head.sha,
+      merge_method: 'rebase',
+    });
+    expect(await audit(session.id)).toEqual([{ action: 'pull_request.merge', outcome: 'success' }]);
+  });
+
+  it('refuses a stale head, checks that did not pass and a method the repository forbids', async () => {
+    const { session, pull } = await withPullRequest('refusals');
+    const merge = (body: Record<string, unknown>) =>
+      owner.request('POST', `/api/sessions/${session.id}/pull-request/merge`, body);
+
+    const stale = await merge({ method: 'squash', expectedHeadSha: 'a'.repeat(40) });
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as MergeApiError).code).toBe('head_moved');
+
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'ci', status: 'in_progress' });
+    const running = await merge({ method: 'squash', expectedHeadSha: pull.head.sha });
+    expect(running.status).toBe(409);
+    expect(((await running.json()) as MergeApiError).code).toBe('checks_not_passed');
+    widgets.checkRuns = [];
+
+    widgets.mergeMethods = { squash: false, merge: true, rebase: true };
+    try {
+      const forbidden = await merge({ method: 'squash', expectedHeadSha: pull.head.sha });
+      expect(forbidden.status).toBe(422);
+      expect(((await forbidden.json()) as MergeApiError).code).toBe('method_not_allowed');
+    } finally {
+      delete widgets.mergeMethods;
+    }
+    expect(pull.merged).toBe(false);
+    expect((await audit(session.id)).map(({ outcome }) => outcome)).toEqual([
+      'denied',
+      'denied',
+      'denied',
+    ]);
+  });
+
+  it('lets a guest request a merge that an approver merges, and notifies the approver', async () => {
+    const { session, pull } = await withPullRequest('guest asks');
+    const options = await guest.api.json<MergeOptions>(
+      'GET',
+      `/api/sessions/${session.id}/pull-request/merge`,
+    );
+    expect(options.canMerge).toBe(false);
+
+    const refused = await guest.api.request(
+      'POST',
+      `/api/sessions/${session.id}/pull-request/merge`,
+      { method: 'squash', expectedHeadSha: pull.head.sha },
+    );
+    expect(refused.status).toBe(403);
+    expect(pull.merged).toBe(false);
+
+    const request = await guest.api.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests`,
+      { method: 'squash', expectedHeadSha: pull.head.sha, note: 'Ready from my side.' },
+    );
+    expect(request).toMatchObject({
+      origin: 'person',
+      requesterName: 'Guest reader',
+      state: 'pending',
+      headSha: pull.head.sha,
+      note: 'Ready from my side.',
+    });
+    // Asking again for the same head returns the same card.
+    const again = await guest.api.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests`,
+      { method: 'squash', expectedHeadSha: pull.head.sha },
+    );
+    expect(again.id).toBe(request.id);
+
+    const detail = await owner.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+    expect(detail.mergeRequests?.map(({ id }) => id)).toEqual([request.id]);
+    const notified = await db
+      .selectFrom('notifications')
+      .select('user_id')
+      .where('type', '=', 'merge_requested')
+      .where('dedupe_key', '=', request.id)
+      .execute();
+    expect(notified.map(({ user_id }) => user_id)).toContain(approver.id);
+    expect(notified.map(({ user_id }) => user_id)).not.toContain(guest.id);
+
+    // The guest cannot decide; the approver merges with another method.
+    const guestDecision = await guest.api.request(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests/${request.id}`,
+      { decision: 'approve' },
+    );
+    expect(guestDecision.status).toBe(403);
+    const approved = await approver.api.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests/${request.id}`,
+      { decision: 'approve', method: 'merge' },
+    );
+    expect(approved).toMatchObject({ state: 'merged', deciderName: 'Approver owner' });
+    expect(pull.merged).toBe(true);
+    expect(fake.requestsTo('PUT', /\/merge$/).at(-1)?.body).toMatchObject({
+      merge_method: 'merge',
+    });
+    const closed = await approver.api.request(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests/${request.id}`,
+      { decision: 'decline', reason: 'Too late' },
+    );
+    expect(closed.status).toBe(409);
+    // The guest's direct merge was refused by the route's role check, before the service.
+    expect((await audit(session.id)).map(({ action }) => action)).toEqual([
+      'pull_request.merge_request',
+      'pull_request.merge',
+      'pull_request.merge_decide',
+    ]);
+  });
+
+  it('keeps one pending request per head: asking again, whoever asks, notifies nobody again', async () => {
+    const { session, pull } = await withPullRequest('one request per head');
+    const other = await account('viewer', 'Second guest');
+    const ask = (api: ApiClient) =>
+      api.json<MergeRequest>('POST', `/api/sessions/${session.id}/merge-requests`, {
+        method: 'squash',
+        expectedHeadSha: pull.head.sha,
+      });
+    const notifications = async () =>
+      (
+        await db
+          .selectFrom('notifications')
+          .select('user_id')
+          .where('type', '=', 'merge_requested')
+          .where('session_id', '=', session.id)
+          .execute()
+      ).length;
+    const first = await ask(guest.api);
+    const sent = await notifications();
+    expect(sent).toBeGreaterThan(0);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      expect((await ask(other.api)).id).toBe(first.id);
+      expect((await ask(guest.api)).id).toBe(first.id);
+    }
+    expect(await notifications()).toBe(sent);
+    const rows = await db
+      .selectFrom('pull_request_merge_requests')
+      .select('id')
+      .where('session_id', '=', session.id)
+      .execute();
+    expect(rows).toHaveLength(1);
+  });
+
+  it('refuses merge requests from share link visitors and anonymous callers', async () => {
+    const hidden = await owner.json<Project>('POST', '/api/projects', {
+      name: 'Hidden widgets',
+      repoUrl: WIDGETS_URL,
+      defaultBranch: 'main',
+      visibility: 'private',
+    });
+    const { session, pull } = await withPullRequest('shared by link', hidden.id);
+    const visitor = await account('member', 'Link visitor');
+    const body = { method: 'squash', expectedHeadSha: pull.head.sha };
+    const path = `/api/sessions/${session.id}/merge-requests`;
+    expect((await visitor.api.request('POST', path, body)).status).toBe(404);
+
+    const link = await owner.json<CreatedShareLink>(
+      'POST',
+      shareLinksPath({ kind: 'session', resourceId: session.id }),
+      { role: 'watch', scope: 'instance', expiresInHours: null },
+    );
+    const redeemed = await visitor.api.request('POST', SHARE_LINK_REDEEM_PATH, {
+      token: link.token,
+    });
+    expect(redeemed.status).toBe(200);
+    // The link lets the visitor read the session, not ask for its merge.
+    expect((await visitor.api.request('GET', `/api/sessions/${session.id}`)).status).toBe(200);
+    expect((await visitor.api.request('POST', path, body)).status).toBe(404);
+    expect((await new ApiClient(server.url).request('POST', path, body)).status).toBe(401);
+    expect(
+      await db
+        .selectFrom('pull_request_merge_requests')
+        .select('id')
+        .where('session_id', '=', session.id)
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it('declines with a reason, and expires a request whose head moved', async () => {
+    const { session, pull } = await withPullRequest('declined');
+    const ask = () =>
+      guest.api.json<MergeRequest>('POST', `/api/sessions/${session.id}/merge-requests`, {
+        method: 'squash',
+        expectedHeadSha: pull.head.sha,
+      });
+    const first = await ask();
+    const declined = await owner.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests/${first.id}`,
+      { decision: 'decline', reason: 'Wait for the docs.' },
+    );
+    expect(declined).toMatchObject({ state: 'declined', message: 'Wait for the docs.' });
+
+    const second = await ask();
+    expect(second.id).not.toBe(first.id);
+    // New commits: the approval finds another head and the request expires.
+    pull.head.sha = randomBytes(20).toString('hex');
+    const expired = await owner.json<MergeRequest>(
+      'POST',
+      `/api/sessions/${session.id}/merge-requests/${second.id}`,
+      { decision: 'approve' },
+    );
+    expect(expired.state).toBe('expired');
+    expect(pull.merged).toBe(false);
+  });
+
+  it("answers the agent's merge by the project's setting", async () => {
+    const { session, pull } = await withPullRequest('agent merges');
+
+    // off (the default): refused, audited.
+    const off = await runnerMerge(session);
+    expect(off).toMatchObject({ outcome: 'refused', code: 'agent_merges_off' });
+
+    // ask: a pending card for a person, the same one on a retry.
+    await setAgentMerges({ agentMerges: 'ask' });
+    const id = randomUUID();
+    const asked = await runnerMerge(session, { id });
+    expect(asked).toMatchObject({ outcome: 'pending', code: null });
+    expect((await runnerMerge(session, { id })).requestId).toBe(asked.requestId);
+    const card = (
+      await owner.json<SessionDetail>('GET', `/api/sessions/${session.id}`)
+    ).mergeRequests?.find((request) => request.id === asked.requestId);
+    expect(card).toMatchObject({ origin: 'agent', requesterName: null, state: 'pending' });
+    await owner.json('POST', `/api/sessions/${session.id}/merge-requests/${asked.requestId}`, {
+      decision: 'decline',
+      reason: 'A person merges this one.',
+    });
+
+    // auto, with an approved review required (the default): refused until one approves.
+    await setAgentMerges({ agentMerges: 'auto' });
+    const unreviewed = await runnerMerge(session, { expectedHeadSha: pull.head.sha });
+    expect(unreviewed).toMatchObject({ outcome: 'refused', code: 'review_required' });
+    expect(pull.merged).toBe(false);
+    fake.addReview(pull, { user: 'octocat', state: 'APPROVED' });
+    const merged = await runnerMerge(session, { expectedHeadSha: pull.head.sha });
+    expect(merged).toMatchObject({ outcome: 'merged', code: null });
+    expect(pull.merged).toBe(true);
+
+    const actors = await db
+      .selectFrom('audit_events')
+      .select(['outcome', 'actor_kind'])
+      .where('target_id', '=', session.id)
+      .where('action', '=', 'pull_request.merge')
+      .orderBy('occurred_at')
+      .execute();
+    expect(actors).toEqual([
+      { outcome: 'denied', actor_kind: 'runner' },
+      { outcome: 'denied', actor_kind: 'runner' },
+      { outcome: 'success', actor_kind: 'runner' },
+    ]);
+  });
+
+  it('merges for the agent without a review when the project does not require one', async () => {
+    await setAgentMerges({ agentMerges: 'auto', requireApprovedReview: false });
+    const { session, pull } = await withPullRequest('agent merges unreviewed');
+    const merged = await runnerMerge(session, { method: 'merge' });
+    expect(merged.outcome).toBe('merged');
+    expect(pull.merged).toBe(true);
+    await setAgentMerges({ agentMerges: 'off', requireApprovedReview: true });
+  });
+});

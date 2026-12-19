@@ -1,5 +1,5 @@
 import type { IssueTrackerProvider } from '../issue-trackers/issue-tracker-provider.js';
-import type { PullRequestChecksSource, SandboxTokenLookup } from '@app/protocol';
+import type { MergeMethod, PullRequestChecksSource, SandboxTokenLookup } from '@app/protocol';
 
 /** Injection token of the configured {@link GitHostProvider}. */
 export const GIT_HOST_PROVIDER = Symbol('GIT_HOST_PROVIDER');
@@ -294,6 +294,42 @@ export interface NewPullRequest {
   draft?: boolean;
 }
 
+/** What {@link GitHostProvider.mergePullRequest} merges, and how. */
+export interface MergePullRequestInput {
+  /** Merge method; the repository must allow it. */
+  method: MergeMethod;
+  /**
+   * The head commit the caller checked. The host refuses the merge when the
+   * head moved since (`head_moved`), so nobody merges a commit they did not see.
+   */
+  expectedHeadSha: string;
+  /** Title of the merge or squash commit; absent: the host's default. */
+  title?: string;
+  /** Message of the merge or squash commit; absent: the host's default. */
+  message?: string;
+}
+
+/** The answer of a merge. */
+export interface MergeOutcome {
+  /** The commit the merge produced, when the host names it. */
+  sha: string | null;
+}
+
+/**
+ * Why the host refused a merge.
+ *
+ * - `head_moved`: the head is no longer the expected commit (GitHub 409,
+ *   GitLab 409).
+ * - `not_mergeable`: closed, draft, conflicting, blocked by a rule of the
+ *   repository, checks required (GitHub 405, GitLab 405/406/422).
+ * - `method_not_allowed`: the repository does not allow the merge method.
+ * - `forbidden`: the server's identity lacks a permission, for example
+ *   GitHub's `workflows` for a pull request that changes
+ *   `.github/workflows/*`.
+ */
+export type MergeRefusalReason =
+  'head_moved' | 'not_mergeable' | 'method_not_allowed' | 'forbidden';
+
 /** A commit of a pull request. */
 export interface PullRequestCommit {
   /** Commit id. */
@@ -577,6 +613,28 @@ export class UnsettledTokenError extends GitHostError {
 }
 
 /**
+ * A merge the host refused, with the reason (kind `validation`, or
+ * `forbidden` for a missing permission).
+ */
+export class GitHostMergeRefusal extends GitHostError {
+  /** Why the host refused. */
+  readonly reason: MergeRefusalReason;
+
+  /**
+   * Creates the error.
+   *
+   * @param reason - Why the host refused.
+   * @param message - The host's reason, free of credentials.
+   * @param status - HTTP status of the host's answer, when it answered.
+   */
+  constructor(reason: MergeRefusalReason, message: string, status: number | null = null) {
+    super(reason === 'forbidden' ? 'forbidden' : 'validation', message, { status });
+    this.name = 'GitHostMergeRefusal';
+    this.reason = reason;
+  }
+}
+
+/**
  * The git hosting service the server works with: issues short-lived
  * repository credentials and reads and opens pull requests.
  *
@@ -695,6 +753,31 @@ export interface GitHostProvider {
     number: number,
     options?: GitHostCallOptions,
   ): Promise<PullRequestFileChange[]>;
+
+  /**
+   * Merges an open pull request, only at the expected head commit.
+   *
+   * @remarks
+   * Never retried by the provider: a merge whose answer was lost may have
+   * happened. The caller re-reads the pull request instead.
+   *
+   * @throws GitHostMergeRefusal when the host refused the merge.
+   */
+  mergePullRequest(
+    repository: RepositoryRef,
+    number: number,
+    input: MergePullRequestInput,
+    options?: GitHostCallOptions,
+  ): Promise<MergeOutcome>;
+
+  /**
+   * Reads which merge methods the repository allows, in `MERGE_METHODS`
+   * order. Null when the host does not tell the server's identity.
+   */
+  readMergeMethods(
+    repository: RepositoryRef,
+    options?: GitHostCallOptions,
+  ): Promise<MergeMethod[] | null>;
 
   /** Lists the commits of a pull request, oldest first. */
   listPullRequestCommits(

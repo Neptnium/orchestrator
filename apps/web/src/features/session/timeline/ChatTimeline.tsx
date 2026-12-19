@@ -2,7 +2,8 @@ import type { PromptSender } from './UserBubble';
 import type { SessionPerson } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { ResourceRequestCard } from './ResourceRequestCard';
-import type { ResourceRequest, SessionStatus } from '@app/protocol';
+import type { MergeRequest, ResourceRequest, SessionStatus } from '@app/protocol';
+import { MergeRequestCard } from '../merge/MergeRequestCard';
 import { useCallback, useMemo, useState } from 'react';
 import type { OpenWorkspaceFile } from '../panels/files/use-open-in-files';
 import { ChatFileLinks } from './file-links';
@@ -101,11 +102,15 @@ function visibleRows(
   return rows;
 }
 
+/** A request card anchored after a seq: a resource request or a merge request. */
+type AnchoredCard =
+  { afterSeq: number; resource: ResourceRequest } | { afterSeq: number; merge: MergeRequest };
+
 function insertResourceRequests(
   rows: VisibleRow[],
-  requests: readonly ResourceRequest[],
-): (VisibleRow | { request: ResourceRequest })[] {
-  const combined: (VisibleRow | { request: ResourceRequest })[] = [];
+  requests: readonly AnchoredCard[],
+): (VisibleRow | { request: AnchoredCard })[] {
+  const combined: (VisibleRow | { request: AnchoredCard })[] = [];
   let index = 0;
   let next = requests[index];
   for (const row of rows) {
@@ -141,6 +146,10 @@ export interface ChatTimelineProps {
   resourceRequests?: readonly ResourceRequest[];
   /** Whether the viewer is authorized to answer resource requests. */
   canAnswerResourceRequests?: boolean;
+  /** Persisted merge requests, anchored to the event timeline like resource requests. */
+  mergeRequests?: readonly MergeRequest[];
+  /** Whether the viewer can merge, and so decide merge requests. */
+  canDecideMergeRequests?: boolean;
   /** Live stream context, supplied by the session page to skip announcements during replay. */
   live?: Omit<TimelineAnnouncementsProps, 'items'>;
   /** Opens the Review panel from a files card; null (or absent) when there is none. */
@@ -174,6 +183,8 @@ export function ChatTimeline({
   onOpenFile = null,
   resourceRequests = [],
   canAnswerResourceRequests = false,
+  mergeRequests = [],
+  canDecideMergeRequests = false,
 }: ChatTimelineProps) {
   // Observe the session page's query without asking for the same session again.
   const { data: projectId = null } = useQuery({
@@ -205,10 +216,11 @@ export function ChatTimeline({
   }, []);
   const folds = useMemo(() => turnFolds(timeline.items), [timeline.items]);
 
-  const rows = insertResourceRequests(
-    visibleRows(timeline.items, folds, openTurns),
-    resourceRequests,
-  );
+  const cards: AnchoredCard[] = [
+    ...resourceRequests.map((resource) => ({ afterSeq: resource.afterSeq, resource })),
+    ...mergeRequests.map((merge) => ({ afterSeq: merge.afterSeq, merge })),
+  ].sort((a, b) => a.afterSeq - b.afterSeq);
+  const rows = insertResourceRequests(visibleRows(timeline.items, folds, openTurns), cards);
   return (
     <ChatPullRequestProject value={projectId}>
       <ChatFileLinks value={onOpenFile}>
@@ -216,11 +228,20 @@ export function ChatTimeline({
         <ol className="m-0 flex list-none flex-col gap-3 p-0 mobile:gap-3.5">
           {rows.map((row, index) => {
             if ('request' in row) {
-              return (
-                <li key={`resource-${row.request.id}`} className="min-w-0">
+              const card = row.request;
+              return 'merge' in card ? (
+                <li key={`merge-${card.merge.id}`} className="min-w-0">
+                  <MergeRequestCard
+                    sessionId={sessionId}
+                    request={card.merge}
+                    canDecide={canDecideMergeRequests}
+                  />
+                </li>
+              ) : (
+                <li key={`resource-${card.resource.id}`} className="min-w-0">
                   <ResourceRequestCard
                     sessionId={sessionId}
-                    request={row.request}
+                    request={card.resource}
                     canAnswer={canAnswerResourceRequests}
                   />
                 </li>

@@ -4,6 +4,7 @@ import {
   activeAutoFix,
   AgentSettingsApiErrorSchema,
   applyProjectSettingsPatch,
+  DEFAULT_PROJECT_MERGE_SETTINGS,
   ArtifactPageSchema,
   ArtifactUploadErrorSchema,
   AUTOMATION_PROMPT_SOURCE_KINDS,
@@ -1110,8 +1111,10 @@ describe('events, commands and bodies of the project settings, automations and a
       sandboxIdleStopMinutes,
       shareOrchestratorSandbox,
       mcpServers,
+      merges,
       ...settings
     } = project.settings;
+    expect(merges).toEqual(DEFAULT_PROJECT_MERGE_SETTINGS);
     expect(shareOrchestratorSandbox).toBe(false);
     expect(sandboxIdleStopMinutes).toBeNull();
     expect(sandboxImage).toBeNull();

@@ -95,7 +95,7 @@ export const GITHUB_ANONYMOUS_AUTH: GitHubAuth = {
 /** One REST call. */
 export interface GitHubRequest {
   /** HTTP method. */
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   /**
    * Path below the API base URL, starting with `/`, with every variable part
    * percent-encoded. A following page is requested with the absolute URL the

@@ -4,10 +4,12 @@ import {
   FakeGitHub,
   type FakeInstallation,
   type FakePermissions,
+  type FakePullRequest,
   type FakeRepository,
 } from '../../test/fake-github.js';
 import {
   GitHostError,
+  GitHostMergeRefusal,
   type GitHostErrorKind,
   type GitHostProvider,
 } from '../git-host/git-host-provider.js';
@@ -897,6 +899,142 @@ describe('GitHubGitHostProvider: reading', () => {
     const controller = new AbortController();
     controller.abort();
     await failure(github().getRepository(WIDGETS, { signal: controller.signal }), 'transport');
+  });
+});
+
+describe('GitHubGitHostProvider: merging a pull request', () => {
+  function openPull(changes: Partial<FakePullRequest> = {}): FakePullRequest {
+    fake.addBranch(widgets, 'feature');
+    const pull = fake.addPullRequest(widgets, { head: 'feature', mergeable: true });
+    Object.assign(pull, changes);
+    return pull;
+  }
+
+  async function refusal(call: Promise<unknown>, reason: string): Promise<GitHostMergeRefusal> {
+    const error = await call.then(
+      () => {
+        throw new Error('expected the merge to be refused');
+      },
+      (caught: unknown) => caught,
+    );
+    if (!(error instanceof GitHostMergeRefusal)) throw error;
+    expect(error.reason).toBe(reason);
+    return error;
+  }
+
+  it('merges the expected head with the method, with a contents and pull request token', async () => {
+    const pull = openPull();
+    const merged = await github().mergePullRequest(WIDGETS, pull.number, {
+      method: 'squash',
+      expectedHeadSha: pull.head.sha,
+      title: 'feat: the thing (#1)',
+    });
+    expect(merged.sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(pull.merged).toBe(true);
+    expect(fake.requestsTo('PUT', /\/pulls\/1\/merge$/)[0]?.body).toEqual({
+      sha: pull.head.sha,
+      merge_method: 'squash',
+      commit_title: 'feat: the thing (#1)',
+    });
+    expect(permissionsUsed('PUT', /\/pulls\/1\/merge$/)).toEqual([
+      { metadata: 'read', contents: 'write', pull_requests: 'write' },
+    ]);
+  });
+
+  it('refuses a head that moved (409)', async () => {
+    const pull = openPull();
+    const error = await refusal(
+      github().mergePullRequest(WIDGETS, pull.number, {
+        method: 'merge',
+        expectedHeadSha: 'a'.repeat(40),
+      }),
+      'head_moved',
+    );
+    expect(error.status).toBe(409);
+    expect(pull.merged).toBe(false);
+  });
+
+  it('refuses a pull request that cannot merge (405)', async () => {
+    const pull = openPull({ mergeable: false });
+    await refusal(
+      github().mergePullRequest(WIDGETS, pull.number, {
+        method: 'merge',
+        expectedHeadSha: pull.head.sha,
+      }),
+      'not_mergeable',
+    );
+  });
+
+  it('refuses a method the repository does not allow (405)', async () => {
+    widgets.mergeMethods = { squash: false, merge: true, rebase: true };
+    const pull = openPull();
+    const error = await refusal(
+      github().mergePullRequest(WIDGETS, pull.number, {
+        method: 'squash',
+        expectedHeadSha: pull.head.sha,
+      }),
+      'method_not_allowed',
+    );
+    expect(error.message).toContain('Squash merges are not allowed');
+  });
+
+  it('asks for workflows only for a pull request that changes a workflow file', async () => {
+    installation.permissions.workflows = 'write';
+    const pull = openPull({ changesWorkflows: true });
+    await github().mergePullRequest(WIDGETS, pull.number, {
+      method: 'merge',
+      expectedHeadSha: pull.head.sha,
+    });
+    expect(pull.merged).toBe(true);
+    expect(permissionsUsed('PUT', /\/pulls\/1\/merge$/)).toEqual([
+      { metadata: 'read', contents: 'write', pull_requests: 'write' },
+      { metadata: 'read', contents: 'write', pull_requests: 'write', workflows: 'write' },
+    ]);
+  });
+
+  it('says the App lacks workflows when it cannot get that permission', async () => {
+    const pull = openPull({ changesWorkflows: true });
+    const error = await refusal(
+      github().mergePullRequest(WIDGETS, pull.number, {
+        method: 'merge',
+        expectedHeadSha: pull.head.sha,
+      }),
+      'forbidden',
+    );
+    expect(error.message).toContain('Workflows: write');
+    expect(pull.merged).toBe(false);
+  });
+
+  it('never repeats a merge whose answer failed', async () => {
+    const pull = openPull();
+    fake.failNext({ method: 'PUT', path: /\/merge$/, status: 502 });
+    await failure(
+      github().mergePullRequest(WIDGETS, pull.number, {
+        method: 'merge',
+        expectedHeadSha: pull.head.sha,
+      }),
+      'server',
+    );
+    expect(fake.requestsTo('PUT', /\/merge$/)).toHaveLength(1);
+  });
+
+  it('refuses an invalid SHA without asking GitHub', async () => {
+    const pull = openPull();
+    await failure(
+      github().mergePullRequest(WIDGETS, pull.number, { method: 'merge', expectedHeadSha: 'x' }),
+      'validation',
+    );
+    expect(fake.requestsTo('PUT', /\/merge$/)).toHaveLength(0);
+  });
+
+  it('reads the merge methods the repository allows', async () => {
+    widgets.mergeMethods = { squash: true, merge: false, rebase: true };
+    expect(await github().readMergeMethods(WIDGETS)).toEqual(['squash', 'rebase']);
+  });
+
+  it('reads no merge methods when the App cannot push', async () => {
+    installation.permissions = { metadata: 'read', pull_requests: 'read' };
+    expect(await github().readMergeMethods(WIDGETS)).toBeNull();
   });
 });
 
