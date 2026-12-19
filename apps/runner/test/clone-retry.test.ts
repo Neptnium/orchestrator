@@ -141,6 +141,10 @@ describe('cloneRepository retries', () => {
   it('stops waiting when the session is aborted', async () => {
     await stubGit(1, RESOLVE);
     const abort = new AbortController();
+    const retries: unknown[] = [];
+    // Aborts once the first clone failed and the retry wait begins (the log
+    // line comes right before it), not after a fixed time: a slow machine
+    // could otherwise abort the first clone before git even started.
     const cloning = cloneRepository(
       `file://${source}`,
       join(dir, 'work'),
@@ -149,12 +153,17 @@ describe('cloneRepository retries', () => {
       undefined,
       {
         delaysMs: [60_000],
+        log: {
+          warn: (_msg, fields) => {
+            retries.push(fields?.['attempt']);
+            abort.abort();
+          },
+        },
       },
     );
-    setTimeout(() => {
-      abort.abort();
-    }, 200);
-    await expect(cloning).rejects.toThrow();
+    // The wait's abort, not git's failure: the 60 s wait was cut short.
+    await expect(cloning).rejects.toMatchObject({ name: 'AbortError' });
+    expect(retries).toEqual([2]);
     expect(await clones()).toBe(1);
   });
 });
