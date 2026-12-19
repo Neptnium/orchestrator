@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { toAdminSections } from '../src/features/admin-nav/admin-sections';
 import type { SettingsSection } from '../src/features/instance-settings/sections';
-import { named, renderApp, waitFor } from './app';
+import { named, renderApp, typeInto, waitFor } from './app';
 import { cleanup, click, press } from './dom';
 import { organizationAccount } from './fixtures/v2/organizations/data';
 
@@ -189,5 +189,35 @@ describe('collapse, rail and drawer', () => {
     expect(named(`${drawer} a`, 'Members')?.getAttribute('aria-current')).toBe('page');
     press(document.activeElement ?? document.body, 'Escape');
     await waitFor(() => document.querySelector(drawer) === null);
+  });
+});
+
+describe('the settings screen boundary', () => {
+  const POLICIES = '/settings/organization/policies';
+
+  it('records an Admin page as the place Settings Back returns to', async () => {
+    const { router } = await renderApp({ route: '/', mock: ADMIN });
+    click(named(`${MAIN} a`, 'Policies')!);
+    await waitFor(() => router.state.location.pathname === POLICIES);
+    click(named<HTMLButtonElement>(`${MAIN} button`, 'Settings')!);
+    await waitFor(() => document.querySelector(SETTINGS_NAV) !== null);
+    click(named(`${SETTINGS_NAV} button`, 'Back')!);
+    await waitFor(() => router.state.location.pathname !== '/settings');
+    expect(router.state.location.pathname).toBe(POLICIES);
+  });
+
+  it('clears the settings search on the way back to an Admin page', async () => {
+    const { router } = await renderApp({ route: POLICIES, mock: ADMIN });
+    await waitFor(() => heading() === 'AdminPolicies');
+    click(named<HTMLButtonElement>(`${MAIN} button`, 'Settings')!);
+    const search = await waitFor(() =>
+      named<HTMLInputElement>(`${SETTINGS_NAV} input`, 'Search settings'),
+    );
+    typeInto(search, 'tokens');
+    await waitFor(() => named('main h2', 'Search results') !== null);
+    router.history.back();
+    await waitFor(() => router.state.location.pathname === POLICIES);
+    await waitFor(() => named('main h2', 'Policies') !== null);
+    expect(named('main h2', 'Search results')).toBeNull();
   });
 });
