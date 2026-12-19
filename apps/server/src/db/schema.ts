@@ -395,6 +395,8 @@ export interface ResourceRequestsTable {
   after_seq: number;
   created_at: GeneratedTimestamp;
   expires_at: Timestamp;
+  /** `ResourceRequestTiers` in force at submission; null for older requests. */
+  tiers: ColumnType<unknown, string | null | undefined, never>;
 }
 
 /** Table `sandboxes`. */

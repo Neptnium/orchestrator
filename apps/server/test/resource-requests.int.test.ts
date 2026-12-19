@@ -28,6 +28,20 @@ import {
 
 const GIB = 1024 ** 3;
 const ORGANIZATION_LIMITS = { cpus: 4, memoryBytes: 6 * GIB };
+const PROJECT_LIMITS = {
+  default: { cpus: 3, memoryBytes: 5 * GIB },
+  autoApproveMax: { cpus: 3, memoryBytes: 5 * GIB },
+};
+// Effective tiers: default 2 vCPU · 2 GiB (environment), automatic 3 · 5 (project),
+// approval 4 · 6 (organization), installation ceiling 6 · 8.
+const TIERS = {
+  autoApproveMax: { cpus: 3, memoryBytes: 5 * GIB },
+  approvalMax: ORGANIZATION_LIMITS,
+};
+
+function organizationPolicy(approvalMax: { cpus: number; memoryBytes: number }) {
+  return { sandboxResources: { approvalMax } };
+}
 const provider = new StubSandboxProvider();
 const runners: FakeRunner[] = [];
 const servers: RunningServer[] = [];
@@ -56,18 +70,19 @@ beforeAll(async () => {
   await api.login();
   await replica.login();
   const me = await api.json<Me>('GET', '/api/auth/me');
+  // The tiers the 0999 migration writes for the former single values.
   await api.json('PUT', '/api/settings/policy-defaults', {
-    sandboxResources: { cpus: 5, memoryBytes: 7 * GIB },
+    sandboxResources: { autoApproveMax: { cpus: 5, memoryBytes: 7 * GIB } },
   });
   organizationPolicyPath = `/api/organizations/${me.currentOrganization!.id}/policies`;
-  await api.json('PUT', organizationPolicyPath, { sandboxResources: ORGANIZATION_LIMITS });
+  await api.json('PUT', organizationPolicyPath, organizationPolicy(ORGANIZATION_LIMITS));
   project = await api.json('POST', '/api/projects', {
     name: 'Resize policy',
     repoUrl: 'https://example.com/acme/app.git',
     defaultBranch: 'main',
   });
   await api.json('PATCH', `/api/projects/${project.id}`, {
-    settings: { sandboxResources: { cpus: 3, memoryBytes: 5 * GIB } },
+    settings: { sandboxResources: PROJECT_LIMITS },
   });
 });
 
@@ -301,7 +316,7 @@ it('fails a stale applying request and releases the sandbox for requests and sle
   expect((await sleepSandbox(session)).status).toBe('sleeping');
 });
 
-it('brings saved grants within the memory floor and organization cap on wake', async () => {
+it('brings saved grants within the memory floor and approval maximum on wake', async () => {
   const session = await attach('Legacy shrink');
   const sleeping = await sleepSandbox(session);
   await db
@@ -403,18 +418,22 @@ it('approves a fresh retry of an existing grant without alerting the owner again
   );
 
   try {
-    await api.json('PUT', organizationPolicyPath, {
-      sandboxResources: { cpus: 3.5, memoryBytes: ORGANIZATION_LIMITS.memoryBytes },
-    });
+    await api.json(
+      'PUT',
+      organizationPolicyPath,
+      organizationPolicy({ cpus: 3.5, memoryBytes: ORGANIZATION_LIMITS.memoryBytes }),
+    );
     const refused = await submit(session, { ...limits, id: randomUUID() });
     expect(refused.request?.state).toBe('denied');
-    expect(refused.request?.message).toContain('organization policy cap');
+    expect(refused.request?.message).toBe(
+      'The request exceeds the approval maximum of 3.5 vCPU · 6 GiB, set by the organization policy.',
+    );
   } finally {
-    await api.json('PUT', organizationPolicyPath, { sandboxResources: ORGANIZATION_LIMITS });
+    await api.json('PUT', organizationPolicyPath, organizationPolicy(ORGANIZATION_LIMITS));
   }
 });
 
-it('refuses limits above the organization policy cap and rechecks it at owner approval', async () => {
+it('refuses limits above the organization approval maximum and rechecks it at approval', async () => {
   const session = await attach('Organization cap');
   for (const [cpus, memoryBytes] of [
     [4.5, 5 * GIB],
@@ -423,7 +442,9 @@ it('refuses limits above the organization policy cap and rechecks it at owner ap
     const input = { id: randomUUID(), cpus, memoryBytes };
     const denied = (await submit(session, input)).request;
     expect(denied?.state).toBe('denied');
-    expect(denied?.message).toContain('organization policy cap');
+    expect(denied?.message).toBe(
+      'The request exceeds the approval maximum of 4 vCPU · 6 GiB, set by the organization policy.',
+    );
     expect(
       await replica.json('POST', answerPath(session.sessionId, input.id), { decision: 'approve' }),
     ).toMatchObject({ state: 'denied' });
@@ -431,29 +452,33 @@ it('refuses limits above the organization policy cap and rechecks it at owner ap
   const input = { id: randomUUID(), cpus: 4, memoryBytes: 6 * GIB };
   expect((await submit(session, input)).request?.state).toBe('pending');
   try {
-    await api.json('PUT', organizationPolicyPath, {
-      sandboxResources: { cpus: 3.5, memoryBytes: 6 * GIB },
-    });
+    await api.json(
+      'PUT',
+      organizationPolicyPath,
+      organizationPolicy({ cpus: 3.5, memoryBytes: 6 * GIB }),
+    );
     const decided = await replica.json<{ state: string; message: string }>(
       'POST',
       answerPath(session.sessionId, input.id),
       { decision: 'approve' },
     );
     expect(decided.state).toBe('denied');
-    expect(decided.message).toContain('organization policy cap');
+    expect(decided.message).toContain('approval maximum of 3.5 vCPU · 6 GiB');
     expect(provider.resizes.some(({ sandboxId }) => sandboxId === session.sandboxId)).toBe(false);
   } finally {
-    await api.json('PUT', organizationPolicyPath, { sandboxResources: ORGANIZATION_LIMITS });
+    await api.json('PUT', organizationPolicyPath, organizationPolicy(ORGANIZATION_LIMITS));
   }
 });
 
-it('denies over the hard maximum, records owner denials, and expires unattended requests', async () => {
+it('denies over the approval maximum, records owner denials, and expires unattended requests', async () => {
   const session = await attach('Refused requests');
   const initial = { cpus: 2, memoryBytes: 2 * GIB };
   const over = { id: randomUUID(), cpus: 6, memoryBytes: 8 * GIB + 1 };
   const refused = await submit(session, over);
   expect(refused).toMatchObject({ limits: initial, request: { state: 'denied' } });
-  expect(refused.request?.message).toContain('hard instance maximum');
+  expect(refused.request?.message).toBe(
+    'The request exceeds the approval maximum of 4 vCPU · 6 GiB, set by the organization policy.',
+  );
   const denied = { id: randomUUID(), cpus: 3, memoryBytes: 6 * GIB };
   expect((await submit(session, denied)).request?.state).toBe('pending');
   expect(
@@ -482,7 +507,24 @@ it('denies over the hard maximum, records owner denials, and expires unattended 
   expect(provider.resizes.some(({ sandboxId }) => sandboxId === session.sandboxId)).toBe(false);
 });
 
-it('rejects runner access across sandboxes and refuses a decision from a different owner', async () => {
+async function joinOrganization(email: string, role: 'member' | 'admin') {
+  const me = await api.json<Me>('GET', '/api/auth/me');
+  const invite = await api.json<{ token: string }>(
+    'POST',
+    `/api/organizations/${me.currentOrganization!.id}/invitations`,
+    { email, role },
+  );
+  const client = new ApiClient(servers[1]!.url);
+  const testPassword = 'resize-test-password';
+  await client.json('POST', '/api/invitations/register', {
+    token: invite.token,
+    password: testPassword,
+  });
+  await client.login(email, testPassword);
+  return client;
+}
+
+it('rejects runner access across sandboxes and lets organization admins, not members, decide', async () => {
   const session = await attach('Private request');
   const other = await attach('Other sandbox');
   const input = { id: randomUUID(), cpus: 4, memoryBytes: 5 * GIB };
@@ -495,22 +537,109 @@ it('rejects runner access across sandboxes and refuses a decision from a differe
   );
   expect(response.status).toBe(404);
 
-  const me = await api.json<Me>('GET', '/api/auth/me');
-  const invite = await api.json<{ token: string }>(
-    'POST',
-    `/api/organizations/${me.currentOrganization!.id}/invitations`,
-    { email: 'resize-member@example.test', role: 'admin' },
-  );
-  const member = new ApiClient(servers[1]!.url);
-  const testPassword = 'resize-test-password';
-  await member.json('POST', '/api/invitations/register', {
-    token: invite.token,
-    password: testPassword,
-  });
-  await member.login('resize-member@example.test', testPassword);
-  const decision = await member.request('POST', answerPath(session.sessionId, input.id), {
+  const member = await joinOrganization('resize-member@example.test', 'member');
+  const refused = await member.request('POST', answerPath(session.sessionId, input.id), {
     decision: 'approve',
   });
-  expect(decision.status).toBe(403);
+  expect(refused.status).toBe(403);
   expect(provider.resizes.some(({ sandboxId }) => sandboxId === session.sandboxId)).toBe(false);
+
+  const admin = await joinOrganization('resize-admin@example.test', 'admin');
+  const adminId = (await admin.json<Me>('GET', '/api/auth/me')).id;
+  expect(
+    await admin.json('POST', answerPath(session.sessionId, input.id), { decision: 'approve' }),
+  ).toMatchObject({ state: 'applying' });
+  expect((await settled(session, input.id)).request?.state).toBe('approved');
+  const decision = await db
+    .selectFrom('audit_events')
+    .select(['actor_user_id', 'metadata'])
+    .where('action', '=', 'sandbox.resources.decide')
+    .where(sql<boolean>`metadata ->> 'requestId' = ${input.id}`)
+    .executeTakeFirstOrThrow();
+  expect(decision.actor_user_id).toBe(adminId);
+  expect(decision.metadata).toMatchObject({ decidedAs: 'organization_admin', state: 'applying' });
+});
+
+it('grants up to the automatic maximum, asks up to the approval maximum, refuses above', async () => {
+  const session = await attach('Tier boundaries');
+  const decide = (id: string) =>
+    replica.json('POST', answerPath(session.sessionId, id), { decision: 'deny' });
+
+  const atAuto = { id: randomUUID(), ...TIERS.autoApproveMax };
+  const automatic = await submit(session, atAuto);
+  expect(automatic.request).toMatchObject({ tiers: TIERS });
+  expect(automatic.request?.state).not.toBe('pending');
+  expect((await settled(session, atAuto.id)).request?.state).toBe('approved');
+
+  for (const over of [
+    { cpus: 3.001, memoryBytes: 5 * GIB },
+    { cpus: 3, memoryBytes: 5 * GIB + 1 },
+    TIERS.approvalMax,
+  ]) {
+    const input = { id: randomUUID(), ...over };
+    const pending = (await submit(session, input)).request;
+    expect(pending).toMatchObject({ state: 'pending', tiers: TIERS });
+    await decide(input.id);
+  }
+
+  for (const [over, message] of [
+    [
+      { cpus: 4.001, memoryBytes: 6 * GIB },
+      'The request exceeds the approval maximum of 4 vCPU · 6 GiB, set by the organization policy.',
+    ],
+    [
+      { cpus: 4, memoryBytes: 6 * GIB + 1 },
+      'The request exceeds the approval maximum of 4 vCPU · 6 GiB, set by the organization policy.',
+    ],
+  ] as const) {
+    const denied = (await submit(session, { id: randomUUID(), ...over })).request;
+    expect(denied).toMatchObject({ state: 'denied', message, tiers: TIERS });
+  }
+  const sessionView = await api.json<SessionDetail>('GET', `/api/sessions/${session.sessionId}`);
+  expect(sessionView.resourceRequests?.find(({ id }) => id === atAuto.id)?.tiers).toEqual(TIERS);
+});
+
+it('applies instance tier and project tier changes to new requests without a restart', async () => {
+  const session = await attach('Tier changes');
+  const path = `/api/projects/${project.id}`;
+  try {
+    await api.json('PATCH', path, {
+      settings: {
+        sandboxResources: { ...PROJECT_LIMITS, approvalMax: { cpus: 3.5, memoryBytes: 6 * GIB } },
+      },
+    });
+    const lowered = (await submit(session, { id: randomUUID(), ...ORGANIZATION_LIMITS })).request;
+    expect(lowered).toMatchObject({
+      state: 'denied',
+      message:
+        'The request exceeds the approval maximum of 3.5 vCPU · 6 GiB, set by the project settings.',
+      tiers: { approvalMax: { cpus: 3.5, memoryBytes: 6 * GIB } },
+    });
+
+    // A project value above the inherited tier is clamped, never raised.
+    await api.json('PATCH', path, {
+      settings: {
+        sandboxResources: {
+          default: { cpus: 3, memoryBytes: 5 * GIB },
+          autoApproveMax: { cpus: 6, memoryBytes: 8 * GIB },
+        },
+      },
+    });
+    await api.json('PUT', '/api/settings/policy-defaults', {
+      sandboxResources: { autoApproveMax: { cpus: 3.5, memoryBytes: 5 * GIB } },
+    });
+    const input = { id: randomUUID(), cpus: 3.5, memoryBytes: 5 * GIB };
+    const automatic = (await submit(session, input)).request;
+    expect(automatic?.tiers?.autoApproveMax).toEqual({ cpus: 3.5, memoryBytes: 5 * GIB });
+    expect(automatic?.state).not.toBe('pending');
+    expect((await settled(session, input.id)).request?.state).toBe('approved');
+    const above = { id: randomUUID(), cpus: 3.6, memoryBytes: 5 * GIB };
+    expect((await submit(session, above)).request?.state).toBe('pending');
+    await replica.json('POST', answerPath(session.sessionId, above.id), { decision: 'deny' });
+  } finally {
+    await api.json('PATCH', path, { settings: { sandboxResources: PROJECT_LIMITS } });
+    await api.json('PUT', '/api/settings/policy-defaults', {
+      sandboxResources: { autoApproveMax: { cpus: 5, memoryBytes: 7 * GIB } },
+    });
+  }
 });

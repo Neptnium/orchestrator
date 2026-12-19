@@ -3,20 +3,98 @@ import { AgentExecutionModeSchema } from './agent-host.js';
 import { ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AgentDriverIdSchema, IdSchema } from './common.js';
 import { EgressRuleTextSchema } from './egress.js';
+import { SandboxComputeLimitsSchema } from './resource-requests.js';
 import { ProjectMcpServersSchema } from './project-mcp.js';
 import { SandboxConcurrencySchema } from './sandbox-concurrency.js';
 import { SandboxRegistrySchema } from './sandbox-image.js';
 
-/** Sandbox resource caps. Absent fields inherit their enclosing limits. */
-export const SandboxResourceLimitsSchema = z.strictObject({
+/** CPU and memory values of one sandbox resource tier. Absent fields inherit the enclosing value. */
+export const SandboxComputeTierSchema = z.strictObject({
   cpus: z.number().min(0.001).max(1000).optional(),
   memoryBytes: z.number().int().positive().optional(),
-  diskBytes: z.number().int().positive().optional(),
-  pidsLimit: z.number().int().positive().max(2_147_483_647).optional(),
 });
+
+/** CPU and memory values of one tier, in cores and bytes. */
+export type SandboxComputeTier = z.infer<typeof SandboxComputeTierSchema>;
+
+/**
+ * The three CPU and memory tiers, from the smallest to the largest: the
+ * allocation of a fresh sandbox, the largest request granted with no human,
+ * and the largest request granted even with approval.
+ */
+export const SANDBOX_RESOURCE_TIERS = ['default', 'autoApproveMax', 'approvalMax'] as const;
+
+/** One of {@link SANDBOX_RESOURCE_TIERS}. */
+export type SandboxResourceTier = (typeof SANDBOX_RESOURCE_TIERS)[number];
+
+/** The resources a tier sets, in display order. */
+export const SANDBOX_TIER_RESOURCES = ['cpus', 'memoryBytes'] as const;
+
+/** Labels used in messages and settings screens. */
+export const SANDBOX_RESOURCE_TIER_LABELS: Record<SandboxResourceTier, string> = {
+  default: 'default',
+  autoApproveMax: 'automatic approval maximum',
+  approvalMax: 'approval maximum',
+};
+
+/**
+ * Sandbox resource limits at instance, organization or project scope. CPU and
+ * memory have three tiers; disk and processes cannot be resized live, so they
+ * have one cap. Absent fields inherit their enclosing limits, and a scope can
+ * only lower what it inherits. Within one scope, the values it sets must be
+ * ordered: default ≤ autoApproveMax ≤ approvalMax.
+ */
+export const SandboxResourceLimitsSchema = z
+  .strictObject({
+    default: SandboxComputeTierSchema.optional(),
+    autoApproveMax: SandboxComputeTierSchema.optional(),
+    approvalMax: SandboxComputeTierSchema.optional(),
+    diskBytes: z.number().int().positive().optional(),
+    pidsLimit: z.number().int().positive().max(2_147_483_647).optional(),
+  })
+  .superRefine((limits, context) => {
+    for (const resource of SANDBOX_TIER_RESOURCES) {
+      let lower: { tier: SandboxResourceTier; value: number } | undefined;
+      for (const tier of SANDBOX_RESOURCE_TIERS) {
+        const value = limits[tier]?.[resource];
+        if (value === undefined) continue;
+        if (lower !== undefined && value < lower.value) {
+          context.addIssue({
+            code: 'custom',
+            path: [tier, resource],
+            message: `The ${SANDBOX_RESOURCE_TIER_LABELS[tier]} ${resource === 'cpus' ? 'CPU' : 'memory'} must be at least the ${SANDBOX_RESOURCE_TIER_LABELS[lower.tier]}.`,
+          });
+        }
+        lower = { tier, value };
+      }
+    }
+  });
 
 /** Limits that may be lowered by an organization or project. */
 export type SandboxResourceLimits = z.infer<typeof SandboxResourceLimitsSchema>;
+
+/** Effective CPU and memory of each tier after every scope and the installation ceiling. */
+export const ResolvedSandboxTiersSchema = z.object({
+  default: SandboxComputeLimitsSchema,
+  autoApproveMax: SandboxComputeLimitsSchema,
+  approvalMax: SandboxComputeLimitsSchema,
+});
+
+/** Effective tiers, see {@link ResolvedSandboxTiersSchema}. */
+export type ResolvedSandboxTiers = z.infer<typeof ResolvedSandboxTiersSchema>;
+
+/**
+ * Bounds shown next to the tier fields of a policy: the installation's
+ * physical ceiling (`ORCH_SANDBOX_RESOURCE_MAX`, read-only) and the tiers the
+ * edited scope inherits.
+ */
+export const SandboxResourceBoundsSchema = z.object({
+  ceiling: SandboxComputeLimitsSchema,
+  inherited: ResolvedSandboxTiersSchema,
+});
+
+/** Bounds for the tier fields, see {@link SandboxResourceBoundsSchema}. */
+export type SandboxResourceBounds = z.infer<typeof SandboxResourceBoundsSchema>;
 
 /** A full policy replacement. Omitted fields add no restriction. Empty allowlists deny all entries. */
 export const OrganizationPolicySchema = z.strictObject({
@@ -54,6 +132,7 @@ export type PolicyViolation = z.infer<typeof PolicyViolationSchema>;
 export const PolicySettingsSchema = z.object({
   policy: OrganizationPolicySchema,
   instanceDefaults: OrganizationPolicySchema,
+  sandboxResourceBounds: SandboxResourceBoundsSchema,
   affectedProjects: z.array(
     z.object({
       id: IdSchema,

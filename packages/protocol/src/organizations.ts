@@ -2037,13 +2037,8 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
     'session',
     'session.approve_permission',
   ),
-  route(
-    'POST',
-    '/api/sessions/:id/resource-requests/:requestId',
-    'session',
-    'session.approve_permission',
-    'new',
-  ),
+  // Session writers and organization admins decide; the service checks both.
+  route('POST', '/api/sessions/:id/resource-requests/:requestId', 'session', 'session.read', 'new'),
   route('POST', '/api/sessions/:id/stop', 'session', 'session.manage'),
   route('GET', '/api/sessions/:id/handoff/receivers', 'session', 'session.read'),
   route('POST', '/api/sessions/:id/handoff/transfer', 'session', 'session.handoff.decide'),

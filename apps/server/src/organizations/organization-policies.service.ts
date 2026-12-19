@@ -6,6 +6,7 @@ import {
   type OrganizationPolicy,
   type PolicyLayers,
   type PolicySettings,
+  type SandboxResourceBounds,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
@@ -13,7 +14,11 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { organizationActor, organizationError, requireAction } from './organization-access.js';
 import { lockOrganization } from './organizations.service.js';
-import { projectPolicyViolations } from './policy-checks.js';
+import {
+  projectPolicyViolations,
+  resolveSandboxTiers,
+  sandboxTierRefusals,
+} from './policy-checks.js';
 
 // Keep long-running provisioning transactions outside the organization row's
 // governance lock. Readers acquire the instance scope before the organization.
@@ -86,6 +91,7 @@ export class OrganizationPoliciesService {
           'instance.policies.manage',
         );
         await lockPolicyScope(tx, null, false);
+        this.requireTiers(policy, 'instance', []);
         await tx
           .updateTable('instance_policy_defaults')
           .set({ policy: JSON.stringify(policy) })
@@ -95,6 +101,8 @@ export class OrganizationPoliciesService {
         await lockOrganization(tx, organizationId);
         const actor = await organizationActor(tx, organizationId, user);
         requireAction(actor, 'organization.policies.manage');
+        const instance = await this.layers(tx, null);
+        this.requireTiers(policy, 'organization', instance);
         let replacement = policy;
         if (actor.role !== 'owner') {
           const saved = await tx
@@ -173,9 +181,45 @@ export class OrganizationPoliciesService {
         return {
           policy: layers.at(-1)?.policy ?? {},
           instanceDefaults: organizationId === null ? {} : defaults,
+          sandboxResourceBounds: this.bounds(organizationId === null ? [] : layers.slice(0, 1)),
           affectedProjects,
         };
       });
+  }
+
+  /**
+   * Refuses tier values above what the scope inherits.
+   * @param policy - Policy being saved.
+   * @param scope - Its scope.
+   * @param inherited - Layers above it: none for the instance.
+   * @throws HttpException 400 naming each tier above its bound.
+   */
+  private requireTiers(
+    policy: OrganizationPolicy,
+    scope: 'instance' | 'organization',
+    inherited: PolicyLayers,
+  ): void {
+    const { ceiling, inherited: tiers } = this.bounds(inherited);
+    const bounds =
+      scope === 'instance'
+        ? { default: ceiling, autoApproveMax: ceiling, approvalMax: ceiling }
+        : tiers;
+    const refusals = sandboxTierRefusals(policy.sandboxResources, scope, bounds);
+    if (refusals.length > 0) {
+      throw apiError(400, refusals.join(' '), { code: 'sandbox_resource_tier_above_bound' });
+    }
+  }
+
+  /**
+   * Reads the installation ceiling and the tiers a scope inherits.
+   * @param inherited - Layers above the edited scope.
+   * @returns Values shown next to the tier fields.
+   */
+  private bounds(inherited: PolicyLayers): SandboxResourceBounds {
+    return {
+      ceiling: this.config.sandbox.resourceMax,
+      inherited: resolveSandboxTiers(inherited, undefined, this.config).tiers,
+    };
   }
 
   /**

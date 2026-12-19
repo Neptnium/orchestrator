@@ -7,9 +7,9 @@ import { OrganizationPoliciesService } from '../organizations/organization-polic
 import {
   agentPolicyViolations,
   imagePolicyViolations,
-  organizationSandboxResourceCaps,
   projectPolicyViolations,
   sandboxProfileFor,
+  resolveSandboxTiers,
   sandboxResourcesFor,
   supportsCap,
 } from '../organizations/policy-checks.js';
@@ -640,14 +640,14 @@ export class SandboxesService {
     ) {
       return { resources: defaults, profile };
     }
-    const maximum = this.config.sandbox.resourceMax;
-    const organizationCaps = organizationSandboxResourceCaps(layers);
+    // A resized sandbox wakes with its granted limits, within the current approval maximum.
+    const maximum = resolveSandboxTiers(layers, limits, this.config).tiers.approvalMax;
     const minimum = sandboxResizeFloor(defaults);
-    const cpuCap = Math.min(maximum.cpus, organizationCaps?.cpus ?? Infinity);
-    const memoryCap = Math.min(maximum.memoryBytes, organizationCaps?.memoryBytes ?? Infinity);
+    const cpuCap = maximum.cpus;
+    const memoryCap = maximum.memoryBytes;
     if (cpuCap < minimum.cpus || memoryCap < minimum.memoryBytes) {
       throw new SandboxImageError(
-        'The instance maximum or organization policy cap is below the minimum CPU or memory needed to wake this sandbox. Raise the cap and retry.',
+        'The approval maximum is below the minimum CPU or memory needed to wake this sandbox. Raise it and retry.',
       );
     }
     return {

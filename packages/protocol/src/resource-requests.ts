@@ -42,10 +42,24 @@ export const ResourceRequestStateSchema = z.enum([
 /** Stored state of a resize request. */
 export type ResourceRequestState = z.infer<typeof ResourceRequestStateSchema>;
 
+/**
+ * The tiers in force when a request was decided: up to `autoApproveMax` it is
+ * granted with no human, up to `approvalMax` with approval, above it refused.
+ */
+export const ResourceRequestTiersSchema = z.object({
+  autoApproveMax: SandboxComputeLimitsSchema,
+  approvalMax: SandboxComputeLimitsSchema,
+});
+
+/** Tiers recorded with a request, see {@link ResourceRequestTiersSchema}. */
+export type ResourceRequestTiers = z.infer<typeof ResourceRequestTiersSchema>;
+
 /** A persisted resize request as shown in the timeline and returned to the runner. */
 export const ResourceRequestSchema = z.object({
   id: IdSchema,
   limits: SandboxComputeLimitsSchema,
+  /** Null for requests recorded before the tiers were stored; absent from older servers. */
+  tiers: ResourceRequestTiersSchema.nullable().default(null),
   reason: z.string().nullable(),
   state: ResourceRequestStateSchema,
   message: z.string().nullable(),
@@ -79,4 +93,29 @@ export const RUNNER_RESOURCES_ROUTE = '/api/runner/sessions/:sessionId/resources
  */
 export function runnerResourcesPath(sessionId: string): string {
   return RUNNER_RESOURCES_ROUTE.replace(':sessionId', encodeURIComponent(sessionId));
+}
+
+/** Bytes in one GiB, the unit of memory in tier settings and messages. */
+export const GIB = 1024 ** 3;
+
+function trimmed(value: number): string {
+  return String(Math.round(value * 100) / 100);
+}
+
+/**
+ * Formats a memory amount the same way in server messages and the interface.
+ * @param bytes - Memory in bytes.
+ * @returns Text such as `8 GiB`, or MiB below 1 GiB.
+ */
+export function formatSandboxMemory(bytes: number): string {
+  return bytes < GIB ? `${trimmed(bytes / 1024 ** 2)} MiB` : `${trimmed(bytes / GIB)} GiB`;
+}
+
+/**
+ * Formats CPU and memory the same way in server messages and the interface.
+ * @param limits - Cores and bytes.
+ * @returns Text such as `4 vCPU · 8 GiB`.
+ */
+export function formatSandboxCompute(limits: SandboxComputeLimits): string {
+  return `${trimmed(limits.cpus)} vCPU · ${formatSandboxMemory(limits.memoryBytes)}`;
 }
