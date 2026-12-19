@@ -1,6 +1,9 @@
 import type {
   ArtifactAnchor,
   ArtifactPublicationAudience,
+  MergeMethod,
+  MergeRequestOrigin,
+  MergeRequestState,
   ProjectRepository,
   ResourceRequestState,
   ShareLinkRole,
@@ -397,6 +400,44 @@ export interface ResourceRequestsTable {
   expires_at: Timestamp;
   /** `ResourceRequestTiers` in force at submission; null for older requests. */
   tiers: ColumnType<unknown, string | null | undefined, never>;
+}
+
+/** Table `pull_request_merge_requests`: a request to merge a session's pull request at one head. */
+export interface PullRequestMergeRequestsTable {
+  id: Generated<string>;
+  session_id: string;
+  origin: MergeRequestOrigin;
+  /** The person who asked; null for the agent, or once the account is deleted. */
+  requester_id: string | null;
+  pull_request_number: number;
+  head_sha: string;
+  method: MergeMethod;
+  note: string | null;
+  state: Generated<MergeRequestState>;
+  decider_id: string | null;
+  message: string | null;
+  after_seq: number;
+  created_at: GeneratedTimestamp;
+  decided_at: NullableTimestamp;
+  /** The approval merging now, if any; decline and expiry wait for it. */
+  claim_id: string | null;
+  claimed_at: NullableTimestamp;
+}
+
+/**
+ * Table `pull_request_merge_request_keys`: what each idempotency key of the
+ * agent's merge command got, a request (ask) or an auto merge.
+ */
+export interface PullRequestMergeRequestKeysTable {
+  session_id: string;
+  runner_request_id: string;
+  /** The request it got under ask; null for an auto merge. */
+  request_id: string | null;
+  /** True once its auto merge succeeded; false while it runs. */
+  merged: Generated<boolean>;
+  /** The merge commit of that merge, when the host named it. */
+  merge_sha: string | null;
+  created_at: GeneratedTimestamp;
 }
 
 /** Table `sandboxes`. */
@@ -1446,6 +1487,8 @@ export interface Database extends NotificationTables {
   egress_denial_notices: EgressDenialNoticesTable;
   sandboxes: SandboxesTable;
   resource_requests: ResourceRequestsTable;
+  pull_request_merge_requests: PullRequestMergeRequestsTable;
+  pull_request_merge_request_keys: PullRequestMergeRequestKeysTable;
   sandbox_workspace_branches: { sandbox_id: string; branch: string };
   runner_tokens: RunnerTokensTable;
   agent_host_turns: AgentHostTurnsTable;

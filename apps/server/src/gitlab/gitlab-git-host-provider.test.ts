@@ -7,7 +7,11 @@ import {
   type FakeProject,
 } from '../../test/fake-gitlab.js';
 import { ServerSecrets } from '../common/secrets.js';
-import { GitHostError, type GitHostErrorKind } from '../git-host/git-host-provider.js';
+import {
+  GitHostError,
+  type GitHostErrorKind,
+  GitHostMergeRefusal,
+} from '../git-host/git-host-provider.js';
 import {
   GITLAB_PROJECT_TOKEN_USERNAME,
   GITLAB_SANDBOX_TOKEN_LIFETIME_MS,
@@ -223,6 +227,95 @@ describe('merge requests', () => {
     const commits = await provider().listPullRequestCommits(repo, merge.iid);
     expect(commits.map((commit) => commit.message)).toEqual(['one', 'two']);
     expect(commits[0]?.authorLogin).toBeNull();
+  });
+});
+
+describe('merging a merge request', () => {
+  async function refusal(promise: Promise<unknown>, reason: string): Promise<GitHostMergeRefusal> {
+    const error = await failure(promise);
+    if (!(error instanceof GitHostMergeRefusal)) throw error;
+    expect(error.reason).toBe(reason);
+    return error;
+  }
+
+  it('merges the expected head, squashing on request', async () => {
+    const merge = fake.addMergeRequest(project, {
+      sourceBranch: 'feature/x',
+      detailedMergeStatus: 'mergeable',
+    });
+    const merged = await provider().mergePullRequest(repo, merge.iid, {
+      method: 'squash',
+      expectedHeadSha: merge.sha,
+      message: 'feat: widgets',
+    });
+    expect(merged.sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(merge.state).toBe('merged');
+    const put = fake.requests.find((request) => request.method === 'PUT');
+    expect(put?.path).toBe('/api/v4/projects/acme%2Fplatform%2Fwidgets/merge_requests/1/merge');
+    expect(put?.body).toEqual({
+      sha: merge.sha,
+      squash: true,
+      squash_commit_message: 'feat: widgets',
+    });
+  });
+
+  it('refuses a head that moved (409)', async () => {
+    const merge = fake.addMergeRequest(project, {
+      sourceBranch: 'feature/x',
+      detailedMergeStatus: 'mergeable',
+    });
+    const error = await refusal(
+      provider().mergePullRequest(repo, merge.iid, {
+        method: 'merge',
+        expectedHeadSha: 'b'.repeat(40),
+      }),
+      'head_moved',
+    );
+    expect(error.status).toBe(409);
+    expect(merge.state).toBe('opened');
+  });
+
+  it('refuses a merge request GitLab blocks (405)', async () => {
+    const merge = fake.addMergeRequest(project, {
+      sourceBranch: 'feature/x',
+      detailedMergeStatus: 'not_approved',
+    });
+    await refusal(
+      provider().mergePullRequest(repo, merge.iid, { method: 'merge', expectedHeadSha: merge.sha }),
+      'not_mergeable',
+    );
+  });
+
+  it('refuses a method the project does not allow before writing', async () => {
+    project.squashOption = 'never';
+    const merge = fake.addMergeRequest(project, {
+      sourceBranch: 'feature/x',
+      detailedMergeStatus: 'mergeable',
+    });
+    await refusal(
+      provider().mergePullRequest(repo, merge.iid, {
+        method: 'squash',
+        expectedHeadSha: merge.sha,
+      }),
+      'method_not_allowed',
+    );
+    await refusal(
+      provider().mergePullRequest(repo, merge.iid, {
+        method: 'rebase',
+        expectedHeadSha: merge.sha,
+      }),
+      'method_not_allowed',
+    );
+    expect(fake.requests.some((request) => request.method === 'PUT')).toBe(false);
+  });
+
+  it('reads the methods from the merge method and squash option', async () => {
+    expect(await provider().readMergeMethods(repo)).toEqual(['squash', 'merge']);
+    project.mergeMethod = 'ff';
+    project.squashOption = 'always';
+    expect(await provider().readMergeMethods(repo)).toEqual(['squash']);
+    project.squashOption = 'never';
+    expect(await provider().readMergeMethods(repo)).toEqual(['rebase']);
   });
 });
 

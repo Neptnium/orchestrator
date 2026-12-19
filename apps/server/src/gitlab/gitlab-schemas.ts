@@ -66,6 +66,16 @@ export const ProjectSchema = z.object({
   archived: z.boolean().nullish(),
   http_url_to_repo: z.string().min(1),
   web_url: z.string().min(1),
+  /** `merge`, `rebase_merge` or `ff`; present for a member with Developer access or more. */
+  merge_method: z.string().nullish(),
+  /** `never`, `always`, `default_on` or `default_off`. */
+  squash_option: z.string().nullish(),
+});
+
+/** `PUT /projects/:id/merge_requests/:iid/merge`: the commits the merge produced. */
+export const MergedMergeRequestSchema = z.object({
+  merge_commit_sha: z.string().nullish(),
+  squash_commit_sha: z.string().nullish(),
 });
 
 /** `GET /projects/:id/repository/branches/:branch`. */

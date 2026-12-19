@@ -8,14 +8,16 @@ import { builtInAgentInstructions, type SessionRole } from '@app/protocol';
  * @param role - Session role.
  * @param custom - Organization Markdown captured on first start.
  * @param workerToolAvailable - Whether the sandbox has the worker command.
+ * @param agentMerges - The project's "Agent merges" when not `off`.
  * @returns The built-in instructions followed by any organization rules.
  */
 export function agentInstructionsMarkdown(
   role: SessionRole,
   custom: string,
   workerToolAvailable: boolean,
+  agentMerges?: 'ask' | 'auto',
 ): string {
-  const builtIn = builtInAgentInstructions(role, workerToolAvailable);
+  const builtIn = builtInAgentInstructions(role, workerToolAvailable, agentMerges);
   return custom === ''
     ? `${builtIn}\n`
     : `${builtIn}\n\n## Organization instructions\n\n${custom}\n`;

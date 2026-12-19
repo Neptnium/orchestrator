@@ -8309,6 +8309,108 @@ session and is marked read when the request is settled.
 See [Sandbox resource requests](sandbox-resources.md) for policy precedence
 and provider behavior.
 
+## Merging a pull request
+
+Migration `0929-merge-requests` stores merge
+requests. Schemas: `packages/protocol/src/merge-requests.ts`. Server:
+`apps/server/src/pull-requests/merge.service.ts`. Host calls: github.md and
+gitlab.md, "Merging".
+
+**Who merges.** A person with write access to the session (its owner, an
+invited collaborator, an organization owner; `sessionWriteAccess`). Every
+merge re-reads the pull request and its checks from the git host and merges
+only when it is open, not a draft, reported `clean` (mergeable, no rule
+holding it), its checks passed or there are none, and its head is the commit
+the person saw. The host is then asked to merge that commit (`sha`), so a
+head that moved in between is refused there too. A merge is never retried
+after a lost answer.
+
+- `GET /api/sessions/:id/pull-request/merge` (session readers) returns
+  `MergeOptions`: `canMerge`, the `methods` the repository allows (null when
+  the host does not say) and the project's `defaultMethod`.
+- `POST /api/sessions/:id/pull-request/merge` takes
+  `{ method, expectedHeadSha, pullRequestNumber }` (the pull request and head
+  the person saw) and returns `{ merged: true, sha }`. A session that now
+  follows another pull request answers `pull_request_changed`.
+- Refusals answer a `MergeApiError` (`{ statusCode, error, message, code }`)
+  with the status of `MERGE_ERROR_HTTP_STATUS`: `forbidden` 403,
+  `no_pull_request` 404, `not_configured` 501, `not_mergeable`,
+  `checks_not_passed`, `review_required`, `head_moved`,
+  `pull_request_changed`, `request_closed`, `merge_in_progress` 409,
+  `method_not_allowed` 422, `host_forbidden` 403,
+  `agent_merges_off` 403, `host_unavailable` 502.
+
+**Merge requests.** A member who reads the session through its project
+(action `session.merge.request`, viewers included) asks the people who can
+merge. A share link visitor cannot: the route answers 404 to them, as to a
+session they cannot see.
+
+- `POST /api/sessions/:id/merge-requests` takes
+  `{ method, expectedHeadSha, pullRequestNumber, note? }` and returns the
+  `MergeRequest` card. It is checked against the stored copy of the pull
+  request (no host call): the pull request the reader saw
+  (`pull_request_changed` otherwise), open, at the head the reader saw. One
+  request is pending per session, keyed by pull request and head: asking
+  again for the same pull request and head, whoever asks, returns the pending
+  one and notifies nobody again; one for another pull request or an older
+  head expires (`merge_in_progress` while an approval merges it). Each person who can
+  merge (at most 50) gets one `merge_requested` notification per request.
+- `POST /api/sessions/:id/merge-requests/:requestId` (write access) takes
+  `{ decision: "approve", method? }` or `{ decision: "decline", reason }`.
+  An approval first claims the request (`claim_id`), so a decline or an
+  expiry waits until the merge ends (a claim older than two minutes is
+  ignored). It merges the request's pull request at its head, as above. A
+  head that moved, or a session that now follows another pull request,
+  expires the request; any other refusal releases the claim, applies any
+  expiry the sync skipped meanwhile (the stored copy says the pull request
+  closed, or moved), and answers the error. A decided request, or one being
+  merged, answers `request_closed`.
+- After a merge (any path), the pending request for the merged pull request
+  and head becomes `merged`; any other pending request expires. This
+  transaction, like the sync's, takes the `pull_requests` row before the
+  requests.
+- States: `pending`, `merged`, `declined` (with the reason), `expired` (the
+  head moved or the pull request closed, set by the pull request sync), and
+  `failed`. Session details include `mergeRequests` (the latest 50); each
+  card carries `afterSeq` like resource requests.
+
+**Agent merges.** The project setting `settings.merges`
+(`ProjectMergeSettingsSchema`): `agentMerges` `off` (default), `ask` or
+`auto`, `requireApprovedReview` (default true) and `defaultMethod` (default
+`squash`). A worker of a project whose setting is not `off` gets
+`agentMerges` in `session.attach`, and its instructions mention `orch-merge`.
+
+The agent runs `orch-merge [--method <m>] [--sha <head>]`. The runner sends
+`POST /api/runner/sessions/:sessionId/merge` with
+`{ id, method?, expectedHeadSha? }` and its `events`-scoped token. The server
+answers a `RunnerMergeOutcome` (`merged`, `pending` with the request id, or
+`refused` with the code), decided by the setting of the moment: `off`
+refuses; `ask` records a merge request (origin `agent`), or answers the one
+already pending for the head; each `id` keeps the request it got
+(`pull_request_merge_request_keys`), so a retry answers the same one;
+`auto` merges like a person, with two more conditions. With
+`requireApprovedReview`, the deciding review of each reviewer must include an
+approval of the very head being merged: a host approval of an older commit
+does not count. The built-in verdicts are read from their review runs at
+merge time, never from the pull request copy, which the sync refreshes
+later. A host reviewer whose current state requests changes counts even
+without a submission time. GitLab names no commit for its approvals, so they
+cannot satisfy the requirement: the refusal says that a built-in review of
+the latest head is needed. And the organization and instance review policy
+(`requirePullRequestReview`) must hold on the pull request's base, as for
+opening it (`workerReviewRefusal`); otherwise `review_required`.
+
+Under `auto`, the key is recorded before the host is asked and marked merged
+after: a replay with the same `id` answers that merge, or
+`merge_in_progress` while it runs; a refused merge forgets the key. The tool
+sends the same `id` again after a connection failure, and asks again while
+the answer is `merge_in_progress`. When the server stays unreachable, it
+says it cannot tell whether the merge happened. The tool exits 0, 3 or 1.
+
+**Audit.** `pull_request.merge` for every merge and refusal (actor the
+person, or the runner for the agent), `pull_request.merge_request` and
+`pull_request.merge_decide`.
+
 ## Shared sandboxes
 
 Migration `0060-shared-sandboxes` stores shared membership history and wake targets.
