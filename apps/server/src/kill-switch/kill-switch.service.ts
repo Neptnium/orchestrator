@@ -29,7 +29,7 @@ export const KILL_SWITCH_SWEEP_MS = 5_000;
  */
 export const KILL_SWITCH_GRACE_MS = 15_000;
 
-/** How many sandboxes one organization's sweep suspends at a time. */
+/** How many sandboxes the sweeps suspend at a time, across organizations. */
 export const KILL_SWITCH_SUSPEND_CONCURRENCY = 4;
 
 /**
@@ -82,6 +82,8 @@ export class KillSwitchService {
   private running: Promise<void> | undefined;
   private again = false;
   private closed = false;
+  /** Suspensions in flight, by sandbox; at most {@link KILL_SWITCH_SUSPEND_CONCURRENCY}. */
+  private readonly suspending = new Map<string, Promise<void>>();
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -96,6 +98,8 @@ export class KillSwitchService {
 
   /** Starts the sweep: once now (the boot sweep), then on a fixed cadence. */
   onApplicationBootstrap(): void {
+    this.closed = false;
+    clearInterval(this.interval);
     this.interval = setInterval(() => {
       this.schedule();
     }, KILL_SWITCH_SWEEP_MS);
@@ -108,6 +112,17 @@ export class KillSwitchService {
     this.closed = true;
     clearInterval(this.interval);
     await this.running;
+    await Promise.all(this.suspending.values());
+  }
+
+  /**
+   * Waits until no pass runs and no suspension is in flight, including the
+   * passes and suspensions those lead to. Public for tests.
+   */
+  async drain(): Promise<void> {
+    while (this.running !== undefined || this.suspending.size > 0) {
+      await Promise.all([this.running, ...this.suspending.values()]);
+    }
   }
 
   /**
@@ -147,10 +162,14 @@ export class KillSwitchService {
         .selectFrom('sandboxes')
         .select((eb) => eb.fn.countAll<string>().as('count'))
         .where('organization_id', '=', organizationId)
-        // A suspended sandbox whose provider stop has not finished still runs.
+        // Compute may still run while a stop or a cleanup is unfinished: a
+        // suspension whose provider stop is pending, a user's stop whose
+        // provider call failed, a failed start or wake awaiting cleanup.
         .where((eb) =>
           eb.or([
             eb('status', 'in', LIVE),
+            eb('status', '=', 'stopping'),
+            eb('cleanup_pending', '=', true),
             eb.and([eb('status', '=', 'sleeping'), eb('provider_ref', 'is not', null)]),
           ]),
         )
@@ -319,8 +338,9 @@ export class KillSwitchService {
   }
 
   /**
-   * One pass over every engaged switch: interrupts running turns, suspends
-   * live sandboxes and records whether work is left. Public for tests.
+   * One pass over every engaged switch: interrupts running turns, starts
+   * suspending live sandboxes (without waiting: see {@link drain}) and records
+   * whether work is left. Public for tests.
    *
    * @param now - Current time, for the suspension grace period.
    */
@@ -402,6 +422,42 @@ export class KillSwitchService {
   }
 
   /**
+   * Starts suspensions in the free slots without waiting for them: a slow
+   * provider stop holds only its own slot, and each one that ends starts a
+   * new pass, so a sandbox that became eligible meanwhile takes the slot.
+   * @param killSwitch - The engagement the suspensions act for.
+   * @param sandboxes - Eligible sandboxes and the generation read with them.
+   */
+  private dispatchSuspensions(
+    killSwitch: KillSwitchRow,
+    sandboxes: readonly { id: string; generation: number }[],
+  ): void {
+    for (const { id, generation } of sandboxes) {
+      if (this.suspending.size >= KILL_SWITCH_SUSPEND_CONCURRENCY) return;
+      if (this.suspending.has(id)) continue;
+      const task = this.sandboxes
+        .suspend(id, generation, AbortSignal.timeout(30_000), (tx) =>
+          this.stillEngaged(tx, killSwitch),
+        )
+        .then(
+          () => undefined,
+          (error: unknown) => {
+            this.logger.warn('kill switch could not suspend a sandbox', {
+              organizationId: killSwitch.organization_id,
+              sandboxId: id,
+              error: String(error),
+            });
+          },
+        )
+        .finally(() => {
+          this.suspending.delete(id);
+          this.schedule();
+        });
+      this.suspending.set(id, task);
+    }
+  }
+
+  /**
    * Whether the engagement a sweep acts for is still on, read with a share
    * lock so a lift waits for the action that checked it to commit.
    * @param tx - Transaction of the action (a cancel, a suspension).
@@ -440,7 +496,7 @@ export class KillSwitchService {
       .where('organization_id', '=', organizationId)
       .where('status', 'in', ['sleeping', 'wake_failed'])
       .orderBy('id')
-      .forUpdate()
+      .forNoKeyUpdate()
       .execute();
     const ids = suspended.map(({ id }) => id);
     if (ids.length === 0) return [];
@@ -503,7 +559,8 @@ export class KillSwitchService {
       .selectFrom('organizations')
       .select(['id', 'name'])
       .where('id', '=', organizationId)
-      .forUpdate()
+      // Not FOR UPDATE: rows referencing the organization (an attachment) only take KEY SHARE.
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (organization === undefined) throw new NotFoundException('Organization not found');
     return organization;
@@ -550,20 +607,7 @@ export class KillSwitchService {
       )
       .orderBy('id')
       .execute();
-    // A slow provider stop holds up only its own slot.
-    await eachConcurrently(live, KILL_SWITCH_SUSPEND_CONCURRENCY, async ({ id, generation }) => {
-      try {
-        await this.sandboxes.suspend(id, generation, AbortSignal.timeout(30_000), (tx) =>
-          this.stillEngaged(tx, killSwitch),
-        );
-      } catch (error) {
-        this.logger.warn('kill switch could not suspend a sandbox', {
-          organizationId,
-          sandboxId: id,
-          error: String(error),
-        });
-      }
-    });
+    this.dispatchSuspensions(killSwitch, live);
 
     const left = await this.impact(organizationId);
     const settled = left.runningTurns === 0 && left.liveSandboxes === 0;
@@ -622,28 +666,6 @@ export class KillSwitchService {
       return true;
     });
   }
-}
-
-/**
- * Runs a task for each item, at most `limit` at a time.
- * @param items - Items, started in order.
- * @param limit - Concurrent tasks.
- * @param run - The task; it handles its own errors.
- */
-async function eachConcurrently<T>(
-  items: readonly T[],
-  limit: number,
-  run: (item: T) => Promise<void>,
-): Promise<void> {
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < items.length) {
-      const item = items[next] as T;
-      next += 1;
-      await run(item);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 /**

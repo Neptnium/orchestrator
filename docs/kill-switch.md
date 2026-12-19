@@ -30,11 +30,14 @@ engaged):
    command per session with a running turn or a pending permission; sent
    again after 30 s if the turn is still running).
 2. Suspends every live sandbox of the organization, keeping its volume (the
-   same suspension as a server shutdown), four at a time so one slow provider
-   stop does not hold up the others. A sandbox whose turn was just
+   same suspension as a server shutdown), in four slots shared by all
+   organizations: a pass starts suspensions without waiting for them, and each
+   one that ends starts a new pass, so one slow provider stop holds only its
+   own slot. A sandbox whose turn was just
    interrupted gets 15 s to record a clean end of turn first.
-3. Records `settled_at` once nothing is left running, counting a suspended
-   sandbox whose provider stop has not finished. The API reports
+3. Records `settled_at` once nothing is left running, counting compute whose
+   stop or cleanup is unfinished (a suspension whose provider stop is pending,
+   a sandbox still `stopping`, a failed start or wake awaiting cleanup). The API reports
    `settling: true` until then.
 
 Each cancel and each suspension checks, in its own transaction, that the
