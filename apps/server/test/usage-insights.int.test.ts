@@ -664,3 +664,38 @@ it("keeps a member's private chat unnamed for admins while counting it", async (
   ]);
   expect(JSON.stringify(report)).not.toContain('salary');
 });
+
+it("records the driver's default model when the session has none", async () => {
+  const project = await createProject(test.api, { organizationId: organization });
+  const session = await createSession(test.api, { projectId: project.id });
+  const { runner, command } = await attach(test, session);
+  await runner.emit(session.id, command.nextSeq, READY);
+  let seq = command.nextSeq + READY.length;
+  // The runner reports the driver's models; the session keeps the default (no model).
+  await runner.emit(session.id, seq++, [
+    {
+      type: 'agent.models',
+      payload: {
+        driver: session.driver,
+        models: [
+          { id: 'fake-large', label: 'Fake large', isDefault: false, supportedEfforts: [] },
+          { id: 'fake-default', label: 'Fake default', isDefault: true, supportedEfforts: [] },
+        ],
+        currentModelId: 'fake-default',
+      },
+    },
+  ]);
+  await runner.emit(session.id, seq, [
+    { type: 'turn.started', payload: { turnId: 'default-model' } },
+    {
+      type: 'turn.completed',
+      payload: {
+        turnId: 'default-model',
+        stopReason: 'end_turn',
+        usage: { inputTokens: 10, outputTokens: 5 },
+      },
+    },
+  ]);
+  const report = await insights({ projectId: project.id });
+  expect(report.models.map(({ model }) => model)).toEqual(['fake-default']);
+});

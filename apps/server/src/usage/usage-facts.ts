@@ -1,4 +1,6 @@
+import { AgentModelSchema } from '@app/protocol';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import type { DbOrTx } from '../db/database.js';
 
 /** Length of a `usage_facts` bucket in seconds; 15 minutes divide every real time zone offset. */
@@ -31,6 +33,11 @@ export interface UsageFact {
  * Adds usage to the bucket of the current time in `usage_facts`.
  *
  * @remarks
+ * A turn of a session that runs the driver's default model carries no model:
+ * the fact takes the default of the model catalog the runner last reported
+ * (the billed account's, else the owner's for that driver), so the Models
+ * breakdown names it.
+ *
  * Call it in the transaction that records the source. Turn rows are written
  * under the session's row lock and request rows only by the gateway, before
  * `addBudgetUsage` takes the organization's budget lock: a transaction that
@@ -41,6 +48,7 @@ export interface UsageFact {
  * @param fact - Dimensions and counters.
  */
 export async function addUsageFact(db: DbOrTx, fact: UsageFact): Promise<void> {
+  const model = fact.model ?? (fact.source === 'turn' ? await defaultModel(db, fact) : null);
   await sql`
     insert into usage_facts as f (bucket, source, organization_id, project_id, user_id, session_id,
       account_id, driver, model, input_tokens, output_tokens, cache_read_tokens,
@@ -49,7 +57,7 @@ export async function addUsageFact(db: DbOrTx, fact: UsageFact): Promise<void> {
       to_timestamp(floor(extract(epoch from clock_timestamp()) / ${USAGE_FACT_BUCKET_SECONDS})
         * ${USAGE_FACT_BUCKET_SECONDS}),
       ${fact.source}, ${fact.organizationId}, ${fact.projectId}, ${fact.userId}, ${fact.sessionId},
-      ${fact.accountId}, ${fact.driver}, ${fact.model === null ? null : fact.model.slice(0, 200)},
+      ${fact.accountId}, ${fact.driver}, ${model === null ? null : model.slice(0, 200)},
       ${String(fact.inputTokens)}::numeric, ${String(fact.outputTokens)}::numeric,
       ${String(fact.cacheReadTokens)}::numeric, ${String(fact.cacheWriteTokens)}::numeric,
       ${fact.turns}, ${fact.requests}, clock_timestamp()
@@ -63,4 +71,29 @@ export async function addUsageFact(db: DbOrTx, fact: UsageFact): Promise<void> {
       requests = f.requests + excluded.requests,
       last_at = greatest(f.last_at, excluded.last_at)
   `.execute(db);
+}
+
+/**
+ * Reads the driver's default model from the catalog the runner last reported.
+ * @param db - Transaction recording the turn.
+ * @param fact - The turn's account, owner and driver.
+ * @returns The default model's id, or null when no catalog names one.
+ */
+async function defaultModel(db: DbOrTx, fact: UsageFact): Promise<string | null> {
+  if (fact.driver === null) return null;
+  const catalog =
+    fact.accountId === null
+      ? await db
+          .selectFrom('driver_model_catalogs')
+          .select('models')
+          .where('user_id', '=', fact.userId)
+          .where('driver', '=', fact.driver)
+          .executeTakeFirst()
+      : await db
+          .selectFrom('agent_account_model_catalogs')
+          .select('models')
+          .where('account_id', '=', fact.accountId)
+          .executeTakeFirst();
+  const models = z.array(AgentModelSchema).safeParse(catalog?.models).data ?? [];
+  return models.find(({ isDefault }) => isDefault)?.id ?? null;
 }
