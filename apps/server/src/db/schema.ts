@@ -1541,6 +1541,35 @@ export interface Database extends NotificationTables {
   share_links: ShareLinksTable;
   share_link_redemptions: ShareLinkRedemptionsTable;
   artifact_publications: ArtifactPublicationsTable;
+  organization_kill_switches: OrganizationKillSwitchesTable;
+  kill_switch_wake_holds: KillSwitchWakeHoldsTable;
+}
+
+/**
+ * Table `kill_switch_wake_holds`: a sandbox suspended when its organization's
+ * kill switch was lifted wakes only for a command or an access newer than
+ * `cutoff` (see `wakeHeldByKillSwitch`, called by `queueWake`).
+ */
+export interface KillSwitchWakeHoldsTable {
+  sandbox_id: string;
+  cutoff: Date;
+}
+
+/**
+ * Table `organization_kill_switches`: one row per organization that ever
+ * engaged its kill switch, engaged while `lifted_at` is null. `settled_at`
+ * records when the sweep found no work left to stop for this engagement.
+ */
+export interface OrganizationKillSwitchesTable {
+  organization_id: string;
+  engaged_at: Date;
+  engaged_by: string | null;
+  engaged_by_name: string;
+  reason: string | null;
+  lifted_at: Date | null;
+  lifted_by: string | null;
+  lifted_by_name: string | null;
+  settled_at: Date | null;
 }
 
 /** Table `share_links`, with exactly one target and only the digest of the token. */

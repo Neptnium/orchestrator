@@ -173,6 +173,7 @@ export default defineConfig({
           { text: 'Scaling', link: '/operate.html#scaling' },
           { text: 'Idle sandboxes', link: '/docs/sandbox-idle.html' },
           { text: 'Sandbox resource requests', link: '/docs/sandbox-resources.html' },
+          { text: 'Organization kill switch', link: '/docs/kill-switch.html' },
         ],
       },
       {

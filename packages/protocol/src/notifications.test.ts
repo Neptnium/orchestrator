@@ -75,6 +75,7 @@ describe('notifications', () => {
       'resource_requested',
       'session_transferred',
       'session_handoff_requested',
+      'kill_switch',
     ]);
     expect(NOTIFICATION_TYPE_TONES).toEqual({
       needs_input: 'attention',
@@ -86,6 +87,23 @@ describe('notifications', () => {
       resource_requested: 'attention',
       session_transferred: 'progress',
       session_handoff_requested: 'attention',
+      kill_switch: 'fixing',
+    });
+  });
+
+  it('say who engaged or lifted the kill switch, and why', () => {
+    expect(
+      notificationText({ type: 'kill_switch', change: 'engaged', actor: 'Ada', reason: 'Leak' }),
+    ).toEqual({ title: 'All agents stopped', description: 'Ada engaged the kill switch: Leak' });
+    expect(
+      notificationText({ type: 'kill_switch', change: 'engaged', actor: 'Ada', reason: null })
+        .description,
+    ).toBe('Ada engaged the kill switch.');
+    expect(
+      notificationText({ type: 'kill_switch', change: 'lifted', actor: 'Ada', reason: null }),
+    ).toEqual({
+      title: 'Agents can run again',
+      description: 'Ada lifted the kill switch. Nothing restarts on its own.',
     });
   });
 
