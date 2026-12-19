@@ -126,7 +126,10 @@ describe('organization settings', () => {
       mock: { organizationAccount: organizationAccount('owner', true) },
     });
     const name = await waitFor(() => input('Organization name'));
-    expect(named('[aria-label="Organization"] a', 'Overview')).not.toBeNull();
+    expect(named('nav[aria-label="Main"] a', 'Organization')?.getAttribute('aria-current')).toBe(
+      'page',
+    );
+    expect(document.querySelector('h1')?.textContent).toBe('AdminOrganization');
     expect(field('Current organization')).toBeNull();
     expect(named('button', 'Create organization')).toBeNull();
     expect(named('button', 'Delete organization')).toBeNull();
@@ -701,6 +704,17 @@ describe('settings permissions', () => {
       route: general,
       mock: { organizationAccount: organizationAccount('admin') },
     });
+    // The organization page is an Admin page: its sections are in the main sidebar.
+    const admin = 'nav[aria-label="Main"] a';
+    for (const label of ['Members', 'Invitations', 'Usage and budgets', 'Audit log']) {
+      expect(named(admin, label)).not.toBeNull();
+    }
+    for (const label of ['Source control', 'Single sign-on', 'Model routing']) {
+      expect(named(admin, label)).toBeNull();
+    }
+    // Settings, from the gear, lists the personal and organization sections.
+    click(named<HTMLButtonElement>('nav[aria-label="Main"] button', 'Settings')!);
+    await waitFor(() => document.querySelector('nav[aria-label="Settings sections"]'));
     const links = 'nav[aria-label="Settings sections"] a';
     for (const label of [
       'Agent accounts',
