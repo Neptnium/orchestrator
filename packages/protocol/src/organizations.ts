@@ -2457,6 +2457,17 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/organizations/:id', 'organization', 'organization.read', 'new'),
   route('PATCH', '/api/organizations/:id', 'organization', 'organization.update', 'new'),
   route('GET', '/api/organizations/:id/policies', 'organization', 'organization.read', 'new'),
+  // Kill switch: every member reads it (the banner); admins engage and lift it.
+  route('GET', '/api/organizations/:id/kill-switch', 'organization', 'organization.read', 'new'),
+  route(
+    'GET',
+    '/api/organizations/:id/kill-switch/impact',
+    'organization',
+    'members.manage',
+    'new',
+  ),
+  route('POST', '/api/organizations/:id/kill-switch', 'organization', 'members.manage', 'new'),
+  route('DELETE', '/api/organizations/:id/kill-switch', 'organization', 'members.manage', 'new'),
   route(
     'PUT',
     '/api/organizations/:id/policies',
