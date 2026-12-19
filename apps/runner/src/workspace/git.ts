@@ -21,11 +21,26 @@ export interface GitMarks {
   state(path: string, directory: boolean): WorkspaceGitState | null;
 }
 
-async function git(cwd: string, signal: AbortSignal, args: string[]): Promise<string> {
+/**
+ * Runs a bounded, local Git command against an explicitly selected checkout.
+ * @param cwd - Open workspace directory.
+ * @param signal - Request deadline.
+ * @param args - Git arguments.
+ * @param gitDir - Verified metadata directory for a linked checkout.
+ * @param maxBuffer - Optional limit for a smaller response.
+ * @returns Git stdout.
+ */
+export async function workspaceGit(
+  cwd: string,
+  signal: AbortSignal,
+  args: string[],
+  gitDir = '.git',
+  maxBuffer = MAX_GIT_OUTPUT_BYTES,
+): Promise<string> {
   const { stdout } = await exec(
     'git',
     [
-      '--git-dir=.git',
+      `--git-dir=${gitDir}`,
       '--work-tree=.',
       '--no-optional-locks',
       '--literal-pathspecs',
@@ -39,7 +54,7 @@ async function git(cwd: string, signal: AbortSignal, args: string[]): Promise<st
       cwd,
       signal,
       killSignal: 'SIGKILL',
-      maxBuffer: MAX_GIT_OUTPUT_BYTES,
+      maxBuffer,
       env: {
         PATH: process.env.PATH,
         LC_ALL: 'C',
@@ -114,7 +129,7 @@ export async function inspectGit(
   signal.throwIfAborted();
 
   const [status, index] = await Promise.all([
-    git(cwd, signal, [
+    workspaceGit(cwd, signal, [
       'status',
       '--porcelain=v2',
       '-z',
@@ -127,7 +142,7 @@ export async function inspectGit(
     ]),
     listingPath === undefined
       ? ''
-      : git(cwd, signal, [
+      : workspaceGit(cwd, signal, [
           'ls-files',
           '-z',
           '--cached',

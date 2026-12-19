@@ -12,6 +12,8 @@ import { useCallback, useMemo, useSyncExternalStore } from 'react';
 
 /** The view of one session's files. */
 export interface FilesViewState {
+  /** Whether the panel shows the file tree or workspace review. */
+  mode: 'tree' | 'changes';
   /** Filter text, as typed. */
   filter: string;
   /** File shown in the preview, or null for the tree. */
@@ -93,6 +95,7 @@ function viewOf(sessionId: string): FilesViewState {
   let view = views.get(sessionId);
   if (view === undefined) {
     view = {
+      mode: 'tree',
       filter: '',
       openFile: null,
       lineTarget: null,
@@ -132,6 +135,8 @@ function subscribe(listener: () => void): () => void {
 
 /** Changes of a session's files view. */
 export interface FilesViewActions {
+  /** Switches between workspace browsing and review. */
+  setMode: (mode: FilesViewState['mode']) => void;
   /** Sets the filter text (and goes back to the tree, where the results are). */
   setFilter: (filter: string) => void;
   /** Opens a file in the preview, or goes back to the tree with null. */
@@ -151,6 +156,9 @@ export function useFilesView(sessionId: string): [FilesViewState, FilesViewActio
   const view = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const actions = useMemo<FilesViewActions>(
     () => ({
+      setMode: (mode) => {
+        update(sessionId, { mode });
+      },
       setFilter: (filter) => {
         update(sessionId, { filter, openFile: null, lineTarget: null });
       },
@@ -158,6 +166,7 @@ export function useFilesView(sessionId: string): [FilesViewState, FilesViewActio
         if (path === null) update(sessionId, { openFile: null, lineTarget: null });
         else {
           update(sessionId, {
+            mode: 'tree',
             openFile: path,
             selected: path,
             lineTarget: line === undefined ? null : { line },

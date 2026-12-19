@@ -2,6 +2,8 @@ import type { WorkspaceListing, WorkspacePath } from '@app/protocol';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { SidePanelTabProps } from '../../../../shell/extensions';
+import { SegmentedControl } from '../../../../ui/SegmentedControl';
+import { ChangesView } from './ChangesView';
 import { FilePreview } from './FilePreview';
 import { FilesFooter } from './FilesFooter';
 import { filesTreeId } from './FilesToolbar';
@@ -165,34 +167,60 @@ export function FilesTab({ sessionId }: SidePanelTabProps) {
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {view.openFile === null ? (
-        <TreeView
-          sessionId={sessionId}
-          readable={readable}
-          wakeOnMount={wakeOnMount}
-          view={view}
-          actions={actions}
-          focusOnMount={returning}
-          onOpen={(path) => {
-            setReturning(false);
-            actions.openFile(path);
-          }}
+      <div className="shrink-0 border-b border-line px-2 py-1.5">
+        <SegmentedControl
+          label="Workspace view"
+          className="mobile:[&_button]:min-h-10"
+          value={view.mode}
+          options={[
+            { value: 'tree', label: 'Tree', panelId: `${sessionId}-tree-panel` },
+            { value: 'changes', label: 'Changes', panelId: `${sessionId}-changes-panel` },
+          ]}
+          onChange={actions.setMode}
         />
-      ) : (
-        <FilePreview
-          key={view.openFile}
-          sessionId={sessionId}
-          path={view.openFile}
-          lineTarget={view.lineTarget}
-          readable={readable}
-          wakeOnMount={wakeOnMount}
-          onBack={() => {
-            setReturning(true);
-            actions.openFile(null);
-          }}
-        />
-      )}
-      <FilesFooter sessionId={sessionId} readable={readable} />
+      </div>
+      <div
+        role="tabpanel"
+        aria-label={view.mode === 'changes' ? 'Changes' : 'Tree'}
+        id={`${sessionId}-${view.mode}-panel`}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        {view.mode === 'changes' ? (
+          <ChangesView
+            key={sessionId}
+            sessionId={sessionId}
+            readable={readable}
+            filter={view.filter}
+          />
+        ) : view.openFile === null ? (
+          <TreeView
+            sessionId={sessionId}
+            readable={readable}
+            wakeOnMount={wakeOnMount}
+            view={view}
+            actions={actions}
+            focusOnMount={returning}
+            onOpen={(path) => {
+              setReturning(false);
+              actions.openFile(path);
+            }}
+          />
+        ) : (
+          <FilePreview
+            key={view.openFile}
+            sessionId={sessionId}
+            path={view.openFile}
+            lineTarget={view.lineTarget}
+            readable={readable}
+            wakeOnMount={wakeOnMount}
+            onBack={() => {
+              setReturning(true);
+              actions.openFile(null);
+            }}
+          />
+        )}
+        {view.mode === 'tree' && <FilesFooter sessionId={sessionId} readable={readable} />}
+      </div>
     </div>
   );
 }

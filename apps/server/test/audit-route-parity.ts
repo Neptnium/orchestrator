@@ -46,6 +46,8 @@ const exceptions: Readonly<Record<string, string>> = {
   'POST /api/attachments': 'Stages user input for a session, subject to ownership and quotas.',
   'DELETE /api/artifacts/:id': 'Deletes an output of a session the caller can manage.',
   'POST /api/onboarding/dismiss': 'Saves the caller’s Home onboarding preference.',
+  'PUT /api/sessions/:id/workspace/viewed': 'Updates the caller’s private review progress.',
+  'DELETE /api/sessions/:id/workspace/viewed': 'Clears the caller’s private review progress.',
   'POST /api/notifications/read': 'Changes the caller’s inbox read markers.',
   'DELETE /api/notifications': 'Clears the caller’s inbox.',
   'DELETE /api/notifications/groups/:sessionId': 'Clears one session group in the caller’s inbox.',
