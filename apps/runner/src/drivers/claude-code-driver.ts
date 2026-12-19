@@ -1,5 +1,6 @@
 import { addAbortListener } from 'node:events';
-import { join } from 'node:path';
+import { closeSync, openSync, readSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -1083,8 +1084,16 @@ export class TurnState {
 
   private maybeFinish(update: acp.ToolCallUpdate): void {
     if (update.status !== 'completed' && update.status !== 'failed') return;
-    if (!this.openTools.has(update.toolCallId)) return;
-    this.emitResult(update.toolCallId, update.status, outputOf(update));
+    const state = this.openTools.get(update.toolCallId);
+    if (state === undefined) return;
+    let output = outputOf(update);
+    // The adapter sends an AIR client (this driver declares `jetbrains.air`) a
+    // completed Read without its text: AIR reads the viewed file itself. So
+    // does this driver, with the Read's own offset and limit.
+    if (output === '' && update.status === 'completed' && state.kind === 'read') {
+      output = viewedFileText(state.details.input) ?? '';
+    }
+    this.emitResult(update.toolCallId, update.status, output);
   }
 
   private emitResult(id: string, status: 'completed' | 'failed', output: string): void {
@@ -1176,6 +1185,77 @@ function textOf(block: acp.ContentBlock): string {
   return block.type === 'text' ? block.text : '';
 }
 
+/**
+ * The text a tool result block shows: its text, an embedded resource's text
+ * (or its URI when it holds bytes), a link's name and URI, or a placeholder
+ * for an image or audio clip, whose bytes never enter the log.
+ *
+ * @param block - A content block of a tool result.
+ * @returns The text, empty for nothing to show.
+ */
+function resultText(block: acp.ContentBlock): string {
+  switch (block.type) {
+    case 'text':
+      return block.text;
+    case 'resource':
+      return 'text' in block.resource ? block.resource.text : `[${block.resource.uri}]`;
+    case 'resource_link':
+      return `${block.name} (${block.uri})`;
+    case 'image':
+    case 'audio':
+      return `[${block.mimeType} ${block.type}]`;
+    default:
+      return '';
+  }
+}
+
+/** Most bytes of a viewed file read back for a Read result (the log keeps far less). */
+const MAX_VIEWED_FILE_BYTES = 1024 * 1024;
+
+/** Lines a Read returns when its input names no limit (Claude Code's default). */
+const DEFAULT_READ_LINES = 2000;
+
+const ReadInput = z.object({
+  file_path: z.string(),
+  offset: z.number().int().positive().optional(),
+  limit: z.number().int().positive().optional(),
+});
+
+/**
+ * The lines a Read returned, read again from the file it names: what an AIR
+ * client shows for a Read whose result carries no text.
+ *
+ * @remarks
+ * Plain lines, without the model's line numbers, so the timeline can colour
+ * them like the file. Read when the tool completes, right after the agent read
+ * it. Null for a relative path, a file that cannot be read, or binary content
+ * (a NUL byte: images, PDFs and notebooks come back as other blocks).
+ *
+ * @param input - The Read's raw input (`file_path`, `offset`, `limit`).
+ * @returns The lines, or null.
+ */
+function viewedFileText(input: unknown): string | null {
+  const read = ReadInput.safeParse(input);
+  if (!read.success || !isAbsolute(read.data.file_path)) return null;
+  let text: string;
+  try {
+    const descriptor = openSync(read.data.file_path, 'r');
+    try {
+      const buffer = Buffer.alloc(MAX_VIEWED_FILE_BYTES);
+      const length = readSync(descriptor, buffer, 0, buffer.length, 0);
+      if (buffer.subarray(0, length).includes(0)) return null;
+      text = buffer.toString('utf8', 0, length);
+    } finally {
+      closeSync(descriptor);
+    }
+  } catch {
+    return null;
+  }
+  const start = (read.data.offset ?? 1) - 1;
+  const lines = text.replace(/\n$/, '').split('\n');
+  return lines.slice(start, start + (read.data.limit ?? DEFAULT_READ_LINES)).join('\n');
+}
+
 // The SDK's session router validates the standard union before calling app handlers.
 // Route the adapter's three validated extensions to an ordinary custom notification.
 function taskAwareStream(target: AcpTarget): acp.Stream {
@@ -1246,7 +1326,7 @@ function mapKind(kind: acp.ToolKind | null | undefined): ToolKind {
 function outputOf(update: acp.ToolCallUpdate): string {
   const parts: string[] = [];
   for (const item of update.content ?? []) {
-    if (item.type === 'content') parts.push(textOf(item.content));
+    if (item.type === 'content') parts.push(resultText(item.content));
     else if (item.type === 'diff') parts.push(`--- ${item.path}\n${item.newText}`);
     else if (item.type === 'terminal') parts.push(`[terminal ${item.terminalId}]`);
   }
