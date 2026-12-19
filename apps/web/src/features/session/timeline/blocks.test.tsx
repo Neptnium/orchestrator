@@ -161,6 +161,43 @@ describe('ToolGroup', () => {
     expect(controlled(line).hidden).toBe(true);
   });
 
+  it('colours the output of a one-file read with its grammar, not a command output', async () => {
+    show(
+      <>
+        <ToolGroup
+          sessionId={SESSION_ID}
+          item={group([
+            toolCall({
+              key: 'e1',
+              toolCallId: 'e1',
+              name: 'Read',
+              title: 'Read init.lua',
+              toolKind: 'read',
+              input: { file_path: 'nvim/init.lua' },
+              command: null,
+              paths: [{ path: 'nvim/init.lua', line: null }],
+              output: 'local function greet(name)\n  return "hi " .. name\nend',
+              exitCode: null,
+            }),
+          ])}
+        />
+        <ToolGroup
+          sessionId={SESSION_ID}
+          item={group([toolCall({ key: 'e2', toolCallId: 'e2' })])}
+        />
+      </>,
+    );
+    click(buttonWith('Read init.lua'));
+    click(buttonWith('ao session ls'));
+    const [read, command] = Array.from(document.querySelectorAll('pre[aria-label="Output"]'));
+    await vi.waitFor(() => {
+      expect(read?.querySelector('.token.keyword')?.textContent).toBe('local');
+    });
+    expect(read?.textContent).toBe('local function greet(name)\n  return "hi " .. name\nend');
+    expect(command?.querySelector('.token')).toBeNull();
+    expect(command?.textContent).toBe('cctf-2:\n  ao-2  idle');
+  });
+
   it('keeps a read range visible, and drops an input that only repeats the path', () => {
     const read = (key: string, input: unknown) =>
       toolCall({
