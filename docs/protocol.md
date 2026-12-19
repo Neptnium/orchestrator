@@ -2331,7 +2331,7 @@ omitted field adds no requirement. An empty allowlist denies all entries.
 | `maxApprovalMode`          | The highest permitted mode, in the order `approve_for_me`, `auto`, `auto_approve`.                                                                                      |
 | `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                                    |
 | `allowedExtraHosts`        | Limits only the project-added egress rules. Each hostname pattern and port must be covered by the policy. Installation and git-host allowances still apply.             |
-| `sandboxResources`         | Ceilings for `cpus`, `memoryBytes`, `diskBytes` and `pidsLimit`. Omitted project resource fields inherit the lower policy and deployment limits.                        |
+| `sandboxResources`         | CPU and memory tiers `default`, `autoApproveMax`, `approvalMax` (each `{ cpus?, memoryBytes? }`), caps `diskBytes` and `pidsLimit`. Scopes only lower them.             |
 | `sandboxConcurrency`       | Optional active sandbox caps by user and project (`perUser`, `perProject`). The lower cap applies for each field. Omitted organization fields inherit any instance cap. |
 | `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                                        |
 | `requireHardenedSandbox`   | Forces the hardened runtime profile when sandbox compute is created under this policy, including when a sleeping sandbox wakes.                                         |
@@ -2346,7 +2346,12 @@ status, with the quota in its reason. The retained workspace can be retried
 when capacity becomes available.
 
 `PATCH /api/projects/:id` accepts `settings.sandboxResources` as a replacement
-for the project's resource overrides, or `null` to clear them. The General tab
+for the project's resource overrides, or `null` to clear them. Project tier
+values above the inherited tiers are clamped. Policy settings responses carry
+`sandboxResourceBounds`: the installation `ceiling` and the `inherited` tiers.
+Saving an instance tier above the ceiling, or an organization tier above the
+inherited instance tier, returns HTTP 400 with
+`code: "sandbox_resource_tier_above_bound"`. The General tab
 also edits the project-added egress rules. Settings changes that introduce a
 violation return HTTP 403 with `code: "policy_violation"`, a readable `message`,
 and `violations` with `scope`, `policy`, `field`, and `message`. An admin can
@@ -8242,6 +8247,8 @@ See [Idle sandboxes](sandbox-idle.md) for the idle policy and operational behavi
 ## Sandbox resource requests
 
 Migration `0059-resource-requests` stores requests and the granted sandbox limits.
+Migration `0922-sandbox-resource-tiers` adds `tiers`, the tiers in force at
+submission, and moves the CPU and memory policy values into tiers.
 
 The agent calls `orch-resources` in the sandbox. The command uses the local
 runner tool socket. Only the runner sends the sandbox bearer credential to
@@ -8262,17 +8269,21 @@ the server.
   matching the current grant and policy bounds receives an immediate
   `approved` receipt without a provider call or new owner notification.
 - `POST /api/sessions/:id/resource-requests/:requestId` accepts
-  `{ decision: "approve" | "deny" }` from the current session owner and
-  returns the updated request. A repeated answer returns the saved state.
+  `{ decision: "approve" | "deny" }` from a session writer or an admin or
+  owner of the session's organization and returns the updated request. The
+  audit entry records the approver and `decidedAs`. A repeated answer
+  returns the saved state.
 - Session details and their SSE `status` snapshots include optional
   `sandbox.computeLimits` and `resourceRequests` (the latest 50). Each card
   carries `afterSeq`, the last persisted session event when the request was
-  recorded. Resource cards use the status snapshot, so the runner keeps
+  recorded, and `tiers` (`autoApproveMax`, `approvalMax`; null before the
+  tiers were recorded). Resource cards use the status snapshot, so the runner keeps
   ownership of its event sequence.
 
-Requests start in `pending` when they need the owner's decision and
-`applying` when auto-approved. The operator maximum and the organization
-policy cap both apply to every grant. The terminal states are `approved`,
+Requests start in `applying` up to the automatic approval maximum and in
+`pending` up to the approval maximum. Above it they are `denied`, with a
+message naming the tier, its value and the scope that set it. The approval
+maximum applies to every grant. The terminal states are `approved`,
 `denied`, `expired` and `failed`. A request still applying 15 minutes after
 submission becomes `failed`. For Kubernetes, `approved` means the API
 accepted the change. The request message identifies when application by the

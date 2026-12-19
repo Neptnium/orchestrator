@@ -1,5 +1,12 @@
 import {
   agentAllowlistViolation,
+  formatSandboxMemory,
+  SANDBOX_RESOURCE_TIER_LABELS,
+  SANDBOX_RESOURCE_TIERS,
+  SANDBOX_TIER_RESOURCES,
+  type ResolvedSandboxTiers,
+  type SandboxComputeLimits,
+  type SandboxResourceTier,
   approvalModeRank,
   parseEgressRule,
   sandboxImageRegistry,
@@ -19,7 +26,8 @@ import { apiError } from '../common/api-error.js';
 import type { AppConfig } from '../config/config.js';
 import type { SandboxResources } from '../sandbox/sandbox-provider.js';
 
-const RESOURCE_FIELDS = ['cpus', 'memoryBytes', 'diskBytes', 'pidsLimit'] as const;
+// CPU and memory are tiers. Project values above a policy tier are clamped, not refused.
+const RESOURCE_FIELDS = ['diskBytes', 'pidsLimit'] as const;
 
 /** Resolves the installation profile with any stricter policy that applies.
  * @param layers - Policies applying to the sandbox.
@@ -267,7 +275,10 @@ export function projectPolicyViolations(
  * @param resource - The requested resource.
  * @returns True when the runtime can apply the cap.
  */
-export function supportsCap(config: AppConfig, resource: keyof SandboxResourceLimits): boolean {
+export function supportsCap(
+  config: AppConfig,
+  resource: keyof SandboxComputeLimits | (typeof RESOURCE_FIELDS)[number],
+): boolean {
   if (resource === 'diskBytes') {
     return (
       config.sandbox.provider === 'kubernetes' &&
@@ -278,67 +289,158 @@ export function supportsCap(config: AppConfig, resource: keyof SandboxResourceLi
   return true;
 }
 
+/** The scope that set an effective tier value. */
+export type SandboxTierSource = 'installation' | 'instance' | 'organization' | 'project';
+
+/** Effective tiers and, per tier and resource, the scope that set the value. */
+export interface SandboxTierResolution {
+  /** Effective CPU and memory of each tier. */
+  tiers: ResolvedSandboxTiers;
+  /** Scope responsible for each value, used to name it in refusals. */
+  sources: Record<SandboxResourceTier, Record<keyof SandboxComputeLimits, SandboxTierSource>>;
+}
+
+type Candidate = readonly [value: number, source: SandboxTierSource];
+
+function lowest(candidates: readonly (Candidate | undefined)[]): Candidate {
+  let best: Candidate = [Infinity, 'installation'];
+  for (const candidate of candidates) {
+    if (candidate !== undefined && candidate[0] < best[0]) best = candidate;
+  }
+  return best;
+}
+
+/**
+ * Resolves the three CPU and memory tiers of a sandbox.
+ *
+ * The instance policy sets each tier up to the installation ceiling
+ * (`ORCH_SANDBOX_RESOURCE_MAX`). An unset instance default is the
+ * environment's starting value (`ORCH_SANDBOX_CPUS`, `ORCH_SANDBOX_MEMORY_MB`),
+ * an unset automatic maximum is the instance default, and an unset approval
+ * maximum is the ceiling. Organization and project values only lower a tier.
+ * Each tier is then capped by the one above it, so
+ * default ≤ autoApproveMax ≤ approvalMax ≤ ceiling always holds.
+ * @param layers - Applicable policies, instance first.
+ * @param settings - Optional project limits.
+ * @param config - Installation starting values and ceiling.
+ * @returns The effective tiers with the scope of each value.
+ */
+export function resolveSandboxTiers(
+  layers: PolicyLayers,
+  settings: SandboxResourceLimits | undefined,
+  config: AppConfig,
+): SandboxTierResolution {
+  const instance = layers.find(({ scope }) => scope === 'instance')?.policy.sandboxResources;
+  const scoped: { source: SandboxTierSource; limits: SandboxResourceLimits | undefined }[] = [
+    ...layers
+      .filter(({ scope }) => scope !== 'instance')
+      .map(({ scope, policy }) => ({ source: scope, limits: policy.sandboxResources })),
+    { source: 'project', limits: settings },
+  ];
+  const from = (tier: SandboxResourceTier, resource: keyof SandboxComputeLimits) =>
+    scoped.map(({ source, limits }): Candidate | undefined => {
+      const value = limits?.[tier]?.[resource];
+      return value === undefined ? undefined : [value, source];
+    });
+  const own = (tier: SandboxResourceTier, resource: keyof SandboxComputeLimits) => {
+    const value = instance?.[tier]?.[resource];
+    return value === undefined ? undefined : ([value, 'instance'] as const);
+  };
+  const resolution: SandboxTierResolution = {
+    tiers: {
+      default: { cpus: 0, memoryBytes: 0 },
+      autoApproveMax: { cpus: 0, memoryBytes: 0 },
+      approvalMax: { cpus: 0, memoryBytes: 0 },
+    },
+    sources: {
+      default: { cpus: 'installation', memoryBytes: 'installation' },
+      autoApproveMax: { cpus: 'installation', memoryBytes: 'installation' },
+      approvalMax: { cpus: 'installation', memoryBytes: 'installation' },
+    },
+  };
+  for (const resource of SANDBOX_TIER_RESOURCES) {
+    const ceiling: Candidate = [config.sandbox.resourceMax[resource], 'installation'];
+    const seed: Candidate = own('default', resource) ?? [config.sandbox[resource], 'installation'];
+    const approval = lowest([
+      own('approvalMax', resource),
+      ...from('approvalMax', resource),
+      ceiling,
+    ]);
+    const auto = lowest([
+      own('autoApproveMax', resource) ?? seed,
+      ...from('autoApproveMax', resource),
+      approval,
+    ]);
+    const start = lowest([seed, ...from('default', resource), auto]);
+    for (const [tier, [value, source]] of [
+      ['default', start],
+      ['autoApproveMax', auto],
+      ['approvalMax', approval],
+    ] as const) {
+      resolution.tiers[tier][resource] = value;
+      resolution.sources[tier][resource] = source;
+    }
+  }
+  return resolution;
+}
+
+/**
+ * Lists the tier values of a policy above what its scope may set: the
+ * installation ceiling for the instance, the inherited instance tiers for an
+ * organization.
+ * @param limits - Policy limits being saved.
+ * @param scope - Scope of the policy.
+ * @param bounds - Highest allowed value per tier.
+ * @returns Messages naming the tier, the resource and both values.
+ */
+export function sandboxTierRefusals(
+  limits: SandboxResourceLimits | undefined,
+  scope: 'instance' | 'organization',
+  bounds: ResolvedSandboxTiers,
+): string[] {
+  const bound = scope === 'instance' ? 'the installation ceiling' : 'the inherited instance value';
+  return SANDBOX_RESOURCE_TIERS.flatMap((tier) =>
+    SANDBOX_TIER_RESOURCES.flatMap((resource) => {
+      const value = limits?.[tier]?.[resource];
+      const maximum = bounds[tier][resource];
+      if (value === undefined || value <= maximum) return [];
+      const name = resource === 'cpus' ? 'CPU' : 'memory';
+      const shown = (amount: number) =>
+        resource === 'cpus' ? `${String(amount)} vCPU` : formatSandboxMemory(amount);
+      return [
+        `The ${scope} ${SANDBOX_RESOURCE_TIER_LABELS[tier]} ${name} (${shown(value)}) is above ${bound} (${shown(maximum)}).`,
+      ];
+    }),
+  );
+}
+
 /**
  * Resolves the limits passed to the sandbox provider and custom build.
  * @param layers - Applicable policies.
  * @param settings - Optional project overrides.
  * @param config - Installation resource limits.
- * @returns The smallest deployment, organization and project limits.
+ * @returns The default tier's CPU and memory and the smallest disk and process limits.
  */
 export function sandboxResourcesFor(
   layers: PolicyLayers,
   settings: SandboxResourceLimits | undefined,
   config: AppConfig,
 ): SandboxResources {
-  const limit = (field: keyof SandboxResourceLimits, fallback: number) =>
+  const limit = (field: (typeof RESOURCE_FIELDS)[number], fallback: number) =>
     Math.min(
       fallback,
       settings?.[field] ?? Infinity,
       ...layers.map(({ policy }) => policy.sandboxResources?.[field] ?? Infinity),
     );
   const diskBytes = limit('diskBytes', Infinity);
+  const starting = resolveSandboxTiers(layers, settings, config).tiers.default;
   return {
-    cpus: limit('cpus', config.sandbox.cpus),
-    memoryBytes: limit('memoryBytes', config.sandbox.memoryBytes),
+    cpus: starting.cpus,
+    memoryBytes: starting.memoryBytes,
     pidsLimit: limit('pidsLimit', config.sandbox.pidsLimit),
     ...(Number.isFinite(diskBytes)
       ? { diskBytes: Math.min(diskBytes, config.sandbox.kubernetes.volumeMiB * 1024 ** 2) }
       : {}),
-  };
-}
-
-/**
- * Reads the organization policy's hard caps for sandbox allocations.
- * @param layers - Applicable policies in enforcement order.
- * @returns The organization caps, when the organization set them.
- */
-export function organizationSandboxResourceCaps(
-  layers: PolicyLayers,
-): SandboxResourceLimits | undefined {
-  return layers.find(({ scope }) => scope === 'organization')?.policy.sandboxResources;
-}
-
-/**
- * Resolves the automatic approval ceiling from the instance and project policies.
- * The environment's starting limits supply defaults for fields the instance
- * policy leaves unset. Organization hard caps are checked independently.
- * @param layers - Applicable policies, including the instance defaults.
- * @param settings - Optional project ceilings.
- * @param config - Installation defaults.
- * @returns The lowest automatic ceiling per resource.
- */
-export function resourceApprovalCeiling(
-  layers: PolicyLayers,
-  settings: SandboxResourceLimits | undefined,
-  config: AppConfig,
-): Pick<SandboxResources, 'cpus' | 'memoryBytes'> {
-  const instance = layers.find(({ scope }) => scope === 'instance')?.policy.sandboxResources;
-  return {
-    cpus: Math.min(instance?.cpus ?? config.sandbox.cpus, settings?.cpus ?? Infinity),
-    memoryBytes: Math.min(
-      instance?.memoryBytes ?? config.sandbox.memoryBytes,
-      settings?.memoryBytes ?? Infinity,
-    ),
   };
 }
 

@@ -133,6 +133,109 @@ it('authorizes organization admins by membership and instance defaults by instan
   );
 });
 
+it('validates sandbox resource tiers against the ceiling, the inherited tiers and their order', async () => {
+  const GIB = 1024 ** 3;
+  const ceiling = { cpus: 2, memoryBytes: 2 * GIB };
+  const instance = await test.api.json<PolicySettings>('GET', DEFAULTS_PATH);
+  expect(instance.sandboxResourceBounds).toEqual({
+    ceiling,
+    inherited: { default: ceiling, autoApproveMax: ceiling, approvalMax: ceiling },
+  });
+  const invalid = async (path: string, sandboxResources: unknown, message: string) => {
+    const response = await test.api.request('PUT', path, { sandboxResources });
+    expect(response.status).toBe(400);
+    expect(JSON.stringify(await response.json())).toContain(message);
+  };
+  await invalid(
+    DEFAULTS_PATH,
+    { approvalMax: { cpus: 2.5 } },
+    'The instance approval maximum CPU (2.5 vCPU) is above the installation ceiling (2 vCPU).',
+  );
+  await invalid(
+    DEFAULTS_PATH,
+    { default: { memoryBytes: 3 * GIB } },
+    'The instance default memory (3 GiB) is above the installation ceiling (2 GiB).',
+  );
+  await invalid(
+    DEFAULTS_PATH,
+    { default: { cpus: 1.5 }, autoApproveMax: { cpus: 1 } },
+    'The automatic approval maximum CPU must be at least the default.',
+  );
+
+  await invalid(
+    DEFAULTS_PATH,
+    { approvalMax: { cpus: 0.05 } },
+    'The approval maximum CPU must be at least 0.1 vCPU so resized sandboxes can wake.',
+  );
+  await invalid(
+    policyPath(defaultOrganization),
+    { approvalMax: { memoryBytes: 32 * 1024 ** 2 } },
+    'The approval maximum memory must be at least 64 MiB so resized sandboxes can wake.',
+  );
+  const project = await createProject(test.api, { organizationId: defaultOrganization });
+  const lowered = await test.api.request('PATCH', projectPath(project), {
+    settings: { sandboxResources: { approvalMax: { cpus: 0.05 } } },
+  });
+  expect(lowered.status).toBe(400);
+  expect(JSON.stringify(await lowered.json())).toContain('at least 0.1 vCPU');
+
+  const tiers = {
+    default: { cpus: 0.5, memoryBytes: GIB },
+    autoApproveMax: { cpus: 1, memoryBytes: GIB },
+    approvalMax: { cpus: 1.5 },
+  };
+  await test.api.json('PUT', DEFAULTS_PATH, { sandboxResources: tiers });
+  const organization = await test.api.json<PolicySettings>('GET', policyPath(defaultOrganization));
+  expect(organization.sandboxResourceBounds).toEqual({
+    ceiling,
+    inherited: {
+      default: { cpus: 0.5, memoryBytes: GIB },
+      autoApproveMax: { cpus: 1, memoryBytes: GIB },
+      approvalMax: { cpus: 1.5, memoryBytes: 2 * GIB },
+    },
+  });
+  await invalid(
+    policyPath(defaultOrganization),
+    { autoApproveMax: { cpus: 1.25 } },
+    'The organization automatic approval maximum CPU (1.25 vCPU) is above the inherited instance value (1 vCPU).',
+  );
+  const tightened = await test.api.json<PolicySettings>('PUT', policyPath(defaultOrganization), {
+    sandboxResources: { autoApproveMax: { cpus: 0.75 }, approvalMax: { cpus: 1.5 } },
+  });
+  expect(tightened.policy.sandboxResources).toEqual({
+    autoApproveMax: { cpus: 0.75 },
+    approvalMax: { cpus: 1.5 },
+  });
+});
+
+it('keeps a migrated approval maximum below the wake floor readable and enforced', async () => {
+  // Migration 0922 copies an old organization cap such as `cpus: 0.05` into `approvalMax`.
+  const migrated = { sandboxResources: { approvalMax: { cpus: 0.05 } } };
+  await test.db
+    .updateTable('organizations')
+    .set({ policy: JSON.stringify(migrated) })
+    .where('id', '=', defaultOrganization)
+    .execute();
+  const settings = await test.api.json<PolicySettings>('GET', policyPath(defaultOrganization));
+  expect(settings.policy).toEqual(migrated);
+  const project = await createProject(test.api, { organizationId: defaultOrganization });
+  const session = await createSession(test.api, { projectId: project.id });
+  await waitForSandboxStart(test.api, session.id);
+  expect(test.provider.specs.get(session.sandboxId ?? '')?.resources.cpus).toBe(0.05);
+
+  // Unrelated edits keep the stored cap; a new value below the floor is refused.
+  const saved = await test.api.json<PolicySettings>('PUT', policyPath(defaultOrganization), {
+    ...migrated,
+    requireHardenedSandbox: true,
+  });
+  expect(saved.policy).toEqual({ ...migrated, requireHardenedSandbox: true });
+  const lowered = await test.api.request('PUT', policyPath(defaultOrganization), {
+    sandboxResources: { approvalMax: { cpus: 0.06 } },
+  });
+  expect(lowered.status).toBe(400);
+  expect(JSON.stringify(await lowered.json())).toContain('at least 0.1 vCPU');
+});
+
 it('applies an organization hardened requirement to newly provisioned sessions', async () => {
   const project = await createProject(test.api, { organizationId: defaultOrganization });
   const create = vi.spyOn(test.provider, 'create');
@@ -214,11 +317,14 @@ it('reports legacy settings, lets admins repair them by section and refuses star
   const project = await createProject(test.api, { organizationId: defaultOrganization });
   const other = await createProject(test.api);
   await test.api.json('PATCH', projectPath(project), {
-    settings: { egress: { allowedHosts: ['*.example.test'] }, sandboxResources: { cpus: 2 } },
+    settings: {
+      egress: { allowedHosts: ['*.example.test'] },
+      sandboxResources: { default: { cpus: 2 }, pidsLimit: 100 },
+    },
   });
   const blocked = await test.api.json<PolicySettings>('PUT', policyPath(defaultOrganization), {
     allowedExtraHosts: ['packages.example.test'],
-    sandboxResources: { cpus: 0.75, memoryBytes: 128 * 1024 ** 2, pidsLimit: 80 },
+    sandboxResources: { default: { cpus: 0.75, memoryBytes: 128 * 1024 ** 2 }, pidsLimit: 80 },
   });
   expect(blocked.affectedProjects).toMatchObject([
     {
@@ -244,7 +350,7 @@ it('reports legacy settings, lets admins repair them by section and refuses star
     'sandboxResources',
   );
   await test.api.json('PATCH', projectPath(project), {
-    settings: { sandboxResources: { cpus: 0.5 } },
+    settings: { sandboxResources: { default: { cpus: 0.5 } } },
   });
   const session = await createSession(test.api, { projectId: project.id });
   const unrelated = await createSession(test.api, { projectId: other.id });

@@ -138,6 +138,11 @@ it('keeps project reads and authorizes session mutations only for the owner, inv
     });
     for (const [method, target, body] of mutations) {
       const response = await api.request(method, target, body);
+      // Organization admins may decide resource requests; this one does not exist.
+      if (api === admin.api && target.includes('/resource-requests/')) {
+        expect(response.status, `${method} ${target}`).toBe(404);
+        continue;
+      }
       expect(response.status, `${method} ${target}`).toBe(403);
       expect(await response.json()).toMatchObject({ code: 'session_write_forbidden' });
     }

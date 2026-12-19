@@ -9,6 +9,7 @@ import {
   PolicySettingsSchema,
   type OrganizationPolicy,
   type PolicySettings,
+  type SandboxResourceBounds,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
@@ -71,11 +72,15 @@ function RestrictList({
 
 function PolicyForm({
   settings,
+  scope,
+  bounds,
   pending,
   canEditAnonymousArtifacts,
   onSave,
 }: {
   settings: OrganizationPolicy;
+  scope: 'instance' | 'organization';
+  bounds: SandboxResourceBounds | undefined;
   pending: boolean;
   canEditAnonymousArtifacts: boolean;
   onSave: (policy: OrganizationPolicy) => void;
@@ -207,6 +212,8 @@ function PolicyForm({
             ))}
           </select>
         </label>
+        <SectionTitle>Sandbox resources</SectionTitle>
+        <PolicyResourceFields limits={settings.sandboxResources} scope={scope} bounds={bounds} />
         <SectionTitle>Network and sandbox</SectionTitle>
         <label className="flex items-center gap-2 text-ui">
           <input
@@ -236,7 +243,6 @@ function PolicyForm({
             placeholder="Separate host rules with commas"
           />
         </RestrictList>
-        <PolicyResourceFields limits={settings.sandboxResources} />
         <div className="grid gap-3 sm:grid-cols-2">
           {sandboxQuotaFields.map(({ name, label }) => (
             <TextField
@@ -390,6 +396,8 @@ export function Policies({
         <PolicyForm
           key={JSON.stringify(settings.policy)}
           settings={settings.policy}
+          scope={organizationId === null ? 'instance' : 'organization'}
+          bounds={settings.sandboxResourceBounds}
           pending={save.isPending}
           canEditAnonymousArtifacts={
             organizationId === null || account?.currentOrganization?.role === 'owner'

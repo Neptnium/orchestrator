@@ -19,30 +19,43 @@ reports matching limits already granted within the current policy bounds.
 
 ## Ceilings and approval
 
-The automatic approval ceiling is the lowest applicable CPU value and the
-lowest applicable memory value in the instance defaults and project settings.
-The organization policy sets hard caps. Unset instance policy fields use the
-installation's starting limits. The instance policy can set a higher ceiling so compute starts
-small and grows automatically when needed. The organization and project policy
-fields also cap the starting allocation.
+CPU and memory have three tiers, edited in the instance and organization
+policy pages and, lowered only, in the project settings:
+
+- `default`: what a new sandbox starts with;
+- `autoApproveMax`: a request up to this is granted with no human;
+- `approvalMax`: the most a request can get, with approval. Above it, the
+  request is refused with a message naming the tier, its value and the scope
+  that set it.
+
+The instance policy sets each tier up to the installation ceiling. Unset
+instance values use `ORCH_SANDBOX_CPUS` and `ORCH_SANDBOX_MEMORY_MB` for the
+default, the default for the automatic maximum, and the ceiling for the
+approval maximum. Organization and project values only lower a tier, and each
+tier is capped by the one above it. The server refuses instance values above
+the ceiling and organization values above the instance tiers. An approval maximum
+below 0.1 vCPU or 64 MiB is refused, since a resized sandbox could not wake. Changes apply
+to new requests at once; granted limits are kept. Disk and processes have one
+cap each, since no provider resizes them on a running sandbox.
 
 An agent can give back extra CPU or memory down to the normal starting
 allocation under the current policy, with absolute minimums of 0.1 CPU cores
-and 64 MiB of memory. Requests below either floor are denied. A request within the hard caps and both automatic
-ceilings is approved immediately. A request within the hard caps but over an
-automatic ceiling waits up to five minutes for the current session owner. The
-owner receives a notification with a link to the session, where the timeline
-card shows the requested limits, the agent's reason and the expiry. The web
-card accepts approval or denial. Every decision is recorded in the audit log.
+and 64 MiB of memory. Requests below either floor are denied. A request up to
+the automatic approval maximum is approved immediately. A request above it,
+up to the approval maximum, waits up to five minutes for a session writer
+(the owner, invited editors, organization owners) or an organization admin.
+The owner receives a notification with a link to the session, where the
+timeline card shows the requested limits, both tiers, the agent's reason and
+the expiry. The web card accepts approval or denial. Every decision is
+recorded in the audit log with the approver.
 
 Set `ORCH_SANDBOX_RESOURCE_MAX` to a JSON object such as
-`{"cpus":8,"memoryBytes":17179869184}` to allow live requests up to a hard
-instance maximum. Set `sandbox.resourceMax` to the equivalent object for Helm.
-Without that setting, the operator maximum equals the installation's starting
-CPU and memory values. The hard maximum for each resource is the lower of the
-operator maximum and the organization policy cap, when set. The server refuses
-requests above the hard maximum before they reach the owner and rechecks the
-maximum at approval. Configure the same operator maximum on each server replica.
+`{"cpus":8,"memoryBytes":17179869184}` to set the installation ceiling, the
+machine's physical limit, shown read-only in the policy pages. Set
+`sandbox.resourceMax` to the equivalent object for Helm. Without that
+setting, the ceiling equals the installation's starting CPU and memory
+values. The server rechecks the approval maximum at approval and before
+applying. Configure the same ceiling on each server replica.
 
 ## Providers and lifecycle
 

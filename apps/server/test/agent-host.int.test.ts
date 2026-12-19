@@ -232,7 +232,7 @@ it('keeps hosted shared sandboxes subject to hardening, resources and capacity l
   const policyPath = `/api/organizations/${project.organizationId}/policies`;
   const instancePolicyPath = '/api/settings/policy-defaults';
   const limits = { cpus: 0.75, memoryBytes: 1024 ** 3 };
-  await api.json('PATCH', projectPath, { settings: { sandboxResources: limits } });
+  await api.json('PATCH', projectPath, { settings: { sandboxResources: { default: limits } } });
   await api.json('PUT', policyPath, { requireHardenedSandbox: true });
   await api.json('PUT', instancePolicyPath, { sandboxConcurrency: { perUser: 1 } });
   try {

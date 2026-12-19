@@ -7,8 +7,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  formatSandboxCompute,
   isTerminalSessionStatus,
   ProjectSettingsSchema,
+  ResourceRequestTiersSchema,
   RESOURCE_REQUEST_EXPIRY_SECONDS,
   RUNNER_AUTH_HTTP_STATUS,
   type Me,
@@ -16,9 +18,9 @@ import {
   type ResourceRequest,
   type ResourceRequestInput,
   type ResourceRequestState,
+  type ResourceRequestTiers,
   type RunnerResourceStatus,
   type SandboxComputeLimits,
-  type SandboxResourceLimits,
 } from '@app/protocol';
 import { sql, type Selectable } from 'kysely';
 import type { JobWithMetadata } from 'pg-boss';
@@ -36,10 +38,12 @@ import type { ResourceRequestsTable, SandboxRow } from '../db/schema.js';
 import { JobsService, type JobPayloads } from '../jobs/jobs.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { organizationActor } from '../organizations/organization-access.js';
 import {
-  organizationSandboxResourceCaps,
-  resourceApprovalCeiling,
+  resolveSandboxTiers,
   sandboxResourcesFor,
+  type SandboxTierResolution,
+  type SandboxTierSource,
 } from '../organizations/policy-checks.js';
 import {
   projectReferenceMembership,
@@ -80,6 +84,7 @@ function requestView(row: RequestRow): ResourceRequest {
   return {
     id: row.id,
     limits: { cpus: row.cpus, memoryBytes: Number(row.memory_bytes) },
+    tiers: row.tiers == null ? null : ResourceRequestTiersSchema.parse(row.tiers),
     reason: row.reason,
     state: row.state,
     message: row.message,
@@ -93,28 +98,30 @@ function exceeds(limits: SandboxComputeLimits, ceiling: SandboxComputeLimits): b
   return limits.cpus > ceiling.cpus || limits.memoryBytes > ceiling.memoryBytes;
 }
 
+const SOURCE_TEXT: Record<SandboxTierSource, string> = {
+  installation: 'the installation ceiling',
+  instance: 'set by the instance policy',
+  organization: 'set by the organization policy',
+  project: 'set by the project settings',
+};
+
+function requestTiers({ tiers }: SandboxTierResolution): ResourceRequestTiers {
+  return { autoApproveMax: tiers.autoApproveMax, approvalMax: tiers.approvalMax };
+}
+
 function limitRefusal(
   limits: SandboxComputeLimits,
-  maximum: SandboxComputeLimits,
-  organizationCaps: SandboxResourceLimits | undefined,
+  resolution: SandboxTierResolution,
   starting: SandboxComputeLimits,
 ) {
-  const maximumExceeded = exceeds(limits, maximum);
-  if (
-    exceeds(limits, {
-      cpus: organizationCaps?.cpus ?? Infinity,
-      memoryBytes: organizationCaps?.memoryBytes ?? Infinity,
-    })
-  ) {
+  const maximum = resolution.tiers.approvalMax;
+  if (exceeds(limits, maximum)) {
+    const resource = limits.cpus > maximum.cpus ? 'cpus' : 'memoryBytes';
+    const source = resolution.sources.approvalMax[resource];
     return {
-      decision: 'organization_cap',
-      message: maximumExceeded
-        ? 'The request exceeds the organization policy cap on sandbox resources and the hard instance maximum.'
-        : 'The request exceeds the organization policy cap on sandbox resources.',
+      decision: 'approval_max',
+      message: `The request exceeds the approval maximum of ${formatSandboxCompute(maximum)}, ${SOURCE_TEXT[source]}.`,
     };
-  }
-  if (maximumExceeded) {
-    return { decision: 'hard_maximum', message: 'The request exceeds the hard instance maximum.' };
   }
   const minimum = sandboxResizeFloor(starting);
   if (limits.cpus < minimum.cpus) {
@@ -250,20 +257,16 @@ export class ResourceRequestsService {
       const layers = await this.policies.layers(tx, session.organization_id, true);
       const settings =
         session.settings === null ? null : ProjectSettingsSchema.parse(session.settings);
-      const ceiling = resourceApprovalCeiling(layers, settings?.sandboxResources, this.config);
+      const resolution = resolveSandboxTiers(layers, settings?.sandboxResources, this.config);
+      const tiers = requestTiers(resolution);
       const starting = sandboxResourcesFor(layers, settings?.sandboxResources, this.config);
-      const refusal = limitRefusal(
-        input,
-        this.config.sandbox.resourceMax,
-        organizationSandboxResourceCaps(layers),
-        starting,
-      );
+      const refusal = limitRefusal(input, resolution, starting);
       const alreadyGranted =
         limits?.cpus === input.cpus && limits.memoryBytes === input.memoryBytes;
       let state: ResourceRequestState = 'applying';
       if (refusal !== null) state = 'denied';
       else if (alreadyGranted) state = 'approved';
-      else if (exceeds(input, ceiling)) state = 'pending';
+      else if (exceeds(input, tiers.autoApproveMax)) state = 'pending';
       const row = await tx
         .insertInto('resource_requests')
         .values({
@@ -277,6 +280,7 @@ export class ResourceRequestsService {
           after_seq: session.last_seq,
           expires_at: sql<Date>`clock_timestamp() + make_interval(secs => ${RESOURCE_REQUEST_EXPIRY_SECONDS})`,
           state,
+          tiers: JSON.stringify(tiers),
           message:
             refusal?.message ??
             (alreadyGranted ? 'The requested limits are already granted.' : null),
@@ -297,7 +301,7 @@ export class ResourceRequestsService {
           origin,
           outcome: 'success',
         },
-        { ceilingCpu: ceiling.cpus, ceilingMemoryBytes: ceiling.memoryBytes },
+        { tiers },
       );
       if (state === 'pending') {
         await this.notifications.raise(
@@ -380,8 +384,10 @@ export class ResourceRequestsService {
   }
 
   /**
-   * Accepts the current session owner's approval or denial.
-   * @param user - Signed-in owner.
+   * Accepts an approval or denial from a session writer (the owner, invited
+   * editors, organization owners) or an organization admin of the session's
+   * project. The audit entry records the approver and the role they used.
+   * @param user - Signed-in approver.
    * @param sessionId - Session in which the request appeared.
    * @param requestId - Request to decide.
    * @param answer - Approval or denial.
@@ -396,6 +402,8 @@ export class ResourceRequestsService {
     origin: AuditOrigin,
   ): Promise<ResourceRequest> {
     const row = await this.db.transaction().execute(async (tx) => {
+      // Refuse before any lookup; the role recorded is the one from the locked recheck.
+      await this.approverRole(tx, sessionId, user);
       const original = await this.find(tx, sessionId, requestId);
       if (original === undefined) throw new NotFoundException();
       const sandbox = await this.lockSandbox(tx, original.sandbox_id);
@@ -408,18 +416,27 @@ export class ResourceRequestsService {
       if (session === undefined || sandbox === undefined || session.sandbox_id !== sandbox.id) {
         throw new NotFoundException();
       }
-      await requireSessionWriteAccess(tx, sessionId, user.id);
+      // Recheck under the session lock: access may have changed while waiting.
+      const approvedAs = await this.approverRole(tx, sessionId, user);
       const current = await this.find(tx, sessionId, requestId);
       if (current === undefined) throw new NotFoundException();
       if (current.state !== 'pending') return current;
       if (await this.expired(tx, current.id)) return this.expire(tx, sandbox, current);
       if (answer.decision === 'deny') {
-        return this.settle(tx, sandbox, current, 'denied', 'The request was denied.', {
-          action: 'sandbox.resources.decide',
-          outcome: 'denied',
-          actor: userActor(user),
-          origin,
-        });
+        return this.settle(
+          tx,
+          sandbox,
+          current,
+          'denied',
+          'The request was denied.',
+          {
+            action: 'sandbox.resources.decide',
+            outcome: 'denied',
+            actor: userActor(user),
+            origin,
+          },
+          { decidedAs: approvedAs },
+        );
       }
       const active =
         sandbox.status === 'running' &&
@@ -430,24 +447,72 @@ export class ResourceRequestsService {
         ? (await this.limitRefusalForSandbox(tx, sandbox.id, requestView(current).limits))?.message
         : 'The requesting sandbox is no longer running.';
       if (refusal !== undefined) {
-        return this.settle(tx, sandbox, current, 'denied', refusal, {
+        return this.settle(
+          tx,
+          sandbox,
+          current,
+          'denied',
+          refusal,
+          {
+            action: 'sandbox.resources.decide',
+            outcome: 'denied',
+            actor: userActor(user),
+            origin,
+          },
+          { decidedAs: approvedAs },
+        );
+      }
+      const updated = await this.settle(
+        tx,
+        sandbox,
+        current,
+        'applying',
+        null,
+        {
           action: 'sandbox.resources.decide',
-          outcome: 'denied',
+          outcome: 'success',
           actor: userActor(user),
           origin,
-        });
-      }
-      const updated = await this.settle(tx, sandbox, current, 'applying', null, {
-        action: 'sandbox.resources.decide',
-        outcome: 'success',
-        actor: userActor(user),
-        origin,
-      });
+        },
+        { decidedAs: approvedAs },
+      );
       await this.queueApply(tx, current);
       return updated;
     });
     await this.signal(sessionId);
     return requestView(row);
+  }
+
+  /**
+   * Checks who may decide: session writers, then admins of the project's organization.
+   * @param tx - Decision transaction.
+   * @param sessionId - Session of the request.
+   * @param user - Signed-in user.
+   * @returns The role the user decides with, recorded in the audit entry.
+   * @throws HttpException 404 when the user cannot see the session, 403 when they are neither.
+   */
+  private async approverRole(
+    tx: Tx,
+    sessionId: string,
+    user: Me,
+  ): Promise<'session_writer' | 'organization_admin'> {
+    try {
+      await requireSessionWriteAccess(tx, sessionId, user.id);
+      return 'session_writer';
+    } catch (error) {
+      // 404 (the session is not visible to the user) stays a 404.
+      if (!(error instanceof HttpException) || error.getStatus() !== 403) throw error;
+      const project = await tx
+        .selectFrom('sessions')
+        .innerJoin('projects', 'projects.id', 'sessions.project_id')
+        .select('projects.organization_id')
+        .where('sessions.id', '=', sessionId)
+        .executeTakeFirst();
+      if (project === undefined) throw error;
+      const actor = await organizationActor(tx, project.organization_id, user);
+      if (actor.role === 'admin' || actor.role === 'owner') return 'organization_admin';
+      throw error;
+    }
   }
 
   private async runnerSession(tx: Tx, grant: RunnerGrant, sessionId: string, write: boolean) {
@@ -649,8 +714,7 @@ export class ResourceRequestsService {
     const starting = sandboxResourcesFor(layers, settings?.sandboxResources, this.config);
     return limitRefusal(
       limits,
-      this.config.sandbox.resourceMax,
-      organizationSandboxResourceCaps(layers),
+      resolveSandboxTiers(layers, settings?.sandboxResources, this.config),
       starting,
     );
   }
@@ -670,6 +734,7 @@ export class ResourceRequestsService {
     state: ResourceRequestState,
     message: string | null,
     entry: Pick<AuditEntry, 'action' | 'actor' | 'origin' | 'outcome'>,
+    extra?: Record<string, unknown>,
   ): Promise<RequestRow> {
     const updated = await tx
       .updateTable('resource_requests')
@@ -687,7 +752,7 @@ export class ResourceRequestsService {
         .set({ read_at: sql<Date>`clock_timestamp()` })
         .execute();
     }
-    await this.writeAudit(tx, sandbox, updated, entry);
+    await this.writeAudit(tx, sandbox, updated, entry, extra);
     return updated;
   }
 
