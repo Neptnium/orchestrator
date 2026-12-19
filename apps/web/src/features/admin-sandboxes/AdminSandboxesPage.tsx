@@ -830,8 +830,13 @@ function ConfirmAction({
   const sessionsOf = new Map(
     (changes.data?.rows ?? []).map((row) => [row.sandboxId, row.sessions]),
   );
+  // Typing is required unless the server knows every sandbox holds no
+  // unpushed work: unpushed changes, a failed check, or an unknown state
+  // (a workspace without a Git checkout) all require it.
   const needsTyping =
-    reset && (changes.isError || submitted.some((row) => unpushed.get(row.sandboxId) === true));
+    reset &&
+    !changes.isPending &&
+    (changes.isError || submitted.some((row) => unpushed.get(row.sandboxId) !== false));
   const [typed, setTyped] = useState('');
   const confirmed = !needsTyping || typed.trim().toLowerCase() === RESET_WORD;
   const run = useMutation({

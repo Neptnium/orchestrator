@@ -283,6 +283,25 @@ describe('admin sandboxes page', () => {
     ]);
   });
 
+  it('requires typing reset when a sandbox has no Git checkout to tell unpushed work by', async () => {
+    await renderApp({
+      route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      // The server leaves the flag out: a session without a repository.
+      respond: (request: MockRequest) =>
+        request.searchParams.has('changesFor')
+          ? json(200, adminSandboxList(adminSandboxRows, 'all'))
+          : undefined,
+    });
+    await waitFor(() => !hasText('Loading sandboxes…'));
+    click(buttonNamed('Show details of pay-482-idempotency'));
+    await settle();
+    click(buttonNamed('Reset pay-482-idempotency to a clean image'));
+    await waitFor(() => hasText('Changes unknown'));
+    expect(field('Type reset to confirm')).not.toBeNull();
+    expect(buttonNamed('Reset sandbox').disabled).toBe(true);
+  });
+
   it('requires typing reset when the server cannot tell about unpushed work', async () => {
     await renderApp({
       route: ADMIN_SANDBOXES_SETTINGS_PAGE_PATH,
