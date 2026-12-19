@@ -30,6 +30,40 @@ function assert(condition, message) {
   if (!condition) throw new Error(`Assertion failed: ${message}`);
 }
 
+/**
+ * Waits for a session's `session.ready`. A session that fails while it starts
+ * (a fatal `agent.error`: clone, environment, credential, driver) fails the
+ * step at once with its code and message, instead of timing out without a
+ * reason: the runner's own log goes with its container.
+ *
+ * @param stream - The session's event stream.
+ * @param what - What is waited for, for the messages.
+ * @param timeoutMs - Longest wait.
+ * @returns The `session.ready` event.
+ */
+async function waitForReady(stream, what, timeoutMs) {
+  const outcome = await waitFor(
+    () =>
+      stream.find((event) => event.type === 'session.ready') ??
+      stream.find(
+        (event) =>
+          event.type === 'session.failed' ||
+          (event.type === 'agent.error' && event.payload.fatal === true),
+      ),
+    what,
+    timeoutMs,
+  );
+  if (outcome.type === 'session.ready') return outcome;
+  const fatal = stream.find(
+    (event) => event.type === 'agent.error' && event.payload.fatal === true,
+  );
+  throw new Error(
+    `${what}: the session failed while starting (${fatal?.payload.code ?? outcome.type}: ${
+      fatal?.payload.message ?? outcome.payload?.message ?? 'no message'
+    })`,
+  );
+}
+
 async function waitFor(check, what, timeoutMs = 60_000, intervalMs = 250) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
@@ -479,11 +513,7 @@ async function sharedSandboxFlow(client) {
   });
   const streams = [new Stream(client, primary.id)];
   try {
-    const first = await waitFor(
-      () => streams[0].find((event) => event.type === 'session.ready'),
-      'shared primary ready with its commit',
-      180_000,
-    );
+    const first = await waitForReady(streams[0], 'shared primary ready with its commit', 180_000);
     const secondary = await client.json('POST', '/api/sessions', {
       name: 'shared secondary',
       projectId: project.id,
@@ -492,8 +522,8 @@ async function sharedSandboxFlow(client) {
     assert(secondary.sandboxId === primary.sandboxId, 'sessions share one sandbox');
     const secondStream = new Stream(client, secondary.id);
     streams.push(secondStream);
-    const second = await waitFor(
-      () => secondStream.find((event) => event.type === 'session.ready'),
+    const second = await waitForReady(
+      secondStream,
       'shared secondary reads the first branch',
       90_000,
     );
@@ -1324,11 +1354,7 @@ async function agentHostFlow(client, testSandbox) {
   });
   const stream = new Stream(client, session.id);
   try {
-    await waitFor(
-      () => stream.find((e) => e.type === 'session.ready'),
-      'hosted session ready',
-      30_000,
-    );
+    await waitForReady(stream, 'hosted session ready', 30_000);
     const turn = await runTurn(client, stream, session.id, '[fake:host-files]', 'allow');
     assert(
       turn.events.filter((e) => e.type === 'tool.call').length === 4,
@@ -1440,11 +1466,7 @@ async function idleSandboxFlow(client) {
   const container = `orch-sbx-${session.sandboxId}`;
   const stream = new Stream(client, session.id);
   try {
-    await waitFor(
-      () => stream.find((event) => event.type === 'session.ready'),
-      'idle session ready',
-      120_000,
-    );
+    await waitForReady(stream, 'idle session ready', 120_000);
     const before = docker('container', 'inspect', '-f', '{{.Id}}', container);
     await client.json('POST', `/api/sessions/${session.id}/prompts`, {
       text: '[fake:remember] sandpiper',
@@ -1586,7 +1608,7 @@ async function main() {
 
   // 3. A sandbox container starts and its runner connects.
   const stream = new Stream(client, sessionId);
-  await waitFor(() => stream.find((e) => e.type === 'session.ready'), 'session.ready', 180_000);
+  await waitForReady(stream, 'session.ready', 180_000);
   const detail = await client.session(sessionId);
   assert(detail.sandbox.status === 'running', `sandbox status ${detail.sandbox.status}`);
   assert(detail.sandbox.runnerConnected, 'runner connected');
