@@ -346,7 +346,14 @@ export class AdminSandboxesService {
           where l.sandbox_id = b.id and l.status not in (${terminal})) as session_count,
         (select count(distinct r.name)::int from sandbox_environment_redactions r
           where r.sandbox_id = b.id) as injected_secrets,
-        case when b.id = any(${[...changesFor]}::uuid[]) then exists (
+        -- Unknown (null) when a live session has no Git checkout: no turn
+        -- reports files.changed there, so no change does not mean none.
+        case when b.id = any(${[...changesFor]}::uuid[]) and not exists (
+          select 1 from sessions n
+          where n.sandbox_id = b.id and n.status not in (${terminal})
+            and n.repo_url is null
+            and coalesce(jsonb_array_length(n.repository_snapshot), 0) = 0
+        ) then exists (
           select 1 from sessions c
           where c.sandbox_id = b.id and c.status not in (${terminal})
             and coalesce((select max(e.seq) from session_events e
@@ -392,10 +399,14 @@ export class AdminSandboxesService {
     layersCache: Map<string, Promise<PolicyLayers>>,
     viewerId: string | null = null,
   ): Promise<AdminSandboxRow> {
-    let layers = layersCache.get(row.organization_id);
+    // The policy scope provisioning used (`forSandbox`): the project's
+    // organization, or the instance policy alone for a project-less sandbox.
+    const scope = row.project_id === null ? null : row.organization_id;
+    const key = scope ?? '';
+    let layers = layersCache.get(key);
     if (layers === undefined) {
-      layers = this.policies.layers(this.db, row.organization_id);
-      layersCache.set(row.organization_id, layers);
+      layers = this.policies.layers(this.db, scope);
+      layersCache.set(key, layers);
     }
     const policy = await layers;
     const repository = repositoryName(row.session_repo_url);
@@ -444,7 +455,10 @@ export class AdminSandboxesService {
               owner: { id: row.owner_id, name: row.owner_name ?? '' },
             },
       sessionCount: row.session_count,
-      repository,
+      // Another account's project-less session is private, its clone URL too.
+      repository: isPrivate(row.session_role, row.owner_id, viewerId, row.project_id === null)
+        ? null
+        : repository,
       location: { id: `${row.provider}:${host}`, provider: row.provider, host, label },
       granted:
         row.resource_cpus === null || row.resource_memory_bytes === null

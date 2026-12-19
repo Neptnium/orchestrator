@@ -19,6 +19,7 @@ import { ApiClient, FakeRunner, waitFor, waitForSandboxStart } from './harness.j
 import {
   createProject,
   createSession,
+  REPO,
   startSettingsServer,
   stopSettingsServer,
   type SettingsTestServer,
@@ -945,4 +946,52 @@ it("lists a project-less session's sandbox under its session's organization, and
   const stop = await test.api.request('POST', adminSandboxActionPath(home, sandboxId, 'stop'), {});
   expect(stop.status).toBe(204);
   expect(await auditActions(sandboxId)).toEqual(['sandbox.stop:success']);
+});
+
+/** Starts a member's project-less chat and connects its runner. */
+async function chatOf(owner: ApiClient, body: Record<string, unknown> = {}) {
+  const chat = await createSession(owner, { name: 'side chat', ...body });
+  const sandboxId = chat.sandboxId ?? '';
+  await waitForSandboxStart(owner, chat.id);
+  const runner = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
+  test.cleanups.push(() => runner.close());
+  await runner.connect([], ['sandbox.sleep', 'command.receipts']);
+  await runner.nextCommand('session.attach');
+  return { chat, sandboxId, runner };
+}
+
+it("hides another account's project-less clone URL, keeping the sandbox manageable", async () => {
+  const member = await account('admin', home);
+  const { sandboxId } = await chatOf(member, { repoUrl: REPO });
+  const theirs = (await list(test.api)).rows.find((row) => row.sandboxId === sandboxId);
+  expect(theirs?.repository).toBeNull();
+  const own = (await list(member)).rows.find((row) => row.sandboxId === sandboxId);
+  expect(own?.repository).toBe('acme/app');
+});
+
+it("reports a chat's isolation from the policy its provisioning used, not its organization's", async () => {
+  // The organization requires hardened sandboxes; the instance default is standard.
+  await test.api.json('PUT', `/api/organizations/${home}/policies`, {
+    requireHardenedSandbox: true,
+  });
+  const project = await readySession(test.api);
+  const { sandboxId } = await chatOf(await account('admin', home));
+  const rows = (await list(test.api)).rows;
+  expect(rows.find((row) => row.sandboxId === project.sandboxId)?.isolation.profile).toBe(
+    'hardened',
+  );
+  // A project-less chat is provisioned with the instance policy only.
+  const chat = rows.find((row) => row.sandboxId === sandboxId);
+  expect(chat?.organization?.id).toBe(home);
+  expect(chat?.isolation.profile).toBe('standard');
+});
+
+it('leaves unpushed work unknown for a sandbox whose session has no repository', async () => {
+  const { sandboxId } = await chatOf(test.api);
+  const row = (await list(test.api, `state=all&changesFor=${sandboxId}`)).rows.find(
+    (entry) => entry.sandboxId === sandboxId,
+  );
+  // Without a Git checkout no turn reports files.changed: unknown, not clean.
+  expect(row).not.toHaveProperty('unpushedChanges');
+  expect(row?.sessions).toHaveLength(1);
 });
