@@ -104,6 +104,12 @@ export class ArtifactPublicationsController {
 
   /**
    * Updates settings or publishes a newer snapshot through the same link.
+   *
+   * @remarks
+   * A change that widens the audience, extends the expiry or replaces the
+   * snapshot re-checks the publisher's current artifact download access:
+   * keeping publication rights is not enough. Narrowing stays available.
+   *
    * @param user - Authenticated publisher.
    * @param id - Producing session id.
    * @param publicationId - Publication id.
@@ -120,9 +126,6 @@ export class ArtifactPublicationsController {
   ) {
     const sessionId = parseInput(IdSchema, id);
     const input = parseInput(UpdateArtifactPublicationSchema, body);
-    if (input.artifactId !== undefined) {
-      await this.access.checkSession(user, sessionId, 'session.artifacts.download');
-    }
     return this.db.transaction().execute(async (tx) => {
       const result = await this.publications.update(
         tx,
@@ -130,6 +133,9 @@ export class ArtifactPublicationsController {
         sessionId,
         parseInput(IdSchema, publicationId),
         input,
+        async () => {
+          await this.access.checkSession(user, sessionId, 'session.artifacts.download');
+        },
       );
       await this.audit.recordIn(tx, publicationAudit('artifact.publication_updated', user, result));
       return result;
@@ -138,6 +144,11 @@ export class ArtifactPublicationsController {
 
   /**
    * Rotates a publication credential and audits the rotation.
+   *
+   * @remarks
+   * A rotation issues a new working credential, so it requires the
+   * publisher's current artifact download access, like creation.
+   *
    * @param user - Authenticated publisher.
    * @param id - Producing session id.
    * @param publicationId - Publication id.
@@ -147,16 +158,18 @@ export class ArtifactPublicationsController {
   @BodylessMutation()
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
-  rotate(
+  async rotate(
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Param('publicationId') publicationId: string,
   ) {
+    const sessionId = parseInput(IdSchema, id);
+    await this.access.checkSession(user, sessionId, 'session.artifacts.download');
     return this.db.transaction().execute(async (tx) => {
       const result = await this.publications.rotate(
         tx,
         user,
-        parseInput(IdSchema, id),
+        sessionId,
         parseInput(IdSchema, publicationId),
       );
       await this.audit.recordIn(

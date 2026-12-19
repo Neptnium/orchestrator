@@ -8407,18 +8407,25 @@ deletion remove publications, including artifacts removed by retention.
 - `PATCH /api/sessions/:id/artifact-publications/:publicationId` allows the
   publisher to change the audience or expiry, or advance the same link to a
   newer artifact. Omit `expiresAt` to preserve the saved expiry. Advancing
-  increments the published version.
+  increments the published version. A change that widens the audience,
+  extends or removes the expiry, or advances the link requires the
+  publisher's current artifact download access. Narrowing does not.
 - `POST /api/sessions/:id/artifact-publications/:publicationId/rotate`
   gives the publisher the replacement bearer once and invalidates the
-  previous link. `DELETE` on the publication revokes it for a publisher
+  previous link. It requires the publisher's current artifact download
+  access. `DELETE` on the publication revokes it for a publisher
   or a permitted session manager.
 
 The viewer link uses `/published-artifact#<token>`. It sends the bearer in
 the Authorization header to `GET /api/published-artifact` for name, media
 type, size, version, publish time and publisher, and to
 `GET /api/published-artifact/content` for bytes. An `organization` link
-allows signed-in organization members, or any signed-in account for personal
-artifacts. A signed-out viewer receives `401 artifact_publication_sign_in_required`
+allows signed-in members of the project's organization. For a personal
+session, it allows members of the organization the session started in (the
+owner's current organization at that time). A personal session with no stored
+organization, or whose organization was deleted, refuses the `organization`
+audience with `400 publication_organization_unavailable`, and its existing
+`organization` links admit no one. A signed-out viewer receives `401 artifact_publication_sign_in_required`
 and can return after sign-in. An `anyone` link accepts signed-out viewers
 unless instance or organization policy sets `allowAnonymousArtifactLinks`
 to false. Organization owners set the organization policy, and instance
