@@ -17,7 +17,9 @@ import { useNow } from '../../lib/use-now';
 import { AgentBadge } from '../../ui/AgentBadge';
 import { AGENT_LABELS, type AgentKind } from '../../ui/agents';
 import { Button } from '../../ui/Button';
+import { DropdownTrigger } from '../../ui/DropdownTrigger';
 import { Icon } from '../../ui/Icon';
+import { Menu } from '../../ui/Menu';
 import { Pill } from '../../ui/Pill';
 import { authKeys, meQuery } from '../auth/queries';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
@@ -28,12 +30,13 @@ import {
   roleLabels,
 } from '../organizations/access';
 import { organizationErrorText, organizationsApi } from '../organizations/api';
-import { OrganizationListState, OrganizationSelect } from '../organizations/fields';
+import { OrganizationListState } from '../organizations/fields';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { FieldMessage } from '../project-settings/layout';
 import { adminMemberKeys, adminMembersApi } from './api';
 import { MemberAvatar } from './MemberAvatar';
 import { memberName, sinceLabel } from './member-table-model';
+import { MemberSelect } from './MemberSelect';
 import { RemoveMemberDialog } from './RemoveMemberDialog';
 
 /**
@@ -143,7 +146,8 @@ function MemberDetailView({
   );
   const memberTeamIds = new Set(member.teams.map((team) => team.id));
   const otherTeams = (teams.data?.teams ?? []).filter((team) => !memberTeamIds.has(team.id));
-  const canEditTeams = teams.data?.canManage === true;
+  // A removed (deactivated) member's page is read-only: inspection, no changes.
+  const canEditTeams = teams.data?.canManage === true && !member.disabled;
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -175,27 +179,21 @@ function MemberDetailView({
 
       <div className="grid grid-cols-2 gap-4 mobile:grid-cols-1">
         <Panel title="Role">
-          {roles.length > 0 ? (
-            <OrganizationSelect
+          {roles.length > 0 && !member.disabled ? (
+            <MemberSelect
               label={`Role for ${member.email}`}
-              hiddenLabel
               value={member.role}
               disabled={locked}
-              onChange={(event) => {
-                const next = roles.find((option) => option === event.target.value);
-                if (next !== undefined) {
-                  changeRole.reset();
-                  setRole(next);
-                }
+              className="self-start"
+              options={[member.role, ...roles].map((option) => ({
+                value: option,
+                label: roleLabels[option],
+              }))}
+              onChange={(next) => {
+                changeRole.reset();
+                setRole(next);
               }}
-            >
-              <option value={member.role}>{roleLabels[member.role]}</option>
-              {roles.map((option) => (
-                <option key={option} value={option}>
-                  {roleLabels[option]}
-                </option>
-              ))}
-            </OrganizationSelect>
+            />
           ) : (
             <p className="m-0">{roleLabels[member.role]}</p>
           )}
@@ -234,24 +232,26 @@ function MemberDetailView({
             </ul>
           )}
           {canEditTeams && otherTeams.length > 0 && (
-            <OrganizationSelect
+            <Menu
               label="Add to team"
-              hiddenLabel
-              value=""
-              disabled={teamChange.isPending}
-              onChange={(event) => {
-                const team = otherTeams.find((option) => option.id === event.target.value);
+              placement="bottom-start"
+              items={otherTeams.map((team) => ({ value: team.id, label: team.name }))}
+              onSelect={(teamId) => {
+                const team = otherTeams.find((option) => option.id === teamId);
                 if (team !== undefined)
                   teamChange.mutate({ teamId: team.id, add: true, name: team.name });
               }}
-            >
-              <option value="">Add to team…</option>
-              {otherTeams.map((team) => (
-                <option key={team.id} value={team.id}>
-                  {team.name}
-                </option>
-              ))}
-            </OrganizationSelect>
+              renderTrigger={(props) => (
+                <DropdownTrigger
+                  {...props}
+                  disabled={teamChange.isPending}
+                  leading={<Icon name="plus" size={14} />}
+                  className="self-start mobile:min-h-10"
+                >
+                  Add to team
+                </DropdownTrigger>
+              )}
+            />
           )}
           {teamChange.isError && (
             <FieldMessage>{organizationErrorText(teamChange.error)}</FieldMessage>

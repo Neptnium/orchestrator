@@ -16,6 +16,11 @@ export interface MemberFilters {
   role: OrganizationRole | 'all';
   /** A team id, `none` for members without a team, or `all`. */
   team: string;
+  /**
+   * `active` (the default list, with pending invitations) or `removed`:
+   * deactivated accounts, read-only and out of the people count.
+   */
+  view: 'active' | 'removed';
 }
 
 /** One row of the member table: a member or a pending invitation. */
@@ -44,6 +49,8 @@ function rowRole(row: MemberRow): OrganizationRole {
 }
 
 function matches(row: MemberRow, filters: MemberFilters): boolean {
+  const removed = row.kind === 'member' && row.member.disabled;
+  if (removed !== (filters.view === 'removed')) return false;
   if (filters.role !== 'all' && rowRole(row) !== filters.role) return false;
   const teams = row.kind === 'member' ? row.member.teams : [];
   if (filters.team === 'none' && teams.length > 0) return false;

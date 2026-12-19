@@ -414,6 +414,18 @@ describe('organization settings', () => {
 });
 
 describe('members', () => {
+  /** Opens the select trigger named `label` and picks the option whose text is `option`. */
+  function pickOption(label: string, option: string) {
+    const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label^="${label}:"]`);
+    if (trigger === null) throw new Error(`Missing select trigger: ${label}`);
+    click(trigger);
+    const item = [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
+      (element) => element.textContent.trim() === option,
+    );
+    if (item === undefined) throw new Error(`Missing option ${option} in ${label}`);
+    click(item);
+  }
+
   it('marks a disabled member and keeps their stored role visible', async () => {
     const me = organizationAccount();
     await renderApp({
@@ -426,23 +438,28 @@ describe('members', () => {
         })),
       },
     });
-    const rows = await waitFor(() => {
-      const roster = document.querySelectorAll('table[aria-label="Members"] tbody tr');
-      // Members come first, then the pending invitation of the fixtures.
-      return roster.length >= 2 ? Array.from(roster).slice(0, 2) : undefined;
-    });
-    const [active, disabled] = rows;
-    expect(active?.textContent).not.toContain('Disabled');
-    expect(disabled?.textContent).toContain('alex@example.com');
-    expect(disabled?.textContent).toContain('Member');
-    expect(disabled?.querySelector('.rounded-pill')?.textContent).toBe('Disabled');
+    const active = await waitFor(() =>
+      document.querySelector('table[aria-label="Members"] tbody tr'),
+    );
+    expect(active.textContent).not.toContain('Removed');
+    // Deactivated members are listed, read-only, in the Removed view.
+    pickOption('Show', 'Removed (1)');
+    const disabled = await waitFor(() =>
+      [...document.querySelectorAll('table[aria-label="Members"] tbody tr')].find((row) =>
+        row.textContent.includes('alex@example.com'),
+      ),
+    );
+    expect(disabled.textContent).toContain('Member');
+    expect(disabled.querySelector('.rounded-pill')?.textContent).toBe('Removed');
   });
 
   it('lists roles and disables demoting the last owner', async () => {
     await renderApp({ route: members, mock: { organizationAccount: organizationAccount() } });
     await waitFor(() => hasText('Last owner'));
     expect(named('button', 'Leave organization')).toBeNull();
-    const role = document.querySelector<HTMLSelectElement>('select[aria-describedby]');
+    const role = document.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Role for"][aria-describedby]',
+    );
     expect(role?.disabled).toBe(true);
     expect(
       document.getElementById(role?.getAttribute('aria-describedby') ?? '')?.textContent,
@@ -457,7 +474,7 @@ describe('members', () => {
     await waitFor(() => hasText('alex@example.com'));
     const alex = sampleMembers(organizationAccount())[1];
     if (alex === undefined) throw new Error('Missing member');
-    select('Role for alex@example.com', 'admin');
+    pickOption('Role for alex@example.com', 'Admin');
     click(button('Change role'));
     await waitFor(() => hasText('Role saved for alex@example.com.'));
     expect(named('button', 'Remove alex@example.com')).toBeNull();
@@ -479,7 +496,7 @@ describe('members', () => {
           : undefined,
     });
     await waitFor(() => hasText('alex@example.com'));
-    select(`Role for ${account.email}`, 'member');
+    pickOption(`Role for ${account.email}`, 'Member');
     click(button('Change role'));
     await waitFor(() => hasText('Assign another owner first'));
   });

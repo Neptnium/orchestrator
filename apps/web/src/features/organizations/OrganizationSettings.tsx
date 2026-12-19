@@ -82,7 +82,8 @@ export function OrganizationSettings({
       groupTitle={
         {
           general: 'Organization details',
-          members: 'Organization members',
+          // The members page draws its own toolbar over the table.
+          members: undefined,
           teams: 'Organization teams',
           invitations: 'Member invitations',
           policies: 'Project policy',
