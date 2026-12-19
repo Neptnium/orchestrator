@@ -287,7 +287,7 @@ describe('admin sandboxes page', () => {
         if (!request.searchParams.has('changesFor')) return undefined;
         const rows = adminSandboxRows.map((row) => ({
           ...row,
-          unpushedChanges: row === adminSandboxRows[0] ? unpushed : null,
+          ...(row === adminSandboxRows[0] ? { unpushedChanges: unpushed } : {}),
         }));
         return json(200, adminSandboxList(rows, 'all'));
       },

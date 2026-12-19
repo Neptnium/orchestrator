@@ -158,10 +158,11 @@ export const AdminSandboxRowSchema = z.strictObject({
   /**
    * Whether one of its sessions reported changed files (`files.changed`)
    * after its last push (`branch.pushed`): work a reset would lose. Edits no
-   * turn reported are not known. Null unless the list was asked for it
-   * (`changesFor`).
+   * turn reported are not known. Present only for the rows the list was
+   * asked about (`changesFor`), so ordinary lists keep the shape older
+   * pages and servers know.
    */
-  unpushedChanges: z.boolean().nullable(),
+  unpushedChanges: z.boolean().optional(),
   /** When the current compute unit started, or null when it has not. */
   startedAt: z.iso.datetime({ offset: true }).nullable(),
 });

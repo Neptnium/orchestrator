@@ -57,7 +57,7 @@ export default {
           .filter((row) => organizationId === undefined || row.organization?.id === organizationId)
           .map((row) => ({
             ...row,
-            unpushedChanges: asked.has(row.sandboxId) ? unpushed.has(row.sandboxId) : null,
+            ...(asked.has(row.sandboxId) ? { unpushedChanges: unpushed.has(row.sandboxId) } : {}),
           }));
         return json(
           200,

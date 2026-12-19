@@ -428,7 +428,7 @@ export class AdminSandboxesService {
       },
       dockerAccess: 'none',
       injectedSecrets: row.injected_secrets,
-      unpushedChanges: row.unpushed_changes,
+      ...(row.unpushed_changes === null ? {} : { unpushedChanges: row.unpushed_changes }),
       startedAt: row.started_at?.toISOString() ?? null,
     };
   }

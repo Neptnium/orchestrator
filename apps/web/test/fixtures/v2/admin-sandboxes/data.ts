@@ -60,7 +60,6 @@ export function adminSandboxRow(n: number, fields: Partial<AdminSandboxRow> = {}
     isolation: { unit: 'container', profile: 'standard' },
     dockerAccess: 'none',
     injectedSecrets: 2,
-    unpushedChanges: null,
     startedAt: fixtureTime(FIXTURE_NOW_MINUTES - 41),
     ...fields,
   });

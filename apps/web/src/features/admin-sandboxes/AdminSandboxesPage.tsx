@@ -944,12 +944,12 @@ type ChangesState = 'checking' | 'unpushed' | 'clean' | 'unknown';
  */
 function changesState(
   changes: { isPending: boolean; isError: boolean },
-  unpushed: ReadonlyMap<string, boolean | null>,
+  unpushed: ReadonlyMap<string, boolean | undefined>,
   sandboxId: string,
 ): ChangesState {
   if (changes.isPending) return 'checking';
   const flag = unpushed.get(sandboxId);
-  if (changes.isError || flag === undefined || flag === null) return 'unknown';
+  if (changes.isError || flag === undefined) return 'unknown';
   return flag ? 'unpushed' : 'clean';
 }
 
