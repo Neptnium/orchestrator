@@ -69,6 +69,11 @@ export interface ModelPickerProps {
    * session (the chat and the New task form). Defaults to true for `pill`.
    */
   connectedOnly?: boolean;
+  /**
+   * Called when "Connect an agent" leads to Agent accounts, after the picker
+   * closes: a dialog holding the picker closes too.
+   */
+  onConnect?: () => void;
   /** Where the picker opens; above the trigger by default (the composer). */
   placement?: Placement;
   /** Disables the trigger. */
@@ -290,6 +295,7 @@ export function ModelPicker({
   onChange,
   variant = 'pill',
   connectedOnly = variant === 'pill',
+  onConnect,
   placement = 'top-start',
   disabled = false,
   disabledReason,
@@ -507,7 +513,12 @@ export function ModelPicker({
         className="w-[320px] max-w-[calc(100vw-16px)] p-2"
       >
         {noConnectedAgent ? (
-          <ConnectAgentLink onClick={close} />
+          <ConnectAgentLink
+            onClick={() => {
+              close();
+              onConnect?.();
+            }}
+          />
         ) : (
           <>
             <SearchField

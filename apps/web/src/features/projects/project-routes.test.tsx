@@ -221,6 +221,37 @@ describe('project pages of other features', () => {
     expect(requests.some(({ method }) => method === 'POST')).toBe(false);
   });
 
+  it('cannot start a task with no connected agent, and its connect link leaves the dialog', async () => {
+    const driverCatalog = DriverInfoSchema.array().parse(
+      ['fake', 'claude-code', 'codex'].map((id) => ({
+        id,
+        available: false,
+        reason: 'Connect it in Settings, Agent accounts',
+      })),
+    );
+    const { router, requests } = await renderApp({
+      route: `/projects/${project.id}/board`,
+      mock: { driverCatalog },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    await waitFor(() => focused() === field('Task'));
+    typeInto(field('Task')!, 'Inspect the workspace');
+    const start = await waitFor(() => {
+      const button = named<HTMLButtonElement>('[role="dialog"] button', 'Start task');
+      return button?.disabled === true ? button : undefined;
+    });
+    click(start);
+    expect(requests.some(({ method }) => method === 'POST')).toBe(false);
+    click(
+      await waitFor(() =>
+        document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-haspopup]'),
+      ),
+    );
+    click(await waitFor(() => named<HTMLAnchorElement>('a', 'Connect an agent')));
+    await waitFor(() => router.state.location.pathname.includes('agent-accounts'));
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+  });
+
   it('submits the selected sandbox session from the project task form', async () => {
     const source = workers[0]!.summary;
     const ownerId = '729704ac-aa6c-416e-8ee8-e4f725604ebc';

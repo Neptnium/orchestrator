@@ -33,7 +33,7 @@ import { ProjectAvatar } from './ProjectAvatar';
 import { projectKeys, scopeSessionsQuery } from './queries';
 import { sendPrompt } from '../session/api';
 import { driversQuery } from '../session/queries';
-import { agentChoices } from '../session/composer/catalog';
+import { agentChoices, connectedAgentChoices } from '../session/composer/catalog';
 import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
 import { useProjectStreamHub } from './use-project-stream';
 
@@ -187,6 +187,16 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
   const [titleError, setTitleError] = useState<string | null>(null);
   const drivers = useQuery(driversQuery(project.id, accountId));
   const agentLabelId = useId();
+  const choices = agentChoices({
+    catalog: { drivers: drivers.data, failed: drivers.isError },
+    include: selection.driver,
+  });
+  // The picker hides unconnected providers; never submit one it does not show.
+  const noConnectedAgent =
+    drivers.data !== undefined &&
+    !connectedAgentChoices(choices).some(
+      (choice) => choice.id === selection.driver && choice.available === true,
+    );
   // From an issue the text names the task and the server sends the issue.
   const title = issue === null ? taskTitle(text) : text.trim();
   const slug = sessionSlug(title);
@@ -195,6 +205,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (noConnectedAgent) return;
     const choice = {
       ...(chosen ?? { driver: worker.driver }),
       ...(selection.driver === 'aider' ? { approvalMode: 'auto_approve' as const } : {}),
@@ -293,10 +304,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
         </span>
         <ModelPicker
           labelId={agentLabelId}
-          agents={agentChoices({
-            catalog: { drivers: drivers.data, failed: drivers.isError },
-            include: selection.driver,
-          })}
+          agents={choices}
           value={selection}
           onChange={(next) => {
             if (
@@ -309,6 +317,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
           placement="bottom-start"
           variant="field"
           connectedOnly
+          onConnect={onCancel}
           disabled={mutation.isPending}
         />
         {selection.driver === 'aider' && (
@@ -364,7 +373,13 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
           Cancel
         </Button>
         {unsent === null ? (
-          <Button touchTarget type="submit" variant="primary" disabled={mutation.isPending}>
+          <Button
+            touchTarget
+            type="submit"
+            variant="primary"
+            disabled={mutation.isPending || noConnectedAgent}
+            title={noConnectedAgent ? 'Connect an agent in Settings, Agent accounts.' : undefined}
+          >
             {mutation.isPending ? 'Starting…' : 'Start task'}
           </Button>
         ) : (
