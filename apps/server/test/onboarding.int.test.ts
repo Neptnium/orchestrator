@@ -91,26 +91,17 @@ it('derives onboarding from the caller’s accessible projects, grants, credenti
       'reason',
       'Ask an organization owner or admin to give you access to a project.',
     );
-    expect((await steps(owner)).repository).toMatchObject({
+    const unverified = {
       status: 'blocked',
-      action: 'source_control',
-    });
+      reason:
+        'Public repositories need no connection. Private repositories need a grant from an instance admin.',
+    };
+    expect((await steps(owner)).repository).toEqual(unverified);
 
     await owner.json('PATCH', projectAccess, { visibility: 'private', memberIds: [invited.id] });
-    const ungranted = (await steps(member)).repository;
-    expect(ungranted).toMatchObject({ status: 'blocked' });
-    expect(ungranted).not.toHaveProperty('action');
-    expect(ungranted).toHaveProperty(
-      'reason',
-      'Ask an instance admin to connect the Git host and grant repository access.',
-    );
-
-    const connectionId = ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID;
-    await owner.json('POST', sourceControlCheckPath(connectionId), {});
-    const grant = await grantTestRepository(owner, connectionId, 'acme/first-task');
     expect(await steps(member)).toMatchObject({
       project: { status: 'done' },
-      repository: { status: 'done' },
+      repository: unverified,
       agent: { status: 'blocked', action: 'agent_accounts' },
       task: { status: 'blocked' },
     });
@@ -147,6 +138,15 @@ it('derives onboarding from the caller’s accessible projects, grants, credenti
       .set({ signed_in: true })
       .where('id', '=', accountId)
       .execute();
+    expect(await steps(member)).toMatchObject({
+      repository: unverified,
+      agent: { status: 'done' },
+      task: { status: 'next', action: 'start_task' },
+    });
+    const connectionId = ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID;
+    await owner.json('POST', sourceControlCheckPath(connectionId), {});
+    const grant = await grantTestRepository(owner, connectionId, 'acme/first-task');
+    expect((await steps(member)).repository).toEqual({ status: 'done' });
     expect((await steps(member)).task).toEqual({ status: 'next', action: 'start_task' });
     expect((await steps(owner)).agent.status).toBe('blocked');
 

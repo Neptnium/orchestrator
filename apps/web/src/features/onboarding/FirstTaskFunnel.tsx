@@ -61,7 +61,17 @@ export function FirstTaskFunnel({ onDismiss }: { onDismiss: () => void }) {
   const dismiss = useDismissOnboarding(onDismiss);
   const data = readiness.data;
   if (data?.dismissed) return null;
-  const remaining = orderedSteps.filter((id) => data?.steps[id].status !== 'done');
+  const repository = data?.steps.repository;
+  const repositoryHint =
+    data?.steps.project.status === 'done' &&
+    repository?.status === 'blocked' &&
+    repository.action === undefined
+      ? repository.reason
+      : undefined;
+  const remaining = orderedSteps.filter(
+    (id) =>
+      data?.steps[id].status !== 'done' && (id !== 'repository' || repositoryHint === undefined),
+  );
   const current = remaining[0];
   if (current === undefined) return null;
 
@@ -122,6 +132,9 @@ export function FirstTaskFunnel({ onDismiss }: { onDismiss: () => void }) {
               );
             })}
           </ol>
+          {current === 'task' && repositoryHint !== undefined && (
+            <p className="mt-3 mb-0 text-secondary text-ink-3">{repositoryHint}</p>
+          )}
           {dismiss.isError && (
             <p role="alert" className="mt-3 mb-0 text-secondary">
               Could not save your preference. Try again.

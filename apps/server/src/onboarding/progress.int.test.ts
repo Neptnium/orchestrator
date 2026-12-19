@@ -5,7 +5,7 @@ import {
   type Project,
   type SessionDetail,
 } from '@app/protocol';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import {
   ApiClient,
   createTestDatabase,
@@ -15,14 +15,12 @@ import {
   testConfig,
   waitForSandboxStart,
 } from '../../test/harness.js';
-import { DefaultBranchResolver } from '../projects/default-branch.js';
 
-it('recognizes a public repository and actual checkout and task progress without a Git host connection', async () => {
+it('uses stored checkout and task progress for a direct repository URL without a Git host connection', async () => {
   const database = await createTestDatabase();
   const config = testConfig(database.url);
   const sandboxes = new StubSandboxProvider();
   const server = await startTestServer(config, sandboxes);
-  const lookup = vi.spyOn(server.app.get(DefaultBranchResolver), 'lookup');
   let runner: FakeRunner | undefined;
   try {
     const api = new ApiClient(server.url);
@@ -39,18 +37,21 @@ it('recognizes a public repository and actual checkout and task progress without
       return result.steps;
     };
 
-    lookup.mockResolvedValue('main');
-    expect.soft((await steps()).repository.status).toBe('done');
-    expect.soft(lookup).toHaveBeenCalledWith(repoUrl);
-    lookup.mockResolvedValue(null);
-    expect((await steps()).repository.status).toBe('blocked');
+    expect(await steps()).toMatchObject({
+      repository: {
+        status: 'blocked',
+        reason:
+          'Public repositories need no connection. Private repositories need a grant from an instance admin.',
+      },
+      agent: { status: 'blocked', action: 'agent_accounts' },
+    });
 
     const session = await api.json<SessionDetail>('POST', '/api/sessions', {
       name: 'First task',
       projectId: project.id,
       driver: 'fake',
     });
-    expect.soft((await steps()).task.status).toBe('blocked');
+    expect((await steps()).task.status).toBe('blocked');
 
     await waitForSandboxStart(api, session.id);
     const sandboxId = session.sandboxId!;
@@ -69,13 +70,11 @@ it('recognizes a public repository and actual checkout and task progress without
         payload: { turnId: 'failed-turn', stopReason: 'error', usage: null },
       },
     ]);
-    lookup.mockClear();
-    expect.soft(await steps()).toMatchObject({
+    expect(await steps()).toMatchObject({
       repository: { status: 'done' },
       agent: { status: 'blocked' },
       task: { status: 'blocked' },
     });
-    expect(lookup).not.toHaveBeenCalled();
 
     await runner.emit(session.id, 6, [
       { type: 'turn.started', payload: { turnId: 'first-task' } },
@@ -91,7 +90,6 @@ it('recognizes a public repository and actual checkout and task progress without
       task: { status: 'done' },
     });
   } finally {
-    lookup.mockRestore();
     await runner?.close();
     await server.close();
     await database.drop();

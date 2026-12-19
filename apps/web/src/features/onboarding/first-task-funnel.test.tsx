@@ -95,6 +95,31 @@ it('shows only unfinished steps after a task has already run', async () => {
   expect(remaining?.[0]?.textContent).toContain('Connect an agent account');
 });
 
+it('offers a first task when repository access is unverified', async () => {
+  const hint = 'Public repositories need no connection. Private repositories need a grant.';
+  await renderApp({
+    route: '/',
+    respond: ({ pathname }) =>
+      pathname === ONBOARDING_PATH
+        ? json(200, {
+            dismissed: false,
+            steps: {
+              project: { status: 'done' },
+              repository: { status: 'blocked', reason: hint },
+              agent: { status: 'done' },
+              task: { status: 'next', action: 'start_task' },
+            },
+          })
+        : undefined,
+  });
+
+  await action('Skip');
+  expect(funnel()?.querySelector('[aria-current="step"]')?.textContent).toBe('Start a task');
+  expect(funnel()?.textContent).toContain(hint);
+  expect(funnel()?.textContent).not.toContain('Get repository access');
+  expect(await action('Draft a task')).toBeTruthy();
+});
+
 it('opens an editable example in New Chat without sending it', async () => {
   const { router, requests } = await renderApp({ route: '/', mock: { onboarding: 'ready' } });
   click(await action('Draft a task'));

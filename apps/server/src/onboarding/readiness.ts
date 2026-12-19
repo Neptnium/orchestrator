@@ -3,7 +3,6 @@ import {
   grantableRepositoryAccess,
   isAllowed,
   modelProvider,
-  RepoUrlSchema,
   usesModelProvider,
   type Me,
   type OnboardingReadiness,
@@ -18,7 +17,6 @@ import { organizationActor, selectedOrganization } from '../organizations/organi
 import type { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import { grantsByOrganization } from '../organizations/repository-grant-store.js';
 import { projectMembership } from '../organizations/resource-membership.js';
-import type { DefaultBranchResolver } from '../projects/default-branch.js';
 import { readDriverCatalog } from '../sessions/drivers.js';
 import {
   rankRecords,
@@ -31,24 +29,15 @@ const waiting: OnboardingStep = {
   reason: 'Finish the previous steps first.',
 };
 
-// Probe only after local evidence is exhausted. Bound concurrent remote requests.
-const PUBLIC_LOOKUP_CONCURRENCY = 4;
-
-async function hasPublicRepository(branches: DefaultBranchResolver, repoUrls: string[]) {
-  const urls = [...new Set(repoUrls)].filter((url) => RepoUrlSchema.safeParse(url).success);
-  for (let offset = 0; offset < urls.length; offset += PUBLIC_LOOKUP_CONCURRENCY) {
-    const results = await Promise.all(
-      urls.slice(offset, offset + PUBLIC_LOOKUP_CONCURRENCY).map((url) => branches.lookup(url)),
-    );
-    if (results.some((branch) => branch !== null)) return true;
-  }
-  return false;
-}
+const unverifiedRepository: OnboardingStep = {
+  status: 'blocked',
+  reason:
+    'Public repositories need no connection. Private repositories need a grant from an instance admin.',
+};
 
 async function projectReadiness(
   db: Db,
   registry: SourceControlRegistry,
-  branches: DefaultBranchResolver,
   userId: string,
   organizationId: string,
 ) {
@@ -110,13 +99,7 @@ async function projectReadiness(
     )
     .limit(1)
     .executeTakeFirst();
-  const repository =
-    cloned !== undefined ||
-    (await hasPublicRepository(
-      branches,
-      projects.map(({ repo_url }) => repo_url),
-    ));
-  return { project: true, repository };
+  return { project: true, repository: cloned !== undefined };
 }
 
 async function agentReadiness(
@@ -252,7 +235,6 @@ async function taskReadiness(db: Db, userId: string, organizationId: string) {
  * @param db - Connection to Postgres.
  * @param config - Server settings for driver availability.
  * @param registry - Source control connections, including environment-managed connections.
- * @param branches - Anonymous Git lookup for repositories with no other readiness evidence.
  * @param policies - Policy resolver for the new-chat action.
  * @param user - Signed-in user and current organization.
  * @returns The dismissal flag and, while onboarding is active, the four readiness steps.
@@ -261,7 +243,6 @@ export async function readOnboarding(
   db: Db,
   config: AppConfig,
   registry: SourceControlRegistry,
-  branches: DefaultBranchResolver,
   policies: OrganizationPoliciesService,
   user: Me,
 ): Promise<OnboardingReadiness> {
@@ -287,7 +268,7 @@ export async function readOnboarding(
 
   const [actor, readiness, connectedAgent, taskProgress] = await Promise.all([
     organizationActor(db, organizationId, user),
-    projectReadiness(db, registry, branches, user.id, organizationId),
+    projectReadiness(db, registry, user.id, organizationId),
     agentReadiness(db, config, policies, user.id, organizationId),
     taskReadiness(db, user.id, organizationId),
   ]);
@@ -297,27 +278,17 @@ export async function readOnboarding(
       ? ({ status: 'next', action: 'create_project' } as const)
       : askForProject;
 
-  let repository: OnboardingStep = waiting;
-  if (readiness.project) {
-    repository = readiness.repository
-      ? done
-      : isAllowed(actor, 'source_control.manage')
-        ? {
-            status: 'blocked',
-            reason: 'Connect a Git host and grant access to a project repository.',
-            action: 'source_control',
-          }
-        : {
-            status: 'blocked',
-            reason: 'Ask an instance admin to connect the Git host and grant repository access.',
-          };
-  }
+  const repository = readiness.repository
+    ? done
+    : readiness.project
+      ? unverifiedRepository
+      : waiting;
 
   // A successful project turn also proves the user could run an agent
   // with an instance credential or other configuration.
   const agent = taskProgress === 'completed_project' ? 'ready' : connectedAgent;
   let agentStep: OnboardingStep = agent === 'ready' ? done : waiting;
-  if (agent !== 'ready' && readiness.repository) {
+  if (agent !== 'ready' && readiness.project) {
     if (agent === 'unavailable') {
       agentStep = {
         status: 'blocked',
@@ -338,7 +309,7 @@ export async function readOnboarding(
   }
 
   let task: OnboardingStep = taskProgress === 'pending' ? waiting : done;
-  if (taskProgress === 'pending' && readiness.repository && agent === 'ready') {
+  if (taskProgress === 'pending' && readiness.project && agent === 'ready') {
     task = isAllowed(actor, 'session.create')
       ? { status: 'next', action: 'start_task' }
       : {
