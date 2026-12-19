@@ -208,6 +208,34 @@ it('validates sandbox resource tiers against the ceiling, the inherited tiers an
   });
 });
 
+it('keeps a migrated approval maximum below the wake floor readable and enforced', async () => {
+  // Migration 0999 copies an old organization cap such as `cpus: 0.05` into `approvalMax`.
+  const migrated = { sandboxResources: { approvalMax: { cpus: 0.05 } } };
+  await test.db
+    .updateTable('organizations')
+    .set({ policy: JSON.stringify(migrated) })
+    .where('id', '=', defaultOrganization)
+    .execute();
+  const settings = await test.api.json<PolicySettings>('GET', policyPath(defaultOrganization));
+  expect(settings.policy).toEqual(migrated);
+  const project = await createProject(test.api, { organizationId: defaultOrganization });
+  const session = await createSession(test.api, { projectId: project.id });
+  await waitForSandboxStart(test.api, session.id);
+  expect(test.provider.specs.get(session.sandboxId ?? '')?.resources.cpus).toBe(0.05);
+
+  // Unrelated edits keep the stored cap; a new value below the floor is refused.
+  const saved = await test.api.json<PolicySettings>('PUT', policyPath(defaultOrganization), {
+    ...migrated,
+    requireHardenedSandbox: true,
+  });
+  expect(saved.policy).toEqual({ ...migrated, requireHardenedSandbox: true });
+  const lowered = await test.api.request('PUT', policyPath(defaultOrganization), {
+    sandboxResources: { approvalMax: { cpus: 0.06 } },
+  });
+  expect(lowered.status).toBe(400);
+  expect(JSON.stringify(await lowered.json())).toContain('at least 0.1 vCPU');
+});
+
 it('applies an organization hardened requirement to newly provisioned sessions', async () => {
   const project = await createProject(test.api, { organizationId: defaultOrganization });
   const create = vi.spyOn(test.provider, 'create');

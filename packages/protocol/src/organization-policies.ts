@@ -45,48 +45,87 @@ export const SANDBOX_RESOURCE_TIER_LABELS: Record<SandboxResourceTier, string> =
 export const SANDBOX_APPROVAL_MAX_MINIMUM = { cpus: 0.1, memoryBytes: 64 * 1024 ** 2 } as const;
 
 /**
- * Sandbox resource limits at instance, organization or project scope. CPU and
+ * Refuses an approval maximum below {@link SANDBOX_APPROVAL_MAX_MINIMUM}.
+ * Checked when a value is written: policies saved before the tiers may hold a
+ * lower migrated cap, which stays readable and enforced.
+ * @param limits - Limits being written.
+ * @param previous - Stored limits; an unchanged value is accepted.
+ * @returns The resource and message of each value below the minimum.
+ */
+export function sandboxApprovalMaxRefusals(
+  limits: { approvalMax?: SandboxComputeTier } | undefined,
+  previous?: { approvalMax?: SandboxComputeTier },
+): { resource: (typeof SANDBOX_TIER_RESOURCES)[number]; message: string }[] {
+  return SANDBOX_TIER_RESOURCES.flatMap((resource) => {
+    const maximum = limits?.approvalMax?.[resource];
+    if (maximum === undefined || maximum >= SANDBOX_APPROVAL_MAX_MINIMUM[resource]) return [];
+    if (previous?.approvalMax?.[resource] === maximum) return [];
+    return [
+      {
+        resource,
+        message:
+          resource === 'cpus'
+            ? 'The approval maximum CPU must be at least 0.1 vCPU so resized sandboxes can wake.'
+            : 'The approval maximum memory must be at least 64 MiB so resized sandboxes can wake.',
+      },
+    ];
+  });
+}
+
+const SandboxResourceFieldsSchema = z.strictObject({
+  default: SandboxComputeTierSchema.optional(),
+  autoApproveMax: SandboxComputeTierSchema.optional(),
+  approvalMax: SandboxComputeTierSchema.optional(),
+  diskBytes: z.number().int().positive().optional(),
+  pidsLimit: z.number().int().positive().max(2_147_483_647).optional(),
+});
+
+function checkTierOrder(
+  limits: z.infer<typeof SandboxResourceFieldsSchema>,
+  context: z.RefinementCtx,
+): void {
+  for (const resource of SANDBOX_TIER_RESOURCES) {
+    let lower: { tier: SandboxResourceTier; value: number } | undefined;
+    for (const tier of SANDBOX_RESOURCE_TIERS) {
+      const value = limits[tier]?.[resource];
+      if (value === undefined) continue;
+      if (lower !== undefined && value < lower.value) {
+        context.addIssue({
+          code: 'custom',
+          path: [tier, resource],
+          message: `The ${SANDBOX_RESOURCE_TIER_LABELS[tier]} ${resource === 'cpus' ? 'CPU' : 'memory'} must be at least the ${SANDBOX_RESOURCE_TIER_LABELS[lower.tier]}.`,
+        });
+      }
+      lower = { tier, value };
+    }
+  }
+}
+
+/**
+ * Sandbox resource limits of an instance or organization policy. CPU and
  * memory have three tiers; disk and processes cannot be resized live, so they
  * have one cap. Absent fields inherit their enclosing limits, and a scope can
  * only lower what it inherits. Within one scope, the values it sets must be
- * ordered: default ≤ autoApproveMax ≤ approvalMax.
+ * ordered: default ≤ autoApproveMax ≤ approvalMax. The approval maximum
+ * minimum is checked on save ({@link sandboxApprovalMaxRefusals}), so caps
+ * migrated from older policies stay readable.
  */
-export const SandboxResourceLimitsSchema = z
-  .strictObject({
-    default: SandboxComputeTierSchema.optional(),
-    autoApproveMax: SandboxComputeTierSchema.optional(),
-    approvalMax: SandboxComputeTierSchema.optional(),
-    diskBytes: z.number().int().positive().optional(),
-    pidsLimit: z.number().int().positive().max(2_147_483_647).optional(),
-  })
-  .superRefine((limits, context) => {
-    for (const resource of SANDBOX_TIER_RESOURCES) {
-      const maximum = limits.approvalMax?.[resource];
-      if (maximum !== undefined && maximum < SANDBOX_APPROVAL_MAX_MINIMUM[resource]) {
-        context.addIssue({
-          code: 'custom',
-          path: ['approvalMax', resource],
-          message:
-            resource === 'cpus'
-              ? 'The approval maximum CPU must be at least 0.1 vCPU so resized sandboxes can wake.'
-              : 'The approval maximum memory must be at least 64 MiB so resized sandboxes can wake.',
-        });
-      }
-      let lower: { tier: SandboxResourceTier; value: number } | undefined;
-      for (const tier of SANDBOX_RESOURCE_TIERS) {
-        const value = limits[tier]?.[resource];
-        if (value === undefined) continue;
-        if (lower !== undefined && value < lower.value) {
-          context.addIssue({
-            code: 'custom',
-            path: [tier, resource],
-            message: `The ${SANDBOX_RESOURCE_TIER_LABELS[tier]} ${resource === 'cpus' ? 'CPU' : 'memory'} must be at least the ${SANDBOX_RESOURCE_TIER_LABELS[lower.tier]}.`,
-          });
-        }
-        lower = { tier, value };
-      }
+export const PolicySandboxResourceLimitsSchema =
+  SandboxResourceFieldsSchema.superRefine(checkTierOrder);
+
+/**
+ * Sandbox resource limits of a project: the policy shape, with the approval
+ * maximum minimum checked by the schema (projects never held an approval
+ * maximum before the tiers).
+ */
+export const SandboxResourceLimitsSchema = SandboxResourceFieldsSchema.superRefine(
+  (limits, context) => {
+    for (const { resource, message } of sandboxApprovalMaxRefusals(limits)) {
+      context.addIssue({ code: 'custom', path: ['approvalMax', resource], message });
     }
-  });
+    checkTierOrder(limits, context);
+  },
+);
 
 /** Limits that may be lowered by an organization or project. */
 export type SandboxResourceLimits = z.infer<typeof SandboxResourceLimitsSchema>;
@@ -123,7 +162,7 @@ export const OrganizationPolicySchema = z.strictObject({
   requireRestrictedEgress: z.boolean().optional(),
   requireHardenedSandbox: z.boolean().optional(),
   allowedExtraHosts: z.array(EgressRuleTextSchema).max(100).optional(),
-  sandboxResources: SandboxResourceLimitsSchema.optional(),
+  sandboxResources: PolicySandboxResourceLimitsSchema.optional(),
   sandboxConcurrency: SandboxConcurrencySchema.optional(),
   allowedImageRegistries: z.array(SandboxRegistrySchema).max(100).optional(),
   allowDockerfileBuilds: z.boolean().optional(),

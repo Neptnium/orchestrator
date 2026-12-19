@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   OrganizationPolicySchema,
+  sandboxApprovalMaxRefusals,
   ProjectSettingsSchema,
   type Me,
   type OrganizationPolicy,
@@ -91,7 +92,11 @@ export class OrganizationPoliciesService {
           'instance.policies.manage',
         );
         await lockPolicyScope(tx, null, false);
-        this.requireTiers(policy, 'instance', []);
+        const saved = await tx
+          .selectFrom('instance_policy_defaults')
+          .select('policy')
+          .executeTakeFirstOrThrow();
+        this.requireTiers(policy, 'instance', [], OrganizationPolicySchema.parse(saved.policy));
         await tx
           .updateTable('instance_policy_defaults')
           .set({ policy: JSON.stringify(policy) })
@@ -102,7 +107,17 @@ export class OrganizationPoliciesService {
         const actor = await organizationActor(tx, organizationId, user);
         requireAction(actor, 'organization.policies.manage');
         const instance = await this.layers(tx, null);
-        this.requireTiers(policy, 'organization', instance);
+        const stored = await tx
+          .selectFrom('organizations')
+          .select('policy')
+          .where('id', '=', organizationId)
+          .executeTakeFirstOrThrow();
+        this.requireTiers(
+          policy,
+          'organization',
+          instance,
+          OrganizationPolicySchema.parse(stored.policy),
+        );
         let replacement = policy;
         if (actor.role !== 'owner') {
           const saved = await tx
@@ -192,19 +207,26 @@ export class OrganizationPoliciesService {
    * @param policy - Policy being saved.
    * @param scope - Its scope.
    * @param inherited - Layers above it: none for the instance.
-   * @throws HttpException 400 naming each tier above its bound.
+   * @param saved - Stored policy: an unchanged migrated approval maximum stays accepted.
+   * @throws HttpException 400 naming each tier above its bound or approval maximum below the wake floor.
    */
   private requireTiers(
     policy: OrganizationPolicy,
     scope: 'instance' | 'organization',
     inherited: PolicyLayers,
+    saved: OrganizationPolicy,
   ): void {
     const { ceiling, inherited: tiers } = this.bounds(inherited);
     const bounds =
       scope === 'instance'
         ? { default: ceiling, autoApproveMax: ceiling, approvalMax: ceiling }
         : tiers;
-    const refusals = sandboxTierRefusals(policy.sandboxResources, scope, bounds);
+    const refusals = [
+      ...sandboxApprovalMaxRefusals(policy.sandboxResources, saved.sandboxResources).map(
+        ({ message }) => message,
+      ),
+      ...sandboxTierRefusals(policy.sandboxResources, scope, bounds),
+    ];
     if (refusals.length > 0) {
       throw apiError(400, refusals.join(' '), { code: 'sandbox_resource_tier_above_bound' });
     }
