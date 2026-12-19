@@ -165,13 +165,19 @@ export class FakeCdpBrowser {
     this.event('Page.navigatedWithinDocument', { frameId: page.targetId, url }, page.session);
   }
 
-  /** The page changes its title without navigating. */
-  pageRetitles(title: string): void {
+  /**
+   * The page changes its title without navigating.
+   *
+   * @param title - New title.
+   * @param announce - False to leave it unannounced, as Chromium sometimes
+   *   does: only the navigation history shows it.
+   */
+  pageRetitles(title: string, announce = true): void {
     const page = this.current;
     const entry = page.history[page.index];
     if (entry === undefined) return;
     entry.title = title;
-    this.event('Target.targetInfoChanged', { targetInfo: this.info(page) });
+    if (announce) this.event('Target.targetInfoChanged', { targetInfo: this.info(page) });
   }
 
   /** The page opens another page (a link in a new tab). */
