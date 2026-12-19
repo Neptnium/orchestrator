@@ -17,7 +17,7 @@ import type { Request } from 'express';
 import { apiError } from '../common/api-error.js';
 import { effectiveAccess } from '../teams/effective-access.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
-import { projectMembership, requireSessionWriteAccess } from './resource-membership.js';
+import { requireSessionWriteAccess } from './resource-membership.js';
 
 const messages: Record<OrganizationErrorCode, string> = {
   not_found: 'Resource not found',
@@ -113,6 +113,7 @@ export async function organizationActor(
  * @param db - Database or transaction.
  * @param projectId - Project in scope.
  * @param user - Account requesting project access.
+ * @param allowShareLink - Whether this operation accepts link-only project readers.
  * @returns The organization role and project creator flag.
  * @throws HttpException when the project is missing or hidden from the caller.
  */
@@ -120,23 +121,25 @@ export async function projectActor(
   db: DbOrTx,
   projectId: string,
   user: Pick<Me, 'id' | 'admin'>,
+  allowShareLink = false,
 ): Promise<AuthorizationActor> {
+  const access = effectiveAccess(user.id, { kind: 'project', alias: 'projects' });
   const row = await db
     .selectFrom('projects')
-    .innerJoin('organization_members as membership', (join) =>
+    .leftJoin('organization_members as membership', (join) =>
       join
         .onRef('membership.organization_id', '=', 'projects.organization_id')
         .on('membership.user_id', '=', user.id),
     )
-    .select(['membership.role', 'projects.owner_id'])
+    .select(['membership.role', 'projects.owner_id', access.read.as('memberAccess')])
     .where('projects.id', '=', resourceId(projectId))
-    .where(projectMembership(user.id))
+    .where(allowShareLink ? access.visibility : access.read)
     .executeTakeFirst();
   if (row === undefined) throw organizationError('not_found');
   return {
     instanceAdmin: user.admin === true,
-    role: row.role,
-    projectCreator: row.owner_id === user.id,
+    role: row.memberAccess ? row.role : 'viewer',
+    projectCreator: row.memberAccess && row.owner_id === user.id,
   };
 }
 
@@ -266,10 +269,21 @@ export class OrganizationAccess {
         return;
       }
       case 'project':
-        return this.checkProject(user, resourceId(id), action);
+        return this.checkProject(
+          user,
+          resourceId(id),
+          action,
+          rule.method === 'GET' &&
+            [
+              '/api/projects/:id',
+              '/api/projects/:id/avatar',
+              '/api/projects/:id/board',
+              '/api/projects/:id/share-links',
+            ].includes(rule.path),
+        );
       case 'project_scope':
         if (scope === 'none') return;
-        return this.checkProject(user, resourceId(scope), action);
+        return this.checkProject(user, resourceId(scope), action, true);
       case 'body_project': {
         const projectId = bodyField(req, 'projectId');
         if (projectId === undefined || projectId === null) return;
@@ -296,7 +310,13 @@ export class OrganizationAccess {
         )
           return;
         if (projectFilter !== undefined)
-          return this.checkProject(user, resourceId(projectFilter), action);
+          return this.checkProject(
+            user,
+            resourceId(projectFilter),
+            action,
+            rule.method === 'GET' &&
+              (rule.path === '/api/sessions' || rule.path === '/api/artifacts'),
+          );
         return this.checkOrganization(user, selectedOrganization(user, organization), action);
       }
       case 'session': {
@@ -309,9 +329,13 @@ export class OrganizationAccess {
           user,
           resourceId(id ?? sessionId),
           invitationMutation ||
-            (rule.method !== 'GET' && rule.path.startsWith('/api/sessions/:id/teams'))
+            (rule.method !== 'GET' &&
+              (rule.path.startsWith('/api/sessions/:id/teams') ||
+                rule.path.startsWith('/api/sessions/:id/share-links')))
             ? 'session.read'
             : action,
+          rule.method === 'POST' && rule.path === '/api/sessions/:id/prompts',
+          rule.method === 'GET' && action === 'session.read',
         );
         return;
       }
@@ -358,10 +382,16 @@ export class OrganizationAccess {
    * @param user - Authenticated caller.
    * @param projectId - Project in scope.
    * @param action - Action to authorize.
+   * @param allowShareLink - Whether this route accepts link-only project readers.
    * @throws HttpException if the project is missing or the action is refused.
    */
-  async checkProject(user: Me, projectId: string, action: AuthorizationAction): Promise<void> {
-    requireAction(await projectActor(this.db, projectId, user), action);
+  async checkProject(
+    user: Me,
+    projectId: string,
+    action: AuthorizationAction,
+    allowShareLink = false,
+  ): Promise<void> {
+    requireAction(await projectActor(this.db, projectId, user, allowShareLink), action);
   }
 
   /**
@@ -370,6 +400,8 @@ export class OrganizationAccess {
    * @param user - Authenticated caller.
    * @param sessionId - Session in scope.
    * @param action - Action to authorize.
+   * @param isPrompt - Whether this operation accepts a session Write link.
+   * @param allowLinkRead - Whether the read path accepts share links.
    * @returns The project and organization selectors for the authorized session.
    * @throws HttpException if the session is missing or the action is refused.
    */
@@ -377,6 +409,8 @@ export class OrganizationAccess {
     user: Me,
     sessionId: string,
     action: AuthorizationAction,
+    isPrompt = false,
+    allowLinkRead = action === 'session.read',
   ): Promise<{
     project_id: string | null;
     organization_id: string | null;
@@ -387,7 +421,8 @@ export class OrganizationAccess {
       action === 'session.approve_permission' ||
       action === 'session.browser.control' ||
       action === 'session.preview';
-    if (write) await requireSessionWriteAccess(this.db, resourceId(sessionId), user.id);
+    if (write) await requireSessionWriteAccess(this.db, resourceId(sessionId), user.id, isPrompt);
+    const access = effectiveAccess(user.id, { kind: 'session', alias: 'sessions' });
     const row = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
@@ -402,11 +437,15 @@ export class OrganizationAccess {
         'projects.organization_id',
         'session_membership.role',
       ])
-      .select(effectiveAccess(user.id, { kind: 'session', alias: 'sessions' }).read.as('can_read'))
+      .select([
+        (allowLinkRead || isPrompt ? access.visibility : access.read).as('can_read'),
+        access.read.as('member_access'),
+      ])
       .where('sessions.id', '=', resourceId(sessionId))
       .executeTakeFirst();
     if (row === undefined || !row.can_read) throw organizationError('not_found');
     if (!write && row.project_id !== null) {
+      if (action === 'session.read' && !row.member_access) return row;
       requireAction(
         {
           role: row.role,

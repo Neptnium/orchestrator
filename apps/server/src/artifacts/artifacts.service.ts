@@ -1,7 +1,7 @@
 import {
-  projectMembership,
+  projectVisibility,
   requireSessionWriteAccess,
-  sessionMembership,
+  sessionVisibility,
   sessionWriteAccess,
 } from '../organizations/resource-membership.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -275,13 +275,15 @@ export class ArtifactsService {
     let owned = this.owned(ownerId, organization);
     if (query.projectId === 'none') owned = owned.where('sessions.project_id', 'is', null);
     else if (query.projectId !== undefined) {
-      const project = await this.db
-        .selectFrom('projects')
-        .select('id')
-        .where('id', '=', query.projectId)
-        .where(projectMembership(ownerId))
-        .executeTakeFirst();
-      if (project === undefined) throw new NotFoundException('Project not found');
+      if (query.sessionId === undefined) {
+        const project = await this.db
+          .selectFrom('projects')
+          .select('id')
+          .where('id', '=', query.projectId)
+          .where(projectVisibility(ownerId))
+          .executeTakeFirst();
+        if (project === undefined) throw new NotFoundException('Project not found');
+      }
       owned = owned.where('sessions.project_id', '=', query.projectId);
     }
     if (query.sessionId !== undefined) {
@@ -289,7 +291,7 @@ export class ArtifactsService {
         .selectFrom('sessions')
         .select('id')
         .where('id', '=', query.sessionId)
-        .where(sessionMembership(ownerId))
+        .where(sessionVisibility(ownerId))
         .executeTakeFirst();
       if (session === undefined) throw new NotFoundException('Session not found');
       owned = owned.where('artifacts.session_id', '=', query.sessionId);
@@ -401,6 +403,6 @@ export class ArtifactsService {
     return this.db
       .selectFrom('artifacts')
       .innerJoin('sessions', 'sessions.id', 'artifacts.session_id')
-      .where(sessionMembership(ownerId, organizationId));
+      .where(sessionVisibility(ownerId, organizationId));
   }
 }

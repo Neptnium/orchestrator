@@ -19,6 +19,7 @@ through the socket proxy.
 |                          | `SetupService` (first-run setup token, first admin)                                                                                                                                         |
 | `src/sessions/`          | Sessions API, collaborator access, SSE stream, commands                                                                                                                                     |
 | `src/sessions/presence/` | Viewer heartbeats, presence refresh signals and shared composer leases                                                                                                                      |
+| `src/share-links/`       | Signed-in redemption and management of expiring project and session links                                                                                                                   |
 | `src/teams/`             | Organization teams, resource grants, effective access and removal impact                                                                                                                    |
 | `src/onboarding/`        | First-task readiness and per-user Home dismissal                                                                                                                                            |
 | `src/projects/`          | Projects API, board, project stream, default branch lookup                                                                                                                                  |

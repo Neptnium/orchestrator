@@ -21,6 +21,7 @@ import {
   AddProjectRepositorySchema,
   CreateProjectRequestSchema,
   IdSchema,
+  NO_PROJECT,
   OrganizationFilterQuerySchema,
   type Me,
   type Project,
@@ -41,7 +42,6 @@ import { projectChanges, repositoryAddress } from '../audit/project-changes.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { SandboxRegistryService } from '../sandbox/sandbox-registry.service.js';
-import { SessionsService } from '../sessions/sessions.service.js';
 import { ProjectStreamService } from './project-stream.service.js';
 import { ProjectsService } from './projects.service.js';
 
@@ -54,7 +54,6 @@ import { ProjectsService } from './projects.service.js';
 export class ProjectsController {
   constructor(
     @Inject(ProjectsService) private readonly projects: ProjectsService,
-    @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(ProjectStreamService) private readonly stream: ProjectStreamService,
     @Inject(StreamLimits) private readonly limits: StreamLimits,
     @Inject(AuditService) private readonly audit: AuditService,
@@ -496,7 +495,7 @@ export class ProjectsController {
     @Res() response: Response,
   ): Promise<void> {
     const parsed = parseInput(ProjectScopeSchema, scope);
-    await this.sessions.requireScope(user, parsed);
+    if (parsed !== NO_PROJECT) await this.projects.requireVisible(user, parsed);
     await this.limits.admitSse(request, response, user.id);
     await this.stream.serve(request, response, user, parsed);
   }

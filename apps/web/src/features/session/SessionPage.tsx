@@ -534,6 +534,7 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
                     }
                     sessionId={sessionId}
                     session={session}
+                    promptOnly={session?.canPrompt === true && session.canWrite === false}
                     status={controlStatus}
                     events={events}
                     replayThrough={replayThrough}

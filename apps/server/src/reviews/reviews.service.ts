@@ -1,6 +1,7 @@
 import {
   requireSessionWriteAccess,
   sessionMembership,
+  sessionVisibility,
 } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -157,7 +158,7 @@ export class ReviewsService {
           .selectFrom('sessions')
           .selectAll()
           .where('id', '=', sessionId)
-          .where(sessionMembership(actor.id))
+          .where(sessionVisibility(actor.id))
           .executeTakeFirst();
         if (session === undefined) return null;
         const runs = await tx
@@ -174,7 +175,7 @@ export class ReviewsService {
                 .selectFrom('sessions')
                 .select('driver')
                 .where('id', '=', session.parent_session_id)
-                .where(sessionMembership(actor.id))
+                .where(sessionVisibility(actor.id))
                 .executeTakeFirst()
             : session;
         const reviewer = await this.reviewerAgent(tx, session.project_id, worker ?? session);

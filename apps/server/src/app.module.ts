@@ -1,3 +1,4 @@
+import { ShareLinksController } from './share-links/share-links.controller.js';
 import { AllowedHosts } from './common/allowed-hosts.js';
 import { StreamLimits } from './streams/stream-limits.service.js';
 import {
@@ -246,6 +247,7 @@ export class AppModule {
         SetupController,
         OrganizationsController,
         TeamsController,
+        ShareLinksController,
         OrganizationPoliciesController,
         DataLifecycleController,
         InvitationsController,

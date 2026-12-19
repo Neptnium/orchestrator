@@ -96,3 +96,4 @@ export * from './onboarding.js';
 export * from './artifact-comments.js';
 export * from './presence.js';
 export * from './review-threads.js';
+export * from './share-links.js';

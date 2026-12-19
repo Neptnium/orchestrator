@@ -8353,3 +8353,39 @@ retention remove the associated threads and comments.
 
 Account and organization exports include the caller’s own surviving comments
 on readable artifact versions in scope.
+
+## Expiring share links
+
+A share link targets an ordinary project session or a project. Session
+links have `watch` or `write` access. Project links have `watch` access.
+An `organization` or `instance` audience requires authentication. The
+organization audience also requires current membership in the target
+project's organization.
+
+- `GET /api/{sessions|projects}/:id/share-links` returns the viewer's link
+  provenance and management permissions. Managers also see active links and
+  redemption counts.
+- `POST /api/{sessions|projects}/:id/share-links` takes `{ role, scope,
+expiresInHours? }`. Omit the lifetime or send `null` for no expiry. The
+  response includes the token once. The browser link carries it in the
+  fragment, `/share#<token>`.
+- `DELETE /api/{sessions|projects}/:id/share-links/:shareLinkId` revokes the
+  link and returns 204.
+- `POST /api/share-links/redeem` takes `{ token }` and returns
+  `{ kind, resourceId }`. Unavailable links all return the same 404. The
+  per-account quota is ten attempts per minute, backed by the same Postgres
+  limiter as sign-in.
+
+A session Write link lets redeemers send prompts to the target session under
+their own identity. Session summaries, details, and stream snapshots expose
+`canPrompt` for sending a new prompt. `canWrite` continues to describe
+write access from membership, including existing session invitations and
+team grants. Project links let redeemers view the project and watch
+its ordinary sessions. Session creation, handoffs, project settings and
+orchestrator conversations require independent access. Expiry and
+revocation remove the grant on the next access check, including the
+authorization checks on open streams.
+
+The server stores the token digest and each redeemer's first and last use.
+Audit rows record the actor, resource and link id for creation, redemption
+and revocation.

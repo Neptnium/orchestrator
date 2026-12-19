@@ -1,3 +1,4 @@
+import { ShareLinkSubjectSchema } from './share-links.js';
 import { ResourceTeamGrantSchema } from './teams.js';
 import { ResourceRequestSchema, SandboxComputeLimitsSchema } from './resource-requests.js';
 import { z } from 'zod';
@@ -326,8 +327,10 @@ export const SessionSummarySchema = z.object({
   id: IdSchema,
   /** Owner of the session, absent from older servers. */
   ownerId: IdSchema.optional(),
-  /** Whether the authenticated viewer can drive this session. */
+  /** Whether the authenticated viewer has member write access to this session. */
   canWrite: z.boolean().optional(),
+  /** Whether the viewer may send a new prompt, including through a session Write link. */
+  canPrompt: z.boolean().optional(),
   /** Reason the authenticated viewer cannot currently drive the session. */
   writeDeniedReason: SessionWriteDeniedReasonSchema.optional(),
   accountId: IdSchema.nullable().optional(),
@@ -399,6 +402,8 @@ export const SessionPeopleSchema = z.object({
   teams: z.array(ResourceTeamGrantSchema).optional(),
   readAccess: z.array(z.enum(SESSION_SCOPED_READ_ACTIONS)).optional(),
   canManage: z.boolean(),
+  linkMembers: z.array(ShareLinkSubjectSchema).optional(),
+  linkOnly: z.boolean().optional(),
 });
 
 /** People and invitation privileges visible to a session reader. */

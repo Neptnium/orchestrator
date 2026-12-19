@@ -67,6 +67,7 @@ export class ProjectStreamService {
           user,
           scope,
           routeAction('/api/projects/:scope/stream'),
+          true,
         );
       return true;
     };

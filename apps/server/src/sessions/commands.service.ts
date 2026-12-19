@@ -154,6 +154,7 @@ export class CommandsService {
    * @param sandboxId - Sandbox whose runner receives the command.
    * @param body - Command without id.
    * @param permissionRequestSeq - Event seq for a permission answer.
+   * @param allowLinkWrite - Whether this user prompt accepts a session Write link.
    * @returns The stored command, with its new id.
    */
   async enqueue(
@@ -161,10 +162,11 @@ export class CommandsService {
     sandboxId: string,
     body: NewRunnerCommand,
     permissionRequestSeq?: number,
+    allowLinkWrite = false,
   ): Promise<RunnerCommand> {
     if (body.kind === 'session.prompt') {
       const admit = async (tx: Tx) => {
-        const result = await this.tryEnqueuePrompt(tx, sandboxId, body);
+        const result = await this.tryEnqueuePrompt(tx, sandboxId, body, undefined, allowLinkWrite);
         if (!('commandId' in result)) throw budgetRefusalError(result);
         return result;
       };
@@ -181,6 +183,7 @@ export class CommandsService {
    * @param sandboxId - Sandbox whose runner receives the prompt.
    * @param body - Prompt without its command id.
    * @param retry - Recovery metadata, set only while holding the exclusive session lock.
+   * @param allowLinkWrite - Whether this user prompt accepts a session Write link.
    * @returns The queued command or the budget refusal. Database failures propagate.
    */
   async tryEnqueuePrompt(
@@ -188,6 +191,7 @@ export class CommandsService {
     sandboxId: string,
     body: Extract<NewRunnerCommand, { kind: 'session.prompt' }>,
     retry?: { commandId: string; turnId: string; originalAuthorId: string | null },
+    allowLinkWrite = false,
   ): Promise<RunnerCommand | BudgetRefusal> {
     // Handoff takes FOR UPDATE. Prompt producers can share the row lock,
     // including orchestrator tool calls that already hold a share lock.
@@ -198,7 +202,7 @@ export class CommandsService {
       .forShare()
       .executeTakeFirst();
     if (body.authorId !== undefined)
-      await requireSessionWriteAccess(tx, body.sessionId, body.authorId);
+      await requireSessionWriteAccess(tx, body.sessionId, body.authorId, allowLinkWrite);
     if (await this.isContinuing(tx, body.sessionId))
       throw new ConflictException('This session is continuing in a new session');
     if (await openHandoff(tx, body.sessionId))
