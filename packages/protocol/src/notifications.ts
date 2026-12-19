@@ -180,14 +180,18 @@ export type NotificationSubject =
     }
   | { type: 'resource_requested'; cpus: number; memoryBytes: number }
   | {
-      /** A monthly usage budget reached its warning threshold. */
+      /** A daily or monthly usage limit reached its warning threshold. */
       type: 'budget_threshold';
-      /** Organization, project or member budget. */
-      scope: 'organization' | 'project' | 'member';
-      /** The monthly period in UTC. */
+      /** Organization, project, member or agent account limit. */
+      scope: 'organization' | 'project' | 'member' | 'agent_account';
+      /** The monthly period in UTC (the month of the day, for a daily limit). */
       month: string;
       /** Configured warning threshold. */
       percent: number;
+      /** `day` for a daily limit; absent for a monthly one. */
+      window?: 'day';
+      /** The UTC day of a daily limit, `YYYY-MM-DD`. */
+      day?: string;
     };
 
 /**
@@ -243,10 +247,15 @@ export function notificationText(subject: NotificationSubject): {
         `The session requested ${String(subject.cpus)} CPU cores and ${String(subject.memoryBytes)} bytes of memory.`,
       );
     case 'budget_threshold':
-      return text(
-        'Monthly usage budget warning',
-        `The ${subject.scope} budget reached ${String(subject.percent)}% for ${subject.month} (UTC).`,
-      );
+      return subject.window === 'day'
+        ? text(
+            'Daily usage limit warning',
+            `The ${subject.scope.replace('_', ' ')} daily limit reached ${String(subject.percent)}% for ${subject.day ?? subject.month} (UTC).`,
+          )
+        : text(
+            'Monthly usage budget warning',
+            `The ${subject.scope.replace('_', ' ')} budget reached ${String(subject.percent)}% for ${subject.month} (UTC).`,
+          );
     case 'pr_opened':
       return text(
         `PR #${String(subject.pullRequestNumber)} opened`,

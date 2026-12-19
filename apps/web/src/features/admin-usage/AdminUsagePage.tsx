@@ -77,6 +77,11 @@ export interface AdminUsagePageProps {
   organizationId: string;
   /** Whether the viewer may edit limits (`budgets.manage`). */
   mayManage: boolean;
+  /**
+   * Member to filter on when the page opens (`?member=`); dropped once the
+   * report shows it is not a member of the organization.
+   */
+  initialMemberId?: string;
 }
 
 /**
@@ -87,8 +92,18 @@ export interface AdminUsagePageProps {
  * @param props - Organization and the viewer's permission to edit limits.
  * @returns The page body, inside the settings layout.
  */
-export function AdminUsagePage({ organizationId, mayManage }: AdminUsagePageProps) {
-  const [state, setState] = useState<UsageViewState>(initialUsageView);
+export function AdminUsagePage({
+  organizationId,
+  mayManage,
+  initialMemberId,
+}: AdminUsagePageProps) {
+  const [state, setState] = useState<UsageViewState>(() => {
+    const initial = initialUsageView();
+    return initialMemberId === undefined
+      ? initial
+      : { ...initial, filters: { memberId: initialMemberId } };
+  });
+  const [memberChecked, setMemberChecked] = useState(initialMemberId === undefined);
   const [metric, setMetric] = useState<'tokens' | 'usd'>('tokens');
   const [sort, setSort] = useSort();
   const [editing, setEditing] = useState<BudgetTarget | null>(null);
@@ -109,6 +124,26 @@ export function AdminUsagePage({ organizationId, mayManage }: AdminUsagePageProp
     placeholderData: keepPreviousData,
   });
   const insights = query.data;
+  // An unknown `?member=` id is ignored: drop the filter once the members are known.
+  if (!memberChecked && insights !== undefined) {
+    setMemberChecked(true);
+    const known = insights.targets.some(
+      ({ scope, id }) => scope === 'member' && id === initialMemberId,
+    );
+    if (!known && state.filters.memberId === initialMemberId) {
+      const { memberId: _unknown, ...filters } = state.filters;
+      setState({ ...state, filters });
+    }
+  }
+  const memberNames = useMemo(
+    () =>
+      Object.fromEntries(
+        (insights?.targets ?? [])
+          .filter(({ scope }) => scope === 'member')
+          .map(({ id, label }) => [id, label]),
+      ),
+    [insights],
+  );
   const update = (patch: Partial<UsageViewState>) => {
     setState((current) => ({ ...current, ...patch }));
   };
@@ -135,7 +170,12 @@ export function AdminUsagePage({ organizationId, mayManage }: AdminUsagePageProp
       <Filters
         insights={insights}
         filters={state.filters}
-        names={drillNames}
+        names={{
+          ...(state.filters.memberId === undefined
+            ? {}
+            : { memberId: memberNames[state.filters.memberId] }),
+          ...drillNames,
+        }}
         onFilter={setFilter}
       />
       {query.isError && (

@@ -64,6 +64,22 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         and project_id is null and member_id is null)
     );
 
+  `.execute(db);
+  await backfillUsageFacts(db);
+}
+
+/**
+ * Fills `usage_facts` from the retained turns and gateway requests.
+ *
+ * @remarks
+ * One `INSERT ... SELECT`: it only reads `session_events` (append-only),
+ * sessions, projects and `usage_model_requests`, so it takes no lock that
+ * blocks their writers. Exported for the volume test.
+ *
+ * @param db - Migration connection.
+ */
+export async function backfillUsageFacts(db: Kysely<unknown>): Promise<void> {
+  await sql`
     insert into usage_facts (bucket, source, organization_id, project_id, user_id, session_id, account_id,
       driver, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
       turns, requests, last_at)
@@ -84,15 +100,20 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       join sessions s on s.id = e.session_id
       join projects p on p.id = s.project_id
       left join agent_account_turn_usage t on t.session_id = e.session_id and t.seq = e.seq
+      -- Migration 0049's rule, with the request looked up first: sessions
+      -- without a metered gateway request never scan their earlier events.
       cross join lateral (
         select coalesce(e.payload->>'usageSource' = 'gateway', exists (
-          select 1 from session_events started
-          join usage_model_requests r on r.session_id = started.session_id
-            and r.started_at >= started.created_at and r.started_at <= e.created_at
+          select 1 from usage_model_requests r
+          where r.session_id = e.session_id and r.started_at <= e.created_at
             and coalesce(r.input_tokens, r.output_tokens, r.cache_read_input_tokens,
                          r.cache_creation_input_tokens) is not null
-          where started.session_id = e.session_id and started.type = 'turn.started'
-            and started.seq < e.seq and started.payload->>'turnId' = e.payload->>'turnId'
+            and exists (
+              select 1 from session_events started
+              where started.session_id = e.session_id and started.type = 'turn.started'
+                and started.seq < e.seq and started.payload->>'turnId' = e.payload->>'turnId'
+                and r.started_at >= started.created_at
+            )
         )) as metered
       ) gateway
       where e.type = 'turn.completed' and p.organization_id is not null

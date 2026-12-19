@@ -13,6 +13,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { backfillUsageFacts } from '../src/db/migrations/0999-usage-limits.js';
 import { recordModelRequest } from '../src/usage/usage-model-requests.js';
 import {
   attach,
@@ -336,9 +337,11 @@ it('warns, refuses and resets on an agent account limit at admission', async () 
     `The agent account "Shared key" daily token limit (1,000) has been reached. It resets at ${tomorrow} 00:00 UTC.`,
   );
   expect((await status()).limits[0]).toMatchObject({ exceeded: true });
-  expect([403, 404]).toContain(
-    (await test.other.request('GET', usageLimitStatusPath(session.id))).status,
+  // Another member who can read the session sees the limits that bill its next turn.
+  const other = UsageLimitStatusSchema.parse(
+    await test.other.json('GET', usageLimitStatusPath(session.id)),
   );
+  expect(other.limits[0]).toMatchObject({ scope: 'agent_account', exceeded: true });
 
   // The next UTC day starts a new window.
   await sql`update usage_facts set bucket = bucket - interval '1 day'
@@ -392,4 +395,56 @@ it('reads 100k turns of usage in under a second through the bucket index', async
       and bucket >= now() - interval '1 day' and bucket < now()
   `.execute(test.db);
   expect(plan.rows.map((row) => row['QUERY PLAN']).join('\n')).toMatch(/usage_facts_key/);
+});
+
+it('backfills 100k turns from the retained events in one statement', async () => {
+  const sessions = await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      const project = await createProject(test.api, { organizationId: organization });
+      return createSession(test.api, { projectId: project.id });
+    }),
+  );
+  const ids = sessions.map(({ id }) => id);
+  // 100k turns over 4 sessions, half from older runners without a usage source.
+  await sql`
+    insert into session_events (session_id, seq, type, payload, created_at)
+    select (${sql.val(ids)}::uuid[])[1 + n % 4], 1000 + n * 2 + k,
+      case k when 0 then 'turn.started' else 'turn.completed' end,
+      case k when 0 then jsonb_build_object('turnId', 't' || n)
+        else jsonb_build_object('turnId', 't' || n, 'stopReason', 'end_turn',
+          'usage', jsonb_build_object('inputTokens', 100, 'outputTokens', 10))
+          || case when n % 2 = 0 then '{"usageSource":"driver"}'::jsonb else '{}'::jsonb end
+      end,
+      now() - (n || ' seconds')::interval
+    from generate_series(1, 100000) n cross join generate_series(0, 1) k
+  `.execute(test.db);
+  await recordModelRequest(test.db, {
+    userId: owner.id,
+    sessionId: ids[0] ?? '',
+    accountId: null,
+    api: 'anthropic',
+    operation: 'messages',
+    model: 'model-a',
+    status: 200,
+    outcome: 'completed',
+    inputTokens: 5,
+    outputTokens: 5,
+    cacheReadInputTokens: null,
+    cacheCreationInputTokens: null,
+    startedAt: new Date(),
+    finishedAt: new Date(),
+  });
+  await sql`delete from usage_facts`.execute(test.db);
+  await sql`analyze`.execute(test.db);
+  const started = performance.now();
+  await backfillUsageFacts(test.db as never);
+  const elapsed = performance.now() - started;
+  const { rows } = await sql<{ turns: string; requests: string; input: string }>`
+    select sum(turns)::text as turns, sum(requests)::text as requests,
+      sum(input_tokens)::text as input
+    from usage_facts where organization_id = ${organization}
+  `.execute(test.db);
+  expect(rows[0]).toEqual({ turns: '100000', requests: '1', input: '10000005' });
+  console.info(`backfill of 100k turns: ${elapsed.toFixed(0)} ms`);
+  expect(elapsed).toBeLessThan(30_000);
 });

@@ -24,11 +24,12 @@ const alex = usageMembers[1];
 async function renderUsage(
   role: 'owner' | 'admin' | 'member' = 'admin',
   mock: Parameters<typeof renderApp>[0]['mock'] = {},
+  search = '',
 ) {
   const queries: URLSearchParams[] = [];
   const updates: MockRequest[] = [];
   const app = await renderApp({
-    route: BUDGETS_SETTINGS_PAGE_PATH,
+    route: `${BUDGETS_SETTINGS_PAGE_PATH}${search}`,
     mock: { organizationAccount: organizationAccount(role), ...mock },
     respond: (request: MockRequest) => {
       if (request.pathname === path) queries.push(request.searchParams);
@@ -90,6 +91,28 @@ describe('organization usage page', () => {
     expect(tab('Projects').getAttribute('aria-selected')).toBe('true');
     click(button('Clear filters'));
     await waitFor(() => last()?.get('memberId') === null);
+  });
+
+  it('pre-selects the member of ?member= and ignores unknown or malformed ids', async () => {
+    const { queries } = await renderUsage('admin', {}, `?member=${alex.id}`);
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    expect(queries[0]?.get('memberId')).toBe(alex.id);
+    const member = Array.from(document.querySelectorAll('label'))
+      .find((label) => label.querySelector('span')?.textContent === 'Member')
+      ?.querySelector('select');
+    expect(member?.value).toBe(alex.id);
+    cleanup();
+
+    const unknown = '00000001-0000-4000-8000-0000000000ff';
+    const other = await renderUsage('admin', {}, `?member=${unknown}`);
+    await waitFor(() => other.last()?.get('memberId') === null);
+    expect(other.queries[0]?.get('memberId')).toBe(unknown);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    cleanup();
+
+    const malformed = await renderUsage('admin', {}, '?member=not-an-id');
+    await waitFor(() => document.querySelector('#usage-breakdown-table table'));
+    expect(malformed.queries.every((query) => query.get('memberId') === null)).toBe(true);
   });
 
   it('sorts a table by a column', async () => {

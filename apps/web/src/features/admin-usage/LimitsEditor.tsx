@@ -130,6 +130,14 @@ export function LimitsEditor({
           {windows.monthUsd === null ? '' : ` · ${formatUsd(windows.monthUsd)}`}
         </p>
       )}
+      {target.scope !== 'agent_account' && (
+        <p className="m-0 text-secondary text-ink-2">
+          {formatCount(target.activeSessions)} active{' '}
+          {target.activeSessions === 1 ? 'session' : 'sessions'} ·{' '}
+          {formatCount(target.activeSandboxes)} active{' '}
+          {target.activeSandboxes === 1 ? 'sandbox' : 'sandboxes'}
+        </p>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         {shown.map(({ name, label, ...input }) => (
           <TextField

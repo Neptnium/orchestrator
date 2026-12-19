@@ -202,6 +202,7 @@ import { BudgetRollups } from './budgets/budget-rollups.service.js';
 import { BudgetsController } from './budgets/budgets.controller.js';
 import { BudgetsService } from './budgets/budgets.service.js';
 import { TurnAdmissionController } from './budgets/turn-admission.controller.js';
+import { UsageLimitStatusController } from './budgets/usage-limit-status.controller.js';
 import { UsageController } from './usage/usage.controller.js';
 
 /** Everything the application module needs from its creator. */
@@ -281,6 +282,7 @@ export class AppModule {
         UsageController,
         BudgetsController,
         TurnAdmissionController,
+        UsageLimitStatusController,
         NotificationsController,
         ChatNotificationsController,
         SlackInteractionsController,

@@ -47,7 +47,7 @@ export function UsageLimitBanner({ sessionId }: { sessionId: string }) {
       role="status"
       data-usage-limit-banner
       className={cx(
-        'm-0 flex items-start gap-2 rounded-control border px-3 py-2 text-secondary',
+        'm-0 mb-2 flex items-start gap-2 rounded-control border px-3 py-2 text-secondary',
         limit.exceeded ? 'border-red/40 text-red' : 'border-orange/40 text-orange',
       )}
     >

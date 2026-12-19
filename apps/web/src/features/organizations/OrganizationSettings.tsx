@@ -72,7 +72,8 @@ export function OrganizationSettings({
     provisioning: 'Sync users and groups from your identity provider over SCIM 2.0.',
     secrets:
       'Shared variables for new sessions across the organization’s projects. Project variables take precedence.',
-    usage: 'View organization consumption and set monthly budgets and concurrent resource quotas.',
+    usage:
+      'See usage per member, agent account, project and model, and set daily and monthly limits.',
   }[section];
 
   return (
