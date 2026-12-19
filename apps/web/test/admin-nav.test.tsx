@@ -43,8 +43,14 @@ describe('visibility', () => {
   it('lists the organization pages to an organization admin, reference first', async () => {
     await renderApp({ route: '/', mock: { organizationAccount: organizationAccount('owner') } });
     const entries = adminEntries();
-    expect(entries.slice(0, 4)).toEqual(['Policies', 'Members', 'Audit log', 'Usage and budgets']);
-    expect(entries).toContain('Organization');
+    expect(entries.slice(0, 5)).toEqual([
+      'Policies',
+      'Sandboxes',
+      'Members',
+      'Audit log',
+      'Usage and budgets',
+    ]);
+    expect(entries).toContain('Overview');
     expect(entries).toContain('Secrets');
     expect(entries).toContain('Provisioning');
     expect(entries).not.toContain('Source control');
@@ -57,7 +63,13 @@ describe('visibility', () => {
       mock: { organizationAccount: organizationAccount('owner', true) },
     });
     const entries = adminEntries();
-    expect(entries.slice(0, 4)).toEqual(['Policies', 'Members', 'Audit log', 'Usage and budgets']);
+    expect(entries.slice(0, 5)).toEqual([
+      'Policies',
+      'Sandboxes',
+      'Members',
+      'Audit log',
+      'Usage and budgets',
+    ]);
     expect(entries).toEqual(
       expect.arrayContaining(['Source control', 'Single sign-on', 'Policy defaults']),
     );
@@ -86,7 +98,7 @@ describe('toAdminSections', () => {
       ['Policies', false],
       ['Sandboxes', false],
       ['Members', false],
-      ['Organization', true],
+      ['Overview', true],
       ['Secrets', false],
       ['New page', false],
     ]);
@@ -104,7 +116,7 @@ describe('admin pages', () => {
     expect(heading()).toBe('AdminMembers');
     expect(named(`${MAIN} a`, 'Members')?.getAttribute('aria-current')).toBe('page');
     // The overview is a parent path: it is highlighted only on its own page.
-    expect(named(`${MAIN} a`, 'Organization')?.getAttribute('aria-current')).toBeNull();
+    expect(named(`${MAIN} a`, 'Overview')?.getAttribute('aria-current')).toBeNull();
 
     router.history.back();
     await waitFor(() => router.state.location.pathname === '/');

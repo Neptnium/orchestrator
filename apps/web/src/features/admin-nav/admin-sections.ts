@@ -8,9 +8,6 @@ import { type SettingsSection, useSettingsSections } from '../instance-settings/
  */
 const REFERENCE_ORDER = ['policies', 'sandboxes', 'members', 'audit', 'usage', 'budgets'] as const;
 
-/** The organization settings overview, which the Admin group names after what it shows. */
-const OVERVIEW_PATH = '/settings/organization';
-
 /** An entry of the Admin group: a settings section that manages the organization or instance. */
 export interface AdminSection extends SettingsSection {
   /**
@@ -36,9 +33,9 @@ function rank(section: SettingsSection): number {
  * Orders the organization and instance settings sections for the Admin group.
  *
  * @remarks
- * Pure, so tests can feed it any section list. Sections keep their path, icon
- * and access rules; only the order (reference first, then settings order) and
- * the overview's label change.
+ * Pure, so tests can feed it any section list. Sections keep their path,
+ * label, icon and access rules; only the order changes (reference first, then
+ * settings order).
  *
  * @param sections - The `organization` list of {@link useSettingsSections}, already filtered by access.
  * @returns The Admin group's entries.
@@ -49,7 +46,6 @@ export function toAdminSections(sections: readonly SettingsSection[]): AdminSect
     .sort((a, b) => rank(a.section) - rank(b.section) || a.index - b.index)
     .map(({ section }) => ({
       ...section,
-      label: section.path === OVERVIEW_PATH ? 'Organization' : section.label,
       exact: sections.some((other) => other.path.startsWith(`${section.path}/`)),
     }));
 }
