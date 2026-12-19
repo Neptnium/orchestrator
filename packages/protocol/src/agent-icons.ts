@@ -1,47 +1,51 @@
 /**
- * A monochrome SVG glyph, shared by the runner's driver catalog and the web UI.
+ * A neutral glyph drawn in the surrounding text colour.
+ *
+ * @remarks
+ * Only the fake driver uses one: it is not a product, so it has no brand mark.
  */
-export interface AgentIcon {
-  /** View box of the original artwork. */
+export interface AgentGlyphIcon {
+  /** Discriminant of {@link AgentIcon}. */
+  readonly kind: 'glyph';
+  /** View box of the artwork. */
   readonly viewBox: string;
-  /** Filled SVG paths, rendered in the surrounding text color. */
+  /** Filled SVG paths, rendered in `currentColor`. */
   readonly paths: readonly string[];
 }
 
-/** Provider glyphs adapted from the upstream SVGs listed in NOTICE. */
+/**
+ * A provider's brand mark, shown in its own colours.
+ *
+ * @remarks
+ * `file` names an SVG of the web app's `src/assets/agents/` directory, copied
+ * unchanged from agent-orchestrator (see NOTICE). A single file reads on both
+ * themes; a `{ light, dark }` pair is used where upstream ships one mark per
+ * background, and the active theme picks it, as upstream's `AgentAvatar` does.
+ * The files stay separate image documents, so the gradient ids inside them
+ * never collide when one mark appears twice on a page.
+ */
+export interface AgentMarkIcon {
+  /** Discriminant of {@link AgentIcon}. */
+  readonly kind: 'mark';
+  /** Asset file name, or one file per theme background. */
+  readonly file: string | { readonly light: string; readonly dark: string };
+}
+
+/** Icon of an agent driver: its brand mark, or the fake driver's neutral glyph. */
+export type AgentIcon = AgentGlyphIcon | AgentMarkIcon;
+
+/** Icon of each provider; the marks are agent-orchestrator's files listed in NOTICE. */
 export const AGENT_ICONS = {
   fake: {
+    kind: 'glyph',
     viewBox: '0 0 24 24',
     paths: [
       'M8 3h8v2h-1v4l5 9.5A2.4 2.4 0 0 1 17.9 22H6.1A2.4 2.4 0 0 1 4 18.5L9 9V5H8zm3 2v4.5L8.7 14h6.6L13 9.5V5z',
     ],
   },
-  claudeCode: {
-    viewBox: '0 0 24 24',
-    paths: [
-      'M21 10.95h3v3.1h-3v3.03h-1.49V20H18v-2.92h-1.49V20H15v-2.92H9V20H7.49v-2.92H6V20H4.49v-2.92H3v-3.03H0v-3.1h3V5h18zm-15 0h1.49V8.1H6zm10.51 0H18V8.1h-1.49z',
-    ],
-  },
-  codex: {
-    viewBox: '0 0 250 250',
-    paths: [
-      'M84.3 5.1Q88 3.6 92 2.5q3.9-1 7.9-1.6 4-.5 8.1-.6 4 0 8 .5 20.7 2.4 37.1 17.7.1.1.4.3h.6q5.2-1.4 10.7-1.9 5.4-.4 10.7.1 5.5.4 10.7 1.9 5.2 1.3 10.1 3.6l.6.4 1.6.8q5.2 2.5 9.7 6.1 4.7 3.4 8.6 7.7 3.8 4.3 6.9 9.2 3 4.8 5.2 10.2 4.3 10.5 4.3 22.1.2 2.1 0 4.2l-.2 4.3q-.3 2.1-.7 4.3-.4 2.1-.9 4.1v.9q0 .1.1.4l.3.3q12.3 12.6 16.3 30 6 29.7-12.2 53.5l-1.9 2.2q-3 3.5-6.5 6.4-3.4 3.1-7.3 5.5-3.8 2.4-8.1 4.2-4.1 1.9-8.5 3.2-.3 0-.4.2-.3 0-.4.1t-.3.4q0 .1-.1.3c-2.7 7.7-5.3 14.2-10.2 20.7-12.5 16.5-30.8 25.5-51.5 25.5q-24.6-.1-43.6-18.1l-.4-.2q-.2-.1-.4-.1h-.7c-5.4 1.7-10.9 1.9-16.7 1.9q-3.5 0-7-.5-3.4-.4-6.9-1.2-3.3-.8-6.6-2t-6.4-2.8q-3.3-1.6-6.4-3.6-3-2-5.8-4.3-3-2.3-5.5-5-2.5-2.6-4.6-5.6c-2.2-2.7-4.3-5.4-5.8-8.5l-1.6-3.2q-.6-1.7-1.3-3.3-.7-1.7-1.2-3.4-.5-1.6-1-3.4-1.1-4-1.6-7.9-.6-4-.6-8t.6-8q.4-4 1.4-8v-.2q.2-.2.2-.3t-.2-.1v-.3q0-.1-.1-.1v-.2l-.1-.1q-2.4-2.5-4.6-5.2-2.1-2.7-4-5.4-1.7-3-3.2-6-1.5-3.1-2.6-6.3-.8-2-1.3-4.1-.7-2-1.1-4-.4-2.1-.7-4.2l-.4-4.3q-.2-2.8-.1-5.6 0-2.8.3-5.4.1-2.8.6-5.6.4-2.8 1.1-5.5 7-23.1 26.9-36.3 4.3-2.9 8.2-4.5 4.5-1.9 9-3.2.2 0 .3-.1.1-.2.3-.3.1 0 .1-.3.1-.1.1-.2 1-3.1 2.2-6 1-2.9 2.5-5.7 1.5-3 3.2-5.6 1.7-2.7 3.7-5.1 2.5-3.2 5.3-5.9 3-2.8 6.1-5.4 3.2-2.4 6.8-4.4 3.5-2 7.2-3.5m48.3 146.4c-2.3.1-4.4 1-6 2.8a8.7 8.7 0 0 0-2.4 5.9c0 2.3.9 4.4 2.4 6.2 1.6 1.6 3.7 2.5 6 2.6H183c2.4.1 4.8-.6 6.5-2.4 1.7-1.6 2.8-4 2.8-6.4s-1.1-4.7-2.8-6.3a8 8 0 0 0-6.5-2.4zM75.9 86.6c-1.2-1.9-3-3.4-5.3-3.9a8.7 8.7 0 0 0-6.5.9c-2 1.1-3.5 3-4.1 5.2-.7 2.2-.4 4.6.6 6.5l17.7 30.9-17.5 29.5c-1.2 2-1.6 4.5-1.1 6.8.7 2.3 2.1 4.1 4.1 5.3s4.4 1.6 6.7.9c2.2-.5 4.2-1.9 5.4-3.9L96 130.7q.7-.9.9-2.1.3-1.1.3-2.3t-.3-2.2q-.2-1.2-.8-2.2z',
-    ],
-  },
-  gemini: {
-    viewBox: '0 0 24 24',
-    paths: [
-      'M20.62 10.84a14 14 0 0 1-4.45-3 14 14 0 0 1-3.68-6.46.5.5 0 0 0-.98 0 14 14 0 0 1-3.68 6.45 14 14 0 0 1-4.45 3q-.97.43-2 .68a.5.5 0 0 0 0 .98q1.03.26 2 .68a14 14 0 0 1 4.45 3 14 14 0 0 1 3.68 6.45.5.5 0 0 0 .98 0q.26-1.03.67-2a14 14 0 0 1 3-4.45 14 14 0 0 1 6.46-3.68.5.5 0 0 0 0-.98 13 13 0 0 1-2-.67',
-    ],
-  },
-  opencode: {
-    viewBox: '-30 0 300 300',
-    paths: ['M180 60H60v180h120zm60 240H0V0h240z'],
-  },
-  aider: {
-    viewBox: '44.5 34.7 362 362',
-    paths: [
-      'M270.5 36.2c2 2 2.8 12.1 3 39.8l.2 30.5 21.6.5c11.8.3 21.8.8 22.2 1.2.3.3 1 4.6 1.5 9.5.5 4.8 1.6 12.6 2.5 17.2 1.7 8.6 1.7 8.1-1.7 23.3-1.4 6.7-1.3 36.5.2 43.8 2.1 10 2.2 15.9.5 24.7-2.4 12.2-2.4 36.3.1 45.8 2.3 8.8 2.3 21.3.1 33-.9 4.9-1.7 10.9-1.7 13.2v4.3h20.3c11.1 0 20.8.4 21.6.9 1 .6 1.8 5.1 2.7 14.8.8 7.6 1.6 15.2 2 16.8.7 3.9-2.3 36.1-3.7 38.7-1 1.8-2.1 1.9-21.4 1.6-13.5-.2-20.8-.7-21.5-1.4-2.2-2.2-3.3-30.1-2.1-50.1.6-10.2.8-18.9.5-19.4-.8-1.3-41.7-1.2-43.1.2-1.2 1.2-.8 14.6.8 26.1.8 5.5.8 9.5.1 14-.6 3.5-1.4 9.9-1.7 14.3-.9 12.3-1.4 14.1-4.1 15.4-1.8.8-21.7 1.1-67.9 1.1h-65.3l-1.1-3.3c-3.1-9.7-4.3-33.6-2.7-53.3.5-5.6.6-11.3.2-12.8l-.6-2.6h-19.4c-21.1 0-25.2-.4-26.1-2.8-1.2-3.3-1.7-39.2-.6-52.2 1.5-18.6-.2-17.4 26-18 11.5-.3 21.3-.8 21.7-1.2s.1-5.2-.5-10.5l-2.2-16.8c-.7-5.6-.5-9.1 1.1-17.1 1-5.5 2.2-13 2.6-16.6s1-7.2 1.5-7.9c.7-1.2 12.8-1.5 66.5-1.9l65.8-.5.8-3c.5-1.8.4-7.2-.3-13-1.2-11.5-.7-34.6 1.1-45.4 1-6.1 1-7.5-.1-8.2-.8-.5-30-.9-65-.9h-63.6l-2.7-2.5a7.2 7.2 0 0 1-2.6-5.7c0-1.8-.5-8.7-1-15.3-1-12.8.5-44.9 2.2-47.2.5-.7 2.6-1.3 4.6-1.5 7.8-.6 128.1-.3 128.7.4M136 252.7c0 .5-.1 16.4-.3 35.6l-.2 34.7 62.5.1c70.4.1 70.8.1 72.2-.7.5-.4.7-2 .4-3.8-2.9-14.1-3.2-49.1-.6-59.5.9-3.8.8-4.5-.7-5.7-1.5-1.1-13.9-1.3-67.5-1.4-36.2 0-65.8.3-65.8.7',
-    ],
-  },
+  claudeCode: { kind: 'mark', file: 'claude-code.svg' },
+  codex: { kind: 'mark', file: 'codex.svg' },
+  gemini: { kind: 'mark', file: 'gemini.svg' },
+  opencode: { kind: 'mark', file: { light: 'opencode-light.svg', dark: 'opencode-dark.svg' } },
+  aider: { kind: 'mark', file: 'aider.svg' },
 } as const satisfies Record<string, AgentIcon>;

@@ -1,19 +1,24 @@
-Provider glyphs adapted from agent-orchestrator
+Provider marks copied from agent-orchestrator
 Copyright 2026 Untrivial
 Licensed under the Apache License, Version 2.0. See
 apps/web/src/assets/agents/LICENSE-agent-orchestrator.txt.
 
-Source directory at revision 0f10e47ad2fc0d7409067db71905db7bf93284d1:
-https://github.com/OrchestratorInc/agent-orchestrator/tree/0f10e47ad2fc0d7409067db71905db7bf93284d1/frontend/src/renderer/assets/agents
+Source directory at revision 5d9f2e5d09f1e62b3ba21057a248ef0d87422d21:
+https://github.com/OrchestratorInc/agent-orchestrator/tree/5d9f2e5d09f1e62b3ba21057a248ef0d87422d21/frontend/src/renderer/assets/agents
+
+Copied unchanged into apps/web/src/assets/agents/, in their own colours:
 
 - Claude Code: claude-code.svg
-- Claude: claude.svg
 - Codex: codex.svg
 - Gemini CLI: gemini.svg
-- OpenCode: opencode-light.svg
+- OpenCode: opencode-light.svg and opencode-dark.svg (one per theme)
 - Aider: aider.svg
 
-The glyphs render in one color. The OpenCode inset is transparent.
+apps/web/src/components/AgentLogo.tsx adapts how they are rendered from
+packages/product-ui/src/AgentAvatar.tsx (bare marks, the light/dark pair
+swapped by CSS). The marks are the trademarks of their owners and only
+identify the agent each session runs. The upstream directory ships no
+separate licence file for these five marks.
 
 Automation starters adapted from agent-orchestrator
 Copyright 2026 Untrivial

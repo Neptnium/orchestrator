@@ -28,7 +28,9 @@ export interface AgentBadgeProps {
 }
 
 /**
- * A compact monochrome glyph for an agent driver or role.
+ * A compact mark for an agent driver (its brand mark in its own colours, see
+ * `AgentLogo`) or for the orchestrator role (a monochrome glyph). No tile
+ * behind it.
  *
  * @param props - Agent, size and whether it is decorative.
  * @returns The badge.

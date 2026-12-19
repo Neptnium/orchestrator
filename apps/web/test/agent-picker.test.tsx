@@ -26,18 +26,21 @@ import { project } from './fixtures/v2/shared/project';
 afterEach(cleanup);
 
 describe('driver glyphs', () => {
-  it.each(AGENT_DRIVER_IDS)('defines and renders a monochrome glyph for %s', (driver) => {
+  it.each(AGENT_DRIVER_IDS)('defines and renders an icon for %s', (driver) => {
     const { label, icon } = AGENT_DRIVER_DEFINITIONS[driver];
     expect(label).toBeTruthy();
     expect(AGENT_DRIVER_LABELS[driver]).toBe(label);
-    expect(icon.paths[0]).toBeTruthy();
 
     render(<AgentBadge agent={driver} size={28} />);
     const badge = queryByRole('img');
     expect(badge?.getAttribute('aria-label')).toBe(label);
-    expect(badge?.getAttribute('fill')).toBe('currentColor');
-    expect(badge?.getAttribute('width')).toBe('18');
     expect(badge?.textContent).toBe('');
+    if (icon.kind === 'glyph') {
+      expect(badge?.getAttribute('fill')).toBe('currentColor');
+      expect(badge?.getAttribute('width')).toBe('18');
+    } else {
+      expect(badge?.getAttribute('style')).toContain('width: 18px');
+    }
   });
 
   it('hides a decorative glyph and names a standalone logo', () => {

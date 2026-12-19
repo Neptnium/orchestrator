@@ -24,7 +24,7 @@ the boards in `boards/` (canvas source) and `preview/` (plain HTML: open
 showed. The settings dialog has one preview per tab
 (`preview/V2Settings-General.html` …). Match their structure, density and
 behaviour closely. Do NOT use another product's logo or the agents' real
-brand marks: use our glyph for the app and monochrome provider glyphs for agents. Never show a real email address: the account is
+brand marks: use our glyph for the app and the providers' own marks, in their colours, for agents. Never show a real email address: the account is
 `you@example.com`.
 
 Sample content: the user's CTF project `cctf-2`. Chrome (labels, buttons) is
@@ -262,7 +262,7 @@ Our glyph (app logo), 20px, stroke `#ececef`:
 `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ececef" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3a9 9 0 0 1 9 9"></path><path d="M12 21a9 9 0 0 1-9-9"></path><path d="M5.6 5.6a9 9 0 0 1 4-2.3"></path></svg>`
 followed by `Orchestrator` 15px 600.
 
-Agent badges are monochrome glyphs in the surrounding text color. Use 14px glyphs in lists and pills, 16px in card titles, and 18px in the model picker. Give standalone glyphs the agent’s accessible name.
+Agent badges are the providers' own marks in their own colours, bare (no tile behind them), as separate images (`src/assets/agents/`, copied from agent-orchestrator); where a provider ships one mark per background, the active theme picks it. Only the fake agent keeps a monochrome glyph in the surrounding text color. Use 14px marks in lists and pills, 16px in card titles, and 18px in the model picker. Give standalone marks the agent’s accessible name.
 
 ## Canonical components (copy these)
 
@@ -367,7 +367,7 @@ Popover style, `width: 300px; padding: 14px 16px`, same content as a board card 
 - Under it, optionally, the project strip: `margin: -1px 14px 0; padding: 10px 14px; background: #191a1e; border: 1px solid rgba(255,255,255,.07); border-top: 0; border-radius: 0 0 14px 14px`, folder icon + "cctf-2" ink-2.
 
 ### Model picker popover (opens upward over the composer)
-Popover, `width: 320px; padding: 8px`. Search field at the top (36px, surface `#1e1f23`, radius 9, search icon, "Search agents and models"). Agent row: 18px monochrome glyphs in 40px controls (selected control on `#2e3036`), tooltip "Codex" under a hovered tile (small popover chip), filter/settings icon right. Divider. Model rows 40px, radius 8, 14px ink; selected `background: #2e3036`. Divider. "Effort" row: label ink-3 when default ("Default" ink-3) or ink, value right + chevron-right.
+Popover, `width: 320px; padding: 8px`. Search field at the top (36px, surface `#1e1f23`, radius 9, search icon, "Search agents and models"). Agent row: 18px agent marks in 40px controls (selected control on `#2e3036`), tooltip "Codex" under a hovered tile (small popover chip), filter/settings icon right. Divider. Model rows 40px, radius 8, 14px ink; selected `background: #2e3036`. Divider. "Effort" row: label ink-3 when default ("Default" ink-3) or ink, value right + chevron-right.
 Chat shows only agents available to the current user. When no agent can be selected, the picker offers one link to Agent accounts.
 Claude Code models: Fable 5.2, Opus 5.5, Opus 5.5 (1M context), Sonnet 5.5. Codex models: GPT-6.2-Astra, GPT-6.2-Sol, GPT-6.1 Terra, GPT-6.1-Sol. Effort values: Default, Low, Medium, High, Xhigh.
 Approval menu items: "Approve for me" (asks before risky tools), "Auto" (runs safe tools, asks for the rest), "Auto-approve" (never asks), each with a one-line ink-3 description.
