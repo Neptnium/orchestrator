@@ -382,6 +382,25 @@ describe('General tab', () => {
     ]);
   });
 
+  it("saves the project's approvals to merge", async () => {
+    const server = settingsServer();
+    const { requests } = await openGeneral(server);
+    const trigger = await waitFor(() =>
+      settingsDialog()!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Approvals to merge: None"]',
+      ),
+    );
+    click(trigger);
+    const two = await waitFor(() =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+        (item) => item.textContent === '2 approvals',
+      ),
+    );
+    click(two);
+    await waitFor(() => server.project().settings.merges.approvalsToMerge === 2);
+    expect(patches(requests)).toEqual([{ settings: { merges: { approvalsToMerge: 2 } } }]);
+  });
+
   it('saves the project setting for shared worker sandboxes', async () => {
     const server = settingsServer();
     const { requests } = await openGeneral(server);

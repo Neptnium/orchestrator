@@ -13,6 +13,7 @@ import {
 import type { FixtureContribution } from '../../../test/fixtures/v2/contracts';
 import { catalogArtifacts } from '../../../test/fixtures/v2/artifacts/fixtures';
 import { account } from '../../../test/fixtures/v2/auth/account';
+import { approvalsPolicySettings } from '../../../test/fixtures/v2/merge-approvals/fixtures';
 import { team } from '../../../test/fixtures/v2/organizations/data';
 import { error, json, noContent } from '../../../test/fixtures/v2/responses';
 import { fixtureId, fixtureTime } from '../../../test/fixtures/v2/shared/ids';
@@ -178,12 +179,14 @@ export default {
       respond: (_request, options) =>
         json(
           200,
-          options.publicationPolicy
-            ? policyFixture
-            : {
-                ...policyFixture,
-                policy: {},
-              },
+          options.approvalsPolicy === true
+            ? approvalsPolicySettings
+            : options.publicationPolicy
+              ? policyFixture
+              : {
+                  ...policyFixture,
+                  policy: {},
+                },
         ),
     },
   ],

@@ -97,6 +97,11 @@ export class OrganizationPoliciesService {
           .select('policy')
           .executeTakeFirstOrThrow();
         this.requireTiers(policy, 'instance', [], OrganizationPolicySchema.parse(saved.policy));
+        if (policy.teamApprovalsToMerge !== undefined) {
+          throw apiError(400, 'Teams belong to an organization: set their approvals there', {
+            code: 'team_policy_at_instance',
+          });
+        }
         await tx
           .updateTable('instance_policy_defaults')
           .set({ policy: JSON.stringify(policy) })
@@ -118,7 +123,12 @@ export class OrganizationPoliciesService {
           instance,
           OrganizationPolicySchema.parse(stored.policy),
         );
-        let replacement = policy;
+        let replacement = await this.ownTeams(
+          tx,
+          organizationId,
+          policy,
+          OrganizationPolicySchema.parse(stored.policy),
+        );
         if (actor.role !== 'owner') {
           const saved = await tx
             .selectFrom('organizations')
@@ -138,7 +148,7 @@ export class OrganizationPoliciesService {
               },
             );
           }
-          replacement = { ...policy, allowAnonymousArtifactLinks: before };
+          replacement = { ...replacement, allowAnonymousArtifactLinks: before };
         }
         await tx
           .updateTable('organizations')
@@ -148,6 +158,48 @@ export class OrganizationPoliciesService {
       }
     });
     return this.settings(organizationId);
+  }
+
+  /**
+   * Checks the team layer of a replacement: a team that was deleted since
+   * the policy was saved is dropped; a team that is not one of this
+   * organization's, and was not saved before, is refused.
+   * @param db - The replacing transaction.
+   * @param organizationId - The organization whose policy is replaced.
+   * @param policy - The replacement.
+   * @param stored - The policy saved before.
+   * @returns The replacement without deleted teams.
+   * @throws HttpException 400 `unknown_team` naming the first unknown team.
+   */
+  private async ownTeams(
+    db: DbOrTx,
+    organizationId: string,
+    policy: OrganizationPolicy,
+    stored: OrganizationPolicy,
+  ): Promise<OrganizationPolicy> {
+    const entries = Object.entries(policy.teamApprovalsToMerge ?? {});
+    if (entries.length === 0) return policy;
+    const own = await db
+      .selectFrom('teams')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where(
+        'id',
+        'in',
+        entries.map(([id]) => id),
+      )
+      .execute();
+    const known = new Set(own.map(({ id }) => id));
+    const saved = stored.teamApprovalsToMerge ?? {};
+    const unknown = entries.find(([id]) => !known.has(id) && !(id in saved));
+    if (unknown !== undefined) {
+      throw apiError(400, `Team ${unknown[0]} is not a team of this organization`, {
+        code: 'unknown_team',
+      });
+    }
+    const kept = entries.filter(([id]) => known.has(id));
+    const { teamApprovalsToMerge: _dropped, ...rest } = policy;
+    return kept.length === 0 ? rest : { ...rest, teamApprovalsToMerge: Object.fromEntries(kept) };
   }
 
   /**

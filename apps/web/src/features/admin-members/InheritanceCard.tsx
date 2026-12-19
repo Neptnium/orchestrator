@@ -1,8 +1,16 @@
-import { approvalModeRank, type OrganizationPolicy, type PolicySettings } from '@app/protocol';
+import {
+  approvalModeRank,
+  type OrganizationPolicy,
+  type PolicySettings,
+  type TeamIdentity,
+} from '@app/protocol';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
+import { useCurrentOrganization } from '../organizations/access';
+import { adminMemberKeys, adminMembersApi } from './api';
 
 /** One line of a policy layer. */
 interface PolicyLine {
@@ -21,6 +29,10 @@ const LINES: readonly PolicyLine[] = [
   {
     label: 'Pull request review',
     value: (policy) => (policy.requirePullRequestReview === true ? 'Required' : 'Optional'),
+  },
+  {
+    label: 'Approvals to merge',
+    value: (policy) => String(policy.approvalsToMerge ?? 0),
   },
   {
     label: 'Approval mode',
@@ -64,6 +76,8 @@ export function effectivePolicy(
       instance.requirePullRequestReview === true || organization.requirePullRequestReview === true,
     maxApprovalMode: modes.sort((a, b) => approvalModeRank(a) - approvalModeRank(b))[0],
     allowedAgents: agents,
+    // Tighten only: the larger number wins.
+    approvalsToMerge: Math.max(instance.approvalsToMerge ?? 0, organization.approvalsToMerge ?? 0),
   };
 }
 
@@ -82,6 +96,12 @@ export function InheritanceCard({
   instanceLink: boolean;
 }) {
   const effective = effectivePolicy(settings.instanceDefaults, settings.policy);
+  const organizationId = useCurrentOrganization()?.id;
+  const teams = useQuery({
+    queryKey: adminMemberKeys.teams(organizationId ?? ''),
+    queryFn: ({ signal }) => adminMembersApi.teams(organizationId ?? '', signal),
+    enabled: organizationId !== undefined,
+  });
   // The effective policy is never looser, so a difference is a restriction the organization adds.
   const changed = LINES.filter(
     (line) => line.value(effective) !== line.value(settings.instanceDefaults),
@@ -94,7 +114,7 @@ export function InheritanceCard({
       <h3 id="inheritance-title" className="m-0 flex items-center gap-2 text-ui font-semibold">
         <Icon name="shield" size={14} className="text-ink-2" />
         Inheritance
-        <span className="font-normal text-ink-3">Instance → Organization</span>
+        <span className="font-normal text-ink-3">Instance → Organization → Teams</span>
       </h3>
       <Layer
         title="Instance defaults"
@@ -113,11 +133,67 @@ export function InheritanceCard({
         tightened={changed.map((line) => line.label)}
         highlight
       />
+      <TeamLayer
+        teams={teams.data?.teams}
+        approvals={settings.policy.teamApprovalsToMerge ?? {}}
+        organization={effective.approvalsToMerge ?? 0}
+      />
       <p className="m-0 text-meta text-ink-3">
-        Organizations can tighten instance policy, never loosen it. Team and project layers are not
-        available yet.
+        Each layer can tighten the one above it, never loosen it. A team’s approvals to merge apply
+        to the projects it is granted on, and a project can ask for more in its settings.
       </p>
     </section>
+  );
+}
+
+/**
+ * The team layer: each team's approvals to merge, the ones that ask for
+ * more than the organization highlighted.
+ *
+ * @param props - The organization's teams (undefined while loading), their
+ *   numbers, and the organization's effective number.
+ * @returns The layer, or nothing when no team sets a number.
+ */
+function TeamLayer({
+  teams,
+  approvals,
+  organization,
+}: {
+  teams: readonly TeamIdentity[] | undefined;
+  approvals: Readonly<Record<string, number>>;
+  organization: number;
+}) {
+  const rows = (teams ?? []).filter((team) => approvals[team.id] !== undefined);
+  if (rows.length === 0) return null;
+  return (
+    <>
+      <p className="m-0 flex items-center justify-center gap-1 text-meta text-ink-3">
+        tightens
+        <Icon name="arrow-down" size={12} />
+      </p>
+      <div className="rounded-control border border-line p-3">
+        <span className="block font-medium text-ink">Teams</span>
+        <dl className="m-0 mt-1.5 grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1">
+          {rows.map((team) => {
+            // A team never loosens: below the organization, the organization's number applies.
+            const value = Math.max(approvals[team.id] ?? 0, organization);
+            return (
+              <div key={team.id} className="contents">
+                <dt className="clip text-ink-2">{team.name} · Approvals to merge</dt>
+                <dd
+                  className={cx(
+                    'm-0 text-right',
+                    value > organization ? 'text-orange' : 'text-ink-2',
+                  )}
+                >
+                  {value}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      </div>
+    </>
   );
 }
 

@@ -2,6 +2,7 @@ import {
   AGENT_MERGE_MODES,
   type AgentMergeMode,
   MERGE_METHOD_LABELS,
+  MAX_APPROVALS_TO_MERGE,
   MERGE_METHODS,
   type MergeMethod,
   type Project,
@@ -37,7 +38,22 @@ const AGENT_MERGE_DESCRIPTIONS: Readonly<Record<AgentMergeMode, string>> = {
 };
 
 /**
- * The merge rows: default method, agent merges, and the approved review
+ * Label of a number of approvals to merge.
+ *
+ * @param count - The number.
+ * @returns "None", "1 approval" or "N approvals".
+ */
+function approvalsLabel(count: number): string {
+  return count === 0 ? 'None' : `${String(count)} ${count === 1 ? 'approval' : 'approvals'}`;
+}
+
+/** Every number a project can ask for, 0 to {@link MAX_APPROVALS_TO_MERGE}. */
+const APPROVAL_COUNTS = Array.from({ length: MAX_APPROVALS_TO_MERGE + 1 }, (_, count) =>
+  String(count),
+);
+
+/**
+ * The merge rows: default method, approvals to merge, agent merges, and the approved review
  * the agent waits for under `auto`.
  *
  * @param props - The project.
@@ -75,6 +91,34 @@ export function MergeSettingsRows({ project }: { project: Project }) {
               className="max-w-full mobile:h-10"
             >
               <span className="clip">{MERGE_METHOD_LABELS[merges.defaultMethod]}</span>
+            </DropdownTrigger>
+          )}
+        />
+      </SettingRow>
+      <SettingRow
+        label="Approvals to merge"
+        description="Distinct approvals of the latest commit that every merge from the app needs. The organization and the teams granted on this project can ask for more; this project can ask for more than them, never fewer."
+      >
+        <Menu<string>
+          label="Approvals to merge"
+          items={APPROVAL_COUNTS.map((value) => ({ value, label: approvalsLabel(Number(value)) }))}
+          value={String(merges.approvalsToMerge)}
+          placement="bottom-end"
+          className="min-w-[180px]"
+          onSelect={(value) => {
+            const approvalsToMerge = Number(value);
+            if (approvalsToMerge !== merges.approvalsToMerge) {
+              patch.mutate({ settings: { merges: { approvalsToMerge } } });
+            }
+          }}
+          renderTrigger={(props) => (
+            <DropdownTrigger
+              {...props}
+              disabled={patch.isPending}
+              aria-label={`Approvals to merge: ${approvalsLabel(merges.approvalsToMerge)}`}
+              className="max-w-full mobile:h-10"
+            >
+              <span className="clip">{approvalsLabel(merges.approvalsToMerge)}</span>
             </DropdownTrigger>
           )}
         />

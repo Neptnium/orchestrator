@@ -129,6 +129,9 @@ const MergeSettingsSchema = z.object({
   allow_rebase_merge: z.boolean().optional(),
 });
 
+/** What `GET /repos/{owner}/{repo}/commits/{sha}` says of a commit's author. */
+const CommitAuthorSchema = z.object({ author: z.object({ login: z.string() }).nullish() });
+
 /** GitHub's name of each merge method. */
 const GITHUB_MERGE_METHODS: Readonly<Record<MergeMethod, string>> = {
   squash: 'squash',
@@ -585,6 +588,30 @@ export class GitHubGitHostProvider implements GitHostProvider {
     };
     if (MERGE_METHODS.every((method) => allowed[method] === undefined)) return null;
     return MERGE_METHODS.filter((method) => allowed[method] === true);
+  }
+
+  /**
+   * Reads the login of a commit's author (`GET /repos/{owner}/{repo}/commits/{sha}`).
+   *
+   * @param repository - The repository.
+   * @param sha - The commit.
+   * @param options - Abort signal.
+   * @returns The login, or null when GitHub links no account to the commit's author.
+   * @throws GitHostError `validation` for an invalid SHA; `not_found` for an unknown commit.
+   */
+  async readCommitAuthor(
+    repository: RepositoryRef,
+    sha: string,
+    options?: GitHostCallOptions,
+  ): Promise<string | null> {
+    const body = await this.read(
+      repository,
+      READ_CONTENTS,
+      `/commits/${checkedSha(sha)}`,
+      {},
+      options,
+    );
+    return parseGitHub(CommitAuthorSchema, body, 'commit').author?.login ?? null;
   }
 
   /**

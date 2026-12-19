@@ -21,6 +21,7 @@ export type SourceControlChangeRequestOperations = Pick<
   | 'listPullRequestCommits'
   | 'mergePullRequest'
   | 'readMergeMethods'
+  | 'readCommitAuthor'
 >;
 
 /** Operations of `checks`. */
@@ -129,6 +130,9 @@ export function gitSourceControlProvider(
           listPullRequestCommits: (...args) => git.listPullRequestCommits(...args),
           mergePullRequest: (...args) => git.mergePullRequest(...args),
           readMergeMethods: (...args) => git.readMergeMethods(...args),
+          ...(git.readCommitAuthor === undefined
+            ? {}
+            : { readCommitAuthor: git.readCommitAuthor.bind(git) }),
         }
       : null,
     checks: has('checks')

@@ -2377,6 +2377,21 @@ omitted field adds no requirement. An empty allowlist denies all entries.
 | `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                               |
 | `requirePullRequestReview` | Requires verified host-side approval protection on the base of worker pull requests.                                                                                    |
 | `allowedMcpServers`        | Full project MCP declarations permitted for the organization, including name, transport, executable and arguments or endpoint, and variable references.                 |
+| `approvalsToMerge`         | Distinct approvals of a pull request's current head that every merge from the product needs, 0 to 10. See "Approvals to merge".                                         |
+| `teamApprovalsToMerge`     | Organization scope only: `{ teamId: 0-10 }`, the team layer of `approvalsToMerge`, applied to the projects each team is granted on.                                     |
+
+#### Approvals to merge
+
+`approvalsToMerge` has four layers: the instance defaults, the organization,
+its teams (`teamApprovalsToMerge`, for the projects each team is granted on
+through `project_team_grants`) and the project (`settings.merges.approvalsToMerge`,
+the project settings' General tab). The merge needs the largest of them
+(`effectiveApprovalsToMerge`), so every layer tightens and none loosens; a
+project granted to several teams takes the largest team number. Saving
+`teamApprovalsToMerge` at instance scope answers 400 `team_policy_at_instance`;
+naming a team that is not one of the organization's answers 400
+`unknown_team`, except a team deleted since the policy was saved, whose key is
+dropped. The merge gate's count is described in "Merging a pull request".
 
 Explicit budget quotas and policy defaults both apply. An allocation above a
 sandbox quota returns HTTP 429 with `quota_exhausted`, the scope, resource,
@@ -8500,6 +8515,18 @@ after a lost answer.
 - `GET /api/sessions/:id/pull-request/merge` (session readers) returns
   `MergeOptions`: `canMerge`, the `methods` the repository allows (null when
   the host does not say) and the project's `defaultMethod`.
+- `GET .../pull-request/merge` also returns `approvals`:
+  `{ required, current, unproven, changesRequested, sources }`, the
+  "approvals to merge" the merge needs (with the layers that set a number)
+  and what the head the stored copy shows has (`headSha`; the control shows
+  a count only for the head it displays, and asks again when the head or the
+  reviews change); `current` is null when the git host could not be read.
+  The project's number is read when the merge is checked, not when it
+  starts. A caller who cannot read the session's project (a share link visitor, a
+  member of a team granted only on the session, the agent) gets the team
+  layers, and refusals, without team names. While the approvals hold the
+  merge, the control asks again every 30 seconds, so a lowered requirement
+  unblocks it.
 - `POST /api/sessions/:id/pull-request/merge` takes
   `{ method, expectedHeadSha, pullRequestNumber }` (the pull request and head
   the person saw) and returns `{ merged: true, sha }`. A session that now
@@ -8508,9 +8535,34 @@ after a lost answer.
   with the status of `MERGE_ERROR_HTTP_STATUS`: `forbidden` 403,
   `no_pull_request` 404, `not_configured` 501, `not_mergeable`,
   `checks_not_passed`, `review_required`, `head_moved`,
-  `pull_request_changed`, `request_closed`, `merge_in_progress` 409,
+  `pull_request_changed`, `approvals_missing`, `request_closed`,
+  `merge_in_progress` 409,
   `method_not_allowed` 422, `host_forbidden` 403,
   `agent_merges_off` 403, `host_unavailable` 502.
+
+**Approvals to merge.** Every merge (the button, an approved merge request,
+the agent's auto merge) needs the policy's `approvalsToMerge` (organization
+policies, "Approvals to merge") in distinct approvals of the current head,
+read from the git host and the built-in review runs at merge time:
+
+- each reviewer counts once, by their deciding review: a later dismissal or
+  request for changes replaces an approval, and any current request for
+  changes refuses the merge (`review_required`);
+- only approvals naming the head commit count; an approval of an older
+  commit does not;
+- the author of the head commit and bot accounts (the agent pushes through
+  the GitHub App) never count; their requests for changes still refuse the
+  merge. The author is read from the pull request's commits, or from the
+  commit itself (`readCommitAuthor`) when the list (at most 250 on GitHub)
+  stops before the head. When it stays unknown (GitLab, a commit no account
+  is linked to, a failed read), no approval on the git host counts, only
+  built-in ones (`authorUnknown`);
+- built-in review approvals of the head count once, whatever the runs;
+- GitLab approvals name no commit, so they never count (the refusal says so).
+
+Fewer approvals than needed answer `approvals_missing`, naming the number,
+the layer that set it, and the count. The agent's `requireApprovedReview`
+asks for at least one such approval.
 
 **Merge requests.** A member who reads the session through its project
 (action `session.merge.request`, viewers included) asks the people who can

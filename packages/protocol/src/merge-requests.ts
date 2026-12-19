@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { hasDefinedField, IdSchema, TimestampSchema } from './common.js';
 import { GitShaSchema } from './git.js';
+import { ApprovalsSourceSchema, ApprovalsToMergeSchema } from './organization-policies.js';
 import type {
   HostMergeState,
   PullRequestChecksSource,
@@ -345,11 +346,15 @@ export type AgentMergeMode = z.infer<typeof AgentMergeModeSchema>;
  *   that approved the current head; on by default;
  * - `defaultMethod`: the method of the merge button and of the agent's merge
  *   when it names none; `squash` by default.
+ * - `approvalsToMerge`: the project layer of the "approvals to merge" policy
+ *   (`effectiveApprovalsToMerge`): it can ask for more than the instance,
+ *   organization and teams, never fewer; 0 by default.
  */
 export const ProjectMergeSettingsSchema = z.object({
   agentMerges: AgentMergeModeSchema.default('off'),
   requireApprovedReview: z.boolean().default(true),
   defaultMethod: MergeMethodSchema.default('squash'),
+  approvalsToMerge: ApprovalsToMergeSchema.default(0),
 });
 
 /** A project's merge settings, see {@link ProjectMergeSettingsSchema}. */
@@ -360,6 +365,7 @@ export const DEFAULT_PROJECT_MERGE_SETTINGS: Readonly<ProjectMergeSettings> = {
   agentMerges: 'off',
   requireApprovedReview: true,
   defaultMethod: 'squash',
+  approvalsToMerge: 0,
 };
 
 /** Schema of a change to a project's merge settings: the fields it names. */
@@ -368,6 +374,7 @@ export const ProjectMergeSettingsPatchSchema = z
     agentMerges: AgentMergeModeSchema.optional(),
     requireApprovedReview: z.boolean().optional(),
     defaultMethod: MergeMethodSchema.optional(),
+    approvalsToMerge: ApprovalsToMergeSchema.optional(),
   })
   .refine(hasDefinedField, 'Nothing to change');
 
@@ -395,6 +402,8 @@ export type ProjectMergeSettingsPatch = z.infer<typeof ProjectMergeSettingsPatch
  * - `host_forbidden`: the git host refused the server's identity the
  *   permission (see docs/github.md, "Merging").
  * - `agent_merges_off`: the project does not let the agent merge.
+ * - `approvals_missing`: fewer distinct approvals of the current head than the
+ *   policy's "approvals to merge".
  * - `request_closed`: the merge request was already decided or expired.
  * - `merge_in_progress`: a merge of this pull request (or by this agent
  *   command) is running; ask again in a moment.
@@ -412,6 +421,7 @@ export const MERGE_ERROR_CODES = [
   'method_not_allowed',
   'host_forbidden',
   'agent_merges_off',
+  'approvals_missing',
   'request_closed',
   'merge_in_progress',
   'host_unavailable',
@@ -436,6 +446,7 @@ export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> =
   method_not_allowed: 422,
   host_forbidden: 403,
   agent_merges_off: 403,
+  approvals_missing: 409,
   request_closed: 409,
   merge_in_progress: 409,
   host_unavailable: 502,
@@ -476,6 +487,34 @@ export const MergeResultSchema = z.object({
 export type MergeResult = z.infer<typeof MergeResultSchema>;
 
 /**
+ * Schema of the approvals a merge needs and has.
+ *
+ * @remarks
+ * `required`: the largest "approvals to merge" of the layers (`sources`).
+ * `current`: the distinct approvals of the current head, as the merge gate
+ * counts them; null when the git host could not be read. `unproven`:
+ * approvals that name no commit (GitLab), which never count.
+ * `changesRequested`: a deciding review asks for changes.
+ */
+export const MergeApprovalsSchema = z.object({
+  required: ApprovalsToMergeSchema,
+  current: z.int().min(0).nullable(),
+  /** The head `current` counts approvals of; null when nothing was counted. */
+  headSha: GitShaSchema.nullable().default(null),
+  unproven: z.int().min(0),
+  /**
+   * The author of the head commit is unknown (GitLab, no linked account, a
+   * failed read): no approval on the git host counts, built-in ones do.
+   */
+  authorUnknown: z.boolean().default(false),
+  changesRequested: z.boolean(),
+  sources: z.array(ApprovalsSourceSchema).max(300),
+});
+
+/** The approvals a merge needs and has, see {@link MergeApprovalsSchema}. */
+export type MergeApprovals = z.infer<typeof MergeApprovalsSchema>;
+
+/**
  * Schema of `GET /api/sessions/:id/pull-request/merge`: what the merge
  * control offers the caller.
  *
@@ -483,12 +522,14 @@ export type MergeResult = z.infer<typeof MergeResultSchema>;
  * `methods` is what the repository allows, in {@link MERGE_METHODS} order;
  * null when the host could not tell (the control then offers the project's
  * default only). `canMerge`: the caller has write access; otherwise the
- * control offers "Request merge".
+ * control offers "Request merge". `approvals`: what the "approvals to merge"
+ * policy needs, and what the current head has (see {@link MergeApprovalsSchema}).
  */
 export const MergeOptionsSchema = z.object({
   canMerge: z.boolean(),
   methods: z.array(MergeMethodSchema).max(MERGE_METHODS.length).nullable(),
   defaultMethod: MergeMethodSchema,
+  approvals: MergeApprovalsSchema.optional(),
 });
 
 /** What the merge control offers, see {@link MergeOptionsSchema}. */

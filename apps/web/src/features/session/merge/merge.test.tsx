@@ -42,9 +42,20 @@ function stubFetch(options: MergeOptions, answers: Record<string, unknown> = {})
   return fetch;
 }
 
+const clients = new WeakMap<HTMLElement, QueryClient>();
+
 function show(ui: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  const rendered = render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  clients.set(rendered.container, client);
+  return rendered;
+}
+
+/** The query client a tree was rendered with, for a rerender with new props. */
+function clientOf(container: HTMLElement): QueryClient {
+  const client = clients.get(container);
+  if (client === undefined) throw new Error('Not rendered with show()');
+  return client;
 }
 
 const session: SessionDetail = { ...mergeSession, mergeRequests: [] };
@@ -96,6 +107,93 @@ describe('MergeControl', () => {
     });
     show(<MergeControl session={session} pullRequest={unreviewed} />);
     await waitFor(() => (button('Squash and merge: PR #95').disabled ? null : true));
+  });
+
+  it('shows "1 of 2 approvals" and why it cannot merge yet', async () => {
+    stubFetch(mergeOptions['needs-approvals']);
+    const { container } = show(
+      <MergeControl session={session} pullRequest={mergeablePullRequest} />,
+    );
+    await waitFor(() =>
+      container.textContent.includes('1 of 2 approvals · set by the team Platform') ? true : null,
+    );
+    expect(container.textContent).toContain(
+      'This merge needs 2 approvals of the latest commit; it has 1.',
+    );
+    expect(button('Squash and merge: PR #95').disabled).toBe(true);
+  });
+
+  it('asks for the approvals again when a review arrives', async () => {
+    const fetch = stubFetch(mergeOptions['needs-approvals']);
+    const { container, rerender } = show(
+      <MergeControl session={session} pullRequest={mergeablePullRequest} />,
+    );
+    await waitFor(() => (container.textContent.includes('1 of 2 approvals') ? true : null));
+    stubFetch(mergeOptions['enough-approvals']);
+    const reviewed = PullRequestDetailSchema.parse({
+      ...mergeablePullRequest,
+      reviews: {
+        state: 'approved',
+        items: [
+          ...mergeablePullRequest.reviews.items,
+          {
+            id: 'second',
+            source: 'host',
+            author: 'carol',
+            state: 'approved',
+            summary: '',
+            commitSha: mergeablePullRequest.head.sha,
+            submittedAt: '2026-12-19T12:00:00Z',
+            url: null,
+          },
+        ],
+      },
+    });
+    rerender(
+      <QueryClientProvider client={clientOf(container)}>
+        <MergeControl session={session} pullRequest={reviewed} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => (container.textContent.includes('2 of 2 approvals') ? true : null));
+    expect(fetch).toHaveBeenCalled();
+    expect(button('Squash and merge: PR #95').disabled).toBe(false);
+  });
+
+  it('says why host approvals do not count when the author of the head is unknown', async () => {
+    stubFetch({
+      ...mergeOptions['needs-approvals'],
+      approvals: { ...mergeOptions['needs-approvals'].approvals!, authorUnknown: true },
+    });
+    const { container } = show(
+      <MergeControl session={session} pullRequest={mergeablePullRequest} />,
+    );
+    await waitFor(() =>
+      container.textContent.includes('The author of the latest commit is unknown') ? true : null,
+    );
+    expect(button('Squash and merge: PR #95').disabled).toBe(true);
+  });
+
+  it('does not show the count of another head as the current one', async () => {
+    stubFetch({
+      ...mergeOptions['needs-approvals'],
+      approvals: { ...mergeOptions['needs-approvals'].approvals!, headSha: 'f'.repeat(40) },
+    });
+    const { container } = show(
+      <MergeControl session={session} pullRequest={mergeablePullRequest} />,
+    );
+    await waitFor(() =>
+      container.textContent.includes('2 approvals needed · set by the team Platform') ? true : null,
+    );
+    expect(button('Squash and merge: PR #95').disabled).toBe(false);
+  });
+
+  it('merges once the head has the approvals the policy asks for', async () => {
+    stubFetch(mergeOptions['enough-approvals']);
+    const { container } = show(
+      <MergeControl session={session} pullRequest={mergeablePullRequest} />,
+    );
+    await waitFor(() => (button('Squash and merge: PR #95').disabled ? null : true));
+    expect(container.textContent).toContain('2 of 2 approvals');
   });
 
   it('is disabled with the reason while the pull request cannot merge', async () => {
