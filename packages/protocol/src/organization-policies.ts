@@ -102,23 +102,23 @@ function checkTierOrder(
 }
 
 /**
- * Sandbox resource limits of an instance or organization policy. CPU and
- * memory have three tiers; disk and processes cannot be resized live, so they
- * have one cap. Absent fields inherit their enclosing limits, and a scope can
- * only lower what it inherits. Within one scope, the values it sets must be
- * ordered: default ≤ autoApproveMax ≤ approvalMax. The approval maximum
- * minimum is checked on save ({@link sandboxApprovalMaxRefusals}), so caps
- * migrated from older policies stay readable.
+ * Stored sandbox resource limits of an instance policy, an organization policy
+ * or a project. CPU and memory have three tiers; disk and processes cannot be
+ * resized live, so they have one cap. Absent fields inherit their enclosing
+ * limits, and a scope can only lower what it inherits. Within one scope, the
+ * values it sets must be ordered: default ≤ autoApproveMax ≤ approvalMax.
+ * Every previously valid value parses: the approval maximum minimum is a
+ * write-time check ({@link sandboxApprovalMaxRefusals}), so a cap migrated
+ * from an older policy stays readable and enforced.
  */
-export const PolicySandboxResourceLimitsSchema =
-  SandboxResourceFieldsSchema.superRefine(checkTierOrder);
+export const SandboxResourceLimitsSchema = SandboxResourceFieldsSchema.superRefine(checkTierOrder);
 
 /**
- * Sandbox resource limits of a project: the policy shape, with the approval
- * maximum minimum checked by the schema (projects never held an approval
- * maximum before the tiers).
+ * Sandbox resource limits as written by a project settings update: the
+ * stored shape plus the approval maximum minimum. Policy updates check the
+ * minimum in the policy service, against the stored value.
  */
-export const SandboxResourceLimitsSchema = SandboxResourceFieldsSchema.superRefine(
+export const SandboxResourceLimitsInputSchema = SandboxResourceFieldsSchema.superRefine(
   (limits, context) => {
     for (const { resource, message } of sandboxApprovalMaxRefusals(limits)) {
       context.addIssue({ code: 'custom', path: ['approvalMax', resource], message });
@@ -162,7 +162,7 @@ export const OrganizationPolicySchema = z.strictObject({
   requireRestrictedEgress: z.boolean().optional(),
   requireHardenedSandbox: z.boolean().optional(),
   allowedExtraHosts: z.array(EgressRuleTextSchema).max(100).optional(),
-  sandboxResources: PolicySandboxResourceLimitsSchema.optional(),
+  sandboxResources: SandboxResourceLimitsSchema.optional(),
   sandboxConcurrency: SandboxConcurrencySchema.optional(),
   allowedImageRegistries: z.array(SandboxRegistrySchema).max(100).optional(),
   allowDockerfileBuilds: z.boolean().optional(),

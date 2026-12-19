@@ -4,7 +4,16 @@ import { Migrator } from 'kysely/migration';
 import { expect, it } from 'vitest';
 import { createDatabase, migrateToLatest } from '../src/db/database.js';
 import { migrationProvider } from '../src/db/migration-provider.js';
-import { createTestDatabase } from './harness.js';
+import { rm } from 'node:fs/promises';
+import type { PolicySettings, Project, SessionDetail } from '@app/protocol';
+import {
+  ApiClient,
+  createTestDatabase,
+  startTestServer,
+  StubSandboxProvider,
+  testConfig,
+  waitForSandboxStart,
+} from './harness.js';
 
 const tiers = '0999-sandbox-resource-tiers';
 const GIB = 1024 ** 3;
@@ -89,5 +98,57 @@ it('maps existing CPU and memory limits to the tiers that keep their behaviour',
   } finally {
     await db.destroy();
     await database.drop();
+  }
+});
+
+it('keeps an organization cap below the wake floor readable and starts fresh sessions with it', async () => {
+  const database = await createTestDatabase();
+  const db = createDatabase(database.url);
+  const provider = new StubSandboxProvider();
+  let blobDir: string | undefined;
+  let server: Awaited<ReturnType<typeof startTestServer>> | undefined;
+  try {
+    const migrations = await migrationProvider.getMigrations();
+    const prior = Object.fromEntries(Object.entries(migrations).filter(([name]) => name < tiers));
+    const migrator = new Migrator({
+      db,
+      provider: { getMigrations: () => Promise.resolve(prior) },
+    });
+    expect((await migrator.migrateToLatest()).error).toBeUndefined();
+    // Valid before the tiers: an organization starting and hard cap of 0.05 vCPU.
+    await sql`insert into organizations (id, name, slug, is_default, policy)
+      values (${randomUUID()}, 'Legacy', 'legacy', true,
+        ${JSON.stringify({ sandboxResources: { cpus: 0.05 } })}::jsonb)`.execute(db);
+
+    // The server applies 0999 at startup.
+    const config = testConfig(database.url);
+    blobDir = config.blob.dir;
+    server = await startTestServer(config, provider);
+    const api = new ApiClient(server.url);
+    await api.login();
+    const me = await api.json<{ currentOrganization: { id: string } }>('GET', '/api/auth/me');
+    const settings = await api.json<PolicySettings>(
+      'GET',
+      `/api/organizations/${me.currentOrganization.id}/policies`,
+    );
+    expect(settings.policy).toEqual({ sandboxResources: { approvalMax: { cpus: 0.05 } } });
+
+    const project = await api.json<Project>('POST', '/api/projects', {
+      name: 'Legacy cap',
+      repoUrl: 'https://example.com/acme/app.git',
+      defaultBranch: 'main',
+    });
+    const session = await api.json<SessionDetail>('POST', '/api/sessions', {
+      projectId: project.id,
+      name: 'Fresh sandbox',
+    });
+    await waitForSandboxStart(api, session.id);
+    // Enforced with the old value: the default is capped by the 0.05 vCPU approval maximum.
+    expect(provider.specs.get(session.sandboxId!)?.resources.cpus).toBe(0.05);
+  } finally {
+    await server?.close();
+    await db.destroy();
+    await database.drop();
+    if (blobDir !== undefined) await rm(blobDir, { force: true, recursive: true });
   }
 });

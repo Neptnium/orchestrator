@@ -2,7 +2,10 @@ import { IdSchema } from './common.js';
 import { z } from 'zod';
 import { AgentExecutionModeSchema } from './agent-host.js';
 import { ProjectMcpServersSchema } from './project-mcp.js';
-import { SandboxResourceLimitsSchema } from './organization-policies.js';
+import {
+  SandboxResourceLimitsInputSchema,
+  SandboxResourceLimitsSchema,
+} from './organization-policies.js';
 import { SandboxIdleMinutesSchema } from './sandbox-idle.js';
 import { ProjectSandboxImageSchema } from './sandbox-image.js';
 import {
@@ -187,7 +190,7 @@ export const ProjectSettingsPatchSchema = z
     shareOrchestratorSandbox: z.boolean().optional(),
     agentExecutionMode: AgentExecutionModeSchema.nullable().optional(),
     mcpServers: ProjectMcpServersSchema.optional(),
-    sandboxResources: SandboxResourceLimitsSchema.nullable().optional(),
+    sandboxResources: SandboxResourceLimitsInputSchema.nullable().optional(),
     scripts: z
       .object({
         setup: SetupStepListSchema.optional(),
