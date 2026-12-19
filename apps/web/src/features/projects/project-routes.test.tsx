@@ -164,13 +164,20 @@ describe('project pages of other features', () => {
     });
     click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
     await waitFor(() => focused() === field('Task'));
-    typeInto(field('Task')!, 'Inspect the workspace');
+    const text = 'Inspect the workspace\nthen list the largest files.';
+    typeInto(field('Task')!, text);
     click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
     await waitFor(() =>
       hasText('The task was created, but its instructions were not sent: The session is stopping.'),
     );
-    expect(field('Task')?.value).toBe('Inspect the workspace');
+    expect(field('Task')?.value).toBe(text);
     expect(named('[role="dialog"] button', 'Start task')).toBeNull();
+    // The instructions survive the dialog: copy them before opening the task.
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Copy instructions')!);
+    await waitFor(() => hasText('Instructions copied.'));
+    expect(writeText).toHaveBeenCalledWith(text);
     click(named<HTMLButtonElement>('[role="dialog"] button', 'Open the task')!);
     await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
     expect(

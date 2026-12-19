@@ -191,6 +191,7 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
   const title = issue === null ? taskTitle(text) : text.trim();
   const slug = sessionSlug(title);
   const unsent = mutation.error instanceof TaskPromptNotSent ? mutation.error : null;
+  const [copied, setCopied] = useState<'copied' | 'failed' | null>(null);
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -348,7 +349,14 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
         <p role="alert" className="m-0 text-secondary text-red">
           {unsent === null
             ? errorMessage(mutation.error)
-            : `${unsent.message} Open it and send them from its composer.`}
+            : `${unsent.message} Copy them, then open the task and send them from its composer.`}
+        </p>
+      )}
+      {copied !== null && (
+        <p role="status" className="m-0 text-secondary text-ink-2">
+          {copied === 'copied'
+            ? 'Instructions copied.'
+            : 'Could not copy. Select the text above and copy it.'}
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2 pt-1">
@@ -360,19 +368,38 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
             {mutation.isPending ? 'Starting…' : 'Start task'}
           </Button>
         ) : (
-          <Button
-            touchTarget
-            variant="primary"
-            onClick={() => {
-              onCancel();
-              void navigate({
-                to: '/sessions/$sessionId',
-                params: { sessionId: unsent.session.id },
-              });
-            }}
-          >
-            Open the task
-          </Button>
+          <>
+            <Button
+              touchTarget
+              onClick={() => {
+                // The session composer keeps no draft: the text leaves with this dialog.
+                // Outside a secure context `navigator.clipboard` is missing and throws.
+                void (async () => {
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    setCopied('copied');
+                  } catch {
+                    setCopied('failed');
+                  }
+                })();
+              }}
+            >
+              Copy instructions
+            </Button>
+            <Button
+              touchTarget
+              variant="primary"
+              onClick={() => {
+                onCancel();
+                void navigate({
+                  to: '/sessions/$sessionId',
+                  params: { sessionId: unsent.session.id },
+                });
+              }}
+            >
+              Open the task
+            </Button>
+          </>
         )}
       </div>
     </form>
