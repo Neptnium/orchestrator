@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { parseSessionEvent, type SessionDetail } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, settle, waitFor } from '../../../../../test/app';
@@ -812,7 +813,7 @@ describe('Instructions section', () => {
       summary.textContent.trim(),
     );
     expect(parts).toEqual([
-      'Built-in instructions',
+      'Built-in instructions (role template)',
       'Organization instructions',
       'Organization context',
       'Project memory',
@@ -822,6 +823,48 @@ describe('Instructions section', () => {
     ).toBe(true);
     expect(hasText('lua test/test.lua', part)).toBe(true);
     expect(part.querySelector('textarea, input, [contenteditable="true"]')).toBeNull();
+    expect(
+      hasText(
+        'The runner adds the merge and orchestrator lines it had when the session started.',
+        part,
+      ),
+    ).toBe(true);
+  });
+
+  it('reads the parts again on focus, and drops them when the read is refused', async () => {
+    let reads = 0;
+    await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) => {
+        if (!request.pathname.endsWith('/instructions')) return undefined;
+        reads++;
+        if (reads === 1) return undefined;
+        if (reads === 2) {
+          return json(200, {
+            role: 'worker',
+            organization: null,
+            context: '',
+            memory: '',
+            hidden: ['organization'],
+          });
+        }
+        return error(404, 'Not Found', 'Session not found');
+      },
+    });
+    const part = await instructions();
+    expect(hasText('pnpm lint', part)).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+    });
+    await waitFor(() => hasText('Only organization admins can read these.', part));
+    expect(hasText('pnpm lint', part)).toBe(false);
+    await act(async () => {
+      window.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+    });
+    await waitFor(() => hasText('Could not load the instructions', part));
+    expect(part.querySelector('details')).toBeNull();
   });
 
   it('says which parts the reader may not see, and which the agent did not get', async () => {

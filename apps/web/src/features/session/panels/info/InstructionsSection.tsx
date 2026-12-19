@@ -26,8 +26,11 @@ export function sessionInstructionsQuery(sessionId: string) {
         undefined,
         signal,
       ),
-    // Captured once when the session was created: it never changes.
-    staleTime: Infinity,
+    // The text is captured once, but which parts the reader may see follows their current
+    // access: read it again whenever the section mounts or the window regains focus.
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -86,7 +89,11 @@ function Text({ text }: { text: string }) {
 function Parts({ instructions }: { instructions: SessionInstructions }) {
   return (
     <div className="flex min-w-0 flex-col">
-      <Part title="Built-in instructions">
+      <Part title="Built-in instructions (role template)">
+        <p className="m-0 mb-2 text-meta text-ink-3">
+          The template for this role. The runner adds the merge and orchestrator lines it had when
+          the session started.
+        </p>
         <Text text={builtInAgentInstructions(instructions.role)} />
       </Part>
       {PARTS.map((part) => {
@@ -120,12 +127,13 @@ export function InstructionsSection({ session }: { session: SessionDetail }) {
   const query = useQuery(sessionInstructionsQuery(session.id));
   return (
     <PanelSection title="Instructions" gap="rows">
-      {query.data !== undefined ? (
-        <Parts instructions={query.data} />
-      ) : query.isError ? (
+      {/* A refused read (access withdrawn) must not leave the previous answer on screen. */}
+      {query.isError ? (
         <p role="alert" className="m-0 text-secondary text-red">
           Could not load the instructions: {errorMessage(query.error)}
         </p>
+      ) : query.data !== undefined ? (
+        <Parts instructions={query.data} />
       ) : (
         <p className="m-0 text-secondary text-ink-3">Loading…</p>
       )}

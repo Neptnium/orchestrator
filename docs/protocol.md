@@ -8779,7 +8779,11 @@ session's agent was told beyond the built-in instructions, as captured when
 the session was created: the organization's instructions, the organization
 context block and the project memory block. Each part is returned only with
 its own right (`organization.agent_instructions.read`,
-`organization.context.read`, `project.memory.read`), else null and listed in
-`hidden`; every part is redacted of the server's known secrets. Schema:
+`organization.context.read`, `project.memory.read`; the context and memory
+parts also need read access to the project itself, which a session-only Watch
+grant or share link does not give), else null and listed in `hidden`; every
+part is redacted of the server's known secrets. The built-in part is the
+role's template: the runner's merge and orchestrator lines at start are not
+recorded. Schema:
 `packages/protocol/src/session-instructions.ts`. The web app shows it in the
 session Info panel ("Instructions").

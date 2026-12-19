@@ -23,8 +23,10 @@ export type SessionInstructionPart = z.infer<typeof SessionInstructionPartSchema
  * Each part is the Markdown the agent received (empty when it received
  * none), or null when the caller may not read it: the organization's
  * instructions need `organization.agent_instructions.read`, the context
- * block `organization.context.read`, the memory block `project.memory.read`.
- * `hidden` lists the parts withheld. The built-in instructions follow from
+ * block `organization.context.read`, the memory block `project.memory.read`;
+ * both project parts also need read access to the project itself (a Watch
+ * grant or share link of the session alone is not enough). `hidden` lists
+ * the parts withheld. The built-in instructions follow from
  * `role` (`builtInAgentInstructions`). The text was redacted of the server's
  * known secrets when captured.
  */

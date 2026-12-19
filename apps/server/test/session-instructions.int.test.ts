@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   contextPath,
+  organizationTeamsPath,
+  resourceTeamsPath,
   organizationAgentInstructionsPath,
   projectMemoryPath,
   projectMemorySettingsPath,
@@ -9,6 +11,7 @@ import {
   type OrganizationRole,
   type Project,
   type SessionInstructions,
+  type TeamIdentity,
 } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
@@ -123,6 +126,38 @@ describe('session instructions', () => {
     const secret = await createSession(test.api, { projectId: hidden.id });
     const outsider = await addAccount('member');
     expect((await outsider.request('GET', sessionInstructionsPath(secret.id))).status).toBe(404);
+  });
+
+  it('withholds context and memory from a reader with session access only (Watch grant)', async () => {
+    const hidden = await createProject(test.api, { visibility: 'private' });
+    const session = await startedSession(hidden, 'Org rules.');
+    const watcher = await addAccount('member');
+    const me = await watcher.json<Me>('GET', '/api/auth/me');
+    const teams = organizationTeamsPath(organizationId);
+    const team = await test.api.json<TeamIdentity>('POST', teams, {
+      name: `Watchers ${randomUUID().slice(0, 6)}`,
+    });
+    expect((await test.api.request('PUT', `${teams}/${team.id}/members/${me.id}`)).status).toBe(
+      204,
+    );
+    expect(
+      (
+        await test.api.request('PUT', resourceTeamsPath('session', session.id), {
+          teamId: team.id,
+          access: 'watch',
+        })
+      ).status,
+    ).toBe(204);
+    const answer = await watcher.json<SessionInstructions>(
+      'GET',
+      sessionInstructionsPath(session.id),
+    );
+    expect(answer).toMatchObject({
+      organization: null,
+      context: null,
+      memory: null,
+      hidden: ['organization', 'context', 'memory'],
+    });
   });
 
   it('answers empty parts for a session that received none', async () => {

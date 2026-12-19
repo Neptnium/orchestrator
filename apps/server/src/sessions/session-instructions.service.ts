@@ -25,7 +25,9 @@ import {
  * the pages that show it: the organization's instructions with
  * `organization.agent_instructions.read`, the context block with
  * `organization.context.read`, the memory block with `project.memory.read`
- * on the session's project. A withheld part is null and listed in `hidden`.
+ * on the session's project; both project parts also need read access to the
+ * project itself, which a Watch grant or share link of the session alone
+ * does not give. A withheld part is null and listed in `hidden`.
  * Every part is redacted of the server's known secrets on the way out.
  */
 @Injectable()
@@ -58,14 +60,23 @@ export class SessionInstructionsService {
       organizationId === null ? null : await organizationActor(this.db, organizationId, user);
     const mayOrganization = (action: Parameters<typeof accessDenial>[1]): boolean =>
       actor === null || accessDenial(actor, action) === null;
+    // Context and memory describe the project: they need read access to the project itself,
+    // not only to this session (a Watch grant or a share link gives the session alone).
+    const project =
+      scope.project_id === null ? null : await this.projectReader(user, scope.project_id);
+    const projectReadable = scope.project_id === null || project !== null;
     const mayMemory =
-      scope.project_id === null || (await this.mayReadMemory(user, scope.project_id));
+      scope.project_id === null ||
+      (project !== null && accessDenial(project, 'project.memory.read') === null);
     const parts: Record<SessionInstructionPart, { text: string; allowed: boolean }> = {
       organization: {
         text: organization,
         allowed: mayOrganization('organization.agent_instructions.read'),
       },
-      context: { text: context, allowed: mayOrganization('organization.context.read') },
+      context: {
+        text: context,
+        allowed: projectReadable && mayOrganization('organization.context.read'),
+      },
       memory: { text: memory, allowed: mayMemory },
     };
     const hidden = (Object.keys(parts) as SessionInstructionPart[]).filter(
@@ -84,13 +95,13 @@ export class SessionInstructionsService {
     };
   }
 
-  // A reader through a share link may not see the project at all: memory is then hidden, not a 404.
-  private async mayReadMemory(user: Me, projectId: string): Promise<boolean> {
+  // The caller's role in a project they can read as a member, or null: a session-only reader
+  // (Watch grant, share link) gets null, so the project's parts are hidden, not a 404.
+  private async projectReader(user: Me, projectId: string) {
     try {
-      const actor = await projectActor(this.db, projectId, user, true);
-      return accessDenial(actor, 'project.memory.read') === null;
+      return await projectActor(this.db, projectId, user, false);
     } catch {
-      return false;
+      return null;
     }
   }
 }
