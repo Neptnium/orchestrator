@@ -10,6 +10,7 @@ import {
   type SandboxTokenRevocations,
 } from '../source-control/sandbox-token-revocations.js';
 import { listResourceRequests } from '../sandboxes/resource-requests.service.js';
+import { listMergeRequests } from '../pull-requests/merge-requests.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import {
   agentPolicyViolations,
@@ -2646,6 +2647,7 @@ export class SessionsService {
     const sandbox =
       session.sandbox_id === null ? undefined : await this.sandboxes.find(session.sandbox_id);
     const resourceRequests = await listResourceRequests(this.db, session.id);
+    const mergeRequests = await listMergeRequests(this.db, session.id);
     const detail: SessionDetail = {
       ...toSessionDetail(session, sandbox),
       ...(session.can_prompt != null
@@ -2655,6 +2657,7 @@ export class SessionsService {
         ? { supportsPromptQueueManagement: true }
         : {}),
       ...(resourceRequests.length === 0 ? {} : { resourceRequests }),
+      ...(mergeRequests.length === 0 ? {} : { mergeRequests }),
     };
     if (viewerId !== undefined) {
       const [people, { promptAuthors, hasOtherWriter }] = await Promise.all([

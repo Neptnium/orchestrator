@@ -23,6 +23,7 @@ import { FieldMessage, SectionTitle, TabScroll } from '../layout';
 import { useProjectPatch } from '../project-patch';
 import { useUnsavedChanges } from '../unsaved-changes';
 import { SandboxImageSection } from './SandboxImageSection';
+import { MergeSettingsRows } from './MergeSettingsRows';
 import { schemaError } from '../validation';
 
 /*
@@ -718,6 +719,7 @@ export function GeneralTab({ project }: RowProps) {
       <section aria-label="Pull requests">
         <SectionTitle>Pull requests</SectionTitle>
         <AutoReviewRow project={project} />
+        <MergeSettingsRows project={project} />
       </section>
       <ArchiveProjectSection project={project} />
     </TabScroll>

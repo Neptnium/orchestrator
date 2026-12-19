@@ -30,6 +30,12 @@ export interface SessionAgentFields {
   effort?: AgentEffort;
   /** Approval mode, when chosen or inherited from a project. */
   approvalMode?: ApprovalMode;
+  /**
+   * The project's "Agent merges" for a worker, when not `off`: the runner
+   * then tells the agent about `orch-merge`. The server still decides each
+   * merge by the setting of the moment.
+   */
+  agentMerges?: 'ask' | 'auto';
 }
 
 /**

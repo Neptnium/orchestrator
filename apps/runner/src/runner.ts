@@ -1,6 +1,7 @@
 import { RESOURCE_TOOL_HELP } from './resources/cli.js';
 import { runResourceTool } from './resources/resource-tool.js';
 import { ResourceUsageReporter } from './resources/cgroup-usage.js';
+import { runMergeTool } from './tools/merge-tool.js';
 import {
   AGENT_HOST_CAPABILITY,
   isCompatibleProtocol,
@@ -56,6 +57,7 @@ import {
 } from './tools/install.js';
 import {
   ARTIFACT_TOOL_NAME,
+  MERGE_TOOL_NAME,
   SUBMIT_REVIEW_TOOL_NAME,
   type ToolProgress,
   type ToolResponse,
@@ -417,6 +419,7 @@ export class Runner {
     try {
       await installPullRequestCommand(tools);
       await installToolCommand(tools, SUBMIT_REVIEW_TOOL_NAME, 'submit-review');
+      await installToolCommand(tools, MERGE_TOOL_NAME, 'merge');
       await installToolCommand(tools, WORKER_REPORT_COMMAND, 'report');
       await installToolCommand(tools, 'gh', 'gh');
       await installToolCommand(tools, 'glab', 'glab');
@@ -527,6 +530,20 @@ export class Runner {
       );
     }
     if (request.tool === 'browser') return this.browsers.handleTool(request.sessionId, request);
+    if (request.tool === 'merge') {
+      const { serverUrl, runnerToken } = this.options.config;
+      return runMergeTool(
+        { serverUrl: serverHttpUrl(serverUrl), token: runnerToken },
+        request.sessionId,
+        {
+          ...(request.method === undefined ? {} : { method: request.method }),
+          ...(request.expectedHeadSha === undefined
+            ? {}
+            : { expectedHeadSha: request.expectedHeadSha }),
+        },
+        signal,
+      );
+    }
     return runtime.requestPullRequest(request, () => {
       progress('recorded');
     });
@@ -1203,6 +1220,7 @@ export class Runner {
             : {}),
           ...(command.role === undefined ? {} : { role: command.role }),
           agentInstructions: command.agentInstructions,
+          ...(command.agentMerges === undefined ? {} : { agentMerges: command.agentMerges }),
           ...(command.scripts === undefined ? {} : { scripts: command.scripts }),
         },
         commandId,

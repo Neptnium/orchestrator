@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { IdSchema, TimestampSchema } from './common.js';
 import { GIT_TOKEN_AUDIT_ACTIONS } from './git-token-audit.js';
+import { MERGE_AUDIT_ACTIONS } from './merge-requests.js';
 
 /*
  * The audit log (docs/protocol.md, "Audit log"): an append-only record of
@@ -191,6 +192,7 @@ export const AUDIT_ACTIONS = [
   'sandbox.sleep',
   'sandbox.stop',
   ...GIT_TOKEN_AUDIT_ACTIONS,
+  ...MERGE_AUDIT_ACTIONS,
   'sandbox.resources.request',
   'sandbox.resources.decide',
   'sandbox.resources.apply',

@@ -1,4 +1,5 @@
 import type { KeyObject } from 'node:crypto';
+import { MERGE_METHODS, type MergeMethod } from '@app/protocol';
 import { z } from 'zod';
 import {
   type Branch,
@@ -6,7 +7,11 @@ import {
   type CombinedStatus,
   type GitHostCallOptions,
   GitHostError,
+  GitHostMergeRefusal,
   type GitHostProvider,
+  type MergeOutcome,
+  type MergePullRequestInput,
+  type MergeRefusalReason,
   type NewPullRequest,
   type PullRequest,
   type PullRequestChecks,
@@ -105,6 +110,31 @@ const READ_PULL_REQUESTS: GitHubPermissions = { pull_requests: 'read' };
 const WRITE_PULL_REQUESTS: GitHubPermissions = { pull_requests: 'write' };
 const READ_CHECKS: GitHubPermissions = { checks: 'read' };
 const READ_STATUSES: GitHubPermissions = { statuses: 'read' };
+/**
+ * A merge writes the base branch (`contents`) and closes the pull request
+ * (`pull_requests`). A pull request that changes `.github/workflows/*` also
+ * needs `workflows`, asked only after GitHub refused the merge for it, so an
+ * App without that permission still merges every other pull request.
+ */
+const MERGE: GitHubPermissions = { contents: 'write', pull_requests: 'write' };
+const MERGE_WORKFLOWS: GitHubPermissions = { ...MERGE, workflows: 'write' };
+
+/** What `PUT /repos/{owner}/{repo}/pulls/{number}/merge` answers. */
+const MergeAnswerSchema = z.object({ sha: z.string().nullish(), merged: z.boolean().optional() });
+
+/** The merge settings of `GET /repos/{owner}/{repo}`, present for a token that can push. */
+const MergeSettingsSchema = z.object({
+  allow_squash_merge: z.boolean().optional(),
+  allow_merge_commit: z.boolean().optional(),
+  allow_rebase_merge: z.boolean().optional(),
+});
+
+/** GitHub's name of each merge method. */
+const GITHUB_MERGE_METHODS: Readonly<Record<MergeMethod, string>> = {
+  squash: 'squash',
+  merge: 'merge',
+  rebase: 'rebase',
+};
 
 /** Host-neutral permission names and GitHub's. */
 const PERMISSION_NAMES = {
@@ -445,6 +475,119 @@ export class GitHubGitHostProvider implements GitHostProvider {
   }
 
   /**
+   * Merges a pull request (`PUT /repos/{owner}/{repo}/pulls/{number}/merge`
+   * with `sha`, so GitHub merges only the expected head).
+   *
+   * @remarks
+   * Never retried after a 5xx or a lost answer: the merge may have happened.
+   * Retried once with `workflows: write` when GitHub refused it because the
+   * pull request changes a workflow file and the token could not.
+   *
+   * @param repository - The repository.
+   * @param number - Pull request number.
+   * @param input - Method, expected head commit, optional commit title and message.
+   * @param options - Abort signal.
+   * @returns The merge commit.
+   * @throws GitHostMergeRefusal `head_moved` (409), `not_mergeable` (405,
+   *   422), `method_not_allowed` (405 naming the method), `forbidden` (403,
+   *   or a workflow file without `workflows` permission).
+   */
+  async mergePullRequest(
+    repository: RepositoryRef,
+    number: number,
+    input: MergePullRequestInput,
+    options?: GitHostCallOptions,
+  ): Promise<MergeOutcome> {
+    const path = `/pulls/${checkedNumber(number)}/merge`;
+    const body = {
+      sha: checkedSha(input.expectedHeadSha),
+      merge_method: GITHUB_MERGE_METHODS[input.method],
+      ...(input.title === undefined ? {} : { commit_title: input.title }),
+      ...(input.message === undefined ? {} : { commit_message: input.message }),
+    };
+    // Only the merge call's own answer is a refusal: a token GitHub would
+    // not issue is reported as it is.
+    const merge = async (permissions: GitHubPermissions): Promise<unknown> => {
+      let mergeFailure: unknown = null;
+      try {
+        const answer = await this.call(repository, permissions, options, async (auth, root) => {
+          try {
+            return await this.http.request({
+              method: 'PUT',
+              path: `${root}${path}`,
+              body,
+              auth,
+              signal: options?.signal,
+              retryTransient: false,
+            });
+          } catch (error) {
+            mergeFailure = error;
+            throw error;
+          }
+        });
+        return answer.body;
+      } catch (error) {
+        throw error === mergeFailure ? gitHubMergeRefusal(error) : error;
+      }
+    };
+    let answer: unknown;
+    try {
+      answer = await merge(MERGE);
+    } catch (error) {
+      if (!(error instanceof GitHostMergeRefusal) || !mentionsWorkflow(error.message)) throw error;
+      try {
+        answer = await merge(MERGE_WORKFLOWS);
+      } catch (retried) {
+        if (retried instanceof GitHostMergeRefusal || !(retried instanceof GitHostError)) {
+          throw retried;
+        }
+        // GitHub would not issue the token: the App lacks `workflows: write`.
+        throw new GitHostMergeRefusal(
+          'forbidden',
+          'This pull request changes a workflow file; the GitHub App needs the "Workflows: write" permission to merge it',
+          retried.status,
+        );
+      }
+    }
+    const merged = parseGitHub(MergeAnswerSchema, answer, 'merge');
+    return { sha: merged.sha ?? null };
+  }
+
+  /**
+   * Reads the merge methods the repository allows (`allow_squash_merge`,
+   * `allow_merge_commit`, `allow_rebase_merge` of `GET /repos/{owner}/{repo}`).
+   *
+   * @remarks
+   * GitHub returns these fields only to a token that can push, so the read
+   * uses the merge token's permissions. Without them (the App lacks
+   * `contents: write`, or GitHub left them out) the answer is null.
+   *
+   * @param repository - The repository.
+   * @param options - Abort signal.
+   * @returns The allowed methods, in `MERGE_METHODS` order, or null.
+   */
+  async readMergeMethods(
+    repository: RepositoryRef,
+    options?: GitHostCallOptions,
+  ): Promise<MergeMethod[] | null> {
+    let body: unknown;
+    try {
+      body = await this.read(repository, MERGE, '', {}, options);
+    } catch (error) {
+      if (error instanceof GitHostError && error.kind === 'forbidden') return null;
+      throw error;
+    }
+    const settings = parseGitHub(MergeSettingsSchema, body, 'repository');
+    const allowed: Record<MergeMethod, boolean | undefined> = {
+      squash: settings.allow_squash_merge,
+      merge: settings.allow_merge_commit,
+      rebase: settings.allow_rebase_merge,
+    };
+    if (MERGE_METHODS.every((method) => allowed[method] === undefined)) return null;
+    return MERGE_METHODS.filter((method) => allowed[method] === true);
+  }
+
+  /**
    * Lists the commits of a pull request, oldest first.
    *
    * @param repository - The repository.
@@ -730,6 +873,57 @@ export class GitHubGitHostProvider implements GitHostProvider {
     const renewed = await this.tokens.get(checked, permissions, { signal: options?.signal });
     return run(renewed.auth, path);
   }
+}
+
+/**
+ * Reads a refused merge as a {@link GitHostMergeRefusal}.
+ *
+ * @param error - What the merge call threw.
+ * @returns The refusal for a 403, 405, 409 or 422 answer; any other error as it is.
+ */
+function gitHubMergeRefusal(error: unknown): unknown {
+  if (!(error instanceof GitHostError) || error instanceof GitHostMergeRefusal) return error;
+  const reason = ((): MergeRefusalReason | null => {
+    switch (error.status) {
+      case 409:
+        return 'head_moved';
+      case 405:
+        return /merges? (commits )?are not allowed/i.test(error.message)
+          ? 'method_not_allowed'
+          : 'not_mergeable';
+      case 422:
+        return mentionsWorkflow(error.message) ? 'forbidden' : 'not_mergeable';
+      case 403:
+        return error.kind === 'forbidden' ? 'forbidden' : null;
+      default:
+        return null;
+    }
+  })();
+  return reason === null ? error : new GitHostMergeRefusal(reason, error.message, error.status);
+}
+
+/**
+ * Tells whether GitHub refused a write because it touches a workflow file.
+ *
+ * @param message - GitHub's message.
+ * @returns True when it names a workflow.
+ */
+function mentionsWorkflow(message: string): boolean {
+  return /workflow/i.test(message);
+}
+
+/**
+ * Validates a commit SHA before it is sent.
+ *
+ * @param sha - The expected head commit.
+ * @returns The SHA.
+ * @throws GitHostError `validation` for anything but 40 or 64 hex digits.
+ */
+function checkedSha(sha: string): string {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)) {
+    throw new GitHostError('validation', 'Invalid commit SHA');
+  }
+  return sha;
 }
 
 /** Owner and repository names GitHub accepts; also keeps them a single path segment. */

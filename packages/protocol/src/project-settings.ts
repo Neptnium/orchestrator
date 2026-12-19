@@ -6,6 +6,11 @@ import {
   SandboxResourceLimitsInputSchema,
   SandboxResourceLimitsSchema,
 } from './organization-policies.js';
+import {
+  DEFAULT_PROJECT_MERGE_SETTINGS,
+  ProjectMergeSettingsPatchSchema,
+  ProjectMergeSettingsSchema,
+} from './merge-requests.js';
 import { SandboxIdleMinutesSchema } from './sandbox-idle.js';
 import { ProjectSandboxImageSchema } from './sandbox-image.js';
 import {
@@ -124,7 +129,9 @@ export const DEFAULT_PROJECT_AGENTS: Readonly<ProjectAgents> = {
  *   `autoReview`. A session changes its own afterwards;
  * - `scripts`: the Setup and Cleanup steps (`ProjectScriptsSchema`);
  * - `egress`: the hosts the project adds to the installation's egress
- *   allowlist in `restricted` mode (`ProjectEgressSchema`).
+ *   allowlist in `restricted` mode (`ProjectEgressSchema`);
+ * - `merges`: the merge button's default method and what the agent's merge
+ *   command does (`ProjectMergeSettingsSchema`).
  *
  * Nothing here is secret: settings go to the browser with the project.
  */
@@ -139,6 +146,7 @@ export const ProjectSettingsSchema = z.object({
   agentExecutionMode: AgentExecutionModeSchema.optional(),
   mcpServers: ProjectMcpServersSchema.default([]),
   sandboxResources: SandboxResourceLimitsSchema.optional(),
+  merges: ProjectMergeSettingsSchema.prefault({}),
 });
 
 /** A project's settings, see {@link ProjectSettingsSchema}. */
@@ -161,6 +169,7 @@ export const DEFAULT_PROJECT_SETTINGS: Readonly<ProjectSettings> = {
   sandboxIdleStopMinutes: null,
   shareOrchestratorSandbox: false,
   mcpServers: [],
+  merges: DEFAULT_PROJECT_MERGE_SETTINGS,
 };
 
 /**
@@ -191,6 +200,7 @@ export const ProjectSettingsPatchSchema = z
     agentExecutionMode: AgentExecutionModeSchema.nullable().optional(),
     mcpServers: ProjectMcpServersSchema.optional(),
     sandboxResources: SandboxResourceLimitsInputSchema.nullable().optional(),
+    merges: ProjectMergeSettingsPatchSchema.optional(),
     scripts: z
       .object({
         setup: SetupStepListSchema.optional(),
@@ -252,6 +262,12 @@ export function applyProjectSettingsPatch(
         : patch.sandboxIdleStopMinutes,
     sandboxImage: patch.sandboxImage === undefined ? current.sandboxImage : patch.sandboxImage,
     ...sandboxResourcePatch(current.sandboxResources, patch.sandboxResources),
+    merges: {
+      agentMerges: patch.merges?.agentMerges ?? current.merges.agentMerges,
+      requireApprovedReview:
+        patch.merges?.requireApprovedReview ?? current.merges.requireApprovedReview,
+      defaultMethod: patch.merges?.defaultMethod ?? current.merges.defaultMethod,
+    },
   };
 }
 

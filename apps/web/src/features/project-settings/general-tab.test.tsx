@@ -355,6 +355,33 @@ describe('General tab', () => {
     expect(patches(requests)).toEqual([{ settings: { workerAutomation: { autoReview: true } } }]);
   });
 
+  it('saves "Agent merges", and the approved review it waits for under auto', async () => {
+    const server = settingsServer();
+    const { requests } = await openGeneral(server);
+    const dialog = settingsDialog()!;
+    expect(hasText('Workers cannot merge their pull requests.', dialog)).toBe(true);
+    expect(() => settingSwitch('Require an approved review')).toThrow();
+    const auto = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+      (tab) => tab.textContent === 'Auto',
+    )!;
+    click(auto);
+    await waitFor(() => server.project().settings.merges.agentMerges === 'auto');
+    const review = await waitFor(() => {
+      try {
+        return settingSwitch('Require an approved review');
+      } catch {
+        return null;
+      }
+    });
+    expect(review.getAttribute('aria-checked')).toBe('true');
+    click(review);
+    await waitFor(() => !server.project().settings.merges.requireApprovedReview);
+    expect(patches(requests)).toEqual([
+      { settings: { merges: { agentMerges: 'auto' } } },
+      { settings: { merges: { requireApprovedReview: false } } },
+    ]);
+  });
+
   it('saves the project setting for shared worker sandboxes', async () => {
     const server = settingsServer();
     const { requests } = await openGeneral(server);

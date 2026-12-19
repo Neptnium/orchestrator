@@ -77,9 +77,14 @@ const AGENT_ROLE_INSTRUCTIONS: Record<SessionRole, string> = {
  * Renders the built-in Markdown for a session, also used by the settings preview.
  * @param role - Role of the session receiving the instructions.
  * @param workerToolAvailable - Whether the sandbox has the worker command.
+ * @param agentMerges - The project's "Agent merges" when not `off`: mentions the merge command.
  * @returns The built-in instructions, with worker management scoped to orchestrators.
  */
-export function builtInAgentInstructions(role: SessionRole, workerToolAvailable = true): string {
+export function builtInAgentInstructions(
+  role: SessionRole,
+  workerToolAvailable = true,
+  agentMerges?: 'ask' | 'auto',
+): string {
   const sections = [
     `# Working in ${APP_DISPLAY_NAME}\n\nA session is a conversation with its own working directory. Prompts can come from the user or through the product. Follow the session's approval prompts when an action requires permission.`,
     AGENT_ROLE_INSTRUCTIONS[role],
@@ -94,6 +99,13 @@ export function builtInAgentInstructions(role: SessionRole, workerToolAvailable 
         `- When you are waiting on a build, CI, or a deploy, run \`${WORKER_REPORT_COMMAND} waiting --note <what you are waiting for>\`. Add \`--for 30m\` or another duration if known.`,
         `- When the assigned work is complete, run \`${WORKER_REPORT_COMMAND} done --note <validation and outcome>\`. Include \`--pr <url>\` when you have a pull request. Reporting done keeps the session open.`,
       ].join('\n'),
+    );
+  }
+  if (role === 'worker' && agentMerges !== undefined) {
+    sections.push(
+      agentMerges === 'auto'
+        ? 'When your pull request is ready and its checks pass, you may merge it with `orch-merge --sha <head commit>`. The server merges only when the project rules are met and says why otherwise. Run `orch-merge --help` for details.'
+        : 'When your pull request is ready and its checks pass, you may ask for it to be merged with `orch-merge --sha <head commit>`: a person approves or declines; you do not need to wait. Run `orch-merge --help` for details.',
     );
   }
   if (role === 'orchestrator' && workerToolAvailable) {
@@ -1084,6 +1096,7 @@ export const AUTHORIZATION_ACTIONS = [
   'session.handoff.read',
   'session.handoff',
   'session.handoff.decide',
+  'session.merge.request',
   'project.environment.read',
   'organization.secrets.read',
   'organization.secrets.manage',
@@ -1307,6 +1320,13 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: false,
     writes: true,
     summary: 'Request, accept, decline or cancel a session handoff as its owner or recipient',
+  },
+  'session.merge.request': {
+    scope: 'project',
+    minimumRole: 'viewer',
+    instanceAdmin: false,
+    writes: true,
+    summary: "Ask the people who can merge a session's pull request to merge it",
   },
   'session.manage': {
     scope: 'project',
@@ -1897,6 +1917,7 @@ function sourceControlCallback(path: string): RouteAccess {
 export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', RUNNER_RESOURCES_ROUTE, 'runner_token', null, 'new'),
   route('POST', RUNNER_RESOURCES_ROUTE, 'runner_token', null, 'new'),
+  route('POST', '/api/runner/sessions/:sessionId/merge', 'runner_token', null, 'new'),
   route('POST', '/api/runner/sessions/:sessionId/turn-admission', 'runner_token', null, 'new'),
   // Team directory and sharing.
   route('GET', '/api/organizations/:id/teams', 'organization', 'organization.read', 'new'),
@@ -2205,6 +2226,11 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/sessions/:id/pull-request', 'session', 'session.manage'),
   route('GET', '/api/sessions/:id/pull-request/document', 'session', 'session.read'),
   route('GET', '/api/sessions/:id/issue', 'session', 'session.read'),
+  route('GET', '/api/sessions/:id/pull-request/merge', 'session', 'session.read', 'new'),
+  route('POST', '/api/sessions/:id/pull-request/merge', 'session', 'session.manage', 'new'),
+  // A reader may ask for a merge; the people who can merge decide.
+  route('POST', '/api/sessions/:id/merge-requests', 'session', 'session.merge.request', 'new'),
+  route('POST', '/api/sessions/:id/merge-requests/:requestId', 'session', 'session.manage', 'new'),
   route('GET', '/api/sessions/:id/reviews', 'session', 'session.read'),
   route('POST', '/api/sessions/:id/reviews', 'session', 'session.manage'),
   route('POST', '/api/reviews/:id/cancel', 'review', 'session.manage'),
