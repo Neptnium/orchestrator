@@ -87,6 +87,7 @@ export function MergeSettingsRows({ project }: { project: Project }) {
       >
         <SegmentedControl<AgentMergeMode>
           label="Agent merges"
+          semantics="radio"
           options={AGENT_MERGE_MODES.map((value) => ({ value, label: AGENT_MERGE_LABELS[value] }))}
           value={merges.agentMerges}
           onChange={(agentMerges) => {

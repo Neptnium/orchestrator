@@ -45,6 +45,7 @@ function MemoryMode({ projectId }: { projectId: string }) {
       {canEdit ? (
         <SegmentedControl
           label="Agent memory"
+          semantics="radio"
           value={mode}
           options={PROJECT_MEMORY_MODES.map((value) => ({
             value,

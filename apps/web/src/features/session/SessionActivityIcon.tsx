@@ -19,7 +19,7 @@ export interface SessionActivityIconProps {
 
 /**
  * Status icon of a session row (SPEC.md "Sidebar", session row): blue spinner
- * while working, orange message icon when it needs your input, idle circle
+ * while working, amber question mark (no circle) when it waits on you, idle circle
  * when it waits for a prompt, grey spinner while starting or stopping, a
  * square once stopped and a red cross when it failed.
  *
@@ -45,8 +45,9 @@ export function SessionActivityIcon({
     case 'blocked':
       return (
         <Icon
-          name="message"
+          name="question"
           size={size}
+          strokeWidth={2}
           title={label}
           className={cx('flex-none text-orange', className)}
         />

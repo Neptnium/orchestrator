@@ -13,6 +13,7 @@ import { useShellLayout } from '../../shell/layout';
 import { TopBar } from '../../shell/TopBar';
 import { AgentBadge } from '../../ui/AgentBadge';
 import { Button } from '../../ui/Button';
+import { Select } from '../../ui/Select';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { SearchField } from '../../ui/SearchField';
@@ -35,8 +36,7 @@ import { WindowedList } from './WindowedList';
 type Entry =
   { type: 'header'; group: AgentJobGroup; count: number } | { type: 'job'; job: AgentJob };
 
-const SELECT_CLASSES =
-  'h-control min-w-0 rounded-control border border-input-stroke bg-field px-2.5 text-ui text-ink mobile:h-10';
+const SELECT_CLASSES = 'mobile:h-10';
 
 /**
  * The jobs page: everything the organization's agents are doing now, as far
@@ -176,11 +176,11 @@ export function JobsBoard({ organizationId }: { organizationId: string }) {
             onChange={set('search')}
             className="mobile:col-span-3 mobile:h-10 mobile:w-full"
           />
-          <select
+          <Select
             aria-label="Project"
             value={filters.project}
             onChange={set('project')}
-            className={SELECT_CLASSES}
+            wrapperClassName={SELECT_CLASSES}
           >
             <option value="">All projects</option>
             {options.projects.map(([id, name]) => (
@@ -188,12 +188,12 @@ export function JobsBoard({ organizationId }: { organizationId: string }) {
                 {name}
               </option>
             ))}
-          </select>
-          <select
+          </Select>
+          <Select
             aria-label="Person"
             value={filters.person}
             onChange={set('person')}
-            className={SELECT_CLASSES}
+            wrapperClassName={SELECT_CLASSES}
           >
             <option value="">Everyone</option>
             {options.people.map(([id, name]) => (
@@ -201,12 +201,12 @@ export function JobsBoard({ organizationId }: { organizationId: string }) {
                 {name}
               </option>
             ))}
-          </select>
-          <select
+          </Select>
+          <Select
             aria-label="Agent"
             value={filters.driver}
             onChange={set('driver')}
-            className={SELECT_CLASSES}
+            wrapperClassName={SELECT_CLASSES}
           >
             <option value="">All agents</option>
             {options.drivers.map((driver) => (
@@ -214,7 +214,7 @@ export function JobsBoard({ organizationId }: { organizationId: string }) {
                 {AGENT_DRIVER_LABELS[driver]}
               </option>
             ))}
-          </select>
+          </Select>
           {filtered && (
             <Button
               variant="ghost"

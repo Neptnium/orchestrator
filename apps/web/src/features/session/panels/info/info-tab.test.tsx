@@ -779,3 +779,18 @@ describe('Info tab', () => {
     expect(hasText('Checking merge readiness', pr)).toBe(false);
   });
 });
+
+describe('Info tab of a project-less chat', () => {
+  it('shows no pull request, commits or pull request controls', async () => {
+    await renderApp({ route: routeOf('challenge-list') });
+    const panel = await waitFor(() => {
+      const aside = document.querySelector<HTMLElement>('aside[aria-label="Info"]');
+      return aside?.querySelector('section[aria-label="Session"]') ? aside : null;
+    });
+    expect(panel.querySelector('section[aria-label="Pull request"]')).toBeNull();
+    expect(panel.querySelector('section[aria-label="Session controls"]')).toBeNull();
+    expect(hasText('Automatically fix CI failures', panel)).toBe(false);
+    expect(hasText('Archive on merge', panel)).toBe(false);
+    expect(panel.querySelector('section[aria-label="Activity"]')).not.toBeNull();
+  });
+});

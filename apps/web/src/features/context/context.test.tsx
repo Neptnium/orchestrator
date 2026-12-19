@@ -255,7 +255,7 @@ describe('review round 2', () => {
     const form = document.querySelector('form')!;
     const editable = Array.from(
       form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>(
-        'input, textarea, [role="switch"], [role="tab"]',
+        'input, textarea, [role="switch"], [role="tab"], [role="radio"]',
       ),
     );
     expect(editable.length).toBeGreaterThan(3);

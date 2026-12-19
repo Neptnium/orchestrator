@@ -21,6 +21,12 @@ export interface SegmentedControlProps<T extends string> {
   value: T;
   /** Called with the newly selected value. */
   onChange: (value: T) => void;
+  /**
+   * `tabs` (default) when the segments switch the view below (`tablist` and
+   * `tab`, with `aria-controls`); `radio` when they pick one value of a
+   * setting (`radiogroup` and `radio`, checked with `aria-checked`).
+   */
+  semantics?: 'tabs' | 'radio';
   /** Extra classes on the track. */
   className?: string;
 }
@@ -63,7 +69,9 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
   className,
+  semantics = 'tabs',
 }: SegmentedControlProps<T>) {
+  const radio = semantics === 'radio';
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const selectedIndex = options.findIndex((option) => option.value === value);
 
@@ -78,7 +86,7 @@ export function SegmentedControl<T extends string>({
 
   return (
     <div
-      role="tablist"
+      role={radio ? 'radiogroup' : 'tablist'}
       aria-label={label}
       className={cx(
         'inline-flex gap-0.5 rounded-lg border border-line bg-field p-[3px]',
@@ -96,9 +104,10 @@ export function SegmentedControl<T extends string>({
               buttons.current[index] = node;
             }}
             type="button"
-            role="tab"
-            aria-selected={selected}
-            aria-controls={option.panelId}
+            role={radio ? 'radio' : 'tab'}
+            aria-selected={radio ? undefined : selected}
+            aria-checked={radio ? selected : undefined}
+            aria-controls={radio ? undefined : option.panelId}
             tabIndex={tabStop ? 0 : -1}
             onClick={() => {
               if (!selected) onChange(option.value);

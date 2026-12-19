@@ -57,15 +57,20 @@ export function InfoTab({ sessionId }: SidePanelTabProps) {
     );
   }
   const detail = lookup.data?.kind === 'found' ? lookup.data.pullRequest : null;
+  // Only a project's sessions with a repository open pull requests: a project-less
+  // chat shows no pull request, commits or pull request controls.
+  const pullRequests = session.projectId !== null && session.repoUrl !== null;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className={scroll}>
-        <div className="flex flex-col gap-4">
-          <PullRequestSection session={session} lookup={lookup} layout={layout} />
-          <CommitsRow detail={detail} events={events} />
-        </div>
+        {pullRequests && (
+          <div className="flex flex-col gap-4">
+            <PullRequestSection session={session} lookup={lookup} layout={layout} />
+            <CommitsRow detail={detail} events={events} />
+          </div>
+        )}
         <IssueSection session={session} layout={layout} />
-        <AutomationControls session={session} lookup={lookup.data} />
+        {pullRequests && <AutomationControls session={session} lookup={lookup.data} />}
         {/* The sheet has no room for a pinned footer: usage follows the controls (V2MobilePanel.html). */}
         {layout === 'sheet' && <UsageSection session={session} events={events} />}
         {session.role === 'worker' && <WorkerReportHistory events={events} />}

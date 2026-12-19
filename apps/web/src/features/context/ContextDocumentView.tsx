@@ -268,6 +268,7 @@ export function ContextDocumentView({
             </span>
             <SegmentedControl
               label="Projects"
+              semantics="radio"
               value={current.scope}
               options={[
                 { value: 'all', label: 'All projects' },

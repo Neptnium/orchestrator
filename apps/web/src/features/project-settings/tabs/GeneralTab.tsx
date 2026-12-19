@@ -12,6 +12,7 @@ import {
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { errorMessage } from '../../../lib/http';
 import { Button } from '../../../ui/Button';
+import { Select } from '../../../ui/Select';
 import { Spinner } from '../../../ui/Spinner';
 import { TextField } from '../../../ui/TextField';
 import { Toggle } from '../../../ui/Toggle';
@@ -596,9 +597,8 @@ function AgentExecutionRow({ project }: RowProps) {
   return (
     <SettingRow label="Agent execution">
       <div className="flex flex-col items-end gap-1">
-        <select
+        <Select
           aria-label="Agent execution"
-          className="rounded border border-line bg-surface px-2 py-1 text-ui text-ink"
           value={project.settings.agentExecutionMode ?? ''}
           disabled={patch.isPending}
           onChange={(event) => {
@@ -613,7 +613,7 @@ function AgentExecutionRow({ project }: RowProps) {
           <option value="">Instance default</option>
           <option value="in_sandbox">In sandbox</option>
           <option value="agent_host">Agent host (experimental)</option>
-        </select>
+        </Select>
         {project.settings.agentExecutionMode === 'agent_host' && (
           <span className="text-secondary text-ink-2">
             Experimental, not verified against the real agent.
