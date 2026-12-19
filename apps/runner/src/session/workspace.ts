@@ -176,7 +176,7 @@ export async function cloneRepository(
   branch?: string,
   retry: CloneRetryOptions = {},
 ): Promise<string | null> {
-  return trackClone(target, () => clone(repoUrl, target, signal, config, branch, retry));
+  return trackClone(target, signal, () => clone(repoUrl, target, signal, config, branch, retry));
 }
 
 async function clone(

@@ -52,7 +52,13 @@ beforeEach(async () => {
     join(bin, 'git'),
     `#!/bin/sh
 for arg in "$@"; do
-  if [ "$arg" = clone ]; then printf x >> '${join(dir, 'clones')}'; fi
+  if [ "$arg" = clone ]; then
+    printf x >> '${join(dir, 'clones')}'
+    # A held first clone, for a session stopped while it clones.
+    if [ -e '${join(dir, 'hold-first')}' ] && [ "$(wc -c < '${join(dir, 'clones')}')" -le 1 ]; then
+      sleep 30
+    fi
+  fi
 done
 exec '${realGit}' "$@"
 `,
@@ -127,6 +133,26 @@ describe('linked workspaces after a reset', () => {
     const primary = serialize(() => cloneRepository(origin, common(), signal()));
     expect(await Promise.all([linkedFirst, primary])).toEqual([head, head]);
     expect(await clones()).toBe(1);
+  });
+
+  it('lets another linked session clone when the cloning one is stopped', async () => {
+    await writeFile(join(dir, 'hold-first'), '');
+    const stopping = new AbortController();
+    const first = prepareLinkedWorkspace(
+      common(),
+      linked('p'),
+      'p',
+      stopping.signal,
+      undefined,
+      seed(),
+    ).catch((caught: unknown) => caught);
+    await expect.poll(clones).toBe(1);
+    // This worker finds the clone in progress and waits on it.
+    const second = prepareLinkedWorkspace(common(), linked('q'), 'q', signal(), undefined, seed());
+    stopping.abort(new Error('session stopped'));
+    expect(await first).toBeInstanceOf(Error);
+    expect(await second).toBe(head);
+    expect(await clones()).toBe(2);
   });
 
   it('surfaces a failed seed once: later linked sessions fail fast with a clear message', async () => {

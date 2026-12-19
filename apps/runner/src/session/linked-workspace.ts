@@ -37,10 +37,17 @@ export class SharedCheckoutUnavailableError extends Error {
  * Registers a clone into a checkout directory while it runs.
  *
  * @param target - Directory the clone creates.
+ * @param signal - The clone's signal: a clone cancelled with its session
+ *   (stopped, runner stopping) is not a failed seed, so another session
+ *   clones instead.
  * @param clone - The clone.
  * @returns The clone's result.
  */
-export function trackClone<T>(target: string, clone: () => Promise<T>): Promise<T> {
+export function trackClone<T>(
+  target: string,
+  signal: AbortSignal,
+  clone: () => Promise<T>,
+): Promise<T> {
   failedSeeds.delete(target);
   const running = clone();
   inProgress.set(target, running);
@@ -52,7 +59,7 @@ export function trackClone<T>(target: string, clone: () => Promise<T>): Promise<
     (error: unknown) => {
       if (inProgress.get(target) === running) {
         inProgress.delete(target);
-        failedSeeds.add(target);
+        if (!signal.aborted) failedSeeds.add(target);
       }
       throw error;
     },
@@ -83,7 +90,8 @@ export async function hasCheckout(source: string): Promise<boolean> {
  * @param seed - Clones it; called at most once per missing checkout.
  * @throws SharedCheckoutUnavailableError when its clone failed (in this
  *   session's wait or before it); the clone's own error when this session's
- *   clone fails.
+ *   clone fails. A clone cancelled with its session does not fail the others:
+ *   the next one clones.
  */
 export async function ensureCommonCheckout(
   source: string,
@@ -95,7 +103,8 @@ export async function ensureCommonCheckout(
       try {
         await running;
       } catch {
-        throw new SharedCheckoutUnavailableError();
+        // A failed clone is reported once; a cancelled one is taken over.
+        if (failedSeeds.has(source)) throw new SharedCheckoutUnavailableError();
       }
       continue;
     }
