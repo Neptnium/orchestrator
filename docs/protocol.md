@@ -8294,10 +8294,11 @@ them suspend, wake or stop selected sandboxes. Schemas:
   is pending, `unsupported` without a connected runner announcing
   `sandbox.sleep` or a workspace volume, `not_running` otherwise); the
   runner still refuses a busy sandbox, which then returns to `running`.
-  `wake` records activity on the oldest session the monitor can resume (not
-  ended, not stopping, no detach request), as an access would, and the
-  monitor wakes the sandbox within the usual quotas (409 `not_sleeping`,
-  also when no session can be resumed). `stop` stops every live session as
+  `wake` records sandbox-wide activity (no accessing session), and the
+  monitor's next pass wakes the sandbox within the usual quotas through any
+  session it can resume (not ended, not stopping, no detach request), even
+  if the sleep barrier's session stopped meanwhile (409 `not_sleeping`, also
+  when no session can be resumed). `stop` stops every live session as
   `POST /api/sessions/:id/stop` does, in one transaction holding the sandbox
   lock a shared-session join takes: a concurrent join either commits first
   and is stopped too, or finds its source stopping (409 `not_running` when

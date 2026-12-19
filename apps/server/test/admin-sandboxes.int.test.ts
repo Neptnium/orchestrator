@@ -482,3 +482,39 @@ it('checks the provider with one bounded probe, never a fleet scan', async () =>
   expect(scan).not.toHaveBeenCalled();
   delete provider.probe;
 });
+
+it('keeps an accepted admin wake when the session it would use stops before the monitor runs', async () => {
+  const primary = await readySession(test.api);
+  const joined = await joinSession(primary);
+  expect(
+    (await test.api.request('POST', adminSandboxActionPath(home, primary.sandboxId, 'sleep'), {}))
+      .status,
+  ).toBe(204);
+  const command = await primary.runner.nextCommand('sandbox.sleep');
+  for (const id of [primary.session.id, joined.id]) {
+    await primary.runner.emit(id, 3, [
+      { type: 'session.sleeping', payload: { commandId: command.commandId } },
+    ]);
+  }
+  const sandboxes = test.server.app.get(SandboxesService);
+  await waitFor(async () => {
+    await sandboxes.monitorTick();
+    const row = await sandboxStatus(primary.sandboxId);
+    return row.status === 'sleeping' ? row : undefined;
+  }, 'sandbox asleep');
+
+  const wake = await test.api.request(
+    'POST',
+    adminSandboxActionPath(home, primary.sandboxId, 'wake'),
+    {},
+  );
+  expect(wake.status).toBe(204);
+  // Before the next monitor pass, the owner stops the oldest session, the one
+  // a session-specific wake would have used; the joined one remains.
+  await test.api.json('POST', `/api/sessions/${primary.session.id}/stop`, {});
+  await waitFor(async () => {
+    await sandboxes.monitorTick();
+    const row = await sandboxStatus(primary.sandboxId);
+    return row.status === 'sleeping' ? undefined : row;
+  }, 'sandbox waking through the remaining session');
+});

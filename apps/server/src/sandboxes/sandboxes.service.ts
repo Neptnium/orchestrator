@@ -1317,14 +1317,15 @@ export class SandboxesService {
 
   /**
    * Asks for a suspended sandbox to wake, for an administrator: records
-   * activity on its oldest session the monitor can resume, as an access
-   * would, and the monitor's next pass wakes it through the usual quota
+   * sandbox-wide activity (no accessing session), and the monitor's next
+   * pass wakes it through any session it can resume, within the usual quota
    * checks.
    *
    * @remarks
-   * The addressed session follows `queueWake`'s rule: not ended, not
-   * stopping, and without a detach request. `queueWake` has no fallback for
-   * an ineligible addressed session, so one is never chosen.
+   * A resumable session is not ended, not stopping, and has no detach
+   * request (`queueWake`'s rule). The request names none, so a session that
+   * stops before the monitor runs does not cancel the wake while another
+   * remains; an access by a session keeps addressing that session.
    *
    * @param sandboxId - The sandbox.
    * @returns `requested`, or `not_sleeping` when it is neither suspended nor
@@ -1336,21 +1337,19 @@ export class SandboxesService {
       if (sandbox?.status !== 'sleeping' && sandbox?.status !== 'wake_failed')
         return 'not_sleeping' as const;
       const stopping = this.stoppingSessions(tx).where('sandbox_id', '=', sandboxId).select('id');
-      const session = await tx
+      const resumable = await tx
         .selectFrom('sessions')
         .select('id')
         .where('sandbox_id', '=', sandboxId)
         .where('status', 'not in', TERMINAL_STATUSES)
         .where('id', 'not in', stopping)
-        .orderBy('created_at')
-        .orderBy('id')
         .executeTakeFirst();
-      if (session === undefined) return 'not_sleeping' as const;
+      if (resumable === undefined) return 'not_sleeping' as const;
       await tx
         .updateTable('sandboxes')
         .set({
           idle_activity_at: sql<Date>`clock_timestamp()`,
-          idle_access_session_id: session.id,
+          idle_access_session_id: null,
         })
         .where('id', '=', sandboxId)
         .execute();
@@ -1673,10 +1672,15 @@ export class SandboxesService {
       sandbox.idle_activity_at > since
     ) {
       const addressed = sandbox.idle_access_session_id ?? sleep?.session_id;
-      const session =
+      let session =
         addressed === undefined
           ? await live.orderBy('id').executeTakeFirst()
           : await live.where('id', '=', addressed).executeTakeFirst();
+      // Activity without an accessing session is a sandbox-wide request (an
+      // admin wake): any session the monitor can resume serves it, even when
+      // the sleep barrier's session has stopped since.
+      if (session === undefined && sandbox.idle_access_session_id === null)
+        session = await live.orderBy('id').executeTakeFirst();
       wakeSessionId = session?.id;
     }
     if (wakeSessionId === undefined) return false;
