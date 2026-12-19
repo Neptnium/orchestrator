@@ -18,7 +18,7 @@ export interface RemoveMemberDialogProps {
   member: OrganizationMemberView | null;
   /** Whether the caller removes themselves. */
   self: boolean;
-  /** Names of the projects the member owns, when known (the detail page). */
+  /** Owned projects the caller can see (the detail page), named as examples: the list may be partial. */
   ownedProjects?: readonly string[];
   onClose: () => void;
   /** Called after the removal, with what it did. */
@@ -68,14 +68,12 @@ export function RemoveMemberDialog({
     remove.reset();
     onClose();
   };
+  // The caller may not see every project the member owns (capped and access-filtered
+  // list), while the removal moves them all: name the visible ones as examples only.
   const owned =
-    ownedProjects === undefined
+    ownedProjects === undefined || ownedProjects.length === 0
       ? 'Projects they own move to you.'
-      : ownedProjects.length === 0
-        ? 'They own no project.'
-        : ownedProjects.length === 1
-          ? `Their project (${ownedProjects.join(', ')}) moves to you.`
-          : `Their ${ownedProjects.length} projects (${ownedProjects.join(', ')}) move to you.`;
+      : `Projects they own move to you, including ${ownedProjects.join(', ')}.`;
   return (
     <Modal
       open

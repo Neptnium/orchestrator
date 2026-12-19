@@ -450,6 +450,25 @@ describe('remove from organization', () => {
     expect(hasText('All their active sessions stop, personal ones included.')).toBe(true);
   });
 
+  it('never says a member owns no project from a list the caller may not fully see', async () => {
+    const me = organizationAccount();
+    const roster = richRoster(me);
+    const omar = roster[1]!;
+    await renderApp({
+      route: `${members}/${omar.userId}`,
+      mock: { organizationAccount: me, organizationMembers: roster },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === organizationMembersPath(team.id, omar.userId)
+          ? json(200, { ...sampleDetail(omar), projects: [] })
+          : undefined,
+    });
+    await waitFor(() => hasText('Retry failed webhooks'));
+    click(button('Remove from organization'));
+    await waitFor(() => hasText('Remove Omar from the organization?'));
+    expect(hasText('They own no project.')).toBe(false);
+    expect(hasText('Projects they own move to you.')).toBe(true);
+  });
+
   it('does not list owned projects from a partial project preview', async () => {
     const me = organizationAccount();
     const roster = richRoster(me);
@@ -518,7 +537,8 @@ describe('remove from organization', () => {
     await waitFor(() => hasText('Retry failed webhooks'));
     click(button('Remove from organization'));
     await waitFor(() => hasText('Remove Omar from the organization?'));
-    expect(hasText('Their project (payments-api) moves to you.')).toBe(true);
+    // The visible list is filtered by the caller's access: examples, never the full list.
+    expect(hasText('Projects they own move to you, including payments-api.')).toBe(true);
     typeInto(field<HTMLInputElement>(`Type ${omar.email} or Omar to confirm`)!, omar.email);
     const confirm = [...document.querySelectorAll('button')].find(
       (element) => element.type === 'submit' && element.textContent === 'Remove from organization',
