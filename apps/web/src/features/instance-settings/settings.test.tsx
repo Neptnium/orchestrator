@@ -8,6 +8,7 @@ import { ACCOUNT_SETTINGS_PATH } from './paths';
 
 const NAV = 'nav[aria-label="Settings sections"]';
 const ORG = `${NAV} [role="group"][aria-label="Organization"]`;
+const INSTANCE = `${NAV} [role="group"][aria-label="Instance"]`;
 
 afterEach(() => {
   cleanup();
@@ -24,8 +25,9 @@ it('replaces the project sidebar with settings navigation and keeps a settings B
   expect(
     document.querySelectorAll(`${NAV} a[href="${AGENT_ACCOUNTS_SETTINGS_PAGE_PATH}"]`),
   ).toHaveLength(1);
-  expect(named(`${ORG} a`, 'Source control')).not.toBeNull();
-  expect(named(`${ORG} a`, 'Model routing')).not.toBeNull();
+  expect(named(`${INSTANCE} a`, 'Source control')).not.toBeNull();
+  expect(named(`${INSTANCE} a`, 'Model routing')).not.toBeNull();
+  expect(named(`${ORG} a`, 'Model routing')).toBeNull();
   expect(named(`${NAV} [aria-label="Personal"] a`, 'Model routing')).toBeNull();
 
   click(named(`${NAV} a`, 'Tokens')!);
@@ -45,6 +47,7 @@ it('shows only personal sections and Context to an organization member without a
   ).toEqual(['Context']);
   expect(named(`${NAV} a`, 'Notifications')).not.toBeNull();
   expect(named(`${NAV} a`, 'Model routing')).toBeNull();
+  expect(document.querySelector(INSTANCE)).toBeNull();
 
   typeInto(named<HTMLInputElement>(`${NAV} input`, 'Search settings')!, 'source control');
   expect(document.querySelector(ORG)).toBeNull();

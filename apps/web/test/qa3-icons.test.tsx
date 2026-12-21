@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BoardStateIcon } from '../src/features/board/BoardStateIcon';
 import { SessionStatusIcon } from '../src/features/projects/SessionStatusIcon';
 import { SessionActivityIcon } from '../src/features/session/SessionActivityIcon';
-import { renderApp, settle, waitFor } from './app';
-import { cleanup, click, render } from './dom';
+import { renderApp, waitFor } from './app';
+import { cleanup, render } from './dom';
 import { organizationAccount } from './fixtures/v2/organizations/data';
 
 afterEach(() => {
@@ -41,27 +40,19 @@ describe('waiting glyph of project session rows and board cards', () => {
   });
 });
 
-describe('Admin group icons', () => {
-  it('gives every admin page its own icon, none shared with Jobs', async () => {
+describe('organization and instance settings icons', () => {
+  it('gives every organization and instance page its own icon, none shared with Jobs', async () => {
     await renderApp({
-      route: '/',
+      route: '/settings',
       mock: { organizationAccount: organizationAccount('owner', true) },
     });
-    const toggle = await waitFor(() =>
-      document.querySelector<HTMLButtonElement>(
-        'nav[aria-label="Main"] section button[aria-controls]:not(h2 button)',
+    const nav = 'nav[aria-label="Settings sections"]';
+    await waitFor(() => document.querySelector(`${nav} [role="group"][aria-label="Instance"]`));
+    const entries = Array.from(
+      document.querySelectorAll(
+        `${nav} [aria-label="Organization"] a, ${nav} [aria-label="Instance"] a`,
       ),
-    );
-    if (toggle.getAttribute('aria-expanded') === 'false') {
-      await act(async () => {
-        click(toggle);
-        await settle();
-      });
-    }
-    const group = Array.from(document.querySelectorAll('nav[aria-label="Main"] section')).find(
-      (section) => section.querySelector('h2')?.textContent.includes('Admin'),
-    )!;
-    const entries = Array.from(group.querySelectorAll('a')).map((link) => ({
+    ).map((link) => ({
       label: link.textContent.trim(),
       icon: link.querySelector('svg')?.getAttribute('data-icon'),
     }));
