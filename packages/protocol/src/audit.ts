@@ -29,8 +29,8 @@ import { INSTALLATION_SETTINGS_AUDIT_ACTIONS } from './installation-settings.js'
  *   other fields (`project.update`: default branch, branch prefix, colour,
  *   initial, by name). Projects cannot be deleted today: archiving is the
  *   closest action.
- * - `session.config_update`: the model, effort or approval mode of a live
- *   session.
+ * - `session.config_update`: the model, effort, approval mode or agent
+ *   options of a live session.
  * - `session.collaborator_add` and `session.collaborator_remove`: changes
  *   to an account's collaborator access to a session.
  * - `environment.*`: project and organization environment variables and deliveries, by name.

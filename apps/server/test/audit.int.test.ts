@@ -150,6 +150,21 @@ describe('recorded actions', () => {
         metadata: { userId: otherId, role: 'collaborator', status: 404 },
       });
     }
+    // Agent options are recorded as strings: audit metadata takes no objects.
+    const config = { agentOptions: { fastMode: true, autoCompactWindow: null } };
+    expect(
+      (await test.other.request('POST', `/api/sessions/${session.id}/config`, config)).status,
+    ).toBe(404);
+    expect(
+      await latest('session.config_update', { targetKind: 'session', targetId: session.id }),
+    ).toMatchObject({
+      outcome: 'failure',
+      metadata: {
+        fields: ['agentOptions'],
+        agentOptions: ['fastMode=on', 'autoCompactWindow=auto'],
+        status: 404,
+      },
+    });
   });
 
   it('records logins, refused logins and logouts, with the address and user agent', async () => {
@@ -373,6 +388,11 @@ describe('recorded actions', () => {
     expect(await latest('session.config_update')).toMatchObject({
       target: { kind: 'session', id: session.id },
       metadata: { fields: ['approvalMode'], approvalMode: 'auto_approve' },
+    });
+    await test.api.request('POST', `${path}/config`, { agentOptions: { ultracode: false } });
+    expect(await latest('session.config_update')).toMatchObject({
+      target: { kind: 'session', id: session.id },
+      metadata: { fields: ['agentOptions'], agentOptions: ['ultracode=off'] },
     });
   });
 

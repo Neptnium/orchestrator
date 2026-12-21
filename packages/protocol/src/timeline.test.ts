@@ -388,6 +388,7 @@ describe('capabilities', () => {
       'prompt.queue_management',
       'prompt.attachments',
       'approval_modes',
+      'agent_options',
       'agent.models',
       'plan.updated',
       'tool.updated',
