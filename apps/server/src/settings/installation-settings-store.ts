@@ -1,8 +1,10 @@
 import {
+  type InstallationSettingArea,
   type InstallationSettingKey,
   type InstallationSettingSource,
   type InstallationSettingValue,
   type InstallationSettings,
+  INSTALLATION_SETTING_AREAS,
   INSTALLATION_SETTING_KEYS,
   defaultInstallationSettings,
   installationSettingDefinition,
@@ -27,6 +29,16 @@ export interface InstallationSettingsTable {
   /** The administrator who saved it, or null for the environment or a deleted account. */
   updated_by: string | null;
   updated_at: GeneratedTimestamp;
+}
+
+/**
+ * Table `installation_settings_imports`: the areas whose values were taken
+ * from the environment for good. A row outlives the settings of its area.
+ */
+export interface InstallationSettingsImportsTable {
+  /** One of the protocol's `INSTALLATION_SETTING_AREAS`. */
+  area: string;
+  imported_at: GeneratedTimestamp;
 }
 
 /** A stored value as the table holds it, before its schema checked it. */
@@ -75,12 +87,36 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * Takes the lock that serializes writers of the settings table (the import
- * of each starting server, a save from the app), until the transaction ends.
+ * Takes the lock that serializes every writer of the settings tables (the
+ * import of each starting server, a save or a reset from the app), until
+ * the transaction ends.
  * @param tx - The transaction that will write.
  */
 export async function lockInstallationSettings(tx: Tx): Promise<void> {
   await sql`select pg_advisory_xact_lock(hashtextextended('installation_settings', 0))`.execute(tx);
+}
+
+/**
+ * Runs a change of the settings tables under {@link lockInstallationSettings}:
+ * in the caller's transaction when it has one, in a new one otherwise.
+ *
+ * @remarks
+ * The import reads the rows, decides, then writes. Without the lock a save
+ * committed in between would be overwritten by what the import decided from
+ * the older row.
+ * @param db - Database or transaction.
+ * @param change - The statements to run with the lock held.
+ * @returns What `change` returns.
+ */
+async function withSettingsLock<Result>(
+  db: DbOrTx,
+  change: (tx: Tx) => Promise<Result>,
+): Promise<Result> {
+  const locked = async (tx: Tx): Promise<Result> => {
+    await lockInstallationSettings(tx);
+    return change(tx);
+  };
+  return db.isTransaction ? locked(db as Tx) : db.transaction().execute(locked);
 }
 
 /**
@@ -156,12 +192,14 @@ export async function writeInstallationSetting<Key extends InstallationSettingKe
   userId: string,
 ): Promise<InstallationSettingValue<Key>> {
   const parsed = installationSettingDefinition(key).schema.parse(value);
-  await upsertInstallationSetting(db, key, parsed, 'user', userId);
+  await withSettingsLock(db, (tx) => storeInstallationSettingRow(tx, key, parsed, 'user', userId));
   return parsed as InstallationSettingValue<Key>;
 }
 
 /**
  * Removes a setting's stored value: the setting is back to its default.
+ * Once the setting's area has moved to the store, its environment variable
+ * stays ignored: the area is still marked as imported.
  * @param db - Database or transaction for the write.
  * @param key - The setting.
  * @returns Whether a row was removed.
@@ -170,7 +208,20 @@ export async function resetInstallationSetting(
   db: DbOrTx,
   key: InstallationSettingKey,
 ): Promise<boolean> {
-  const result = await db
+  return withSettingsLock(db, (tx) => removeInstallationSettingRow(tx, key));
+}
+
+/**
+ * Deletes a setting's row. The caller holds {@link lockInstallationSettings}.
+ * @param tx - The locked transaction.
+ * @param key - The setting.
+ * @returns Whether a row was removed.
+ */
+export async function removeInstallationSettingRow(
+  tx: Tx,
+  key: InstallationSettingKey,
+): Promise<boolean> {
+  const result = await tx
     .deleteFrom('installation_settings')
     .where('key', '=', key)
     .executeTakeFirst();
@@ -178,16 +229,17 @@ export async function resetInstallationSetting(
 }
 
 /**
- * Writes a setting's row, whatever its source. For the import; the app
- * saves through {@link writeInstallationSetting}.
- * @param db - Database or transaction for the write.
+ * Writes a setting's row, whatever its source. The caller holds
+ * {@link lockInstallationSettings}; the app saves through
+ * {@link writeInstallationSetting}.
+ * @param tx - The locked transaction.
  * @param key - The setting.
  * @param value - A value its schema accepted.
  * @param source - Where the value comes from.
  * @param userId - The administrator, or null for the environment.
  */
-export async function upsertInstallationSetting(
-  db: DbOrTx,
+export async function storeInstallationSettingRow(
+  tx: Tx,
   key: InstallationSettingKey,
   value: unknown,
   source: InstallationSettingSource,
@@ -199,9 +251,35 @@ export async function upsertInstallationSetting(
     updated_by: userId,
     updated_at: sql<Date>`now()`,
   };
-  await db
+  await tx
     .insertInto('installation_settings')
     .values({ key, ...row })
     .onConflict((conflict) => conflict.column('key').doUpdateSet(row))
+    .execute();
+}
+
+/**
+ * Reads the areas whose values were taken from the environment for good.
+ * @param db - Database or transaction for the read.
+ * @returns The areas this build knows among the marked ones.
+ */
+export async function readImportedAreas(db: DbOrTx): Promise<Set<InstallationSettingArea>> {
+  const rows = await db.selectFrom('installation_settings_imports').select('area').execute();
+  const marked = new Set(rows.map(({ area }) => area));
+  return new Set(INSTALLATION_SETTING_AREAS.filter((area) => marked.has(area)));
+}
+
+/**
+ * Marks an area as imported: from now on its environment variables are
+ * ignored, whether or not its settings have a row. The caller holds
+ * {@link lockInstallationSettings}.
+ * @param tx - The locked transaction.
+ * @param area - The area whose final import just ran.
+ */
+export async function markAreaImported(tx: Tx, area: InstallationSettingArea): Promise<void> {
+  await tx
+    .insertInto('installation_settings_imports')
+    .values({ area })
+    .onConflict((conflict) => conflict.column('area').doNothing())
     .execute();
 }

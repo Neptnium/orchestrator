@@ -4,7 +4,7 @@ import {
   INSTALLATION_SETTING_AREAS,
   defaultInstallationSettings,
 } from '@app/protocol';
-import { sql } from 'kysely';
+import { type RawBuilder, sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { JsonLogger } from '../src/common/logger.js';
 import { type Db, DATABASE, createDatabase, migrateToLatest } from '../src/db/database.js';
@@ -16,6 +16,7 @@ import {
   runEnvironmentImport,
 } from '../src/settings/environment-import.js';
 import {
+  lockInstallationSettings,
   readInstallationSettings,
   resetInstallationSetting,
   writeInstallationSetting,
@@ -99,6 +100,42 @@ class RecordingLogger extends JsonLogger {
   override warn(message: unknown, fields?: unknown): void {
     this.lines.push({ level: 'warn', message, fields });
   }
+}
+
+/**
+ * Runs a statement in a transaction of another connection and keeps that
+ * transaction open, as a maintenance session or a slow writer would.
+ */
+async function hold(statement: RawBuilder<unknown> | 'settings lock') {
+  const other = createDatabase(database.url);
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let held!: () => void;
+  const holding = new Promise<void>((resolve) => (held = resolve));
+  const transaction = other.transaction().execute(async (tx) => {
+    if (statement === 'settings lock') await lockInstallationSettings(tx);
+    else await statement.execute(tx);
+    held();
+    await released;
+  });
+  await holding;
+  return async () => {
+    release();
+    await transaction;
+    await other.destroy();
+  };
+}
+
+/** Settles like the promise, or as `pending` when it has not settled after the delay. */
+function soon<T>(promise: Promise<T>, milliseconds: number): Promise<T | 'pending'> {
+  return Promise.race([
+    promise,
+    new Promise<'pending'>((resolve) =>
+      setTimeout(() => {
+        resolve('pending');
+      }, milliseconds),
+    ),
+  ]);
 }
 
 describe('start-up', () => {
@@ -200,7 +237,9 @@ describe('the import', () => {
     const operator = config(OPERATOR);
     await importEnvironmentSettings(db, operator);
     const logger = new RecordingLogger('error');
-    const first = await runEnvironmentImport(db, operator, logger, new Set(['sandboxes']));
+    const first = await runEnvironmentImport(db, operator, logger, {
+      served: new Set(['sandboxes']),
+    });
     expect(first).toMatchObject({
       mirrored: [],
       imported: [
@@ -250,13 +289,15 @@ describe('the import', () => {
     const changed = config({ ...OPERATOR, ORCH_SANDBOX_CPUS: '6' });
     for (const _ of [1, 2]) {
       logger.lines.length = 0;
-      const next = await runEnvironmentImport(db, changed, logger, new Set(['sandboxes']));
+      const next = await runEnvironmentImport(db, changed, logger, {
+        served: new Set(['sandboxes']),
+      });
       expect(next).toMatchObject({ imported: [], ignored: ['sandboxes.defaultCpus'] });
       expect(logger.lines).toEqual([
         {
           level: 'warn',
           message:
-            'environment variables ignored: their settings are stored in the app and hold another value',
+            'environment variables ignored: their settings are changed in the app and hold another value',
           fields: {
             settings: [{ variable: 'ORCH_SANDBOX_CPUS', page: 'Settings › Sandboxes › Size' }],
           },
@@ -266,13 +307,13 @@ describe('the import', () => {
     expect((await rows())['sandboxes.defaultCpus']).toMatchObject({ value: 4, source: 'imported' });
     // Removing the variable, as the message asked, changes nothing either.
     const removed = { ...OPERATOR, ORCH_SANDBOX_CPUS: '2' };
-    await importEnvironmentSettings(db, config(removed), new Set(['sandboxes']));
+    await importEnvironmentSettings(db, config(removed), { served: new Set(['sandboxes']) });
     expect((await rows())['sandboxes.defaultCpus']).toMatchObject({ value: 4, source: 'imported' });
     expect(await importAudits()).toHaveLength(1);
   });
 
   it('imports a variable that no earlier start copied', async () => {
-    const result = await importEnvironmentSettings(db, config(OPERATOR), ALL);
+    const result = await importEnvironmentSettings(db, config(OPERATOR), { served: ALL });
     expect(result.mirrored).toEqual([]);
     expect(result.imported).toContain('signIn.sessionHours');
     expect(new Set(Object.values(await rows()).map(({ source }) => source))).toEqual(
@@ -286,8 +327,8 @@ describe('the import', () => {
     const other = createDatabase(database.url);
     try {
       const results = await Promise.all([
-        importEnvironmentSettings(db, operator, ALL),
-        importEnvironmentSettings(other, operator, ALL),
+        importEnvironmentSettings(db, operator, { served: ALL }),
+        importEnvironmentSettings(other, operator, { served: ALL }),
       ]);
       const imported = results.map((result) => result.imported.length).sort((a, b) => a - b);
       expect(imported[0]).toBe(0);
@@ -297,6 +338,103 @@ describe('the import', () => {
     } finally {
       await other.destroy();
     }
+  });
+});
+
+describe('a lock held by someone else', () => {
+  it.each([
+    [
+      'the settings table',
+      () => hold(sql`lock table installation_settings in access exclusive mode`),
+    ],
+    ['the settings lock', () => hold('settings lock')],
+  ])('makes the import give up on %s instead of holding the start', async (_name, take) => {
+    const release = await take();
+    const logger = new RecordingLogger('error');
+    try {
+      const result = await soon(
+        runEnvironmentImport(db, config(OPERATOR), logger, { lockTimeoutMs: 300 }),
+        5000,
+      );
+      expect(result).toBeNull();
+      expect(logger.lines.map(({ level }) => level)).toEqual(['warn']);
+    } finally {
+      await release();
+    }
+    // Nothing was written, and the next run does the work.
+    expect(await rows()).toEqual({});
+    expect((await importEnvironmentSettings(db, config(OPERATOR))).mirrored).not.toEqual([]);
+  });
+
+  it('makes a save from the app wait for the import, so neither overwrites the other', async () => {
+    const admin = await createAdmin();
+    await importEnvironmentSettings(db, config({ ORCH_SANDBOX_CPUS: '4' }));
+    const release = await hold('settings lock');
+    const save = writeInstallationSetting(db, 'sandboxes.defaultCpus', 8, admin.id);
+    const reset = resetInstallationSetting(db, 'sandboxes.maxRunning');
+    try {
+      expect(await soon(save, 300)).toBe('pending');
+      expect(await soon(reset, 50)).toBe('pending');
+    } finally {
+      await release();
+    }
+    expect(await save).toBe(8);
+    expect(await reset).toBe(true);
+    expect((await rows())['sandboxes.defaultCpus']).toMatchObject({ value: 8, source: 'user' });
+  });
+
+  it('is taken in the transaction of a caller that has one', async () => {
+    const admin = await createAdmin();
+    const release = await hold('settings lock');
+    const save = db
+      .transaction()
+      .execute((tx) => writeInstallationSetting(tx, 'sandboxes.defaultCpus', 8, admin.id));
+    try {
+      expect(await soon(save, 300)).toBe('pending');
+    } finally {
+      await release();
+    }
+    expect(await save).toBe(8);
+  });
+});
+
+describe('an area that has moved', () => {
+  const served = { served: new Set<InstallationSettingArea>(['signIn']) };
+
+  it('does not import a variable set after the move, when it moved at its default', async () => {
+    expect(await importEnvironmentSettings(db, config(), served)).toMatchObject({
+      imported: [],
+      completed: ['signIn'],
+    });
+    const later = await importEnvironmentSettings(
+      db,
+      config({ ORCH_SESSION_TTL_HOURS: '12' }),
+      served,
+    );
+    expect(later).toMatchObject({ imported: [], ignored: ['signIn.sessionHours'], completed: [] });
+    expect((await readInstallationSettings(db)).values['signIn.sessionHours']).toBe(720);
+    expect(await importAudits()).toEqual([]);
+  });
+
+  it('does not bring a variable back after its imported value was reset in the app', async () => {
+    const operator = config({ ORCH_SESSION_TTL_HOURS: '12' });
+    expect((await importEnvironmentSettings(db, operator, served)).imported).toEqual([
+      'signIn.sessionHours',
+    ]);
+    expect(await resetInstallationSetting(db, 'signIn.sessionHours')).toBe(true);
+    const later = await importEnvironmentSettings(db, operator, served);
+    expect(later).toMatchObject({ imported: [], ignored: ['signIn.sessionHours'] });
+    expect((await readInstallationSettings(db)).values['signIn.sessionHours']).toBe(720);
+    expect(await importAudits()).toHaveLength(1);
+  });
+
+  it('records the move in its own table, apart from the settings', async () => {
+    await importEnvironmentSettings(db, config(), served);
+    expect(
+      (await db.selectFrom('installation_settings_imports').select('area').execute()).map(
+        ({ area }) => area,
+      ),
+    ).toEqual(['signIn']);
   });
 });
 

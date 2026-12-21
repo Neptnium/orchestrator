@@ -9,6 +9,11 @@ import type { Db } from '../database.js';
  * `source` says where the value came from: `environment` (a copy of the
  * environment variable, which still decides), `imported` (taken from the
  * variable once, the row decides) or `user` (saved in the app).
+ *
+ * `installation_settings_imports` has one row per area whose values were
+ * taken from the environment for good. It outlives the rows of the area: a
+ * setting that moved at its default, or was reset since, has no row, and
+ * its variable must not be imported later.
  * @param db - Database in the migration transaction.
  */
 export async function up(db: Db): Promise<void> {
@@ -19,7 +24,11 @@ export async function up(db: Db): Promise<void> {
       source text not null check (source in ('environment', 'imported', 'user')),
       updated_by uuid references users on delete set null,
       updated_at timestamptz not null default now()
-    )
+    );
+    create table installation_settings_imports (
+      area text primary key check (length(area) between 1 and 64),
+      imported_at timestamptz not null default now()
+    );
   `.execute(db);
 }
 
@@ -29,5 +38,6 @@ export async function up(db: Db): Promise<void> {
  * @param db - Database in the migration transaction.
  */
 export async function down(db: Db): Promise<void> {
+  await db.schema.dropTable('installation_settings_imports').execute();
   await db.schema.dropTable('installation_settings').execute();
 }

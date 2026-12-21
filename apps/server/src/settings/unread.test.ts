@@ -38,8 +38,8 @@ describe('the settings store', () => {
   });
 
   it('is typed in the schema without running any of its code', () => {
-    expect(readFileSync(join(SOURCE, 'db/schema.ts'), 'utf8')).toContain(
-      "import type { InstallationSettingsTable } from '../settings/installation-settings-store.js';",
+    expect(readFileSync(join(SOURCE, 'db/schema.ts'), 'utf8')).toMatch(
+      /import type \{[^}]*\} from '\.\.\/settings\/installation-settings-store\.js';/,
     );
   });
 });

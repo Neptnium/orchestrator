@@ -51,6 +51,13 @@ transaction. A stored value its schema refuses never fails a read; the
 setting falls back to its default and is listed in `invalid`. Rows with a key
 this build does not know are kept for the version that wrote them.
 
+A save and a reset take the same lock as the import, in the caller's
+transaction when it has one: the import reads the rows, decides, then writes,
+and must not overwrite a value saved in between.
+
+A second table, `installation_settings_imports`, has one row per area whose
+values were taken from the environment for good (see below).
+
 ## The import at start-up
 
 After the migrations, each server runs `runEnvironmentImport`
@@ -64,12 +71,15 @@ compares the value the environment gives with the stored row:
    removed when the variable is back to its default. The server still runs
    with the environment's value, and the store gives the same one.
 3. Once the area is read from the store, the value is taken one last time,
-   with the source `imported`. The server records one
+   with the source `imported`, and the area is marked as imported (a row of
+   `installation_settings_imports`). The server records one
    `settings.environment_import` audit event and logs a warning that names
    each variable and the page that now holds its setting. The variable can be
    removed from the environment.
-4. After that the variable is ignored. If it is still set to another value
-   than the stored one, each start logs a warning that names it.
+4. After that the area's variables are ignored, whether or not a setting has
+   a row: a setting that moved at its default, or whose imported value was
+   reset in the app, keeps its default. If a variable is still set to another
+   value than the one in effect, each start logs a warning that names it.
 
 A value equal to the default is never stored. Compose passes every variable
 with its default, so comparing with the default is also what tells a value
@@ -77,11 +87,13 @@ the operator chose from one that was not set.
 
 Messages and the audit event name variables and settings, never values.
 
-The import never stops the server. If it fails, the server logs a warning and
-starts; the environment stays in effect, and the next start tries again. A
-reader of the store then still has the copy an earlier start made. Several
-servers starting together take the same lock, and the second finds nothing
-left to do.
+The import never stops the server. Its transaction waits at most 5 seconds
+for a lock and runs no statement longer than 10 seconds, so a session that
+keeps a lock on the tables cannot hold the start. If the import fails, the
+server logs a warning and starts; the environment stays in effect, and the
+next start tries again. A reader of the store then still has the copy an
+earlier start made. Several servers starting together take the same lock, and
+the second finds nothing left to do.
 
 ## Moving an area to the store
 

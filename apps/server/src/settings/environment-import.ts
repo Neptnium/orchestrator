@@ -9,15 +9,18 @@ import {
 import { insertAuditEvent, SYSTEM_ACTOR } from '../audit/audit-record.js';
 import type { JsonLogger } from '../common/logger.js';
 import type { AppConfig } from '../config/config.js';
+import { sql } from 'kysely';
 import type { Db } from '../db/database.js';
 import { areasServedFromStore, environmentSettings } from './areas/index.js';
 import {
   type StoredInstallationSetting,
   lockInstallationSettings,
+  markAreaImported,
+  readImportedAreas,
   readStoredInstallationSettings,
-  resetInstallationSetting,
+  removeInstallationSettingRow,
   sameSettingValue,
-  upsertInstallationSetting,
+  storeInstallationSettingRow,
 } from './installation-settings-store.js';
 
 /** What one run of the import does, as lists of setting keys. */
@@ -33,6 +36,8 @@ export interface EnvironmentImportPlan {
   ignored: InstallationSettingKey[];
   /** Settings whose environment value their schema refuses; left untouched. */
   invalid: InstallationSettingKey[];
+  /** Areas whose final import this run completes: to be marked as imported. */
+  completed: InstallationSettingArea[];
 }
 
 /**
@@ -49,21 +54,32 @@ export interface EnvironmentImportPlan {
  *   copied with the source `environment`, and a copy whose variable is back
  *   to the default is removed. Both readers of the value agree at any time;
  * - once the area is read from the store, the value is taken one last time,
- *   with the source `imported`.
+ *   with the source `imported`, and the area is marked as imported. The mark
+ *   is what ends the import: a setting that moved at its default, or whose
+ *   imported value was reset in the app, has no row, and a variable set (or
+ *   still set) afterwards must not come back. Only a copy made while the
+ *   area was read from the configuration again is still taken.
  *
  * A value equal to the default is never stored. Compose passes every
  * variable with its default, so this is also what tells "set by the
  * operator" from "not set".
- * @param input - The values the environment gives, the stored rows and the
- *   areas read from the store.
- * @returns The rows to write and remove, and the settings to report.
+ * @param input - The values the environment gives, the stored rows, the
+ *   areas read from the store and the areas already marked as imported.
+ * @returns The rows to write and remove, the areas to mark and the settings to report.
  */
 export function planEnvironmentImport(input: {
   environment: InstallationSettings;
   stored: ReadonlyMap<InstallationSettingKey, Pick<StoredInstallationSetting, 'value' | 'source'>>;
   served: ReadonlySet<InstallationSettingArea>;
+  imported: ReadonlySet<InstallationSettingArea>;
 }): EnvironmentImportPlan {
-  const plan: EnvironmentImportPlan = { writes: [], deletes: [], ignored: [], invalid: [] };
+  const plan: EnvironmentImportPlan = {
+    writes: [],
+    deletes: [],
+    ignored: [],
+    invalid: [],
+    completed: [...input.served].filter((area) => !input.imported.has(area)),
+  };
   for (const key of INSTALLATION_SETTING_KEYS) {
     const definition = installationSettingDefinition(key);
     const served = input.served.has(definition.area);
@@ -81,6 +97,10 @@ export function planEnvironmentImport(input: {
     }
     if (isDefault) {
       if (row !== undefined) plan.deletes.push(key);
+      continue;
+    }
+    if (row === undefined && served && input.imported.has(definition.area)) {
+      plan.ignored.push(key);
       continue;
     }
     const source: InstallationSettingSource = served ? 'imported' : 'environment';
@@ -103,10 +123,31 @@ export interface EnvironmentImportResult {
   ignored: InstallationSettingKey[];
   /** Settings whose environment value their schema refused. */
   invalid: InstallationSettingKey[];
+  /** Areas marked as imported at this run: their variables are ignored from now on. */
+  completed: InstallationSettingArea[];
 }
 
+/** How one run of the import is told to behave. */
+export interface EnvironmentImportOptions {
+  /** Areas read from the store; the areas' own declarations by default. */
+  served?: ReadonlySet<InstallationSettingArea>;
+  /**
+   * Longest wait for a lock, in milliseconds: the settings lock another
+   * writer holds, or a lock on the tables.
+   */
+  lockTimeoutMs?: number;
+  /** Longest run of one statement, in milliseconds. */
+  statementTimeoutMs?: number;
+}
+
+/** Default of {@link EnvironmentImportOptions.lockTimeoutMs}: another server's import takes milliseconds. */
+export const IMPORT_LOCK_TIMEOUT_MS = 5000;
+
+/** Default of {@link EnvironmentImportOptions.statementTimeoutMs}. */
+export const IMPORT_STATEMENT_TIMEOUT_MS = 10_000;
+
 /**
- * Brings the settings table in line with the server's environment, in one
+ * Brings the settings tables in line with the server's environment, in one
  * transaction: see {@link planEnvironmentImport} for the rule.
  *
  * @remarks
@@ -114,26 +155,44 @@ export interface EnvironmentImportResult {
  * a second run finds nothing left to do. A final import is recorded as one
  * `settings.environment_import` audit event naming the settings and their
  * variables, never the values.
+ *
+ * The transaction sets its own lock and statement timeouts (the pool has
+ * none): the import runs before the server listens, so it must fail rather
+ * than wait for a session that keeps a lock on the tables.
  * @param db - Database handle; the import runs in its own transaction.
  * @param config - The validated configuration of this server.
- * @param served - Areas read from the store; the areas' own declarations by default.
+ * @param options - Areas read from the store and timeouts.
  * @returns What changed.
- * @throws Error when the database refuses a statement; nothing is written then.
+ * @throws Error when the database refuses a statement or a lock is not
+ *   granted in time; nothing is written then.
  */
 export async function importEnvironmentSettings(
   db: Db,
   config: AppConfig,
-  served: ReadonlySet<InstallationSettingArea> = areasServedFromStore(),
+  options: EnvironmentImportOptions = {},
 ): Promise<EnvironmentImportResult> {
+  const served = options.served ?? areasServedFromStore();
+  const lockTimeout = String(options.lockTimeoutMs ?? IMPORT_LOCK_TIMEOUT_MS);
+  const statementTimeout = String(options.statementTimeoutMs ?? IMPORT_STATEMENT_TIMEOUT_MS);
   const environment = environmentSettings(config);
   return db.transaction().execute(async (tx) => {
+    await sql`
+      select set_config('lock_timeout', ${lockTimeout}, true),
+        set_config('statement_timeout', ${statementTimeout}, true)
+    `.execute(tx);
     await lockInstallationSettings(tx);
     const stored = await readStoredInstallationSettings(tx);
-    const plan = planEnvironmentImport({ environment, stored, served });
+    const plan = planEnvironmentImport({
+      environment,
+      stored,
+      served,
+      imported: await readImportedAreas(tx),
+    });
     for (const { key, value, source } of plan.writes) {
-      await upsertInstallationSetting(tx, key, value, source, null);
+      await storeInstallationSettingRow(tx, key, value, source, null);
     }
-    for (const key of plan.deletes) await resetInstallationSetting(tx, key);
+    for (const key of plan.deletes) await removeInstallationSettingRow(tx, key);
+    for (const area of plan.completed) await markAreaImported(tx, area);
     const imported = plan.writes.filter(({ source }) => source === 'imported').map(keyOf);
     if (imported.length > 0) {
       await insertAuditEvent(tx, {
@@ -150,6 +209,7 @@ export async function importEnvironmentSettings(
       cleared: plan.deletes,
       ignored: plan.ignored,
       invalid: plan.invalid,
+      completed: plan.completed,
     };
   });
 }
@@ -181,18 +241,18 @@ function described(keys: readonly InstallationSettingKey[]): { variable: string;
  * @param db - Database handle, after the migrations.
  * @param config - The validated configuration of this server.
  * @param logger - Logger of the settings component.
- * @param served - Areas read from the store; the areas' own declarations by default.
+ * @param options - Areas read from the store and timeouts.
  * @returns What changed, or null when the import failed.
  */
 export async function runEnvironmentImport(
   db: Db,
   config: AppConfig,
   logger: Pick<JsonLogger, 'info' | 'warn'>,
-  served?: ReadonlySet<InstallationSettingArea>,
+  options: EnvironmentImportOptions = {},
 ): Promise<EnvironmentImportResult | null> {
   let result: EnvironmentImportResult;
   try {
-    result = await importEnvironmentSettings(db, config, served);
+    result = await importEnvironmentSettings(db, config, options);
   } catch (error) {
     logger.warn(
       'settings could not be imported from the environment; the environment stays in effect and the next start tries again',
@@ -206,6 +266,11 @@ export async function runEnvironmentImport(
       cleared: result.cleared.map(variableOf),
     });
   }
+  if (result.completed.length > 0) {
+    logger.info('settings areas now read from the store: their variables are ignored from now on', {
+      areas: result.completed,
+    });
+  }
   if (result.imported.length > 0) {
     logger.warn(
       'settings imported from the environment: they are now changed in the app, and these variables can be removed',
@@ -214,7 +279,7 @@ export async function runEnvironmentImport(
   }
   if (result.ignored.length > 0) {
     logger.warn(
-      'environment variables ignored: their settings are stored in the app and hold another value',
+      'environment variables ignored: their settings are changed in the app and hold another value',
       { settings: described(result.ignored) },
     );
   }

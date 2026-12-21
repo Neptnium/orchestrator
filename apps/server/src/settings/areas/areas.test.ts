@@ -83,6 +83,53 @@ describe('settings the environment gives', () => {
   });
 });
 
+describe('values the configuration accepts', () => {
+  // The import copies what the server runs with: a value `loadConfig`
+  // accepts must never be refused by its setting, however large.
+  const accepted = (env: Record<string, string>, key: InstallationSettingKey) =>
+    installationSettingDefinition(key).schema.safeParse(settings(env)[key]).success;
+
+  it('are accepted for a long list of allowed hosts', () => {
+    const hosts = Array.from({ length: 1001 }, (_, index) => `h${String(index)}.example.com`);
+    const env = { ORCH_EGRESS_ALLOWLIST: hosts.join(',') };
+    expect(settings(env)['network.allowedHosts'].hosts).toHaveLength(1001);
+    expect(accepted(env, 'network.allowedHosts')).toBe(true);
+  });
+
+  it('are accepted for a long list of registries', () => {
+    const registries = Array.from({ length: 1001 }, (_, index) => `r${String(index)}.example.com`);
+    const env = { ORCH_SANDBOX_ALLOWED_REGISTRIES: registries.join(',') };
+    expect(settings(env)['sandboxes.imageRegistries']).toHaveLength(1001);
+    expect(accepted(env, 'sandboxes.imageRegistries')).toBe(true);
+  });
+
+  it('are accepted for a long gateway address', () => {
+    const url = `https://gateway.example.com/${'a'.repeat(3000)}`;
+    expect(accepted({ ORCH_MODEL_GATEWAY_ANTHROPIC_URL: url }, 'agents.anthropicBaseUrl')).toBe(
+      true,
+    );
+    expect(accepted({ ORCH_MODEL_GATEWAY_OPENAI_URL: url }, 'agents.openaiBaseUrl')).toBe(true);
+  });
+
+  it('are accepted at the edges of each numeric variable', () => {
+    const env = {
+      ORCH_SESSION_TTL_HOURS: '1',
+      ORCH_SANDBOX_CPUS: '0.001',
+      ORCH_SANDBOX_MEMORY_MB: '64',
+      ORCH_SANDBOX_PIDS_LIMIT: '16',
+      ORCH_MAX_SANDBOXES: '1',
+      ORCH_SANDBOX_IDLE_STOP_MINUTES: '525600',
+      ORCH_SESSION_HISTORY_MAX_BYTES: '1024',
+      ORCH_BLOB_MAX_SESSION_BYTES: '1',
+      ORCH_BLOB_MAX_STORE_BYTES: '1',
+      ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES: '1',
+      ORCH_AUDIT_RETENTION_DAYS: '36500',
+      ORCH_MODEL_USAGE_RETENTION_DAYS: '1',
+    };
+    for (const key of INSTALLATION_SETTING_KEYS) expect(accepted(env, key), key).toBe(true);
+  });
+});
+
 describe('allowed hosts from ORCH_EGRESS_ALLOWLIST', () => {
   const allowedHosts = (text: string) =>
     settings({ ORCH_EGRESS_ALLOWLIST: text })['network.allowedHosts'];

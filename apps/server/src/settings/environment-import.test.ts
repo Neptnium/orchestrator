@@ -16,20 +16,25 @@ function plan(
   environment: Partial<ReturnType<typeof defaultInstallationSettings>>,
   rows: Partial<Record<InstallationSettingKey, Row>> = {},
   served: InstallationSettingArea[] = [],
+  imported: InstallationSettingArea[] = [],
 ) {
   return planEnvironmentImport({
     environment: { ...defaultInstallationSettings(), ...environment },
     stored: new Map(Object.entries(rows) as [InstallationSettingKey, Row][]),
     served: new Set(served),
+    imported: new Set(imported),
   });
 }
 
-const NOTHING = { writes: [], deletes: [], ignored: [], invalid: [] };
+const NOTHING = { writes: [], deletes: [], ignored: [], invalid: [], completed: [] };
 
 describe('planEnvironmentImport', () => {
   it('stores nothing for an environment at its defaults', () => {
     expect(plan({})).toEqual(NOTHING);
-    expect(plan({}, {}, [...INSTALLATION_SETTING_AREAS])).toEqual(NOTHING);
+    expect(plan({}, {}, [...INSTALLATION_SETTING_AREAS])).toEqual({
+      ...NOTHING,
+      completed: [...INSTALLATION_SETTING_AREAS],
+    });
   });
 
   describe('while the area still reads the configuration', () => {
@@ -98,18 +103,43 @@ describe('planEnvironmentImport', () => {
 
     it('removes a copy whose variable went back to its default before the import', () => {
       const rows = { 'sandboxes.defaultCpus': { value: 4, source: 'environment' as const } };
-      expect(plan({}, rows, served)).toEqual({ ...NOTHING, deletes: ['sandboxes.defaultCpus'] });
+      expect(plan({}, rows, served)).toEqual({
+        ...NOTHING,
+        deletes: ['sandboxes.defaultCpus'],
+        completed: served,
+      });
     });
 
     it('imports once: an imported value is settled', () => {
       const rows = { 'sandboxes.defaultCpus': { value: 4, source: 'imported' as const } };
-      expect(plan({ 'sandboxes.defaultCpus': 4 }, rows, served)).toEqual(NOTHING);
+      expect(plan({ 'sandboxes.defaultCpus': 4 }, rows, served, served)).toEqual(NOTHING);
+    });
+
+    it('marks the area imported the first time, even when every value is a default', () => {
+      expect(plan({}, {}, served)).toEqual({ ...NOTHING, completed: ['sandboxes'] });
+      expect(plan({}, {}, served, served)).toEqual(NOTHING);
+    });
+
+    it('imports nothing more once the area is marked: a variable set later is ignored', () => {
+      // The area moved while the variable was at its default, or the
+      // imported value was reset in the app: the variable must not come back.
+      expect(plan({ 'sandboxes.defaultCpus': 4 }, {}, served, served)).toEqual({
+        ...NOTHING,
+        ignored: ['sandboxes.defaultCpus'],
+      });
+    });
+
+    it('still takes a copy made while the area was read from the configuration again', () => {
+      const rows = { 'sandboxes.defaultCpus': { value: 4, source: 'environment' as const } };
+      expect(plan({ 'sandboxes.defaultCpus': 4 }, rows, served, served).writes).toEqual([
+        { key: 'sandboxes.defaultCpus', value: 4, source: 'imported' },
+      ]);
     });
 
     it('ignores a variable that says otherwise than the stored value, and reports it', () => {
       for (const source of ['user', 'imported'] as const) {
         const rows = { 'sandboxes.defaultCpus': { value: 8, source } };
-        expect(plan({ 'sandboxes.defaultCpus': 4 }, rows, served)).toEqual({
+        expect(plan({ 'sandboxes.defaultCpus': 4 }, rows, served, served)).toEqual({
           ...NOTHING,
           ignored: ['sandboxes.defaultCpus'],
         });
@@ -118,7 +148,7 @@ describe('planEnvironmentImport', () => {
 
     it('does not report a variable at its default: it may simply be unset', () => {
       const rows = { 'sandboxes.defaultCpus': { value: 8, source: 'user' as const } };
-      expect(plan({}, rows, served)).toEqual(NOTHING);
+      expect(plan({}, rows, served, served)).toEqual(NOTHING);
     });
 
     it('keeps mirroring the areas that are not served yet', () => {
