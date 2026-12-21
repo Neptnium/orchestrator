@@ -83,11 +83,26 @@ export interface InheritedSandboxSize {
 }
 
 /**
- * The sandbox size a project inherits from its organization: the
- * organization's value, else the instance's resolved tier, capped by the
- * installation ceiling. The server also caps each tier by the one above
- * (`resolveSandboxTiers`); an organization policy is ordered on save, so
- * that rarely changes what this shows.
+ * The smallest of the values that are set.
+ *
+ * @param values - Candidate values, undefined where unset.
+ * @returns Their minimum, or undefined when none is set.
+ */
+function smallest(...values: (number | undefined)[]): number | undefined {
+  const set = values.filter((value): value is number => value !== undefined);
+  return set.length === 0 ? undefined : Math.min(...set);
+}
+
+/**
+ * The sandbox size a project inherits from its organization, resolved as the
+ * server resolves it (`resolveSandboxTiers`, `sandboxResourcesFor`). The
+ * response's `sandboxResourceBounds.inherited` holds the instance tiers
+ * already resolved (each capped by the ceiling and the tier above); the
+ * organization's values only lower them. Tiers go from the highest down:
+ * the approval maximum, then the automatic maximum (never above it), then
+ * the starting size (never above that). Disk and processes take the
+ * smallest cap of the instance and organization policies; the server's own
+ * configuration may lower them further, which this response does not carry.
  *
  * @param settings - The organization's policy response, or undefined while
  *   it loads or when the caller cannot read it.
@@ -98,18 +113,22 @@ export function inheritedSandboxSize(settings: PolicySettings | undefined): Inhe
   for (const tier of SANDBOX_RESOURCE_TIERS) tiers[tier] = {};
   if (settings === undefined) return { tiers };
   const own = settings.policy.sandboxResources;
-  const bounds = settings.sandboxResourceBounds;
-  for (const tier of SANDBOX_RESOURCE_TIERS) {
-    for (const resource of SANDBOX_TIER_RESOURCES) {
-      const value = own?.[tier]?.[resource] ?? bounds?.inherited[tier][resource];
-      if (value === undefined) continue;
-      tiers[tier][resource] =
-        bounds === undefined ? value : Math.min(value, bounds.ceiling[resource]);
+  const inherited = settings.sandboxResourceBounds?.inherited;
+  for (const resource of SANDBOX_TIER_RESOURCES) {
+    let above: number | undefined;
+    for (const tier of [...SANDBOX_RESOURCE_TIERS].reverse()) {
+      const base = smallest(inherited?.[tier][resource], own?.[tier]?.[resource]);
+      // Unknown (an older server without bounds, and no organization value):
+      // a cap from above is not the value, so leave it out.
+      if (base === undefined) continue;
+      const value = smallest(base, above) ?? base;
+      tiers[tier][resource] = value;
+      above = value;
     }
   }
   const instance = settings.instanceDefaults.sandboxResources;
-  const diskBytes = own?.diskBytes ?? instance?.diskBytes;
-  const pidsLimit = own?.pidsLimit ?? instance?.pidsLimit;
+  const diskBytes = smallest(instance?.diskBytes, own?.diskBytes);
+  const pidsLimit = smallest(instance?.pidsLimit, own?.pidsLimit);
   return {
     tiers,
     ...(diskBytes === undefined ? {} : { diskBytes }),

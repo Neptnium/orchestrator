@@ -50,7 +50,7 @@ function organizationPolicy(): void {
     sandboxResourceBounds: {
       ceiling: { cpus: 16, memoryBytes: 32 * gib },
       inherited: {
-        default: { cpus: 1, memoryBytes: 2 * gib },
+        default: { cpus: 4, memoryBytes: 8 * gib },
         autoApproveMax: { cpus: 4, memoryBytes: 8 * gib },
         approvalMax: { cpus: 8, memoryBytes: 16 * gib },
       },

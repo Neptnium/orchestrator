@@ -261,7 +261,7 @@ export const settingsOrganizationPolicy: PolicySettings = PolicySettingsSchema.p
   sandboxResourceBounds: {
     ceiling: { cpus: 16, memoryBytes: 32 * GIB },
     inherited: {
-      default: { cpus: 1, memoryBytes: 2 * GIB },
+      default: { cpus: 4, memoryBytes: 8 * GIB },
       autoApproveMax: { cpus: 4, memoryBytes: 8 * GIB },
       approvalMax: { cpus: 8, memoryBytes: 16 * GIB },
     },
