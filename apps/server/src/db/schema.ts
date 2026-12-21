@@ -35,6 +35,7 @@ import type {
   AgentKeyProvider,
   ModelGatewayApi,
   AgentEffort,
+  AgentOptions,
   AgentLoginStatus,
   AgentModel,
   ApprovalMode,
@@ -607,6 +608,8 @@ export interface SessionsTable {
   model_gateway_api: Generated<ModelGatewayApi | null>;
   effort: Generated<AgentEffort | null>;
   approval_mode: Generated<ApprovalMode>;
+  /** Agent options that are on (fast mode, Ultracode, auto-compact window) as JSON; `{}`: none. */
+  agent_options: ColumnType<AgentOptions, string | undefined, string>;
   /** All four session automation toggles as JSON. */
   automation: ColumnType<SessionAutomation, string | undefined, string>;
   status: SessionStatus;

@@ -20,7 +20,13 @@ import {
 import { SANDBOX_SLEEP_CAPABILITY, SandboxSleepCommandSchema } from './sandbox-idle.js';
 import { OrchestratorRestartContextSchema } from './orchestrator-lifecycle.js';
 import { AgentInstructionsMarkdownSchema } from './organizations.js';
-import { AgentEffortSchema, ApprovalModeSchema, ModelIdSchema } from './agent.js';
+import {
+  AgentEffortSchema,
+  AgentOptionsPatchSchema,
+  AgentOptionsSchema,
+  ApprovalModeSchema,
+  ModelIdSchema,
+} from './agent.js';
 import { AttachmentListSchema } from './attachments.js';
 import { PromptSourceSchema } from './automation.js';
 import { BrowserRequestMessageSchema, BrowserResponseMessageSchema } from './browser.js';
@@ -101,6 +107,8 @@ export const WORKSPACE_SEED_CAPABILITY = 'workspace.seed';
  *   ({@link checkAttachmentDownload}) before the prompt's turn.
  * - `approval_modes`: the runner applies {@link decideApproval} with the
  *   session's approval mode.
+ * - `agent_options`: the runner takes `agentOptions` (fast mode, Ultracode,
+ *   auto-compact window) on `session.attach` and `session.configure`.
  * - `agent.models`: the runner emits `agent.models`.
  * - `plan.updated`: the runner emits `plan.updated`.
  * - `tool.updated`: the runner emits `tool.updated` and fills the detail
@@ -179,6 +187,7 @@ export const RUNNER_CAPABILITIES = [
   'prompt.queue_management',
   'prompt.attachments',
   'approval_modes',
+  'agent_options',
   'agent.models',
   'plan.updated',
   'tool.updated',
@@ -273,6 +282,11 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     effort: AgentEffortSchema.nullable().optional(),
     /** Approval mode to start with; absent: `DEFAULT_APPROVAL_MODE`. */
     approvalMode: ApprovalModeSchema.optional(),
+    /**
+     * Agent options to start with; absent: none. Sent only to runners
+     * announcing `agent_options`.
+     */
+    agentOptions: AgentOptionsSchema.optional(),
     /**
      * The session's branch (`workerBranchName`), to create and check out
      * once the workspace is ready; absent: stay on the cloned branch. Acted
@@ -384,6 +398,11 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     model: ModelIdSchema.nullable().optional(),
     effort: AgentEffortSchema.nullable().optional(),
     approvalMode: ApprovalModeSchema.optional(),
+    /**
+     * Agent options to change, absent ones keep their value. Sent only to
+     * runners announcing `agent_options`.
+     */
+    agentOptions: AgentOptionsPatchSchema.optional(),
   }),
   z.object({ ...commandBase, kind: z.literal('session.detach'), reason: z.string() }),
   /**

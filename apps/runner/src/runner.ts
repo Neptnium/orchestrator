@@ -8,6 +8,7 @@ import {
   AGENT_HOST_CAPABILITY,
   isCompatibleProtocol,
   MAX_COMMAND_RECEIPTS_PER_FRAME,
+  normalizeAgentOptions,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
   SESSION_RECOVERY_CAPABILITY,
@@ -89,6 +90,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'session.cancel_prompt',
   'prompt.queue_management',
   'approval_modes',
+  'agent_options',
   'agent.models',
   'workspace.rpc',
   'plan.updated',
@@ -1238,6 +1240,9 @@ export class Runner {
           model: command.model,
           effort: command.effort,
           approvalMode: command.approvalMode,
+          ...(command.agentOptions === undefined
+            ? {}
+            : { agentOptions: normalizeAgentOptions(command.agentOptions) }),
           ...(command.branch === undefined ? {} : { branch: command.branch }),
           ...(command.requireBranch === undefined ? {} : { requireBranch: command.requireBranch }),
           ...(command.baseBranch === undefined ? {} : { baseBranch: command.baseBranch }),

@@ -36,6 +36,7 @@ import {
   EditQueuedPromptRequestSchema,
   ReorderQueuedPromptsRequestSchema,
   SessionConfigRequestSchema,
+  agentOptionsAuditValue,
   type SessionDetail,
   SessionListQuerySchema,
   type SessionSummary,
@@ -396,14 +397,21 @@ export class SessionsController {
     const sessionId = parseInput(IdSchema, id);
     const config = parseInput(SessionConfigRequestSchema, body);
     const entries = Object.entries(config) as [string, unknown][];
-    const fields = entries.filter(([, value]) => value !== undefined);
+    const fields = entries
+      .filter(([, value]) => value !== undefined)
+      .map(([field, value]): [string, unknown] =>
+        // Audit metadata takes no objects: the options as `name=value` strings.
+        field === 'agentOptions' && config.agentOptions !== undefined
+          ? [field, agentOptionsAuditValue(config.agentOptions)]
+          : [field, value],
+      );
     return this.audit.audited(
       {
         action: 'session.config_update',
         actor: userActor(user),
         target: { kind: 'session', id: sessionId },
         origin: this.audit.origin(request),
-        // Model ids, effort and approval mode: values from closed lists.
+        // Model ids, effort, approval mode and agent options: values from closed lists.
         metadata: { fields: fields.map(([field]) => field), ...Object.fromEntries(fields) },
       },
       () => this.sessions.configure(user, sessionId, config),

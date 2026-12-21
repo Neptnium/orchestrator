@@ -8,6 +8,8 @@ import { SandboxBuildLogSchema } from './sandbox-image.js';
 import { AgentCredentialErrorCodeSchema } from './agent-credential.js';
 import {
   AgentEffortSchema,
+  AgentOptionsPatchSchema,
+  AgentOptionsSchema,
   AgentModelSchema,
   ApprovalModeSchema,
   DEFAULT_APPROVAL_MODE,
@@ -180,6 +182,8 @@ export const CreateSessionRequestSchema = z.object({
   /** Effort; null: the default. */
   effort: AgentEffortSchema.nullish().transform(orNull),
   approvalMode: ApprovalModeSchema.default(DEFAULT_APPROVAL_MODE),
+  /** Agent options (fast mode, Ultracode, auto-compact window); absent: none. */
+  agentOptions: AgentOptionsSchema.optional(),
   issue: SessionIssueSelectionSchema.optional(),
   accountId: IdSchema.nullable().optional(),
 });
@@ -224,6 +228,8 @@ export const SessionConfigRequestSchema = z
     model: ModelIdSchema.nullable().optional(),
     effort: AgentEffortSchema.nullable().optional(),
     approvalMode: ApprovalModeSchema.optional(),
+    /** Agent options to change; absent options keep their value. */
+    agentOptions: AgentOptionsPatchSchema.optional(),
   })
   .refine(hasDefinedField, 'Nothing to change');
 
@@ -365,6 +371,8 @@ export const SessionSummarySchema = z.object({
   /** Effort; null: the default. */
   effort: AgentEffortSchema.nullable().default(null),
   approvalMode: ApprovalModeSchema.default(DEFAULT_APPROVAL_MODE),
+  /** Agent options in effect (only those that are on); absent from older servers: none. */
+  agentOptions: AgentOptionsSchema.optional(),
   /** Sidebar state, see `nextSessionActivity`. */
   activity: SessionActivitySchema.default('idle'),
   /** Latest coordination report, when this worker has filed one. */

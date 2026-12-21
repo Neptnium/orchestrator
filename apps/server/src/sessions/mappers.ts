@@ -7,6 +7,7 @@ import {
   type SessionSummary,
 } from '@app/protocol';
 import type { SandboxRow } from '../db/schema.js';
+import { agentOptionsField } from './agent-options.js';
 import { toSessionPullRequestSummary } from '../pull-requests/pull-request-mapping.js';
 import type { SessionSummaryRow } from './session-query.js';
 import {
@@ -107,6 +108,7 @@ export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
     model: row.model,
     effort: row.effort,
     approvalMode: row.approval_mode,
+    ...agentOptionsField(row.agent_options),
     activity,
     ...(latestWorkerReport === undefined ? {} : { latestWorkerReport }),
     lastActivityAt: (activity !== row.activity && row.activity_sandbox_updated_at !== null

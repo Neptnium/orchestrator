@@ -12,6 +12,7 @@ import {
   isTerminalEventType,
   isTerminalSessionStatus,
   nextSessionActivity,
+  normalizeAgentOptions,
   nextSessionStatus,
   parseSessionEvent,
   type SessionActivity,
@@ -467,10 +468,16 @@ export class EventLogService {
           reviewWorkerId = review?.workerId ?? reviewWorkerId;
           notificationOwner = review?.notificationOwner ?? notificationOwner;
           if (event.type === 'session.configured') {
-            const { model, effort, approvalMode } = event.payload;
+            const { model, effort, approvalMode, agentOptions } = event.payload;
             await tx
               .updateTable('sessions')
-              .set({ model, effort, approval_mode: approvalMode })
+              .set({
+                model,
+                effort,
+                approval_mode: approvalMode,
+                // The whole configuration: absent (a runner without options) is none.
+                agent_options: JSON.stringify(normalizeAgentOptions(agentOptions)),
+              })
               .where('id', '=', sessionId)
               .execute();
           } else if (

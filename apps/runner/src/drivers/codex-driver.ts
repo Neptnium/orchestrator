@@ -8,6 +8,7 @@ import {
   AGENT_AUTH_MISSING,
   AGENT_DRIVER_DEFINITIONS,
   AGENT_EFFORTS,
+  agentOptionsProblem,
   AgentModelSchema,
   choosePermissionOption,
   DEFAULT_PLAN_ID,
@@ -168,10 +169,32 @@ const ModelListResult = z.object({
       isDefault: z.boolean(),
       supportedReasoningEfforts: z.array(z.object({ reasoningEffort: Id })),
       defaultReasoningEffort: Id,
+      /** Speed tiers; `priority` is fast mode. Absent from older app-servers. */
+      serviceTiers: z.array(z.object({ id: Id })).nullish(),
+      /** Deprecated list of extra tiers (`fast`), still sent next to `serviceTiers`. */
+      additionalSpeedTiers: z.array(Id).nullish(),
+      /** Tier a turn gets when none is asked for, for example `priority`. */
+      defaultServiceTier: Id.nullish(),
     }),
   ),
   nextCursor: Id.nullish(),
 });
+/** Codex's service tier for fast mode (`priority`; the TUI calls it Fast). */
+export const CODEX_FAST_SERVICE_TIER = 'priority';
+
+/** Codex's service tier sentinel for "standard speed, ignore the model's default tier". */
+export const CODEX_DEFAULT_SERVICE_TIER = 'default';
+
+/** A model of the Codex catalog, with what the driver needs to apply settings. */
+export interface CodexModelRow {
+  /** The model, as the picker lists it. */
+  model: AgentModel;
+  /** Effort Codex uses when none is asked for. */
+  defaultEffort: string;
+  /** Tier Codex uses when none is asked for; null: standard. */
+  defaultServiceTier: string | null;
+}
+
 /**
  * Reads the full model catalog from a connected Codex app-server.
  * @param rpc - An initialized app-server connection.
@@ -183,9 +206,9 @@ export async function listCodexModels(
   rpc: JsonLineRpc,
   defaultModel: string | null = null,
   timeoutMs?: number,
-): Promise<Map<string, { model: AgentModel; defaultEffort: string }>> {
+): Promise<Map<string, CodexModelRow>> {
   const deadline = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
-  const models = new Map<string, { model: AgentModel; defaultEffort: string }>();
+  const models = new Map<string, CodexModelRow>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
   do {
@@ -211,11 +234,17 @@ export async function listCodexModels(
         supportedEfforts: AGENT_EFFORTS.filter((effort) =>
           row.supportedReasoningEfforts.some(({ reasoningEffort }) => reasoningEffort === effort),
         ),
+        // Codex's own test of fast mode support (`supports_fast_mode`).
+        ...((row.serviceTiers ?? []).some(({ id }) => id === CODEX_FAST_SERVICE_TIER) ||
+        (row.additionalSpeedTiers ?? []).includes('fast')
+          ? { supportedOptions: { fastMode: true } }
+          : {}),
       });
       if (model.success)
         models.set(model.data.id, {
           model: model.data,
           defaultEffort: row.defaultReasoningEffort,
+          defaultServiceTier: row.defaultServiceTier ?? null,
         });
       if (models.size === MAX_AGENT_MODELS) break;
     }
@@ -547,7 +576,7 @@ class CodexSession implements AgentSession {
   private polling = false;
   private terminalRevision = 0;
   private turn: CodexTurn | null = null;
-  private models = new Map<string, { model: AgentModel; defaultEffort: string }>();
+  private models = new Map<string, CodexModelRow>();
   private modelsKnown = false;
   private defaultModel: string | null = null;
   private defaultEffort: string | null = null;
@@ -716,8 +745,12 @@ class CodexSession implements AgentSession {
     this.ctx.onModelsChanged?.();
   }
 
-  private validateSettings({ model, effort }: AgentSettings): void {
-    if (this.models.size === 0) return;
+  private validateSettings({ model, effort, agentOptions }: AgentSettings): void {
+    if (this.models.size === 0) {
+      const problem = agentOptionsProblem('codex', undefined, agentOptions);
+      if (problem !== null) throw new Error(problem);
+      return;
+    }
     const id = model ?? this.defaultModel;
     const available = id === null ? undefined : this.models.get(id);
     if (
@@ -728,6 +761,31 @@ class CodexSession implements AgentSession {
     ) {
       throw new Error('Codex does not offer the requested model or reasoning effort');
     }
+    // Codex drops a tier the model does not list without an error: refuse it here.
+    const problem = agentOptionsProblem('codex', available?.model, agentOptions);
+    if (problem !== null) throw new Error(problem);
+  }
+
+  /**
+   * Service tier to send with a turn that applies new settings.
+   *
+   * @remarks
+   * Fast mode is the `priority` tier. Off is sent as `default` (standard
+   * speed, overriding a model whose catalog default is `priority`) when fast
+   * mode was on before or the model is fast by default; otherwise nothing is
+   * sent, so Codex keeps its own choice. A tier applies to this turn and the
+   * following ones.
+   *
+   * @param model - The model the turn runs on, when known.
+   * @returns The tier, or undefined to send none.
+   */
+  private serviceTierOverride(model: string | undefined): string | undefined {
+    if (this.settings.agentOptions?.fastMode === true) return CODEX_FAST_SERVICE_TIER;
+    const defaultTier = model === undefined ? null : this.models.get(model)?.defaultServiceTier;
+    return this.appliedSettings.agentOptions?.fastMode === true ||
+      (defaultTier !== null && defaultTier !== undefined)
+      ? CODEX_DEFAULT_SERVICE_TIER
+      : undefined;
   }
 
   private async startTurn(
@@ -773,6 +831,7 @@ class CodexSession implements AgentSession {
       ) {
         throw new Error('Codex did not report the default model or reasoning effort');
       }
+      const serviceTier = this.serviceTierOverride(effectiveModel);
       turn.signal.throwIfAborted();
       const started = await rpc.request(
         'turn/start',
@@ -780,6 +839,7 @@ class CodexSession implements AgentSession {
           ...params,
           model: modelOverride,
           effort: effortOverride,
+          ...(serviceTier === undefined ? {} : { serviceTier }),
         },
         TurnStartResult,
       );

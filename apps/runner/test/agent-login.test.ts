@@ -247,12 +247,26 @@ describe('sign-in mode', () => {
       userCode: null,
     });
     server.code = { state: 'code', code: CODE };
+    // Claude models take an auto-compact window (fast mode and Ultracode show once selected).
+    const windows = { autoCompactWindows: ['200k', '500k', '1m'] };
     const result = {
       outcome: 'succeeded',
       email: EMAIL,
       models: [
-        { id: 'default', label: 'Default model', isDefault: true, supportedEfforts: [] },
-        { id: 'sonnet', label: 'Claude Sonnet', isDefault: false, supportedEfforts: ['high'] },
+        {
+          id: 'default',
+          label: 'Default model',
+          isDefault: true,
+          supportedEfforts: [],
+          supportedOptions: windows,
+        },
+        {
+          id: 'sonnet',
+          label: 'Claude Sonnet',
+          isDefault: false,
+          supportedEfforts: ['high'],
+          supportedOptions: windows,
+        },
       ],
     };
     await expect(run).resolves.toEqual(result);

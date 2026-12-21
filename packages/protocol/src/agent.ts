@@ -4,8 +4,8 @@ import { AGENT_ICONS, type AgentIcon } from './agent-icons.js';
 
 /*
  * Agent settings a session runs with and the composer's pickers offer:
- * model, reasoning effort and approval mode, and the model catalog of a
- * driver.
+ * model, reasoning effort, approval mode and agent options (fast mode,
+ * Ultracode, auto-compact window), and the model catalog of a driver.
  */
 
 /**
@@ -58,6 +58,12 @@ export const AgentModelSchema = z.object({
   featured: z.boolean().optional(),
   /** Effort levels the model accepts, in `AGENT_EFFORTS` order; empty when it has none. */
   supportedEfforts: z.array(AgentEffortSchema).max(AGENT_EFFORTS.length).default([]),
+  /**
+   * Agent options the model accepts (see {@link AgentModelOptionsSchema});
+   * absent: none, or not known yet (a driver may learn them only once the
+   * model was selected).
+   */
+  supportedOptions: z.lazy(() => AgentModelOptionsSchema).optional(),
 });
 
 /** A model a driver can run. */
@@ -151,3 +157,236 @@ export const AGENT_DRIVER_DEFINITIONS: Readonly<Record<AgentDriverId, AgentDrive
 export const AGENT_DRIVER_LABELS: Readonly<Record<AgentDriverId, string>> = Object.fromEntries(
   AGENT_DRIVER_IDS.map((id) => [id, AGENT_DRIVER_DEFINITIONS[id].label]),
 ) as Record<AgentDriverId, string>;
+
+/**
+ * Auto-compact windows a session can ask for, smallest first.
+ *
+ * @remarks
+ * The size of the conversation at which Claude Code compacts it on its own
+ * (its `autoCompactWindow` setting), not the model's context window: `1m`
+ * only makes a difference on a model with a 1M-token window. Absent (the
+ * picker's "Auto"): the agent's own threshold.
+ */
+export const AUTO_COMPACT_WINDOWS = ['200k', '500k', '1m'] as const;
+
+/** Schema of an auto-compact window. */
+export const AutoCompactWindowSchema = z.enum(AUTO_COMPACT_WINDOWS);
+
+/** An auto-compact window, see {@link AUTO_COMPACT_WINDOWS}. */
+export type AutoCompactWindow = z.infer<typeof AutoCompactWindowSchema>;
+
+/** Size in tokens of each auto-compact window, as the agent's setting takes it. */
+export const AUTO_COMPACT_WINDOW_TOKENS: Readonly<Record<AutoCompactWindow, number>> = {
+  '200k': 200_000,
+  '500k': 500_000,
+  '1m': 1_000_000,
+};
+
+/** Labels of the auto-compact windows, as the model picker shows them. */
+export const AUTO_COMPACT_WINDOW_LABELS: Readonly<Record<AutoCompactWindow, string>> = {
+  '200k': '200k',
+  '500k': '500k',
+  '1m': '1M',
+};
+
+/** Label of an absent auto-compact window (the agent's own threshold). */
+export const AUTO_COMPACT_AUTO_LABEL = 'Auto';
+
+/**
+ * Names of the agent options, in the order the picker shows them.
+ *
+ * @remarks
+ * `fastMode`: faster output from the same model, billed at a higher rate
+ * (Claude Code's fast mode, Codex's `priority` service tier).
+ * `ultracode`: Claude Code's standing dynamic workflows at any effort level.
+ * `autoCompactWindow`: see {@link AUTO_COMPACT_WINDOWS}.
+ */
+export const AGENT_OPTION_NAMES = ['fastMode', 'ultracode', 'autoCompactWindow'] as const;
+
+/** Name of an agent option, see {@link AGENT_OPTION_NAMES}. */
+export type AgentOptionName = (typeof AGENT_OPTION_NAMES)[number];
+
+/**
+ * Schema of the agent options a session runs with.
+ *
+ * @remarks
+ * Every field is optional and an absent one is off (`fastMode`,
+ * `ultracode`) or "Auto" (`autoCompactWindow`), so `{}` is the default and
+ * older payloads parse unchanged. Stored and sent normalized (see
+ * {@link normalizeAgentOptions}): only options that are on.
+ */
+export const AgentOptionsSchema = z.object({
+  /** True: fast mode on. */
+  fastMode: z.boolean().optional(),
+  /** True: Ultracode on. */
+  ultracode: z.boolean().optional(),
+  /** Auto-compact window; absent: "Auto". */
+  autoCompactWindow: AutoCompactWindowSchema.optional(),
+});
+
+/** Agent options a session runs with, see {@link AgentOptionsSchema}. */
+export type AgentOptions = z.infer<typeof AgentOptionsSchema>;
+
+/**
+ * Schema of a change to a session's agent options, at least one field.
+ *
+ * @remarks
+ * Absent fields keep their value; `false` turns a toggle off and a `null`
+ * `autoCompactWindow` goes back to "Auto".
+ */
+export const AgentOptionsPatchSchema = z
+  .object({
+    fastMode: z.boolean().optional(),
+    ultracode: z.boolean().optional(),
+    autoCompactWindow: AutoCompactWindowSchema.nullable().optional(),
+  })
+  .refine((patch) => Object.keys(patch).length > 0, 'No agent option to change');
+
+/** A change to a session's agent options, see {@link AgentOptionsPatchSchema}. */
+export type AgentOptionsPatch = z.infer<typeof AgentOptionsPatchSchema>;
+
+/**
+ * Schema of the agent options a model accepts, as its catalog entry
+ * advertises them.
+ *
+ * @remarks
+ * Absent fields: not accepted. A picker shows only what the selected model
+ * accepts, and the server refuses to turn on anything else.
+ */
+export const AgentModelOptionsSchema = z.object({
+  /** True when the model has a fast mode. */
+  fastMode: z.boolean().optional(),
+  /** True when the model takes Ultracode. */
+  ultracode: z.boolean().optional(),
+  /** Auto-compact windows the model takes; absent or empty: only "Auto". */
+  autoCompactWindows: z.array(AutoCompactWindowSchema).max(AUTO_COMPACT_WINDOWS.length).optional(),
+});
+
+/** Agent options a model accepts, see {@link AgentModelOptionsSchema}. */
+export type AgentModelOptions = z.infer<typeof AgentModelOptionsSchema>;
+
+/**
+ * Agent options each driver can apply at all, whatever the model.
+ *
+ * @remarks
+ * Claude Code takes all three (ACP config options `fast` and `ultracode`,
+ * setting `autoCompactWindow`). Codex only has fast mode (service tier
+ * `priority`): its context window is set when the thread starts and its
+ * model list does not say which sizes a model allows, and its counterpart
+ * of Ultracode is an effort level (`ultra`). The fake driver takes all three
+ * for tests. Other drivers take none.
+ */
+export const AGENT_DRIVER_OPTIONS: Readonly<Record<AgentDriverId, readonly AgentOptionName[]>> = {
+  fake: AGENT_OPTION_NAMES,
+  'claude-code': AGENT_OPTION_NAMES,
+  codex: ['fastMode'],
+  'gemini-cli': [],
+  opencode: [],
+  aider: [],
+};
+
+/**
+ * Keeps only the options that are on.
+ *
+ * @param options - Agent options, possibly with `false` toggles.
+ * @returns The same options without `false` or absent values, so that equal
+ * selections compare equal.
+ */
+export function normalizeAgentOptions(options: AgentOptions | null | undefined): AgentOptions {
+  const normalized: AgentOptions = {};
+  if (options?.fastMode === true) normalized.fastMode = true;
+  if (options?.ultracode === true) normalized.ultracode = true;
+  if (options?.autoCompactWindow !== undefined) {
+    normalized.autoCompactWindow = options.autoCompactWindow;
+  }
+  return normalized;
+}
+
+/**
+ * Applies a change to a session's agent options.
+ *
+ * @param current - Options in effect.
+ * @param patch - Fields to change; absent fields keep their value.
+ * @returns The normalized options after the change.
+ */
+export function applyAgentOptionsPatch(
+  current: AgentOptions | null | undefined,
+  patch: AgentOptionsPatch | null | undefined,
+): AgentOptions {
+  const next: AgentOptions = { ...normalizeAgentOptions(current) };
+  if (patch?.fastMode !== undefined) next.fastMode = patch.fastMode;
+  if (patch?.ultracode !== undefined) next.ultracode = patch.ultracode;
+  if (patch?.autoCompactWindow === null) delete next.autoCompactWindow;
+  else if (patch?.autoCompactWindow !== undefined) {
+    next.autoCompactWindow = patch.autoCompactWindow;
+  }
+  return normalizeAgentOptions(next);
+}
+
+/** Names shown in messages about an agent option. */
+export const AGENT_OPTION_LABELS: Readonly<Record<AgentOptionName, string>> = {
+  fastMode: 'Fast mode',
+  ultracode: 'Ultracode',
+  autoCompactWindow: 'Auto-compact window',
+};
+
+/**
+ * Finds the first option that is on but that the driver or model does not
+ * accept.
+ *
+ * @remarks
+ * Options that are off never fail, so a session can always go back to the
+ * defaults. When `model` is undefined (the catalog does not list it, or the
+ * driver has not reported one yet) only the driver is checked: the runner
+ * then refuses what the agent does not take, with an `agent.error`.
+ *
+ * @param driver - The session's driver.
+ * @param model - The catalog entry of the selected model, when known.
+ * @param options - Options the session asks for.
+ * @returns A message for the user, or null when everything is accepted.
+ */
+export function agentOptionsProblem(
+  driver: AgentDriverId,
+  model: AgentModel | undefined,
+  options: AgentOptions | null | undefined,
+): string | null {
+  const requested = normalizeAgentOptions(options);
+  const driverLabel = AGENT_DRIVER_DEFINITIONS[driver].label;
+  for (const name of AGENT_OPTION_NAMES) {
+    if (requested[name] === undefined) continue;
+    if (!AGENT_DRIVER_OPTIONS[driver].includes(name)) {
+      return `${driverLabel} has no ${AGENT_OPTION_LABELS[name].toLowerCase()}`;
+    }
+    if (model === undefined) continue;
+    const supported = model.supportedOptions;
+    const window = requested.autoCompactWindow;
+    const refused =
+      name === 'autoCompactWindow'
+        ? window !== undefined && !(supported?.autoCompactWindows ?? []).includes(window)
+        : supported?.[name] !== true;
+    if (refused) {
+      const value =
+        name === 'autoCompactWindow' && window !== undefined
+          ? ` ${AUTO_COMPACT_WINDOW_LABELS[window]}`
+          : '';
+      return `${model.label} does not take ${AGENT_OPTION_LABELS[name].toLowerCase()}${value}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Writes a change of agent options as audit metadata (which takes no
+ * objects), for example `["fastMode=on", "autoCompactWindow=auto"]`.
+ *
+ * @param patch - The change, as a `session.configure` carries it.
+ * @returns One `name=value` entry per option the change sets.
+ */
+export function agentOptionsAuditValue(patch: AgentOptionsPatch): string[] {
+  return AGENT_OPTION_NAMES.flatMap((name) => {
+    const value = patch[name];
+    if (value === undefined) return [];
+    const text = value === null ? 'auto' : value === true ? 'on' : value === false ? 'off' : value;
+    return [`${name}=${text}`];
+  });
+}

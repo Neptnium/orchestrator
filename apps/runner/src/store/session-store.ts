@@ -7,6 +7,7 @@ import {
   AgentExecutionModeSchema,
   AgentInstructionsMarkdownSchema,
   AgentEffortSchema,
+  AgentOptionsSchema,
   ApprovalModeSchema,
   AttachmentListSchema,
   EventPayloadSchemas,
@@ -82,6 +83,8 @@ export const SessionStateSchema = z.object({
     model: ModelIdSchema.nullable().optional(),
     effort: AgentEffortSchema.nullable().optional(),
     approvalMode: ApprovalModeSchema.optional(),
+    /** Agent options that are on; absent in older buffers: none. */
+    agentOptions: AgentOptionsSchema.optional(),
     role: SessionRoleSchema.optional(),
     agentInstructions: AgentInstructionsMarkdownSchema.optional(),
     /** The project's "Agent merges" when not `off` (`session.attach`). */

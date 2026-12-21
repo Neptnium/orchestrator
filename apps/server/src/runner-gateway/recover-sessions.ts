@@ -14,6 +14,7 @@ import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.j
 import type { CommandsService } from '../sessions/commands.service.js';
 import { openHandoff } from '../sessions/handoff/fence.js';
 import { recoverHandoffCommands } from '../sessions/handoff/recovery.js';
+import { agentOptionsField } from '../sessions/agent-options.js';
 
 const WORKSPACE_UNAVAILABLE =
   'The runner lost its buffer and could not verify the sandbox workspace. Saved history is available. Start or restart a session to continue.';
@@ -135,6 +136,7 @@ async function recoverSession(
     conversationContext: _oldContext,
     handoffPauseId: _oldPause,
     recoveryBranch: _oldBranch,
+    agentOptions: _oldOptions,
     ...body
   } = attach.data;
   const branch =
@@ -162,6 +164,7 @@ async function recoverSession(
     model: session.model,
     effort: session.effort,
     approvalMode: session.approval_mode,
+    ...agentOptionsField(session.agent_options),
     ...(conversationContext === undefined ? {} : { conversationContext }),
     ...(recoveryBranch.success ? { recoveryBranch: recoveryBranch.data } : {}),
     nextSeq: (marker?.seq ?? lastStoredSeq) + 1,

@@ -7,11 +7,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk/unstable';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../log.js';
 import {
   type DriverAttachment,
   type DriverEvent,
+  type DriverSessionEvent,
   FatalDriverError,
   type PermissionDecision,
   type PermissionRequest,
@@ -66,6 +67,15 @@ interface AgentOptions {
   /** The turn leaves plan mode the way adapter 0.117.0 does (ADAPTER_EXIT_PLAN_OPTIONS). */
   exitPlan?: boolean;
   modelSettings?: boolean;
+  /**
+   * With `modelSettings`: the adapter's `ultracode` option on every model and
+   * `fast` on `reasoning` only, as on/off selects (adapter 0.117.0).
+   */
+  agentOptions?: boolean;
+  /** Fast mode is accepted, then turned off with this reason (late refusal). */
+  fastRefusal?: string;
+  /** The adapter advertises and answers `session/resume`. */
+  resume?: boolean;
   stopWithOpenTool?: acp.StopReason;
   timeline?: boolean;
   systemPrompt?: boolean;
@@ -88,13 +98,31 @@ function scriptedAgent(options: AgentOptions = {}) {
     stopped: [] as string[],
     modes: [] as string[],
     settings: [] as string[],
+    /** `_meta` of session/new. */
+    newMeta: undefined as unknown,
+    /** `_meta` of each session/resume. */
+    resumed: [] as unknown[],
     /** Option selected for each permission request (null when cancelled). */
     selected: [] as (string | null)[],
   };
   let cancelled: (() => void) | null = null;
   let model = 'default';
   let effort = 'default';
+  const toggles: Record<string, string> = { fast: 'off', ultracode: 'off' };
+  let fastDescription = 'Faster responses on supported models';
+  const toggle = (id: 'fast' | 'ultracode'): acp.SessionConfigOption => ({
+    type: 'select',
+    id,
+    category: id === 'fast' ? 'speed' : 'model_config',
+    name: id,
+    ...(id === 'fast' ? { description: fastDescription } : {}),
+    currentValue: toggles[id]!,
+    options: ['off', 'on'].map((value) => ({ value, name: value })),
+  });
   const configOptions = (): acp.SessionConfigOption[] => [
+    ...(options.agentOptions === true
+      ? [...(model === 'reasoning' ? [toggle('fast')] : []), toggle('ultracode')]
+      : []),
     {
       type: 'select',
       id: 'model',
@@ -129,7 +157,14 @@ function scriptedAgent(options: AgentOptions = {}) {
           loadSession: options.allowLoad === true,
           ...(options.mcp === true ? { mcpCapabilities: { http: true, sse: true } } : {}),
           ...(options.timeline === true ? { auth: { status: {} }, quota: {} } : {}),
-          ...(options.systemPrompt === true ? { sessionCapabilities: { systemPrompt: {} } } : {}),
+          ...(options.systemPrompt === true || options.resume === true
+            ? {
+                sessionCapabilities: {
+                  ...(options.systemPrompt === true ? { systemPrompt: {} } : {}),
+                  ...(options.resume === true ? { resume: {} } : {}),
+                },
+              }
+            : {}),
         },
         authMethods: [],
       };
@@ -177,6 +212,7 @@ function scriptedAgent(options: AgentOptions = {}) {
         throw acp.RequestError.authRequired();
       }
       seen.cwd = params.cwd;
+      seen.newMeta = params._meta;
       seen.mcpServers = params.mcpServers;
       seen.systemPrompt = params.systemPrompt;
       const catalog = options.modes ?? 'auto-with-manual';
@@ -218,12 +254,33 @@ function scriptedAgent(options: AgentOptions = {}) {
       }
       return {};
     })
-    .onRequest(acp.methods.agent.session.setConfigOption, ({ params }) => {
+    .onRequest(acp.methods.agent.session.resume, ({ params }) => {
+      seen.resumed.push(params._meta);
+      return {
+        configOptions: configOptions(),
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Manual' }] },
+      };
+    })
+    .onRequest(acp.methods.agent.session.setConfigOption, ({ params, client }) => {
       if (typeof params.value !== 'string') throw acp.RequestError.invalidParams();
       seen.settings.push(`${params.configId}=${params.value}`);
       if (params.configId === 'model') {
         model = params.value;
         effort = 'default';
+      } else if (params.configId === 'fast' || params.configId === 'ultracode') {
+        toggles[params.configId] = params.value;
+        const reason = options.fastRefusal;
+        if (params.configId === 'fast' && params.value === 'on' && reason !== undefined) {
+          // Claude Code reports later that it cannot serve fast mode.
+          setTimeout(() => {
+            toggles.fast = 'off';
+            fastDescription = `Faster responses on supported models — ${reason}`;
+            void client.notify(acp.methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'config_option_update', configOptions: configOptions() },
+            });
+          }, 5);
+        }
       } else {
         effort = params.value;
       }
@@ -951,11 +1008,24 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       log: createLogger('silent'),
     });
     try {
+      const supportedOptions = { autoCompactWindows: ['200k', '500k', '1m'] };
       expect(session.modelCatalog?.()).toEqual({
         currentModelId: 'default',
         models: [
-          { id: 'default', label: 'Default', isDefault: true, supportedEfforts: ['low'] },
-          { id: 'reasoning', label: 'Reasoning', isDefault: false, supportedEfforts: [] },
+          {
+            id: 'default',
+            label: 'Default',
+            isDefault: true,
+            supportedEfforts: ['low'],
+            supportedOptions,
+          },
+          {
+            id: 'reasoning',
+            label: 'Reasoning',
+            isDefault: false,
+            supportedEfforts: [],
+            supportedOptions,
+          },
         ],
       });
       await expect(session.configure?.({ model: 'reasoning', effort: 'low' })).rejects.toThrow(
@@ -973,6 +1043,140 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       await session.configure?.({ model: null, effort: null });
       expect(session.modelCatalog?.()?.currentModelId).toBe('default');
       expect(agent.seen.modes).toEqual(['default']);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('applies fast mode and Ultracode through the adapter options, refusing what a model lacks', async () => {
+    const agent = scriptedAgent({ modelSettings: true, agentOptions: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    const windows = ['200k', '500k', '1m'];
+    try {
+      // Learned for the current model only: no fast mode on Default.
+      expect(session.modelCatalog?.()?.models[0]?.supportedOptions).toEqual({
+        ultracode: true,
+        autoCompactWindows: windows,
+      });
+      await expect(
+        session.configure?.({ model: null, effort: null, agentOptions: { fastMode: true } }),
+      ).rejects.toThrow('Claude Code does not offer fast mode for default');
+      await session.configure?.({
+        model: 'reasoning',
+        effort: null,
+        agentOptions: { fastMode: true, ultracode: true },
+      });
+      expect(agent.seen.settings).toEqual(['model=reasoning', 'ultracode=on', 'fast=on']);
+      expect(session.modelCatalog?.()?.models[1]?.supportedOptions).toEqual({
+        fastMode: true,
+        ultracode: true,
+        autoCompactWindows: windows,
+      });
+      // Back to Default: fast mode does not exist there, so nothing to turn off.
+      agent.seen.settings.length = 0;
+      await session.configure?.({ model: null, effort: null });
+      expect(agent.seen.settings).toEqual(['model=default', 'ultracode=off']);
+      expect(agent.seen.newMeta).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('starts with the auto-compact window and resumes the session to change it', async () => {
+    const agent = scriptedAgent({ modelSettings: true, resume: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      settings: { model: null, effort: null, agentOptions: { autoCompactWindow: '500k' } },
+    });
+    const meta = (tokens: number) => ({
+      claudeCode: {
+        options: { settings: { autoCompactEnabled: true, autoCompactWindow: tokens } },
+      },
+    });
+    try {
+      expect(agent.seen.newMeta).toEqual(meta(500_000));
+      await session.configure?.({
+        model: null,
+        effort: null,
+        agentOptions: { autoCompactWindow: '500k' },
+      });
+      expect(agent.seen.resumed).toEqual([]);
+      await session.configure?.({
+        model: null,
+        effort: null,
+        agentOptions: { autoCompactWindow: '1m' },
+      });
+      // Back to Claude Code's own window: resumed without the setting.
+      await session.configure?.({ model: null, effort: null });
+      expect(agent.seen.resumed).toEqual([meta(1_000_000), undefined]);
+      expect(agent.seen.modes).toEqual(['default']);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('refuses to change the window when the adapter cannot resume sessions', async () => {
+    const agent = scriptedAgent({ modelSettings: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    try {
+      await expect(
+        session.configure?.({
+          model: null,
+          effort: null,
+          agentOptions: { autoCompactWindow: '200k' },
+        }),
+      ).rejects.toThrow('cannot change the auto-compact window of a running session');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('tells the user when Claude Code turns fast mode off on its own', async () => {
+    const agent = scriptedAgent({
+      modelSettings: true,
+      agentOptions: true,
+      fastRefusal: 'not available on this API provider',
+    });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const events: DriverSessionEvent[] = [];
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+      emit: (event) => events.push(event),
+    });
+    try {
+      await session.configure?.({
+        model: 'reasoning',
+        effort: null,
+        agentOptions: { fastMode: true },
+      });
+      await vi.waitFor(() => {
+        expect(events.filter((event) => event.type === 'agent.error')).toEqual([
+          {
+            type: 'agent.error',
+            payload: {
+              turnId: null,
+              fatal: false,
+              code: 'agent_option_refused',
+              message: 'Claude Code turned fast mode off: not available on this API provider',
+            },
+          },
+        ]);
+      });
     } finally {
       await session.close();
     }

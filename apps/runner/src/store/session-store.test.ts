@@ -107,6 +107,32 @@ describe('SessionStore', () => {
     await loaded!.close();
   });
 
+  it('keeps the agent options across a restart, and loads older state without them', async () => {
+    const options = await SessionStore.create(root, {
+      sessionId: randomUUID(),
+      nextSeq: 2,
+      session: {
+        name: 'demo',
+        driver: 'claude-code' as const,
+        repoUrl: null,
+        workdir: null,
+        agentOptions: { fastMode: true, autoCompactWindow: '500k' as const },
+      },
+      commandId: randomUUID(),
+    });
+    await options.close();
+    const older = await newStore();
+    await older.close();
+    const loaded = await SessionStore.loadAll(root, log);
+    const byId = new Map(loaded.map((store) => [store.state.sessionId, store]));
+    expect(byId.get(options.state.sessionId)?.state.session.agentOptions).toEqual({
+      fastMode: true,
+      autoCompactWindow: '500k',
+    });
+    expect(byId.get(older.state.sessionId)?.state.session.agentOptions).toBeUndefined();
+    for (const store of loaded) await store.close();
+  });
+
   it('trusts the event log over a stale state.json for nextSeq', async () => {
     const store = await newStore();
     await store.save();

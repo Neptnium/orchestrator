@@ -1147,8 +1147,8 @@ export class RunnerGateway {
           if (
             !supports(command.kind) ||
             (command.kind === 'session.configure' &&
-              command.approvalMode !== undefined &&
-              !supports('approval_modes'))
+              ((command.approvalMode !== undefined && !supports('approval_modes')) ||
+                (command.agentOptions !== undefined && !supports('agent_options'))))
           ) {
             await this.commands.settle(
               connection.sandboxId,
@@ -1262,6 +1262,8 @@ export class RunnerGateway {
           } else if (!supports('approval_modes')) {
             delete command.approvalMode;
           }
+          // An older runner would not apply them; the session then runs without.
+          if (!supports('agent_options')) delete command.agentOptions;
           if (!supports('git.branches')) {
             delete command.branch;
             delete command.baseBranch;

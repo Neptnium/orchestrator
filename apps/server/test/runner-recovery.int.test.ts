@@ -51,12 +51,12 @@ afterAll(async () => {
   await rm(config.blob.dir, { recursive: true, force: true });
 });
 
-async function connect(sandboxId: string, workspaces: string[] = []) {
+async function connect(sandboxId: string, workspaces: string[] = [], extra: string[] = []) {
   const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
   runners.push(runner);
   await runner.connect(
     [],
-    [SESSION_RECOVERY_CAPABILITY, 'orchestrator.tools', 'prompt.source', 'git.branches'],
+    [SESSION_RECOVERY_CAPABILITY, 'orchestrator.tools', 'prompt.source', 'git.branches', ...extra],
     workspaces,
   );
   return runner;
@@ -149,6 +149,43 @@ it('fences the old buffer, resets runtime state and durably reattaches from the 
   ]);
   expect(queuedPrompts(after)).toEqual([]);
   expect((await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`)).status).toBe('ready');
+});
+
+it('reattaches with the agent options in effect, not those of the first attach', async () => {
+  const created = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'options recovery',
+    agentOptions: { autoCompactWindow: '1m' },
+  });
+  const options = ['session.configure', 'agent_options'];
+  const sessionId = created.id;
+  const sandboxId = created.sandboxId!;
+  await waitForSandboxStart(api, sessionId);
+  const old = await connect(sandboxId, [], options);
+  const attach = await old.nextCommand('session.attach');
+  expect(attach.agentOptions).toEqual({ autoCompactWindow: '1m' });
+  await old.emit(sessionId, 2, [ready]);
+  await old.emit(sessionId, 3, [
+    {
+      type: 'session.configured',
+      payload: {
+        commandId: randomUUID(),
+        model: null,
+        effort: null,
+        approvalMode: 'approve_for_me',
+        agentOptions: { fastMode: true },
+      },
+    },
+  ]);
+  const first = await connect(sandboxId, [sessionId], options);
+  const recoveryFrame = await waitFor(
+    () => first.received.find((frame) => frame.type === 'command'),
+    'replacement attach',
+  );
+  expect(recoveryFrame.command).toMatchObject({
+    recovery: true,
+    agentOptions: { fastMode: true },
+  });
+  await first.close();
 });
 
 it('supplies the last committed branch head to the replacement runner', async () => {

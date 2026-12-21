@@ -27,6 +27,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'session.cancel_prompt',
     'prompt.queue_management',
     'approval_modes',
+    'agent_options',
     'agent.models',
     'workspace.rpc',
     'plan.updated',
@@ -354,6 +355,60 @@ it('applies attach settings and changes model and effort at the next turn bounda
   });
   expect((await h.nth(sessionId, 'turn.completed', 3)).payload.stopReason).toBe('end_turn');
   expect(h.storage.ofType(sessionId, 'agent.models')).toHaveLength(2);
+});
+
+it('applies agent options from attach, changes them by patch and refuses those a model lacks', async () => {
+  const h = await Harness.create();
+  harness = h;
+  await h.startRunner();
+  const sessionId = randomUUID();
+  h.server.sendCommand({
+    ...attachCommand(sessionId),
+    model: 'fake-reasoning',
+    agentOptions: { fastMode: true, autoCompactWindow: '1m' },
+  });
+  expect((await h.nth(sessionId, 'agent.models')).payload.currentModelId).toBe('fake-reasoning');
+  const patch = {
+    kind: 'session.configure' as const,
+    sessionId,
+    commandId: randomUUID(),
+    agentOptions: { fastMode: false, ultracode: true },
+  };
+  h.server.sendCommand(patch);
+  // The whole configuration in effect, options that are on only.
+  expect((await h.nth(sessionId, 'session.configured')).payload).toEqual({
+    commandId: patch.commandId,
+    model: 'fake-reasoning',
+    effort: null,
+    approvalMode: 'approve_for_me',
+    agentOptions: { ultracode: true, autoCompactWindow: '1m' },
+  });
+  // Fake Default takes no option: the next turn reports it and keeps the previous model.
+  h.server.sendCommand({
+    kind: 'session.configure',
+    sessionId,
+    commandId: randomUUID(),
+    model: null,
+  });
+  await h.nth(sessionId, 'session.configured', 2);
+  h.server.sendCommand(promptCommand(sessionId));
+  expect((await h.nth(sessionId, 'agent.error')).payload).toMatchObject({
+    fatal: false,
+    code: 'model_unavailable',
+    message: 'Fake Default does not take ultracode',
+  });
+  await h.nth(sessionId, 'permission.requested');
+  h.server.sendCommand({ kind: 'session.cancel', sessionId, commandId: randomUUID() });
+  await h.nth(sessionId, 'turn.completed');
+  const reset = {
+    kind: 'session.configure' as const,
+    sessionId,
+    commandId: randomUUID(),
+    agentOptions: { ultracode: false, autoCompactWindow: null },
+  };
+  h.server.sendCommand(reset);
+  const configured = await h.nth(sessionId, 'session.configured', 3);
+  expect(configured.payload).not.toHaveProperty('agentOptions');
 });
 
 it('enforces the startup deadline while the driver applies attach settings', async () => {

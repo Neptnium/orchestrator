@@ -1,8 +1,10 @@
 import {
   AGENT_AUTH_EXPIRED,
   AGENT_DRIVER_DEFINITIONS,
+  agentOptionsProblem,
   DEFAULT_PLAN_ID,
   type AgentModel,
+  type AgentOptions,
   type EventPayload,
   type PlanEntry,
 } from '@app/protocol';
@@ -159,12 +161,20 @@ const FAKE_MODELS: AgentModel[] = [
     label: 'Fake Reasoning',
     isDefault: false,
     supportedEfforts: ['high', 'xhigh'],
+    // Every agent option, so tests and the UI can exercise them.
+    supportedOptions: {
+      fastMode: true,
+      ultracode: true,
+      autoCompactWindows: ['200k', '500k', '1m'],
+    },
   },
 ];
 
 /** One fake conversation; see {@link FakeAgentDriver}. */
 class FakeAgentSession implements AgentSession {
   private model = DEFAULT_FAKE_MODEL;
+  /** Agent options in effect, as the last successful `configure` set them. */
+  agentOptions: AgentOptions = {};
   /**
    * Creates a session.
    *
@@ -188,14 +198,17 @@ class FakeAgentSession implements AgentSession {
     return { models: FAKE_MODELS, currentModelId: this.model.id };
   }
 
-  configure({ model, effort }: AgentSettings): Promise<void> {
+  configure({ model, effort, agentOptions }: AgentSettings): Promise<void> {
     const next = FAKE_MODELS.find((entry) =>
       model === null ? entry.isDefault : entry.id === model,
     );
     if (next === undefined || (effort !== null && !next.supportedEfforts.includes(effort))) {
       return Promise.reject(new Error('The scripted model or effort is unavailable'));
     }
+    const problem = agentOptionsProblem('fake', next, agentOptions);
+    if (problem !== null) return Promise.reject(new Error(problem));
     this.model = next;
+    this.agentOptions = agentOptions ?? {};
     return Promise.resolve();
   }
 

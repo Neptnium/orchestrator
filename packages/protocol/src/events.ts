@@ -5,6 +5,7 @@ import { SessionRestartedPayloadSchema } from './orchestrator-lifecycle.js';
 import { SessionRecoveringPayloadSchema } from './recovery.js';
 import {
   AgentEffortSchema,
+  AgentOptionsSchema,
   AgentModelSchema,
   ApprovalModeSchema,
   MAX_AGENT_MODELS,
@@ -138,6 +139,8 @@ export const EventPayloadSchemas = {
     effort: AgentEffortSchema.nullable().optional(),
     /** Approval mode at creation; absent: `DEFAULT_APPROVAL_MODE`. */
     approvalMode: ApprovalModeSchema.optional(),
+    /** Agent options at creation; absent: none. */
+    agentOptions: AgentOptionsSchema.optional(),
   }),
   /** A committed ownership change, sequenced by the runner or during termination. */
   'session.transferred': SessionTransferredPayloadSchema,
@@ -168,6 +171,11 @@ export const EventPayloadSchemas = {
     /** Effort; `null`: the default. */
     effort: AgentEffortSchema.nullable(),
     approvalMode: ApprovalModeSchema,
+    /**
+     * Agent options (only those that are on) from the next `turn.started`;
+     * absent from runners without `agent_options`, whose sessions have none.
+     */
+    agentOptions: AgentOptionsSchema.optional(),
   }),
   /**
    * Written by the runner with the models its driver really offers, after

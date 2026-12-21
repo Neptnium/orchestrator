@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   AGENT_ACCOUNT_REVOKED,
+  agentOptionsProblem,
+  applyAgentOptionsPatch,
   choosePermissionOption,
   decideApproval,
   decideOrchestratorToolApproval,
@@ -13,6 +15,7 @@ import {
   MAX_PULL_REQUEST_TITLE_LENGTH,
   type ModelGatewayGrant,
   modelGatewayBaseUrl,
+  normalizeAgentOptions,
   PULL_REQUEST_REQUEST_TIMEOUT_MS,
   type ApprovalMode,
   type ToolKind,
@@ -1052,6 +1055,11 @@ export class SessionRuntime {
     if (command.model !== undefined) session.model = command.model;
     if (command.effort !== undefined) session.effort = command.effort;
     if (command.approvalMode !== undefined) session.approvalMode = command.approvalMode;
+    if (command.agentOptions !== undefined) {
+      const agentOptions = applyAgentOptionsPatch(session.agentOptions, command.agentOptions);
+      if (Object.keys(agentOptions).length === 0) delete session.agentOptions;
+      else session.agentOptions = agentOptions;
+    }
     await this.commitComposerEvent(
       command.commandId,
       {
@@ -1160,10 +1168,19 @@ export class SessionRuntime {
     reply.ack();
   }
 
-  /** Requested model and effort, with defaults compatible with old state files. */
+  /**
+   * Requested model, effort and agent options, with defaults compatible with
+   * old state files. `agentOptions` is present only when an option is on, so
+   * a session without any compares equal to one from an older runner.
+   */
   private get settings(): AgentSettings {
-    const { model, effort } = this.store.state.session;
-    return { model: model ?? null, effort: effort ?? null };
+    const { model, effort, agentOptions } = this.store.state.session;
+    const options = normalizeAgentOptions(agentOptions);
+    return {
+      model: model ?? null,
+      effort: effort ?? null,
+      ...(Object.keys(options).length === 0 ? {} : { agentOptions: options }),
+    };
   }
 
   /**
@@ -2128,6 +2145,14 @@ export class SessionRuntime {
     if (isDeepStrictEqual(settings, this.attemptedSettings)) return this.agent === agent;
     try {
       if (agent.configure === undefined) throw new Error('The driver cannot change settings');
+      // Options the driver cannot apply at all are refused here, the same for
+      // every driver; the driver refuses those its current model does not take.
+      const problem = agentOptionsProblem(
+        this.store.state.session.driver,
+        undefined,
+        settings.agentOptions,
+      );
+      if (problem !== null) throw new Error(problem);
       await agent.configure(settings);
     } catch (error) {
       if (this.agent !== agent) return false;
@@ -2219,6 +2244,8 @@ export class SessionRuntime {
         state.session.driver = selection.driver;
         state.session.model = selection.model;
         state.session.effort = null;
+        // Options belong to the previous driver and model, like the effort.
+        delete state.session.agentOptions;
         // Native conversation ids may live in the sender's login home.
         // The server provides the durable conversation instead.
         delete state.driverConversationId;

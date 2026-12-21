@@ -189,7 +189,8 @@ before the server began scheduling this cleanup.
 `model`, `effort` and `approvalMode` are optional (added with the composer):
 the agent settings asked at creation. Absent or `null` model or effort: the
 driver's default; absent approval mode: `approve_for_me`. Events written
-before they existed have none of them.
+before they existed have none of them. Optional `agentOptions` (see "Agent
+options") lists the options that are on; absent: none.
 
 `session.configured` (runner, seq from the runner): the runner applied a
 `session.configure` command. The payload is the whole configuration from
@@ -197,7 +198,12 @@ now on. The approval mode applies to permission requests raised after this
 event (a request already waiting stays waiting); model and effort apply
 from the next `turn.started` (a running turn keeps its own). A driver that
 then cannot use the model reports a non-fatal `agent.error` with code
-`model_unavailable` and keeps its previous model.
+`model_unavailable` and keeps its previous model. `agentOptions` (only the
+options that are on) applies like the model; absent means none (runners
+without `agent_options` never write it). A driver or model that does not
+take an option reports `model_unavailable` too, and the Claude driver
+reports `agent_option_refused` when Claude Code later turns fast mode off on
+its own.
 
 ```json
 { "commandId": "8b3e…", "model": "opus", "effort": "xhigh", "approvalMode": "auto" }
@@ -1179,7 +1185,7 @@ Every command has `commandId`, `sessionId` and `kind`.
 | `session.cancel_prompt`     | `promptCommandId`                                                                                          | Drop a queued prompt (`prompt.cancelled`, reason `user`). Rejected when its turn started or it is unknown.                                                                                   |
 | `session.edit_prompt`       | `promptCommandId`, `actorId`, `text`, optional `attachments`                                               | Edit a waiting prompt. Omitting files preserves them. Writes `prompt.edited`.                                                                                                                |
 | `session.reorder_prompts`   | `actorId`, `promptCommandIds`                                                                              | Replace the complete queue order. Writes `prompts.reordered`.                                                                                                                                |
-| `session.configure`         | optional `model`, `effort`, `approvalMode`                                                                 | Change the agent settings (absent: unchanged, `null`: default), emit `session.configured`.                                                                                                   |
+| `session.configure`         | optional `model`, `effort`, `approvalMode`, `agentOptions`                                                 | Change the agent settings (absent: unchanged, `null`: default), emit `session.configured`.                                                                                                   |
 | `session.detach`            | `reason`                                                                                                   | Abort startup or cancel the turn, drop queued prompts (`prompt.cancelled`, reason `detached`, from runners with `session.cancel_prompt`), close the driver and emit `session.detached` last. |
 | `session.stop_task`         | `taskId`                                                                                                   | Stop a running background task (`task.ended`, status `stopped`, naming the command). Rejected when unknown, ended or not stoppable.                                                          |
 | `session.link_pull_request` | `requestId`, `origin`, `number`, `title`, `draft`, `headRef`, `baseRef`                                    | Emit `pull_request.linked` and answer the agent's waiting request `requestId` (null: none) with the pull request.                                                                            |
@@ -1283,6 +1289,7 @@ resent on every connection):
 | `session.cancel_prompt`  | handles `session.cancel_prompt` and writes `prompt.cancelled`                                                     |
 | `prompt.attachments`     | handles `attachments` on `session.prompt`, downloading and checking their bytes (see "Attachments")               |
 | `approval_modes`         | applies the session's approval mode to permission requests (`decideApproval`)                                     |
+| `agent_options`          | takes `agentOptions` on `session.attach` and `session.configure` (see "Agent options")                            |
 | `agent.models`           | writes `agent.models`                                                                                             |
 | `plan.updated`           | writes `plan.updated`                                                                                             |
 | `tool.updated`           | writes `tool.updated`, and the detail fields of `tool.call` and `tool.result` its driver knows                    |
@@ -3105,7 +3112,8 @@ and Default stay within that provider. Aider sessions accept only
 and `supportedEfforts`. `featured: false` marks a model under **More models**.
 Older reports omit `featured` and their models appear in the primary list.
 Efforts are `low`, `medium`, `high`, `xhigh`. A `null` choice uses the
-driver's default model or effort.
+driver's default model or effort. An `AgentModel` can also list
+`supportedOptions` (see "Agent options").
 
 A successful sign-in can fill an account catalog before any session starts.
 A nonempty `agent.models` report updates the account fetch time even when
@@ -3139,6 +3147,36 @@ Anthropic API keys use the paginated Models API. An account owner or an
 organization admin can refresh a CLI sign-in. Shared members can use its list
 and see why the refresh control is disabled.
 
+### Agent options
+
+Per-session options next to model and effort, in `agentOptions` of
+`CreateSessionRequest`, `SessionSummary`, `session.created`,
+`session.attach` and `session.configured`. Only options that are on are
+stored and sent (`normalizeAgentOptions`); absent or `{}` is none.
+
+| Option              | Values                              | Claude Code (ACP adapter 0.117.0)                                                                        | Codex 0.176.0                                                                 |
+| ------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `fastMode`          | `true`                              | adapter option `fast` (`on`/`off`), any time; only for models whose Claude Code catalog allows it        | `serviceTier: "priority"` on `turn/start` (off: `"default"`), any turn        |
+| `ultracode`         | `true`                              | adapter option `ultracode` (`on`/`off`), any time; models with the `xhigh` effort                        | none (its counterpart is the effort `ultra`, not offered yet)                 |
+| `autoCompactWindow` | `200k`, `500k`, `1m` (absent: Auto) | setting `autoCompactWindow` in `_meta` of `session/new`; a change resumes the session (`session/resume`) | none (`model_context_window` is set at thread start and not listed per model) |
+
+A model's catalog entry advertises what it takes in `supportedOptions`
+(`fastMode`, `ultracode`, `autoCompactWindows`); `AGENT_DRIVER_OPTIONS`
+says what each driver can take at all. The Claude driver learns fast mode
+and Ultracode of a model only while it is the current one (the adapter
+offers them for that model only), so a catalog shows them for the models a
+session selected; it offers the windows on every model except Haiku and
+Opus 4.5. The server refuses (400, `agentOptionsProblem`) an option turned
+on that the driver, or the model's catalog entry, does not take: at
+creation against the picker's catalog, on a change (only the options it
+turns on) against the session's own latest `agent.models`. A model the
+catalog does not list is checked against the driver only, and the runner
+refuses the rest with a `model_unavailable` `agent.error`. Off is always
+accepted. The server sends `agentOptions` only to runners announcing
+`agent_options`: it drops them from `session.attach` for an older runner
+(and clears them from the session) and refuses (409) a change. Accepting a
+handoff clears them, like the effort.
+
 ### Approval modes
 
 How the runner treats a permission request (`decideApproval`, run in the
@@ -3162,9 +3200,11 @@ at once by `permission.resolved` with source `approval_mode`.
 ### Changing settings on a running session
 
 `POST /api/sessions/:id/config` with any of `model`, `effort`,
-`approvalMode` (absent: unchanged; `null` model or effort: default) queues a
-`session.configure` command; the runner answers with `session.configured`.
-The driver cannot change on a running session.
+`approvalMode`, `agentOptions` (absent: unchanged; `null` model or effort:
+default) queues a `session.configure` command; the runner answers with
+`session.configured`. `agentOptions` is a patch: absent options keep their
+value, `false` turns a toggle off, a `null` `autoCompactWindow` goes back
+to Auto. The driver cannot change on a running session.
 
 ### Prompt queue
 

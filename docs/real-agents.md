@@ -304,6 +304,15 @@ line is limited to 8 MiB of UTF-8 before the newline, queued writes are
 bounded, and requests from the runner have a 30-second reply deadline. An
 approval can still wait for the user during an active turn.
 
+Fast mode is Codex's `priority` service tier: the runner sends
+`serviceTier: "priority"` with the next `turn/start` (Codex keeps it for the
+following turns) and `"default"` once it is turned off, or when the model's
+own default tier is `priority`. Codex drops a tier the model does not list
+without an error, so the runner refuses fast mode on a model whose
+`model/list` entry has no `priority` tier. Codex has no auto-compact window
+the runner can change (`model_context_window` is fixed when the thread
+starts and `model/list` gives no window size), and no Ultracode.
+
 Turn events and approvals must match the open thread and the turn ID returned
 by `turn/start`. The runner queues up to 256 messages and 8 MiB of turn traffic
 while waiting for that reply. Exceeding either limit closes the connection.
@@ -509,6 +518,20 @@ The first real run found that the adapter starts sessions in `auto` mode
 (automatic approvals); the driver now switches to `default` ("Manual").
 
 ## What is verified only with mocks, or untested
+
+- **Agent options (fast mode, Ultracode, auto-compact window)** are applied
+  as the pinned adapter's source and Codex 0.176.0's app-server protocol
+  describe them, with the scripted ACP agent and the fake app-server, never
+  against the real CLIs. Fast mode is the adapter's `fast` option; whether
+  Claude Code serves it behind the model gateway (`ANTHROPIC_BASE_URL`) or
+  with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is unknown: when it
+  refuses, the adapter turns the option off and the runner tells the user
+  (`agent_option_refused`). Ultracode needs workflows to be enabled for the
+  account; Claude Code keeps an unavailable request without error. The
+  auto-compact window is Claude Code's `autoCompactWindow` setting, passed
+  in `_meta.claudeCode.options.settings`; a change resumes the ACP session,
+  which rebuilds Claude Code's query and keeps the conversation, model and
+  mode.
 
 - **The CLIs' own sign-ins were never run for real** (no real CLI may run in
   tests or on the build machine). `claude auth login` is driven from Claude

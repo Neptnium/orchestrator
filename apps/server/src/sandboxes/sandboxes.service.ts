@@ -84,6 +84,7 @@ import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { sessionMembership } from '../organizations/resource-membership.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import { agentOptionsField } from '../sessions/agent-options.js';
 import { readRestartContext } from '../orchestrator/restart-context.js';
 import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
 import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
@@ -1574,6 +1575,7 @@ export class SandboxesService {
           handoffPauseId: _oldPause,
           recoveryBranch: _oldBranch,
           recovery: _oldRecovery,
+          agentOptions: _oldOptions,
           ...body
         } = found.attach;
         const conversationContext =
@@ -1584,6 +1586,7 @@ export class SandboxesService {
           model: session.model,
           effort: session.effort,
           approvalMode: session.approval_mode,
+          ...agentOptionsField(session.agent_options),
           ...(conversationContext === undefined ? {} : { conversationContext }),
           nextSeq: (marker?.seq ?? session.last_seq) + 1,
         });
