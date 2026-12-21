@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   AGENT_CATALOG_PROBE_ENV,
+  AGENT_CATALOG_PROBE_PREFIX,
   AGENT_HOME_DIR,
   AGENT_HOME_ENV,
   AGENT_LOGIN_CODE_POLL_MS,
@@ -31,7 +32,6 @@ import {
 import { readRunnerCa } from '../connection/runner-tls.js';
 import { agentEnvironment } from '../drivers/agent-process.js';
 import { readLoginMetadata, readProbeModels, ProbeSignedOut } from './login-metadata.js';
-import { sharedHome } from './shared-home.js';
 import type { Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 
@@ -43,8 +43,8 @@ import { secrets } from '../secrets.js';
  * code) in what the CLI prints, reports only that to the server, writes the
  * code the user pasted to the CLI's input, and reports how the CLI ended.
  * After success it can also relay the CLI's sign-in email and model catalog.
- * It keeps the sign-in code in memory only. Catalog-only runs use a disposable
- * copy of the account credential or the pasted token.
+ * It keeps the sign-in code in memory only. A CLI catalog probe uses the
+ * account's writable mount so the agent can persist token rotation.
  */
 
 /** Configuration of the sign-in mode, read from the container's environment. */
@@ -158,7 +158,17 @@ export function isAgentLoginMode(env: NodeJS.ProcessEnv): boolean {
  * @throws Error naming the variable at fault, never quoting a value.
  */
 export function loadAgentLoginConfig(env: NodeJS.ProcessEnv): AgentLoginConfig {
-  const agent = AgentLoginAgentSchema.safeParse(env[AGENT_LOGIN_ENV]);
+  const mode = env[AGENT_LOGIN_ENV] ?? '';
+  const isProbe = mode.startsWith(AGENT_CATALOG_PROBE_PREFIX);
+  const probe = env[AGENT_CATALOG_PROBE_ENV];
+  if (
+    isProbe !== (probe !== undefined) ||
+    (probe !== undefined && probe !== 'cli_login' && probe !== 'oauth_token')
+  )
+    throw new Error(`${AGENT_CATALOG_PROBE_ENV} must name the account kind for a catalog probe`);
+  const agent = AgentLoginAgentSchema.safeParse(
+    isProbe ? mode.slice(AGENT_CATALOG_PROBE_PREFIX.length) : mode,
+  );
   if (!agent.success) throw new Error(`${AGENT_LOGIN_ENV} must be claude-code or codex`);
   const loginId = IdSchema.safeParse(env.ORCH_SANDBOX_ID);
   if (!loginId.success) throw new Error('ORCH_SANDBOX_ID must be a UUID');
@@ -190,9 +200,6 @@ export function loadAgentLoginConfig(env: NodeJS.ProcessEnv): AgentLoginConfig {
     }
     command = parsed;
   }
-  const probe = env[AGENT_CATALOG_PROBE_ENV];
-  if (probe !== undefined && probe !== 'cli_login' && probe !== 'oauth_token')
-    throw new Error(`${AGENT_CATALOG_PROBE_ENV} must name a supported account kind`);
   return {
     ...(probe === undefined ? {} : { probe }),
     serverUrl: url.origin + url.pathname.replace(/\/+$/, ''),
@@ -459,7 +466,7 @@ async function runProbe(
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<RunnerAgentLoginResult | 'closed'> {
-  let home: string | undefined;
+  let temporaryHome: string | undefined;
   let result: RunnerAgentLoginResult;
   try {
     signal?.throwIfAborted();
@@ -468,14 +475,9 @@ async function runProbe(
     if (admission.state !== 'probe') throw new Error('Invalid model probe admission');
     if ((admission.token === null) !== (config.probe === 'cli_login'))
       throw new Error('Invalid model probe credential');
-    home =
-      config.probe === 'cli_login'
-        ? await sharedHome(
-            config.agentHome,
-            config.agent === 'codex' ? 'auth.json' : '.credentials.json',
-          )
-        : await mkdtemp(join(tmpdir(), 'agent-model-probe-'));
-    const runtime = { ...config, agentHome: home };
+    if (admission.token !== null)
+      temporaryHome = await mkdtemp(join(tmpdir(), 'agent-model-probe-'));
+    const runtime = { ...config, agentHome: temporaryHome ?? config.agentHome };
     await prepareHome(runtime);
     const deadline = AbortSignal.any([
       AbortSignal.timeout(25_000),
@@ -495,7 +497,7 @@ async function runProbe(
       error instanceof ProbeSignedOut || (error as NodeJS.ErrnoException).code === 'ENOENT';
     result = { outcome: 'failed', failure: signedOut ? 'probe_signed_out' : 'cli_failed' };
   } finally {
-    if (home !== undefined) await rm(home, { recursive: true, force: true });
+    if (temporaryHome !== undefined) await rm(temporaryHome, { recursive: true, force: true });
   }
   try {
     await server.result(result);

@@ -219,7 +219,9 @@ async function listNativeClaudeModels(
     return output.data;
   });
   const primaryIds = new Set(primary.map(({ id }) => id));
-  const models = new Map(primary.map((model) => [model.id, model]));
+  const models = new Map<string, AgentModel>(
+    primary.map((model) => [model.id, { ...model, featured: true }]),
+  );
   for (const line of stdout.split('\n')) {
     if (!line.startsWith('{')) continue;
     const parsed = ClaudeModelList.safeParse(JSON.parse(line));

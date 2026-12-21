@@ -42,11 +42,15 @@ By default, the server refreshes stale account catalogs every 24 hours.
 `ORCH_MODEL_CATALOG_REFRESH_HOURS` changes the interval. API-key accounts
 list models through Anthropic, OpenAI or Google from the server. An authenticated
 CLI account uses a short-lived runner without a project or user conversation.
+The runner mounts the persisted account home exclusively so token rotation
+survives the probe.
 Codex uses App Server `model/list` with `includeHidden`. Claude Code uses
-the native `list_models` control request for the full list and the ACP
-session options for the primary models. Failed probes retain the last
-successful list. If the account needs to sign in again, the refresh action
-shows that status.
+ACP for primary models and the CLI's own `list_models` control request for
+secondary models. Anthropic API-key accounts get the paginated Anthropic API
+catalog. Subscription credentials stay with Claude Code. An account owner
+or organization admin can refresh a CLI sign-in. Failed probes retain the
+last successful list, and the refresh action indicates when an account needs
+to sign in again.
 
 ## Project MCP servers
 
@@ -97,7 +101,7 @@ account for their agent and provider (docs/protocol.md, "Agent accounts"):
   the one-time code and the code you paste. The CLI writes its credential
   files inside the sandbox. The sandbox is removed when sign-in ends
   (15 minutes at most). Sessions use the volume to run the CLI. Model
-  refreshes mount the volume read-only and use a disposable home.
+  refreshes mount the volume exclusively so the CLI can save rotated credentials.
 
 Without an account, Claude Code sessions fall back to the server's
 `CLAUDE_CODE_OAUTH_TOKEN` (below), and Codex sessions to the device-code

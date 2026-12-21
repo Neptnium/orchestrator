@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 // The runner's sign-in mode (docs/protocol.md, "Agent accounts"): it runs
 // the CLI's own login with the account's volume as the CLI's home, reports
 // only the address (and Codex's one-time code), relays the user's code once,
@@ -314,72 +315,122 @@ describe('sign-in mode', () => {
     await expect(runAgentLogin(config, testLog, FAST, cliEnv('claude'))).resolves.toBe('closed');
   });
 
-  it('probes Claude through its native model list and removes the disposable credential copy', async () => {
-    const { server, config, home } = await setUp('claude-code');
-    await writeFile(join(home, '.credentials.json'), CREDENTIAL);
-    server.code = { state: 'probe', token: null };
-    const marker = join(home, 'probe-home-marker');
-    const identityCommand = [
-      process.execPath,
-      '-e',
-      `
-      const fs = require('node:fs');
-      fs.writeFileSync(process.argv[1], process.env.CLAUDE_CONFIG_DIR);
-      console.log(JSON.stringify({ loggedIn: true }));
-    `,
-      marker,
-    ];
-    const fullModelCommand = [
-      process.execPath,
-      '-e',
-      `
-      require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
-        const { type, request_id, request } = JSON.parse(line);
-        if (type !== 'control_request' || request.subtype !== 'list_models') process.exit(1);
-        console.log(JSON.stringify({
-          type: 'control_response',
-          response: { subtype: 'success', request_id, response: {
-            models: [{ value: 'older-claude', displayName: 'Older Claude', supportedEffortLevels: ['high'] }],
-          } },
-        }));
+  it.each(['claude-code', 'codex'] as const)(
+    'persists a %s credential rotated by catalog discovery for the next CLI start',
+    async (agent) => {
+      const { server, config, home } = await setUp(agent);
+      const file = agent === 'claude-code' ? '.credentials.json' : 'auth.json';
+      const rotated = `rotated-fixture-${randomUUID()}`;
+      await writeFile(join(home, file), CREDENTIAL);
+      server.code = { state: 'probe', token: null };
+      const child = (
+        expected: string,
+        replacement: string | null,
+        protocol: 'status' | 'acp' | 'codex' | 'native',
+      ) => [
+        process.execPath,
+        '-e',
+        `
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { file, expected, replacement, protocol } = JSON.parse(process.argv[1]);
+          const home = process.env.CLAUDE_CONFIG_DIR ?? process.env.CODEX_HOME;
+          const credential = path.join(home, file);
+          if (fs.readFileSync(credential, 'utf8') !== expected) process.exit(1);
+          if (protocol === 'status') {
+            console.log(JSON.stringify({ loggedIn: true }));
+          } else {
+            require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+              const { id, method, params, type, request_id, request } = JSON.parse(line);
+              if (protocol === 'native') {
+                if (type !== 'control_request' || request.subtype !== 'list_models') process.exit(1);
+                if (replacement !== null) fs.writeFileSync(credential, replacement);
+                console.log(JSON.stringify({ type: 'control_response', response: {
+                  subtype: 'success', request_id, response: {
+                    models: [{ value: 'extra', displayName: 'Extra model', supportedEffortLevels: ['high'] }],
+                  },
+                }}));
+                return;
+              }
+              let result;
+              if (method === 'initialized') return;
+              if (method === 'initialize') result = { protocolVersion: params?.protocolVersion };
+              else if (method === 'account/read') result = { account: { type: 'chatgpt' } };
+              else if (method === 'thread/start') result = { thread: { id: 'fixture' } };
+              else if (method === 'model/list' || method === 'session/new') {
+                if (replacement !== null) fs.writeFileSync(credential, replacement);
+                result = method === 'model/list' ? { data: [{
+                  model: 'test-model', displayName: 'Test model', hidden: false, isDefault: true,
+                  supportedReasoningEfforts: [], defaultReasoningEffort: 'high',
+                }] } : { sessionId: 'fixture', configOptions: [{
+                  type: 'select', id: 'model', category: 'model', name: 'Model', currentValue: 'default',
+                  options: [{ value: 'default', name: 'Default model' }],
+                }] };
+              } else process.exit(1);
+              console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+            });
+          }
+        `,
+        JSON.stringify({ file, expected, replacement, protocol }),
+      ];
+      const discovered = await runAgentLogin(
+        {
+          ...config,
+          probe: 'cli_login',
+          identityCommand:
+            agent === 'claude-code'
+              ? child(CREDENTIAL, null, 'status')
+              : child(CREDENTIAL, rotated, 'codex'),
+          ...(agent === 'claude-code'
+            ? {
+                modelCommand: child(CREDENTIAL, null, 'acp'),
+                fullModelCommand: child(CREDENTIAL, rotated, 'native'),
+              }
+            : {}),
+        },
+        testLog,
+        FAST,
+        cliEnv(agent),
+      );
+      if (discovered === 'closed' || discovered.outcome !== 'succeeded')
+        throw new Error('Probe did not succeed');
+      if (agent === 'claude-code') {
+        expect(discovered.models?.map(({ id, featured }) => [id, featured])).toEqual([
+          ['default', true],
+          ['extra', false],
+        ]);
+      }
+      expect(await readFile(join(home, file), 'utf8')).toBe(rotated);
+      const [, ...args] = child(rotated, null, agent === 'claude-code' ? 'acp' : 'codex');
+      const started = execFileSync(process.execPath, args, {
+        encoding: 'utf8',
+        timeout: 5000,
+        env: cliEnv(
+          agent,
+          agent === 'claude-code' ? { CLAUDE_CONFIG_DIR: home } : { CODEX_HOME: home },
+        ),
+        input:
+          JSON.stringify({
+            id: 1,
+            method: agent === 'claude-code' ? 'session/new' : 'thread/start',
+            params: {},
+          }) + '\n',
       });
-    `,
-    ];
-    const result = await runAgentLogin(
-      {
-        ...config,
-        probe: 'cli_login',
-        identityCommand,
-        modelCommand: claudeModelCommand(),
-        fullModelCommand,
-      },
-      testLog,
-      FAST,
-      cliEnv('claude'),
-    );
-    if (result === 'closed' || result.outcome !== 'succeeded')
-      throw new Error('Probe did not succeed');
-    expect(result.models?.find(({ id }) => id === 'older-claude')).toEqual({
-      id: 'older-claude',
-      label: 'Older Claude',
-      isDefault: false,
-      featured: false,
-      supportedEfforts: ['high'],
-    });
-    expect(server.prompts).toEqual([]);
-    expect(server.results).toEqual([result]);
-    expect(sent(server)).not.toContain(CREDENTIAL);
-    const disposableHome = await readFile(marker, 'utf8');
-    expect(disposableHome).not.toBe(home);
-    expect(existsSync(disposableHome)).toBe(false);
-    expect(await readFile(join(home, '.credentials.json'), 'utf8')).toBe(CREDENTIAL);
-  });
+      expect(started).toContain(
+        agent === 'claude-code' ? '"sessionId":"fixture"' : '"thread":{"id":"fixture"}',
+      );
+      expect(server.prompts).toEqual([]);
+      expect(sent(server)).not.toContain(CREDENTIAL);
+      expect(sent(server)).not.toContain(rotated);
+    },
+  );
 
   it('reports a signed-out probe without attempting interactive login', async () => {
-    const { server, config } = await setUp('codex');
+    const { server, config, home } = await setUp('codex');
+    await writeFile(join(home, 'auth.json'), CREDENTIAL);
     server.code = { state: 'probe', token: null };
     const result = await runAgentLogin(
-      { ...config, probe: 'cli_login' },
+      { ...config, probe: 'cli_login', identityCommand: codexIdentityCommand(null) },
       testLog,
       FAST,
       cliEnv('codex'),
@@ -512,6 +563,19 @@ describe('finding the sign-in address', () => {
 });
 
 describe('sign-in configuration', () => {
+  it('uses a probe mode that legacy sign-in runners reject', () => {
+    const env = {
+      ORCH_AGENT_LOGIN: 'probe:codex',
+      ORCH_AGENT_CATALOG_PROBE: 'cli_login',
+      ORCH_RUNNER_TOKEN: TOKEN,
+      ORCH_SANDBOX_ID: randomUUID(),
+      ORCH_SERVER_URL: 'http://localhost:3000',
+    };
+    expect(loadAgentLoginConfig(env)).toMatchObject({ agent: 'codex', probe: 'cli_login' });
+    expect(() => loadAgentLoginConfig({ ...env, ORCH_AGENT_CATALOG_PROBE: undefined })).toThrow();
+    expect(() => loadAgentLoginConfig({ ...env, ORCH_AGENT_LOGIN: 'codex' })).toThrow();
+  });
+
   const env = {
     ORCH_AGENT_LOGIN: 'claude-code',
     ORCH_SANDBOX_ID: randomUUID(),

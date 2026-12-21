@@ -746,6 +746,7 @@ export const DriverInfoSchema = z.object({
         accountId: IdSchema,
         label: z.string(),
         organizationId: IdSchema.nullable(),
+        disabledReason: z.string().optional(),
       }),
     )
     .optional(),

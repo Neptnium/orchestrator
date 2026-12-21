@@ -15,7 +15,10 @@ import {
   accountScope,
   usableAgentAccounts,
 } from '../agent-accounts/agent-account-access.js';
-import { newModelExpirations } from '../agent-accounts/model-catalog.js';
+import {
+  CLI_CATALOG_MANAGEMENT_REQUIRED,
+  newModelExpirations,
+} from '../agent-accounts/model-catalog.js';
 import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
 import { CLAUDE_TOKEN_NOT_CONFIGURED } from '../agent-credentials/env-agent-credential-provider.js';
 import type { AppConfig } from '../config/config.js';
@@ -293,6 +296,19 @@ export async function readDriverCatalog(
     routingOrganizationId,
     availabilityOptions,
   );
+  const organizationId = resolvedScope.organizationId;
+  const managesOrganizationSignIns =
+    organizationId !== null &&
+    options.some(
+      (account) => account.kind === 'cli_login' && account.organization_id === organizationId,
+    ) &&
+    (await db
+      .selectFrom('organization_members')
+      .select('user_id')
+      .where('user_id', '=', userId)
+      .where('organization_id', '=', organizationId)
+      .where('role', 'in', ['owner', 'admin'])
+      .executeTakeFirst()) !== undefined;
   const offered = drivers.filter(({ id }) => config.fakeAgentEnabled || id !== 'fake');
   return offered.map((driver) => {
     const accounts = options.filter((account) => account.agent === driver.id);
@@ -309,7 +325,12 @@ export async function readDriverCatalog(
             modelRefreshTargets: targets.map((account) => ({
               accountId: account.id,
               label: account.label,
-              organizationId: resolvedScope.organizationId,
+              organizationId,
+              ...(account.kind === 'cli_login' &&
+              account.user_id !== userId &&
+              !(managesOrganizationSignIns && account.organization_id === organizationId)
+                ? { disabledReason: CLI_CATALOG_MANAGEMENT_REQUIRED }
+                : {}),
             })),
           };
     if (usesModelProvider(driver.id)) {

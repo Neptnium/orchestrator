@@ -16,6 +16,7 @@ interface ModelRefreshProps {
   fetchedAt?: string;
   iconOnly?: boolean;
   disabled?: boolean;
+  disabledReason?: string;
 }
 
 /**
@@ -30,16 +31,18 @@ export function ModelRefreshButton({
   fetchedAt,
   iconOnly = false,
   disabled = false,
+  disabledReason,
 }: ModelRefreshProps) {
   const client = useQueryClient();
   const now = useNow(60_000);
   const path = agentCatalogRefreshPath(accountId, organizationId);
   const queryKey = ['agent-catalog-refresh', accountId] as const;
   const cached = client.getQueryData(queryKey);
+  const available = disabledReason === undefined;
   const status = useQuery({
     queryKey,
     queryFn: ({ signal }) => apiJson('GET', path, AgentCatalogRefreshSchema, undefined, signal),
-    enabled: cached !== undefined,
+    enabled: available && cached !== undefined,
     refetchInterval: (query) => (query.state.data?.state === 'refreshing' ? 1000 : false),
     retry: 1,
   });
@@ -59,7 +62,7 @@ export function ModelRefreshButton({
     lastFetch.current = next.fetchedAt;
   }, [client, status.data]);
 
-  const busy = start.isPending || status.data?.state === 'refreshing';
+  const busy = available && (start.isPending || status.data?.state === 'refreshing');
   const updated = status.data?.fetchedAt ?? fetchedAt;
   const problem = start.isError
     ? errorMessage(start.error)
@@ -72,13 +75,16 @@ export function ModelRefreshButton({
       <Button
         size="sm"
         touchTarget
-        title={iconOnly ? accessibleName : undefined}
+        title={disabledReason ?? (iconOnly ? accessibleName : undefined)}
+        aria-description={disabledReason}
         aria-label={accessibleName}
         aria-busy={busy}
-        aria-disabled={disabled || busy}
-        className={iconOnly ? 'min-w-7 px-1.5' : undefined}
+        aria-disabled={disabled || busy || !available}
+        className={
+          iconOnly ? 'min-w-7 px-1.5 aria-disabled:text-ink-4' : 'aria-disabled:text-ink-4'
+        }
         onClick={() => {
-          if (!busy && !disabled) start.mutate();
+          if (available && !busy && !disabled) start.mutate();
         }}
       >
         {busy ? <Spinner tone="idle" size={14} /> : <Icon name="refresh" size={14} />}
@@ -91,7 +97,10 @@ export function ModelRefreshButton({
             : `Updated ${formatRelativeTime(updated, now)}`}
         </span>
       )}
-      {problem != null && !busy && (
+      {disabledReason !== undefined && (
+        <span className="order-last w-full px-1 text-secondary text-ink-3">{disabledReason}</span>
+      )}
+      {available && problem != null && !busy && (
         <span
           role="alert"
           className={

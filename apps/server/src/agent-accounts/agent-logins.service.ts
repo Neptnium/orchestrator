@@ -5,6 +5,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   ACTIVE_AGENT_LOGIN_STATUSES,
   AGENT_CATALOG_PROBE_ENV,
+  AGENT_CATALOG_PROBE_PREFIX,
   AGENT_HOME_DIR,
   AGENT_HOME_ENV,
   AGENT_LOGIN_ENV,
@@ -40,13 +41,19 @@ import {
   type SandboxProvider,
 } from '../sandbox/sandbox-provider.js';
 import { engagedKillSwitch } from '../kill-switch/kill-switch-admission.js';
-import { accountHasRunningSession, storeAccountCatalog } from './model-catalog.js';
+import {
+  accountHasMountedHome,
+  accountHomeReservedForProbe,
+  CatalogProbeInProgress,
+  storeAccountCatalog,
+} from './model-catalog.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { bearerToken } from '../sandboxes/runner-tokens.js';
 import {
   accountScope,
   type AgentAccountScope,
   lockAccountPolicy,
+  lockActiveAgentAccount,
   resolveAgentAccount,
 } from './agent-account-access.js';
 import { agentAccountError, AgentAccountsService } from './agent-accounts.service.js';
@@ -218,6 +225,9 @@ export class AgentLoginsService {
         if (account.agent !== agent || account.kind !== 'cli_login')
           throw agentAccountError('not_found', 'No such sign-in account');
       }
+      if (!(await lockActiveAgentAccount(tx, accountId)))
+        throw agentAccountError('not_found', 'No such sign-in account');
+      if (await accountHomeReservedForProbe(tx, accountId)) throw new CatalogProbeInProgress();
       // The sign-in this one replaces does not count.
       const { count } = await tx
         .selectFrom('agent_logins')
@@ -491,7 +501,7 @@ export class AgentLoginsService {
           (await engagedKillSwitch(tx, row.probe_organization_id)) !== undefined
         )
           return { state: 'closed' };
-        if (await accountHasRunningSession(tx, row.account_id)) {
+        if (await accountHasMountedHome(tx, row.account_id)) {
           await this.finish(tx, { loginId: row.id }, 'cancelled');
           return { state: 'closed' };
         }
@@ -902,7 +912,9 @@ export class AgentLoginsService {
               ...this.runnerTls.environment(),
               ORCH_SANDBOX_ID: loginId,
               ORCH_RUNNER_TOKEN: token,
-              [AGENT_LOGIN_ENV]: row.agent,
+              [AGENT_LOGIN_ENV]: row.model_probe
+                ? `${AGENT_CATALOG_PROBE_PREFIX}${row.agent}`
+                : row.agent,
               [AGENT_HOME_ENV]: AGENT_HOME_DIR,
               ...(row.model_probe ? { [AGENT_CATALOG_PROBE_ENV]: account?.kind ?? '' } : {}),
             },
@@ -914,10 +926,7 @@ export class AgentLoginsService {
             ...(account?.kind === 'oauth_token'
               ? {}
               : {
-                  agentHome: {
-                    accountId: row.account_id,
-                    ...(row.model_probe ? { readOnly: true as const } : {}),
-                  },
+                  agentHome: { accountId: row.account_id },
                 }),
           },
           true,

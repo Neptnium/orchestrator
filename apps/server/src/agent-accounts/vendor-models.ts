@@ -31,6 +31,7 @@ export class VendorModelCredentialRejected extends Error {}
  * @param baseUrl - Administrator-configured upstream, without a trailing slash.
  * @param key - Decrypted only for this call.
  * @param previous - Last model report, for capabilities the list endpoint omits.
+ * @param attempt - Cancels the request when its queue job is no longer active.
  * @returns Models the driver can offer, in provider order.
  */
 export async function fetchVendorModels(
@@ -38,12 +39,13 @@ export async function fetchVendorModels(
   baseUrl: string,
   key: string,
   previous: readonly AgentModel[],
+  attempt: AbortSignal,
 ): Promise<AgentModel[]> {
   const headers =
     provider === 'anthropic'
       ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
       : { authorization: `Bearer ${key}` };
-  const signal = AbortSignal.timeout(12_000);
+  const signal = AbortSignal.any([attempt, AbortSignal.timeout(12_000)]);
   const known = new Map(previous.map((model) => [model.id, model]));
   const rows = new Map<string, z.infer<typeof VendorPage>['data'][number]>();
   const cursors = new Set<string>();
@@ -107,11 +109,12 @@ const GeminiPage = z.object({
 /**
  * Lists Gemini API models with text generation support using the account's AI Studio key.
  * @param key - Gemini API key.
+ * @param attempt - Cancels the request when its queue job is no longer active.
  * @returns Available Gemini driver models.
  */
-export async function fetchGeminiModels(key: string): Promise<AgentModel[]> {
+export async function fetchGeminiModels(key: string, attempt: AbortSignal): Promise<AgentModel[]> {
   const result = new Map<string, AgentModel>();
-  const signal = AbortSignal.timeout(12_000);
+  const signal = AbortSignal.any([attempt, AbortSignal.timeout(12_000)]);
   const cursors = new Set<string>();
   let cursor: string | undefined;
   do {

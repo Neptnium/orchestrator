@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { type AgentCatalogRefresh, KILL_SWITCH_ERROR_CODE, usesModelProvider } from '@app/protocol';
+import {
+  type AgentCatalogRefresh,
+  type AgentModel,
+  KILL_SWITCH_ERROR_CODE,
+  usesModelProvider,
+} from '@app/protocol';
 import { HttpException, Inject, Injectable } from '@nestjs/common';
 import { sql } from 'kysely';
+import type { JobWithMetadata } from 'pg-boss';
 import { checkQuotas, lockSandboxCapacity } from '../budgets/budget-accounting.js';
 import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -18,8 +24,10 @@ import {
 } from './agent-account-access.js';
 import { agentAccountError, AgentAccountsService } from './agent-accounts.service.js';
 import {
+  accountHasMountedHome,
   accountHasRunningSession,
   BUSY_CATALOG_SESSION_STATUSES,
+  CLI_CATALOG_MANAGEMENT_REQUIRED,
   storeAccountCatalog,
 } from './model-catalog.js';
 import {
@@ -49,9 +57,9 @@ export class ModelCatalogRefreshService {
   async start(): Promise<void> {
     await this.jobs.work(
       'agent_catalog.refresh',
-      async (job) => {
+      async (job, attempt) => {
         if ('stage' in job) await this.scan();
-        else await this.run(job.accountId, job.requestId);
+        else await this.run(job.accountId, job.requestId, attempt);
       },
       3,
     );
@@ -126,6 +134,9 @@ export class ModelCatalogRefreshService {
         and not exists (
           select 1 from sessions s where s.agent_account_id = account.id and s.status in (${sql.join(BUSY_CATALOG_SESSION_STATUSES)})
         )
+        and (account.kind <> 'cli_login' or not exists (
+          select 1 from sandboxes b where b.agent_home_account_id = account.id and b.provider_ref is not null
+        ))
       order by refresh.requested_at nulls first, catalog.fetched_at nulls first, account.id
       limit 40
     `.execute(this.db);
@@ -183,6 +194,7 @@ export class ModelCatalogRefreshService {
     if (account.user_id === scope.userId) return account;
     const [available] = await usableAgentAccounts(db, scope, { id: accountId });
     if (available === undefined) throw agentAccountError('not_found', 'No such agent account');
+    if (available.kind === 'cli_login') throw apiError(403, CLI_CATALOG_MANAGEMENT_REQUIRED);
     return available;
   }
 
@@ -193,6 +205,7 @@ export class ModelCatalogRefreshService {
       .leftJoin('agent_account_catalog_refreshes as refresh', 'refresh.account_id', 'account.id')
       .select([
         'catalog.fetched_at',
+        'catalog.probed_at',
         'refresh.requested_at',
         'refresh.finished_at',
         'refresh.failure',
@@ -206,12 +219,14 @@ export class ModelCatalogRefreshService {
         ? { state: 'refreshing', fetchedAt, error: null }
         : { state: 'failed', fetchedAt, error: 'The model refresh timed out. Try again.' };
     }
-    const error = row.fetched_at !== null && row.fetched_at > row.finished_at ? null : row.failure;
+    const error = row.probed_at !== null && row.probed_at > row.finished_at ? null : row.failure;
     return { state: error === null ? 'idle' : 'failed', fetchedAt, error };
   }
 
-  private async busy(db: DbOrTx, accountId: string): Promise<boolean> {
+  private async busy(db: DbOrTx, account: AgentAccountRow): Promise<boolean> {
+    const accountId = account.id;
     if (await accountHasRunningSession(db, accountId)) return true;
+    if (account.kind === 'cli_login' && (await accountHasMountedHome(db, accountId))) return true;
     const login = await db
       .selectFrom('agent_logins')
       .select('id')
@@ -242,7 +257,7 @@ export class ModelCatalogRefreshService {
       if (account.kind === 'cli_login' && !account.signed_in) throw apiError(409, SIGNED_OUT);
       if (age < MINUTE_MS)
         throw apiError(429, 'Wait a minute before refreshing this account again.');
-      if (await this.busy(tx, account.id)) throw apiError(409, BUSY);
+      if (await this.busy(tx, account)) throw apiError(409, BUSY);
     } catch (error) {
       if (manual || !(error instanceof HttpException)) throw error;
       return state;
@@ -284,8 +299,13 @@ export class ModelCatalogRefreshService {
     } satisfies AgentCatalogRefresh;
   }
 
-  private async run(accountId: string, requestId: string): Promise<void> {
-    await this.db.transaction().execute(async (tx) => {
+  private async run(
+    accountId: string,
+    requestId: string,
+    job: JobWithMetadata<unknown>,
+  ): Promise<void> {
+    const signal = await this.jobs.attemptSignal(this.db, job);
+    const vendor = await this.db.transaction().execute(async (tx) => {
       // Sandbox admissions always take the capacity lock before resource locks.
       const candidate = await tx
         .selectFrom('agent_account_catalog_refreshes as refresh')
@@ -312,13 +332,7 @@ export class ModelCatalogRefreshService {
         .forUpdate()
         .executeTakeFirst();
       if (request === undefined) return;
-      const finish = async (failure: string | null): Promise<void> => {
-        await tx
-          .updateTable('agent_account_catalog_refreshes')
-          .set({ finished_at: sql<Date>`now()`, failure })
-          .where('request_id', '=', requestId)
-          .execute();
-      };
+      await this.jobs.assertActive(tx, job, signal);
       // A retry after the reservation committed must leave its existing runner alone.
       const probe = await tx
         .selectFrom('agent_logins')
@@ -330,7 +344,7 @@ export class ModelCatalogRefreshService {
       try {
         await this.authorizedAccount(tx, scope, accountId);
         await assertAgentsAllowed(tx, scope.organizationId);
-        if (await this.busy(tx, accountId)) throw apiError(409, BUSY);
+        if (await this.busy(tx, account)) throw apiError(409, BUSY);
         if (account.kind === 'cli_login' && !account.signed_in) throw apiError(409, SIGNED_OUT);
         if (account.kind !== 'api_key') {
           const layers = await this.policies.layers(tx, scope.organizationId, true);
@@ -345,7 +359,9 @@ export class ModelCatalogRefreshService {
       } catch (error) {
         if (!(error instanceof HttpException)) throw error;
         const response = error.getResponse();
-        await finish(
+        await this.finish(
+          tx,
+          requestId,
           typeof response === 'object' &&
             'code' in response &&
             response.code === KILL_SWITCH_ERROR_CODE
@@ -376,44 +392,90 @@ export class ModelCatalogRefreshService {
         .select('models')
         .where('account_id', '=', accountId)
         .executeTakeFirst();
-      const provider = account.provider ?? (account.agent === 'codex' ? 'openai' : 'anthropic');
-      const namespaced = usesModelProvider(account.agent);
-      let models;
-      try {
-        const key = this.accounts.openSecret(account);
-        models =
-          account.agent === 'gemini-cli'
-            ? await fetchGeminiModels(key)
-            : await fetchVendorModels(
-                provider,
-                this.config.modelGateway.upstreams[provider],
-                key,
-                previous?.models.flatMap((model) =>
-                  !namespaced
-                    ? [model]
-                    : model.id.startsWith(`${provider}/`)
-                      ? [{ ...model, id: model.id.slice(provider.length + 1) }]
-                      : [],
-                ) ?? [],
-              );
-      } catch (error) {
-        await finish(
-          error instanceof VendorModelCredentialRejected
-            ? 'The provider rejected this API key. Check the key and try again.'
-            : 'The model provider could not be reached. Try again.',
-        );
-        return;
-      }
-      if (models.length === 0) {
-        await finish('The provider did not return any usable models.');
-        return;
-      }
-      await storeAccountCatalog(
-        tx,
-        accountId,
-        namespaced ? models.map((model) => ({ ...model, id: `${provider}/${model.id}` })) : models,
-      );
-      await finish(null);
+      return { account, scope, previous: previous?.models ?? [] };
     });
+    if (vendor === undefined) return;
+
+    const { account, scope, previous } = vendor;
+    const provider = account.provider ?? (account.agent === 'codex' ? 'openai' : 'anthropic');
+    const namespaced = usesModelProvider(account.agent);
+    const providerModels = previous.flatMap((model) =>
+      !namespaced
+        ? [model]
+        : model.id.startsWith(`${provider}/`)
+          ? [{ ...model, id: model.id.slice(provider.length + 1) }]
+          : [],
+    );
+    let models: AgentModel[] | undefined;
+    let failure: string | null = null;
+    try {
+      await assertAgentsAllowed(this.db, scope.organizationId);
+      signal.throwIfAborted();
+      const key = this.accounts.openSecret(account);
+      models =
+        account.agent === 'gemini-cli'
+          ? await fetchGeminiModels(key, signal)
+          : await fetchVendorModels(
+              provider,
+              this.config.modelGateway.upstreams[provider],
+              key,
+              providerModels,
+              signal,
+            );
+      if (models.length === 0) failure = 'The provider did not return any usable models.';
+    } catch (error) {
+      failure =
+        error instanceof VendorModelCredentialRejected
+          ? 'The provider rejected this API key. Check the key and try again.'
+          : error instanceof HttpException
+            ? 'Model refresh is paused by the organization kill switch.'
+            : 'The model provider could not be reached. Try again.';
+    }
+    await this.db.transaction().execute(async (tx) => {
+      await this.jobs.assertActive(tx, job, signal);
+      await lockAccountPolicy(tx, scope.organizationId);
+      const current = await tx
+        .selectFrom('agent_accounts')
+        .select('id')
+        .where('id', '=', accountId)
+        .where('removing', '=', false)
+        .forUpdate()
+        .executeTakeFirst();
+      if (current === undefined) return;
+      const pending = await tx
+        .selectFrom('agent_account_catalog_refreshes')
+        .select('request_id')
+        .where('request_id', '=', requestId)
+        .where('finished_at', 'is', null)
+        .forUpdate()
+        .executeTakeFirst();
+      if (pending === undefined) return;
+      try {
+        await this.authorizedAccount(tx, scope, accountId);
+        await assertAgentsAllowed(tx, scope.organizationId);
+      } catch (error) {
+        if (!(error instanceof HttpException)) throw error;
+        await this.finish(tx, requestId, 'The account is no longer available for model refresh.');
+        return;
+      }
+      if (failure === null && models !== undefined) {
+        await storeAccountCatalog(
+          tx,
+          accountId,
+          namespaced
+            ? models.map((model) => ({ ...model, id: `${provider}/${model.id}` }))
+            : models,
+        );
+      }
+      await this.finish(tx, requestId, failure);
+    });
+  }
+
+  private async finish(tx: Tx, requestId: string, failure: string | null): Promise<void> {
+    await tx
+      .updateTable('agent_account_catalog_refreshes')
+      .set({ finished_at: sql<Date>`now()`, failure })
+      .where('request_id', '=', requestId)
+      .execute();
   }
 }

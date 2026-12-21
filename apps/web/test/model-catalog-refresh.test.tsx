@@ -126,6 +126,28 @@ describe('model catalog refresh', () => {
     });
   });
 
+  it('disables refresh for a shared sign-in and explains the reason', () => {
+    const client = new QueryClient();
+    const reason = 'Only the account owner or an organization admin can refresh this sign-in.';
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    render(
+      <QueryClientProvider client={client}>
+        <ModelRefreshButton
+          accountId={accountId}
+          label="Shared sign-in"
+          iconOnly
+          disabledReason={reason}
+        />
+      </QueryClientProvider>,
+    );
+    const refresh = button('Refresh models for Shared sign-in');
+    expect(refresh.getAttribute('aria-disabled')).toBe('true');
+    expect(refresh.getAttribute('aria-description')).toBe(reason);
+    click(refresh);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('discloses secondary models, remembers the setting, and searches the collapsed group', () => {
     const onChange = vi.fn();
     const client = new QueryClient();

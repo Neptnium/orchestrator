@@ -640,6 +640,7 @@ function ModelPickerForUser({
                   accountId={target.accountId}
                   organizationId={target.organizationId}
                   label={target.label}
+                  disabledReason={target.disabledReason}
                   iconOnly
                 />
               ))}

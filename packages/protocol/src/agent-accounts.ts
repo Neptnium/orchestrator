@@ -570,6 +570,9 @@ export function agentCatalogRefreshPath(accountId: string, organizationId?: stri
   return `${agentAccountPath(accountId)}/models${params}`;
 }
 
+/** Marks the sign-in dispatch value so older runners refuse a writable catalog probe. */
+export const AGENT_CATALOG_PROBE_PREFIX = 'probe:';
+
 /** Enables catalog-only operation in a sign-in runner. */
 export const AGENT_CATALOG_PROBE_ENV = 'ORCH_AGENT_CATALOG_PROBE';
 

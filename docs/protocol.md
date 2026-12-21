@@ -3115,7 +3115,9 @@ are stored for the session's owner and driver. The picker uses the catalog for
 its effective account and falls back to the driver's static list. The optional
 `modelRefreshTargets` names the accounts used by the catalog. Optional
 `newModelExpirations` maps newly added model IDs to the end of their three-day
-badge window. The first catalog establishes a baseline.
+badge window. The first catalog establishes a baseline. A session report
+refreshes the last-fetched time. A successful full discovery clears the last
+refresh failure.
 
 `GET /api/agent-accounts/:id/models` reads `AgentCatalogRefresh`, and
 `POST /api/agent-accounts/:id/models` returns the same status with HTTP 202
@@ -3130,7 +3132,12 @@ sets the age at which a catalog becomes stale (default 24 hours, from 1 to 8760)
 An unsuccessful attempt waits that interval before the next automatic try.
 The organization kill switch blocks admission. CLI probes use the normal
 sandbox concurrency limits. A model lookup sends no inference prompt and uses
-no token budget.
+no token budget. Claude subscription probes read the primary model options
+through ACP and call Claude Code's native `list_models` control request for
+the secondary rows. Only the CLI receives the subscription credential.
+Anthropic API keys use the paginated Models API. An account owner or an
+organization admin can refresh a CLI sign-in. Shared members can use its list
+and see why the refresh control is disabled.
 
 ### Approval modes
 
@@ -5727,12 +5734,16 @@ stay inside the sandbox during sign-in, sessions and model refreshes.
    successful reconnect without models clears the old catalog so it cannot
    describe a previous login.
    The same runner endpoints carry a catalog-only probe when
-   `ORCH_AGENT_CATALOG_PROBE` is set. Its `code` request checks admission
+   `ORCH_AGENT_LOGIN` starts with `probe:` and `ORCH_AGENT_CATALOG_PROBE`
+   specifies the account kind. Older runners refuse the prefixed mode.
+   Its `code` request checks admission
    and answers `{ "state": "probe", "token": null }` for a native sign-in or
    carries the pasted Claude token for an OAuth account. The token response
-   goes only to that probe's authenticated runner. A native sign-in uses a
-   disposable copy of the account credential from a read-only mount. In
-   this mode the runner submits models or a bounded failure result and exits.
+   goes only to that probe's authenticated runner. A CLI probe holds an
+   exclusive writable mount of the account home until cleanup, allowing the
+   agent to persist token rotation. A competing session start waits for
+   cleanup. In this mode the runner submits models or a bounded failure
+   result and exits.
    The probe leaves the account's sign-in identity and default selection intact.
    A personal account becomes the user's default when there is no preference
    for its agent.

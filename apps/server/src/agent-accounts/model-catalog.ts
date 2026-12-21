@@ -1,4 +1,5 @@
 import { type AgentModel, MAX_AGENT_MODELS } from '@app/protocol';
+import { ConflictException } from '@nestjs/common';
 import { sql } from 'kysely';
 import type { DbOrTx } from '../db/database.js';
 
@@ -23,6 +24,50 @@ export async function accountHasRunningSession(db: DbOrTx, accountId: string): P
     .where('status', 'in', BUSY_CATALOG_SESSION_STATUSES)
     .executeTakeFirst();
   return running !== undefined;
+}
+
+/**
+ * Checks whether a sandbox still has the account home mounted.
+ * @param db - Connection or transaction.
+ * @param accountId - CLI sign-in account.
+ * @returns Whether provisioning a writable probe would overlap a session.
+ */
+export async function accountHasMountedHome(db: DbOrTx, accountId: string): Promise<boolean> {
+  const sandbox = await db
+    .selectFrom('sandboxes')
+    .select('id')
+    .where('agent_home_account_id', '=', accountId)
+    .where('provider_ref', 'is not', null)
+    .executeTakeFirst();
+  return sandbox !== undefined;
+}
+
+/**
+ * Checks the persisted reservation for a CLI probe's account volume.
+ * @param db - Transaction holding at least a shared lock on the account.
+ * @param accountId - CLI sign-in account.
+ * @returns Whether a probe holds its reservation until cleanup.
+ */
+export async function accountHomeReservedForProbe(db: DbOrTx, accountId: string): Promise<boolean> {
+  const probe = await db
+    .selectFrom('agent_logins')
+    .select('id')
+    .where('account_id', '=', accountId)
+    .where('model_probe', '=', true)
+    .where('cleaned_at', 'is', null)
+    .executeTakeFirst();
+  return probe !== undefined;
+}
+
+/** Reason shared members cannot start a writable probe for a CLI sign-in. */
+export const CLI_CATALOG_MANAGEMENT_REQUIRED =
+  'Only the account owner or an organization admin can refresh this sign-in.';
+
+/** A session requested a credential volume while a probe holds its reservation. */
+export class CatalogProbeInProgress extends ConflictException {
+  constructor() {
+    super('This account is refreshing its models. Try again shortly.');
+  }
 }
 
 const NEW_MODEL_AGE_MS = 3 * 24 * 60 * 60 * 1000;
