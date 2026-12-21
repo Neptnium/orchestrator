@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import type { OrganizationRole } from '@app/protocol';
+import { BUDGETS_SETTINGS_PAGE_PATH, type OrganizationRole } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { named, renderApp, typeInto, waitFor, type RenderedApp } from './app';
 import { cleanup, click, press } from './dom';
-import { organizationAccount } from './fixtures/v2/organizations/data';
+import { organizationAccount, sampleMembers } from './fixtures/v2/organizations/data';
 
 /** An owner of the organization who also administers the instance: every settings section. */
 const ADMIN = { organizationAccount: organizationAccount('owner', true) };
@@ -258,6 +258,30 @@ describe('the settings navigation', () => {
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
     expect(app.router.state.location.pathname).toBe('/settings/organization/members');
     expect(document.querySelector(NAV)).not.toBeNull();
+  });
+
+  it.each([
+    [
+      'a member detail page',
+      `/settings/organization/members/${sampleMembers(ADMIN.organizationAccount)[1]!.userId}`,
+      'Members',
+    ],
+    [
+      'a filtered usage page',
+      `${BUDGETS_SETTINGS_PAGE_PATH}?member=${sampleMembers(ADMIN.organizationAccount)[1]!.userId}`,
+      'Usage and budgets',
+    ],
+    ['the organization overview', '/settings/organization', 'Overview'],
+    ['the account page', '/settings', 'Account'],
+  ])('marks only its section as current on %s', async (_page, route, section) => {
+    await renderApp({ route, mock: ADMIN });
+    const current = await waitFor(() => {
+      const found = Array.from(document.querySelectorAll(`${NAV} a[aria-current="page"]`), (link) =>
+        link.textContent.trim(),
+      );
+      return found.length > 0 ? found : null;
+    });
+    expect(current).toEqual([section]);
   });
 
   it('finds sections of every group from the search', async () => {

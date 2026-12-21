@@ -28,7 +28,16 @@ export function SettingsNav() {
     const { section, rows } = matchSettings(entry, query);
     return section || rows.length > 0;
   };
-  const visible = [...sections.personal, ...sections.organization].filter(matches);
+  const all = [...sections.personal, ...sections.organization];
+  // A section is current on its own page and on the pages under it (a member's
+  // page under Members), whatever the query string (`?member=` on Usage), but
+  // a parent of other sections (Account, Overview) only on its own page.
+  const exact = new Set(
+    all
+      .filter(({ path }) => all.some((other) => other.path.startsWith(`${path}/`)))
+      .map(({ path }) => path),
+  );
+  const visible = all.filter(matches);
   const groups = SETTINGS_GROUPS.map(({ id, label }) => ({
     label,
     entries: visible.filter(({ group }) => group === id),
@@ -68,7 +77,7 @@ export function SettingsNav() {
               <Link
                 key={path}
                 to={path}
-                activeOptions={{ exact: true }}
+                activeOptions={{ exact: exact.has(path), includeSearch: false }}
                 className={NAV_ITEM}
                 activeProps={{ className: 'bg-selected text-ink!' }}
                 onClick={() => {
